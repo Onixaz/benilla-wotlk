@@ -6723,7 +6723,7 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
     app.add_systems(Update, super::apply_anim_kit_effects);
     let unit = app
         .world_mut()
-        .spawn(AnimKitEffects(vec![entry(1, 10), entry(2, 20)]))
+        .spawn(AnimKitEffects::of(vec![entry(1, 10), entry(2, 20)]))
         .id();
 
     app.world_mut().write_message(KitEffectClear {
@@ -6818,7 +6818,7 @@ fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
     );
     let unit = app
         .world_mut()
-        .spawn(AnimKitEffects(vec![entry(PRECAST_KIT), entry(999)]))
+        .spawn(AnimKitEffects::of(vec![entry(PRECAST_KIT), entry(999)]))
         .id();
     app.world_mut().write_message(cast_event(
         unit,

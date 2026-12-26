@@ -6991,7 +6991,7 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::AnimKitEffects {
     } else {
         0
     };
-    AnimKitEffects(vec![AnimKitEffect {
+    AnimKitEffects::of(vec![AnimKitEffect {
         spell_id: 1,
         kit_id: 1,
         anim: KitAnim {
@@ -7001,6 +7001,13 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::AnimKitEffects {
         fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED | raw,
     }])
+}
+
+/// The clear of a [`state_kit`]'s spell (`0x743b40`).
+fn end_kit(app: &mut App, unit: Entity) {
+    let mut unit = app.world_mut().entity_mut(unit);
+    let mut effects = unit.get_mut::<super::super::AnimKitEffects>().unwrap();
+    effects.clear_spell(1);
 }
 
 /// The death play reads the movement (`0x73af80`): a swimmer plays Drown, any other unit
@@ -7050,9 +7057,7 @@ fn a_state_kits_anim_overrides_the_base_pick_until_it_ends() {
     app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14), "the kit's Stun");
-    app.world_mut()
-        .entity_mut(unit)
-        .remove::<super::super::AnimKitEffects>();
+    end_kit(&mut app, unit);
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
@@ -7070,7 +7075,7 @@ fn the_newest_state_kit_overrides_the_base() {
     older.spell_id = 1;
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![newest, older]));
+        .insert(AnimKitEffects::of(vec![newest, older]));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
     // A leading effect carrying only the aura stage's 0x20000, not 0x1000, is skipped.
@@ -7088,7 +7093,7 @@ fn the_newest_state_kit_overrides_the_base() {
     qualifier.spell_id = 1;
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![skipped, qualifier]));
+        .insert(AnimKitEffects::of(vec![skipped, qualifier]));
     app.update();
     assert_eq!(
         gait_of(&app, unit),
@@ -7109,9 +7114,7 @@ fn a_dying_state_kit_lays_a_living_unit_down_until_it_ends() {
     app.update();
     assert_eq!(gait_of(&app, unit), Some(6), "the kit lays it in Dead");
     assert!(app.world().entity(unit).get::<AnimDriver>().unwrap().dead);
-    app.world_mut()
-        .entity_mut(unit)
-        .remove::<super::super::AnimKitEffects>();
+    end_kit(&mut app, unit);
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
@@ -8238,16 +8241,18 @@ fn the_override_skips_a_mount_auras_effect_and_takes_the_first_qualifying() {
     let mount = anim_kit_effect(193, state | anim_kit_flag::MOUNT_AURA);
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![mount]));
+        .insert(AnimKitEffects::of(vec![mount]));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "only a mount aura: Stand");
     let no_bit = anim_kit_effect(193, anim_kit_flag::ADDED);
     let anim_zero = anim_kit_effect(0, state);
     let winner = anim_kit_effect(14, state);
     let older = anim_kit_effect(193, state);
-    app.world_mut().entity_mut(unit).insert(AnimKitEffects(vec![
-        mount, no_bit, anim_zero, winner, older,
-    ]));
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimKitEffects::of(vec![
+            mount, no_bit, anim_zero, winner, older,
+        ]));
     app.update();
     assert_eq!(
         gait_of(&app, unit),
@@ -8265,7 +8270,7 @@ fn an_effect_with_only_0x20000_does_not_override_the_body() {
     let (unit, _) = spawn_mortal(&mut app, false, 0);
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![anim_kit_effect(
+        .insert(AnimKitEffects::of(vec![anim_kit_effect(
             14,
             super::super::anim_kit_flag::ADDED | 0x22800,
         )]));
@@ -8327,7 +8332,7 @@ fn a_state_kit_effect_plays_raw_under_0x1000000_and_resolves_otherwise() {
 fn the_override_picks_the_first_qualifying_effect_in_list_order() {
     use super::super::{anim_kit_flag, AnimKitEffects};
     let state = anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED;
-    let effects = AnimKitEffects(vec![
+    let effects = AnimKitEffects::of(vec![
         anim_kit_effect(193, state | anim_kit_flag::MOUNT_AURA),
         anim_kit_effect(193, anim_kit_flag::ADDED),
         anim_kit_effect(0, state),
@@ -8352,13 +8357,13 @@ fn anim_kit_effects_clear_by_spell_kit_and_list() {
         fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
     };
-    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
+    let mut effects = AnimKitEffects::of(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
     effects.clear_spell(1);
     assert_eq!(effects.0, vec![entry(2, 20)]);
-    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
+    let mut effects = AnimKitEffects::of(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
     effects.clear_kit(30, None, None);
     assert_eq!(effects.0, vec![entry(1, 10), entry(2, 20)]);
-    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20)]);
+    let mut effects = AnimKitEffects::of(vec![entry(1, 10), entry(2, 20)]);
     effects.clear_list(|spell| spell == 2);
     assert_eq!(effects.0, vec![entry(2, 20)]);
 }
@@ -8378,7 +8383,7 @@ fn the_kit_clear_filters_by_spell_and_fade() {
         fade,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
     };
-    let mut effects = AnimKitEffects(vec![
+    let mut effects = AnimKitEffects::of(vec![
         entry(1, 10, 100),
         entry(2, 10, 100),
         entry(1, 10, 200),
@@ -8795,9 +8800,7 @@ fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
     app.update();
     assert_eq!(gait_of(&app, held), Some(ANIM));
     assert_eq!(gait_of(&app, idle), Some(0));
-    app.world_mut()
-        .entity_mut(held)
-        .remove::<crate::creature_anim::AnimKitEffects>();
+    end_kit(&mut app, held);
     for unit in [held, idle] {
         app.world_mut()
             .entity_mut(unit)
@@ -9929,9 +9932,7 @@ fn a_live_state_kit_replaces_the_submerge_pick() {
         );
         assert!(!playing(&app, unit, nodes[&202]));
         // The effect leaves: the chooser picks Submerged (202) from `0x73acf1`'s stored state.
-        app.world_mut()
-            .entity_mut(unit)
-            .remove::<super::super::AnimKitEffects>();
+        end_kit(&mut app, unit);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(202));
         assert!(playing(&app, unit, nodes[&202]));
@@ -11045,9 +11046,7 @@ fn a_kit_arriving_and_leaving_each_re_pick_the_base() {
         advance(&mut app, 100);
         assert_eq!(gait_of(&app, unit), Some(14));
     }
-    app.world_mut()
-        .entity_mut(unit)
-        .remove::<super::super::AnimKitEffects>();
+    end_kit(&mut app, unit);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the effect leaving re-picks");
     assert!(plays_node(&app, unit, nodes[&0]));

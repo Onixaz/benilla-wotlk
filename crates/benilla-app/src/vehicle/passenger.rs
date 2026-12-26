@@ -889,8 +889,8 @@ pub(crate) fn hold_move(
 /// `0x74bcb0`: the seat anim a monster move waits on, on the vehicle boarded, by the seat taken, or
 /// on the one left, by the seat left: the vehicle, the slot, whether it enters, and [`vehicle_wait`]'s
 /// answer. None on a vehicle with no model to play it (`0x756ca0`), one still loading being a model
-/// that queues it (`0x832ae4`); a vehicle that mirrors the one
-/// it rides plays on that one (`0x757000`), which is #1476.
+/// that queues it, on a key bone too (`0x832ae4`, `0x832b27`); a vehicle that mirrors the one it rides
+/// plays on that one (`0x757000`), which is #1476.
 #[allow(clippy::type_complexity)] // one answer, named above
 fn seat_anim_ahead(
     world: &World,
@@ -1046,6 +1046,8 @@ pub(super) struct VehicleWaits<'w, 's> {
     >,
     /// The vehicles whose model queues the anim until it loads.
     loading: Query<'w, 's, (), With<crate::creature_anim::LoadSeat>>,
+    /// The ones whose model queues a key bone's.
+    loading_bones: Query<'w, 's, &'static super::ride::LoadBones>,
     anim_data: Option<Res<'w, crate::creature_anim::AnimData>>,
     anim_events: Option<MessageReader<'w, 's, crate::creature_anim::AnimSoundEvent>>,
     seq: Option<ResMut<'w, crate::creature_anim::PlaySeq>>,
@@ -1058,17 +1060,12 @@ impl VehicleWaits<'_, '_> {
     fn play(&mut self, commands: &mut Commands, vehicle: Entity, anim: u16, key_bone: Option<u8>) {
         if let Some(kb) = key_bone {
             let catalog = self.anim_data.as_deref().map(|d| &d.0);
-            if let Ok((_, _, _, anims, _)) = self.anims.get(vehicle) {
-                if anims.pose.key_bone(kb).is_some() {
-                    if let Some(clip) =
-                        crate::creature_anim::resolved_clip_index(anims, anim, catalog)
-                    {
-                        let duration = anims.clips[clip].duration;
-                        super::ride::key_bones(commands, vehicle, move |k| {
-                            k.play(kb, clip, duration, false);
-                        });
-                    }
+            match self.anims.get(vehicle) {
+                Ok((_, _, _, anims, _)) => {
+                    super::ride::play_bone(commands, vehicle, anims, catalog, kb, anim);
                 }
+                // The model queues it with its bone (`0x832ae4`, `0x832b27`).
+                Err(_) => super::ride::queue_bone(commands, vehicle, kb, anim),
             }
             return;
         }
@@ -1097,12 +1094,17 @@ impl VehicleWaits<'_, '_> {
             return now >= until;
         }
         if let Some(kb) = w.key_bone {
+            // Queued, it has yet to start.
+            let queued = self.loading_bones.get(w.vehicle);
+            if queued.is_ok_and(|q| q.0.iter().any(|&(bone, _)| bone == kb)) {
+                return false;
+            }
             let Ok((_, _, _, anims, kba)) = self.anims.get(w.vehicle) else {
                 return waited > 0.1;
             };
             let Some(slot) = kba.and_then(|k| k.get(kb)) else {
-                // Inserted via commands on the first frame; if still absent after a frame, done.
-                return waited > 0.1;
+                // A bone the model lacks plays nothing (`0x832baa`), so no end comes for it either.
+                return waited > 0.1 && anims.pose.key_bone(kb).is_some();
             };
             let fired = anims.clips.get(slot.clip).is_some_and(|clip| {
                 clip.events.iter().any(|ev| {
@@ -2047,6 +2049,87 @@ mod tests {
             assert_eq!(w.entity(me).contains::<TransitWait>(), loading);
             advance(&mut w, 2100);
             assert!(!w.entity(me).contains::<TransitWait>());
+        }
+    }
+
+    /// A seat anim on a key bone of a vehicle whose model still loads is queued with its bone (`0x832ae4`,
+    /// `0x832b27`): the held move waits it out, at most 3 s (`0x748070`), and it plays as the model loads,
+    /// whose own end or event lets the move go. A bone the model lacks plays nothing (`0x832baa`).
+    #[test]
+    fn a_loading_vehicle_queues_its_key_bones_anim() {
+        use benilla_world::rig_anim::KeyBoneAnims;
+        const BONE: u8 = 4;
+        let advance = |w: &mut World, ms| {
+            w.resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            frame(w);
+        };
+        let waits = |w: &World, e: Entity| w.entity(e).contains::<TransitWait>();
+        for entering in [false, true] {
+            for bones in [None, Some(vec![(BONE, 0)]), Some(vec![])] {
+                let (mut w, me, cart) = world();
+                w.init_resource::<crate::creature_anim::PlaySeq>();
+                seat_row(&mut w, |seat| {
+                    seat.flags |= 0x8_0000 | 0x40_0000;
+                    seat.vehicle_anims = [107, 107, -1];
+                    seat.vehicle_anim_bones = [BONE.into(), BONE.into(), -1];
+                });
+                if !entering {
+                    w.entity_mut(me).insert(rider(CART, 0));
+                    frame(&mut w);
+                }
+                w.entity_mut(cart).insert(crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: Some(55),
+                    scale: 1.0,
+                });
+                let (to, seat) = if entering {
+                    (Some(CART), 0)
+                } else {
+                    (None, -1)
+                };
+                assert!(hold_move(
+                    &mut w,
+                    me,
+                    to,
+                    seat,
+                    &SessionEvent::ObjectUpdateEnd
+                ));
+                advance(&mut w, 1000);
+                w.run_system_once(super::super::ride::ride_seats).unwrap();
+                assert!(waits(&w, me), "it loads");
+                let Some(bones) = bones else {
+                    advance(&mut w, 1900);
+                    assert!(waits(&w, me), "it still loads");
+                    advance(&mut w, 200);
+                    assert!(!waits(&w, me), "3 s");
+                    continue;
+                };
+                let lacks = bones.is_empty();
+                w.entity_mut(cart)
+                    .insert(super::super::ride::tests::cart_model(107, bones));
+                w.run_system_once(super::super::ride::ride_seats).unwrap();
+                w.flush();
+                let slot = w
+                    .entity(cart)
+                    .get::<KeyBoneAnims>()
+                    .and_then(|k| k.get(BONE).copied());
+                assert_eq!(
+                    slot.map(|s| (s.clip, s.looping)),
+                    (!lacks).then_some((0, false))
+                );
+                advance(&mut w, 200);
+                assert!(waits(&w, me), "it plays, or the model has no such bone");
+                if lacks {
+                    advance(&mut w, 1700);
+                    assert!(waits(&w, me));
+                    advance(&mut w, 200);
+                } else {
+                    w.entity_mut(cart).get_mut::<KeyBoneAnims>().unwrap().slots[0].finished = true;
+                    advance(&mut w, 10);
+                }
+                assert!(!waits(&w, me), "over");
+            }
         }
     }
 

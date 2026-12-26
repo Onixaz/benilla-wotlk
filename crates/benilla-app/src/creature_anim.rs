@@ -1160,24 +1160,72 @@ pub(crate) struct AnimKitEffect {
 /// links a new effect at the head and `0x71e400` walks from the head.
 #[derive(Component, Default, Clone, Debug)]
 #[component(storage = "SparseSet")]
-pub(crate) struct AnimKitEffects(pub(crate) Vec<AnimKitEffect>);
+pub(crate) struct AnimKitEffects(pub(crate) Vec<AnimKitEffect>, KitPicks);
+
+/// What of an effect list's changes re-picks the unit's base.
+#[derive(Default, Clone, Copy, Debug)]
+struct KitPicks {
+    /// The override at the last kit play (`0x73b34b`) or spell's clear (`0x73c20b`), which the kit's
+    /// and the list's clears leave as it was.
+    asked: Option<AnimKitEffect>,
+    /// The spell's clears so far that dropped an effect with an anim and `0x1000` (`0x73c1e1`,
+    /// `0x73c1e7`).
+    spell_clears: u64,
+}
 
 impl AnimKitEffects {
+    /// A unit's list as its kit plays left it.
+    #[cfg(test)]
+    pub(crate) fn of(effects: Vec<AnimKitEffect>) -> Self {
+        let mut list = Self(effects, KitPicks::default());
+        list.1.asked = list.override_anim();
+        list
+    }
+
     /// Link a new effect at the head of the list (`0x6f76c0`, `0x6f7fd0`), newest first.
     pub(crate) fn add(&mut self, effect: AnimKitEffect) {
         self.0.insert(0, effect);
+        if self.override_anim() == Some(effect) {
+            self.1.asked = Some(effect);
+        }
+    }
+
+    /// The override as the last change that re-picks left it.
+    pub(crate) fn asked(&self) -> Option<AnimKitEffect> {
+        self.1.asked
+    }
+
+    /// That override when a kit's or the list's clear has dropped it since, whose anim plays on
+    /// (`0x744cd0`, `0x744b62`).
+    pub(crate) fn lingering(&self) -> Option<AnimKitEffect> {
+        self.1.asked.filter(|k| !self.0.contains(k))
+    }
+
+    /// The spell's clears so far that re-pick the base (`0x73c20b`).
+    pub(crate) fn spell_clears(&self) -> u64 {
+        self.1.spell_clears
     }
 
     /// The spell-keyed clear (`0x743b40`, force 1): `0x743b60` compares the spell id and
     /// `0x743b7a` spares each effect whose flags carry `0x20`.
+    /// One that drops an effect with an anim and `0x1000` re-picks the base (`0x743b8b`, `0x73c20b`).
     pub(crate) fn clear_spell(&mut self, spell_id: u32) {
-        self.0
-            .retain(|e| e.spell_id != spell_id || e.flags & anim_kit_flag::ONCE != 0);
+        let mut re_picks = false;
+        self.0.retain(|e| {
+            let keeps = e.spell_id != spell_id || e.flags & anim_kit_flag::ONCE != 0;
+            re_picks |=
+                !keeps && e.anim.anim_id > 0 && e.flags & anim_kit_flag::STATE_OVERRIDE != 0;
+            keeps
+        });
+        if re_picks {
+            self.1.asked = self.override_anim();
+            self.1.spell_clears += 1;
+        }
     }
 
-    /// The kit-keyed clear (`0x744bd0`): drops each effect of `kit_id` (`0x744ca0`), optionally
-    /// only those of `spell_id` (`0x744cb3`-`0x744cbf`, when `Some`) and of the fade stamp `fade`
-    /// (`0x744cc1`-`0x744cce`, when `Some`).
+    /// The kit-keyed clear (`0x744bd0`), which re-picks nothing (`0x6f87da`): drops each effect of
+    /// `kit_id` (`0x744ca0`), optionally only those of `spell_id` (`0x744cb3`-`0x744cbf`, when `Some`)
+    /// and of the fade stamp `fade` (`0x744cc1`-`0x744cce`, when `Some`).
     pub(crate) fn clear_kit(&mut self, kit_id: u32, spell_id: Option<u32>, fade: Option<u32>) {
         self.0.retain(|e| {
             e.kit_id != kit_id
@@ -1186,7 +1234,8 @@ impl AnimKitEffects {
         });
     }
 
-    /// The effect-list clear (`0x744ac0`): drops each effect unless `keep` spares its spell.
+    /// The effect-list clear (`0x744ac0`), which re-picks nothing (`0x6f87da`): drops each effect
+    /// unless `keep` spares its spell.
     pub(crate) fn clear_list(&mut self, keep: impl Fn(u32) -> bool) {
         self.0.retain(|e| keep(e.spell_id));
     }
@@ -1576,8 +1625,10 @@ pub(crate) struct AnimDriver {
     base_ended: bool,
     /// The [`RepickCue`] last seen.
     repick_cue: RepickCue,
-    /// The anim-kit effect the last pass played the base through, whose clear re-picks (`0x73c20b`).
-    kit_over: Option<AnimKitEffect>,
+    /// The spell's clears last seen of the effects ([`AnimKitEffects::spell_clears`]).
+    kit_clears: u64,
+    /// Read dead by a dying kit's effect alone on the last pass (`0x71f591`).
+    kit_lies: bool,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
@@ -1811,7 +1862,8 @@ impl Default for AnimDriver {
             repicked: None,
             base_ended: false,
             repick_cue: RepickCue::default(),
-            kit_over: None,
+            kit_clears: 0,
+            kit_lies: false,
             seat_end: None,
             dead: false,
             passed: false,

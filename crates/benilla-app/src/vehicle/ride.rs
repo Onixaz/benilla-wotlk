@@ -141,6 +141,42 @@ pub(super) fn key_bones(
     });
 }
 
+/// On a vehicle whose model still loads: the key-bone anims asked of it, by bone and anim in the order
+/// asked, which the model queues (`0x832ae4`, the bone at `0x832b27`) and plays as it loads.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
+pub(super) struct LoadBones(pub(super) Vec<(u8, u16)>);
+
+/// Asks `vehicle`'s loading model for `anim` on `key_bone`.
+pub(super) fn queue_bone(commands: &mut Commands, vehicle: Entity, key_bone: u8, anim: u16) {
+    commands.queue(move |world: &mut World| {
+        if let Ok(mut e) = world.get_entity_mut(vehicle) {
+            let mut queued = e.entry::<LoadBones>().or_default();
+            queued.get_mut().0.push((key_bone, anim));
+        }
+    });
+}
+
+/// Plays `anim` once on `vehicle`'s `key_bone`; a model without the bone plays nothing (`0x832baa`).
+pub(super) fn play_bone(
+    commands: &mut Commands,
+    vehicle: Entity,
+    anims: &benilla_assets::ModelAnimations,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    key_bone: u8,
+    anim: u16,
+) {
+    if anims.pose.key_bone(key_bone).is_none() {
+        return;
+    }
+    if let Some(clip) = crate::creature_anim::resolved_clip_index(anims, anim, catalog) {
+        let duration = anims.clips[clip].duration;
+        key_bones(commands, vehicle, move |k| {
+            k.play(key_bone, clip, duration, false);
+        });
+    }
+}
+
 /// Ends `seat`'s whole-model ride loop on `vehicle` (`0x7577e0`).
 pub(super) fn end_ride_loop(commands: &mut Commands, vehicle: Entity, seat: u8) {
     commands.queue(move |world: &mut World| {
@@ -689,6 +725,7 @@ pub(super) fn ride_seats(
         ),
         Without<DespawnFade>,
     >,
+    loaded: Query<(Entity, &LoadBones, &benilla_assets::ModelAnimations)>,
     models: SeatModels,
     mut poses: Query<&mut RigPose>,
     seat_anchors: Query<(), With<SeatAnchor>>,
@@ -698,6 +735,13 @@ pub(super) fn ride_seats(
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
+    // A vehicle's model that has loaded plays what it queued, ahead of its seats' ride loops.
+    for (vehicle, queued, anims) in &loaded {
+        for &(key_bone, anim) in &queued.0 {
+            play_bone(&mut commands, vehicle, anims, catalog, key_bone, anim);
+        }
+        commands.entity(vehicle).remove::<LoadBones>();
+    }
     for (entity, net, passenger, rider, ride, in_transit, flags2, record, transit, turned) in
         &passengers
     {
@@ -888,8 +932,49 @@ pub(super) fn sweep_seat_anchors(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// A loaded vehicle model of one clip, `anim`, with these key bones.
+    pub(in crate::vehicle) fn cart_model(anim: u16, bones: Vec<(u8, u16)>) -> impl Bundle {
+        let anims = benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: anim,
+                seq_index: 0,
+                node: bevy::animation::graph::AnimationNodeIndex::new(1),
+                looping: false,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: true,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: std::sync::Arc::new(benilla_assets::PoseSource {
+                key_bones: bones,
+                ..Default::default()
+            }),
+        };
+        (
+            anims,
+            crate::creature_anim::AnimDriver::default(),
+            AnimationPlayer::default(),
+            bevy::animation::transition::AnimationTransitions::new(),
+        )
+    }
 
     fn seat() -> VehicleSeatRec {
         VehicleSeatRec {

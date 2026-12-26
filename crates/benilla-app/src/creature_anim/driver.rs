@@ -1161,9 +1161,12 @@ fn drive_unit(
     let dead = store_dead && !keeps_seat || !dying_kits.is_empty() || dying_recompute.is_some();
     // The first qualifying anim-kit effect overrides the base pick (`0x71e400`): newest first.
     let kit_override = anim_effects.and_then(|e| e.override_anim());
-    // The clear of the last pass's re-picks (`0x73c20b`), ahead of this pass's plays, which read it gone.
-    let kit_left = std::mem::replace(&mut drv.kit_over, kit_override)
-        .is_some_and(|k| anim_effects.is_none_or(|e| !e.0.contains(&k)));
+    // A spell's clear re-picks (`0x73c20b`), ahead of this pass's plays, which read the effect gone; a
+    // kit's or the list's leaves the anim playing (`0x744cd0`, `0x744b62`).
+    let clears = anim_effects.map_or(0, |e| e.spell_clears());
+    let kit_left = std::mem::replace(&mut drv.kit_clears, clears) < clears && drv.passed;
+    // A dying kit's anim too, for a unit alive and lying in it (`0x73b717`).
+    let lies_on = std::mem::take(&mut drv.kit_lies) && !dead && !kit_left;
     // A death starts the body's stopped clock (`0x729220`).
     let frozen = frozen
         && !(dies && {
@@ -1186,6 +1189,13 @@ fn drive_unit(
     // `0x71e400`, `0x71e4e1`).
     let override_id = play::kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
     let override_raw = play::kit_override_raw(kit_override, mounted);
+    let kit_gone = play::kit_override_id(
+        anim_effects.and_then(|e| e.lingering()),
+        mounted,
+        anim_tier,
+        anims,
+        catalog,
+    );
     // Latched before the death override so an early return still consumes the edge: a unit
     // that mounts and dies in one frame must not arm Mount over Death later.
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
@@ -1669,8 +1679,9 @@ fn drive_unit(
         // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
         drv.anim_stand_state = mv.stand_state;
         // Leaving death is a re-pick event: the life change (`0x73d56a`) or the dying kit's
-        // effect leaving (`0x73c20b`).
+        // effect leaving by its spell's clear (`0x73c20b`).
         drv.pick_key = None;
+        drv.kit_lies = !store_dead;
         return;
     }
     // A swap mid-fall (`0x73e75a`) plays the old torso anim again on the rebuilt model
@@ -2584,6 +2595,20 @@ fn drive_unit(
     // re-selection: clearing the target lets `mode::run` re-pick, which is what ends a
     // turn-shuffle.
     let main = tr.get_main_animation();
+    // A unit left lying by a dying kit lies to its anim's end or the next event (`0x73ba72`).
+    let lies_on = lies_on
+        && !cut
+        && !moved
+        && !repicks.contains(&entity)
+        && !pending_recompute.contains_key(&entity);
+    if let Some((n, a)) = main
+        .filter(|_| lies_on)
+        .and_then(|n| Some((n, player.animation(n)?)))
+    {
+        if a.repeat_mode() == bevy::animation::RepeatAnimation::Forever {
+            drv.loop_window = Some((n, a.completions() + 1));
+        }
+    }
     let window = drv.loop_window.filter(|&(n, _)| main == Some(n));
     let done = |n| player.animation(n).map_or(0, |a| a.completions());
     let ends = match window {
@@ -2813,6 +2838,9 @@ fn drive_unit(
         mount_anim,
         mount_attach: mount_edge && saddled,
         kit_override: kit_override.filter(|_| !mounted),
+        kit_asked: anim_effects.and_then(|e| e.asked()).filter(|_| !mounted),
+        kit_gone,
+        lies_on,
         seat_pose,
         seat_once,
         seat_start_ended,

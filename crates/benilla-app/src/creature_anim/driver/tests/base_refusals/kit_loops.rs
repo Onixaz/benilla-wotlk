@@ -66,7 +66,7 @@ fn a_state_kit_takes_a_pose_loop_and_gives_it_back() {
         for kit in [STUN, ONE_PASS] {
             rig.insert(state_kit(kit, 0));
             stays(&mut rig, kit, "arrives");
-            rig.remove::<AnimKitEffects>();
+            rig.ends_kit();
             rig.app.update();
             stays(&mut rig, held, "leaves");
         }
@@ -100,7 +100,7 @@ fn a_re_pick_of_a_running_pose_loop_keeps_its_time() {
             rig.app.update();
             assert!(base_time(&rig) < 0.1, "{id} starts again");
             assert_eq!(rig.base(), Some(id));
-            rig.remove::<AnimKitEffects>();
+            rig.ends_kit();
             rig.app.update();
         }
     }
@@ -115,7 +115,7 @@ fn a_kits_re_pick_reaches_a_pose_loop() {
     goes_down(&mut rig, 1);
     rig.run(1300);
     rig.insert(state_kit(STUN, 0));
-    rig.remove::<AnimKitEffects>();
+    rig.ends_kit();
     rig.app.update();
     advance(&mut rig.app, 1200);
     let entity = rig.unit;
@@ -145,7 +145,7 @@ fn a_state_kit_on_the_way_down_gives_way_to_the_loop() {
             assert_eq!(rig.base(), Some(STUN));
             rig.run(ms);
             assert_eq!(rig.base(), Some(STUN));
-            rig.remove::<AnimKitEffects>();
+            rig.ends_kit();
             rig.app.update();
             stays(&mut rig, held, "after the kit");
         }
@@ -154,7 +154,7 @@ fn a_state_kit_on_the_way_down_gives_way_to_the_loop() {
         rig.insert(state_kit(STUN, 0));
         rig.stands(stand);
         stays(&mut rig, STUN, "under the kit");
-        rig.remove::<AnimKitEffects>();
+        rig.ends_kit();
         rig.app.update();
         stays(&mut rig, held, "after the kit");
     }
@@ -186,7 +186,7 @@ fn a_fresh_sitter_under_a_state_kit_sits_as_it_leaves() {
         };
         stays(&mut rig, kit, "created");
         assert_eq!(rig.drv().mode, Mode::Looping(Special::Pose(1)));
-        rig.remove::<AnimKitEffects>();
+        rig.ends_kit();
         rig.app.update();
         stays(&mut rig, SIT, "after the kit");
     }
@@ -207,7 +207,7 @@ fn a_state_kit_in_a_fall_waits_for_the_loops_end_and_leaves_at_once() {
         assert_eq!(rig.base(), Some(FALL), "airborne, so no pick");
         rig.run(700);
         stays(&mut rig, kit, "the loop's end");
-        rig.remove::<AnimKitEffects>();
+        rig.ends_kit();
         rig.app.update();
         stays(&mut rig, FALL, "after the kit");
         rig.moves(MoveFlags::empty());
@@ -226,7 +226,7 @@ fn a_state_kit_that_leaves_in_a_jump_leaves_a_fall() {
         rig.insert(jump());
         rig.run(ms);
         assert_eq!(rig.base(), Some(STUN));
-        rig.remove::<AnimKitEffects>();
+        rig.ends_kit();
         rig.app.update();
         stays(&mut rig, FALL, "after the kit");
         rig.moves(MoveFlags::empty());
@@ -262,7 +262,7 @@ fn a_swing_under_a_state_kit_gives_way_to_what_is_under_it() {
             // The kit's anim ends its passes as any other, for the pick under it (`0x73ba72`).
             let swings = matches!(rig.drv().mode, Mode::Swing { .. });
             assert_eq!(swings, ms == 100, "case {n}");
-            rig.remove::<AnimKitEffects>();
+            rig.ends_kit();
             rig.app.update();
             stays(&mut rig, under, "after the kit");
         }
@@ -280,7 +280,198 @@ fn a_seated_passenger_keeps_its_seat_under_a_state_kit() {
     rig.insert(state_kit(STUN, 0));
     rig.run(2300);
     assert_eq!(rig.base(), Some(SIT));
-    rig.remove::<AnimKitEffects>();
+    rig.ends_kit();
     rig.run(2300);
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(SIT)));
+}
+
+/// The two clears that re-pick nothing (`0x6f87da`): the kit's (`0x744bd0`) and the list's (`0x744ac0`).
+const QUIET: [fn(&mut AnimKitEffects); 2] =
+    [|e| e.clear_kit(1, None, None), |e| e.clear_list(|_| false)];
+
+impl Rig {
+    /// The state kit's effect goes by `clear`.
+    fn clears(&mut self, clear: fn(&mut AnimKitEffects)) {
+        let mut unit = self.app.world_mut().entity_mut(self.unit);
+        clear(&mut unit.get_mut::<AnimKitEffects>().unwrap());
+        assert!(unit.get::<AnimKitEffects>().unwrap().0.is_empty());
+        self.app.update();
+    }
+}
+
+/// A kit's clear (`0x744cd0`) and the list's (`0x744b62`) leave the running anim alone: it plays on to its
+/// own end, which picks what is under it (`0x73ba72`), where the spell's clear re-picks at once
+/// (`0x73c20b`).
+#[test]
+fn only_the_spells_clear_of_a_state_kit_re_picks() {
+    type Arrange = fn(&mut Rig);
+    let cases: [(&str, Arrange, u16); 7] = [
+        ("stand", |_| (), STAND),
+        (
+            "sit",
+            |rig| {
+                rig.stands(1);
+                rig.run(1300)
+            },
+            SIT,
+        ),
+        (
+            "the way down",
+            |rig| {
+                rig.stands(1);
+                rig.run(200)
+            },
+            SIT,
+        ),
+        (
+            "asleep",
+            |rig| {
+                rig.stands(3);
+                rig.run(1300)
+            },
+            100,
+        ),
+        (
+            "kneeling",
+            |rig| {
+                rig.stands(8);
+                rig.run(1300)
+            },
+            115,
+        ),
+        ("a fall", |rig| rig.moves(FAR), FALL),
+        ("a jump", |rig| rig.insert(jump()), FALL),
+    ];
+    for (what, arrange, under) in cases {
+        for kit in [STUN, ONE_PASS] {
+            for swings in [false, true] {
+                let arranged = || {
+                    let mut rig = rig();
+                    if what == "a jump" {
+                        // Its own start is ahead of the kit, which its take-off takes.
+                        rig.insert(state_kit(kit, 0));
+                        arrange(&mut rig);
+                    } else {
+                        arrange(&mut rig);
+                        rig.insert(state_kit(kit, 0));
+                    }
+                    if swings {
+                        rig.drv_mut().arm.set_display(Some(1), |_| true);
+                        rig.play(WAVE);
+                        assert!(matches!(rig.drv().mode, Mode::Swing { .. }));
+                    } else if what == "a fall" {
+                        // It waits for that loop's end.
+                        rig.run(1000);
+                    }
+                    assert_eq!(rig.base(), Some(kit), "{what}");
+                    rig
+                };
+                let told = format!("{what}, kit {kit}, swings {swings}");
+                for clear in QUIET {
+                    let mut rig = arranged();
+                    let at = base_time(&rig);
+                    rig.clears(clear);
+                    rig.run(200);
+                    assert_eq!(rig.base(), Some(kit), "{told}: it plays on");
+                    assert!(base_time(&rig) > at, "{told}: on its clock");
+                    rig.run(1300);
+                    stays(&mut rig, under, &told);
+                }
+                let mut rig = arranged();
+                rig.clears(|e| e.clear_spell(1));
+                assert_eq!(rig.base(), Some(under), "{told}: at once");
+            }
+        }
+    }
+}
+
+/// An event behind a kit's clear picks what is under its anim at once, as over any other (`0x73ac30`).
+#[test]
+fn a_re_pick_behind_a_kits_clear_ends_its_anim() {
+    for (settle, under) in [(200, SIT), (1300, SIT), (0, STAND)] {
+        let mut rig = rig();
+        if settle > 0 {
+            rig.stands(1);
+            rig.run(settle);
+        }
+        rig.insert(state_kit(STUN, 0));
+        rig.clears(QUIET[0]);
+        rig.run(100);
+        assert_eq!(rig.base(), Some(STUN));
+        rig.packet(ALWAYS, ());
+        rig.app.update();
+        assert_eq!(rig.base(), Some(under), "settle {settle}");
+    }
+}
+
+/// An older effect under the one a kit's clear dropped takes the base at the next pick alone, and a
+/// spell's clear of the older one re-picks too (`0x73c1e7`).
+#[test]
+fn a_kits_clear_over_an_older_effect_waits_for_the_next_pick() {
+    let mut rig = rig();
+    let mut older = state_kit(OTHER, 0).0.remove(0);
+    (older.spell_id, older.kit_id) = (2, 2);
+    let newest = state_kit(STUN, 0).0.remove(0);
+    rig.insert(AnimKitEffects::of(vec![newest, older]));
+    assert_eq!(rig.base(), Some(STUN));
+    let mut effects = rig
+        .app
+        .world_mut()
+        .get_mut::<AnimKitEffects>(rig.unit)
+        .unwrap();
+    effects.clear_kit(1, None, None);
+    rig.app.update();
+    rig.run(200);
+    assert_eq!(rig.base(), Some(STUN), "it plays on");
+    rig.run(1300);
+    assert_eq!(
+        rig.base(),
+        Some(OTHER),
+        "its end picks through the older one"
+    );
+    // The older one's spell cleared under the newer re-picks: a swing's Stun is cut and picked again.
+    let mut rig = Rig::with_clips(&[(STUN, 1.0, true), (OTHER, 1.0, true)]);
+    rig.insert(AnimKitEffects::of(vec![newest, older]));
+    rig.drv_mut().arm.set_display(Some(1), |_| true);
+    rig.play(WAVE);
+    assert!(matches!(rig.drv().mode, Mode::Swing { .. }));
+    let mut effects = rig
+        .app
+        .world_mut()
+        .get_mut::<AnimKitEffects>(rig.unit)
+        .unwrap();
+    effects.clear_spell(2);
+    rig.app.update();
+    assert_eq!((rig.base(), rig.drv().mode), (Some(STUN), Mode::Gait));
+}
+
+/// A living unit a dying kit laid down gets up as its spell is cleared (`0x73c20b`), and past a kit's or
+/// the list's clear at its anim's end, dead no more (`0x73b9e3`), or at the next event.
+#[test]
+fn a_unit_a_dying_kit_laid_down_lies_on_past_a_quiet_clear() {
+    let laid = || {
+        let mut rig = rig();
+        rig.insert(state_kit(DEAD, 0));
+        rig.run(1300);
+        assert_eq!(rig.base(), Some(DEAD));
+        rig
+    };
+    for clear in QUIET {
+        let mut rig = laid();
+        rig.clears(clear);
+        rig.run(2300);
+        assert_eq!(rig.base(), Some(DEAD), "it lies on");
+        rig.run(900);
+        assert_eq!(rig.base(), Some(STAND), "to its end");
+        let mut rig = laid();
+        rig.clears(clear);
+        rig.packet(ALWAYS, ());
+        rig.app.update();
+        rig.app.update();
+        assert_eq!(rig.base(), Some(STAND), "an event");
+    }
+    let mut rig = laid();
+    rig.clears(|e| e.clear_spell(1));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(STAND), "the spell's clear");
 }

@@ -40,6 +40,13 @@ pub(super) struct Frame<'a> {
     pub(super) mount_attach: bool,
     /// The first qualifying anim-kit effect, which replaces the base pick (`0x71e400`).
     pub(super) kit_override: Option<AnimKitEffect>,
+    /// That effect at the last kit play or spell's clear, the two that re-pick (`0x73b34b`,
+    /// `0x73c20b`).
+    pub(super) kit_asked: Option<AnimKitEffect>,
+    /// The anim of an effect gone with no re-pick, which plays on (`0x744cd0`, `0x744b62`).
+    pub(super) kit_gone: Option<u16>,
+    /// A living unit lies on in the anim of such an effect, which no event has cut.
+    pub(super) lies_on: bool,
     /// A passenger's seat anim (`0x747b20`), pinned as the mounted rider's Mount is.
     pub(super) seat_pose: Option<u16>,
     /// That anim is a start or an exit's end, played once.
@@ -145,8 +152,8 @@ pub(crate) struct PickKey {
     /// Written silently (`0x724acf`), but only by an aura whose state kit re-picks as it plays and as
     /// it ends (`0x73b34b`, `0x73c20b`).
     mount_anim: u16,
-    /// The first qualifying anim-kit effect: the kit play re-picks (`0x73b34b`), as does the
-    /// spell's clear of one (`0x73c20b`).
+    /// The first qualifying anim-kit effect at the last kit play (`0x73b34b`) or spell's clear
+    /// (`0x73c20b`): the kit's (`0x744cd0`) and the list's (`0x744b62`) re-pick nothing (`0x6f87da`).
     kit: Option<(u32, u16, u32)>,
     /// The passenger's seat state: its set re-picks a live passenger (`0x748e58`).
     seat_pose: Option<u16>,
@@ -183,9 +190,7 @@ impl PickKey {
             loot_flag: f.loot_flag,
             mounted: f.mounted,
             mount_anim: f.mount_anim,
-            kit: f
-                .kit_override
-                .map(|k| (k.spell_id, k.anim.anim_id, k.flags)),
+            kit: f.kit_asked.map(|k| (k.spell_id, k.anim.anim_id, k.flags)),
             seat_pose: f.seat_pose,
             seat_once: f.seat_once,
             seat_upper: f.seat_upper.map(|(id, _)| id),
@@ -433,6 +438,9 @@ pub(super) fn run(
         mount_anim,
         mount_attach,
         kit_override,
+        kit_asked: _,
+        kit_gone,
+        lies_on,
         seat_pose,
         seat_once,
         seat_start_ended,
@@ -514,7 +522,7 @@ pub(super) fn run(
     let key = PickKey::of(&f, drv, player);
     // An end is the event, not the play after it.
     let precast_on = f.precast && f.cast_hold.is_some();
-    let prev_key = drv.pick_key.map(|p| PickKey {
+    let prev_key = drv.pick_key.or(lies_on.then_some(key)).map(|p| PickKey {
         cast: if precast_on { key.cast } else { p.cast },
         cast_start: if precast_on {
             key.cast_start
@@ -714,6 +722,14 @@ pub(super) fn run(
         drv.mode = Mode::Gait;
         drv.gait = None;
     }
+    // Whether the base's one-shot `id` is over: an anim left by a cleared effect plays to its own end or
+    // the next re-pick (`0x73ba72`).
+    let over = |drv: &AnimDriver, tr: &AnimationTransitions, player: &AnimationPlayer, id: u16| {
+        match kit_gone.filter(|&k| base_id(drv, tr, anims) == Some(k)) {
+            Some(k) => event || oneshot_finished(player, anims, k, catalog),
+            None => oneshot_finished(player, anims, base(id), catalog),
+        }
+    };
     match drv.mode {
         Mode::Entering(select::Special::Jump) | Mode::Looping(select::Special::Jump)
             if no_landing && special.is_none() =>
@@ -731,7 +747,7 @@ pub(super) fn run(
             let swim_relatch_hold = sp == select::Special::Jump
                 && special.is_none()
                 && mv.flags.intersects(move_flags::SWIMMING)
-                && !oneshot_finished(player, anims, base(sp.enter()), catalog);
+                && !over(drv, tr, player, sp.enter());
             if swim_relatch_hold {
                 // Hold: the kick keeps playing; the gait recompute waits at its end.
             } else if special != Some(sp) {
@@ -752,7 +768,7 @@ pub(super) fn run(
                     override_raw,
                     past_landing,
                 );
-            } else if oneshot_finished(player, anims, base(sp.enter()), catalog) {
+            } else if over(drv, tr, player, sp.enter()) {
                 play_requested(
                     drv,
                     tr,
@@ -848,7 +864,7 @@ pub(super) fn run(
                 // direction or gravity-off flag change re-picks, other changes keep the clip.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
-            } else if oneshot_finished(player, anims, base(id), catalog) {
+            } else if over(drv, tr, player, id) {
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             }

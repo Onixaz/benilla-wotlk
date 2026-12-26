@@ -254,6 +254,11 @@ impl Rig {
         self.app.world_mut().entity_mut(self.unit).remove::<B>();
     }
 
+    /// The state kit's spell is cleared (`0x743b40`).
+    fn ends_kit(&mut self) {
+        end_kit(&mut self.app, self.unit);
+    }
+
     /// The model goes, and [`Rig::load`] brings it back.
     fn unload(&mut self) {
         self.remove::<AnimDriver>();
@@ -517,7 +522,7 @@ fn the_lock_tests_the_id_asked_for_not_the_one_the_override_plays() {
     for (asked, over, want) in [(BIRTH, WAVE, WAVE), (WAVE, BIRTH, KNOCKDOWN)] {
         let mut rig = Rig::new();
         rig.play(KNOCKDOWN);
-        rig.insert(AnimKitEffects(vec![anim_kit_effect(over, state)]));
+        rig.insert(AnimKitEffects::of(vec![anim_kit_effect(over, state)]));
         assert_eq!(rig.base(), Some(KNOCKDOWN), "the pick is refused");
         rig.play(asked);
         assert_eq!(rig.base(), Some(want), "{asked} played as {over}");
@@ -2951,7 +2956,7 @@ fn a_torsos_end_under_a_state_kit_plays_the_kits_anim() {
         assert_eq!((rig.base(), rig.torso()), (Some(14), Some(14)));
     }
     rig.moves(MoveFlags::empty());
-    rig.remove::<AnimKitEffects>();
+    rig.ends_kit();
     rig.app.update();
     rig.app.update();
     assert_eq!((rig.base(), rig.torso()), (Some(STAND), Some(14)));
@@ -3033,7 +3038,7 @@ fn a_swing_parks_behind_what_the_torso_plays_first() {
     rig.play(CAST);
     rig.end_torso();
     rig.moves(MoveFlags::empty());
-    rig.remove::<AnimKitEffects>();
+    rig.ends_kit();
     rig.app.update();
     rig.app.update();
     assert_eq!((rig.base(), rig.torso()), (Some(STAND), Some(14)));
@@ -3068,7 +3073,7 @@ fn a_swing_parks_behind_what_the_torso_plays_first() {
         }
         // The effect's end re-picks, which parks it over the kit's anim again (`0x71e124`); that
         // anim's own end plays it (`0x7387af`).
-        rig.remove::<AnimKitEffects>();
+        rig.ends_kit();
         rig.app.update();
         assert_eq!(rig.base(), Some(57));
         assert_eq!(rig.drv().deferred, Some(MELEE));
@@ -3420,7 +3425,7 @@ fn a_gone_state_kits_loop_ends_at_its_passes() {
     rig.insert(state_kit(14, 0));
     rig.play(CHEER);
     assert_eq!(rig.base(), Some(14));
-    rig.remove::<AnimKitEffects>();
+    rig.ends_kit();
     rig.run(1500);
     assert_eq!(rig.base(), Some(STAND));
 }
