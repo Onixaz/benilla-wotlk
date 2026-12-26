@@ -1365,6 +1365,35 @@ fn a_landing_says_itself_whether_it_is_loud() {
             (none, true, Some(39)),
             (fwd, false, None),
             (none, false, None),
+/// A new model of a unit that landed plays no landing of its old one's (`0x73e410`, `0x73e806`), at rest
+/// or on the move, and takes its own first one.
+#[test]
+fn a_new_model_plays_no_landing_again() {
+    for kind in BODIES {
+        for (flags, gait, id) in [(MoveFlags::empty(), 0, 39), (move_flags::FORWARD, 5, 187)] {
+            let (mut app, host, anim) = fighter(kind);
+            jumps(&mut app, host, flags);
+            lands(&mut app, host, flags, None);
+            assert_eq!(landing(&app, anim), Some(id), "{kind:?}");
+            for _ in 0..2 {
+                app.world_mut().entity_mut(anim).insert((
+                    AnimDriver::default(),
+                    AnimationPlayer::default(),
+                    AnimationTransitions::new(),
+                ));
+                for pass in 0..4 {
+                    app.update();
+                    assert_eq!(landing(&app, anim), None, "{kind:?} {id} pass {pass}");
+                }
+                assert_eq!(gait_of(&app, anim), Some(gait), "{kind:?}");
+            }
+            jumps(&mut app, host, flags);
+            lands(&mut app, host, flags, None);
+            assert_eq!(landing(&app, anim), Some(id), "{kind:?}: its own");
+        }
+    }
+}
+
         ] {
             let (mut app, host, anim) = fighter(kind);
             moves(&mut app, host, flags, 7.0);

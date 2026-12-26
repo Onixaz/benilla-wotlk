@@ -264,8 +264,8 @@ impl MovesSeen {
             .filter(|l| self.seeded && l.stamp != self.landing)
     }
 
-    /// Takes the stamps, the landing and the path walk of this pass; whether they hold a new event,
-    /// `quiet` the landing's own re-pick.
+    /// Takes the stamps, the landing and the path walk of this pass, a new model's first one too, whose
+    /// display change plays no landing (`0x73e410`); whether they hold a new event, `quiet` the landing's own.
     pub(super) fn take(
         &mut self,
         cues: (u64, u64),

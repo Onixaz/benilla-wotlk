@@ -1260,7 +1260,7 @@ fn drive_unit(
     let quiet = landed.is_some_and(|l| l.repicks) && !exiting && !drv.fall_loud;
     let mut moved = drv
         .moves
-        .take((move_event, monster_move), landed, quiet, mv.path);
+        .take((move_event, monster_move), found.landed, quiet, mv.path);
     // A halt's last event picks with the forward or backward move still set (`0x6e9a3a`, ahead of
     // `0x6e9a43`); any later event reads the halted word.
     if moved {
