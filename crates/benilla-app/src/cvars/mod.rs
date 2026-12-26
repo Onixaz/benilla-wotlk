@@ -1369,6 +1369,19 @@ mod tests {
             camera_opts.pivot && camera_opts.water_collision,
             "the binary registers cameraPivot and cameraWaterCollision both \"1\""
         );
+        assert_eq!(
+            d["cameraHeightIgnoreStandState"] != 0.0,
+            camera_opts.ignore_stand_state
+        );
+        assert_eq!(
+            d["cameraSurfaceFinalPitch"],
+            camera_opts.surface_final_pitch
+        );
+        assert_eq!(
+            d["cameraSubmergeFinalPitch"],
+            camera_opts.submerge_final_pitch
+        );
+        assert_eq!(d["cameraPitchSmoothSpeed"], camera_opts.pitch_smooth_speed);
         assert_eq!(d["cameraTerrainTilt"] != 0.0, camera_opts.terrain_tilt);
         assert!(
             !camera_opts.terrain_tilt,
@@ -1652,6 +1665,24 @@ mod tests {
         apply(&mut app, "cameraDistanceMaxFactor", "1");
         apply(&mut app, "cameraDistanceMax", "60");
         assert_eq!(res::<ZoomLimit>(&app).max, 25.0);
+        // A dive's settings and what their validators refuse.
+        let dive = |app: &App| {
+            let o = res::<crate::player::camera_dynamics::CameraOptions>(app);
+            [
+                o.submerge_final_pitch,
+                o.surface_final_pitch,
+                o.pitch_smooth_speed,
+            ]
+        };
+        for (value, taken) in [("89", 89.0), ("90", 89.0), ("-90", 89.0), ("nan", 89.0)] {
+            apply(&mut app, "cameraSubmergeFinalPitch", value);
+            apply(&mut app, "cameraSurfaceFinalPitch", value);
+            assert_eq!(dive(&app)[..2], [taken; 2], "{value}");
+        }
+        for (value, taken) in [("90", 90.0), ("0", 90.0), ("361", 90.0)] {
+            apply(&mut app, "cameraPitchSmoothSpeed", value);
+            assert_eq!(dive(&app)[2], taken, "{value}");
+        }
         apply(&mut app, "autoLootDefault", "1");
         assert!(res::<LootConfig>(&app).auto_loot);
         apply(&mut app, "showLootSpam", "0");

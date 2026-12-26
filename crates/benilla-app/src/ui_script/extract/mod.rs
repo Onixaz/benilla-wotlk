@@ -3004,7 +3004,6 @@ mod extract_gate_tests {
                 remote: Some(crate::player::RemoteView {
                     entity,
                     feet: Vec3::ZERO,
-                    pivot_height: 0.0,
                     facing: yaw,
                 }),
                 ..Default::default()

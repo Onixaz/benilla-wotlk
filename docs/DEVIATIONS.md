@@ -729,3 +729,14 @@ means and records the difference here.
   (`0x77f0b0`), which the tab target, the nameplates and the chat bubbles ask, says yes for as long
   as it lives.
 - **benilla:** neither draws it nor counts it as drawn, indoors as outdoors.
+
+### Camera: a flying mount's height marker
+
+- **12340:** Over a rider on a mount that may fly, the camera is raised by the height of the mount
+  model's `$CFM` event (`0x600b42`, added at `0x604796`). The camera's update sets that height to
+  zero every time (`0x600a29`) and reads it again only while the bit that says it was read is clear
+  (`0x600b1f`), which it is after the camera's target is set anew (`0x606948`). So it holds for one
+  update each time. The camera's height eases towards it for that long, and rises by about 0.01 yd
+  for two frames, about twice a second while the unit moves.
+- **benilla:** leaves the raise out, so the camera stays at the height it has in 12340 between those
+  frames.

@@ -172,6 +172,19 @@ impl SmoothChannel {
         Armed::Started
     }
 
+    /// Starts the tween over from `live`, to the same target in `duration` seconds, under the memo of
+    /// the last request, so arming that target again is still a repeat (`0x60772c`-`0x60774c`).
+    pub(super) fn restart(&mut self, live: f32, duration: f32) {
+        self.live = live;
+        self.from = live;
+        self.flight = Some(Flight {
+            elapsed: 0.0,
+            delay: 0.0,
+            duration,
+            memo: self.flight.map_or((0.0, 1.0), |f| f.memo),
+        });
+    }
+
     /// Steps the tween and returns the live value.
     pub(super) fn advance(&mut self, dt: f32) -> f32 {
         if let Some(f) = self.flight.as_mut() {
