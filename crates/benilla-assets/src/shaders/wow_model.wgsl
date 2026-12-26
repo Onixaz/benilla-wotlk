@@ -1020,6 +1020,14 @@ fn fragment(in: WowVsOut) -> WowFragOut {
                 vec3<f32>(1.0),
             );
         }
+        if (m.tint.w > 1.5 && m.wmo_unified.w < 0.5) {
+            // A classic TRANS batch: each pass's weight is the pixel shader's alpha, the effect's
+            // texel alpha (`base.a`) times MOCV.a, and the batch draws opaque, so where the texel is
+            // clear the baked pass alone shows. `lit_rgb` is weighted by MOCV.a alone.
+            let baked_pass = tex_rgb * m.tint.rgb * vc;
+            lit_rgb = mix(baked_pass, lit_rgb, base.a);
+            baked = baked_pass * (1.0 - trans_a * base.a);
+        }
     }
 #endif
     // The unlit path: an M2's is `wow_m2_unlit`; a WMO keeps the plain modulate.
@@ -1058,7 +1066,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         if (m.tint.w > 1.5) {
             // Each pass writes its own clamped colour; the blend sums them.
             two_pass = true;
-            trans_w = mocv.a;
+            // The passes are weighted by the pixel shader's alpha: `MapObjDiffuse` the texel's
+            // times MOCV.a, the Opaque family MOCV.a alone (its texel alpha is 1), Composite its
+            // layers' lerp. The batch draws opaque, so a clear texel shows the ambient pass alone.
+            trans_w = mocv.a * base.a;
             pass_lit = clamp(
                 2.0 * tex_u * select(v_lit, v_unlit, is_emissive),
                 vec3<f32>(0.0),

@@ -326,6 +326,11 @@ pub struct ShadowRule {
     pub moves: bool,
     /// The model's authored bounding-sphere radius, before the placement's scale.
     pub radius: f32,
+    /// It casts cut by its texture's alpha key though it draws opaque: a WMO TRANS batch of an
+    /// alpha-key material. The map-object caster (`0x7ab760`) draws every batch of a casting group
+    /// and keys its alpha reference on the MOMT blend alone (`0x7ab96f`), not on the TRANS draw's
+    /// two passes. Never on M2.
+    pub cutout: bool,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each

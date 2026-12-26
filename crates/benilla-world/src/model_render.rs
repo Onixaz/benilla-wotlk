@@ -311,7 +311,8 @@ pub fn model_material(
                     // alpha-tests: 224/255 on the unfaded alpha; an Opaque source has no test), 12
                     // env map, 13 sky depth, 15 opaque fade (a faded single-stage Opaque batch
                     // takes its alpha from the primary colour alone, `0x836600`), 16-18 takes no
-                    // shadow map, never casts, always casts ([`shadow_markers`]).
+                    // shadow map, never casts, always casts, 19 cut as a caster though opaque
+                    // ([`shadow_markers`]).
                     marker_word(
                         shadow
                             | u32::from(
@@ -465,6 +466,11 @@ pub(crate) const UNSHADED_MARKER: u32 = 1 << 16;
 pub(crate) const NEVER_CASTS_MARKER: u32 = 1 << 17;
 pub(crate) const ALWAYS_CASTS_MARKER: u32 = 1 << 18;
 
+/// `clutter_fade.z` marker bit 19: the batch is cut in the shadow maps though it draws opaque
+/// ([`benilla_formats::ShadowRule::cutout`]), a `WowModelKey` axis that gives its caster pipeline
+/// the fragment stage.
+pub(crate) const CASTER_CUTOUT_MARKER: u32 = 1 << 19;
+
 /// The `clutter_fade.z` word as the material holds it: exact in an `f32` up to bit 23.
 pub(crate) fn marker_word(bits: u32) -> f32 {
     debug_assert!(bits < 1 << 24);
@@ -477,6 +483,7 @@ pub(crate) fn marker_word(bits: u32) -> f32 {
 /// (`0x873d0d`).
 fn shadow_markers(rule: benilla_formats::ShadowRule) -> u32 {
     (u32::from(rule.unshaded) * UNSHADED_MARKER)
+        | (u32::from(rule.cutout) * CASTER_CUTOUT_MARKER)
         | match rule.cast {
             benilla_formats::ShadowCast::ByBlend => 0,
             benilla_formats::ShadowCast::Never => NEVER_CASTS_MARKER,
@@ -1943,6 +1950,81 @@ mod tests {
         assert!(shader.contains(&format!(
             "if (!is_emissive && (u32(m.clutter_fade.z) & {UNSHADED_MARKER}u) == 0u) {{"
         )));
+    }
+
+    /// A WMO TRANS batch of an alpha-key material draws opaque but casts cut by its key (the
+    /// map-object caster keys each batch on its MOMT blend, `0x7ab96f`): its material carries
+    /// marker bit 19, its pipeline key differs from the plain opaque one's (the caster's fragment
+    /// stage), and the caster shader tests the bit.
+    #[test]
+    fn an_opaque_batch_cut_as_a_caster_carries_its_marker() {
+        use super::{ModelBlend, ShadeSel, CASTER_CUTOUT_MARKER};
+        use benilla_assets::materials::WowModelKey;
+        use benilla_formats::ShadowRule;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("caster-cutout-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = materials_with_own_ids();
+        let mut built = |cutout: bool| {
+            let h = super::model_material(
+                &mut cache,
+                &mut materials,
+                None,
+                ModelBlend::Opaque,
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                FogPolicy::Scene,
+                false,
+                ShadowRule {
+                    cutout,
+                    ..Default::default()
+                },
+                ShadeSel::Lit,
+                0,
+                None,
+                None,
+                Some(benilla_formats::WmoBatchClass::Trans),
+                None,
+                false,
+                Some([0, 0, 0]),
+                false,
+                &light,
+                None,
+                None,
+                1.0,
+            );
+            super::lazy::with_material(&materials, h.id(), |m| {
+                (
+                    m.extension.clutter_fade.z as u32 & CASTER_CUTOUT_MARKER != 0,
+                    WowModelKey::from(m),
+                )
+            })
+            .expect("built")
+        };
+        let (cut, cut_key) = built(true);
+        let (plain, plain_key) = built(false);
+        assert!(cut && !plain, "only the caster cutout carries bit 19");
+        assert!(
+            cut_key != plain_key,
+            "the caster cutout is a pipeline key axis"
+        );
+        assert_eq!(CASTER_CUTOUT_MARKER, 524288);
+        let shader = include_str!("../../benilla-assets/src/shaders/wow_model_shadow.wgsl");
+        assert!(shader.contains("const CASTER_CUTOUT: u32 = 524288u;"));
+        assert!(shader.contains("let cutout = (markers & (1024u | CASTER_CUTOUT)) != 0u"));
     }
 
     /// Only a single-stage `ModelBlend::Opaque` fade twin carries the marker (`0x836600`): a steady
