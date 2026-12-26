@@ -3931,6 +3931,8 @@ pub(crate) mod tests {
         world.init_resource::<CameraInteriorClaim>();
         world.init_resource::<crate::wmo_portal::ExteriorWindows>();
         world.init_resource::<crate::wmo_portal::SortPortalView>();
+        world.init_resource::<crate::wmo_portal::ScenePortalViews>();
+        world.init_resource::<crate::occlusion::OcclusionQueries>();
         world.init_resource::<Messages<AssetEvent<WmoModel>>>();
         let handle = world
             .resource_mut::<Assets<WmoModel>>()

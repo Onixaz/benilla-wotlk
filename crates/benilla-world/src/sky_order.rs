@@ -33,7 +33,10 @@ pub(crate) fn sky_pipeline_state(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// Stars, the sky pass's first draw: the ladder's lowest rung.
+/// The portal lists ([`crate::portal_paint`]), drawn ahead of the sky they cover (`0x79ac78`
+/// before `0x79acbc`): the ladder's lowest rung.
+pub(crate) const PORTAL_PAINT_BIAS: f32 = -1.2e6;
+/// Stars, the sky pass's first draw.
 pub(crate) const STARS_BIAS: f32 = -1.0e6;
 /// The WMO skybox ([`crate::skybox`]), which replaces this ladder while it draws: an ordinary
 /// blended M2, so its camera-anchored batches need a rung under every world transparent (the
@@ -137,6 +140,7 @@ impl Rung {
 /// view-z spread, except in the narrow windows (the decal band, the foam, the drift cloud), which
 /// are checked against their neighbours.
 const _: () = {
+    assert!(STARS_BIAS - PORTAL_PAINT_BIAS > 1.0e4);
     assert!(SUN_DISC_BIAS - STARS_BIAS > 1.0e4);
     assert!(WHITE_MOON_BIAS > SUN_DISC_BIAS && MOON02_BIAS > WHITE_MOON_BIAS);
     assert!(CLOUDS_BIAS - MOON02_BIAS > 1.0e4);

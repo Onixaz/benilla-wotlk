@@ -173,11 +173,13 @@ pub(super) fn setup_cloud_layer(
 }
 
 /// Hides the dome with the rest of the sky: under a skybox past weight 0.99, as the sky render
-/// skips all six sky elements on one flag, and while submerged, as the scene skips the sky render.
+/// skips all six sky elements on one flag, and while submerged or in a room with no exterior portal
+/// view, as the scene skips the sky render.
 pub(super) fn apply_cloud_visibility(
     debug: Res<DebugState>,
     skybox: Res<crate::skybox::SkyboxWeight>,
     underwater: Res<crate::liquid::Underwater>,
+    portals: Res<crate::wmo_portal::ScenePortalViews>,
     // The cloud dome alone, never the sky dome or a sun, moon or star sprite beside it.
     mut dome: Query<
         &mut Visibility,
@@ -189,13 +191,15 @@ pub(super) fn apply_cloud_visibility(
     >,
 ) {
     if let Ok(mut vis) = dome.single_mut() {
-        let want =
-            if debug.lighting.disable_sky_dome || skybox.replaces_celestial() || underwater.0.any()
-            {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            };
+        let want = if debug.lighting.disable_sky_dome
+            || skybox.replaces_celestial()
+            || underwater.0.any()
+            || !portals.sky()
+        {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
         if *vis != want {
             *vis = want;
         }

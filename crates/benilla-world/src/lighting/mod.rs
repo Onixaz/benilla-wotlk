@@ -237,7 +237,11 @@ impl Plugin for LightingPlugin {
             .add_systems(Startup, setup_lighting.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (update_time_lighting, apply_sky_backdrop)
+                (
+                    update_time_lighting,
+                    // The clear keys on the frame's portal views.
+                    apply_sky_backdrop.after(crate::wmo_portal::WmoPvsSet),
+                )
                     .chain()
                     .in_set(LightingResolveSet)
                     // The storm blend reads the last weather update's densities: 12340's day and
@@ -319,6 +323,7 @@ mod ordering_tests {
                 "the celestial follows: PostUpdate, BillboardPlace",
             ),
             ("weather/precip/mod.rs", "push_precip: PostUpdate"),
+            ("portal_paint.rs", "paint_portal_views: PostUpdate"),
             (
                 "ext_shadow.rs",
                 "aim_shadow_light, place_cascades: PostUpdate",

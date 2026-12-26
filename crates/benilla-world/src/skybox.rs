@@ -746,6 +746,7 @@ fn animate_skyboxes(
     time: Res<Time>,
     clock: Res<crate::lighting::GameClock>,
     underwater: Res<crate::liquid::Underwater>,
+    portals: Res<crate::wmo_portal::ScenePortalViews>,
     want: Res<CameraSkybox>,
     mut scene: ResMut<SkyScene>,
     mut models: ResMut<SkyModels>,
@@ -765,8 +766,9 @@ fn animate_skyboxes(
     >,
     mut commands: Commands,
 ) {
-    // The sky render, and its scene clock, stop under liquid (`0x7f09b0`).
-    let rendering = !underwater.0.any();
+    // The sky render, and its scene clock, stop under liquid and in a room with no exterior portal
+    // view (`0x7f09b0` at `0x79acbc`, skipped from `0x79ac4c`).
+    let rendering = !underwater.0.any() && portals.sky();
     if rendering && !crate::dev_state::deterministic_run() {
         scene.now += f64::from(time.delta_secs());
     }
