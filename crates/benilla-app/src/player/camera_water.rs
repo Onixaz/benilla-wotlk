@@ -12,6 +12,10 @@
 //! Untraced: whether the followed unit's z is swept or pinned entering the submerge band (the
 //! mover's liquid update); ours is pinned.
 
+use super::camera_channel::{Arm, SmoothChannel};
+use super::camera_dynamics::CameraOptions;
+use super::view_subject::Target;
+
 /// The least the pivot stays over the feet, and the least it stays under the surface over a submerged
 /// unit where the first leaves room for it.
 const REST: f32 = 5.0 / 6.0;
@@ -132,10 +136,76 @@ pub(super) fn pivot_height(
     (c.floor + reach).max(least).max(c.floor).min(c.cap)
 }
 
+/// The turn of the camera to a set pitch as the followed unit dives or comes up (`0x607400`-`0x60748c`).
+#[derive(Default)]
+pub(super) struct DiveTilt {
+    channel: SmoothChannel,
+    target: Target,
+    /// The last frame's band, none after a target set anew.
+    seen: Option<WaterBand>,
+}
+
+impl DiveTilt {
+    /// This frame's target. One set anew has its bits made for where it is now (`0x6066e0` ->
+    /// `0x604e00` -> `0x605394`), so that the way there is no crossing. A turn that runs goes on.
+    ///
+    /// The point of a seat entered without a motion moves after that, and so can turn the camera (in
+    /// `0x74cf30`, `0x6066e0` comes before `0x75aac0`).
+    pub(super) fn follow(&mut self, target: Target) {
+        let kept = Target {
+            moved: false,
+            ..target
+        };
+        if target.moved || kept != self.target {
+            self.seen = None;
+        }
+        self.target = kept;
+    }
+
+    /// One frame: the camera's `pitch` (up-positive) as it turns. A crossing from one band into the
+    /// other starts a turn, at once while `looking`, else at `cameraPitchSmoothSpeed`; going in or out
+    /// of the liquid itself starts none. A pitch that something else has moved ends the turn.
+    pub(super) fn advance(
+        &mut self,
+        band: WaterBand,
+        looking: bool,
+        options: &CameraOptions,
+        pitch: f32,
+        dt: f32,
+    ) -> f32 {
+        let before = self.seen.replace(band);
+        let down = match (before, band) {
+            _ if !options.water_collision => 0.0,
+            (Some(WaterBand::Submerged), WaterBand::Surface) => options.surface_final_pitch,
+            (Some(WaterBand::Surface), WaterBand::Submerged) => options.submerge_final_pitch,
+            _ => 0.0,
+        };
+        if pitch != self.channel.live() {
+            self.channel.snap(pitch);
+        }
+        if down != 0.0 {
+            let target = -down.to_radians();
+            if looking {
+                self.channel.snap(target);
+            } else {
+                let rate = options.pitch_smooth_speed.to_radians();
+                self.channel.arm(&Arm::at(target, rate));
+            }
+        }
+        self.channel.advance(dt)
+    }
+
+    /// Ends a running turn where it is, as the start of a mouse-look does (`0x602046`-`0x60205d`).
+    pub(super) fn stop(&mut self) {
+        self.channel.snap(self.channel.live());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::player::camera_channel::assert_bounded_step;
+    use bevy::prelude::{default, Entity};
 
     /// A human male's swim framing pivot (`cam+0x124`, off the model's Stand and Swim sequence
     /// boxes) and surface swim depth (`0.75 · CollisionHeight`, `h = 2.0309999`).
@@ -270,6 +340,163 @@ mod tests {
             let open = ceiling.map(|y: f32| (y - c.floor) / r);
             let got = pivot_height(&c, r, open, body);
             assert!((got - want).abs() < 1e-5, "{live}, {ceiling:?}: {got}");
+        }
+    }
+
+    /// Where the camera's pitch goes over `bands`, a quarter of a second in each, from 30 degrees
+    /// down.
+    fn turned(
+        bands: &[(Option<Entity>, WaterBand)],
+        looking: bool,
+        options: &CameraOptions,
+    ) -> f32 {
+        let mut tilt = DiveTilt::default();
+        let mut pitch = -30_f32.to_radians();
+        for &(followed, band) in bands {
+            tilt.follow(Target {
+                unit: followed,
+                ..default()
+            });
+            for _ in 0..15 {
+                pitch = tilt.advance(band, looking, options, pitch, 1.0 / 60.0);
+            }
+        }
+        -pitch.to_degrees()
+    }
+
+    /// Diving turns the camera to `cameraSubmergeFinalPitch` and coming up to
+    /// `cameraSurfaceFinalPitch`, for whichever unit it follows; nothing else does.
+    #[test]
+    fn a_dive_and_a_rise_turn_the_camera() {
+        use WaterBand::{Clear, Submerged, Surface};
+        let options = CameraOptions {
+            submerge_final_pitch: 7.0,
+            surface_final_pitch: 3.0,
+            ..default()
+        };
+        let other = Some(Entity::from_raw_u32(7).expect("an entity"));
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-3, "{got}, not {want}");
+        for who in [None, other] {
+            let go = |bands: &[WaterBand]| -> Vec<_> { bands.iter().map(|&b| (who, b)).collect() };
+            let dive = go(&[Surface, Submerged, Submerged, Submerged]);
+            near(turned(&dive, false, &options), 7.0);
+            let rise = go(&[Submerged, Surface, Surface, Surface]);
+            near(turned(&rise, false, &options), 3.0);
+            // Into the water and out of it, and staying in it.
+            for still in [
+                go(&[Clear, Submerged, Clear, Surface, Clear]),
+                go(&[Surface, Surface]),
+                go(&[Submerged, Submerged]),
+            ] {
+                near(turned(&still, false, &options), 30.0);
+            }
+        }
+        // The view jumps from a swimmer to a diver.
+        let jump = [(None, Surface), (other, Submerged), (None, Surface)];
+        near(turned(&jump, false, &options), 30.0);
+        let off = CameraOptions {
+            water_collision: false,
+            ..options
+        };
+        let zero = CameraOptions {
+            submerge_final_pitch: 0.0,
+            ..options
+        };
+        for options in [off, zero] {
+            let dive = [(None, Surface), (None, Submerged)];
+            near(turned(&dive, false, &options), 30.0);
+        }
+    }
+
+    /// A target set anew starts from where it is (`0x605394`): no teleport or other seat turns the
+    /// camera. A seat's own point that crosses in the frame after the step does, as the next real
+    /// crossing does, and a turn that runs goes on.
+    #[test]
+    fn a_target_set_anew_starts_no_turn_and_ends_none() {
+        use WaterBand::{Submerged, Surface};
+        let options = CameraOptions::default();
+        let from = -30_f32.to_radians();
+        let five = -5_f32.to_radians();
+        let dt = 1.0 / 60.0;
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-5, "{got}, not {want}");
+        let body = Target::default();
+        let moved = Target {
+            moved: true,
+            ..body
+        };
+        let seated = Target {
+            seat: Some((7, 0, 3)),
+            ..body
+        };
+        let run = |tilt: &mut DiveTilt, frames: &[(Target, WaterBand)], mut pitch: f32| {
+            for &(target, band) in frames {
+                tilt.follow(target);
+                pitch = tilt.advance(band, false, &options, pitch, dt);
+            }
+            pitch
+        };
+        for (old, new) in [(Surface, Submerged), (Submerged, Surface)] {
+            for (ways, want) in [
+                // The new place there at once.
+                ([(moved, new), (body, new), (body, new), (body, new)], from),
+                ([(seated, new); 4], from),
+                // The point a frame after the step, into the seat and out of it.
+                (
+                    [(seated, old), (seated, new), (seated, new), (seated, new)],
+                    five,
+                ),
+                (
+                    [(seated, old), (seated, old), (body, old), (body, new)],
+                    five,
+                ),
+            ] {
+                let mut tilt = DiveTilt::default();
+                let pitch = run(&mut tilt, &[(body, old); 4], from);
+                let pitch = run(&mut tilt, &ways, pitch);
+                let last = ways[3].0;
+                near(run(&mut tilt, &[(last, new); 60], pitch), want);
+                // It is seen again at the next crossing.
+                let turned = run(&mut tilt, &[(last, old); 60], from);
+                near(turned, five);
+            }
+            // A teleport during a turn.
+            let mut tilt = DiveTilt::default();
+            let pitch = run(&mut tilt, &[(body, old), (body, new), (body, new)], from);
+            assert!(pitch > from, "turning: {pitch}");
+            let pitch = run(&mut tilt, &[(moved, old); 4], pitch);
+            near(run(&mut tilt, &[(body, old); 60], pitch), five);
+        }
+    }
+
+    /// The turn takes the way over `cameraPitchSmoothSpeed`, is at once in mouse-look, and ends where
+    /// something else moves the pitch.
+    #[test]
+    fn a_dive_s_turn_is_smooth_but_in_mouse_look() {
+        let options = CameraOptions::default();
+        let from = -50_f32.to_radians();
+        let five = -5_f32.to_radians();
+        let step = |tilt: &mut DiveTilt, band, looking, pitch, dt| {
+            tilt.advance(band, looking, &options, pitch, dt)
+        };
+        // 45 degrees at 45 a second: half way after half a second.
+        let mut tilt = DiveTilt::default();
+        step(&mut tilt, WaterBand::Surface, false, from, 0.1);
+        let half = step(&mut tilt, WaterBand::Submerged, false, from, 0.5);
+        assert!((half - (from + five) / 2.0).abs() < 1e-4, "{half}");
+        let end = step(&mut tilt, WaterBand::Submerged, false, half, 0.5);
+        assert!((end - five).abs() < 1e-5, "{end}");
+
+        let mut tilt = DiveTilt::default();
+        step(&mut tilt, WaterBand::Surface, true, from, 0.1);
+        let there = step(&mut tilt, WaterBand::Submerged, true, from, 1.0 / 60.0);
+        assert!((there - five).abs() < 1e-5, "{there}");
+
+        let mut tilt = DiveTilt::default();
+        step(&mut tilt, WaterBand::Surface, false, from, 0.1);
+        step(&mut tilt, WaterBand::Submerged, false, from, 0.5);
+        let set = -20_f32.to_radians();
+        for _ in 0..9 {
+            assert_eq!(step(&mut tilt, WaterBand::Submerged, false, set, 0.2), set);
         }
     }
 

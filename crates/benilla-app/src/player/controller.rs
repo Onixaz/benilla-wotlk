@@ -314,6 +314,7 @@ struct Drive {
     stand_now: u8,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
+    moved: bool,
     self_guid: Option<u64>,
 }
 
@@ -585,7 +586,6 @@ fn control_body(
     let focused = window.focused;
     let was_looking = rig.look.is_some();
     run_look_session(
-        both_buttons,
         binds.control_word(),
         &mut rig,
         &mut window,
@@ -621,6 +621,9 @@ fn control_body(
     if crate::run_mode::dev_chord(&keys, KeyCode::KeyF) {
         player.detached = !player.detached;
     }
+
+    // Before the server's pose ends a mover's wait for it, and after, with a teleport in it.
+    let moved = player.put_elsewhere();
 
     // The server's movement edges. Held events released to the mover taken here come back to be
     // queued at their handlers' times and run by the executor, which applies and acks each
@@ -669,6 +672,7 @@ fn control_body(
         });
     }
 
+    let moved = moved || player.put_elsewhere();
     // A teleport's receipt ended the auto-move and closed the loot in its handler
     // ([`super::mover_sync::server_moves_mover`]).
     let teleported = std::mem::take(&mut player.teleported);
@@ -736,6 +740,7 @@ fn control_body(
                 face_yaw: player.face_yaw,
                 follow_command,
                 subject: dynamics.subject,
+                moved,
             });
             // With no mover nothing is sent (`0x71ef28`), the setter's flush having halted the block
             // (`0x6ed7e0`). Never under a ride, whose FORWARD is deliberate, nor across a hand-over,
@@ -1029,6 +1034,7 @@ fn control_body(
             stand_now,
             follow_command,
             subject: dynamics.subject,
+            moved,
             self_guid,
         })))
     } else {
@@ -1251,6 +1257,7 @@ fn control_after(
         face_yaw: player.face_yaw,
         follow_command,
         subject: d.subject,
+        moved: d.moved,
     });
 
     // Stream the movement: the update's sends in their order, the queued events each through
@@ -1305,6 +1312,8 @@ pub(super) struct SeatInput {
     face_yaw: f32,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
+    /// The driven body was put somewhere else ([`Player::put_elsewhere`]).
+    moved: bool,
 }
 
 /// The follow settings as the camera reads them: far sight turns the auto-follow off, since our
@@ -1366,6 +1375,7 @@ pub(super) fn seat(
         aspect,
         distance.nearclip,
     );
+    rig.dive_tilt.follow(followed.target(&view, s.moved));
     let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
     camera::seat_on_subject(
         s.dt,
@@ -1602,5 +1612,30 @@ mod tests {
         let (first, _) = frames(&mut app, 1);
         let held = 2.3 - 5.0 / 6.0 + 1.0 / 9.0;
         assert!((first - held).abs() < 2e-3, "held down: {first}");
+    }
+
+    /// A teleport to another depth turns no camera, down or up, on the whole way from its receipt to
+    /// the seat, and the next crossing without one does (`0x741625` -> `0x605394`).
+    #[test]
+    fn a_dive_turns_the_camera_and_a_teleport_does_not() {
+        let from = -30_f32.to_radians();
+        let near = |got: f32, want: f32, what| {
+            assert!((got - want).abs() < 1e-4, "{what}: {got}, not {want}");
+        };
+        // A swimmer at the surface, and one well under it.
+        for (old, new) in [(1.65, 3.0), (3.0, 1.65)] {
+            let (mut app, _rx) = world_with_a_lake(LAKE, old, from);
+            near(frames(&mut app, 3).1, from, "still");
+            teleport(&mut app, LAKE + 5.0, new);
+            near(frames(&mut app, 3).1, from, "in the hold");
+            // The place is there: the body moves again.
+            let mut player = app.world_mut().resource_mut::<Player>();
+            player.end_settle(true, 0.0);
+            near(frames(&mut app, 60).1, from, "after the teleport");
+            let mut player = app.world_mut().resource_mut::<Player>();
+            near(player.pos.y, SURFACE - new, "it swims where it was put");
+            player.pos.y = SURFACE - old;
+            near(frames(&mut app, 60).1, -5_f32.to_radians(), "a crossing");
+        }
     }
 }

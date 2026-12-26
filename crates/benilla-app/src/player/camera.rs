@@ -714,9 +714,6 @@ pub(crate) struct CameraControl {
     pub(super) target_distance: f32,
     pub(super) collision_arm: CollisionArm,
     pub(super) look: Option<LookButton>,
-    /// Mouse-look is on: the reference's `[cam+0x90] & 1`. Written by [`run_look_session`], read
-    /// the same frame for `cameraTerrainTilt`'s hand-off.
-    pub(super) freelook: bool,
     /// The driven vehicle's legal facings, in world yaw ([`crate::vehicle::facing`]): a key turn
     /// stops at a limit and a synced mouse-look holds the camera's yaw there. Set each frame by
     /// the vehicle rig facts and at each relative move.
@@ -746,6 +743,8 @@ pub(crate) struct CameraControl {
     pub(super) smart_pivot: SmartPivot,
     /// `cameraTerrainTilt`'s ground-pitch channel and its 100 ms probe throttle ([`TerrainTilt`]).
     pub(super) terrain_tilt: TerrainTilt,
+    /// The turn as the followed unit dives or comes up ([`super::camera_water::DiveTilt`]).
+    pub(super) dive_tilt: super::camera_water::DiveTilt,
     /// `cameraBobbing`'s session latch and eye offset ([`HeadBob`]).
     pub(super) head_bob: HeadBob,
     /// The sweep clipped the camera on the frame just seated: the reference's
@@ -791,6 +790,25 @@ impl CameraControl {
     /// A mouse look is held, whose yaw no facing turns (`0x6019b0`).
     pub(crate) fn look_held(&self) -> bool {
         self.look.is_some()
+    }
+
+    /// The camera's `pitch` with the ground's lean that a mouse-look takes in as it starts and gives
+    /// back as it ends, then turned by a dive or a rise. A mouse-look is either button's
+    /// (`[cam+0x98] & 1`, set by `0x601ff0` as the first of the word's mouse bits goes down,
+    /// `0x5fa242`-`0x5fa264`).
+    fn turned_pitch(
+        &mut self,
+        band: super::camera_water::WaterBand,
+        options: &super::camera_dynamics::CameraOptions,
+        mut pitch: f32,
+        dt: f32,
+    ) -> f32 {
+        let looking = self.look.is_some();
+        let handed = self.terrain_tilt.hand_off(looking);
+        if handed != 0.0 {
+            pitch = (pitch + handed).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+        }
+        self.dive_tilt.advance(band, looking, options, pitch, dt)
     }
 
     /// The target orbit distance, for a test reading a restored view.
@@ -1220,7 +1238,6 @@ pub(crate) fn turn_bit_cleared_in_call(world: &mut World) {
 pub(crate) fn free_look_disabled_in_call(world: &mut World, keep: bool) {
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         rig.look = None;
-        rig.freelook = false;
         rig.vehicle_facing_latched = false;
         rig.cursor_released = false;
         rig.follow.sticky = keep;
@@ -1433,7 +1450,6 @@ pub(crate) struct CameraPivot {
 /// turns the view as the input pass takes it (`0x5fba60`). A session lasts while its
 /// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session.
 pub(super) fn run_look_session(
-    both_buttons: bool,
     // The bindings' word ([`WorldMouse::holds`]).
     word: u32,
     rig: &mut CameraControl,
@@ -1460,9 +1476,6 @@ pub(super) fn run_look_session(
             }
         }
     }
-    // Freelook is right-held mouse-look or a both-button run, which steers like it; a left-drag
-    // orbit is not.
-    rig.freelook = rig.look == Some(LookButton::Right) || (rig.look.is_some() && both_buttons);
 }
 
 /// The bit set's free-look enable inside its call, the word first holding a mouse bit (`0x6047e0`
@@ -1587,8 +1600,9 @@ fn engage_look(
     cursor_opts: &mut CursorOptions,
 ) {
     rig.look = Some(button);
-    // `0x601ff0` clears `m_flags & 0x4` on entering freelook.
+    // `0x601ff0` clears `m_flags & 0x4` on entering freelook, and ends a turn of the pitch.
     rig.vehicle_facing_latched = false;
+    rig.dive_tilt.stop();
     if focused {
         take_cursor(rig, window, cursor_opts);
     } else {
@@ -1718,6 +1732,7 @@ pub(super) fn seat_on_subject(
     let (surface, height) = dynamics.water.unzip();
     let (band, depth) =
         super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
+    cam.pitch = rig.turned_pitch(band, &dynamics.options, cam.pitch, dt);
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)
     } else {
@@ -1764,13 +1779,6 @@ pub(super) fn seat_on_subject(
         &dynamics.options,
         dt,
     );
-    // The mouse-look hand-off, after the channel steps; the reference fires it from the input
-    // handler, at most one frame of channel motion apart (a fortieth of a degree at
-    // `cameraGroundSmoothSpeed`).
-    let handed = rig.terrain_tilt.hand_off(rig.freelook);
-    if handed != 0.0 {
-        cam.pitch = (cam.pitch + handed).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
-    }
 
     // `cameraBobbing`: the session runs whatever the CVar says and only its output is gated. It
     // reads the zoom, not the collided arm, as the reference's first conjunct is `[cam+0xec]`: a
@@ -2626,6 +2634,52 @@ mod tests {
                 .single(app.world())
                 .expect("one camera");
             app.world_mut().despawn(cam);
+        }
+    }
+
+    /// A look with either button is a mouse-look: a dive turns the camera at once in it, and it takes
+    /// the ground's lean into the pitch first, so that a dive in the same frame ends at its own pitch.
+    #[test]
+    fn a_look_with_either_button_turns_the_pitch_at_once() {
+        use super::super::camera_dynamics::{CameraOptions, SubjectState};
+        use super::super::camera_water::WaterBand::{Submerged, Surface};
+        let options = CameraOptions {
+            terrain_tilt: true,
+            ..default()
+        };
+        let walking = SubjectState {
+            move_flags: crate::creature_anim::move_flags::FORWARD,
+            ..default()
+        };
+        let dt = 1.0 / 60.0;
+        let from = -30_f32.to_radians();
+        let five = -5_f32.to_radians();
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-5, "{got}, not {want}");
+        let on_a_hill = || {
+            let mut rig = CameraControl::at_distance_for_test(5.0);
+            for _ in 0..900 {
+                rig.terrain_tilt
+                    .advance(|| 0.5, true, &walking, FollowStyle::Smart, &options, dt);
+            }
+            let lean = rig.terrain_tilt.pitch();
+            assert!(lean > 0.1, "uphill: {lean}");
+            near(rig.turned_pitch(Surface, &options, from, dt), from);
+            (rig, lean)
+        };
+        for look in [None, Some(LookButton::Left), Some(LookButton::Right)] {
+            let (mut rig, lean) = on_a_hill();
+            rig.look = look;
+            let still = rig.turned_pitch(Surface, &options, from, dt);
+            let (mut rig, _) = on_a_hill();
+            rig.look = look;
+            let dived = rig.turned_pitch(Submerged, &options, from, dt);
+            if look.is_some() {
+                near(still, from + lean);
+                near(dived, five);
+            } else {
+                near(still, from);
+                assert!(dived > from && dived < from + 0.01, "eased: {dived}");
+            }
         }
     }
 

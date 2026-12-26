@@ -72,6 +72,19 @@ pub(crate) struct RemoteView {
     pub(crate) facing: f32,
 }
 
+/// What the camera follows, as far as 12340 sets its target anew (`0x6066e0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Target {
+    /// The unit, our own body included.
+    pub(super) unit: Option<Entity>,
+    /// Our vehicle, seat and passenger state, while the camera is on us or on that vehicle: each
+    /// step into a seat and out of it sets the target anew (`0x748eb6`-`0x748f2e`).
+    pub(super) seat: Option<(u64, u8, u8)>,
+    /// The unit is the one we drive, and was put somewhere else (`0x741625`), or a cinematic plays,
+    /// whose end has the bits made anew (`0x5fe36c`).
+    pub(super) moved: bool,
+}
+
 /// What a unit is on, and how it moves.
 type UnitCarriage = (
     Option<&'static TransportRider>,
@@ -112,9 +125,27 @@ pub(super) struct FollowedUnit<'w, 's> {
     places: Query<'w, 's, &'static Transform, Without<Camera>>,
     /// Absent before a world streams, which reads as dry.
     world: Option<WorldPoint<'w, 's>>,
+    cinematic: Option<Res<'w, crate::cinematic::Cinematic>>,
 }
 
 impl FollowedUnit<'_, '_> {
+    /// What the camera follows. `moved` says that the driven body was put somewhere else, which sets
+    /// the target anew only while it is the driven body (`0x741567`-`0x741619`).
+    pub(super) fn target(&self, view: &ViewSubject, moved: bool) -> Target {
+        let driven = self.driven.single().ok();
+        let unit = view.remote.map(|v| v.entity).or(driven);
+        let ours = self.me.iter().next().and_then(|me| {
+            let passenger = self.seats.get(me).ok().filter(|p| p.state != 0)?;
+            (unit == Some(me) || unit == self.held(passenger.vehicle)).then_some(passenger)
+        });
+        let shot = self.cinematic.as_ref().is_some_and(|c| c.is_playing());
+        Target {
+            unit,
+            seat: ours.map(|p| (p.vehicle, p.seat, p.state)),
+            moved: (moved && unit == driven) || shot,
+        }
+    }
+
     /// The followed unit's collision height (`[unit+0x854]`), `None` for what is no unit
     /// (`0x605f90`).
     pub(super) fn collision_height(&self, view: &ViewSubject) -> Option<f32> {
@@ -518,6 +549,68 @@ mod tests {
             .entity_mut(other)
             .insert(UnitMoveModes(move_flags::CAN_FLY));
         assert!(keeps(&mut world, Some(other), none));
+    }
+
+    /// The camera's target is set anew for another unit, for our own steps in a seat while it is on us
+    /// or our vehicle, and for a teleport of the unit we drive alone.
+    #[test]
+    fn a_target_is_set_anew_by_what_sets_12340_s() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        let me = world.spawn((Embodied, SelfPlayer)).id();
+        let vehicle = world.spawn_empty().id();
+        let other = world.spawn_empty().id();
+        let mut index = world.resource_mut::<GuidIndex>();
+        index.0.insert(VEHICLE, vehicle);
+        let ask = |world: &mut World, remote: Option<Entity>, moved: bool| {
+            let view = ViewSubject {
+                remote: remote.map(|entity| RemoteView {
+                    entity,
+                    feet: Vec3::ZERO,
+                    facing: 0.0,
+                }),
+                ..default()
+            };
+            world
+                .run_system_once(move |unit: FollowedUnit| unit.target(&view, moved))
+                .unwrap()
+        };
+        let on = |unit, seat, moved| Target {
+            unit: Some(unit),
+            seat,
+            moved,
+        };
+        for moved in [false, true] {
+            assert_eq!(ask(&mut world, None, moved), on(me, None, moved));
+            assert_eq!(ask(&mut world, Some(me), moved), on(me, None, moved));
+            // Our own body's teleport is not the watched unit's.
+            assert_eq!(ask(&mut world, Some(other), moved), on(other, None, false));
+        }
+        for state in 1..=5 {
+            world.entity_mut(me).insert(Passenger {
+                vehicle: VEHICLE,
+                seat: 2,
+                state,
+            });
+            let seat = Some((VEHICLE, 2, state));
+            assert_eq!(ask(&mut world, Some(me), false), on(me, seat, false));
+            assert_eq!(
+                ask(&mut world, Some(vehicle), false),
+                on(vehicle, seat, false)
+            );
+            assert_eq!(ask(&mut world, Some(other), false), on(other, None, false));
+        }
+        // Out of the seat, and driving another unit without far sight.
+        world.entity_mut(me).remove::<(Passenger, Embodied)>();
+        world.entity_mut(other).insert(Embodied);
+        assert_eq!(ask(&mut world, Some(me), true), on(me, None, false));
+        assert_eq!(ask(&mut world, None, true), on(other, None, true));
+        // A cinematic, whoever is followed.
+        world.insert_resource(crate::cinematic::Cinematic::playing_for_test());
+        for remote in [None, Some(me)] {
+            assert!(ask(&mut world, remote, false).moved);
+        }
     }
 
     /// The height and the water over it are the followed unit's own, ours and one looked through
