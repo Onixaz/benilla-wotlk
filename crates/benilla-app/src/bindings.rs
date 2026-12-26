@@ -9,7 +9,7 @@
 //! runner do:
 //! - each message carries the modifier word the messages before it left ([`ModWord`]), and a
 //!   pointer move is a message of its own, moving the UI's hover before the next one;
-//! - a mouse button over the world runs the world frame's handler first
+//! - a mouse button that went to the world frame runs that frame's handler first
 //!   ([`crate::player::camera::world_button`]), then its binding;
 //! - a press probes its exact chord, then each subset of its modifiers ([`Chord::reductions`]);
 //! - the resolved command's body runs with `keystate = "down"`, and the base key's release runs a
@@ -404,7 +404,7 @@ pub(crate) struct DispatchInputs<'w, 's> {
     wheels: MessageReader<'w, 's, MouseWheel>,
     capture: Res<'w, UiKeyboardCapture>,
     hover: Res<'w, PlayerUiHover>,
-    // The dev overlay's pointer flag; only the wheel branch reads it.
+    // The dev overlay's pointer flag, which a press and a wheel notch read.
     egui: Option<Res<'w, EguiPointerOver>>,
     dispatch: ResMut<'w, BindingDispatch>,
     state: ResMut<'w, BindingsState>,
@@ -835,6 +835,13 @@ pub(crate) fn run_input_pass(
         let mut eaten = false;
         // The message went straight to the world frame, past every UI frame (`0x51fac0`).
         let mut straight = false;
+        // A press has a taker the world frame may be, read ahead of the handlers as the mouse-down
+        // handler reads it: the frame holding the capture (`0x495527`), else the mouse focus
+        // (`0x49552e`), else none (`0x495533` -> `0x4955c1`).
+        let taker = matches!(taken, Taken::Button(_, ButtonState::Pressed))
+            && script
+                .as_ref()
+                .is_some_and(|s| s.mouse_capture_held() || s.world_holds_mouse_focus());
         // The mouse mode this message is dispatched in (`[event+0x10]`, from `0xb41828` at
         // `0x47fe3c`): relative while the word holds a mouse bit, as the set and the clear switch
         // it inside their calls (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
@@ -881,12 +888,20 @@ pub(crate) fn run_input_pass(
             for _ in 0..steps.unsigned_abs() {
                 // The wheel message's one time, for each of its notches (`0x4948d0`).
                 p.event_time.0 = at;
-                let mut to_world = true;
+                let mut walked = None;
                 if let Some(ui) = ui.as_mut() {
                     crate::ui_script::safe_world::release(p);
-                    to_world = ui.wheel_notch(world, steps.signum() as f32);
+                    walked = ui.wheel_notch(world, steps.signum() as f32);
                     p = inputs.get_mut(world);
                 }
+                // With no UI pointer to walk from, the notch is the world frame's where that frame
+                // holds the last mouse event's point (`0x494939`, `0x494940`).
+                let to_world = walked.unwrap_or_else(|| {
+                    script
+                        .as_ref()
+                        .and_then(UiScript::world_frame_rect)
+                        .is_some_and(|w| w.wheel)
+                });
                 // `sup`: the Super deviation (module doc). The dev overlay keeps its own wheel.
                 if !in_world || !to_world || sup || p.egui.as_ref().is_some_and(|e| e.0) {
                     continue;
@@ -915,22 +930,20 @@ pub(crate) fn run_input_pass(
                 p = inputs.get_mut(world);
                 continue;
             }
-            // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its
-            // clicks), releases always; each at its own message's time (button down `0x4954ad`,
-            // button up `0x4947e0`).
+            // ── Mouse buttons ── a press only when it went to the world frame, a release always:
+            // it ends what its press latched, wherever the pointer is by then, and nothing for a
+            // press the world frame did not get; each at its own message's time (button down
+            // `0x4954ad`, button up `0x4947e0`).
             &Taken::Button(b, state) => {
                 let down = state == ButtonState::Pressed;
+                // The dev overlay under the free pointer takes a press ahead of the frames.
+                let overlay =
+                    !relative && p.egui.as_ref().is_some_and(|e| e.0) && p.hover.0.is_none();
+                let worlds = straight || (taker && !eaten && !overlay);
                 // The world frame's own handler, ahead of the button's binding (`0x4f6c10`:
                 // `0x51fb00` at `0x4f6c34`, then `0x563150` at `0x4f6c76`).
-                let pointer = ui.as_ref().and_then(UiWalk::pointer);
                 crate::ui_script::safe_world::release(p);
-                // A press reaches the world frame's handler only when it went to the world frame:
-                // in relative mode, or past no other frame (`0x495527`).
-                let route = crate::player::camera::PressRoute {
-                    other_frame: eaten,
-                    relative,
-                };
-                crate::player::camera::world_button(world, b, down, pointer, route);
+                crate::player::camera::world_button(world, b, down, worlds);
                 p = inputs.get_mut(world);
                 if !BINDABLE_BUTTONS.contains(&b) {
                     continue;
@@ -938,7 +951,7 @@ pub(crate) fn run_input_pass(
                 if !down {
                     release!(Held::Mouse(b));
                 } else if !sup
-                    && (straight || (p.hover.0.is_none() && !eaten))
+                    && worlds
                     && !p.state.latched.iter().any(|(k, _)| *k == Held::Mouse(b))
                 {
                     let chord = Chord {
@@ -1189,7 +1202,8 @@ mod tests {
 
     /// The with-VM harness: a real engine table under the real [`run_input_pass`], in the world
     /// and with no window, so its world half runs alone; its probes derive the map, so the
-    /// derivation is under test too.
+    /// derivation is under test too. The world frame covers the screen, as `WorldFrame.xml` has it,
+    /// with the pointer on it.
     fn vm_harness(script: UiScript) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
@@ -1220,6 +1234,13 @@ mod tests {
                  end",
             )
             .expect("the one-shot watch loads");
+        script
+            .run("CreateFrame('WorldFrame', 'WorldFrame'):SetAllPoints()")
+            .expect("the world frame loads");
+        let mut script = script;
+        script.resolve();
+        script.mouse_move(300.0, 300.0);
+        assert!(script.world_holds_mouse_focus(), "the pointer on the world");
         app.insert_non_send_resource(script);
         app
     }
@@ -2062,7 +2083,14 @@ mod tests {
         // Over a UI frame the press belongs to the frame.
         mouse(&mut app, MouseButton::Back, ButtonState::Released);
         app.update();
-        app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
+        {
+            let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+            script
+                .run("CreateFrame('Button', 'PROBEBOX'):SetAllPoints(WorldFrame)")
+                .expect("the frame loads");
+            script.resolve();
+            script.mouse_move(301.0, 300.0);
+        }
         mouse(&mut app, MouseButton::Back, ButtonState::Pressed);
         app.update();
         assert!(!fired(&app, "ToggleAutoRun"));
@@ -2090,25 +2118,25 @@ mod tests {
         assert!(!fired(&app, "CameraZoomIn"));
     }
 
-    /// [`harness`] with a world frame over the whole window, the pointer at its centre, and `lua`
+    /// [`harness`] with its world frame over the whole window, the pointer at its centre, and `lua`
     /// run over it.
     fn wheel_harness(lua: &str) -> App {
         let mut script = core_script();
         script.set_screen_size(1024.0, 768.0);
+        let mut app = vm_harness(script);
+        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
         script
             .run(
-                "WorldFrame = CreateFrame('WorldFrame', 'WorldFrame') WorldFrame:SetAllPoints() \
-                 WHEEL = 0 \
+                "WHEEL = 0 \
                  function box(name, parent) \
                    local f = CreateFrame('Frame', name, parent) f:SetWidth(200) f:SetHeight(200) \
                    f:SetPoint('CENTER', WorldFrame, 'CENTER') f:EnableMouse(true) return f \
                  end \
                  function count(self, delta) WHEEL = WHEEL + delta end",
             )
-            .expect("the world frame loads");
+            .expect("the helpers load");
         script.run(lua).expect("the frames load");
         script.resolve();
-        let mut app = vm_harness(script);
         let mut window = Window {
             resolution: bevy::window::WindowResolution::new(1024, 768),
             ..default()
@@ -2173,6 +2201,23 @@ mod tests {
             .run("WorldFrame:SetScript('OnMouseWheel', nil)")
             .expect("the script clears");
         assert_eq!(zoom_and_wheel(&mut app, 1.0), (1.0, 0.0));
+    }
+
+    /// With no pointer on the window the notch is the world's only where the world frame holds the
+    /// last mouse event's point (`0x494939`), so a hidden one gets none.
+    #[test]
+    fn a_notch_with_no_pointer_zooms_only_where_the_world_frame_is() {
+        let mut app = harness();
+        for (lua, want) in [
+            ("", 1.0),
+            ("WorldFrame:Hide()", 0.0),
+            ("WorldFrame:Show()", 1.0),
+        ] {
+            let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+            script.run(lua).expect("the chunk runs");
+            script.resolve();
+            assert_eq!(zoom_and_wheel(&mut app, 1.0), (want, 0.0), "{lua}");
+        }
     }
 
     /// Each notch of one message is a walk of its own: the first hides its frame, and the second
@@ -2939,8 +2984,7 @@ mod tests {
                 .non_send_resource_mut::<UiScript>()
                 .run(&format!(
                     "FRAME, WORLD = '', '' \
-                     local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
-                     w:EnableMouse(true) \
+                     local w = WorldFrame \
                      w:SetScript('OnMouseDown', function(_, b) WORLD = WORLD .. 'd' .. b end) \
                      w:SetScript('OnMouseUp', function(_, b) WORLD = WORLD .. 'u' .. b end) \
                      w:SetScript('OnEnter', function(_, m) if not m then WORLD = WORLD .. 'e' end end) \
@@ -3085,8 +3129,6 @@ mod tests {
             .non_send_resource_mut::<UiScript>()
             .run(
                 "FRAME = '' \
-                 local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
-                 w:EnableMouse(true) w:Show() \
                  local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
                  b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
                  b:SetScript('OnEnter', function(_, m) FRAME = FRAME .. 'e' end) \

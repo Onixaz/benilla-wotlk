@@ -24,6 +24,7 @@ mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
+mod place;
 mod ride;
 mod seats;
 mod shot;
@@ -36,13 +37,17 @@ pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
 pub(crate) use control::{
     init_unit_system, mover_disabled, report_angle, set_active_mover, take_own_mover, MoverGlobal,
+    MoverHold, VehicleGates,
 };
 #[cfg(test)]
 pub(crate) use passenger::Transit;
 pub(crate) use passenger::{
-    flush_transit_wait, party_seat_events, Passenger, TransitWait, TransitionCue, SEATED,
+    begin_removals, end_removals, flush_transit_wait, hold_move, is_vehicle_transport, leave_seat,
+    party_seat_events, set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait,
+    SEATED,
 };
-pub(crate) use ride::{SeatPose, VehicleSeatLoop};
+pub(crate) use place::UnitPlaces;
+pub(crate) use ride::{seat_of, seat_tail, world_frame, SeatPose, SeatTurns, VehicleSeatLoop};
 
 use bevy::prelude::*;
 
@@ -163,6 +168,7 @@ impl Plugin for VehiclePlugin {
         app.init_resource::<VehicleTables>()
             .init_resource::<aim::VehicleAim>()
             .init_resource::<SeatStop>()
+            .init_resource::<passenger::Rescues>()
             .init_resource::<MoverGlobal>()
             .init_resource::<shot::TrajectoryCasts>()
             .init_resource::<shot::LocalTrajectoryGos>()
@@ -179,12 +185,17 @@ impl Plugin for VehiclePlugin {
             .add_systems(
                 Update,
                 (
-                    // The seats the frame's packets changed, in the packets' turn.
-                    passenger::track_passengers.in_set(crate::game_loop::NetStep::Handlers),
+                    // The seats the frame's creates brought and the waits that are over; a packet's
+                    // own change runs in its turn.
+                    passenger::track_passengers
+                        .in_set(crate::game_loop::NetStep::Packets)
+                        .after(benilla_world::schedule::WorldStage::Net),
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
                     // Behind the far sight's leg (`0x4fa76c`).
-                    passenger::advance_transits
+                    // Then each stands where its vehicle carries it, which the camera reads.
+                    (passenger::walk_passengers, ride::follow_vehicles)
+                        .chain()
                         .in_set(crate::game_loop::WorldStep::Passengers)
                         .after(crate::far_sight::world_update_leg),
                     // The mover's vehicle rig facts after the packet stream: its legal facing range
@@ -211,7 +222,6 @@ impl Plugin for VehiclePlugin {
                     // With the entity visuals, after the rigs are built and any mount re-seat.
                     (
                         transit::ride_transits,
-                        ride::follow_vehicles,
                         ride::ride_seats,
                         ride::sweep_seat_anchors,
                         transit::sweep_transit_anchors,
@@ -374,7 +384,13 @@ fn on_player_vehicle_data(
     let signal = match (vehicle_id, held) {
         (0, None) => None,
         (0, Some(_)) => {
-            commands.entity(e).remove::<Vehicle>();
+            // Its passengers leave it first (`0x757bbc`).
+            commands.queue(move |world: &mut World| {
+                vehicle_disabled(world, guid, e);
+                if let Ok(mut unit) = world.get_entity_mut(e) {
+                    unit.remove::<Vehicle>();
+                }
+            });
             ours.then_some(None)
         }
         (id, Some(v)) => {
@@ -691,9 +707,17 @@ impl VehicleRead for VehicleLive<'_, '_> {
 /// update raised in turn (`0x5fb3f3`).
 pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     let at = crate::player::mover_sync::input_time(world);
-    let Ok(angles) = world.run_system_cached_with(request_step, (request, at)) else {
+    let Ok((angles, leave)) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
     };
+    if let Some(to) = leave {
+        if to.is_none() && !dismisses_vehicle(world) {
+            return;
+        }
+        let at = crate::async_clock::frame_now(world);
+        stop_seat(world, at);
+        crate::player::mover_sync::queue_leave(world, to, at);
+    }
     if !angles.is_empty() {
         let mut ui = world.get_resource_or_init::<UiEvents>();
         for angle in angles {
@@ -702,10 +726,40 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     }
 }
 
+/// The exit's pet dismiss (`0x74c849`): true when it is the vehicle's own (`0x5d47fe`); a pet other
+/// than the vehicle takes the dismiss order, and one we cannot use none (`0x5d46fa`).
+fn dismisses_vehicle(world: &mut World) -> bool {
+    use benilla_ui::script::{PetMenuOutcome, ScriptValue, PET_DISMISS_MS};
+    match world.run_system_cached(crate::ui_pet::dismiss_step) {
+        Ok(PetMenuOutcome::VehicleExit) => true,
+        Ok(PetMenuOutcome::DismissStart) => {
+            world
+                .get_resource_or_init::<UiEvents>()
+                .fire("PET_DISMISS_START", vec![ScriptValue::Int(PET_DISMISS_MS)]);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Our passenger's stop (`0x747fa0`) at the frame's time `at`: seated, its input stops
+/// (`0x747fd1`), then its seat (`0x747fd6`).
+fn stop_seat(world: &mut World, at: u32) {
+    let mut me = world.query_filtered::<&Passenger, With<crate::net::SelfPlayer>>();
+    if !me.single(world).is_ok_and(|p| p.state == SEATED) {
+        return;
+    }
+    crate::player::mover_sync::stop_input(world, at);
+    let now = world
+        .get_resource::<Time<Real>>()
+        .map_or(0.0, |t| t.elapsed_secs_f64());
+    world.get_resource_or_init::<SeatStop>().at = Some(now);
+}
+
 /// A request's send. With the player's transport the mover, a request is the controlled
-/// vehicle's own, sent with the mover's pose after stopping our seat (`0x747fa0`): a seat switch
-/// or step (`0x74ca90`, `0x74c8b0`, `0x74c9a0`), or the dismiss, which the seat must allow
-/// (`0x5d46f0`, flag `0x2000000`). Otherwise the plain request.
+/// vehicle's own, on the mover's queue once our seat stops ([`stop_seat`]): a seat switch or step
+/// (`0x74ca90`, `0x74c8b0`, `0x74c9a0`), or the dismiss, which the seat must allow (`0x5d46f0`,
+/// flag `0x2000000`), handed back as the seat asked for. Otherwise the plain request.
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn request_step(
     In((request, at)): In<(VehicleRequest, u32)>,
@@ -723,13 +777,12 @@ fn request_step(
     (index, global): (Res<GuidIndex>, Option<Res<MoverGlobal>>),
     mut player: Option<ResMut<crate::player::Player>>,
     tables: Res<VehicleTables>,
-    time: Res<Time<Real>>,
-    mut stop: ResMut<SeatStop>,
     mut aim: ResMut<aim::VehicleAim>,
-) -> aim::Angles {
+) -> (aim::Angles, Option<Option<(u64, u8)>>) {
     let mut angles = Vec::new();
+    let mut leave = None;
     let Some(net) = net else {
-        return angles;
+        return (angles, leave);
     };
     let net = net.into_inner();
     // The mover global's unit as the verbs resolve it (`[0xca1238]`), held or none.
@@ -745,36 +798,27 @@ fn request_step(
     let mover_rec = mover_vehicle.and_then(|v| tables.vehicle(v.id));
     let seated = me.single().ok().flatten().copied();
     let controlled = mover != 0 && seated.is_some_and(|p| p.vehicle == mover);
-    // The controlled vehicle's report: the mover's pose, our seat stopped first.
-    let mut controlled_cmd = |seat: Option<(u64, u8)>| {
-        let p = player.as_deref()?;
-        if seated.is_some_and(|s| s.state == SEATED) {
-            stop.at = Some(time.elapsed_secs_f64());
-        }
-        Some(VehicleCommand::Controlled {
-            mover,
-            flags: p.move_flags(),
-            flags2: p.move_flags2(),
-            pos: benilla_assets::coords::bevy_to_wow(p.pos),
-            pitch: p.wire_pitch(),
-            orientation: p.facing().rem_euclid(std::f32::consts::TAU),
-            seat,
-        })
-    };
     let cmd = match request {
         VehicleRequest::Eject(guid) => Some(VehicleCommand::ByGuid {
             opcode: opcode::CMSG_EJECT_PASSENGER,
             guid,
         }),
         VehicleRequest::SwitchSeat { vehicle, seat } if controlled => {
-            controlled_cmd(Some((vehicle, seat)))
+            leave = Some(Some((vehicle, seat)));
+            None
         }
         VehicleRequest::SwitchSeat { vehicle, seat } => {
             Some(VehicleCommand::SwitchSeat { vehicle, seat })
         }
         // A zero guid with seat `0xff` or 1 steps back or on (`0x71f0c0`).
-        VehicleRequest::PrevSeat if controlled => controlled_cmd(Some((0, 0xff))),
-        VehicleRequest::NextSeat if controlled => controlled_cmd(Some((0, 1))),
+        VehicleRequest::PrevSeat if controlled => {
+            leave = Some(Some((0, 0xff)));
+            None
+        }
+        VehicleRequest::NextSeat if controlled => {
+            leave = Some(Some((0, 1)));
+            None
+        }
         VehicleRequest::PrevSeat => Some(VehicleCommand::Empty(
             opcode::CMSG_REQUEST_VEHICLE_PREV_SEAT,
         )),
@@ -783,11 +827,10 @@ fn request_step(
         )),
         VehicleRequest::Exit if controlled => {
             let our_seat = seated.and_then(|p| tables.seat(mover_vehicle?.id, usize::from(p.seat)));
-            if our_seat.is_some_and(|s| s.flags & 0x200_0000 != 0) {
-                controlled_cmd(None)
-            } else {
-                None
-            }
+            leave = our_seat
+                .is_some_and(|s| s.flags & 0x200_0000 != 0)
+                .then_some(None);
+            None
         }
         VehicleRequest::Exit => Some(VehicleCommand::Empty(opcode::CMSG_REQUEST_VEHICLE_EXIT)),
         // The mover's pitch, at our aim; or the aim unit's own, the vehicle the mover sits in a
@@ -852,7 +895,7 @@ fn request_step(
     if let Some(cmd) = cmd {
         let _ = net.0.send(ClientCommand::Vehicle(cmd));
     }
-    angles
+    (angles, leave)
 }
 
 /// The mover's vehicle rig facts after the packet stream: its legal facing range
@@ -899,27 +942,27 @@ pub(crate) fn raise_angle(world: &mut World, angle: [f32; 2]) {
 /// The input control's per-frame step's angle report (`0x4fa33c` -> `0x5fab70`): a mover whose
 /// movement flags hold `0xc0` (pitching) reports its pitch (`0x5fac35`-`0x5fac4b`) reading the
 /// mover's pitch through `+0x14c`, with `0x5fa910` needing only a vehicle record.
-fn report_vehicle_aim_angle(
-    mut commands: Commands,
+fn report_vehicle_aim_angle(world: &mut World) {
+    let ran = world.run_system_cached(pitching_angle);
+    if let Some(angle) = crate::script_calls::step_ran(ran).flatten() {
+        raise_angle(world, angle);
+    }
+}
+
+/// The angle a pitching mover reports, if it has a vehicle record.
+fn pitching_angle(
     mover: Query<Option<&Vehicle>, With<crate::net::ActiveMover>>,
     player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
-) {
-    let Some(player) = player else {
-        return;
-    };
-    let Ok(vehicle) = mover.single() else {
-        return;
-    };
-    let Some(rec) = vehicle.and_then(|v| tables.vehicle(v.id)).filter(|_| {
+) -> Option<[f32; 2]> {
+    let player = player?;
+    let vehicle = mover.single().ok()?;
+    let rec = vehicle.and_then(|v| tables.vehicle(v.id)).filter(|_| {
         player.driven.block.flags
             & (benilla_movement::flags::PITCH_UP | benilla_movement::flags::PITCH_DOWN)
             != 0
-    }) else {
-        return;
-    };
-    let angle = control::angle_update(rec, player.driven.block.pitch);
-    commands.queue(move |world: &mut World| raise_angle(world, angle));
+    })?;
+    Some(control::angle_update(rec, player.driven.block.pitch))
 }
 
 #[cfg(test)]
@@ -1327,5 +1370,40 @@ mod tests {
         let live = state.get_mut(&mut w);
         let exiting = live.unit(ME).expect("still a passenger");
         assert_eq!((exiting.state, exiting.seat), (5, None));
+    }
+
+    /// A pitching mover's angle reports inside the input control's step (`0x4fa33c`), before any
+    /// later system.
+    #[test]
+    fn a_pitching_movers_angle_fires_inside_its_step() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["VEHICLE_ANGLE_UPDATE"],
+            "select('#', ...)",
+        );
+        let mut cat = VehicleCatalog::default();
+        cat.vehicles.insert(36, VehicleRec::default());
+        let me = rig.me;
+        let w = rig.world();
+        w.insert_resource(VehicleTables {
+            catalog: Arc::new(cat),
+            ..Default::default()
+        });
+        w.entity_mut(me).insert((
+            crate::net::ActiveMover,
+            Vehicle {
+                id: 36,
+                raw_facing: 0.0,
+            },
+        ));
+        assert!(rig.frame(report_vehicle_aim_angle).is_empty(), "level");
+        rig.world()
+            .resource_mut::<crate::player::Player>()
+            .driven
+            .block
+            .flags |= benilla_movement::flags::PITCH_UP;
+        assert_eq!(
+            rig.frame(report_vehicle_aim_angle),
+            ["VEHICLE_ANGLE_UPDATE 2 1"]
+        );
     }
 }

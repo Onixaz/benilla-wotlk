@@ -69,9 +69,9 @@ pub(crate) struct BindChecks<'w, 's> {
     /// The party slots and raid roster as the frame began; a harness without them has no group.
     roster: Option<Res<'w, super::group_relation::GroupRoster>>,
     names: Option<Res<'w, crate::names::NameCache>>,
-    /// The range leg's positions: the pose the hover picks against, as last frame propagated it,
+    /// The range leg's positions: the pose the hover picks against, as last frame drew it,
     /// so the VM feed, the cursor and both binds read one pose. Never the camera's, which
-    /// `publish_camera_pose` rewrites mid-frame.
+    /// `set_world_camera` rewrites mid-frame.
     poses: Query<'w, 's, &'static GlobalTransform, Without<benilla_world::view::WorldCamera>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Res<'w, super::SpellModifiers>,
@@ -1857,5 +1857,23 @@ mod tests {
         t.enter(3365, commit, 0x0800);
         assert!(t.wants(TargetingWants::GameObject));
         assert!(!t.wants(TargetingWants::Item));
+    }
+
+    /// The right press stops the cursor and signals inside its step, before any later system.
+    #[test]
+    fn the_right_press_signals_the_stop_inside_its_step() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["CURRENT_SPELL_CAST_CHANGED"],
+            "SpellIsTargeting()",
+        );
+        rig.world().resource_mut::<SpellTargeting>().enter(
+            HEAL,
+            super::super::cast_send::CastCommit::Spell,
+            0x2,
+        );
+        let heard = rig.frame(cancel_targeting_on_right_press);
+        assert!(!heard.is_empty(), "the stop signals");
+        assert!(heard.iter().all(|l| l.ends_with(" 1")), "{heard:?}");
+        assert!(!rig.world().resource::<SpellTargeting>().active());
     }
 }

@@ -61,7 +61,7 @@ const SPLIT_EPS: f32 = 0.000_01;
 /// The least horizontal direction length squared for a clip view: `0x9e8cd0`.
 const HORIZONTAL_MIN_SQ: f32 = 0.000_1;
 /// One bucket's width in yards: `0xa3e554`.
-const BUCKET_YARDS: f32 = 33.333_332;
+pub(crate) const BUCKET_YARDS: f32 = 33.333_332;
 /// The occlusion depth band's near edge, outdoors (`0x0079ab0b` stores it into `0x00cd8780`).
 const OCCLUSION_NEAR_DEPTH: f32 = -10000.0;
 /// The chunk grid corner vertices `0x7c3e70` picks among by the facing-near index.
@@ -884,7 +884,7 @@ pub struct OcclusionBuffer {
     occluder_buckets: [Vec<(Vec3, Vec3)>; 64],
     /// Each chunk the cull kept past its first three tests, with the bucket it was culled in
     /// (`bit` value bucket + 1), indexed by `chunk_y * 1024 + chunk_x`; `0` when not kept.
-    kept_chunks: Vec<u8>,
+    kept_chunks: Vec<u16>,
     /// The `kept_chunks` entries set this frame, to clear without a whole-array fill.
     touched_kept: Vec<u32>,
     /// Each chunk the gather walk placed in a bucket this frame, bucket + 1, indexed by
@@ -1071,7 +1071,16 @@ impl OcclusionBuffer {
             return None;
         }
         let slot = self.kept_chunks[(chunk_y * 1024 + chunk_x) as usize];
-        (slot != 0).then(|| slot - 1)
+        (slot != 0).then(|| (slot & 0xff) as u8 - 1)
+    }
+
+    /// The fade class the chunk cull gave a kept chunk's doodads (`0x78fb60` at `0x799e32`), from
+    /// the chunk's distance along the camera's facing.
+    pub fn kept_chunk_level(&self, chunk_x: u32, chunk_y: u32) -> usize {
+        if chunk_x >= 1024 || chunk_y >= 1024 || self.kept_chunks.is_empty() {
+            return 0;
+        }
+        usize::from(self.kept_chunks[(chunk_y * 1024 + chunk_x) as usize] >> 8)
     }
 
     /// The bucket the chunk walk's terrain gather placed map chunk `(chunk_x, chunk_y)` in this
@@ -1398,7 +1407,8 @@ impl OcclusionBuffer {
     /// Records the chunk cull's keep of map chunk `(chunk_x, chunk_y)` at `bucket`: the terrain
     /// chunk cull (`0x799d40`) walks the gathered bucket lists, and its keep is what the
     /// exterior-doodad cull (`0x799980`) reads.
-    fn mark_kept(&mut self, bucket: u8, chunk_x: u32, chunk_y: u32) {
+    /// `level` is the class it gives them ([`crate::model_fade::cull_level`]).
+    fn mark_kept(&mut self, bucket: u8, level: usize, chunk_x: u32, chunk_y: u32) {
         if chunk_x >= 1024 || chunk_y >= 1024 {
             return;
         }
@@ -1409,7 +1419,7 @@ impl OcclusionBuffer {
         if self.kept_chunks[idx as usize] == 0 {
             self.touched_kept.push(idx);
         }
-        self.kept_chunks[idx as usize] = bucket + 1;
+        self.kept_chunks[idx as usize] = u16::from(bucket + 1) | (level as u16) << 8;
     }
 
     /// The terrain chunk cull (`0x799d40`) of the bucket's map chunks: the chunk box against the
@@ -1451,7 +1461,8 @@ impl OcclusionBuffer {
             if self.query_box(lo, hi, 0) {
                 continue;
             }
-            self.mark_kept(bucket as u8, key.chunk_x, key.chunk_y);
+            let level = crate::model_fade::cull_level(key.dist_to_camera);
+            self.mark_kept(bucket as u8, level, key.chunk_x, key.chunk_y);
             let (lo2, hi2) = terrain.box_;
             if !frame.sort_keeps_box(lo2, hi2) {
                 continue;
@@ -2070,6 +2081,11 @@ impl OcclusionQueries {
     /// any (`0x799df5`, `0x799e06`, `0x799e18`): what the exterior-doodad cull (`0x799980`) reads.
     pub fn chunk_kept_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
         self.buffer.kept_chunk_bucket(chunk_x, chunk_y)
+    }
+
+    /// The fade class a chunk kept this frame gives its doodads (`0x799e32`).
+    pub fn chunk_kept_level(&self, chunk_x: u32, chunk_y: u32) -> usize {
+        self.buffer.kept_chunk_level(chunk_x, chunk_y)
     }
 
     /// The map chunks the terrain chunk cull kept this frame, as `y * 1024 + x`: the ones whose

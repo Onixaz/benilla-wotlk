@@ -338,7 +338,7 @@ fn palette_billboard(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The measured Stormwind crossing burst, ~3200 meshes, lands inside the fog margin at 60 Hz.
     #[test]
     fn a_city_crossing_furnishes_in_under_a_second() {
@@ -351,7 +351,7 @@ mod tests {
     }
 
     /// One submesh of `verts` vertices, every other field at rest.
-    fn sub(verts: usize) -> benilla_assets::ModelSubmesh {
+    pub(crate) fn sub(verts: usize) -> benilla_assets::ModelSubmesh {
         let geometry = benilla_formats::RenderSubmesh {
             positions: vec![[0.0; 3]; verts],
             normals: vec![[0.0, 0.0, 1.0]; verts],

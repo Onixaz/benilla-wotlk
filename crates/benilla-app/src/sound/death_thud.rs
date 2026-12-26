@@ -260,6 +260,30 @@ mod tests {
         }
     }
 
+    /// A body on a destructible building thuds on the state shown.
+    #[test]
+    fn a_body_on_a_building_thuds_on_the_state_shown() {
+        use super::super::footsteps::tests::{building_floors, on_parts};
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let thuds = benilla_formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let tables = std::sync::Arc::new((thuds, steps));
+        // Wood under a floor without a material, both under a Giant.
+        for (parts, answers) in building_floors(4, 10) {
+            let (mut world, unit) = on_parts(&parts);
+            let tables = tables.clone();
+            let thud = move |point: WorldPoint| {
+                let (thuds, steps) = &*tables;
+                let (who, at) = (Subject::Unit(unit), GlobalTransform::default());
+                thud_kit(&point, thuds, steps, 3, who, &at, None)
+            };
+            let kit = world.run_system_once(thud).unwrap();
+            assert_eq!(kit, answers.then_some(926), "{parts:?}");
+        }
+    }
+
     /// A floor with no material (`TerrainType 10`) takes a footstep but never a thud; a real
     /// material still thuds. This matches the reference.
     #[test]

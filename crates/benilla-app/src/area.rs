@@ -12,15 +12,16 @@
 //!   index when nonzero, else the leaf, `0x7a161f`-`0x7a1629`), the WMO id, the WMO path hash and
 //!   the raw group index (`0x78eca3`-`0x78ecca`), and it never sends `CMSG_ZONEUPDATE`. The no-WMO
 //!   step (`0x78eeb0`) keys the zone, leaf-or-0 and map id and sends it when they changed. A claim
-//!   is skipped only for an exterior group (`MOGP` `0x8`) on a placement flagged `0x400`
-//!   (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so its def flags carry no
-//!   `0x400`.
+//!   is skipped only for an exterior group (`MOGP` `0x8`) of a placement that moved, flagged
+//!   `0x400` (`0x7a1923`-`0x7a1942`): on a ship's open deck the no-WMO step runs, and the zone
+//!   follows the ship. The names and the area-id slot skip a moved placement's cabins too
+//!   (`0x7a1430`).
 //! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`) is read every frame from the
 //!   player's link list, cast on a pose move (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the
 //!   list is empty (`0x7a1e90` calls `0x7a1bc0` at `0x7a2057`); an arriving building empties
 //!   the lists of the entities its group's box overlaps (`0x7b6110` calls `0x7c1f20` at
-//!   `0x7b63ae`), so they relink too. benilla re-casts on the placement spawn epoch, which moves
-//!   on every placement spawn, handoff and release, overlapping or not: the claimed group is
+//!   `0x7b63ae`), so they relink too. benilla re-casts on the placements' change epoch, which moves
+//!   on every spawn, handoff and release, a GameObject's WMO included, overlapping or not: the claimed group is
 //!   outdoors when exterior, unless its
 //!   `WMOAreaTable` row's flag `0x4` forces outdoors or `0x2` forces indoors; over terrain the
 //!   leaf row's flags `0x4000000` (outdoors) and `0x2000000` (indoors) decide. The zone event's
@@ -485,10 +486,8 @@ fn resolve_zone(
     // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
     let select_map = (ids.zone == 0).then_some(zone);
     // `0x78f0ec`-`0x78f10d`: the claim (`0x77f160` -> `0x7a18d0`) is stored at `0xcd85ec` and
-    // compared with the last step's; a group under the probe is claimed, for the skip of an
-    // exterior group (`MOGP` `0x8`) on a def flagged `0x400` (`0x7a1923`-`0x7a1942`) never
-    // applies to benilla's static placements. A claim now or a change since the last step runs
-    // `0x78ec70` at `0x78f15b`, only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
+    // compared with the last step's. A claim now or a change since the last step runs `0x78ec70`
+    // at `0x78f15b`, only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
     let claim = sample.nearest.is_some();
     let changed = claim != step_keys.in_map_obj;
     step_keys.in_map_obj = claim;
@@ -497,7 +496,7 @@ fn resolve_zone(
     let wmo_step = claim || changed;
     let updated = if wmo_step {
         // `0x78f137`-`0x78f14c` then `0x78ec95` -> `0x77f0f0` -> `0x7a15b0` at
-        // `0x7a161f`-`0x7a1629`: the area slot starts as the leaf and the hit group's raw index
+        // `0x7a161f`-`0x7a1629`: the area slot starts as the leaf and the naming group's raw index
         // overwrites it when nonzero. The other keys are the WMO id, its path hash and that raw
         // index (`0x78f0d7`-`0x78f0e9`, `0x78eca3`-`0x78ecca`); a step leaving the WMO passes the
         // `0x78f0d7`-`0x78f0dd` -1 values, which differ from any stored group.
@@ -506,10 +505,7 @@ fn resolve_zone(
             Some(g) => (Some(g.keys.wmo_id), Some(g.hash), Some(g.group_num)),
             None => (None, None, None),
         };
-        let area_slot = Some(match group {
-            Some(g) if g.group_num != 0 => g.group_num,
-            _ => leaf,
-        });
+        let area_slot = Some(area_id_slot(sample.named, leaf));
         let updated = (
             step_keys.area_id,
             step_keys.wmo_id,
@@ -625,12 +621,7 @@ fn resolve_zone(
         leaf_row.name.clone()
     };
 
-    // The hit group's area-id slot: its raw index when nonzero, else the leaf (`0x7a161f`-
-    // `0x7a1629`).
-    let hit_area_slot = match sample.nearest {
-        Some(g) if g.group_num != 0 => g.group_num,
-        _ => leaf,
-    };
+    let hit_area_slot = area_id_slot(sample.named, leaf);
     if let Some(hit) = sample.nearest {
         let k = hit.keys;
         // The indoor dedup keys the hit group by its WMO id, path hash, raw group index and the
@@ -650,7 +641,7 @@ fn resolve_zone(
         cache.wmo_hash = hit.hash;
         cache.wmo_group = hit.group_num;
         cache.wmo_area = hit_area_slot;
-        let (group, default) = match &sample.wmo_rows {
+        let (group, default) = match &sample.named_rows {
             Some((_, group, default)) => (group.as_ref(), default.as_ref()),
             None => (None, None),
         };
@@ -861,6 +852,15 @@ fn flyable_area(areas: &AreaTableCatalog, ids: ZoneIds) -> bool {
         .is_some_and(|r| r.flags & 0x400 != 0 && r.flags & 0x2000_0000 == 0)
 }
 
+/// The WMO step's area-id slot: the raw index of the group `named` when nonzero, else the leaf
+/// (`0x7a161f`-`0x7a1629`).
+fn area_id_slot(named: Option<benilla_world::terrain_stream::WmoGroupAt>, leaf: u32) -> u32 {
+    named
+        .map(|g| g.group_num)
+        .filter(|&num| num != 0)
+        .unwrap_or(leaf)
+}
+
 /// `0x780240`'s pose test: the entity's link list is rebuilt (`0x7a1bc0` at `0x7804e9`) once its
 /// position moves more than 0.000001 squared or its box or sphere delta more than 0.0001.
 const LINK_RELINK_EPS_SQ: f32 = 1.0e-6;
@@ -868,8 +868,9 @@ const LINK_RELINK_EPS_SQ: f32 = 1.0e-6;
 /// The player's link cast between changes: the map entity's link list, which 12340 rebuilds when
 /// its pose moves (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the list is empty (`0x7a1e90`
 /// calls `0x7a1bc0` at `0x7a2057`), and an arriving building empties the lists its group's box
-/// overlaps (`0x7b6110` calls `0x7c1f20` at `0x7b63ae`); benilla re-casts on the placement spawn
-/// epoch, which moves on every placement spawn, handoff and release, overlapping or not.
+/// overlaps (`0x7b6110` calls `0x7c1f20` at `0x7b63ae`); benilla re-casts on the placements'
+/// change epoch, which moves on every spawn, handoff and release, a GameObject's WMO included,
+/// overlapping or not.
 #[derive(Resource, Default)]
 struct PlayerLinkCast {
     last: Option<PlayerLinkSample>,
@@ -879,7 +880,7 @@ struct PlayerLinkCast {
 struct PlayerLinkSample {
     pos: Vec3,
     mid: Vec3,
-    spawn_epoch: u64,
+    change_epoch: u64,
     claimed: Option<benilla_world::terrain_stream::WmoGroupAt>,
     group_flags: u32,
 }
@@ -892,10 +893,10 @@ impl PlayerLinkCast {
         area: &benilla_world::terrain_stream::AreaAtPosition,
         pos: Vec3,
         mid: Vec3,
-        spawn_epoch: u64,
+        change_epoch: u64,
     ) -> (Option<benilla_world::terrain_stream::WmoGroupAt>, u32) {
         let stale = self.last.is_none_or(|last| {
-            last.spawn_epoch != spawn_epoch
+            last.change_epoch != change_epoch
                 || last.pos.distance_squared(pos) > LINK_RELINK_EPS_SQ
                 || last.mid.distance_squared(mid) > LINK_RELINK_EPS_SQ
         });
@@ -904,7 +905,7 @@ impl PlayerLinkCast {
             self.last = Some(PlayerLinkSample {
                 pos,
                 mid,
-                spawn_epoch,
+                change_epoch,
                 claimed,
                 group_flags,
             });
@@ -922,14 +923,14 @@ fn refresh_player_place(
     players: &Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
     areas: &AreaTableCatalog,
     ids: ZoneIds,
-    spawn_epoch: u64,
+    change_epoch: u64,
     cast: &mut PlayerLinkCast,
     place: &mut PlayerPlace,
 ) {
     let outdoors = match players.single() {
         Ok((tf, body)) => {
             let (pos, mid) = unit_pose(tf, body);
-            let (claimed, group_flags) = cast.sample(area, pos, mid, spawn_epoch);
+            let (claimed, group_flags) = cast.sample(area, pos, mid, change_epoch);
             match claimed {
                 Some(group) => group_outdoors(group.exterior, group_flags),
                 None => {
@@ -1025,7 +1026,7 @@ fn world_area_step(
         &players,
         &areas.0,
         ids.as_deref().copied().unwrap_or_default(),
-        placements.as_deref().map_or(0, |p| p.spawn_epoch()),
+        placements.as_deref().map_or(0, |p| p.change_epoch()),
         &mut cast,
         &mut place,
     );

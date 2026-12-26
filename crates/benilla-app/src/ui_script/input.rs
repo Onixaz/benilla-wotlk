@@ -267,15 +267,8 @@ impl UiWalk {
             }
             lua!(|s| s.pointer_left_window());
         }
-        // The layers hand the world frame only a press no frame above took, so its binding
-        // (`0x563150` at `0x4f6c76`) reads the arbiter's answer as this move left it.
+        // The world's hover and cursor read the arbiter's answer as this move left it.
         arbitrate(&mut p);
-    }
-
-    /// The pointer in window pixels as the pass's last move left it, the world frame's press test
-    /// reads.
-    pub(crate) fn pointer(&self) -> Option<Vec2> {
-        self.pointer
     }
 
     /// Who owns the next key: a focused box takes it whole, except the arrows a box in alt-arrow
@@ -421,15 +414,14 @@ impl UiWalk {
     }
 
     /// One wheel notch's UI handler (`0x494890`), `step` ±1: whether the notch is the world frame's,
-    /// whose handler runs the binding (`0x4f5c80`). With no UI pointer no frame is under the notch
-    /// and it is the world's.
-    pub(crate) fn wheel_notch(&mut self, world: &mut World, step: f32) -> bool {
-        let Some((x, y)) = self.cursor else {
-            return true;
-        };
-        crate::ui_script::safe_world::lend_to(world, &mut self.script, |s| {
-            s.mouse_wheel(x, y, step)
-        })
+    /// whose handler runs the binding (`0x4f5c80`); `None` with no UI pointer to walk from.
+    pub(crate) fn wheel_notch(&mut self, world: &mut World, step: f32) -> Option<bool> {
+        let (x, y) = self.cursor?;
+        Some(crate::ui_script::safe_world::lend_to(
+            world,
+            &mut self.script,
+            |s| s.mouse_wheel(x, y, step),
+        ))
     }
 
     /// A key message's UI handlers: box-event keys go to `key_input` by name, editing keys through

@@ -130,6 +130,8 @@ pub(super) struct FollowInput<'w, 's> {
     mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
     /// The active player's mode word, for the far-sight term.
     mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+    /// What the mover's vehicle refuses it.
+    hold: crate::vehicle::MoverHold<'w, 's>,
 }
 
 impl FollowInput<'_, '_> {
@@ -145,27 +147,30 @@ impl FollowInput<'_, '_> {
             self.rig.world_mouse.turn(),
             // The teardown leg, or the body handed to a server spline; the ride term is not one of
             // the reference's conjuncts, and its reference side is untraced.
-            self.input_torn_down(player.modes.rooted, player.foreign_mover.is_none())
-                || player.server_riding(),
+            self.input_torn_down(player) || player.server_riding(),
         )
     }
 
     /// The input tick's teardown leg ([`super::state::MoverInput::torn_down`]), which the reference
-    /// takes only with both predicates down: death, far sight, or root and stun together end a
-    /// follow, a root alone does not.
-    fn input_torn_down(&self, rooted: bool, driving_own_body: bool) -> bool {
+    /// takes only with both predicates down: death, far sight, a change of seats, or a root with a
+    /// stun or a seat that stops turning end a follow, a root alone does not.
+    fn input_torn_down(&self, player: &Player) -> bool {
         self.mover.single().is_ok_and(|s| {
             super::state::MoverInput {
                 dead: s.0.unit_is_dead(),
                 // The active player's far-sight bit (`0x5fa0ad`).
                 view_is_out: super::state::view_is_out(
-                    driving_own_body,
+                    player.foreign_mover.is_none(),
                     self.mode
                         .as_ref()
                         .is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
                 ),
+                vehicle: self.hold.gates(player),
             }
-            .torn_down(rooted, s.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0)
+            .torn_down(
+                player.modes.rooted,
+                s.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0,
+            )
         })
     }
 }
@@ -173,7 +178,16 @@ impl FollowInput<'_, '_> {
 /// Re-resolve the followee, steer, and set [`Player::auto_forward`] for the next frame's
 /// `control`, in the world frame's idle (`0x4f8730` -> `0x6deb30` at `0x4f875a`, which walks at
 /// `0x6deb8c` -> `0x7317a0`).
-pub(super) fn steer_follow(
+pub(super) fn steer_follow(world: &mut World) {
+    let ends = crate::script_calls::step_ran(world.run_system_cached(steer_follow_body));
+    if ends == Some(true) {
+        crate::ui_follow::end_follow(world);
+    }
+}
+
+/// [`steer_follow`]'s body, its commands applied as it returns; whether the follow ends here
+/// (`0x731963`), which nothing of the walk runs after.
+fn steer_follow_body(
     mut commands: Commands,
     clock: crate::async_clock::AsyncClock,
     mut follow: ResMut<FollowState>,
@@ -185,36 +199,29 @@ pub(super) fn steer_follow(
     targets: Query<(&Transform, Option<&ObjectStore>)>,
     input: FollowInput,
     rig: Option<Res<super::CameraControl>>,
-) {
+) -> bool {
     player.auto_forward = false;
     player.auto_turning = false;
     player.auto_as_move = false;
-    if follow.guid.is_none() {
-        return;
-    }
+    let Some(guid) = follow.guid else {
+        return false;
+    };
     // A key's move start ended it inside its call ([`super::mover_sync::resync_mover`]).
     if input.level_cancels(&player) {
         info!("follow: cancelled by the player's own movement input");
-        follow.stop();
-        crate::ui_follow::announce_end(&mut commands);
-        return;
+        return true;
     }
-    let Some(guid) = follow.guid else { return };
     // A followee that streams out ends the follow.
     let Some((target, store)) = index.0.get(&guid).and_then(|e| targets.get(*e).ok()) else {
         info!("follow: the followee is gone — follow ends");
-        follow.stop();
-        crate::ui_follow::announce_end(&mut commands);
-        return;
+        return true;
     };
     // A followee on a taxi or dead ends it (`0x731857`, `0x73185d`).
     if store.is_some_and(|s| {
         s.0.unit_flags() & super::UNIT_FLAG_TAXI_FLIGHT != 0 || s.0.unit_health() == Some(0)
     }) {
         info!("follow: the followee left on a taxi or died — follow ends");
-        follow.stop();
-        crate::ui_follow::announce_end(&mut commands);
-        return;
+        return true;
     }
     let delta = target.translation - player.pos;
     let d2 = approach::goal_distance_sq(delta, approach::reads_height(&player));
@@ -222,9 +229,7 @@ pub(super) fn steer_follow(
     if d2 >= LEASH_SQ {
         super::move_trace::auto_move("follow-leash", player.pos, target.translation);
         info!("follow: the followee is past 30 yd — follow ends");
-        follow.stop();
-        crate::ui_follow::announce_end(&mut commands);
-        return;
+        return true;
     }
     let (now, dt) = approach::walk_step(&clock, &mut follow.walked_at);
     let bearing = approach::bearing_or(player.face_yaw, delta);
@@ -252,7 +257,7 @@ pub(super) fn steer_follow(
         // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
         super::flight::queue_edge(&mut player, true, now);
         player.auto_forward = follow.moving;
-        return;
+        return false;
     }
     // Walk or run speed by the walk flag, whatever the medium (`0x731e23`).
     let band_speed =
@@ -305,6 +310,7 @@ pub(super) fn steer_follow(
     // [`super::mover_sync::sync_tracking_bits`].
     follow.moving = moving;
     player.auto_forward = moving;
+    false
 }
 
 /// Whether `WOW_FOLLOW_TRACE` is set, read once.
@@ -452,5 +458,20 @@ mod tests {
             !follow_cancelled(false, false, false, false, false),
             "a jump leaves every cancel input false"
         );
+    }
+
+    /// The walk ends a follow whose followee is gone inside its own step (`0x731832`): the
+    /// listener runs before any later system.
+    #[test]
+    fn a_lost_followee_ends_the_follow_inside_the_walk() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
+        rig.world().insert_resource(MoveSpeed {
+            value: SPEED_NORM,
+            env_override: false,
+        });
+        rig.world().init_resource::<CameraControl>();
+        rig.world().resource_mut::<FollowState>().start(0x99, 0);
+        assert_eq!(rig.frame(steer_follow), ["AUTOFOLLOW_END 1"]);
+        assert!(rig.frame(steer_follow).is_empty(), "ended once");
     }
 }
