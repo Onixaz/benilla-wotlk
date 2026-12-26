@@ -271,8 +271,6 @@ struct KeyBoneRide {
     key_bone: u8,
     clip: usize,
     duration: f32,
-    /// Its passenger is no longer held, so the bone's next end drops it (`0x7572f2`).
-    gone: bool,
 }
 
 impl KeyBoneAnims {
@@ -303,15 +301,7 @@ impl KeyBoneAnims {
             key_bone,
             clip,
             duration,
-            gone: false,
         });
-    }
-
-    /// `rider` is no longer held: its claim stands to the end of the bone's anim (`0x7572e5`).
-    pub fn rider_gone(&mut self, rider: Entity) {
-        for r in self.rides.iter_mut().filter(|r| r.rider == rider) {
-            r.gone = true;
-        }
     }
 
     /// `rider`'s own exit anim plays on `key_bone`: its ride's claim there goes, the anim plays on
@@ -321,40 +311,27 @@ impl KeyBoneAnims {
             .retain(|r| r.rider != rider || r.key_bone != key_bone);
     }
 
-    /// `rider` leaves its ride on `key_bone` (`0x7577e0`): the bone is let go, whatever it plays
-    /// (`0x75789c`), unless another claims it or an enter's or exit's passenger is `heard` there
-    /// (`0x757870`).
-    pub fn end_ride(&mut self, rider: Entity, key_bone: u8, heard: bool) {
-        self.rides.retain(|r| r.rider != rider);
-        if !self.rides.iter().any(|r| r.key_bone == key_bone) {
+    /// `rider` leaves its ride (`0x7577e0`): the bone stops, unless another claims it or listens to
+    /// an enter or exit anim there.
+    pub fn end_ride(&mut self, rider: Entity) {
+        let Some(at) = self.rides.iter().position(|r| r.rider == rider) else {
+            return;
+        };
+        let kb = self.rides.remove(at).key_bone;
+        if !self.rides.iter().any(|r| r.key_bone == kb) {
             self.slots
-                .retain(|s| s.key_bone != key_bone || heard && !(s.looping || s.finished));
+                .retain(|s| s.key_bone != kb || !(s.looping || s.finished));
         }
     }
 
-    /// The clocks run `dt` seconds on. An anim's end drops the claims of passengers no longer held
-    /// (`0x7572f2`-`0x757319`); a loop no claim is left for lets its bone go (`0x757382`).
-    pub fn advance(&mut self, dt: f32) {
-        let Self { slots, rides } = self;
-        slots.retain_mut(|slot| {
-            slot.prev_elapsed = slot.elapsed;
-            if slot.finished && !slot.looping {
-                slot.resume(rides);
-                return true;
-            }
-            slot.elapsed += dt;
-            if slot.elapsed >= slot.duration {
-                rides.retain(|r| r.key_bone != slot.key_bone || !r.gone);
-                if slot.looping {
-                    slot.elapsed %= slot.duration.max(f32::MIN_POSITIVE);
-                    return rides.iter().any(|r| r.key_bone == slot.key_bone);
-                }
-                slot.elapsed = slot.duration;
-                slot.finished = true;
-                slot.resume(rides);
-            }
-            true
-        });
+    /// The passengers with a claim on a key bone.
+    pub fn riders(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.rides.iter().map(|r| r.rider)
+    }
+
+    /// Drops the claims of `gone` passengers; what plays plays on.
+    pub fn drop_riders(&mut self, gone: &[Entity]) {
+        self.rides.retain(|r| !gone.contains(&r.rider));
     }
 
     /// Look up the slot for `key_bone`.
@@ -472,15 +449,35 @@ pub(super) fn pose_one(
             }
         }
     });
-    // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree; held, at their clocks.
+    // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree.
     if let Some(mut key_bones) = key_bones {
-        if let Some(dt) = step {
-            key_bones.advance(dt);
-        }
-        for slot in &mut key_bones.slots {
-            if !slot.finished || slot.looping {
+        let KeyBoneAnims { slots, rides } = &mut *key_bones;
+        for slot in slots {
+            let Some(dt) = step else {
+                // Held: the slot re-layers at its clock.
+                if slot.finished && !slot.looping {
+                    continue;
+                }
                 key_bone_layer(rig, src, slot);
+                continue;
+            };
+            slot.prev_elapsed = slot.elapsed;
+            if slot.looping {
+                if slot.duration > 0.0 {
+                    slot.elapsed = (slot.elapsed + dt) % slot.duration;
+                }
+            } else if !slot.finished {
+                slot.elapsed += dt;
+                if slot.elapsed >= slot.duration {
+                    slot.elapsed = slot.duration;
+                    slot.finished = true;
+                }
             }
+            slot.resume(rides);
+            if slot.finished && !slot.looping {
+                continue;
+            }
+            key_bone_layer(rig, src, slot);
         }
     }
 }
@@ -625,79 +622,25 @@ mod tests {
         assert_eq!(playing(&k), Some((7, true)), "and it comes back");
         assert!(!k.get(4).unwrap().finished);
         k.ride(b, 4, 9, 1.0);
-        k.end_ride(b, 4, false);
+        k.end_ride(b);
         assert_eq!(playing(&k), Some((9, true)), "claimed by another");
-        k.end_ride(a, 4, false);
+        k.end_ride(a);
         assert_eq!(playing(&k), None);
 
         k.ride(a, 4, 7, 1.0);
         k.play(4, 8, 1.0, false);
-        k.end_ride(a, 4, true);
+        k.end_ride(a);
         assert_eq!(playing(&k), Some((8, false)), "an enter plays on");
         ends(&mut k);
         assert_eq!(playing(&k), Some((8, false)), "with nothing after it");
 
         k.ride(a, 4, 7, 1.0);
-        k.play(4, 8, 1.0, false);
-        k.end_ride(a, 4, false);
-        assert_eq!(playing(&k), None, "one past its grab, nobody hears");
-
-        k.ride(a, 4, 7, 1.0);
         k.forget_ride(a, 5);
         k.play(4, 8, 1.0, false);
         k.forget_ride(a, 4);
+        k.end_ride(a);
         ends(&mut k);
         assert_eq!(playing(&k), Some((8, false)), "its own exit");
-    }
-
-    /// A passenger no longer held keeps its loop on the bone to the anim's next end, a loop's pass or an
-    /// enter's or exit's one play (`0x7572f2`, `0x757382`), against another's leaving too (`0x757870`);
-    /// another's claim keeps the bone past it.
-    #[test]
-    fn a_passenger_gone_leaves_its_loop_to_the_next_end() {
-        let [a, b] = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
-        let playing = |k: &KeyBoneAnims| k.get(4).map(|s| (s.clip, s.looping));
-        for (cut, other) in [
-            (false, None),
-            (true, None),
-            (false, Some(true)),
-            (false, Some(false)),
-        ] {
-            let mut k = KeyBoneAnims::default();
-            k.ride(a, 4, 7, 1.0);
-            for _ in 0..10 {
-                k.advance(0.25);
-            }
-            assert_eq!(playing(&k), Some((7, true)), "held, it loops on");
-            k.rider_gone(a);
-            if cut {
-                k.play(4, 8, 1.0, false);
-            }
-            if let Some(stays) = other {
-                k.ride(b, 4, 9, 1.0);
-                if !stays {
-                    k.end_ride(b, 4, false);
-                }
-            }
-            let on = match (cut, other) {
-                (true, _) => (8, false),
-                (_, Some(_)) => (9, true),
-                _ => (7, true),
-            };
-            k.advance(0.25);
-            assert_eq!(playing(&k), Some(on), "{cut} {other:?}");
-            k.advance(0.75);
-            let after = match (cut, other) {
-                // Played out, its slot rests.
-                (true, _) => Some((8, false)),
-                (_, Some(true)) => Some((9, true)),
-                _ => None,
-            };
-            assert_eq!(playing(&k), after, "{cut} {other:?}");
-            assert_eq!(k.get(4).is_some_and(|s| s.finished), cut);
-            k.end_ride(b, 4, false);
-            assert_eq!(playing(&k), None, "{cut} {other:?}");
-        }
     }
 
     #[derive(Clone, Default)]

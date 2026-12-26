@@ -47,17 +47,20 @@ pub(crate) struct SeatRide {
     pub(super) anchor: Entity,
     /// The anchor's local transform as last written.
     local: Transform,
+    /// Whether this seat's `0x20000` ride loop plays on a key bone of the vehicle (`0x756f80`).
+    key_loop: bool,
 }
 
-/// On a passenger seated in a `0x20000` seat: the ride loop it asked of its vehicle, drawn on its seat
-/// yet or not (`[record+0x70]`, `0x748fc2`).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub(super) struct SeatLoop {
-    vehicle: Entity,
-    seat: u8,
-    anim: u16,
-    /// The key bone it plays on, `None` for the whole model.
-    key_bone: Option<u8>,
+impl SeatRide {
+    /// Only this seat's own loop on the vehicle ends as its passenger leaves the seated state, on
+    /// either bone (`0x748a24`-`0x748aa6`).
+    fn end_loop(&self, commands: &mut Commands, passenger: Entity) {
+        if self.key_loop {
+            key_bones(commands, self.vehicle, move |k| k.end_ride(passenger));
+        } else {
+            end_ride_loop(commands, self.vehicle, self.seat);
+        }
+    }
 }
 
 /// On a seat anchor: the passenger whose rig it carries, so it goes when the passenger does.
@@ -106,33 +109,7 @@ impl SeatPose {
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VehicleSeatLoop(pub(crate) Vec<(u8, u16)>);
 
-/// On an entry's seat: its passenger is no longer held, so the anim's next end drops it (`0x7572f2`).
-const GONE: u8 = 0x80;
-
 impl VehicleSeatLoop {
-    /// `seat`'s passenger is no longer held: its loop stands to the end of the anim (`0x7572e5`).
-    pub(crate) fn rider_gone(&mut self, seat: u8) {
-        for entry in self.0.iter_mut().filter(|e| e.0 == seat) {
-            entry.0 |= GONE;
-        }
-    }
-
-    /// Whether this list, the one last seen, has `entry`, its passenger held then or not.
-    pub(crate) fn has_seen(&self, entry: &(u8, u16)) -> bool {
-        let held = (entry.0 & !GONE, entry.1);
-        self.0.contains(entry) || entry.0 & GONE != 0 && self.0.contains(&held)
-    }
-
-    /// The loops left at an end of the base's anim, those of `seen` whose passengers are gone dropped
-    /// (`0x757317`); `None` where it drops none.
-    pub(crate) fn past_end(&self, seen: &Self) -> Option<Self> {
-        let drops = |e: &(u8, u16)| e.0 & GONE != 0 && seen.has_seen(e);
-        self.0
-            .iter()
-            .any(drops)
-            .then(|| Self(self.0.iter().copied().filter(|e| !drops(e)).collect()))
-    }
-
     /// The active whole-model seat ride loop anim, if any seat holds one.
     pub(crate) fn active_anim(&self) -> Option<u16> {
         self.0.last().map(|&(_, anim)| anim)
@@ -151,257 +128,40 @@ impl VehicleSeatLoop {
     }
 }
 
-/// An anim asked of a vehicle's key bone (`0x756f80`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BoneAnim {
-    pub(super) key_bone: u8,
-    pub(super) anim: u16,
-    /// A ride loop, not an enter's or exit's one play.
-    pub(super) loops: bool,
-    /// The passenger that claims that loop (`0x748fb5`), `None` once it has left it to another.
-    pub(super) rider: Option<Entity>,
-}
-
-/// On a vehicle whose model still loads: the key-bone anims asked of it, which the model queues at the
-/// tail (`0x832ae4`, `0x832b45`) and plays from the head as it loads (`0x834330`).
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-#[component(storage = "SparseSet")]
-pub(super) struct LoadBones(pub(super) Vec<BoneAnim>);
-
-/// Asks `vehicle` for `ask` (`0x756f80`): behind what its model still queues, else at once.
-pub(super) fn ask_bone(world: &mut World, vehicle: Entity, ask: BoneAnim) {
-    let Ok(mut e) = world.get_entity_mut(vehicle) else {
-        return;
-    };
-    if e.contains::<LoadBones>() || !e.contains::<benilla_assets::ModelAnimations>() {
-        let mut queued = e.entry::<LoadBones>().or_default();
-        queued.get_mut().0.push(ask);
-    } else {
-        play_bone(world, vehicle, ask);
-    }
-}
-
-/// Plays `ask` on `vehicle`'s loaded model; one without the bone plays nothing (`0x832baa`).
-fn play_bone(world: &mut World, vehicle: Entity, ask: BoneAnim) {
-    let catalog = world.get_resource::<crate::creature_anim::AnimData>();
-    let clip = world
-        .get::<benilla_assets::ModelAnimations>(vehicle)
-        .filter(|anims| anims.pose.key_bone(ask.key_bone).is_some())
-        .and_then(|anims| {
-            let catalog = catalog.map(|d| &d.0);
-            let clip = crate::creature_anim::resolved_clip_index(anims, ask.anim, catalog)?;
-            Some((clip, anims.clips[clip].duration))
-        });
-    let Some((clip, duration)) = clip else {
-        return;
-    };
-    let held = ask.rider.is_some_and(|r| world.get::<Guid>(r).is_some());
-    let mut e = world.entity_mut(vehicle);
-    let mut bones = e.entry::<KeyBoneAnims>().or_default();
-    match ask.rider {
-        Some(rider) => {
-            let mut bones = bones.get_mut();
-            bones.ride(rider, ask.key_bone, clip, duration);
-            if !held {
-                bones.rider_gone(rider);
-            }
-        }
-        None => bones
-            .get_mut()
-            .play(ask.key_bone, clip, duration, ask.loops),
-    }
-}
-
-/// `vehicle`'s model has loaded: it plays what it queued, in the order asked (`0x834330`).
-fn play_queued(world: &mut World, vehicle: Entity) {
-    let queued = world
-        .get_entity_mut(vehicle)
-        .ok()
-        .and_then(|mut e| e.take::<LoadBones>());
-    for ask in queued.into_iter().flat_map(|q| q.0) {
-        play_bone(world, vehicle, ask);
-    }
-}
-
-/// Ends `seat`'s whole-model ride loop on `vehicle` (`0x7577e0`).
-fn end_ride_loop(world: &mut World, vehicle: Entity, seat: u8) {
-    let Ok(mut e) = world.get_entity_mut(vehicle) else {
-        return;
-    };
-    if e.get_mut::<VehicleSeatLoop>()
-        .is_some_and(|mut l| l.clear(seat))
-    {
-        e.remove::<VehicleSeatLoop>();
-    }
-}
-
-/// Whether `vehicle` has a model to play a seat's anim on (`0x756f93`), one still loading being one that
-/// queues it (`0x832ae4`).
-pub(super) fn plays_anims(world: &World, vehicle: Entity) -> bool {
-    world
-        .get::<NetEntity>(vehicle)
-        .is_some_and(|n| n.display_id.is_some())
-        || world
-            .get::<benilla_assets::ModelAnimations>(vehicle)
-            .is_some()
-}
-
-/// `passenger` sits down in seat `slot` of `vehicle`: a seat flagged `0x20000` loops its ride anim on the
-/// vehicle at once, its model loaded or not (`0x748f48`-`0x748fc5`), on the seat's key bone or the whole
-/// model.
-pub(super) fn begin_loop(
-    world: &mut World,
-    passenger: Entity,
+/// Runs `f` on `vehicle`'s key-bone anims, the claims of passengers no longer held dropped first
+/// (`0x7572f2`).
+pub(super) fn key_bones(
+    commands: &mut Commands,
     vehicle: Entity,
-    slot: u8,
-    seat: &VehicleSeatRec,
+    f: impl FnOnce(&mut KeyBoneAnims) + Send + 'static,
 ) {
-    let anim = seat_anim(seat.vehicle_anims[2]).filter(|&a| a <= 0x1f9);
-    let Some(anim) = anim.filter(|_| seat.flags & 0x2_0000 != 0 && plays_anims(world, vehicle))
-    else {
-        return;
-    };
-    let key_bone = super::passenger::vehicle_anim_bone(seat.vehicle_anim_bones[2]);
-    match key_bone {
-        Some(key_bone) => {
-            let ask = BoneAnim {
-                key_bone,
-                anim,
-                loops: true,
-                rider: Some(passenger),
-            };
-            ask_bone(world, vehicle, ask);
+    commands.queue(move |world: &mut World| {
+        let held = |rider: Entity| world.get::<Guid>(rider).is_some();
+        let gone: Vec<Entity> = world
+            .get::<KeyBoneAnims>(vehicle)
+            .map(|k| k.riders().filter(|&r| !held(r)).collect())
+            .unwrap_or_default();
+        if let Ok(mut e) = world.get_entity_mut(vehicle) {
+            let mut e = e.entry::<KeyBoneAnims>().or_default();
+            let mut anims = e.get_mut();
+            anims.drop_riders(&gone);
+            f(&mut anims);
         }
-        None => {
-            let mut e = world.entity_mut(vehicle);
-            let mut loops = e.entry::<VehicleSeatLoop>().or_default();
-            loops.get_mut().set(slot, anim);
-        }
-    }
-    world.entity_mut(passenger).insert(SeatLoop {
-        vehicle,
-        seat: slot,
-        anim,
-        key_bone,
     });
 }
 
-/// `passenger` leaves its seat: its own ride loop on the vehicle ends, no other's (`0x748a24`-`0x748aa6`).
-pub(super) fn end_loop(world: &mut World, passenger: Entity) {
-    let Some(held) = world.entity_mut(passenger).take::<SeatLoop>() else {
-        return;
-    };
-    // An enter's or exit's anim there plays on while its passenger waits on it (`0x757870`).
-    let heard = super::passenger::hears(world, held.vehicle, held.key_bone, passenger);
-    let Some(key_bone) = held.key_bone else {
-        end_ride_loop(world, held.vehicle, held.seat);
-        let Ok(mut e) = world.get_entity_mut(held.vehicle) else {
+/// Ends `seat`'s whole-model ride loop on `vehicle` (`0x7577e0`).
+pub(super) fn end_ride_loop(commands: &mut Commands, vehicle: Entity, seat: u8) {
+    commands.queue(move |world: &mut World| {
+        let Ok(mut e) = world.get_entity_mut(vehicle) else {
             return;
         };
-        if !heard && !e.contains::<VehicleSeatLoop>() {
-            if let Some(mut driver) = e.get_mut::<crate::creature_anim::AnimDriver>() {
-                driver.let_seat_anim_go();
-            }
+        if e.get_mut::<VehicleSeatLoop>()
+            .is_some_and(|mut l| l.clear(seat))
+        {
+            e.remove::<VehicleSeatLoop>();
         }
-        return;
-    };
-    let Ok(mut e) = world.get_entity_mut(held.vehicle) else {
-        return;
-    };
-    if let Some(mut queued) = e.get_mut::<LoadBones>() {
-        let own = |a: &BoneAnim| a.rider == Some(passenger);
-        let another = |a: &BoneAnim| a.key_bone == key_bone && a.rider.is_some() && !own(a);
-        // Another's claim on the bone keeps the loop (`0x757870`).
-        if queued.0.iter().any(another) {
-            for ask in queued.0.iter_mut().filter(|a| own(a)) {
-                ask.rider = None;
-            }
-        } else {
-            queued.0.retain(|a| !own(a));
-        }
-    }
-    if let Some(mut bones) = e.get_mut::<KeyBoneAnims>() {
-        bones.end_ride(passenger, key_bone, heard);
-    }
-}
-
-/// `passenger` is no longer held (`0x7572e5`): its ride loop on its vehicle stands to the end of the anim on
-/// the bone (`0x7572f2`), one a loading model queues to its first (`0x832ae4`).
-/// 12340 bug, not kept: its claim is by GUID and outlives it (`0x749a30`), so one held again by that end,
-/// in the seat or out of it, keeps the loop.
-pub(crate) fn passenger_disabled(world: &mut World, passenger: Entity) {
-    let Some(held) = world.entity_mut(passenger).take::<SeatLoop>() else {
-        return;
-    };
-    let Ok(mut e) = world.get_entity_mut(held.vehicle) else {
-        return;
-    };
-    if held.key_bone.is_none() {
-        if let Some(mut loops) = e.get_mut::<VehicleSeatLoop>() {
-            loops.rider_gone(held.seat);
-        }
-    } else if let Some(mut bones) = e.get_mut::<KeyBoneAnims>() {
-        bones.rider_gone(passenger);
-    }
-}
-
-/// The model `vehicle`'s seats' anims play on, its mount's before its body's, gives way to another, `mount`
-/// for a change of the mount's (`0x71792e`): what plays there, what a loading one queued and every claim and
-/// wait on it go with it (`0x7578d0`), and what is asked from here is the new model's. The body's under a
-/// mount changes none of it (`0x7179e2`).
-pub(crate) fn model_swapped(world: &mut World, vehicle: Entity, mount: bool) {
-    if !mount && world.get::<MountChild>(vehicle).is_some() {
-        return;
-    }
-    let Ok(e) = world.get_entity(vehicle) else {
-        return;
-    };
-    let loaded = e.contains::<benilla_assets::ModelAnimations>();
-    let rides = e.contains::<Vehicle>();
-    // Each bone that plays is let go (`0x757900`-`0x757926`), its waits over ahead of the claims.
-    super::passenger::vehicle_model_left(world, vehicle, loaded);
-    let Ok(mut e) = world.get_entity_mut(vehicle) else {
-        return;
-    };
-    e.remove::<(
-        VehicleSeatLoop,
-        KeyBoneAnims,
-        LoadBones,
-        crate::creature_anim::LoadSeat,
-    )>();
-    if rides {
-        e.insert(LoadBones::default());
-    }
-}
-
-/// `passenger`'s own exit anim, asked of `vehicle` on `key_bone`, takes over its ride loop on that bone,
-/// which its leaving then ends no more (`0x7479e0`).
-pub(super) fn forget_loop(
-    world: &mut World,
-    passenger: Entity,
-    vehicle: Entity,
-    slot: u8,
-    key_bone: Option<u8>,
-) {
-    let same = |l: &SeatLoop| l.vehicle == vehicle && l.key_bone == key_bone;
-    if world.get::<SeatLoop>(passenger).is_some_and(same) {
-        world.entity_mut(passenger).remove::<SeatLoop>();
-    }
-    let Some(key_bone) = key_bone else {
-        end_ride_loop(world, vehicle, slot);
-        return;
-    };
-    let Ok(mut e) = world.get_entity_mut(vehicle) else {
-        return;
-    };
-    if let Some(mut queued) = e.get_mut::<LoadBones>() {
-        queued
-            .0
-            .retain(|a| a.rider != Some(passenger) || a.key_bone != key_bone);
-    }
-    if let Some(mut bones) = e.get_mut::<KeyBoneAnims>() {
-        bones.forget_ride(passenger, key_bone);
-    }
+    });
 }
 
 /// A seat anim column: `-1` and 506, the getters' "no anim", are none.
@@ -910,18 +670,6 @@ pub(super) fn follow_vehicles(
     }
 }
 
-/// The vehicles whose model is up with anims it queued as it loaded.
-type LoadedVehicles<'w, 's> = Query<
-    'w,
-    's,
-    Entity,
-    (
-        With<Vehicle>,
-        With<LoadBones>,
-        With<benilla_assets::ModelAnimations>,
-    ),
->;
-
 /// Seat each seated passenger's rig on its seat, keep its turn, and stand an unseated one back on
 /// its own frame.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system's full input set
@@ -942,25 +690,30 @@ pub(super) fn ride_seats(
         ),
         Or<(With<Passenger>, With<SeatRide>)>,
     >,
-    vehicles: Query<&Vehicle, Without<DespawnFade>>,
-    loaded: LoadedVehicles,
+    mut vehicles: Query<
+        (
+            &Vehicle,
+            Option<&mut VehicleSeatLoop>,
+            Option<&benilla_assets::ModelAnimations>,
+        ),
+        Without<DespawnFade>,
+    >,
     models: SeatModels,
     mut poses: Query<&mut RigPose>,
     seat_anchors: Query<(), With<SeatAnchor>>,
     index: Res<GuidIndex>,
     tables: Res<VehicleTables>,
     creatures: Option<Res<crate::entities::Creatures>>,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
-    for vehicle in &loaded {
-        commands.queue(move |world: &mut World| play_queued(world, vehicle));
-    }
+    let catalog = anim_data.as_deref().map(|d| &d.0);
     for (entity, net, passenger, rider, ride, in_transit, flags2, record, transit, turned) in
         &passengers
     {
         let wanted = passenger.and_then(|p| {
             let (guid, slot) = held_seat(p, record)?;
             let v = *index.0.get(&guid)?;
-            let seat = tables.seat(vehicles.get(v).ok()?.id, usize::from(slot))?;
+            let seat = tables.seat(vehicles.get(v).ok()?.0.id, usize::from(slot))?;
             // Through a pre-delay the facing it sat at (`0x74ac04`).
             let facing = match transit {
                 Some(t) if p.state != SEATED => t.seat_facing,
@@ -982,7 +735,7 @@ pub(super) fn ride_seats(
                  rebuilding its visual"
             );
             commands.entity(entity).remove::<(SeatRide, SeatPose)>();
-            crate::entities::rebuild_same_model(&mut commands, entity);
+            crate::entities::rebuild_visual(&mut commands, entity);
             continue;
         }
         // Leave a seat the passenger left, or one whose vehicle went.
@@ -1014,6 +767,9 @@ pub(super) fn ride_seats(
                 } else {
                     commands.entity(entity).remove::<(SeatRide, SeatPose)>();
                 }
+                if r.state == SEATED {
+                    r.end_loop(&mut commands, entity);
+                }
                 continue;
             }
         }
@@ -1038,6 +794,10 @@ pub(super) fn ride_seats(
                 });
             }
             if state_changed {
+                // The ride's loop ends as the passenger leaves its seated state (`0x748a24`-`0x748aa6`).
+                if r.state == SEATED {
+                    r.end_loop(&mut commands, entity);
+                }
                 // Entering the exit's pre-delay (state 4) switches to the exit's anims (`0x747b20`).
                 match pose {
                     Some(pose) => commands.entity(entity).insert(pose),
@@ -1072,12 +832,47 @@ pub(super) fn ride_seats(
             "vehicle: passenger {entity} seated on its anchor, state {} anim {:?}",
             p.state, pose
         );
+        // A seat flagged `0x20000` loops its ride anim (column 35) on the vehicle while seated
+        // (`0x7489c0`, through `0x756f80`): on its key bone when `< 35` (excluding 26), else on
+        // the whole model.
+        let mut key_loop = false;
+        if let Some(anim) = seat_anim(seat.vehicle_anims[2])
+            .filter(|_| seat.flags & 0x2_0000 != 0 && p.state == SEATED)
+        {
+            if let Ok((_, seat_loop, anims)) = vehicles.get_mut(vehicle) {
+                match super::passenger::vehicle_anim_bone(seat.vehicle_anim_bones[2]) {
+                    Some(kb) => {
+                        if let Some(anims) = anims.filter(|a| a.pose.key_bone(kb).is_some()) {
+                            if let Some(clip) =
+                                crate::creature_anim::resolved_clip_index(anims, anim, catalog)
+                            {
+                                let duration = anims.clips[clip].duration;
+                                key_bones(&mut commands, vehicle, move |k| {
+                                    k.ride(entity, kb, clip, duration);
+                                });
+                                key_loop = true;
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(mut seat_loop) = seat_loop {
+                            seat_loop.set(slot, anim);
+                        } else {
+                            commands
+                                .entity(vehicle)
+                                .insert(VehicleSeatLoop(vec![(slot, anim)]));
+                        }
+                    }
+                }
+            }
+        }
         commands.entity(entity).insert(SeatRide {
             vehicle,
             seat: slot,
             state: p.state,
             anchor,
             local,
+            key_loop,
         });
         match pose {
             Some(pose) => commands.entity(entity).insert(pose),
@@ -1102,55 +897,8 @@ pub(super) fn sweep_seat_anchors(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
-
-    /// A loaded vehicle model of the clips `ids`, with these key bones.
-    pub(in crate::vehicle) fn cart_model(
-        ids: &[u16],
-        bones: Vec<(u8, u16)>,
-    ) -> impl Bundle + use<> {
-        let anims = benilla_assets::ModelAnimations {
-            graph: Handle::default(),
-            clips: ids
-                .iter()
-                .map(|&anim_id| benilla_assets::AnimClip {
-                    anim_id,
-                    seq_index: 0,
-                    node: bevy::animation::graph::AnimationNodeIndex::new(1),
-                    looping: false,
-                    duration: 1.0,
-                    move_speed: 0.0,
-                    blend_time: 0.0,
-                    bounds_center: Vec3::ZERO,
-                    bounds_radius: 0.0,
-                    bounds_min: Vec3::ZERO,
-                    bounds_max: Vec3::ZERO,
-                    events: Vec::new().into(),
-                    arm_nodes: None,
-                    upper_node: None,
-                    frequency: 0,
-                    replay: (0, 0),
-                    poses_bones: true,
-                })
-                .collect(),
-            hand_close: [None, None],
-            playable_animation_lookup: Vec::new(),
-            animation_lookup: Vec::new(),
-            global_bones: Vec::new(),
-            first_seq: None,
-            pose: std::sync::Arc::new(benilla_assets::PoseSource {
-                key_bones: bones,
-                ..Default::default()
-            }),
-        };
-        (
-            anims,
-            crate::creature_anim::AnimDriver::default(),
-            AnimationPlayer::default(),
-            bevy::animation::transition::AnimationTransitions::new(),
-        )
-    }
 
     fn seat() -> VehicleSeatRec {
         VehicleSeatRec {
@@ -1202,10 +950,10 @@ pub(super) mod tests {
                     state: SEATED,
                     anchor,
                     local: Transform::default(),
+                    key_loop: false,
                 },
                 GlobalTransform::default(),
                 crate::entities::VisualAttached,
-                KeyBoneAnims::default(),
             ))
             .id();
         // A seat merely left reseats the rig and keeps the visual; only a dead anchor rebuilds.
@@ -1218,10 +966,95 @@ pub(super) mod tests {
                 .is_none(),
             "the rider's visual is built again"
         );
-        assert!(
-            w.entity(rider).contains::<KeyBoneAnims>(),
-            "of the same model, whose key bones play on"
+    }
+
+    /// A passenger whose exit begins ends its ride loop (`0x748a24`-`0x748aa6`), not another's, on a
+    /// key bone too (`0x757872`-`0x75789c`).
+    #[test]
+    fn an_exits_pre_delay_ends_the_ride_loop() {
+        use bevy::ecs::system::RunSystemOnce;
+        const CART: u64 = 0x40d;
+        let mut w = World::new();
+        let cart = w
+            .spawn((
+                Vehicle {
+                    id: 36,
+                    raw_facing: 0.0,
+                },
+                Transform::default(),
+                GlobalTransform::default(),
+                crate::entities::VisualAttached,
+                VehicleSeatLoop(vec![(0, 111), (1, 112)]),
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(CART, cart);
+        w.insert_resource(index);
+        let mut cat = benilla_formats::VehicleCatalog::default();
+        let mut seat_ids = [0; 8];
+        seat_ids[0] = 7;
+        cat.vehicles.insert(
+            36,
+            benilla_formats::VehicleRec {
+                id: 36,
+                seat_ids,
+                ..Default::default()
+            },
         );
+        cat.seats.insert(7, seat());
+        w.insert_resource(VehicleTables {
+            catalog: std::sync::Arc::new(cat),
+            ..Default::default()
+        });
+        let anchor = w.spawn(SeatAnchor(Entity::PLACEHOLDER)).id();
+        let rider = w
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Player,
+                    display_id: Some(55),
+                    scale: 1.0,
+                },
+                Transform::default(),
+                GlobalTransform::default(),
+                crate::entities::VisualAttached,
+                Guid(0x7),
+                Passenger {
+                    vehicle: CART,
+                    seat: 0,
+                    state: SEATED,
+                },
+                SeatRecord::seated(CART, 0),
+                SeatRide {
+                    vehicle: cart,
+                    seat: 0,
+                    state: SEATED,
+                    anchor,
+                    local: Transform::default(),
+                    key_loop: false,
+                },
+            ))
+            .id();
+        for (state, left) in [(SEATED, vec![(0, 111), (1, 112)]), (4, vec![(1, 112)])] {
+            w.entity_mut(rider).get_mut::<Passenger>().unwrap().state = state;
+            w.run_system_once(ride_seats).unwrap();
+            let rides = w.entity(cart).get::<VehicleSeatLoop>().unwrap();
+            assert_eq!(rides.0, left, "state {state}");
+        }
+        let gone = w.spawn_empty().id();
+        let mut bones = KeyBoneAnims::default();
+        // A passenger no longer held keeps no claim (`0x7572f2`).
+        bones.ride(gone, 4, 0, 1.0);
+        bones.ride(rider, 4, 0, 1.0);
+        w.entity_mut(cart).insert(bones);
+        let mut ride = w.entity_mut(rider).into_mut::<SeatRide>().unwrap();
+        (ride.key_loop, ride.state) = (true, SEATED);
+        for (state, loops) in [(SEATED, true), (4, false)] {
+            w.entity_mut(rider).get_mut::<Passenger>().unwrap().state = state;
+            w.run_system_once(ride_seats).unwrap();
+            let bones = w.entity(cart).get::<KeyBoneAnims>().unwrap();
+            assert_eq!(bones.get(4).is_some(), loops, "key bone, state {state}");
+            assert_eq!(w.entity(cart).get::<VehicleSeatLoop>().unwrap().0.len(), 1);
+        }
     }
 
     /// A seated unit's place is its local one through its vehicle's facing and position, and our own

@@ -1281,15 +1281,6 @@ fn drive_unit(
     }
     // A live passenger holds its seat state's anims (`0x7385c0`), out of any stand state.
     let seat = seat_pose.copied().filter(|_| !dead);
-    // At the end of the base's anim the loops of passengers no longer held go (`0x7572f2`), and with the
-    // last the base re-picks (`0x75738f`).
-    let left = seat_loop
-        .and_then(|l| l.past_end(&drv.rides))
-        .filter(|_| play::seat_anim_over(&drv, &tr, &player, anims, catalog));
-    if let Some(left) = &left {
-        commands.entity(entity).try_insert(left.clone());
-    }
-    let seat_loop = left.as_ref().or(seat_loop);
     // A passenger's ride loop on this vehicle's base.
     let ride = seat_loop.and_then(crate::vehicle::VehicleSeatLoop::active_anim);
     let mut seat_left = None;

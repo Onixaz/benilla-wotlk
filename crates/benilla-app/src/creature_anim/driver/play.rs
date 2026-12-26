@@ -169,13 +169,6 @@ impl BaseArm {
         left
     }
 
-    /// An enter's or exit's anim that nobody waits on ends as a ride loop does, with its last rider.
-    pub(crate) fn let_seat_go(&mut self) {
-        if self.seat.is_some() {
-            self.seat = Some(SeatHold::Ride);
-        }
-    }
-
     /// The ride loop on the base.
     fn ride(&self) -> Option<u16> {
         self.held[Bone::Base as usize]
@@ -260,17 +253,6 @@ impl BaseArm {
     /// The latched kit anim.
     pub(crate) fn latch(&self) -> Option<u16> {
         self.latch
-    }
-
-    /// An enter's or exit's anim on the base, and whether it is let go, for tests.
-    #[cfg(test)]
-    pub(crate) fn hold_transit(&mut self) {
-        self.seat = Some(SeatHold::Transit);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lets_seat_go(&self) -> bool {
-        self.seat == Some(SeatHold::Ride)
     }
 
     /// The carried bits, for tests.
@@ -376,21 +358,6 @@ pub(super) fn end_finished(
     }
 }
 
-/// Whether the vehicle's base is at the end of a seat's anim (`0x73c0f4`), or plays none.
-pub(super) fn seat_anim_over(
-    drv: &AnimDriver,
-    tr: &AnimationTransitions,
-    player: &AnimationPlayer,
-    anims: &ModelAnimations,
-    catalog: Option<&AnimDataCatalog>,
-) -> bool {
-    let base = drv.arm.held[Bone::Base as usize].filter(|_| drv.arm.seat.is_some());
-    !drv.arm.frozen
-        && base.is_none_or(|(id, _)| {
-            oneshot_finished(player, anims, id, catalog) || loop_ran_out(drv, tr, player)
-        })
-}
-
 /// The passengers' ride loops on their vehicle's base, past any lock (`0x756fd7`): a new one at
 /// once, over an enter or exit anim too (`0x748f91`); else the playing one again as its passes run
 /// out (`0x7573c7`), and one an enter or exit cut at that anim's end. 12340 bug, not kept:
@@ -407,7 +374,7 @@ pub(super) fn play_rides(
     rng: &mut benilla_assets::AnimRng,
 ) {
     let seated = rides.map_or(&[][..], |r| &r.0);
-    let new = seated.iter().rfind(|r| !drv.rides.has_seen(r));
+    let new = seated.iter().rfind(|r| !drv.rides.0.contains(r));
     let id = match (new, drv.arm.seat) {
         (Some(&(_, id)), _) => Some(id),
         (None, None) => seated.last().map(|&(_, id)| id),

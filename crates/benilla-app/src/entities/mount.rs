@@ -412,12 +412,6 @@ pub(super) fn reseat_mounts(
         // when seated on a mount the field left or when the field says none; a unit waiting on its
         // first mount model must not take it, or it would tear down its own order.
         if applied != 0 || live == 0 {
-            // The mount's model goes (`0x73d9c6`); another one's order came with its field.
-            if live == 0 {
-                commands.queue(move |world: &mut World| {
-                    crate::vehicle::model_swapped(world, entity, true)
-                });
-            }
             // Only a body on a seat detaches: a rig on its own entity or its conform node stays,
             // or a second conform node would be orphaned beside the first.
             if seated_root != entity && !conforms.contains(seated_root) {

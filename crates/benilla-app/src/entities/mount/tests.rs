@@ -188,17 +188,10 @@ fn dismounting_puts_the_rig_back_on_its_own_frame_and_keeps_the_glow() {
     s.field(2404);
     let child = s.mount_attaches();
     let seat = s.frame();
-    let loops = crate::vehicle::VehicleSeatLoop(vec![(1, 158)]);
-    s.app.world_mut().entity_mut(s.rider).insert(loops);
 
     s.field(0);
     assert_eq!(s.applied(), 0);
     assert_eq!(s.frame(), s.rider, "the body is back at the unit matrix");
-    let rider = s.app.world().entity(s.rider);
-    assert!(
-        !rider.contains::<crate::vehicle::VehicleSeatLoop>(),
-        "the seats' anims go with the mount (`0x71792e`)"
-    );
     assert_eq!(s.parent_of(s.anchor), Some(s.rider));
     assert!(
         s.mount_child().is_none(),

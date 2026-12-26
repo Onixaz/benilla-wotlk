@@ -45,10 +45,7 @@ pub(crate) use passenger::{
     party_seat_events, set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait,
     SEATED,
 };
-pub(crate) use ride::{
-    model_swapped, passenger_disabled, seat_of, seat_tail, world_frame, SeatPose, SeatTurns,
-    VehicleSeatLoop,
-};
+pub(crate) use ride::{seat_of, seat_tail, world_frame, SeatPose, SeatTurns, VehicleSeatLoop};
 
 use bevy::prelude::*;
 

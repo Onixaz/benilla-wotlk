@@ -313,6 +313,7 @@ pub(super) fn heal_rig_starved(
                     // A model starts with its clock running.
                     crate::aura_visual::AnimRateFreeze,
                     benilla_world::rig_anim::RigPose,
+                    benilla_world::rig_anim::KeyBoneAnims,
                     crate::creature_anim::BodyTwist,
                     crate::creature_anim::Wheels,
                     benilla_world::rig_anim::GlobalSeqDrive,
@@ -360,7 +361,6 @@ fn on_force_display_update(
     let Some(&entity) = index.0.get(&guid) else {
         return;
     };
-    commands.queue(move |world: &mut World| crate::vehicle::model_swapped(world, entity, false));
     let is_unit = units
         .get(entity)
         .is_ok_and(|n| matches!(n.kind, EntityKind::Unit | EntityKind::Player));
@@ -374,15 +374,6 @@ fn on_force_display_update(
 /// Tear a unit's visual down for `attach_entity_visuals` to rebuild from scratch, fade-skipped by
 /// `Reattached`: the rebuild of a display swap and of a clone's look landing.
 pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
-    commands
-        .entity(entity)
-        .remove::<benilla_world::rig_anim::KeyBoneAnims>();
-    rebuild_same_model(commands, entity);
-}
-
-/// [`rebuild_visual`] of the model it has, whose key bones play on: benilla's own need, no swap of
-/// 12340's.
-pub(crate) fn rebuild_same_model(commands: &mut Commands, entity: Entity) {
     commands
         .entity(entity)
         .despawn_related::<Children>()
@@ -402,6 +393,7 @@ pub(crate) fn rebuild_same_model(commands: &mut Commands, entity: Entity) {
                 // A model starts with its clock running.
                 crate::aura_visual::AnimRateFreeze,
                 benilla_world::rig_anim::RigPose,
+                benilla_world::rig_anim::KeyBoneAnims,
                 crate::creature_anim::BodyTwist,
                 crate::creature_anim::Wheels,
                 benilla_world::rig_anim::GlobalSeqDrive,
@@ -440,7 +432,6 @@ mod tests {
                 VisualAttached,
                 crate::net::Guid(0xB0B),
                 AppliedDisplay(Some(7)),
-                benilla_world::rig_anim::KeyBoneAnims::default(),
             ))
             .add_child(child)
             .id();
@@ -486,10 +477,6 @@ mod tests {
         assert!(
             e.contains::<super::super::equipment::Reattached>(),
             "fade-skipped rebuild — a heal is not a spawn"
-        );
-        assert!(
-            e.contains::<benilla_world::rig_anim::KeyBoneAnims>(),
-            "the same model's key bones play on"
         );
         assert!(
             app.world().get_entity(child).is_err(),

@@ -321,13 +321,6 @@ means and records the difference here.
   vehicle repeats the enter or exit for as long as the first passenger stays.
 - **benilla:** plays the seated passenger's ride loop again.
 
-### Vehicle: a passenger's ride loop after it leaves view
-
-- **12340:** A passenger's teardown (`0x749a30`) leaves its ride loop's listener on the vehicle. The
-  anim's next end drops one whose GUID no held unit has (`0x7572e5`-`0x757319`), so a passenger back in
-  view by then, out of the seat, keeps the loop playing.
-- **benilla:** ends the loop there, whoever is back.
-
 ### Vehicle: a passenger that sits down
 
 - **12340:** A seated passenger's stand state plays on its torso. At the end of SitGroundDown (96) the
