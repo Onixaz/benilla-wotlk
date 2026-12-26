@@ -11,10 +11,12 @@ use crate::creature_anim::{
 use crate::net::{NetEntity, ObjectStore};
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
+use benilla_world::scene_list::{MapLinkOrder, MapModel, ModelReach, SceneAnimLinked, SceneBounds};
 
 use super::spell_fx::{
     attach_effect_visuals, burst_decay, end_root, ensure_model, release_root, FxMaterials, SpellFx,
 };
+use super::MapLinks;
 
 /// The `CharProcType` whose first kit slot the emitter takes (`0x705000`).
 const PROC_TYPE_SHARD_EMITTER: i32 = 9;
@@ -100,10 +102,19 @@ impl GroundFx {
     }
 }
 
-/// Visual B, a DynamicObject's shard emitter. It dies with the anchor; its shards are free entities
-/// that run out their own lifetimes.
+/// Visual A, the model a DynamicObject draws as itself: a child of the object's entity, whose map
+/// entity it is (`0x7438ab`).
 #[derive(Component)]
-pub(super) struct ShardEmitter {
+pub(crate) struct AreaModel;
+
+/// Visual B, a DynamicObject's shard emitter, a map entity of its own with no model (`0x7fb674`):
+/// its shards are its children in the order it made them (`0x7fc31e`-`0x7fc334`). It outlives its
+/// object, emitting nothing, until its last shard ends (`0x7fc563`-`0x7fc581`).
+#[derive(Component)]
+#[require(benilla_world::rig_anim::SceneMover)]
+pub(crate) struct ShardEmitter {
+    /// The DynamicObject.
+    anchor: Entity,
     /// The `SpellVisualKitAreaModel` row the density picks (`0x7fbd70`).
     path: String,
     /// `DYNAMICOBJECT_RADIUS`: the wire radius is the spread.
@@ -116,6 +127,12 @@ pub(super) struct ShardEmitter {
     /// xorshift* state for the spawn offsets, seeded per emitter: no rand dependency.
     rng: u64,
 }
+
+/// One falling model of a [`ShardEmitter`], which its emitter's callback sets animating with the
+/// emitter's own step (`0x7fb375`).
+#[derive(Component)]
+#[require(SceneAnimLinked(true))]
+pub(crate) struct Shard;
 
 /// One effect model of an area kit played at a point: `SMSG_SPELL_GO`'s instant area kit at the
 /// dest point, a missile's impact area kit where it lands.
@@ -221,11 +238,13 @@ pub(super) fn spawn_held_point_fx(
         (Vec3::ZERO, Quat::IDENTITY),
         super::spell_fx::model_attach_local,
     );
+    let at = Transform::from_translation(pos + shift)
+        .with_rotation(turn)
+        .with_scale(Vec3::splat(scale));
     let mut e = commands.spawn((
         GroundFx::new(path.to_string(), true),
-        Transform::from_translation(pos + shift)
-            .with_rotation(turn)
-            .with_scale(Vec3::splat(scale)),
+        at,
+        GlobalTransform::from(at),
         Visibility::default(),
     ));
     if let Some(ride) = ride {
@@ -234,12 +253,50 @@ pub(super) fn spawn_held_point_fx(
     e.id()
 }
 
+/// What the arm reads of a DynamicObject: its fields, its place and its own link order.
+type AreaObject = (
+    Entity,
+    &'static NetEntity,
+    &'static ObjectStore,
+    &'static GlobalTransform,
+    Option<&'static MapLinkOrder>,
+);
+
+/// Make a shard emitter's map entity (`0x7fb674`): a box and sphere of its radius about its place,
+/// linked into every room they reach, set animating at any distance.
+fn spawn_shard_emitter(
+    commands: &mut Commands,
+    emitter: ShardEmitter,
+    at: Vec3,
+    order: MapLinkOrder,
+) -> Entity {
+    let radius = emitter.radius;
+    commands
+        .spawn((
+            emitter,
+            MapModel {
+                reach: ModelReach::Any,
+                link_point: Vec3::ZERO,
+                all_rooms: true,
+            },
+            SceneBounds {
+                bbox: [Vec3::splat(-radius), Vec3::splat(radius)],
+                radius,
+            },
+            order,
+            Transform::from_translation(at),
+            GlobalTransform::from_translation(at),
+            Visibility::default(),
+        ))
+        .id()
+}
+
 /// Arm each new DynamicObject off its create's fields: visual A, the shard emitter and the area
 /// sound. A re-cast is a new guid, never a re-create in place.
 pub(super) fn arm_ground_effects(
     mut commands: Commands,
-    created: Query<(Entity, &NetEntity, &ObjectStore), Added<ObjectStore>>,
-    waiting: Query<(Entity, &NetEntity, &ObjectStore), With<AwaitingTransit>>,
+    created: Query<AreaObject, Added<ObjectStore>>,
+    waiting: Query<AreaObject, With<AwaitingTransit>>,
     transit: Res<SpellsInTransit>,
     visuals: Option<Res<SpellVisuals>>,
     spells: Option<Res<crate::ui_action::Spells>>,
@@ -247,6 +304,7 @@ pub(super) fn arm_ground_effects(
     asset_server: Res<AssetServer>,
     mut sounds: MessageWriter<SpellKitSound>,
     spell_effect_level: Option<Res<crate::video::SpellEffectLevel>>,
+    mut links: ResMut<MapLinks>,
 ) {
     let (Some(visuals), Some(spells), Some(mut fx)) = (visuals, spells, fx) else {
         return;
@@ -260,8 +318,12 @@ pub(super) fn arm_ground_effects(
         )
     };
     // A waiting object arms the frame its spell lands (`0x7051b0`).
-    let landed = waiting.iter().filter(|(_, _, store)| !flying(store));
-    for (anchor, net, store) in created.iter().chain(landed) {
+    let landed = waiting
+        .iter()
+        .filter(|(_, _, store, ..)| !flying(store))
+        .map(|object| (object, true));
+    let made = created.iter().map(|object| (object, false));
+    for ((anchor, net, store, at, order), landed) in made.chain(landed) {
         if net.kind != EntityKind::DynamicObject {
             continue;
         }
@@ -303,6 +365,7 @@ pub(super) fn arm_ground_effects(
             let child = commands
                 .spawn((
                     GroundFx::new(path, true),
+                    AreaModel,
                     Transform::from_rotation(Quat::from_rotation_y(facing))
                         .with_scale(Vec3::splat(scale)),
                     Visibility::default(),
@@ -323,13 +386,24 @@ pub(super) fn arm_ground_effects(
                 let density = benilla_formats::shard_density(proc.params[0]);
                 let path = visuals.0.area_model(density).to_string();
                 ensure_model(&mut fx, &asset_server, &path);
-                commands.entity(anchor).insert(ShardEmitter {
-                    path,
-                    radius: store.0.dynamicobject_radius().unwrap_or(0.0),
-                    rate: proc.params[1] * level_scale,
-                    accum: 0.0,
-                    rng: 0x9e3779b97f4a7c15 ^ anchor.to_bits(),
-                });
+                // Made in the object's own create, it links right after the object (`0x70532d`).
+                let order = match order {
+                    Some(&own) if !landed => super::emitter_link(own),
+                    _ => links.head(),
+                };
+                spawn_shard_emitter(
+                    &mut commands,
+                    ShardEmitter {
+                        anchor,
+                        path,
+                        radius: store.0.dynamicobject_radius().unwrap_or(0.0),
+                        rate: proc.params[1] * level_scale,
+                        accum: 0.0,
+                        rng: 0x9e3779b97f4a7c15 ^ anchor.to_bits(),
+                    },
+                    at.translation(),
+                    order,
+                );
             }
             if let Some(kit_sound) = kit.sound {
                 sounds.write(SpellKitSound::Play {
@@ -370,13 +444,10 @@ pub(super) fn spawn_ground_bursts(
         ground.owner = burst.owner;
         ground.kit_id = burst.kit_id;
         ground.decays = !burst.looping;
-        let mut e = commands.spawn((
-            ground,
-            Transform::from_translation(burst.pos + shift)
-                .with_rotation(burst.turn * turn)
-                .with_scale(Vec3::splat(burst.scale)),
-            Visibility::default(),
-        ));
+        let at = Transform::from_translation(burst.pos + shift)
+            .with_rotation(burst.turn * turn)
+            .with_scale(Vec3::splat(burst.scale));
+        let mut e = commands.spawn((ground, at, GlobalTransform::from(at), Visibility::default()));
         if let Some(ride) = burst.ride {
             e.insert(crate::transport::DeckEffect { ride, shift });
         }
@@ -384,20 +455,39 @@ pub(super) fn spawn_ground_bursts(
 }
 
 /// Emit `rate` shards per second (`0x7fc220`): a random direction at a uniform fraction of the
-/// radius, so they crowd the centre, set on the ground and started up to 510 ms late.
+/// radius, so they crowd the centre, set on the ground and started up to 510 ms late. On a transport
+/// the shards stand in its deck's frame (`0x7fc488`-`0x7fc499`) and turn with it. An emitter whose
+/// object is gone emits no more and goes with its last shard (`0x7fc563`-`0x7fc581`).
 pub(super) fn tick_shard_emitters(
     mut commands: Commands,
     time: Res<Time>,
-    mut emitters: Query<(&mut ShardEmitter, &GlobalTransform)>,
+    mut emitters: Query<(Entity, &mut ShardEmitter, &mut Transform, Option<&Children>)>,
+    // The object's place of this frame, as its step left it: it is a map entity of its own.
+    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), Without<ShardEmitter>>,
     ground: benilla_world::surface::TerrainHeight,
 ) {
     let now = time.elapsed_secs();
-    for (mut em, tf) in &mut emitters {
+    for (entity, mut em, mut place, shards) in &mut emitters {
+        let Ok((anchor, riding)) = anchors.get(em.anchor) else {
+            if shards.is_none_or(|s| s.is_empty()) {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        };
+        let center = anchor.translation;
+        if place.translation != center {
+            place.translation = center;
+        }
+        let deck = riding.map_or(Quat::IDENTITY, |ride| {
+            anchor.rotation * ride.local_rotation.inverse()
+        });
+        if place.rotation != deck {
+            place.rotation = deck;
+        }
         em.accum += em.rate * time.delta_secs().min(SHARD_STEP_CAP);
         if em.accum < 1.0 {
             continue;
         }
-        let center = tf.translation();
         let height = |p: Vec3| ground.at(p);
         // Deviation: the reference rays the world up then down (`0x7fc3d8`, `0x7fc46c`); the
         // heightfield alone is cheap, so only an emitter standing on the terrain follows it.
@@ -422,10 +512,26 @@ pub(super) fn tick_shard_emitters(
             }
             let mut fx = GroundFx::new(em.path.clone(), false);
             fx.starts = now + 2.0 * (delay * SHARD_DELAY_MAX_MS).trunc() / 1000.0;
-            commands.spawn((fx, Transform::from_translation(at), Visibility::default()));
+            commands.spawn((
+                fx,
+                Shard,
+                Transform::from_translation(deck.inverse() * (at - center)),
+                GlobalTransform::from_translation(at),
+                Visibility::default(),
+                ChildOf(entity),
+            ));
         }
     }
 }
+
+/// One instance the attach walks: a shard and an area model hang on what made them.
+type PointModel = (
+    Entity,
+    &'static mut GroundFx,
+    Option<&'static mut AnimationPlayer>,
+    (Has<Shard>, Has<AreaModel>),
+    Option<&'static ChildOf>,
+);
 
 /// Attach each pending instance's parts once its M2 builds, start the one-shot clocks, arm the
 /// loops and despawn expired one-shots.
@@ -437,8 +543,10 @@ pub(super) fn attach_ground_fx_models(
         Option<Res<crate::ui_action::Spells>>,
     ),
     time: Res<Time>,
-    mut instances: Query<(Entity, &mut GroundFx, Option<&mut AnimationPlayer>)>,
+    mut instances: Query<PointModel>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
+    orders: Query<&MapLinkOrder>,
+    mut links: ResMut<MapLinks>,
     fx: Option<ResMut<SpellFx>>,
     asset_server: Res<AssetServer>,
     mut wow_materials: ResMut<Assets<benilla_assets::materials::WowModelMaterial>>,
@@ -454,7 +562,7 @@ pub(super) fn attach_ground_fx_models(
     };
     let now = time.elapsed_secs();
     let cleared: Vec<_> = list_clears.read().copied().collect();
-    for (entity, mut inst, mut player_at_end) in &mut instances {
+    for (entity, mut inst, mut player_at_end, (shard, area), parent) in &mut instances {
         let end = inst.owner.and_then(|(o, spell_id)| {
             let ends = |mode: EffectListClear| {
                 cleared.iter().any(|c| c.entity == o && c.mode == mode)
@@ -496,7 +604,10 @@ pub(super) fn attach_ground_fx_models(
                 // A dest-anchored model's flat quads are ground decals; a marker's draw as geometry.
                 inst.ground_anchor,
                 // Chained to nothing: its trail stays world-frozen and its pool finishes in place.
-                super::spell_fx::EffectHost::default(),
+                super::spell_fx::EffectHost {
+                    shadowless: shard,
+                    ..default()
+                },
                 // Not a kit effect on a unit: its own span clock, the plain single-clip arm.
                 None,
                 &mut FxMaterials {
@@ -512,6 +623,19 @@ pub(super) fn attach_ground_fx_models(
                 continue; // model still building
             }
             inst.spawned = true;
+            if area {
+                // The object's own map entity: linked at its create, into every room its box
+                // reaches (`0x2000`), from its collision box's centre (`0x7438e0`).
+                let order = parent.and_then(|p| orders.get(p.parent()).ok());
+                commands.entity(entity).insert((
+                    super::map_model(dm, ModelReach::Near, dm.link_center_local, true),
+                    order.copied().unwrap_or_default(),
+                ));
+            } else if !shard {
+                commands
+                    .entity(entity)
+                    .insert((super::effect_map_model(dm), links.tail()));
+            }
             if !inst.looping {
                 // One pass of the first sequence, as `spell_fx`'s span clock times a kit.
                 let span = dm.first_seq_span.unwrap_or(super::spell_fx::FALLBACK_SPAN);
@@ -642,6 +766,7 @@ mod tests {
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<MapLinks>()
             .add_message::<GroundBurst>()
             .add_message::<crate::creature_anim::UnitEffectClear>()
             .add_systems(
@@ -697,6 +822,7 @@ mod tests {
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<MapLinks>()
             .insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE))
             .add_message::<GroundBurst>()
             .add_message::<UnitEffectClear>()
@@ -775,6 +901,7 @@ mod tests {
                     .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
                     .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
                     .init_resource::<benilla_world::rig_palette::RigPalettes>()
+                    .init_resource::<MapLinks>()
                     .insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE))
                     .add_message::<UnitEffectClear>()
                     .add_systems(Update, attach_ground_fx_models);
@@ -836,6 +963,7 @@ mod tests {
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<MapLinks>()
             .add_message::<GroundBurst>()
             .add_message::<UnitEffectClear>()
             .add_systems(
@@ -1093,6 +1221,415 @@ mod tests {
         let (shift, _) = super::super::spell_fx::model_attach_local(&attach);
         assert!(rides.contains(&Some(crate::transport::DeckEffect { ride, shift })));
         assert!(rides.contains(&None));
+    }
+
+    use super::super::map_model_tests as rig;
+    use benilla_assets::coords::wow_to_bevy;
+
+    fn emitter(anchor: Entity, radius: f32) -> ShardEmitter {
+        ShardEmitter {
+            anchor,
+            path: "shard".into(),
+            radius,
+            rate: 0.0,
+            accum: 0.0,
+            rng: 1,
+        }
+    }
+
+    /// The scene, a dynamic object's anchor and the emitter it made, at a WoW point, ticking.
+    fn shard_app(at: [f32; 3]) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .add_message::<crate::creature_anim::UnitEffectClear>()
+            .add_systems(
+                Update,
+                (tick_shard_emitters, attach_ground_fx_models).chain(),
+            );
+        rig::add_scene(&mut app);
+        let at = wow_to_bevy(at);
+        let anchor = app.world_mut().spawn(Transform::from_translation(at)).id();
+        let order = app.world_mut().resource_mut::<MapLinks>().head();
+        let made = spawn_shard_emitter(
+            &mut app.world_mut().commands(),
+            emitter(anchor, 2.0),
+            at,
+            order,
+        );
+        app.world_mut().flush();
+        (app, anchor, made)
+    }
+
+    /// Emits `n` shards of a model with `keys`, one a frame, and returns them oldest first.
+    fn emit(app: &mut App, emitter: Entity, n: usize, keys: &[[u8; 4]]) -> Vec<Entity> {
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert("shard".into(), rig::keyed_model(keys));
+        for _ in 0..n {
+            app.world_mut()
+                .get_mut::<ShardEmitter>(emitter)
+                .unwrap()
+                .accum = 1.0;
+            app.update();
+        }
+        let shards: Vec<Entity> = app
+            .world()
+            .get::<Children>(emitter)
+            .map(|c| c.iter().collect())
+            .unwrap_or_default();
+        // Past every start delay, so each shard's model stands.
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(250),
+        ));
+        for _ in 0..4 {
+            app.update();
+        }
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::ZERO,
+        ));
+        app.update();
+        shards
+    }
+
+    /// The emitter sets its shards animating in the order it made them (`0x7fb2d0`), so the newest
+    /// is walked first, and of all the shards' keys only each fourth plays, if it is a sound
+    /// (`0x7f9d80`).
+    #[test]
+    fn a_shard_emitter_plays_each_fourth_key_newest_shard_first() {
+        let (mut app, _, emitter) = shard_app([40.0, 0.0, 0.0]);
+        let shards = emit(&mut app, emitter, 5, &[*b"$SND"]);
+        assert_eq!(shards.len(), 5);
+        let keys = rig::cross_keys(&mut app, &shards);
+        assert_eq!(keys, [(shards[1], *b"$SND", 1)], "the fourth of five");
+        let keys = rig::cross_keys(&mut app, &shards);
+        assert_eq!(
+            keys,
+            [(shards[2], *b"$SND", 1)],
+            "the count runs on, so the eighth of ten"
+        );
+    }
+
+    /// The count of the shards' keys (`0x7f9d83`) runs in the walk's order over every emitter's,
+    /// the later made and so head-linked one's first, whatever order the culls judged them in.
+    #[test]
+    fn two_emitters_shards_are_counted_in_the_walks_order() {
+        let (mut app, _, first) = shard_app([40.0, 0.0, 0.0]);
+        let at = wow_to_bevy([40.0, 0.0, 0.0]);
+        let anchor = app.world_mut().spawn(Transform::from_translation(at)).id();
+        let order = app.world_mut().resource_mut::<MapLinks>().head();
+        let second = spawn_shard_emitter(
+            &mut app.world_mut().commands(),
+            emitter(anchor, 2.0),
+            at,
+            order,
+        );
+        app.world_mut().flush();
+        let one = emit(&mut app, first, 2, &[*b"$SND"]);
+        let two = emit(&mut app, second, 3, &[*b"$SND"]);
+        let judged: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<ShardEmitter>>()
+            .iter(app.world())
+            .collect();
+        assert_eq!(judged, [first, second], "the walk's order reversed");
+        let all = [one.clone(), two.clone()].concat();
+        for fourth in [one[1], two[0]] {
+            assert_eq!(
+                rig::cross_keys(&mut app, &all),
+                [(fourth, *b"$SND", 1)],
+                "of {two:?} then {one:?}, each newest first"
+            );
+        }
+    }
+
+    /// The shadow gather skips an entity with no model (`0x7bba50`-`0x7bba55`), and a shard's
+    /// model is no entity's, so neither casts, the emitter in view or left out within a map's
+    /// reach. An effect placed by position is its entity's model and casts.
+    #[test]
+    fn shards_never_cast_and_a_placed_effect_does() {
+        use bevy::light::NotShadowCaster;
+        for (x, kept) in [(8.0, true), (-8.0, false)] {
+            let (mut app, _, emitter) = shard_app([x, 0.0, 0.0]);
+            app.insert_resource(benilla_world::ext_shadow::EntityCasts::new(
+                benilla_world::ext_shadow::SHADOW_MODE_MAX,
+                Vec3::NEG_Y,
+                None,
+            ));
+            let mut model = rig::keyed_model(&[]);
+            model.parts = Some(
+                [false, true]
+                    .map(super::super::attach::base_model_hide_tests::entity_part)
+                    .to_vec(),
+            );
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert("cast".into(), model);
+            app.world_mut()
+                .get_mut::<ShardEmitter>(emitter)
+                .unwrap()
+                .path = "cast".into();
+            let shard = emit(&mut app, emitter, 1, &[])[0];
+            let place = Transform::from_translation(wow_to_bevy([x, 0.0, 0.0]));
+            let placed = app
+                .world_mut()
+                .spawn((GroundFx::new("cast".into(), true), place))
+                .id();
+            app.update();
+            app.update();
+            // The batches of a model: its own and its card, a world root that follows it.
+            let mut parts = app.world_mut().query_filtered::<(
+                Has<NotShadowCaster>,
+                Option<&ChildOf>,
+                Option<&benilla_world::billboard::BillboardCard>,
+            ), With<benilla_world::model_render::ModelPart>>(
+            );
+            for (root, muted) in [(shard, true), (placed, false)] {
+                let joints = |e: Entity| {
+                    e == root
+                        || app
+                            .world()
+                            .get::<ChildOf>(e)
+                            .is_some_and(|c| c.parent() == root)
+                };
+                let of_root: Vec<bool> = parts
+                    .iter(app.world())
+                    .filter(|(_, parent, card)| {
+                        let body = card.and_then(|c| c.follows());
+                        body.or(parent.map(ChildOf::parent)).is_some_and(joints)
+                    })
+                    .map(|(muted, ..)| muted)
+                    .collect();
+                assert_eq!(of_root, [muted; 2], "at {x}");
+            }
+            let scene = |e: Entity| {
+                let world = app.world();
+                let cast = world.get::<benilla_world::scene_list::SceneCast>(e);
+                (rig::scene_of(&app, e).1, cast.unwrap().0)
+            };
+            assert_eq!(scene(emitter), (kept, false), "at {x}");
+            assert_eq!(scene(placed), (kept, true), "at {x}");
+        }
+    }
+
+    /// The dynamic object, its emitter and a GameObject made after them stand in one bucket: the
+    /// walk takes the map entity list from its head (`0x7c06c1`), so the later GameObject's key
+    /// plays first, then the emitter's shard, then the object's own model.
+    #[test]
+    fn map_models_play_in_the_walks_order_among_objects() {
+        let (mut app, _, _) = shard_app([400.0, 0.0, 0.0]);
+        let place = Transform::from_translation(wow_to_bevy([40.0, 0.0, 0.0]));
+        let net = |kind| NetEntity {
+            kind,
+            display_id: None,
+            scale: 1.0,
+        };
+        let object = app
+            .world_mut()
+            .spawn((net(EntityKind::DynamicObject), place))
+            .id();
+        let mut player = AnimationPlayer::default();
+        player.play(bevy::animation::graph::AnimationNodeIndex::new(0));
+        let chest = app
+            .world_mut()
+            .spawn((
+                net(EntityKind::GameObject),
+                place,
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                rig::keyed_anims(&[*b"$SND"]),
+                player,
+            ))
+            .id();
+        app.update();
+        let own = *app.world().get::<MapLinkOrder>(object).unwrap();
+        let emitter = spawn_shard_emitter(
+            &mut app.world_mut().commands(),
+            emitter(object, 2.0),
+            place.translation,
+            super::super::emitter_link(own),
+        );
+        app.world_mut().flush();
+        app.world_mut().entity_mut(object).insert(place);
+        let mut models = emit(&mut app, emitter, 4, &[*b"$SND"]);
+        let first = models[0];
+        let area = app
+            .world_mut()
+            .spawn((
+                GroundFx::new("shard".into(), true),
+                AreaModel,
+                Transform::default(),
+                ChildOf(object),
+            ))
+            .id();
+        app.update();
+        app.update();
+        models.extend([area, chest]);
+        let played: Vec<Entity> = rig::cross_keys(&mut app, &models)
+            .into_iter()
+            .map(|(entity, ..)| entity)
+            .collect();
+        assert_eq!(played, [chest, first, object]);
+    }
+
+    /// A fourth key that is no sound plays nothing (`0x7f9d94`).
+    #[test]
+    fn a_shards_fourth_key_plays_only_as_a_sound() {
+        let (mut app, _, emitter) = shard_app([40.0, 0.0, 0.0]);
+        let shards = emit(
+            &mut app,
+            emitter,
+            1,
+            &[*b"$SND", *b"$SND", *b"$SND", *b"$DSL"],
+        );
+        assert_eq!(rig::cross_keys(&mut app, &shards), []);
+    }
+
+    /// The emitter's own step is its shards' (`0x7fb375`): left out of view at any distance they
+    /// animate and play their keys undrawn (`0x7934df`), and past the last bucket they stop. A
+    /// stopped or despawned one leaves no place in its clip behind.
+    #[test]
+    fn shards_out_of_view_animate_undrawn_with_their_emitter() {
+        for (at, linked, kept, played) in [
+            ([40.0, 0.0, 0.0], true, true, 1),
+            ([-300.0, 0.0, 0.0], true, false, 1),
+            ([2500.0, 0.0, 0.0], false, false, 0),
+        ] {
+            let (mut app, anchor, emitter) = shard_app(at);
+            let shards = emit(&mut app, emitter, 4, &[*b"$SND"]);
+            let keys = rig::cross_keys(&mut app, &shards);
+            assert_eq!(rig::scene_of(&app, emitter), (linked, kept), "{at:?}");
+            let shard = app.world().get::<SceneAnimLinked>(shards[0]).unwrap();
+            assert_eq!(shard.0, linked, "{at:?}");
+            assert_eq!(keys.len(), played, "{at:?}");
+            let kept = |app: &App| {
+                let list = app.world().resource::<crate::scene_keys::AnimateList>();
+                [shards[0], shards[1]].map(|shard| list.remembers(shard))
+            };
+            assert_eq!(kept(&app), [linked; 2], "{at:?}");
+            app.world_mut().despawn(shards[0]);
+            app.update();
+            assert_eq!(kept(&app), [false, linked], "{at:?}");
+            let far = Transform::from_translation(wow_to_bevy([2500.0, 0.0, 0.0]));
+            app.world_mut().entity_mut(anchor).insert(far);
+            app.update();
+            assert_eq!(kept(&app), [false; 2], "{at:?}");
+        }
+    }
+
+    /// An emitter outlives its object while a shard stands, emitting nothing, and goes with the
+    /// last one (`0x7fc563`-`0x7fc581`); it follows its object until then.
+    #[test]
+    fn a_shard_emitter_runs_out_after_its_object() {
+        let (mut app, anchor, emitter) = shard_app([40.0, 0.0, 0.0]);
+        let moved = wow_to_bevy([42.0, 0.0, 0.0]);
+        app.world_mut()
+            .entity_mut(anchor)
+            .insert(Transform::from_translation(moved));
+        let shards = emit(&mut app, emitter, 1, &[]);
+        assert_eq!(
+            app.world().get::<Transform>(emitter).unwrap().translation,
+            moved
+        );
+        app.world_mut().despawn(anchor);
+        app.world_mut()
+            .get_mut::<ShardEmitter>(emitter)
+            .unwrap()
+            .accum = 1.0;
+        app.update();
+        let children = app.world().get::<Children>(emitter).unwrap();
+        assert_eq!(&children[..], &shards[..], "no new shard");
+        app.world_mut().despawn(shards[0]);
+        app.update();
+        app.update();
+        assert!(app.world().get_entity(emitter).is_err());
+    }
+
+    /// On a ship the shards keep their places on its deck as it turns (`0x7fc488`-`0x7fc499`).
+    #[test]
+    fn a_shard_emitter_turns_with_its_objects_deck() {
+        let (mut app, anchor, emitter) = shard_app([40.0, 0.0, 0.0]);
+        let at = wow_to_bevy([40.0, 0.0, 0.0]);
+        let facing = Quat::from_rotation_y(0.4);
+        let deck = |turn: f32| {
+            let turn = Quat::from_rotation_y(turn);
+            Transform::from_translation(at).with_rotation(turn * facing)
+        };
+        app.world_mut().entity_mut(anchor).insert((
+            deck(1.0),
+            crate::transport::DeckPassenger {
+                transport_guid: 1,
+                local_pos: [0.0; 3],
+                local_rotation: facing,
+            },
+        ));
+        let shard = emit(&mut app, emitter, 1, &[])[0];
+        let world = |app: &App| {
+            let place = |e| *app.world().get::<Transform>(e).unwrap();
+            place(emitter).transform_point(place(shard).translation) - at
+        };
+        let first = world(&app);
+        assert!(first.length() > 0.01, "off its centre: {first}");
+        app.world_mut().entity_mut(anchor).insert(deck(1.5));
+        app.update();
+        let turned = Quat::from_rotation_y(0.5) * first;
+        assert!(world(&app).distance(turned) < 1e-4, "{}", world(&app));
+    }
+
+    /// The area model is its object's own map entity: it takes the object's link, is stopped out of
+    /// view past 33.3 yd (`0x793510`), losing its place in the clip, and its sounds and camera
+    /// shakes play as the object's, no other key (`0x704c5a`-`0x704c68`).
+    #[test]
+    fn an_area_model_plays_its_sounds_and_shakes_as_its_object() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .add_message::<crate::creature_anim::UnitEffectClear>()
+            .add_systems(Update, attach_ground_fx_models);
+        rig::add_scene(&mut app);
+        app.world_mut().resource_mut::<SpellFx>().models.insert(
+            "area".into(),
+            rig::keyed_model(&[*b"$SND", *b"$DSL", *b"$SHK"]),
+        );
+        let place = |x: f32| Transform::from_translation(wow_to_bevy([x, 0.0, 0.0]));
+        let object = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::DynamicObject,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                place(40.0),
+            ))
+            .id();
+        let model = app
+            .world_mut()
+            .spawn((
+                GroundFx::new("area".into(), true),
+                AreaModel,
+                Transform::default(),
+                ChildOf(object),
+            ))
+            .id();
+        app.update();
+        app.update();
+        assert_eq!(rig::order(&app, model), rig::order(&app, object));
+        let whole = [(object, *b"$SND", 1), (object, *b"$SHK", 3)];
+        assert_eq!(rig::cross_keys(&mut app, &[model]), whole);
+        assert_eq!(rig::scene_of(&app, model), (true, true));
+
+        // Out of view mid-clip: stopped, and the next frame in view arms anew.
+        rig::seek(&mut app, model, 0.2);
+        app.update();
+        app.world_mut().entity_mut(object).insert(place(-40.0));
+        rig::seek(&mut app, model, 0.45);
+        app.update();
+        assert_eq!(rig::scene_of(&app, model), (false, false));
+        app.world_mut().entity_mut(object).insert(place(40.0));
+        rig::seek(&mut app, model, 0.7);
+        app.update();
+        assert_eq!(rig::fired(&mut app), [], "the gap is not scanned");
+        assert_eq!(rig::cross_keys(&mut app, &[model]), whole);
     }
 
     #[test]

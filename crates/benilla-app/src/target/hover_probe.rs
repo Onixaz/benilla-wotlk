@@ -21,6 +21,8 @@
 use bevy::prelude::*;
 use bevy::window::Window;
 
+use benilla_world::camera_step::WorldRect;
+
 /// The aim, parsed once per process.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Aim {
@@ -112,8 +114,7 @@ fn publish(point: Option<Vec2>) {
 /// pick gate: the trace and the pick then cast one ray, and a frame that skips the pick still
 /// reports a pointer, or the UI feed would drop it and unlatch the gate that skipped it.
 pub(super) fn aim_frame(
-    camera: &Camera,
-    cam_tf: &GlobalTransform,
+    view: (&Camera, &GlobalTransform, &WorldRect),
     window: &Window,
     transform_of: impl Fn(Entity) -> Option<GlobalTransform>,
 ) -> Option<Vec2> {
@@ -121,7 +122,7 @@ pub(super) fn aim_frame(
     let aim = LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .point(camera, cam_tf, transform_of)
+        .point(view, transform_of)
         .or_else(|| point(window, frame));
     publish(aim);
     aim
@@ -150,15 +151,12 @@ impl LockedAim {
     /// searches.
     fn point(
         &self,
-        camera: &Camera,
-        cam_tf: &GlobalTransform,
+        (camera, cam_tf, rect): (&Camera, &GlobalTransform, &WorldRect),
         transform_of: impl Fn(Entity) -> Option<GlobalTransform>,
     ) -> Option<Vec2> {
         let (part, local) = self.held?;
         let gt = transform_of(part)?;
-        camera
-            .world_to_viewport(cam_tf, gt.transform_point(local))
-            .ok()
+        rect.project(camera, cam_tf, gt.transform_point(local))
     }
 
     /// Holds the first hit and never another. The caller gates on the mode, which keeps this
@@ -233,8 +231,9 @@ mod tests {
     fn an_unheld_lock_aims_at_nothing() {
         let l = LockedAim::default();
         let cam = Camera::default();
+        let rect = WorldRect::whole(&benilla_world::camera_step::window_info(&Window::default()));
         assert!(l
-            .point(&cam, &GlobalTransform::IDENTITY, |_| None)
+            .point((&cam, &GlobalTransform::IDENTITY, &rect), |_| None)
             .is_none());
     }
 

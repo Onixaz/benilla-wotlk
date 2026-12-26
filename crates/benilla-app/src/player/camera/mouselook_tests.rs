@@ -166,11 +166,9 @@ fn cursor(world: &mut World) -> CursorOptions {
 /// owns the press, the binding's verb half; a release's Stop runs the default action in its call.
 fn binding(world: &mut World, b: MouseButton, down: bool) {
     use benilla_ui::script::{BindingInput, HeldInput};
-    let route = PressRoute {
-        other_frame: false,
-        relative: crate::player::mover_sync::mouse_bits(world),
-    };
-    let owned = world_button(world, b, down, None, route);
+    let owned = crate::player::mover_sync::mouse_bits(world)
+        || !world.resource::<crate::ui_script::PointerOverUi>().0;
+    world_button(world, b, down, owned);
     let held = match b {
         MouseButton::Right => HeldInput::TurnOrAction,
         _ => HeldInput::CameraOrSelectOrMove,

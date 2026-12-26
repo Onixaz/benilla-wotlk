@@ -164,6 +164,8 @@ pub(crate) struct EffectHost {
     /// The attachment id is -1 (kit column 14's world plant): `0x6f8c59` detaches it from any
     /// parent (`0x6f8c6b` -> `0x8274f0`) so the list walk treats it as its own (`0x821bf5`).
     pub detached: bool,
+    /// Its parts cast into no shadow map: a shard, which is no map entity's model (`0x7bba55`).
+    pub shadowless: bool,
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
@@ -300,6 +302,9 @@ pub(crate) fn attach_effect_visuals(
                 // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
                 benilla_world::interact::PickMesh(part.geometry.clone()),
             ));
+            if host.shadowless {
+                child.insert(bevy::light::NotShadowCaster);
+            }
             // The model's batches rank inside one transparent group.
             if let Some(sort) =
                 benilla_world::model_render::M2BatchSort::of(&part.geometry, root.to_bits())
@@ -358,6 +363,9 @@ pub(crate) fn attach_effect_visuals(
             benilla_world::interact::PickMesh(part.geometry.clone()),
             card,
         ));
+        if host.shadowless {
+            spawned.insert(bevy::light::NotShadowCaster);
+        }
         // The model's batches rank inside one transparent group.
         if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
             &part.geometry,
@@ -510,7 +518,7 @@ pub(super) fn arm_effect_rig(
     if dm.skeleton.joints.is_empty() {
         return (None, false);
     }
-    let pose = benilla_world::rig_anim::RigPose::new(root, &dm.skeleton);
+    let mut pose = benilla_world::rig_anim::RigPose::new(root, &dm.skeleton);
     let mut armed = false;
     if let Some(anims) = dm.animations.as_ref() {
         // The caller's sequence (a thrown weapon's InFlight), else the bootstrap's `Stand`.
@@ -518,6 +526,11 @@ pub(super) fn arm_effect_rig(
             let mut player = AnimationPlayer::default();
             // The stage owns the repeat policy (the re-arm stages repeat a clamping precast).
             let life = FxAnimLife::arm(&mut player, clip, stage.unwrap_or(FxStage::OneShot));
+            // A key at the sequence's start falls before the first animate, which poses the model
+            // for it (`0x83110b`).
+            if clip.events.iter().any(|e| e.time <= 0.0) {
+                pose = pose.posed_from(&player, anims);
+            }
             commands.entity(root).insert((
                 player,
                 AnimationGraphHandle(anims.graph.clone()),
@@ -608,7 +621,31 @@ pub(super) enum PrecastDrop {
     Cast(u64, u8),
 }
 
+impl FxInstance {
+    /// The target its event callback plays at (`0x6f7b2e`): its `unit`, but none for a kit's world
+    /// effect (`0x6f7c40`) or a loot sparkle (`0x6fa5b0`, `0x705900`, `0x70d080`), and the held
+    /// missile model has no callback (`0x722950`).
+    fn key_target(&self, unit: Entity, root: Entity) -> Option<KeyTarget> {
+        let none = self.tag == benilla_formats::WORLD_EFFECT_TAG
+            || self.spell_id == LOOT_SPARKLE_KEY
+            || self.precast.is_some();
+        (!none).then_some(KeyTarget {
+            unit,
+            root,
+            spell_id: self.spell_id,
+        })
+    }
+}
+
 impl FxAttached {
+    /// Whether any instance's model hangs on the body's model, as all but the ones standing in the
+    /// world by it do (`0x6f8c59`, `0x8274f0`).
+    pub(crate) fn any_attached(&self) -> bool {
+        self.instances
+            .iter()
+            .any(|i| i.root.is_some() && i.tag != benilla_formats::WORLD_EFFECT_TAG)
+    }
+
     /// Drop the held missile model `which` names, returning its spawned root for the caller to end.
     pub(super) fn release_precast(&mut self, which: PrecastDrop) -> Option<Entity> {
         let mut root = None;
@@ -769,6 +806,7 @@ pub(super) fn emitter_for_tests(
 /// A world-planted kit instance root (kit column 14): a free entity planted once at its owner, and
 /// re-planted on displacement for a root-aura spell.
 #[derive(Component)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(super) struct WorldPlantFx {
     owner: Entity,
     /// Re-plant on owner displacement (the client's flag `0x4000`): root-aura persistents only.
@@ -1230,6 +1268,7 @@ pub(super) fn attach_spell_fx(
     ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
+    mut links: ResMut<crate::entities::MapLinks>,
 ) {
     let Some(mut fx) = fx else {
         return;
@@ -1339,14 +1378,18 @@ pub(super) fn attach_spell_fx(
             let (root, ground_anchor, slot) = if planted {
                 let follow =
                     inst.persistent && spell_has_root_aura(spells.as_deref(), inst.spell_id);
+                let at = world_plant_transform(
+                    unit_gt,
+                    sizes.of(net, store, unit_gt),
+                    inst.attach.as_ref(),
+                    name_scale,
+                );
                 let root = commands
                     .spawn((
-                        world_plant_transform(
-                            unit_gt,
-                            sizes.of(net, store, unit_gt),
-                            inst.attach.as_ref(),
-                            name_scale,
-                        ),
+                        at,
+                        GlobalTransform::from(at),
+                        crate::entities::effect_map_model(dm),
+                        links.tail(),
                         Visibility::default(),
                         WorldPlantFx {
                             owner: unit,
@@ -1427,6 +1470,7 @@ pub(super) fn attach_spell_fx(
                     parent: Some(unit),
                     slot,
                     detached: planted,
+                    shadowless: false,
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),
@@ -1551,17 +1595,78 @@ fn collect_keys(
     pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
 }
 
-/// Deliver `keys` of `clip` on `unit` in the frame's authored space.
+/// Whose keys an effect's event callback plays: its target unit, its model root and its spell.
+#[derive(Clone, Copy)]
+struct KeyTarget {
+    unit: Entity,
+    root: Entity,
+    spell_id: u32,
+}
+
+/// What an effect's event callback reads and writes (`0x6f7b00`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct FxKeys<'w> {
+    sounds: MessageWriter<'w, AnimSoundEvent>,
+    wounds: MessageWriter<'w, crate::creature_anim::KeyWound>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    visuals: Option<Res<'w, crate::creature_anim::SpellVisuals>>,
+}
+
+/// One effect's callback: a wound key flinches the target unit (`0x736640` at `0x6f7b5e`), any
+/// other goes out as the effect's own sound at it.
+struct EffectKeys<'a, 'w> {
+    out: &'a mut FxKeys<'w>,
+    target: KeyTarget,
+}
+
+impl crate::creature_anim::events::KeyOut for EffectKeys<'_, '_> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        let KeyTarget {
+            unit,
+            root,
+            spell_id,
+        } = self.target;
+        if key.ident == *b"$HIT" {
+            self.out
+                .wounds
+                .write(crate::creature_anim::KeyWound { entity: unit });
+            return;
+        }
+        // The effect's flag 0x200000, off its spell's visual row (`0x7453a3`), keeps the sound put.
+        let stays = crate::creature_anim::spell_visual::effect_sound_stays(
+            self.out.spells.as_deref(),
+            self.out.visuals.as_deref(),
+            spell_id,
+        );
+        self.out.sounds.write(AnimSoundEvent {
+            effect: Some(crate::creature_anim::EffectSound {
+                root,
+                follows: !stays,
+            }),
+            ..key
+        });
+    }
+}
+
+/// Deliver `keys` of `clip` to the effect's event callback (`0x6f7b00`), in the frame's authored
+/// space: a sound (`0x6f7b37`) or a wound (`0x6f7b3e`) at the effect's target unit, no other key,
+/// and nothing without a target (`0x6f7b2e`).
 fn deliver_keys(
     clip: &benilla_assets::AnimClip,
-    unit: Entity,
+    target: Option<KeyTarget>,
     frame: &crate::creature_anim::EventFrame<'_>,
     keys: &[FiredKey],
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut FxKeys,
 ) {
+    let Some(target) = target else {
+        return;
+    };
+    let out = &mut EffectKeys { out, target };
     for k in keys {
         let e = &clip.events[k.event as usize];
-        crate::creature_anim::events::fire_clip_event(clip, unit, e, frame, out);
+        if matches!(&e.ident, b"$SND" | b"$HIT") {
+            crate::creature_anim::events::fire_clip_event(clip, target.unit, e, frame, out);
+        }
     }
 }
 
@@ -1578,10 +1683,10 @@ fn walk_looping(
     prev: i64,
     elapsed: i64,
     stop_at_completion: bool,
-    unit: Entity,
+    target: Option<KeyTarget>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut FxKeys,
 ) -> Option<i64> {
     if period <= 0 {
         // A sequence whose speed-scaled duration rounds to zero walks no keys (`0x832341`-`0x832343`).
@@ -1601,7 +1706,7 @@ fn walk_looping(
         let finished = end_rel > start && end_rel <= elapsed;
         if !finished && end_rel > elapsed {
             // No loop end left in this window: the rest of the frame delivers every remaining key.
-            deliver_keys(clip, unit, frame, &occ[idx..], out);
+            deliver_keys(clip, target, frame, &occ[idx..], out);
             break;
         }
         let has_key = idx < occ.len();
@@ -1619,7 +1724,7 @@ fn walk_looping(
             has_key
         };
         if deliver_batch {
-            deliver_keys(clip, unit, frame, &occ[idx..batch_end], out);
+            deliver_keys(clip, target, frame, &occ[idx..batch_end], out);
             idx = batch_end;
         }
         if finished {
@@ -1651,21 +1756,21 @@ fn walk_clamped(
     end_rel: i64,
     prev: i64,
     elapsed: i64,
-    unit: Entity,
+    target: Option<KeyTarget>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut FxKeys,
 ) -> Option<i64> {
     collect_keys(clip, 0, inv, prev, elapsed, occ);
     if end_rel <= elapsed {
         let walk_top = occ.first().map_or(elapsed, |k| k.time_ms);
         if end_rel == walk_top {
             let n = occ.iter().take_while(|k| k.time_ms == end_rel).count();
-            deliver_keys(clip, unit, frame, &occ[..n], out);
+            deliver_keys(clip, target, frame, &occ[..n], out);
         }
         return Some(end_rel);
     }
-    deliver_keys(clip, unit, frame, occ, out);
+    deliver_keys(clip, target, frame, occ, out);
     None
 }
 
@@ -1690,16 +1795,15 @@ pub(super) fn fire_fx_anim_events(
     // An attached child skipped by the parent's attachment pass (its parent outside the animate
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
-    // The instance root's world frame and rig, the frame its event records are authored in, composed
-    // through its parents at the fire as the key walk does (`0x830dc0` at `0x83110b`): a root spawned
-    // this frame has no propagated one yet.
-    placed: crate::pass_now::PlacedNow,
+    // The instance root's world frame and rig, the frame its event records are authored in: where
+    // the last animate put them, or under its parent for one made since (`0x830dc0` at `0x83110b`).
+    placed: benilla_world::rig_anim::KeyPlace,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
     mut last: Local<EntityHashMap<FxWalk>>,
     mut seen: Local<Vec<Entity>>,
     mut pending: Local<Vec<FiredKey>>,
-    mut out: MessageWriter<AnimSoundEvent>,
+    mut out: FxKeys,
 ) {
     let Some(fx) = fx else { return };
     let now_ms = scene_ms(&time);
@@ -1793,13 +1897,14 @@ pub(super) fn fire_fx_anim_events(
                 );
                 continue;
             }
+            let target = inst.key_target(unit, root);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
-            let Some(root_world) = placed.global(root) else {
+            let Some(root_world) = placed.of(root) else {
                 continue;
             };
             let pose = poses.get(root).ok();
-            let joints = pose.and_then(|p| placed.global(p.joints_root));
+            let joints = pose.and_then(|p| placed.frame(p));
             let frame = crate::creature_anim::EventFrame {
                 world: &root_world,
                 rig: pose.zip(joints.as_ref()),
@@ -1825,7 +1930,7 @@ pub(super) fn fire_fx_anim_events(
                     prev,
                     elapsed,
                     stop_at_completion,
-                    unit,
+                    target,
                     &frame,
                     &mut pending,
                     &mut out,
@@ -1838,7 +1943,7 @@ pub(super) fn fire_fx_anim_events(
                     end_rel,
                     prev,
                     elapsed,
-                    unit,
+                    target,
                     &frame,
                     &mut pending,
                     &mut out,
@@ -1872,7 +1977,7 @@ pub(super) fn fire_fx_anim_events(
                                 prev_new,
                                 0,
                                 false,
-                                unit,
+                                target,
                                 &frame,
                                 &mut pending,
                                 &mut out,
@@ -1885,7 +1990,7 @@ pub(super) fn fire_fx_anim_events(
                                 hold_end,
                                 prev_new,
                                 0,
-                                unit,
+                                target,
                                 &frame,
                                 &mut pending,
                                 &mut out,
@@ -1926,7 +2031,7 @@ pub(super) fn fire_fx_anim_events(
                             prev_new,
                             0,
                             false,
-                            unit,
+                            target,
                             &frame,
                             &mut pending,
                             &mut out,
@@ -1939,7 +2044,7 @@ pub(super) fn fire_fx_anim_events(
                             new_end,
                             prev_new,
                             0,
-                            unit,
+                            target,
                             &frame,
                             &mut pending,
                             &mut out,
@@ -2044,6 +2149,8 @@ mod tests {
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<crate::entities::MapLinks>()
+            .init_resource::<benilla_world::rig_anim::MovedModels>()
             .add_systems(Update, attach_spell_fx);
         let roots: Vec<Entity> = persistent
             .iter()
@@ -2077,7 +2184,7 @@ mod tests {
     }
 
     /// A key at `t = 0` fires once, on its instance's spawn frame and at the owner's attachment,
-    /// ahead of the propagation that first carries the new root there: `Achievement_OnRoot.m2`'s
+    /// ahead of the animate: `Achievement_OnRoot.m2`'s
     /// `$SND(12891)`.
     #[test]
     fn a_key_at_zero_fires_once_on_the_spawn_frame_at_the_owner() {
@@ -2129,6 +2236,7 @@ mod tests {
         };
         let (mut app, unit, _) = standing(&[]);
         app.add_message::<AnimSoundEvent>()
+            .add_message::<crate::creature_anim::KeyWound>()
             .init_resource::<benilla_assets::AnimRng>()
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(33),
@@ -2197,6 +2305,180 @@ mod tests {
             first[0]
         );
         assert!(fired(&mut app).is_empty(), "and only once");
+    }
+
+    /// A key at its sequence's start falls before the effect's first animate, which poses it for the
+    /// key (`0x830dc0` at `0x83110b`): its bone stands where the sequence starts, not at bind.
+    #[test]
+    fn an_effect_keyed_at_its_start_is_posed_as_it_is_made() {
+        let mut model = crate::entities::map_model_tests::keyed_model(&[*b"$SND"]);
+        let anims = model.animations.as_mut().unwrap();
+        let mut events = anims.clips[0].events.to_vec();
+        events[0].time = 0.0;
+        anims.clips[0].events = events.into();
+        let lifted = Vec3::Y * 4.0;
+        let mut source = benilla_assets::PoseSource::default();
+        let mut bones = benilla_assets::PoseClip::default();
+        bones.push(benilla_assets::PoseBone {
+            bone: 0,
+            translation: benilla_assets::PoseTrack::new(&[(0.0, lifted), (1.0, Vec3::ZERO)]),
+            rotation: benilla_assets::PoseTrack::default(),
+            scale: benilla_assets::PoseTrack::default(),
+        });
+        source.clips.push(bones);
+        source.set_node(anims.clips[0].node, 0, 0);
+        anims.pose = std::sync::Arc::new(source);
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let (pose, armed) = arm_effect_rig(
+            &mut world.commands(),
+            root,
+            &model,
+            None,
+            Some(FxStage::OneShot),
+        );
+        assert!(armed);
+        let at = pose
+            .unwrap()
+            .posed_point(&GlobalTransform::IDENTITY, 0, Vec3::ZERO);
+        assert_eq!(at, Some(lifted));
+    }
+
+    /// An effect's event callback (`0x6f7b00`) plays a sound and a wound at the effect's target
+    /// unit and no `$DSL`. A kit's world effect and the loot sparkle have no target (`0x6f7b2e`)
+    /// and the held missile model has no callback (`0x722950`), so their keys play nowhere. The
+    /// world effect alone is a map entity of its own, tail-linked (`0x6f9926`).
+    #[test]
+    fn an_attached_effects_keys_play_at_its_unit_and_a_targetless_ones_nowhere() {
+        use crate::creature_anim::KeyWound;
+        use crate::entities::map_model_tests::keyed_model;
+        use benilla_world::scene_list::MapLinkOrder;
+        let held = PrecastKey {
+            cast_count: 0,
+            seq: 0,
+            handed: false,
+        };
+        for (tag, spell_id, precast, plays) in [
+            (benilla_formats::WORLD_EFFECT_TAG, 13033, None, false),
+            (0x13, LOOT_SPARKLE_KEY, None, false),
+            (0x13, 13033, Some(held), false),
+            (0x13, 13033, None, true),
+        ] {
+            let case = format!("tag {tag:#x} spell {spell_id} {precast:?}");
+            let (mut app, unit, _) = standing(&[]);
+            app.add_message::<AnimSoundEvent>()
+                .add_message::<KeyWound>()
+                .init_resource::<benilla_assets::AnimRng>()
+                .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_millis(100),
+                ))
+                .add_systems(Update, fire_fx_anim_events.after(attach_spell_fx));
+            let effect = FxInstance {
+                root: None,
+                tag,
+                spell_id,
+                precast,
+                ..instance(Entity::PLACEHOLDER, true)
+            };
+            app.world_mut().resource_mut::<SpellFx>().models.insert(
+                effect.path.clone(),
+                keyed_model(&[*b"$SND", *b"$DSL", *b"$HIT"]),
+            );
+            let body = keyed_model(&[]).skeleton;
+            app.world_mut().entity_mut(unit).insert((
+                benilla_world::rig_anim::RigPose::new(unit, &body),
+                BoneAttach {
+                    points: HashMap::from([(0x13, (0u16, Vec3::ZERO))]),
+                    markers: HashMap::new(),
+                },
+                crate::entities::VisualAttached,
+                FxAttached {
+                    instances: vec![effect],
+                },
+            ));
+            let (mut keys, mut wounds) = (Vec::new(), Vec::new());
+            for _ in 0..9 {
+                app.update();
+                let world = app.world_mut();
+                let mut sent = world.resource_mut::<Messages<AnimSoundEvent>>();
+                keys.extend(sent.drain().map(|e| (e.entity, e.ident)));
+                let mut sent = world.resource_mut::<Messages<KeyWound>>();
+                wounds.extend(sent.drain().map(|w| w.entity));
+            }
+            let n = usize::from(plays);
+            assert_eq!(keys, [(unit, *b"$SND")][..n], "{case}");
+            assert_eq!(wounds, [unit][..n], "{case}");
+            let root = instances_of(&app, unit)[0].1.expect("it spawned");
+            let link = app.world().get::<MapLinkOrder>(root).map(|o| o.0);
+            let planted = tag == benilla_formats::WORLD_EFFECT_TAG;
+            assert_eq!(link, planted.then_some(1), "{case}");
+        }
+    }
+
+    /// An attached effect's sound names its own model, whose handle it takes (`0x6f7c05`), and
+    /// follows the unit unless the spell's first visual row has flag 0x10 (`0x7453a3`,
+    /// `0x6f7c13`).
+    #[test]
+    fn an_attached_effects_sound_follows_unless_its_visual_keeps_it_put() {
+        use crate::creature_anim::{EffectSound, KeyWound, SpellVisuals};
+        use crate::entities::map_model_tests::keyed_model;
+        const PUT: u32 = 7;
+        let visuals = [(1, 0x10), (2, 0xef)].map(|(id, flags)| {
+            let row = benilla_formats::VisualStages {
+                flags,
+                ..Default::default()
+            };
+            (id, row)
+        });
+        let spells = [(PUT, 1), (13033, 2)].map(|(id, visual)| {
+            let spell = benilla_formats::SpellDisplay {
+                visual,
+                ..Default::default()
+            };
+            (id, spell)
+        });
+        let (mut app, unit, _) = standing(&[]);
+        app.add_message::<AnimSoundEvent>()
+            .add_message::<KeyWound>()
+            .init_resource::<benilla_assets::AnimRng>()
+            .insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
+                ..crate::ui_action::Spells::empty_for_tests()
+            })
+            .insert_resource(SpellVisuals(
+                benilla_formats::SpellVisualCatalog::from_tables(visuals.into(), HashMap::new()),
+            ))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .add_systems(Update, fire_fx_anim_events.after(attach_spell_fx));
+        // A spell with no row at all follows too.
+        let instances: Vec<_> = [PUT, 13033, 0]
+            .map(|spell_id| FxInstance {
+                spell_id,
+                root: None,
+                ..instance(Entity::PLACEHOLDER, true)
+            })
+            .into();
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(instances[0].path.clone(), keyed_model(&[*b"$SND"]));
+        app.world_mut()
+            .entity_mut(unit)
+            .insert((crate::entities::VisualAttached, FxAttached { instances }));
+        let mut fired = Vec::new();
+        for _ in 0..9 {
+            app.update();
+            let mut sent = app.world_mut().resource_mut::<Messages<AnimSoundEvent>>();
+            fired.extend(sent.drain().map(|e| (e.entity, e.effect)));
+        }
+        let roots = instances_of(&app, unit);
+        let want = [false, true, true].iter().zip(roots).map(|(&follows, r)| {
+            let root = r.1.expect("it spawned");
+            (unit, Some(EffectSound { root, follows }))
+        });
+        assert_eq!(fired, want.collect::<Vec<_>>());
     }
 
     /// A one-pass model on a unit ends as one at a point does (`0x744870`): with its pass, or with
@@ -3066,6 +3348,7 @@ mod tests {
         .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
         .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
+        .init_resource::<crate::entities::MapLinks>()
         .add_systems(Update, attach_spell_fx);
 
         let unit = app

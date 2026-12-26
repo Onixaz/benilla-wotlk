@@ -8,24 +8,31 @@
 //! swapchain it would run in linear and lighten every translucent UI pixel over the world (a docked
 //! chat tab, black at α 102/255, must leave the scene at 60 %; a linear blend leaves 77.5 %).
 //!
-//! The world camera's own target is a size-carrier: a one-byte image at the world's render size
-//! that nothing writes, kept because Bevy sizes a view's main texture from its target and the
-//! camera's logical viewport rides it ([`retarget_world_camera`]).
+//! The world lies in the world frame's own laid-out rect ([`WorldViewRect`], `[frame+0x320]`): the
+//! lens, the picks, the overlays and the draw read that one rect. The world camera's own target is
+//! a size-carrier: a one-byte image at the window's render size that nothing writes, kept because
+//! Bevy sizes a view's main texture from its target and the camera's logical viewport rides it
+//! ([`retarget_world_camera`]). The rect is the camera's viewport in it (`0x4f905a`), so an addon
+//! that moves the world frame makes no texture, and the effect covers the window (`0x4f9281`).
 //!
 //! [`RenderScale`] renders the world at `window × scale` while the UI stays native. At exactly 2.0
 //! the combine's bilinear read is a 2×2 box average, so supersampling needs no filter of its own.
 //! The camera's logical viewport must not move with it ([`render_target_for`]).
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::RenderTarget;
+use bevy::camera::primitives::Frustum;
+use bevy::camera::{RenderTarget, RenderTargetInfo};
 use bevy::prelude::*;
 use bevy::render::camera::MipBias;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::window::PrimaryWindow;
 
 use crate::ui_pass::PlayerUiCamera;
+use benilla_world::camera_step::{keep_world_camera, FullWindowView, WorldViewRect};
 use benilla_world::ffx_glow::FfxBackdrop;
 use benilla_world::view::WorldCamera;
+
+pub(crate) mod world_frame;
 
 /// The render scale, the `renderScale` CVar, not a 1.12 CVar: it scales the 3D and keeps the
 /// interface native. At the default 1.0 [`render_target_for`] returns the window's own numbers.
@@ -59,9 +66,8 @@ impl Default for RenderScale {
 ///
 /// 1. The ratio, never one axis, clamps to [`MAX_RENDER_AXIS`], so the image keeps the window's
 ///    aspect.
-/// 2. `size.x / factor`, the camera's logical viewport width, is the window's logical width at any
-///    `scale`: the factor derives from the size built, after the `round()`, since every pick ray is
-///    denominated in it.
+/// 2. `size.x / factor`, the target's logical width, is the window's at any `scale`: the factor
+///    derives from the size built, after the `round()`, since every pick ray is denominated in it.
 ///
 /// At `scale == 1.0` both are exact in IEEE, so the window's own numbers come back bit for bit.
 fn render_target_for(px: UVec2, window_factor: f32, scale: f32) -> (UVec2, f32) {
@@ -157,24 +163,21 @@ fn setup_backdrop(
 }
 
 /// Keep the target at `window × `[`RenderScale`]; runs before the stamp, whose factor must pair
-/// with this size.
+/// with this size. An empty rect draws no world and keeps the last target.
 ///
 /// A rebuild publishes a new asset and removes the old one, never writing through the old handle:
 /// `AssetId<Image>` names a GPU texture, and anything keyed on it would keep the retired texture.
 fn track_render_size(
     mut backdrop: ResMut<WorldBackdrop>,
     mut images: ResMut<Assets<Image>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    view: Res<WorldViewRect>,
     scale: Res<RenderScale>,
 ) {
-    let Ok(window) = windows.single() else {
+    let Some(rect) = view.0.filter(|r| !r.is_empty()) else {
         return;
     };
-    let (size, _) = render_target_for(
-        window_physical_size(window),
-        window.resolution.scale_factor(),
-        scale.0,
-    );
+    let info = rect.window_info();
+    let (size, _) = render_target_for(info.physical_size, info.scale_factor, scale.0);
     if size == backdrop.size {
         return;
     }
@@ -184,11 +187,7 @@ fn track_render_size(
     // Logged on every change: the rendered pixel count is the one term a probe cannot infer.
     info!(
         "render scale {:.3}: world renders at {}x{} into a {}x{} window",
-        scale.0,
-        size.x,
-        size.y,
-        window.physical_width(),
-        window.physical_height()
+        scale.0, size.x, size.y, info.physical_size.x, info.physical_size.y
     );
 }
 
@@ -197,24 +196,44 @@ fn track_render_size(
 ///
 /// `From<Handle<Image>>` stamps `scale_factor: 1.0`, which on a physical-px image makes the logical
 /// viewport the physical size and throws every pick ray and `world_to_viewport` off by the display
-/// scale. With the window's factor the logical viewport stays the window's, and render scale moves
-/// size and factor together, so projection and picking never see it. Re-stamped when the image or
-/// the factor changes, with the [`MipBias`] ([`mip_bias`]) inserted on every stamp.
+/// scale. With the window's factor the target's logical size stays the window's, and render scale
+/// moves size and factor together, so projection and picking never see it. Re-stamped when the image
+/// or the factor changes, with the [`MipBias`] ([`mip_bias`]) inserted on every stamp. The camera's
+/// target size and its viewport, the rect's part of the target, follow each frame where the world
+/// render sets its viewport (`0x681f60` at `0x4f905a`), ahead of the scene and of Bevy's frusta and
+/// visibility; the lens stays on the rect the viewport's pixels round.
+#[allow(clippy::type_complexity)] // the camera and what its step sets
 fn retarget_world_camera(
     mut commands: Commands,
     mut backdrop: ResMut<WorldBackdrop>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    view: Res<WorldViewRect>,
     added: Query<(), Added<WorldCamera>>,
     mut cameras: Query<(Entity, &mut RenderTarget), With<WorldCamera>>,
-    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
+    mut views: Query<
+        (&mut Camera, &mut Projection, &GlobalTransform, &mut Frustum),
+        (With<WorldCamera>, Without<FullWindowView>),
+    >,
 ) {
-    let (px, window_factor) = windows.single().map_or((UVec2::ONE, 1.0), |w| {
-        (window_physical_size(w), w.resolution.scale_factor())
-    });
+    let Some(rect) = view.0.filter(|r| !r.is_empty()) else {
+        // Nothing is drawn: a camera spawned meanwhile takes its stamp with the next rect.
+        if !added.is_empty() {
+            backdrop.stamped = None;
+        }
+        return;
+    };
+    let window = rect.window_info();
+    let window_factor = window.scale_factor;
     // The built size, not the requested one: `track_render_size` may have clamped.
-    let scale_factor = window_factor * backdrop.size.x as f32 / px.x.max(1) as f32;
+    let scale_factor = window_factor * backdrop.size.x as f32 / window.physical_size.x as f32;
     // The image as well as the factor: a pure window resize rebuilds without moving the factor.
     let want = (backdrop.image.id(), scale_factor);
+    for (mut camera, mut lens, global, mut frustum) in &mut views {
+        let info = RenderTargetInfo {
+            physical_size: backdrop.size,
+            scale_factor,
+        };
+        keep_world_camera(&mut camera, &mut lens, global, &mut frustum, info, &rect);
+    }
     let moved = backdrop.stamped != Some(want);
     if !moved && added.is_empty() {
         return;
@@ -227,13 +246,6 @@ fn retarget_world_camera(
             scale_factor,
         });
         commands.entity(entity).insert(bias.clone());
-        // The world draws in this paint (`0x4a8720`), after Bevy's camera pass: the view takes
-        // its new target's size and lens here.
-        let info = bevy::camera::RenderTargetInfo {
-            physical_size: backdrop.size,
-            scale_factor,
-        };
-        views.refresh(entity, None, Some(info));
     }
 }
 
@@ -245,16 +257,22 @@ pub(crate) struct SceneBackdrop;
 /// Point the player-UI camera's ground pass ([`FfxBackdrop`]) at the active world camera, else at
 /// the [`SceneBackdrop`]; with neither it is `None`, and the UI camera clears to transparent rather
 /// than show a stale frame. The scene is named whether or not it draws: the ground takes a source
-/// only on a frame it rendered, so its gate may run after this.
+/// only on a frame it rendered, so its gate may run after this; so is, in world, the camera an
+/// empty rect switched off, whose switch comes back on after this in the frame the rect does.
 fn claim_backdrop(
+    state: Res<State<crate::char_select::ClientState>>,
+    view: Res<WorldViewRect>,
+    mut dark: Local<bool>,
     cameras: Query<(Entity, &Camera), With<WorldCamera>>,
     scenes: Query<Entity, (With<SceneBackdrop>, Without<WorldCamera>)>,
     mut ui: Query<&mut FfxBackdrop, With<PlayerUiCamera>>,
 ) {
-    let source = cameras
+    let was_dark = std::mem::replace(&mut *dark, view.0.is_some_and(|r| r.is_empty()));
+    let back = was_dark && !*dark && *state.get() == crate::char_select::ClientState::InWorld;
+    let world = cameras
         .iter()
-        .find_map(|(entity, camera)| camera.is_active.then_some(entity))
-        .or_else(|| scenes.iter().next());
+        .find_map(|(entity, camera)| (camera.is_active || back).then_some(entity));
+    let source = world.or_else(|| scenes.iter().next());
     for mut backdrop in &mut ui {
         // Compare first: a write would trip change detection for nothing.
         if backdrop.source != source {
@@ -263,7 +281,8 @@ fn claim_backdrop(
     }
 }
 
-/// Owns the world camera's target (the size-carrier) and the UI camera's claim on the world.
+/// Owns the world's rect, the world camera's target (the size-carrier) and the UI camera's claim on
+/// the world.
 pub(crate) struct WorldBackdropPlugin;
 
 /// Render scale's change callback, clamped to [`RENDER_SCALE_RANGE`]; the backdrop and the
@@ -280,14 +299,33 @@ impl Plugin for WorldBackdropPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(on_cvar);
         app.init_resource::<RenderScale>()
+            .init_resource::<world_frame::WorldFrameSeat>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
+                Update,
+                world_frame::size_world_view
+                    .in_set(benilla_world::view::CameraPoseSet)
+                    .before(benilla_world::camera_step::set_world_camera),
+            )
+            // The hit test sets the lens again to the rect the drain ahead of the walk left
+            // (`0x4f9e6f`), so it is read again there.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                world_frame::size_world_view.before(crate::target::WorldPick),
+            )
+            .add_systems(
                 PostUpdate,
-                // The world render's target (`0x4f8ea0`), the world frame's rect its layout took
-                // ahead of its render callback (`0x4faf90`): ahead of the names (`0x4fb036`) and of
-                // what the world render plays and draws.
-                (track_render_size, retarget_world_camera, claim_backdrop)
+                // The world's target, where the world render sets its viewport (`0x681f60` at
+                // `0x4f905a`), ahead of its scene (`0x4f909f`).
+                (track_render_size, retarget_world_camera)
                     .chain()
+                    .in_set(bevy::camera::CameraUpdateSystems),
+            )
+            .add_systems(
+                PostUpdate,
+                // The ground the UI's pass draws the world on: ahead of the names (`0x4fb036`) and
+                // of what the world render plays and draws.
+                claim_backdrop
                     .in_set(crate::game_loop::RenderStep::World)
                     .before(crate::nameplates::NameSeat)
                     .before(benilla_world::schedule::WorldStage::Present)
@@ -297,7 +335,14 @@ impl Plugin for WorldBackdropPlugin {
 }
 
 #[cfg(test)]
+mod world_frame_input_tests;
+
+#[cfg(test)]
+mod world_frame_tests;
+
+#[cfg(test)]
 mod tests {
+    use super::world_frame::{size_world_view, WorldFrameSeat};
     use super::*;
     use bevy::image::TextureFormatPixelInfo as _;
 
@@ -324,6 +369,8 @@ mod tests {
     fn the_ui_camera_claims_the_drawing_world_camera() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
+            .init_resource::<WorldViewRect>()
+            .insert_resource(State::new(crate::char_select::ClientState::InWorld))
             .add_systems(Update, claim_backdrop);
         let ui = app
             .world_mut()
@@ -355,6 +402,8 @@ mod tests {
     fn the_scene_grounds_the_pass_until_a_world_camera_draws() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
+            .init_resource::<WorldViewRect>()
+            .insert_resource(State::new(crate::char_select::ClientState::InWorld))
             .add_systems(Update, claim_backdrop);
         let ui = app
             .world_mut()
@@ -400,7 +449,12 @@ mod tests {
         app.init_resource::<RenderScale>()
             .add_systems(Startup, setup_backdrop)
             // Chained as the plugin chains them: the stamp reads the size the resize pass settled.
-            .add_systems(Update, (track_render_size, retarget_world_camera).chain());
+            .init_resource::<WorldViewRect>()
+            .init_resource::<WorldFrameSeat>()
+            .add_systems(
+                Update,
+                (size_world_view, track_render_size, retarget_world_camera).chain(),
+            );
         let cam = app
             .world_mut()
             .spawn((WorldCamera, RenderTarget::default()))
@@ -528,7 +582,12 @@ mod tests {
         app.world_mut().spawn((w, PrimaryWindow));
         app.insert_resource(RenderScale(1.0))
             .add_systems(Startup, setup_backdrop)
-            .add_systems(Update, (track_render_size, retarget_world_camera).chain());
+            .init_resource::<WorldViewRect>()
+            .init_resource::<WorldFrameSeat>()
+            .add_systems(
+                Update,
+                (size_world_view, track_render_size, retarget_world_camera).chain(),
+            );
         let cam = app
             .world_mut()
             .spawn((WorldCamera, RenderTarget::default()))
@@ -572,7 +631,12 @@ mod tests {
         let win = app.world_mut().spawn((w, PrimaryWindow)).id();
         app.insert_resource(RenderScale(1.0))
             .add_systems(Startup, setup_backdrop)
-            .add_systems(Update, (track_render_size, retarget_world_camera).chain());
+            .init_resource::<WorldViewRect>()
+            .init_resource::<WorldFrameSeat>()
+            .add_systems(
+                Update,
+                (size_world_view, track_render_size, retarget_world_camera).chain(),
+            );
         let cam = app
             .world_mut()
             .spawn((WorldCamera, RenderTarget::default()))
@@ -621,7 +685,12 @@ mod tests {
         app.world_mut().spawn((w, PrimaryWindow));
         app.insert_resource(RenderScale(0.5))
             .add_systems(Startup, setup_backdrop)
-            .add_systems(Update, (track_render_size, retarget_world_camera).chain());
+            .init_resource::<WorldViewRect>()
+            .init_resource::<WorldFrameSeat>()
+            .add_systems(
+                Update,
+                (size_world_view, track_render_size, retarget_world_camera).chain(),
+            );
         let cam = app
             .world_mut()
             .spawn((WorldCamera, RenderTarget::default()))

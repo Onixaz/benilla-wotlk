@@ -310,8 +310,8 @@ fn on_camera_shake(
 fn fire_kit_shakes(
     mut events: MessageReader<SpellKitShake>,
     time: Res<Time>,
-    // Ahead of the scene's propagation: the unit's place this frame.
-    transforms: crate::pass_now::PlacedNow,
+    // The unit's place this frame, ahead of the animate.
+    places: benilla_world::rig_anim::AskedPlace,
     shakes: Option<Res<Shakes>>,
     mut live: ResMut<CameraShakes>,
 ) {
@@ -323,7 +323,7 @@ fn fire_kit_shakes(
     for ev in events.read() {
         let (group, at) = match *ev {
             SpellKitShake::Play { entity, group } => {
-                let Some(t) = transforms.global(entity) else {
+                let Some(t) = places.of(entity) else {
                     continue; // the unit went away between the kit play and this drain
                 };
                 (group, t.translation())
@@ -631,6 +631,7 @@ mod tests {
                 data: 0,
                 anim_id: 0,
                 pos: None,
+                effect: None,
             });
             world.run_system_once(fire_shakes).unwrap();
             world.resource::<CameraShakes>().live.len()

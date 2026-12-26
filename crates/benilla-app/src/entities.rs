@@ -59,6 +59,7 @@ use equipment::{
 
 /// GameObject art kits, hung on the object's own attachment points.
 mod art_kit;
+pub(crate) use art_kit::AppliedArtKit;
 /// Item and enchant glows, hung on the item's own attachment points.
 mod item_glow;
 pub(crate) use item_glow::ItemGlowAttached;
@@ -157,13 +158,6 @@ pub(crate) fn overhead_slot(attach: &BoneAttach, mounted: bool) -> Option<u16> {
 /// content at `feet + scale × bbox_z × 1.25`.
 const OVERHEAD_FALLBACK_FACTOR: f32 = 1.25;
 
-/// The Stand sequence's box height (model-local, pre-scale), the chat bubble's anchor alone. The
-/// reference reads it from the model file's header with no pose, once per chat line (cached at
-/// bubble `+0x354`), while the name's anchor is the posed attachment.
-#[derive(Component)]
-#[component(storage = "SparseSet")]
-pub(crate) struct StandBoxHeight(pub(crate) f32);
-
 /// The model's bbox z-extent (model-local, pre-scale) for [`overhead_anchor`]'s fallback; `0.0`
 /// until the model loads, which anchors at the feet as the client does with no model.
 #[derive(Component)]
@@ -171,15 +165,17 @@ pub(crate) struct StandBoxHeight(pub(crate) f32);
 pub(crate) struct OverheadFallback(pub(crate) f32);
 
 /// The client's per-attachment z-bias table (`0xadb630`, ids `0..=49`, `0x746c8d`): how far above
-/// the unit's position a sound plays when its model lacks the attachment asked for.
+/// the unit's position its sounds and its chat bubble take a point when its model lacks the
+/// attachment asked for.
 const ATTACH_Z_BIAS: [f32; 50] = [
     1.0, 1.0, 1.0, 1.5, 1.5, 1.8, 1.8, 0.5, 0.5, 1.0, 1.0, 2.0, 1.5, 1.0, 1.0, 1.0, 1.0, 2.0, 2.5,
     0.0, 2.0, 1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0, 1.5, 1.5, 1.0, 1.0, 1.5, 1.0, 1.0, 2.5,
     1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-/// Where a unit-attached sound plays: the attachment's live world point when the model carries it,
-/// else the unit's position raised by [`ATTACH_Z_BIAS`]. The emote voice `$CSD` asks for 17 and a
+/// A unit attachment's place (`0x746bd0`), which its sounds play at and its chat bubble takes its
+/// height from: the attachment's live world point when the model carries it, else the unit's
+/// position raised by [`ATTACH_Z_BIAS`]. The emote voice `$CSD` asks for 17 and a
 /// whiffed swing's `$CSS` for 1, never the fired event's own point.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AttachPoints<'w, 's> {
@@ -189,7 +185,14 @@ pub(crate) struct AttachPoints<'w, 's> {
 }
 
 impl AttachPoints<'_, '_> {
-    /// The world point; `fallback` is the unit's position, the reference's `GetPosition`.
+    /// The unit model's own place (`0x7446c0`), the root its rig hangs from: a seat's, for one drawn
+    /// on a seat.
+    pub(crate) fn root(&self, entity: Entity) -> Option<Vec3> {
+        let pose = self.poses.get(entity).ok()?;
+        Some(self.globals.get(pose.joints_root).ok()?.translation())
+    }
+
+    /// The world point; `fallback` is the unit's position.
     pub(crate) fn point(&self, entity: Entity, attach: u16, fallback: Vec3) -> Vec3 {
         self.anchors
             .get(entity)
@@ -210,7 +213,7 @@ impl AttachPoints<'_, '_> {
 ///
 /// When the rig root is the unit itself its frame comes from `tf`, which is exact because a
 /// streamed unit is a world-root entity. A root elsewhere (a conform node, a mounted rider's seat)
-/// keeps its propagated offset from the unit, re-seated on `tf`.
+/// keeps its last offset from the unit, re-seated on `tf`.
 pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
     entity: Entity,
     tf: &Transform,
@@ -626,23 +629,89 @@ pub(crate) struct NoBlobShadow;
 #[derive(Component)]
 pub(crate) struct NoLiquidFlags;
 
-/// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
-/// observer pushes them so the map link sequence keeps 12340's create order.
+/// A body showing the stalker model, the map entity flag `0x4000`: while no other model hangs on it
+/// the sort table leaves it out (`0x792e6e`, `0x792e79`), and the sorted-models pass stops one left
+/// out, bare or not (`0x7934d8` -> `0x79354d`).
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+pub(crate) struct StalkerModel;
+
+/// The map entity list's one link sequence (`0x7c0670`): whatever makes a map entity, wire object,
+/// missile, effect model or shard emitter, takes its place from it as it is made. A head link takes
+/// the next smaller negative key (`0x7c06c1`), a tail link the next larger positive one
+/// (`0x7c06cd`).
 #[derive(Resource, Default)]
-pub(crate) struct MapLinkQueue(Vec<Entity>);
+pub(crate) struct MapLinks {
+    head: i64,
+    tail: i64,
+    /// The entities whose [`NetEntity`] was added this frame, in the order they were created: the
+    /// add observer pushes them for [`stamp_arrivals`].
+    created: Vec<Entity>,
+}
+
+/// How `dm`'s model stands in the scene's culls: by its header box and sphere, its room link cast
+/// from `link_point` (`0x780240`).
+fn map_model(
+    dm: &DisplayModel,
+    reach: benilla_world::scene_list::ModelReach,
+    link_point: Vec3,
+    all_rooms: bool,
+) -> impl Bundle {
+    (
+        benilla_world::scene_list::MapModel {
+            reach,
+            link_point,
+            all_rooms,
+        },
+        benilla_world::scene_list::SceneBounds {
+            bbox: dm.bbox_local,
+            radius: dm.sphere_radius_local,
+        },
+    )
+}
+
+/// An effect model placed by position (`0x6f9926`), or an aim marker (`0x6fdefd`): its room link
+/// casts from its sphere's centre, the centre of its box (`0x4f5e80`).
+fn effect_map_model(dm: &DisplayModel) -> impl Bundle {
+    map_model(
+        dm,
+        benilla_world::scene_list::ModelReach::Any,
+        (dm.bbox_local[0] + dm.bbox_local[1]) * 0.5,
+        false,
+    )
+}
+
+impl MapLinks {
+    /// A create with the flag `0x8` (`0x781ac6`), at the list's head.
+    pub(crate) fn head(&mut self) -> MapLinkOrder {
+        self.head -= 1;
+        MapLinkOrder(self.head)
+    }
+
+    /// Any other create, at the list's tail.
+    pub(crate) fn tail(&mut self) -> MapLinkOrder {
+        self.tail += 1;
+        MapLinkOrder(self.tail)
+    }
+
+    /// A dynamic object's create: its own head link, and the next one, which its shard emitter
+    /// takes in the same create (`0x70532d`).
+    fn head_with_emitter(&mut self) -> MapLinkOrder {
+        let own = self.head();
+        self.head();
+        own
+    }
+}
+
+/// The head link right after a dynamic object's own, held for the shard emitter its create makes.
+fn emitter_link(object: MapLinkOrder) -> MapLinkOrder {
+    MapLinkOrder(object.0 - 1)
+}
 
 /// Note each new wire entity as it is created, in order, for [`stamp_arrivals`] to stamp its
 /// [`MapLinkOrder`].
-pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut queue: ResMut<MapLinkQueue>) {
-    queue.0.push(ev.entity);
-}
-
-/// The map entity list's two ends' keys: head-linked entities take decreasing negative keys,
-/// tail-linked ones increasing positive keys (`0x7c0670`).
-#[derive(Default)]
-pub(crate) struct MapLinkCursor {
-    head: i64,
-    tail: i64,
+pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut links: ResMut<MapLinks>) {
+    links.created.push(ev.entity);
 }
 
 /// Stamp each net entity's [`Arrival`], [`MapLinkOrder`], [`NoBlobShadow`] and [`NoLiquidFlags`]
@@ -650,14 +719,14 @@ pub(crate) struct MapLinkCursor {
 pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
-    mut cursor: Local<MapLinkCursor>,
-    queued: Option<ResMut<MapLinkQueue>>,
+    links: Option<ResMut<MapLinks>>,
     names: Option<Res<crate::names::NameCache>>,
     nets: Query<(&NetEntity, Option<&crate::net::ObjectStore>)>,
     arrived: Query<Entity, (Added<NetEntity>, Without<Arrival>)>,
 ) {
-    if let Some(mut queued) = queued {
-        for entity in queued.0.drain(..) {
+    if let Some(mut links) = links {
+        let mut created = std::mem::take(&mut links.created);
+        for entity in created.drain(..) {
             let Ok((net, store)) = nets.get(entity) else {
                 continue;
             };
@@ -672,14 +741,12 @@ pub(crate) fn stamp_arrivals(
             // `0x743760`, `0x715d90`).
             let heads = matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject)
                 || type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0;
-            let order = if heads {
-                cursor.head -= 1;
-                cursor.head
-            } else {
-                cursor.tail += 1;
-                cursor.tail
+            let order = match net.kind {
+                EntityKind::DynamicObject => links.head_with_emitter(),
+                _ if heads => links.head(),
+                _ => links.tail(),
             };
-            commands.entity(entity).try_insert(MapLinkOrder(order));
+            commands.entity(entity).try_insert(order);
             // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
             if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {
                 commands.entity(entity).try_insert(NoBlobShadow);
@@ -688,6 +755,7 @@ pub(crate) fn stamp_arrivals(
                 commands.entity(entity).try_insert(NoLiquidFlags);
             }
         }
+        links.created = created;
     }
     let now = time.elapsed_secs();
     for entity in &arrived {
@@ -937,7 +1005,7 @@ pub(crate) fn dev_systems(app: &mut App) {
 
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MapLinkQueue>()
+        app.init_resource::<MapLinks>()
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
@@ -1026,6 +1094,10 @@ impl Plugin for EntitiesPlugin {
                 (
                     run_missile_motion.run_if(any_with_component::<MissileMotion>),
                     move_missiles,
+                    // The flight step sets the missile's place itself (`0x701cdb`).
+                    benilla_world::rig_anim::place_movers::<
+                        Or<(With<missile::Missile>, With<missile::StuckMissile>)>,
+                    >,
                 )
                     .chain(),
                 // The wire's queue, then the units' display updates launch it (`0x734390`).
@@ -1138,23 +1210,23 @@ impl Plugin for EntitiesPlugin {
                 .after(mark_forced_missiles)
                 .after(move_missiles),
         )
-        // The beam's endpoints are attachment joints, sampled from the pose the billboard
-        // palette and the rig finalizer just wrote. `.after(begin_effect_frame)` is load-bearing:
-        // without it the shared effect stream's clear can run after the sim and wipe the beam.
+        // The beam's endpoints are attachment joints, as the animate posed them.
+        // `.after(begin_effect_frame)` is load-bearing: without it the shared effect stream's clear
+        // can run after the sim and wipe the beam.
         .add_systems(
             PostUpdate,
             simulate_chain_beams
                 .in_set(benilla_world::schedule::SceneStep::Draw)
-                .after(benilla_world::billboard::billboard_joint_palette)
-                .after(benilla_world::rig_anim::finalize_rig_worlds)
                 .after(benilla_world::particles::buffer::begin_effect_frame),
         )
-        // Terrain conform, before propagation so the globals carry this frame's tilt.
+        // Terrain conform, ahead of the animate, which stands the model on this frame's tilt.
         .add_systems(
             PostUpdate,
             // Each unit's tilt, its world matrix set in its animate (`0x7197d0` at `0x71fed0`) from
             // the sorted models' update, ahead of the scene's animate (`0x79ac13`).
-            conform::conform_units.in_set(benilla_world::schedule::SceneModels),
+            conform::conform_units
+                .in_set(benilla_world::schedule::SceneModels)
+                .after(benilla_world::rig_anim::MoversPlaced),
         )
         // The scene render's animate (`0x821a20` at `0x79ac13`): the unit's batch alpha on the
         // colour alpha × weight the animate sampled, before the aura layer, the self feather and
@@ -1932,6 +2004,7 @@ mod world_unit_tests {
                 "WmoPropsResolved",
                 <wmo_props::WmoPropsResolved as Component>::STORAGE_TYPE,
             ),
+            ("StalkerModel", <StalkerModel as Component>::STORAGE_TYPE),
         ] {
             assert_eq!(storage, StorageType::SparseSet, "{name}");
         }
@@ -2036,7 +2109,7 @@ mod world_unit_tests {
     fn new_units_and_game_objects_take_the_map_entity_lists_two_ends() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<MapLinkQueue>()
+            .init_resource::<MapLinks>()
             .add_observer(queue_map_link_order)
             .add_systems(Update, stamp_arrivals);
         let order = |app: &App, e: Entity| {
@@ -2070,7 +2143,7 @@ mod world_unit_tests {
     fn a_unit_with_the_template_flag_head_links_the_map_entity_list() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<MapLinkQueue>()
+            .init_resource::<MapLinks>()
             .init_resource::<crate::names::NameCache>()
             .add_observer(queue_map_link_order)
             .add_systems(Update, stamp_arrivals);
@@ -2405,6 +2478,9 @@ mod attach_bias_tests {
 }
 
 #[cfg(test)]
+mod map_model_tests;
+
+#[cfg(test)]
 mod map_link_walk_tests {
     use super::*;
     use crate::creature_anim::AnimSoundEvent;
@@ -2460,7 +2536,8 @@ mod map_link_walk_tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_resource::<ViewDistance>()
-            .init_resource::<MapLinkQueue>()
+            .init_resource::<MapLinks>()
+            .init_resource::<benilla_world::rig_anim::MovedModels>()
             .init_resource::<crate::scene_keys::AnimateList>()
             .init_resource::<benilla_world::scene_list::GroupCulls>()
             .init_resource::<benilla_world::scene_doodads::SceneDoodads>()

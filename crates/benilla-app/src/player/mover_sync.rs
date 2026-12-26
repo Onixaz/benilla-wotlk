@@ -12,7 +12,6 @@ use super::state::MoverInput;
 use super::{Approach, CameraControl, Player};
 use crate::bindings::{BindingsState, Input};
 use crate::net::{Embodied, ObjectStore};
-use crate::ui_script::live::UiEvents;
 
 /// Each channel's started bit as the last sync left it (the input control's word, `0x10000` move,
 /// `0x20000` strafe, `0x40000` turn, `0x80000` pitch, `0x100000` vertical), held as the direction
@@ -825,16 +824,8 @@ pub(crate) fn end_auto_move(world: &mut World) {
 /// global it writes at `0x727360` has no state here), then the stop leg ([`stop_leg`]).
 pub(crate) fn drop_auto_move(world: &mut World, face: bool) {
     let faces = face && tracked_in_view(world);
-    let ended = world
-        .get_resource_mut::<FollowState>()
-        .is_some_and(|mut f| f.stop());
-    if ended {
+    if crate::ui_follow::end_follow(world) {
         info!("follow: ended by the tracking clear");
-        crate::script_calls::in_call_step(world, |world| {
-            world
-                .get_resource_or_init::<UiEvents>()
-                .fire("AUTOFOLLOW_END", Vec::new());
-        });
     }
     if let Some(mut approach) = world.get_resource_mut::<Approach>() {
         if approach.active() {

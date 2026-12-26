@@ -162,10 +162,9 @@ impl Plugin for LiquidPlugin {
                 surface::cull_liquid_surfaces
                     .in_set(crate::schedule::WorldWork::Scene)
                     .after(crate::schedule::SceneQueries)
-                    // The camera's propagated frame, which the pose's hides come ahead of too.
+                    // The animate's hides come ahead of it; it shows and hides no model.
                     .after(bevy::transform::TransformSystems::Propagate)
-                    // The scene's draws (`0x821a20` at `0x79ac13`) come after its culls.
-                    .before(crate::billboard::BillboardPlace)
+                    .before(crate::model_render::ModelVisSet)
                     .before(surface::hide_liquid_surfaces)
                     .before(crate::scene_draw::ViewFill),
             )
@@ -176,7 +175,7 @@ impl Plugin for LiquidPlugin {
                 surface::hide_liquid_surfaces
                     // A dev override after the scene render's cull (`0x79a790` at `0x79aa56`).
                     .in_set(crate::schedule::WorldWork::Scene)
-                    .after(bevy::transform::TransformSystems::Propagate)
+                    .after(crate::model_render::ModelVisSet)
                     .before(crate::billboard::BillboardPlace)
                     .before(crate::scene_draw::ViewFill)
                     .run_if(|| std::env::var_os("WOW_NO_LIQUID").is_some()),

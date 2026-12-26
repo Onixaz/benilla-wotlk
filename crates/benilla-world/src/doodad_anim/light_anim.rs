@@ -95,8 +95,9 @@ pub fn sample_light_anims(
         let alpha = crate::particles::emitter_alpha(
             c.host.map_or(1.0, |h| alphas.get(h)),
             owner
+                .and_then(|o| o.fade.as_ref())
                 .zip(cam_pos)
-                .map_or(1.0, |(o, p)| o.fade.distance_alpha(p)),
+                .map_or(1.0, |(fade, p)| fade.distance_alpha(p)),
             1.0,
         );
         if !c.settled || c.anim.color_follows() {

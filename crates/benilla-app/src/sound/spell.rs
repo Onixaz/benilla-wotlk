@@ -11,8 +11,8 @@ use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    kit_looping, play_kit_ext, stop_spell_loops, KitRef, PlayExtras, SoundCategory, SoundKits,
-    SpellLoop,
+    kit_looping, play_kit_ext, stop_spell_loops, Follow, KitRef, PlayExtras, SoundCategory,
+    SoundKits, SpellLoop,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -100,7 +100,8 @@ fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, looping: bool) -> Play
             hold,
         }),
         once: owner.is_none(),
-        fixed_position: true,
+        // A point play stays at its position even when the caster owns it (`0x745c4d`).
+        follow: Follow::Stay,
         ..default()
     }
 }
@@ -307,7 +308,7 @@ mod tests {
         let held = Some((id(1), 133, 5, LoopHold::Targeting(42)));
         let looping = point_play(held, true);
         assert!(loops(looping.force_loop, looping.once, 0x200));
-        assert!(looping.fixed_position);
+        assert_eq!(looping.follow, Follow::Stay);
         assert_eq!(looping.source, Some(id(1)));
         assert_eq!(
             looping.spell_loop,
