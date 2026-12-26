@@ -59,6 +59,7 @@ use equipment::{
 
 /// GameObject art kits, hung on the object's own attachment points.
 mod art_kit;
+pub(crate) use art_kit::AppliedArtKit;
 /// Item and enchant glows, hung on the item's own attachment points.
 mod item_glow;
 pub(crate) use item_glow::ItemGlowAttached;

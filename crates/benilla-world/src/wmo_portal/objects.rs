@@ -160,6 +160,9 @@ pub(crate) fn place_wmo_objects(
         placements.note_object_change();
     }
     for entity in gone.read() {
+        if objects.contains(entity) {
+            continue; // it shows another WMO already, which the walk above placed
+        }
         if let Ok(mut left) = commands.get_entity(entity) {
             left.queue_silenced(lift).try_remove::<WmoObjectDef>();
         }
@@ -391,6 +394,34 @@ mod tests {
         step(&mut world);
         assert!(world.get::<WmoPortalInstance>(entity).is_some());
         assert_eq!(world.get::<WmoPlacementOrder>(entity), Some(&order));
+    }
+
+    /// One that shows another WMO is a new def at the list's end, as fast as its model stands; one
+    /// that shows none leaves.
+    #[test]
+    fn a_swapped_wmo_object_is_a_new_def() {
+        let (mut world, entity) = ship_world();
+        let mut place = bevy::ecs::schedule::Schedule::default();
+        place.add_systems(place_wmo_objects);
+        place.run(&mut world);
+        let first = world.get::<WmoPlacementOrder>(entity).unwrap().0;
+        let model = world
+            .resource_mut::<Assets<WmoModel>>()
+            .add(WmoModel::default());
+        world.entity_mut(entity).remove::<WmoObject>();
+        world.entity_mut(entity).insert(WmoObject {
+            model: model.clone(),
+            guid: 7,
+            state: None,
+        });
+        place.run(&mut world);
+        let standing = world.get::<WmoPortalInstance>(entity).expect("placed");
+        assert_eq!(standing.handle, model);
+        assert!(world.get::<WmoPlacementOrder>(entity).unwrap().0 > first);
+        world.entity_mut(entity).remove::<WmoObject>();
+        place.run(&mut world);
+        assert!(world.get::<WmoPortalInstance>(entity).is_none());
+        assert!(world.get::<WmoObjectDef>(entity).is_none());
     }
 
     /// A model with one flat 10-yd pool in its one group, and the assets that draw it.

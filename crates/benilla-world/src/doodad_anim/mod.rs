@@ -415,8 +415,13 @@ impl ObjectProp {
         }
         let id = entity.id();
         entity.world_scope(|world| {
+            // The glow cards among them are world roots, which no walk of the object's parts meets.
             for batch in batches {
-                if let Some(mut kept) = world.get_mut::<crate::scene_list::SceneKept>(batch) {
+                let Ok(mut batch) = world.get_entity_mut(batch) else {
+                    continue;
+                };
+                batch.remove::<crate::wmo_portal::WmoGroupVis>();
+                if let Some(mut kept) = batch.get_mut::<crate::scene_list::SceneKept>() {
                     kept.0 = true;
                 }
             }
@@ -800,6 +805,8 @@ fn gate_doodad_anim(
         if let Some(mut p) = player {
             if animating {
                 if let Some((node, duration)) = host.clip {
+                    // One sequence plays (`0x832ab0`): a host's first arm drops the loader's seed.
+                    p.stop_all();
                     let anim = p.start(node);
                     anim.repeat();
                     if duration > 0.0 {
@@ -1770,6 +1777,37 @@ mod tests {
         assert_eq!(state(kept), (true, true, true));
         assert_eq!(state(occluded), (false, true, false), "linked, not drawn");
         assert_eq!(state(unvisited), (false, false, false), "not walked");
+    }
+
+    /// A host in view on its first frame plays the sequence its first arm rolled alone, not blended
+    /// with the loader's seed, which plays from birth.
+    #[test]
+    fn a_first_arm_replaces_the_loaders_seed() {
+        let mut app = gate_app();
+        add_gate(&mut app);
+        world_camera(&mut app);
+        let (seed, armed) = (AnimationNodeIndex::new(1), AnimationNodeIndex::new(2));
+        let mut player = AnimationPlayer::default();
+        player.play(seed).repeat();
+        let host = DoodadAnimHost {
+            meshes: Vec::new(),
+            fade: crate::particles::EmitterFade::sphere(2.0, Vec3::new(0.0, 0.0, -20.0)),
+            clip: Some((armed, 2.0)),
+            armed_at: 0.0,
+            window_hi: f32::INFINITY,
+            anim_id: Some(153),
+            linked: true,
+            kept: true,
+            active: false,
+            drawn: false,
+            parked_at: 0.0,
+            fade_out: None,
+        };
+        let host = app.world_mut().spawn((host, player)).id();
+        app.update();
+        let player = app.world().get::<AnimationPlayer>(host).unwrap();
+        let playing: Vec<_> = player.playing_animations().map(|(&n, _)| n).collect();
+        assert_eq!(playing, [armed]);
     }
 
     /// The gate's resources, with no system.

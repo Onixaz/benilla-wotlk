@@ -14,15 +14,14 @@ use crate::liquid::{
 use crate::surface::SurfaceUnderfoot;
 use crate::terrain_stream::CurrentArea;
 use crate::wmo_portal::{
-    CameraInteriorClaim, CurrentAreaInterior, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
-    UnitWmoRoom,
+    CameraInteriorClaim, CurrentAreaInterior, CurrentWmoGroup, PlayerWmoRoom, UnitWmoRoom, WmoRoom,
 };
 
 /// Whose question it is: inside a building only that placement's MLIQ answers, outdoors only the
 /// ADT's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subject {
-    /// The player's own body, from the interior down-ray `wmo_portal` runs each frame.
+    /// The player's own body, from the link cast `wmo_portal` runs each frame.
     Player,
     /// The camera eye: the reference's branch of the environment probe. It differs from the body
     /// when the camera is outside the feet's room, and decides the submerged view.
@@ -47,11 +46,10 @@ pub struct WorldPoint<'w, 's> {
     units: Query<'w, 's, &'static crate::world_unit::WorldUnit>,
     underwater: Res<'w, Underwater>,
     surface: SurfaceUnderfoot<'w, 's>,
-    /// Where the player is, as three answers that disagree on purpose: the finest MCNK area (the
-    /// client's own area lookup), the render-ray interior claim and the zone-text one.
+    /// Where the player is, as two answers that disagree on purpose: the area lookup's own cast,
+    /// and the group their links stop at.
     area: Res<'w, CurrentArea>,
-    interior: Res<'w, CurrentWmoInterior>,
-    area_interior: Res<'w, CurrentAreaInterior>,
+    interior: Res<'w, CurrentAreaInterior>,
     wmo_group: Res<'w, CurrentWmoGroup>,
     wmo_areas: Option<Res<'w, crate::wmo_portal::WmoAreas>>,
 }
@@ -68,7 +66,6 @@ pub fn init_world_point_resources(world: &mut bevy::prelude::World) {
     world.init_resource::<bevy::prelude::Assets<benilla_assets::AdtTile>>();
     world.init_resource::<crate::terrain_stream::TerrainStreamer>();
     world.init_resource::<CurrentArea>();
-    world.init_resource::<CurrentWmoInterior>();
     world.init_resource::<CurrentAreaInterior>();
     world.init_resource::<CurrentWmoGroup>();
     world.init_resource::<crate::terrain_stream::FacetMap>();
@@ -147,11 +144,22 @@ impl WorldPoint<'_, '_> {
     ) -> Option<u32> {
         // A unit's map link is half its collision height up its model (`0x7370d0`).
         let height = match who {
-            Subject::Unit(e) => self.units.get(e).map_or(0.0, |unit| unit.height),
+            Subject::Unit(e) => self.unit_height(e),
             _ => 0.0,
         };
         let at = placed.transform_point(Vec3::Y * (height * 0.5));
         self.surface.terrain_type(catalog, at)
+    }
+
+    /// A unit's collision height, 0 for no unit.
+    pub fn unit_height(&self, unit: Entity) -> f32 {
+        self.units.get(unit).map_or(0.0, |unit| unit.height)
+    }
+
+    /// The WMO group a unit linked from `mid`, half its height up, stands in, interior or exterior,
+    /// past a ship's open deck (`0x7a17e0`); `None` on the terrain. One link cast.
+    pub fn standing_room(&self, mid: Vec3) -> Option<WmoRoom> {
+        self.surface.standing_room(mid)
     }
 
     /// The finest area the player stands in, the client's area lookup with the WMO-interior claim;
@@ -175,9 +183,8 @@ impl WorldPoint<'_, '_> {
         self.surface.indoors_at(feet_world)
     }
 
-    /// The player's render interior claim: the `WMOAreaTable` join keys of the group the down-ray
-    /// under the character finds (under the camera when there is no body), or `None` in the open
-    /// world. The interior audio reads it.
+    /// The room the player is in: the `WMOAreaTable` join keys of the interior group their links
+    /// stop at (the camera's when there is no body), or `None` in the open world.
     pub fn interior(&self) -> Option<crate::wmo_portal::WmoInteriorKeys> {
         self.interior.0
     }
@@ -204,7 +211,7 @@ impl WorldPoint<'_, '_> {
         Option<benilla_formats::WmoArea>,
         Option<benilla_formats::WmoArea>,
     )> {
-        let keys = self.area_interior()?;
+        let keys = self.interior()?;
         let areas = self.wmo_areas.as_ref()?;
         Some((
             keys,
@@ -236,15 +243,9 @@ impl WorldPoint<'_, '_> {
         )
     }
 
-    /// The MOGP id of the nearest WMO group under the player, interior or exterior, 0 over terrain.
+    /// The MOGP id of the group the player's links stop at, interior or exterior, 0 over terrain.
     pub fn wmo_group(&self) -> u32 {
         self.wmo_group.0
-    }
-
-    /// The player's zone-text interior claim: indoors comes from a down-ray under the player alone,
-    /// so a doorway portal under the eye does not count.
-    pub fn area_interior(&self) -> Option<crate::wmo_portal::WmoInteriorKeys> {
-        self.area_interior.0
     }
 
     /// The liquid whose ambient loop plays at `wow`: of the surfaces within `radius` in 3D whose

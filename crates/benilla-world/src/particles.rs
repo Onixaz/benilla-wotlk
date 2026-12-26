@@ -616,7 +616,7 @@ impl EmitterFade {
     }
 
     /// The tag that draws the owner's batches with its rooms.
-    pub fn room_tag(&self) -> Option<crate::wmo_portal::WmoGroupVis> {
+    pub(crate) fn room_tag(&self) -> Option<crate::wmo_portal::WmoGroupVis> {
         self.room.clone()
     }
 

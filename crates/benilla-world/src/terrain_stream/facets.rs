@@ -64,7 +64,7 @@ pub struct FacetTile {
     /// Each 4x4 block's bounds, as [`block_bounds`] takes them.
     blocks: [Option<benilla_movement::math::Bounds>; 16],
     /// Each chunk's doodads' fade levels in MCRF order.
-    levels: Vec<Vec<u8>>,
+    levels: Vec<WalkLevels>,
     flight_bounds: Option<[[i16; 9]; 2]>,
     /// The doodads and WMOs this tile holds a reference on, by unique id.
     doodads: Vec<u32>,
@@ -101,7 +101,48 @@ struct PendingTile {
     terrain: Vec<Option<ChunkTerrain>>,
     chunks: Vec<Option<Chunk>>,
     blocks: [Option<benilla_movement::math::Bounds>; 16],
-    levels: Vec<Vec<u8>>,
+    levels: Vec<WalkLevels>,
+}
+
+/// One chunk's doodads' fade levels in MCRF order, each with the lowest of those ahead of it, so
+/// where a walk that ends at the first one below its class (`0x799b41`) stops is one compare.
+#[derive(Default)]
+struct WalkLevels {
+    own: Vec<u8>,
+    ahead: Vec<u8>,
+}
+
+impl WalkLevels {
+    fn new(own: Vec<u8>) -> Self {
+        let ahead = own
+            .iter()
+            .scan(u8::MAX, |low, &l| {
+                let before = *low;
+                *low = before.min(l);
+                Some(before)
+            })
+            .collect();
+        Self { own, ahead }
+    }
+
+    /// Sets doodad `i`'s level, and the lowest ahead of each later one as far as that changes.
+    fn set(&mut self, i: usize, level: u8) {
+        let Some(own) = self.own.get_mut(i) else {
+            return;
+        };
+        *own = level;
+        for next in i + 1..self.own.len() {
+            let low = self.ahead[next - 1].min(self.own[next - 1]);
+            if std::mem::replace(&mut self.ahead[next], low) == low {
+                break;
+            }
+        }
+    }
+
+    /// Whether a walk at fade class `level` comes to doodad `i`.
+    fn reaches(&self, i: usize, level: usize) -> bool {
+        self.ahead.get(i).is_none_or(|&l| usize::from(l) >= level)
+    }
 }
 
 /// The fade level of a doodad with the world box `extent` (`def+0x24`, set with its boxes at
@@ -459,7 +500,7 @@ impl FacetMap {
             boxes: vec![None; 256],
             terrain: vec![None; 256],
             blocks: [None; 16],
-            levels: vec![Vec::new(); 256],
+            levels: (0..256).map(|_| WalkLevels::default()).collect(),
             flight_bounds,
             doodads: Vec::new(),
             wmos: Vec::new(),
@@ -530,7 +571,7 @@ impl FacetMap {
             tile.chunks[slot_index] = Some(chunk);
             tile.boxes[slot_index] = Some(bounds);
             tile.terrain[slot_index] = Some(terrain);
-            tile.levels[slot_index] = levels;
+            tile.levels[slot_index] = WalkLevels::new(levels);
         }
         tile.blocks = block_bounds(&tile.chunks, &tile.boxes, &tile.terrain);
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
@@ -684,7 +725,7 @@ impl FacetMap {
         let mut boxes = vec![None; 256];
         let mut terrain = vec![None; 256];
         let mut geometry: Vec<Option<Chunk>> = (0..256).map(|_| None).collect();
-        let mut levels = vec![Vec::new(); 256];
+        let mut levels: Vec<WalkLevels> = (0..256).map(|_| WalkLevels::default()).collect();
         for c in chunks {
             if c.index_x >= 16 || c.index_y >= 16 {
                 continue;
@@ -706,7 +747,7 @@ impl FacetMap {
             boxes[slot_index] = Some(benilla_movement::terrain::chunk_bounds(&chunk));
             terrain[slot_index] = Some(ChunkTerrain::of(&chunk));
             geometry[slot_index] = Some(chunk);
-            levels[slot_index] = vec![0; c.doodad_refs.len()];
+            levels[slot_index] = WalkLevels::new(vec![0; c.doodad_refs.len()]);
             let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
             let order = chunk_add_order(c.index_x, c.index_y);
             for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
@@ -755,9 +796,7 @@ impl FacetMap {
             .filter(|r| (r.chunk_x >> 4, r.chunk_y >> 4) == (tile_x, tile_y))
         {
             let slot = TileChunks::slot(r.chunk_x, r.chunk_y);
-            if let Some(l) = tile.levels[slot].get_mut(r.mcrf as usize) {
-                *l = level;
-            }
+            tile.levels[slot].set(r.mcrf as usize, level);
             let Some(b) = tile.boxes[slot].as_mut() else {
                 continue;
             };
@@ -784,10 +823,7 @@ impl FacetMap {
                 None => return true,
             },
         };
-        levels[TileChunks::slot(r.chunk_x, r.chunk_y)]
-            .iter()
-            .take(r.mcrf as usize)
-            .all(|&l| usize::from(l) >= level)
+        levels[TileChunks::slot(r.chunk_x, r.chunk_y)].reaches(r.mcrf as usize, level)
     }
 
     /// The box of map chunk grid `(chunk_x, chunk_y)` (`chunk+0x4c`, `0x7c5220`): its grid square

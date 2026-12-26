@@ -32,20 +32,19 @@ pub(crate) use interior::{column_in_collision_bounds, WmoAreas, POSITION_PROBE_L
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
-    INTERIOR_PROBE_HEIGHT,
 };
 pub(crate) use interior::{link_cast, LinkClaim, LinkClaims, LinkPlacements, LinkPose};
-use interior::{track_area_interior, track_current_interior, track_unit_interiors};
+use interior::{track_area_wmo, track_current_interior, track_unit_interiors};
 pub use interior::{
-    CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
-    UnitWmoRoom, WmoInteriorKeys,
+    CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, PlayerWmoRoom, UnitWmoRoom,
+    WmoInteriorKeys,
 };
 pub use objects::WmoObject;
 pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
 pub(crate) use seed::down_ray_claim;
-pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
+pub use seed::{down_ray_seeds, floor_z_at, DownRaySeeds};
 use seed::{viewer_hit, ViewerHit};
 
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
@@ -306,7 +305,6 @@ impl Plugin for WmoPortalPlugin {
             Startup,
             interior::load_wmo_areas.after(benilla_assets::AssetSet::Open),
         )
-        .init_resource::<CurrentWmoInterior>()
         .init_resource::<PlayerWmoRoom>()
         .init_resource::<CurrentAreaInterior>()
         .init_resource::<CurrentWmoGroup>()
@@ -326,11 +324,7 @@ impl Plugin for WmoPortalPlugin {
                 // The viewer's locate (`0x795d40` at `0x783381`) claims the groups in the world's
                 // update; the portal flood runs from them in the scene render (`0x79a260` at
                 // `0x79ab2a`).
-                (
-                    track_current_interior,
-                    track_area_interior,
-                    track_unit_interiors,
-                ),
+                (track_current_interior, track_area_wmo, track_unit_interiors),
                 compute_wmo_pvs,
             )
                 .chain()

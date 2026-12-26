@@ -88,7 +88,7 @@ use crate::creature_anim::{
 };
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
 use crate::entities::spell_fx::FxAttached;
-use crate::entities::{HeldAttached, StalkerModel};
+use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
@@ -134,7 +134,11 @@ type UnkeyedModel = (
     Has<MovedObject>,
 );
 /// What hangs on a body showing the stalker model.
-type StalkerModels = (Option<&'static HeldAttached>, Option<&'static FxAttached>);
+type StalkerModels = (
+    Option<&'static HeldAttached>,
+    Option<&'static FxAttached>,
+    Option<&'static AppliedArtKit>,
+);
 /// A map model's cull facts, and the two kinds whose keys play: a shard emitter's shards and a
 /// dynamic object's own model. A missile sets no event callback, and an effect placed by position
 /// has no target for its own to play at (`0x6f7b2c`), so neither has a key to fire.
@@ -274,11 +278,12 @@ pub(crate) fn cull_scene_anim_list(
     // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
     // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
     let as_stalker = |entity: Entity, step: ModelStep| {
-        let Ok((held, fx)) = stalkers.get(entity) else {
+        let Ok((held, fx, kit)) = stalkers.get(entity) else {
             return step;
         };
         let bare = !held.is_some_and(HeldAttached::any_attached)
-            && !fx.is_some_and(FxAttached::any_attached);
+            && !fx.is_some_and(FxAttached::any_attached)
+            && !kit.is_some_and(AppliedArtKit::any_attached);
         if bare || matches!(step, ModelStep::Set(SetStep::LeftOut(..))) {
             ModelStep::Stop
         } else {
@@ -1588,12 +1593,20 @@ mod tests {
             let stalker = (StalkerModel, HeldAttached::hung(item));
             app.world_mut().entity_mut(e).insert(stalker);
         }
-        assert_eq!(fire_frame(&mut app, &all), [other, armed]);
+        // A GameObject's art kit hangs models on it as well.
+        let kitted = spawn_keyed_go(&mut app, [40.0, 2.0, 0.0], -6);
+        let kit = crate::entities::AppliedArtKit::hung(item);
+        let stalker = (SceneBounds::default(), StalkerModel, kit);
+        app.world_mut().entity_mut(kitted).insert(stalker);
+        let all = [bare, near, armed, behind, other, kitted];
+        let fired = fire_frame(&mut app, &all);
+        assert!(fired[0] == other && fired.len() == 3, "{fired:?}");
+        assert!(fired.contains(&armed) && fired.contains(&kitted));
         let world = app.world();
         let kept = |e| world.get::<SceneKept>(e).unwrap().0;
         let linked = |e| world.get::<SceneAnimLinked>(e).unwrap().0;
-        assert_eq!(all.map(kept), [false, false, true, false, false]);
-        assert_eq!(all.map(linked), [false, false, true, false, true]);
+        assert_eq!(all.map(kept), [false, false, true, false, false, true]);
+        assert_eq!(all.map(linked), [false, false, true, false, true, true]);
     }
 
     /// Seeks each entity's paused 1 s clip across its `$TST` key (armed at 0.1 s, crossed at

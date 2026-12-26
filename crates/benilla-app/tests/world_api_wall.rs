@@ -206,7 +206,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("weather::WeatherState", "record"),
     ("wmo_portal::WmoGroupVis", "wall"),
     ("wmo_portal::WmoObject", "wall"),
-    ("wmo_portal::standing_group", "record"),
     ("world_census::CensusReport", "record"),
     ("world_census::WorldCensus", "record"),
     ("world_map::CurrentMap", "record"),

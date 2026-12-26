@@ -15,7 +15,7 @@ use benilla_movement::math::{Bounds, Facet, Vec3};
 use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
 use benilla_movement::wmo::{self, PlacedWmo};
 
-use super::{answer_hash, FacetMap, FacetModels, FacetObject};
+use super::{answer_hash, FacetMap, FacetModels, FacetObject, WalkLevels};
 use benilla_assets::WmoModel;
 
 /// A tile's side in yards.
@@ -1343,4 +1343,30 @@ fn a_buildings_placement_is_the_def_of_the_state_it_shows() {
     assert_eq!(intact.0, uids[0]);
     assert_eq!(show(Some(1)), (uids[1], intact.1));
     assert_ne!(show(None).1, intact.1);
+}
+
+/// A walk that ends at the first doodad below its class (`0x799b41`) comes to each one that no such
+/// doodad is ahead of, however the levels were set.
+#[test]
+fn a_walk_comes_to_a_doodad_no_lower_one_is_ahead_of() {
+    let mut seed = 12340u32;
+    let mut roll = move |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    let mut levels = WalkLevels::new(vec![0; 40]);
+    let check = |levels: &WalkLevels| {
+        for i in 0..40 {
+            for class in 0..6 {
+                let walked = levels.own[..i].iter().all(|&l| usize::from(l) >= class);
+                assert_eq!(levels.reaches(i, class), walked, "{i} at {class}");
+            }
+        }
+    };
+    check(&levels);
+    for _ in 0..400 {
+        levels.set(roll(40) as usize, roll(6) as u8);
+        check(&levels);
+    }
+    check(&WalkLevels::new(levels.own.clone()));
 }

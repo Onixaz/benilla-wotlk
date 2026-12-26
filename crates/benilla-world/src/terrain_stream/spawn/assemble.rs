@@ -776,9 +776,12 @@ pub fn spawn_model_entities(
         // On the entity-hosted lane the batch is lit by its own doodad def, not its host; set
         // here as only this site reaches every batch, cards included.
         if entity_hosted {
-            commands
-                .entity(entity)
-                .insert(crate::entity_shade::DoodadDefLit);
+            let mut batch = commands.entity(entity);
+            batch.insert(crate::entity_shade::DoodadDefLit);
+            // Drawn with the groups that list the prop (`0x7bf7e4`).
+            if let Some(room) = fade.room_tag() {
+                batch.insert(room);
+            }
         }
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
@@ -1073,11 +1076,30 @@ mod tests {
     /// Spawns a one-batch map doodad with no animation, under def flag `0x800` or not, and answers
     /// its batches with what its host judges.
     fn spawned(no_fade: bool, dormant: bool) -> (SpawnedModel, World) {
+        spawned_in(World::new(), no_fade, dormant, None)
+    }
+
+    /// [`spawned`] in `world`, or as the glow card of an object's prop that `hosted`'s groups list,
+    /// following its anchor.
+    fn spawned_in(
+        mut world: World,
+        no_fade: bool,
+        dormant: bool,
+        hosted: Option<(crate::wmo_portal::WmoGroupVis, Entity)>,
+    ) -> (SpawnedModel, World) {
         use bevy::ecs::system::RunSystemOnce;
-        let mut world = World::new();
         world.init_resource::<Assets<WowModelMaterial>>();
         let mut model = crate::particles::animate_list_tests::recursion_model(Vec::new());
         model.submeshes = vec![crate::model_forms::tests::sub(3)];
+        if hosted.is_some() {
+            model.submeshes[0].billboard = Some(benilla_assets::BillboardInfo {
+                pivot: Vec3::ZERO,
+                bone: 0,
+                kind: benilla_formats::BillboardKind::Spherical,
+                scale_anim: None,
+                seq_translations: Vec::new(),
+            });
+        }
         let spawned = world
             .run_system_once(
                 move |mut commands: Commands, mut materials: ResMut<Assets<WowModelMaterial>>| {
@@ -1091,6 +1113,8 @@ mod tests {
                     let mut gx = crate::static_gx::StaticGx::default();
                     let mut fade = crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO);
                     fade.no_fade = no_fade;
+                    fade.room = hosted.as_ref().map(|(room, _)| room.clone());
+                    let on_map = hosted.is_none();
                     spawn_model_entities(
                         &mut commands,
                         &mut MaterialCache::default(),
@@ -1114,10 +1138,13 @@ mod tests {
                         &mut Default::default(),
                         &mut Default::default(),
                         &mut Default::default(),
-                        false,
+                        !on_map,
+                        hosted.as_ref().map(|&(_, anchor)| anchor),
                         None,
-                        None,
-                        Some((&mut gx, crate::static_gx::GxSite::Doodad { owner: (0, 0) })),
+                        on_map.then_some((
+                            &mut gx,
+                            crate::static_gx::GxSite::Doodad { owner: (0, 0) },
+                        )),
                         if dormant {
                             SpawnMode::DivertOnly
                         } else {
@@ -1146,5 +1173,23 @@ mod tests {
         let (asleep, _) = spawned(true, true);
         assert!(asleep.host.is_none() && asleep.by_batch == [None]);
         assert_eq!(asleep.entity_batches, [true], "left for its wake");
+    }
+
+    /// Every batch of an object's prop is drawn with the groups that list it (`0x7bf7e4`), a glow
+    /// card that follows its anchor among them.
+    #[test]
+    fn a_glow_card_is_drawn_with_its_props_groups() {
+        let mut world = World::new();
+        let instance = world.spawn_empty().id();
+        let anchor = world.spawn(Transform::IDENTITY).id();
+        let room = crate::wmo_portal::WmoGroupVis {
+            instance,
+            groups: [3].into(),
+        };
+        let (prop, world) = spawned_in(world, false, false, Some((room, anchor)));
+        let card = prop.by_batch[0].expect("an entity");
+        assert!(world.get::<BillboardCard>(card).is_some());
+        let tag = world.get::<crate::wmo_portal::WmoGroupVis>(card).unwrap();
+        assert_eq!((tag.instance, &*tag.groups), (instance, &[3][..]));
     }
 }

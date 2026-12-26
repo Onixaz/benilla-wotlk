@@ -4887,10 +4887,35 @@ pub(crate) mod tests {
         assert!(steps.contains(&(far_deck, ModelStep::NotReached)));
     }
 
+    /// A ship is drawn by the groups in view (`0x79a205`), its origin asked nothing: with the
+    /// origin behind the eye the bow ahead stays, and past the bow nothing does.
+    #[test]
+    fn a_ships_groups_are_culled_and_not_its_origin() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let hull = |x: f32| nav(0x8, [x, -5.0, -5.0], [x + 10.0, 5.0, 5.0]);
+        let ship = walked_placement(&mut world, 0, vec![hull(-10.0), hull(40.0)], Vec::new());
+        world.entity_mut(ship).insert(WmoMovedPlacement);
+        let mut culls = |eye: f32| {
+            let (camera, frustum, _) = camera_at([eye, 0.0, 0.0]);
+            let view = SortView::of_camera(&camera);
+            let cull = SceneCull::new(&camera, &frustum, 1000.0);
+            world
+                .run_system_once(move |rooms: SceneRooms| {
+                    let occlusion = crate::occlusion::OcclusionQueries::default();
+                    [0, 1].map(|group| rooms.group_cull(ship, group, &view, &cull, &occlusion))
+                })
+                .expect("the cull system runs")
+        };
+        assert!(matches!(culls(25.0), [GroupCull::Cut, GroupCull::Kept(_)]));
+        assert!(matches!(culls(60.0), [GroupCull::Cut, GroupCull::Cut]));
+    }
+
     /// An object on a moved placement's exterior groups that the table left out is set by that
     /// pass (`0x793270` at `0x79a13c`), under the first of its groups the pass keeps, whichever
     /// group it is linked into first; a kept bucket sets it before, and the room under the deck that
-    /// lights it never does (its first link is exterior, `0x7c2a48`).
+    /// names it never does (its first link is exterior, `0x7c2a48`).
     #[test]
     fn an_object_on_a_moved_placement_is_set_past_the_table_by_its_kept_group() {
         use bevy::ecs::system::RunSystemOnce;

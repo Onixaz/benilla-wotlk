@@ -17363,6 +17363,8 @@ fn spawn_building_under_us(rig: &mut Rig) -> Entity {
     let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
     model.group_collision_bounds = bounds;
     model.collision_bounds = all;
+    model.link_faces =
+        benilla_assets::WmoLinkFaces::new(model.group_collision_tris.clone(), vec![Vec::new()]);
     let handle = rig
         .app
         .world()

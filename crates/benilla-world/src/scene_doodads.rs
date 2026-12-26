@@ -330,7 +330,11 @@ mod tests {
         let run = |leaves: bool| {
             let mut world = World::new();
             world.init_resource::<SceneDoodads>();
-            let batch = world.spawn(SceneKept(false)).id();
+            let room = crate::wmo_portal::WmoGroupVis {
+                instance: world.spawn_empty().id(),
+                groups: [0].into(),
+            };
+            let batch = world.spawn((SceneKept(false), room)).id();
             let host = DoodadAnimHost {
                 meshes: vec![batch],
                 fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
@@ -358,6 +362,7 @@ mod tests {
                 ObjectProp::leave_rooms(world.entity_mut(entity));
                 assert!(world.get::<MoverGate>(entity).is_some());
                 assert!(world.get::<SceneKept>(batch).unwrap().0);
+                assert!(world.get::<crate::wmo_portal::WmoGroupVis>(batch).is_none());
             }
             stopped(&mut world) == [entity]
         };
