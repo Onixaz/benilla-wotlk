@@ -390,6 +390,8 @@ fn control_body(
         Res<camera_zoom::VehicleSeatZoom>,
         // The mount model's still-jump flag; absent without game data.
         Option<Res<crate::entities::Creatures>>,
+        // Our own player, as the stand-state setter reads it.
+        super::posture::SetterUnit,
     ),
     mut net: (
         Res<NetCommands>,
@@ -756,6 +758,7 @@ fn control_body(
             &mut commands,
             moving,
             turned,
+            &pointer.6,
         );
         // The server's speeds (the LIVING block, then `SMSG_FORCE_*_SPEED_CHANGE`), or before the
         // create and under the `WOW_MOVE_SPEED` override, a set at the 2.5/4.5/7.0 ratios.
