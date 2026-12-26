@@ -266,12 +266,14 @@ fn play_window_greetings(
     }
 }
 
-/// A despawning unit stops its greeting.
+/// A despawning unit stops its greeting, and a DynamicObject's loop fades out (`0x704940`), whether
+/// the object is destroyed or out of range.
 pub(super) fn stop_on_despawn(
     mut removed: RemovedComponents<NetEntity>,
     mut out: NonSendMut<SoundOutput>,
 ) {
     for entity in removed.read() {
+        kit::release_area_loops(&mut out, entity);
         kit::stop_source(&mut out, entity);
     }
 }
@@ -333,5 +335,37 @@ mod tests {
         assert!(npc_sound_silenced(Some(&ghost), Some(&alive)));
         assert!(npc_sound_silenced(Some(&alive), Some(&dead)));
         assert!(npc_sound_silenced(Some(&alive), Some(&feigning)));
+    }
+
+    /// The end of a DynamicObject leaves its loop to fade out; any other sound of a gone entity stops.
+    #[test]
+    fn a_gone_areas_loop_outlives_it() {
+        use crate::creature_anim::LoopHold;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        super::super::glue::test_rig(&mut world);
+        let net = NetEntity {
+            kind: benilla_protocol::EntityKind::DynamicObject,
+            display_id: None,
+            scale: 1.0,
+        };
+        let object = world.spawn(net).id();
+        let mut device = super::super::mixer::tests::mock_manager();
+        for (kit, hold) in [(7, LoopHold::Area), (8, LoopHold::State)] {
+            let fade = kit::ChannelFade::from_silence(2.0, 3.0);
+            let mut c = kit::silent_loop(&mut device, kit, object, 0, fade);
+            c.spell_loop = Some(kit::SpellLoop {
+                spell_id: 10,
+                kit_id: 5,
+                hold,
+            });
+            let mut out = world.non_send_resource_mut::<SoundOutput>();
+            out.channels.push(c);
+        }
+        world.despawn(object);
+        world.run_system_once(stop_on_despawn).unwrap();
+        let out = world.non_send_resource::<SoundOutput>();
+        let left: Vec<_> = out.channels.iter().map(|c| (c.kit, c.source())).collect();
+        assert_eq!(left, [(7, None)]);
     }
 }

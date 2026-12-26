@@ -14,6 +14,7 @@ use kira::sound::PlaybackState;
 
 use benilla_formats::{sound_kit_flags, SoundKitCatalog};
 
+use crate::creature_anim::LoopHold;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::dev_state::DebugState;
 
@@ -182,7 +183,7 @@ pub(crate) struct ActiveChannel {
 pub(super) struct SpellLoop {
     pub(super) spell_id: u32,
     pub(super) kit_id: u32,
-    pub(super) hold: crate::creature_anim::LoopHold,
+    pub(super) hold: LoopHold,
 }
 
 /// Which per-unit latch a channel holds. The reference keeps separate handles on a unit,
@@ -1064,6 +1065,23 @@ pub(super) fn fade_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32
             true
         }
     });
+}
+
+/// The fades of a DynamicObject's loop, 2 s in (`0xa4040c`) and 3 s out (`0x9ebbc4`, `0x704980`).
+pub(super) const AREA_FADE_IN_SECS: f32 = 2.0;
+pub(super) const AREA_FADE_OUT_SECS: f32 = 3.0;
+
+/// Fade out the loop of the DynamicObject `source`, which is gone, where it stands (`0x879840`).
+pub(super) fn release_area_loops(out: &mut SoundOutput, source: Entity) {
+    let area = |c: &&mut ActiveChannel| {
+        c.source == Some(source) && c.spell_loop.is_some_and(|l| l.hold == LoopHold::Area)
+    };
+    for c in out.channels.iter_mut().filter(area) {
+        if let Some(fade) = c.fade.as_mut() {
+            fade.fade_out();
+        }
+        c.detach();
+    }
 }
 
 /// Force-stop `source`'s channels on kit `kit_id`. Kit-scoped so the source's greeting survives.
@@ -2085,5 +2103,40 @@ mod tests {
     fn the_reference_no_duplicate_flag_still_wins() {
         const { assert!(SAME_KIT_MAX > 1) };
         assert_eq!(sound_kit_flags::NO_DUPLICATES, 0x20);
+    }
+
+    /// A gone DynamicObject's loop fades from where it stands over 3 s and is nobody's meanwhile
+    /// (`0x704980`, `0x879840`); every other loop of the entity stays its own.
+    #[test]
+    fn a_gone_areas_loop_fades_out_over_three_seconds() {
+        let mut world = World::new();
+        super::super::glue::test_rig(&mut world);
+        let object = world.spawn_empty().id();
+        let mut device = mixer::tests::mock_manager();
+        let mut out = world.non_send_resource_mut::<SoundOutput>();
+        for hold in [LoopHold::Area, LoopHold::State] {
+            let fade = ChannelFade::from_silence(AREA_FADE_IN_SECS, AREA_FADE_OUT_SECS);
+            let mut c = silent_loop(&mut device, 7, object, 0, fade);
+            c.spell_loop = Some(SpellLoop {
+                spell_id: 10,
+                kit_id: 5,
+                hold,
+            });
+            out.channels.push(c);
+        }
+        // Halfway in.
+        let step = |c: &mut ActiveChannel, dt| c.fade.as_mut().expect("a fade").step(dt);
+        for c in &mut out.channels {
+            assert!(step(c, 1.0));
+        }
+        release_area_loops(&mut out, object);
+        let [area, state] = &mut out.channels[..] else {
+            panic!("both play on");
+        };
+        assert_eq!((area.source, state.source), (None, Some(object)));
+        assert!(step(area, 1.4) && step(state, 1.4));
+        assert!(area.fade.expect("a fade").level() < 0.05);
+        assert_eq!(state.fade.expect("a fade").level(), 1.0);
+        assert!(!step(area, 0.2), "silent after half of the 3 s");
     }
 }

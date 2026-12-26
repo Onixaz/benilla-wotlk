@@ -411,7 +411,7 @@ pub(super) fn arm_ground_effects(
                     kit_sound,
                     spell_id,
                     kit_id: kit.id,
-                    hold: Some(LoopHold::State),
+                    hold: Some(LoopHold::Area),
                 });
             }
         }
@@ -687,6 +687,66 @@ mod tests {
         assert!(!list.holds(8, 133, 900));
         assert!(!list.holds(7, 116, 900));
         assert!(!list.holds(7, 133, 901));
+    }
+
+    /// A DynamicObject's kit sound is its area's loop (`0x705059`).
+    #[test]
+    fn a_dynamic_objects_sound_is_an_area_loop() {
+        use benilla_formats::{SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages};
+        use benilla_protocol::field::FIELD_DYNAMICOBJECT_SPELLID;
+        const SPELL: u32 = 10;
+        const VISUAL: u32 = 1;
+        const KIT: u32 = 5;
+        const SOUND: u32 = 7;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<SpellFx>()
+            .init_resource::<SpellsInTransit>()
+            .init_resource::<MapLinks>()
+            .add_message::<SpellKitSound>()
+            .add_systems(Update, arm_ground_effects);
+        let stages = VisualStages {
+            persistent_area_kit: KIT,
+            ..Default::default()
+        };
+        let kit = VisualKit {
+            id: KIT,
+            sound: Some(SOUND),
+            ..Default::default()
+        };
+        app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+            [(VISUAL, stages)].into(),
+            [(KIT, kit)].into(),
+        )));
+        let display = SpellDisplay {
+            visual: VISUAL,
+            ..Default::default()
+        };
+        app.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays([(SPELL, display)].into()),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let net = NetEntity {
+            kind: EntityKind::DynamicObject,
+            display_id: None,
+            scale: 1.0,
+        };
+        let fields =
+            benilla_protocol::ObjectFields::from_pairs(&[(FIELD_DYNAMICOBJECT_SPELLID, SPELL)]);
+        // Placed, as its create places it.
+        let at = Transform::from_xyz(3.0, 1.0, 2.0);
+        let object = app.world_mut().spawn((net, at, ObjectStore(fields))).id();
+        app.update();
+        let mut sent = app.world_mut().resource_mut::<Messages<SpellKitSound>>();
+        let sent: Vec<_> = sent.drain().collect();
+        assert!(
+            matches!(
+                sent[..],
+                [SpellKitSound::Play { entity, kit_sound: SOUND, hold: Some(LoopHold::Area), .. }]
+                    if entity == object
+            ),
+            "{sent:?}"
+        );
     }
 
     /// A unit's travelling GO is noted, a GameObject's never (`0x80e780`).

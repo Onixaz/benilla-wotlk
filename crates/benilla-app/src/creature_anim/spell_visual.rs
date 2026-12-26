@@ -108,8 +108,11 @@ pub(crate) enum SpellKitSound {
 pub(crate) enum LoopHold {
     /// Type 4: a precast kit, until the cast ends (`0x7fec2f`).
     Precast,
-    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit; also a DynamicObject's.
+    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit.
     State,
+    /// A DynamicObject's kit, until the object is gone. It loops whatever its `SoundEntries` flag
+    /// (`0x7050b9`).
+    Area,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
 }
