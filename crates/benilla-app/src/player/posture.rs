@@ -77,12 +77,12 @@ pub(super) fn update(
         .single()
         .ok()
         .and_then(|(.., store, _, _, _, _, _)| {
-            // The stand-state setter's first guards, health ≤ 0 or `UNIT_DYNAMIC_FLAGS & 0x20`
-            // (feigning), without `unit_reads_dead`'s stand state 7.
+            // The stand-state setter's first guards, health ≤ 0 or `UNIT_FIELD_FLAGS_2 & 0x1`
+            // (feigning, `0x6dcbac`), without `unit_reads_dead`'s stand state 7.
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
-                    s.0.unit_is_dead() || s.0.unit_dynflag_dead(),
+                    s.0.unit_is_dead() || s.0.unit_feigns_death(),
                 )
             })
         })
@@ -300,7 +300,7 @@ fn set_stand_now(
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
-                    s.0.unit_is_dead() || s.0.unit_dynflag_dead(),
+                    s.0.unit_is_dead() || s.0.unit_feigns_death(),
                 )
             })
         })
@@ -575,6 +575,14 @@ mod refusal_tests {
             let mut store = world.get_mut::<ObjectStore>(me).unwrap();
             store.0.hold_mount(2404);
         });
+    }
+
+    /// By the unit flag alone: `UNIT_DYNAMIC_FLAGS & 0x20`, a body that only looks dead, sits.
+    #[test]
+    fn the_setter_refuses_a_feigner() {
+        use benilla_protocol::field::{FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS_2};
+        assert_refused(&[(FIELD_UNIT_FLAGS_2, 0x1)], |_, _| {});
+        assert_sits(&[(FIELD_UNIT_DYNAMIC_FLAGS, 0x20)], |_, _| {});
     }
 
     #[test]

@@ -315,6 +315,11 @@ impl ObjectFields {
     pub fn unit_dynamic_flags(&self) -> u32 {
         self.get_u32(FIELD_UNIT_DYNAMIC_FLAGS).unwrap_or(0)
     }
+    /// `UNIT_FIELD_FLAGS_2` bit `0x1`, feigning death: what the stand-state setter refuses by
+    /// (`0x6dcbac`).
+    pub fn unit_feigns_death(&self) -> bool {
+        self.get_u32(FIELD_UNIT_FLAGS_2).unwrap_or(0) & 0x1 != 0
+    }
     /// `UNIT_DYNAMIC_FLAGS` bit `0x20` alone: `SetSelection`'s last-enemy stamp gates on
     /// `HEALTH > 0 || dynflag 0x20`, not on [`Self::unit_reads_dead`].
     pub fn unit_dynflag_dead(&self) -> bool {

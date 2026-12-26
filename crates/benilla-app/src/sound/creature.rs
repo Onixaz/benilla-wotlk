@@ -423,6 +423,8 @@ struct ArmedLoop {
     seen: u32,
     /// The display it was last rebuilt with, which the rebuild's gate compares against.
     built: u32,
+    /// A rebuild's ask was refused: the unit is silent until its next ask.
+    refused: bool,
 }
 
 /// The body loop (column 23, an elemental's rumble, a shredder's engine) while alive, under the
@@ -430,7 +432,9 @@ struct ArmedLoop {
 /// playing. A unit is asked when it is created or its display, mount or descriptor changes, as
 /// the reference asks from its create, display, mount, life and flag handlers (`0x7467f0`'s eight
 /// callers); an armed loop is then tended each frame, which restarts it after an out-of-range
-/// cull. A display rebuild (`0x73e410`) fades it out and asks again, on the same kit too. It
+/// cull. A display rebuild (`0x73e410`) fades it out and asks again; on the same kit that ask is
+/// refused, as one within 2.45 yd still sounds, its own fading one (`0x746871` -> `0x4cfe00`), and
+/// the unit stays silent until a later one: another rebuild, its next life or another loop. It
 /// loops whatever the kit's `0x200` flag, which half the column's kits omit: the
 /// reference never reads the kit's flags.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
@@ -529,8 +533,14 @@ fn creature_body_loops(
                 voices.0.rebuilds(p.built, display)
             }
         });
+        let sounding = prev.filter(|p| playing.contains(&(entity, p.kit)));
+        let refused = if rebuilt {
+            sounding.is_some_and(|p| p.kit == desired)
+        } else {
+            prev.is_some_and(|p| p.refused && p.kit == desired)
+        };
         // Stop a superseded loop: a rebuild, death, or a mount swap that changed the row.
-        if let Some(prev) = prev.filter(|p| playing.contains(&(entity, p.kit))) {
+        if let Some(prev) = sounding {
             if rebuilt {
                 fade_source_kit(&mut out, entity, prev.kit, BODY_LOOP_FADE_MS);
             } else if prev.kit != desired {
@@ -548,9 +558,10 @@ fn creature_body_loops(
                 kit: desired,
                 seen: display,
                 built,
+                refused,
             },
         );
-        if rebuilt || !playing.contains(&(entity, desired)) {
+        if !refused && !playing.contains(&(entity, desired)) {
             // Out of range this allocates nothing, and the next frame retries.
             if let Err(e) = play_kit_ext(
                 &mut kits,
@@ -978,26 +989,40 @@ mod tests {
     }
 
     /// Displays 69 and 171 are one model with `SoundID` 0, so one loop, and 12340 rebuilds
-    /// between them; 17191 and 18848 are one model on one `SoundID`, which its gate passes over.
+    /// between them, its new ask refused by the old loop's fade (`0x746871`); 17191 and 18848 are one
+    /// model on one `SoundID`, which its gate passes over.
     #[test]
-    fn a_display_rebuild_restarts_the_body_loop_on_the_same_kit() {
+    fn a_display_rebuild_fades_the_body_loop_and_starts_none_on_the_same_kit() {
         let data = benilla_formats::wow_data_or_skip!();
         for (from, to, rebuilds) in [(69, 171, true), (17191, 18848, false)] {
             let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, from);
             change_display(&mut world, unit, to);
             assert_eq!(
                 after_run(&mut world, &mut schedule, kit),
-                (!rebuilds, rebuilds),
+                (!rebuilds, false),
                 "{from} -> {to}"
             );
+            // Nor does a later health change start it, only the next life.
+            for (health, asked) in [(90, false), (0, false), (100, rebuilds)] {
+                let fields = benilla_protocol::ObjectFields::from_pairs(&[(HEALTH, health)]);
+                world.entity_mut(unit).insert(ObjectStore(fields));
+                let (_, opened) = after_run(&mut world, &mut schedule, kit);
+                if rebuilds {
+                    assert_eq!(opened, asked, "{from} -> {to}, health {health}");
+                }
+            }
         }
     }
 
-    /// `SMSG_FORCE_DISPLAY_UPDATE` swaps with no display change, and rebuilds all the same.
+    /// `SMSG_FORCE_DISPLAY_UPDATE` swaps with no display change, and rebuilds all the same; a second
+    /// one, with the old loop gone, starts it.
     #[test]
-    fn a_forced_display_update_restarts_the_body_loop() {
+    fn a_forced_display_update_fades_the_body_loop_and_the_next_starts_it() {
         let data = benilla_formats::wow_data_or_skip!();
         let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, 17191);
+        world.write_message(DisplaySwapped { entity: unit });
+        assert_eq!(after_run(&mut world, &mut schedule, kit), (false, false));
+        assert_eq!(after_run(&mut world, &mut schedule, kit), (false, false));
         world.write_message(DisplaySwapped { entity: unit });
         assert_eq!(after_run(&mut world, &mut schedule, kit), (false, true));
     }

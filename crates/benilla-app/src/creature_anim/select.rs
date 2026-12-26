@@ -775,9 +775,8 @@ pub(super) fn sheath_clip(sheath_type: u8) -> u16 {
     }
 }
 
-/// The ranged anims exempt from the `& 0x10` stow while ranged-drawn (called only on that path).
-/// ReadyThrown 108 is not one: it stows, and the driver's snap bracket keeps the thrown wind-up.
-const SHEATH_RANGED_EXEMPT: [u16; 9] = [46, 49, 105, 106, 107, 109, 110, 111, 112];
+/// The ranged anims no weapon flag moves while ranged-drawn (`0x71d2e0`, its table at `0x71d334`).
+const SHEATH_RANGED_EXEMPT: [u16; 10] = [46, 49, 105, 106, 107, 108, 109, 110, 111, 112];
 
 /// A clip's WeaponFlags under a play that keeps the weapons out: no `& 4` stow, and no `& 0x10`
 /// stow unless ranged-drawn (`0x738180`).
@@ -791,8 +790,9 @@ pub(super) fn kept_weapon_flags(weapon_flags: u32, cur: u8, keeps: bool) -> u32 
 
 /// The per-animation sheath reconcile: the state the clip's WeaponFlags force, first match winning,
 /// each a snap. `& 4` stows; mounted stows on every recompute and dismount restores nothing
-/// (inferred); `& 0x10` stows, bar the ranged exemptions while ranged-drawn; engaged or `& 0x20`
-/// draws melee unless ranged-drawn; else a remote unit takes the server's byte.
+/// (inferred); `& 0x10` stows and `& 0x20` draws melee (`0x7382bf`, `0x7382c7`), bar the ranged
+/// exemptions while ranged-drawn; engaged draws melee unless ranged-drawn; else a remote unit takes
+/// the server's byte.
 pub(super) fn reconcile_sheath(
     cur: u8,
     anim: u16,
@@ -809,8 +809,13 @@ pub(super) fn reconcile_sheath(
         return Some(0);
     }
     if cur == 2 {
-        if weapon_flags & 0x10 != 0 && !SHEATH_RANGED_EXEMPT.contains(&anim) {
-            return Some(0);
+        if !SHEATH_RANGED_EXEMPT.contains(&anim) {
+            if weapon_flags & 0x10 != 0 {
+                return Some(0);
+            }
+            if weapon_flags & 0x20 != 0 {
+                return Some(1);
+            }
         }
     } else {
         if weapon_flags & 0x10 != 0 {

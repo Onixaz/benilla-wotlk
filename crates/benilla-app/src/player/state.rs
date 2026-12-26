@@ -589,9 +589,10 @@ impl Player {
         self.airborne_since.is_some()
     }
 
-    /// On a transport: `AcceptBattlefieldPort`'s transport refusal (`0x54db82`).
+    /// Whether our mover has a transport guid, a deck's or a vehicle's: the swim decision's test
+    /// (`0x730d7c`).
     pub(crate) fn on_transport(&self) -> bool {
-        self.ride.is_some()
+        self.ride.is_some() || self.seat.is_some()
     }
 
     /// A player whose last streamed movement word is `flags`, for the gates that read it.
@@ -924,8 +925,8 @@ pub(super) fn stand_state_refused(reads_dead: bool, move_flags: MoveFlags, new_s
     if new_state >= 11 {
         return true;
     }
-    // Health <= 0 or `UNIT_DYNAMIC_FLAGS & 0x20`, a feigner, refuses in both directions, so it
-    // comes before the stand-up exit.
+    // Health <= 0 or `UNIT_FIELD_FLAGS_2 & 0x1` (`0x6dcbac`), a feigner, refuses in both
+    // directions, so it comes before the stand-up exit.
     if reads_dead {
         return true;
     }

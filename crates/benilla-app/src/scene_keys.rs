@@ -91,7 +91,10 @@ use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
 use crate::entities::spell_fx::FxAttached;
 use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::go_anim::{GoAnim, ScannedGo};
+use crate::net::GuidIndex;
+use crate::quest_markers::QuestMarkerRoot;
 use crate::transport::Transport;
+use crate::vehicle::SeatRide;
 use benilla_assets::ModelAnimations;
 
 /// Per doodad host: its clock, the frame its fired keys resolve in and its placement id.
@@ -140,6 +143,33 @@ type StalkerModels = (
     Option<&'static FxAttached>,
     Option<&'static AppliedArtKit>,
 );
+/// The bodies showing the stalker model, and the models attached to them: what each wears, a
+/// passenger on one of its seats and a quest mark over it, which all count (`0x792e79` reads the
+/// attached list that `0x831630` links each into).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Stalkers<'w, 's> {
+    models: Query<'w, 's, StalkerModels, With<StalkerModel>>,
+    riders: Query<'w, 's, &'static SeatRide>,
+    marks: Query<'w, 's, &'static QuestMarkerRoot>,
+    index: Option<Res<'w, GuidIndex>>,
+}
+
+impl Stalkers<'_, '_> {
+    /// Whether `entity` shows the stalker model, and then whether no model hangs on it.
+    fn bare(&self, entity: Entity) -> Option<bool> {
+        let (held, fx, kit) = self.models.get(entity).ok()?;
+        let hung = held.is_some_and(HeldAttached::any_attached)
+            || fx.is_some_and(FxAttached::any_attached)
+            || kit.is_some_and(AppliedArtKit::any_attached)
+            || self.riders.iter().any(|r| r.hung_on() == Some(entity))
+            || self.index.as_ref().is_some_and(|index| {
+                let marked = |guid: u64| index.0.get(&guid) == Some(&entity);
+                self.marks.iter().any(|m| m.hung_on().is_some_and(marked))
+            });
+        Some(!hung)
+    }
+}
+
 /// A map model's cull facts, and the two kinds whose keys play: a shard emitter's shards and a
 /// dynamic object's own model. A missile sets no event callback, and an effect placed by position
 /// has no target for its own to play at (`0x6f7b2c`), so neither has a key to fire.
@@ -240,7 +270,7 @@ type CullMarks<'w, 's> = (
     Query<'w, 's, &'static mut SceneAnimLinked>,
     Query<'w, 's, CullVerdict>,
     Query<'w, 's, (), With<MoverGate>>,
-    Query<'w, 's, StalkerModels, With<StalkerModel>>,
+    Stalkers<'w, 's>,
 );
 
 /// What the culls keep from frame to frame.
@@ -281,12 +311,9 @@ pub(crate) fn cull_scene_anim_list(
     // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
     // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
     let as_stalker = |entity: Entity, step: ModelStep| {
-        let Ok((held, fx, kit)) = stalkers.get(entity) else {
+        let Some(bare) = stalkers.bare(entity) else {
             return step;
         };
-        let bare = !held.is_some_and(HeldAttached::any_attached)
-            && !fx.is_some_and(FxAttached::any_attached)
-            && !kit.is_some_and(AppliedArtKit::any_attached);
         if bare || matches!(step, ModelStep::Set(SetStep::LeftOut(..))) {
             ModelStep::Stop
         } else {
@@ -1641,6 +1668,35 @@ mod tests {
         let linked = |e| world.get::<SceneAnimLinked>(e).unwrap().0;
         assert_eq!(all.map(kept), [false, false, true, false, false, true]);
         assert_eq!(all.map(linked), [false, false, true, false, true, true]);
+    }
+
+    /// A passenger attached to a seat and a quest mark are models hung on a stalker too
+    /// (`0x74ad02`, `0x719395`); a passenger the seat has no attachment for is not (`0x74acf8`).
+    #[test]
+    fn a_stalker_model_with_a_passenger_or_a_quest_mark_is_not_bare() {
+        let mut app = key_app();
+        let [ridden, loose, marked, alone] = [-1, -2, -3, -4].map(|link| {
+            let e = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], link);
+            let stalker = (StalkerModel, SceneBounds::default());
+            app.world_mut().entity_mut(e).insert(stalker);
+            e
+        });
+        app.world_mut().init_resource::<GuidIndex>();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(7, marked);
+        app.world_mut()
+            .spawn(SeatRide::seated_for_tests(ridden, true));
+        app.world_mut()
+            .spawn(SeatRide::seated_for_tests(loose, false));
+        app.world_mut().spawn(QuestMarkerRoot::hung_for_tests(7));
+        app.update();
+        let kept = |e| app.world().get::<SceneKept>(e).unwrap().0;
+        assert_eq!(
+            [ridden, loose, marked, alone].map(kept),
+            [true, false, true, false]
+        );
     }
 
     /// Seeks each entity's paused 1 s clip across its `$TST` key (armed at 0.1 s, crossed at
