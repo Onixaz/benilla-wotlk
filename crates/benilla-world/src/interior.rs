@@ -1409,6 +1409,7 @@ mod tests {
                         mocv: [60; 3],
                         share,
                         outside: false,
+                        keeps_target: false,
                         out,
                         word: floor.diffuse,
                         to_light: floor.to_light,
