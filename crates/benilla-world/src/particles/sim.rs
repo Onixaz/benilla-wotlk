@@ -211,7 +211,7 @@ fn drive_child(
             &mut child.gate_prev,
         );
         let free = child.pool.saturating_sub(child.particles.len());
-        for _ in 0..take_births(child.def.burst(), &mut child.accumulator, free) {
+        for _ in 0..take_births(child.def.burst(), emitting, &mut child.accumulator, free) {
             let (base, dir) = emit_local(&child.def, now, &mut child.rng);
             let local = base - origin;
             let speed = now.emission_speed * (1.0 + now.speed_variation * rand_s11(&mut child.rng));
@@ -965,7 +965,7 @@ pub(super) fn simulate_particles(
                     }
                 }
                 let free = pool.saturating_sub(particles.len());
-                for _ in 0..take_births(def.burst(), accumulator, free) {
+                for _ in 0..take_births(def.burst(), emitting, accumulator, free) {
                     let rolls = BirthRolls::roll(def, rng);
                     let (base, dir) = emit_local(def, &now, rng);
                     let speed = now.emission_speed
