@@ -1207,11 +1207,10 @@ pub(crate) fn drive_nameplates(
                     rotation: facing,
                     scale: Vec3::splat(scale),
                 };
-                // The plate draws in this paint's world render (`0x4f8ea0` at `0x4fb03d`), after
-                // Bevy's passes: it takes its pose and bound as it lands.
+                // The plate draws in this paint's world render (`0x4f8ea0` at `0x4fb03d`), where it
+                // is spawned.
                 let plate = commands
                     .spawn((Mesh3d(mesh), MeshMaterial3d(material), place, NamePlate))
-                    .queue(crate::pass_now::place)
                     .id();
                 plates.live.insert(
                     entity,
@@ -1257,7 +1256,7 @@ pub(crate) type NotViewOrLight = (
     Without<DirectionalLight>,
 );
 
-/// Seat every live plate from this frame's propagated pose, so a moving name does not trail;
+/// Seat every live plate from this frame's pose, so a moving name does not trail;
 /// plates are roots, so writing `GlobalTransform` directly is exact.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn place_nameplates(
@@ -1340,7 +1339,7 @@ fn place_nameplates(
     rock.retain(|e, _| anchor_q.4.contains(*e));
 }
 
-/// Registers the plate driver (Update) and the per-frame placer (PostUpdate, after propagation,
+/// Registers the plate driver (Update) and the per-frame placer (PostUpdate, after the animate,
 /// before visibility culling).
 pub(crate) struct NameplatesPlugin;
 

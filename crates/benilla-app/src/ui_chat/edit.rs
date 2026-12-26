@@ -104,12 +104,6 @@ pub(crate) struct ChannelState {
     /// `None` until the login reads the file: the reference's ready flag `ds:`, set by the cache
     /// loader and tested first by the walk; the saver writes nothing from `None`.
     pub zone_mask: Option<u32>,
-    /// The custom channels to re-join at the next login, the chat cache's `CHANNELS` list. The
-    /// reference writes it from its live slots at teardown; ours are cleared before the flush, so
-    /// the list is kept here: seated from the file, grown by a confirmed custom join, shrunk by an
-    /// explicit leave. A channel whose re-join is refused, or that kicks the player, stays listed
-    /// until a `/leave`, where the reference's file drops it (#1518).
-    pub custom: Vec<SavedChannel>,
     /// The channel pane's display list, selection, collapsed headers and roster: the game's, so a
     /// reload keeps them, as `GetSelectedDisplayChannel` reads a game global (`0x4ffa10`).
     pub pane: benilla_ui::script::ChannelPane,
@@ -294,37 +288,6 @@ impl ChannelState {
         }
     }
 
-    /// A confirmed join of a channel with no `ChatChannels.dbc` id enters [`Self::custom`] under
-    /// the number it holds, or moves an entry already there to it.
-    pub(crate) fn note_custom_channel_joined(&mut self, name: &str) {
-        let Some(number) = self.number_of(name) else {
-            return;
-        };
-        if self.slot_id(name) != 0 {
-            return;
-        }
-        // The save writes a custom record only with its permanent flag, and its voice flag
-        // (`0x4fd432`, `0x4fd43e`).
-        let Some((voice, true)) = self.slot(number).map(|s| (s.voice, s.permanent)) else {
-            return;
-        };
-        match self
-            .custom
-            .iter_mut()
-            .find(|c| c.name.eq_ignore_ascii_case(name))
-        {
-            Some(c) => {
-                c.number = number;
-                c.voice = voice;
-            }
-            None => self.custom.push(SavedChannel {
-                name: name.to_string(),
-                voice,
-                number,
-            }),
-        }
-    }
-
     /// The claim's voice and permanent flags on record `n` (`0x5077c8`, `0x5077d9`).
     pub(crate) fn set_join_flags(&mut self, n: u32, voice: bool, permanent: bool) {
         let slot = (n as usize)
@@ -336,9 +299,21 @@ impl ChannelState {
         }
     }
 
-    /// An explicit leave drops a custom channel, case-insensitively as the server's names are.
-    pub(crate) fn note_custom_channel_left(&mut self, name: &str) {
-        self.custom.retain(|c| !c.name.eq_ignore_ascii_case(name));
+    /// The custom channels the chat cache saves, off the records at the save: each in state 0 with
+    /// no ChannelID and the permanent flag, under its number (`0x4fd406`-`0x4fd49d`).
+    pub(crate) fn saved_channels(&self) -> Vec<SavedChannel> {
+        (1..)
+            .zip(&self.joined)
+            .filter_map(|(number, slot)| {
+                slot.as_ref()
+                    .filter(|s| s.state == SlotState::Joined && s.id == 0 && s.permanent)
+                    .map(|s| SavedChannel {
+                        name: s.name.clone(),
+                        voice: s.voice,
+                        number,
+                    })
+            })
+            .collect()
     }
 
     /// Whether the mask carries `id`'s bit, the walk's live predicate.

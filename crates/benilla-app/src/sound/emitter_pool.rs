@@ -15,17 +15,17 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_assets::WorldAssets;
-use benilla_world::doodad_anim::MoverGate;
+use benilla_world::doodad_anim::{MoverGate, ObjectProp};
+use benilla_world::rig_anim::AskedPlace;
 use benilla_world::schedule::WorldStage;
 
 use super::advanced::Player;
 use super::chunk_sound::ChunkSounds;
 use super::kit::{
-    self, let_go, play_kit_ext, too_close, ChannelFade, KitRef, Latch, PlayExtras, SoundCategory,
-    SoundKits, NEAR_SQ,
+    self, let_go, play_kit_ext, too_close, ChannelFade, Follow, KitRef, Latch, PlayExtras,
+    SoundCategory, SoundKits, NEAR_SQ,
 };
 use super::{math, AudioListener, SoundConfig, SoundOutput};
-use crate::pass_now::PlacedNow;
 use crate::transport::Transport;
 
 /// Which arm starts a loop, for its fades in and out.
@@ -113,12 +113,15 @@ impl AmbientEmitterPool {
     }
 }
 
+/// A map object's doodad, which rides it or is listed by its groups.
+type ObjectDoodad = Or<(With<MoverGate>, With<ObjectProp>)>;
+
 /// Where the owners of the loops are.
 #[derive(SystemParam)]
 struct Owners<'w, 's> {
-    placed: PlacedNow<'w, 's>,
+    placed: AskedPlace<'w, 's>,
     /// The doodads of the GameObjects that are map objects.
-    props: Query<'w, 's, (Ref<'static, Transform>, &'static ChildOf), With<MoverGate>>,
+    props: Query<'w, 's, (Ref<'static, Transform>, &'static ChildOf), ObjectDoodad>,
     hulls: Query<'w, 's, (Ref<'static, Transform>, Has<Transport>)>,
 }
 
@@ -135,7 +138,7 @@ impl Owners<'_, '_> {
                 return None;
             }
         }
-        self.placed.global(owner).map(|t| t.translation())
+        self.placed.of(owner).map(|t| t.translation())
     }
 }
 
@@ -187,7 +190,7 @@ pub(super) fn pump_emitters(
             latch: Latch::ObjectLoop,
             // These arms always loop, whatever the kit's flag (`0x4c6dcc`).
             force_loop: true,
-            fixed_position: true,
+            follow: Follow::Stay,
             fade: h.lane.fade(),
             ..default()
         };
@@ -353,9 +356,14 @@ mod tests {
         rig
     }
 
+    /// A root as the step that moves it leaves it.
+    fn placed(pos: Vec3) -> (Transform, GlobalTransform) {
+        let at = Transform::from_translation(pos);
+        (at, at.into())
+    }
+
     fn move_to(rig: &mut Rig, entity: Entity, pos: Vec3) {
-        let mut at = rig.world.get_mut::<Transform>(entity).unwrap();
-        at.translation = pos;
+        rig.world.entity_mut(entity).insert(placed(pos));
     }
 
     /// A GameObject's loop starts at its key and is at the object from the next frame on, wherever
@@ -370,7 +378,7 @@ mod tests {
         ] {
             let go = std::cell::Cell::new(Entity::PLACEHOLDER);
             let mut rig = rig_with(kit, lane, at(7.0), |world| {
-                go.set(world.spawn(Transform::from_translation(at(5.0))).id());
+                go.set(world.spawn(placed(at(5.0))).id());
                 go.get()
             });
             let go = go.get();
@@ -384,11 +392,11 @@ mod tests {
         }
     }
 
-    /// A prop of a map object at `hull` yards, `off` from it.
-    fn prop(world: &mut World, hull: f32, off: f32) -> (Entity, Entity) {
-        let hull = world.spawn(Transform::from_translation(at(hull))).id();
-        let place = (Transform::from_translation(at(off)), ChildOf(hull));
-        (hull, world.spawn((place, MoverGate::staged())).id())
+    /// A `kind` of prop of a map object at 5 yards, 1 yard from it.
+    fn prop(world: &mut World, kind: impl Bundle) -> (Entity, Entity) {
+        let hull = world.spawn(placed(at(5.0))).id();
+        let place = (Transform::from_translation(at(1.0)), ChildOf(hull));
+        (hull, world.spawn((place, kind)).id())
     }
 
     /// The loop of a ship's prop is at the prop from the next frame on, docked or under way
@@ -398,7 +406,7 @@ mod tests {
         for kit in [FIRE, LAMP] {
             let ship = std::cell::Cell::new(Entity::PLACEHOLDER);
             let mut rig = rig_with(kit, Lane::Doodad, at(7.0), |world| {
-                let (hull, prop) = prop(world, 5.0, 1.0);
+                let (hull, prop) = prop(world, MoverGate::staged());
                 world.entity_mut(hull).insert(Transport::parked());
                 ship.set(hull);
                 prop
@@ -415,7 +423,7 @@ mod tests {
     fn a_buildings_props_loop_moves_with_the_building() {
         let house = std::cell::Cell::new(Entity::PLACEHOLDER);
         let mut rig = rig_with(FIRE, Lane::Doodad, at(7.0), |world| {
-            let (hull, prop) = prop(world, 5.0, 1.0);
+            let (hull, prop) = prop(world, ObjectProp::staged());
             house.set(hull);
             prop
         });
@@ -431,8 +439,7 @@ mod tests {
     fn a_lifts_own_loop_stays_where_it_started() {
         let car = std::cell::Cell::new(Entity::PLACEHOLDER);
         let mut rig = rig_with(FIRE, Lane::Doodad, at(7.0), |world| {
-            let place = Transform::from_translation(at(5.0));
-            car.set(world.spawn((place, Transport::parked())).id());
+            car.set(world.spawn((placed(at(5.0)), Transport::parked())).id());
             car.get()
         });
         move_to(&mut rig, car.get(), at(20.0));
@@ -444,7 +451,7 @@ mod tests {
     fn a_moved_loop_counts_where_it_is() {
         let go = std::cell::Cell::new(Entity::PLACEHOLDER);
         let mut rig = rig_with(FIRE, Lane::GameObject, at(5.0), |world| {
-            go.set(world.spawn(Transform::from_translation(at(5.0))).id());
+            go.set(world.spawn(placed(at(5.0))).id());
             go.get()
         });
         frame(&mut rig);

@@ -213,6 +213,36 @@ fn a_cone_quiets_the_sound_behind_it() {
     assert!(near(amp(0.0), 0.25));
 }
 
+/// A kit effect's advanced sound follows the effect's unit, its next sound takes the handle
+/// (`0x4c6c96`), and its end stops a loop (`0x6f885d`) and lets a one-shot ring out (`0x6f8868`).
+#[test]
+fn an_effects_advanced_sound_is_on_its_handle() {
+    for (usage, after) in [(USAGE_LOOP, 0), (USAGE_ONCE, 1)] {
+        let mut rig = rig(row(usage));
+        let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let root = rig.world.spawn(Transform::default()).id();
+        let effect = PlayExtras {
+            follow: Follow::Object(unit),
+            handle_of: Some(root),
+            stacks: true,
+            ..default()
+        };
+        assert!(rig.play(HUM, at(5.0), effect));
+        rig.frame(0.1);
+        assert!(rig.play(HUM, at(5.0), effect));
+        assert_eq!(listed(&mut rig), 1, "{usage}: one handle");
+        rig.frame(0.1);
+        let there = Vec3::new(9.0, 0.0, 0.0);
+        *rig.world.get_mut::<Transform>(unit).unwrap() = Transform::from_translation(there);
+        rig.frame(0.1);
+        assert_eq!(rig.out().channels[0].pos(), Some(there), "{usage}");
+        rig.world.despawn(root);
+        rig.frame(0.1);
+        let left = (listed(&mut rig), levels(&mut rig).len());
+        assert_eq!(left, (after, after), "{usage}: past the effect");
+    }
+}
+
 const HOUR: i32 = 3_600_000;
 
 fn advanced(row: SoundAdvancedRow) -> AdvancedSound {
@@ -224,7 +254,7 @@ fn advanced(row: SoundAdvancedRow) -> AdvancedSound {
         pos: None,
         facing: Vec3::ZERO,
         tag: Tag::default(),
-        follows: false,
+        follows: None,
         force_loop: false,
         one_take: false,
         stacks: false,

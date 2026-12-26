@@ -166,11 +166,9 @@ fn cursor(world: &mut World) -> CursorOptions {
 /// owns the press, the binding's verb half; a release's Stop runs the default action in its call.
 fn binding(world: &mut World, b: MouseButton, down: bool) {
     use benilla_ui::script::{BindingInput, HeldInput};
-    let route = PressRoute {
-        other_frame: false,
-        relative: crate::player::mover_sync::mouse_bits(world),
-    };
-    let owned = world_button(world, b, down, None, route);
+    let owned = crate::player::mover_sync::mouse_bits(world)
+        || !world.resource::<crate::ui_script::PointerOverUi>().0;
+    world_button(world, b, down, owned);
     let held = match b {
         MouseButton::Right => HeldInput::TurnOrAction,
         _ => HeldInput::CameraOrSelectOrMove,
@@ -465,6 +463,20 @@ fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
     let c = cursor(&mut w);
     assert_eq!(c.grab_mode, CursorGrabMode::None);
     assert!(!c.visible, "the cinematic keeps the cursor hidden");
+}
+
+/// The bit stands from the cinematic's start, ahead of its first shot (`0x528be5`): a look that
+/// ends in the start's fade leaves the cursor hidden.
+#[test]
+fn a_look_ending_in_a_cinematics_fade_leaves_the_cursor_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::started_for_test());
+    lua(&mut w, "MouselookStop()");
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(!c.visible, "the start keeps the cursor hidden");
 }
 
 /// A look engages only in the bit set (`0x6047e0` at `0x5fa264`): a right press whose bit a

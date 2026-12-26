@@ -19,7 +19,7 @@ pub struct MatAnim {
     anim: std::sync::Arc<benilla_formats::AlphaAnim>,
     /// The entity whose `AnimationPlayer` names the sequence to read, re-resolved every frame (the
     /// unit lane: a voidwalker's upper armour is weight 0 in Stand, 1 in Death). `None` pins the
-    /// instance to [`Self::seq`] on its spawn clock: a spell effect, or a placed doodad whose model
+    /// instance to [`Self::seq`] on its spawn clock: a spell effect or a placed doodad whose model
     /// arms no player.
     host: Option<Entity>,
     /// The file sequence slot to read: fixed when pinned, the last one resolved from
@@ -77,8 +77,8 @@ impl MatAnim {
         }
     }
 
-    /// The spell-effect lane: never frozen, driving the part's tag itself, and pinned to the
-    /// sequence its rig plays (`seq`: the missile's InFlight, else the file-order-first clip).
+    /// The spell-effect lane: never frozen, driving the part's tag itself, and on the sequence its
+    /// rig opens with (`seq`: the missile's InFlight, else `Stand`) until it follows a host.
     pub fn driving_tag(
         anim: std::sync::Arc<benilla_formats::AlphaAnim>,
         now: f32,

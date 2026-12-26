@@ -3,6 +3,8 @@
 //! contributing nodes (weight not 0, mask clear, channel keyed) fold in ascending node index by
 //! `acc = interpolate(acc, v, w / total)`, and an unkeyed property keeps its value.
 
+use std::ops::DerefMut;
+
 use benilla_assets::{ModelAnimations, ModelSkeleton, PoseSource};
 use bevy::animation::animatable::Animatable;
 use bevy::app::AnimationSystems;
@@ -33,12 +35,12 @@ pub struct RigPose {
     pub(crate) has_billboard: bool,
     /// A bone billboards or carries a parent arm, so the world pass's override walk runs.
     pub(crate) has_special: bool,
-    /// Consumer anchors by bone, children of [`Self::joints_root`], re-seated by the compose pass.
+    /// Consumer anchors by bone, children of [`Self::joints_root`], re-seated by the animate.
     pub anchors: Vec<(u16, Entity)>,
-    /// `locals` changed since the last world pass; starts raised so the bind pose is written.
+    /// `locals` changed since the last animate; starts raised so the bind pose is written.
     pub pose_dirty: bool,
-    /// The root frame the last world pass composed the rows from, so a moved root re-poses the
-    /// skin even when `pose_dirty` is clear (a tile or booth settled after the passes).
+    /// The frame the last animate posed the bones from: a moved one re-poses the skin even when
+    /// `pose_dirty` is clear. `None` while no animate reaches the model: made since, unlinked or parked.
     pub(crate) last_root: Option<Affine3A>,
     /// Out of the scene's animate list: no frame pass poses it (`0x821a20` walks linked models
     /// only), whether or not it has parked.
@@ -79,6 +81,14 @@ impl RigPose {
         rig
     }
 
+    /// The rig posed from `player` as it stands: a key that falls as its model is made animates it
+    /// then (`0x830dc0` at `0x83110b`).
+    pub fn posed_from(mut self, player: &AnimationPlayer, anims: &ModelAnimations) -> Self {
+        pose_one(None, player, anims, &mut &mut self, None);
+        self.compose();
+        self
+    }
+
     /// Fold `locals` into `model`, the `flags & 0x7` arm included since the anchors are seated
     /// from it; a model frame is a similarity, so this agrees with the world pass's arm. M2 bones
     /// are parent-sorted; a malformed child whose parent follows it composes from the root.
@@ -107,12 +117,22 @@ impl RigPose {
             let rig = rig.bypass_change_detection();
             rig.unlinked = unlinked;
             rig.pose_dirty |= !unlinked;
+            // No animate reaches it now, so nothing it posed answers for a key (`0x830ddf`).
+            rig.last_root = None;
         }
     }
 
     /// Whether `bone` is `root` or descends from it in this rig's hierarchy.
     pub fn in_bone_subtree(&self, bone: u16, root: u16) -> bool {
         in_rig_subtree(&self.parents, usize::from(bone), usize::from(root))
+    }
+
+    /// Whether `bone` faces the camera or is rebuilt from the model's root, or hangs from one that
+    /// is: it stands where the animate puts it, off its parent's product.
+    pub fn rebuilt(&self, bone: u16) -> bool {
+        (0..self.parents.len())
+            .filter(|&b| self.kinds[b].is_some() || self.arms[b].is_some())
+            .any(|b| in_rig_subtree(&self.parents, usize::from(bone), b))
     }
 
     /// `bone`'s model-space pivot at bind pose: the bind translations summed up its chain.
@@ -169,6 +189,10 @@ impl RigPose {
             .id();
         commands.entity(self.joints_root).add_child(anchor);
         self.anchors.push((bone, anchor));
+        if self.has_special {
+            // The next animate seats it, a rebuilt bone's place being its own.
+            self.pose_dirty = true;
+        }
         Some(anchor)
     }
 
@@ -199,7 +223,7 @@ pub struct RigAnchor {
 }
 
 /// On a rig's `joints_root` inside another rig's anchor subtree (a rider's seat anchor under the
-/// mount's attachment-0 anchor): the world pass re-finalizes the rig after re-seating the subtree.
+/// mount's attachment-0 anchor): the animate poses the rig after the one it hangs on.
 #[derive(Component)]
 pub struct RigFrame(pub Entity);
 
@@ -321,7 +345,7 @@ pub(super) fn pose_one(
     step: Option<f32>,
     player: &AnimationPlayer,
     anims: &ModelAnimations,
-    rig: &mut Mut<RigPose>,
+    rig: &mut impl DerefMut<Target = RigPose>,
     key_bones: Option<Mut<KeyBoneAnims>>,
 ) {
     let src = &anims.pose;
@@ -830,14 +854,14 @@ mod tests {
         }
     }
 
-    /// A player seeked after the passes and re-posed by `repose_now` holds the pose the passes
-    /// give a twin seeked before them: the same locals, folded into the same model frames.
+    /// A player seeked after the scene's animate and posed by its pane's holds the pose the scene's
+    /// gives a twin seeked before it: the same locals, folded into the same model frames.
     #[test]
-    fn a_reposed_rig_matches_the_rig_passes() {
+    fn a_panes_animate_matches_the_scenes() {
         let mut app = app();
         super::super::compose::plugin(&mut app);
-        app.init_resource::<crate::rig_palette::RigPalettes>()
-            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+        super::super::place_plugin(&mut app);
+        super::super::animate::plugin(&mut app);
         let spec = ClipSpec {
             bones: vec![(
                 1,
@@ -869,14 +893,14 @@ mod tests {
             let mut player = e.get_mut::<AnimationPlayer>().unwrap();
             player.animation_mut(nodes[0]).unwrap().seek_to(0.6);
         };
-        // After the passes: the write, then the repose.
+        // After the scene's animate: the write, then the pane's.
         seek(&mut app, late);
-        super::super::repose_now(app.world_mut(), &[late]);
+        super::super::animate_trees(app.world_mut(), &[late]);
         let got = {
             let rig = app.world().entity(late).get::<RigPose>().unwrap();
             (rig.locals.clone(), rig.model.clone())
         };
-        // Before the passes: the twin's write, then the frame.
+        // Before the scene's: the twin's write, then the frame.
         seek(&mut app, early);
         app.update();
         let rig = app.world().entity(early).get::<RigPose>().unwrap();

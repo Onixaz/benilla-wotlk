@@ -188,9 +188,6 @@ pub(crate) struct DisplayModel {
     /// The authored bbox z-extent in model-local yards before scale: a model with no PlayerName
     /// attachment anchors overhead text at `feet + scale × this × 1.25`.
     pub(super) bbox_z_local: f32,
-    /// The Stand sequence box's z-extent, the chat bubble's anchor height: a file constant, so the
-    /// bubble never moves with the pose as the overhead name does.
-    pub(super) stand_box_z_local: f32,
     /// The vertex-box centre in Bevy model space, the point a GameObject's light attaches from (the
     /// reference's `[node+0x5c]`) and a portrait looks at.
     pub(super) bake_center_local: Vec3,
@@ -317,7 +314,6 @@ pub(crate) fn empty_shell() -> DisplayModel {
         portrait_camera_rejected: false,
         pane_camera: None,
         bbox_z_local: 0.0,
-        stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
         link_center_local: Vec3::ZERO,
         bbox_local: [Vec3::ZERO; 2],
@@ -377,7 +373,6 @@ pub(super) fn build_parts(
     let mut portrait_camera_rejected = false;
     let mut pane_camera = None;
     let mut bbox_z_local = 0.0;
-    let mut stand_box_z_local = 0.0;
     let mut bake_center_local = Vec3::ZERO;
     let mut link_center_local = Vec3::ZERO;
     let mut bbox_local = [Vec3::ZERO; 2];
@@ -423,7 +418,6 @@ pub(super) fn build_parts(
             bbox_z_local = model
                 .bounds
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
-            stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
             bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
                 let (a, c) = (
                     benilla_assets::coords::wow_to_bevy(b.bbox_min),
@@ -608,7 +602,6 @@ pub(super) fn build_parts(
     dm.portrait_camera_rejected = portrait_camera_rejected;
     dm.pane_camera = pane_camera;
     dm.bbox_z_local = bbox_z_local;
-    dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
     dm.link_center_local = link_center_local;
     dm.bbox_local = bbox_local;

@@ -128,15 +128,6 @@ impl Plugin for UiChatPlugin {
                     .in_set(crate::game_loop::GameLoop::Input)
                     .before(crate::ui_script::UiPress),
             )
-            // A dead socket ends the channel session in the poll that services the connection
-            // (`0x401fd0`, from `0x47dc20` at `0x47f149`), ahead of the frame's idle and paint;
-            // the zone update's walk runs in its callers' steps (`0x520680`, `0x5093c3`,
-            // `0x51d915`, `0x729002`).
-            .add_systems(
-                Update,
-                channels::end_session_channels_on_disconnect
-                    .in_set(crate::game_loop::NetStep::Handlers),
-            )
             // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
             // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).
             .add_systems(

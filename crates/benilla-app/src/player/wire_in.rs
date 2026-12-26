@@ -11,6 +11,7 @@ use benilla_protocol::MoveMode;
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_movement::blend::BLENDS;
 
 use crate::creature_anim::{move_flags, wrap_pi};
 use crate::net::{
@@ -36,14 +37,18 @@ pub(super) fn flush_outgoing(world: &mut World, unit: Option<u64>) {
     flush_queue(world, true, unit);
 }
 
-/// The queue's flush (`0x6ed7e0`) on the body we drive, the unit `unit`: its passenger record's
+/// The queue's flush (`0x6ed7e0`) on the body we drive, the unit `unit`: the blend bits leave its
+/// second word first (`0x6ed7f3`), so no event's ack carries them; its passenger record's
 /// wait on its vehicle ended, the held change run ([`crate::vehicle::flush_transit_wait`],
 /// `0x6ed7f9`-`0x6ed829`); each queued event in order ([`flush_events`]); then the halt
 /// (`0x6ed871` -> `0x6e9980`), which the outgoing mover's flush always runs (`halt_always`,
 /// `0x6ee920` pushes 1) and the incoming one's only when no path without `0x400` holds the body
-/// (`0x6ed85c`-`0x6ed86d`, `0x6ee870` pushes 0). The blend bits' clear ahead of it (`0x6ed7f3`)
-/// is #1973.
+/// (`0x6ed85c`-`0x6ed86d`, `0x6ee870` pushes 0).
 fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
+    // The mover's second word: the one its statuses carry, and the block's own.
+    let mut player = world.resource_mut::<Player>();
+    player.modes.flags2 &= !BLENDS;
+    player.driven.block.flags2 &= !BLENDS;
     if let Some(e) = unit.and_then(|g| {
         world
             .get_resource::<crate::net::GuidIndex>()
@@ -857,11 +862,21 @@ pub(super) fn our_body_moved(
             },
         ),
     };
-    // The flush (`0x6ed7e0`): the server's events owed, the walk toggle's mode set (`0x6ed0f0`),
-    // the input's other events let go with no send.
+    // The flush (`0x6ed7e0`): the blend bits first (`0x6ed7f3`), then the server's events owed, the
+    // walk toggle's mode set (`0x6ed0f0`), the input's other events let go with no send.
+    block.flags2 &= !BLENDS;
+    if let Some(own) = player.own_modes.as_mut() {
+        own.flags2 &= !BLENDS;
+    }
     for q in player.body_queue.take() {
         match q.event {
-            super::move_queue::MoveEvent::Server(ack) => player.body_owed.push(ack),
+            super::move_queue::MoveEvent::Server(mut ack) => {
+                // The word it held ahead of the event, which an earlier ack is sent with.
+                if let movement_net::OwedAck::Mode { before2, .. } = &mut ack {
+                    *before2 &= !BLENDS;
+                }
+                player.body_owed.push(ack);
+            }
             super::move_queue::MoveEvent::RunMode { run } => block.set_run_mode(run),
             _ => {}
         }
@@ -2379,6 +2394,138 @@ mod control_tests {
         crate::vehicle::set_active_mover(&mut world, 0);
         assert_eq!(sends(&rx), [format!("not {ME:#x}")]);
         assert!(world.resource::<Player>().move_flags.is_empty());
+    }
+
+    /// The second words and counters of what was sent: the acks, and our hand-over as counter 0.
+    fn words(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<(u32, u16)> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveModeAck {
+                    counter, flags2, ..
+                } => Some((counter, flags2)),
+                ClientCommand::NotActiveMover { flags2, .. } => Some((0, flags2)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn queued_mode(counter: u32, mode: MoveMode, before2: u16) -> super::super::move_queue::Queued {
+        super::super::move_queue::Queued {
+            time: 10,
+            event: super::super::move_queue::MoveEvent::Server(movement_net::OwedAck::Mode {
+                msg: crate::net::MoveModeMessage {
+                    guid: ME,
+                    counter,
+                    mode,
+                    apply: true,
+                    arrival: u64::from(counter),
+                },
+                flipped: MoveFlags::empty(),
+                before: MoveFlags::empty(),
+                before2,
+            }),
+        }
+    }
+
+    const STALE: u16 = benilla_movement::blend::BLENDS | 0x20;
+
+    /// The outgoing mover's flush clears the blend bits ahead of its events (`0x6ed7f3`), so the
+    /// ack it runs and the hand-over behind it carry them cleared; the mover a path keeps from the
+    /// flush (`0x7290c7`-`0x7290d8`) keeps them.
+    #[test]
+    fn the_outgoing_flush_clears_the_blend_bits_before_its_events() {
+        for holds in [false, true] {
+            let (mut world, rx) = fixture();
+            {
+                let mut p = world.resource_mut::<Player>();
+                p.modes.flags2 = STALE;
+                p.driven.block.flags2 = STALE;
+                p.server_riding = holds;
+                p.driven
+                    .queue
+                    .enqueue(queued_mode(3, MoveMode::FeatherFall, STALE));
+            }
+            mover_outgoing(&mut world, ME);
+            let p = world.resource::<Player>();
+            let seen = (words(&rx), p.modes.flags2, p.driven.block.flags2);
+            if holds {
+                assert_eq!(seen, (vec![], STALE, STALE), "no flush");
+            } else {
+                assert_eq!(seen, (vec![(3, 0x20), (0, 0x20)], 0x20, 0x20));
+            }
+        }
+    }
+
+    /// A monster move's flush of the mover clears the bits, also under a path that keeps the block
+    /// from the halt (`0x6ed7f3` is ahead of `0x6ed85c`); one for another unit leaves ours.
+    #[test]
+    fn a_monster_moves_flush_clears_the_movers_blend_bits() {
+        for (unit, left) in [(ME, 0x20), (CREATURE, STALE)] {
+            let (mut world, _rx) = fixture();
+            {
+                let mut p = world.resource_mut::<Player>();
+                p.active = true;
+                p.server_riding = true;
+                p.modes.flags2 = STALE;
+                p.driven.block.flags2 = STALE;
+            }
+            flush_for_move(&mut world, unit);
+            let p = world.resource::<Player>();
+            assert_eq!((p.modes.flags2, p.driven.block.flags2), (left, left));
+        }
+    }
+
+    /// A unit taken brings its own second word, whose blend bits its activation's flush clears
+    /// (`0x6ee878` -> `0x6ed7f3`).
+    #[test]
+    fn the_activation_clears_the_taken_units_blend_bits() {
+        let (mut world, _rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        let e = world.resource::<GuidIndex>().0[&VEHICLE];
+        world
+            .entity_mut(e)
+            .insert(crate::vehicle::MoveFlags2(STALE));
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        assert_eq!(world.resource::<Player>().move_flags2(), 0x20);
+    }
+
+    /// A monster move on our body off the mover flushes it (`0x73c90b`): its own second word loses
+    /// the blend bits before its queued events are acked, each ack carrying them cleared.
+    #[test]
+    fn a_move_on_our_body_off_the_mover_clears_its_blend_bits() {
+        let (mut world, rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world
+            .entity_mut(me)
+            .insert((Transform::default(), crate::net::SelfPlayer));
+        world.resource_mut::<Player>().modes.flags2 = STALE;
+        // Not off the mover: nothing of this runs.
+        {
+            let mut p = world.resource_mut::<Player>();
+            our_body_moved(&mut p, Default::default(), 1000, None::<fn(&mut _)>);
+            assert_eq!(p.modes.flags2, STALE);
+        }
+        world.resource_mut::<Player>().server_riding = true;
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        rx.try_iter().count();
+        {
+            let mut p = world.resource_mut::<Player>();
+            for counter in [3, 4] {
+                p.body_queue
+                    .enqueue(queued_mode(counter, MoveMode::FeatherFall, STALE));
+            }
+            let seed = benilla_movement::block::MoveBlock {
+                flags2: STALE,
+                ..Default::default()
+            };
+            let end = our_body_moved(&mut p, seed, 1000, None::<fn(&mut _)>);
+            assert_eq!(end, None);
+            assert_eq!(p.body_block.map(|b| b.flags2), Some(0x20));
+            assert_eq!(p.own_modes.map(|m| m.flags2), Some(0x20));
+        }
+        body_acks_before_the_return(&mut world, ME);
+        assert_eq!(words(&rx), [(3, 0x20), (4, 0x20)]);
     }
 
     /// A server's event queued on the outgoing mover runs in the flush: applied to the block and

@@ -1,7 +1,7 @@
 //! Footsteps: ground texture → `GroundEffectTexture.TerrainType` → `TerrainType.SoundID`, joined
 //! with `CreatureSoundData.FootstepID` in `FootstepTerrainLookup` to a dry and a splash
 //! `SoundEntries` kit. `TerrainType.dbc` is `ID`, `Desc`, `FootstepSprayRun`, `FootstepSprayWalk`,
-//! `SoundID`, `Flags`: 11 rows, `SoundID` 1 to 9 (DustyGrass shares Grass's 6) and 0 for None.
+//! `SoundID`, `Flags`: 12 rows, `SoundID` 1 to 9 (DustyGrass shares Grass's 6) and 0 for None.
 //!
 //! Class 7 is the character class (its rows are the `CharacterMediumLarge*` kits), reached through
 //! the display's sound data, never a code default. Class 0 means no footsteps: the reference bails
@@ -24,6 +24,9 @@ pub struct FootstepCatalog {
     terrain_sound: HashMap<u32, u32>,
     /// `TerrainType` id → its `Flags`; bit 0, the footprint bit, is set on Snow (3) and Sand (7).
     terrain_flags: HashMap<u32, u32>,
+    /// `TerrainType` id → its `FootstepSprayRun` and `FootstepSprayWalk`, `SpellVisualEffectName`
+    /// ids, 0 for none; Snow (3) alone names any.
+    terrain_spray: HashMap<u32, (u32, u32)>,
     /// `(CreatureFootstepID, TerrainSoundID)` → `(dry kit, splash kit)`.
     lookup: HashMap<(u32, u32), (u32, u32)>,
 }
@@ -59,6 +62,27 @@ impl FootstepCatalog {
         self.terrain_flags
             .get(&terrain)
             .is_some_and(|flags| flags & 1 != 0)
+    }
+
+    /// Terrains with nothing but their `(id, FootstepSprayRun, FootstepSprayWalk)`, for tests.
+    pub fn from_sprays(rows: impl IntoIterator<Item = (u32, u32, u32)>) -> Self {
+        Self {
+            effect_terrain: HashMap::new(),
+            terrain_sound: HashMap::new(),
+            terrain_flags: HashMap::new(),
+            terrain_spray: rows
+                .into_iter()
+                .map(|(t, run, walk)| (t, (run, walk)))
+                .collect(),
+            lookup: HashMap::new(),
+        }
+    }
+
+    /// The effect a step throws up on a terrain, a `SpellVisualEffectName` id: the row's
+    /// `FootstepSprayWalk` for a walk (`+0xc`), else its `FootstepSprayRun` (`+0x8`).
+    pub fn terrain_spray(&self, terrain: u32, walking: bool) -> Option<u32> {
+        let &(run, walk) = self.terrain_spray.get(&terrain)?;
+        Some(if walking { walk } else { run }).filter(|&id| id != 0)
     }
 
     /// The `TerrainType` id under a ground-effect layer, the chain's first hop.
@@ -131,12 +155,16 @@ pub fn load_footstep_catalog(chain: &mut Chain) -> Result<FootstepCatalog> {
     let rs = parse(&bytes, terrain_type_schema(), "TerrainType")?;
     let mut terrain_sound = HashMap::with_capacity(rs.records().len());
     let mut terrain_flags = HashMap::with_capacity(rs.records().len());
+    let mut terrain_spray = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
         if let (Some(id), Some(class)) = (u32_at(r, 0), u32_at(r, 4)) {
             terrain_sound.insert(id, class);
         }
         if let (Some(id), Some(flags)) = (u32_at(r, 0), u32_at(r, 5)) {
             terrain_flags.insert(id, flags);
+        }
+        if let (Some(id), Some(run), Some(walk)) = (u32_at(r, 0), u32_at(r, 2), u32_at(r, 3)) {
+            terrain_spray.insert(id, (run, walk));
         }
     }
 
@@ -163,6 +191,7 @@ pub fn load_footstep_catalog(chain: &mut Chain) -> Result<FootstepCatalog> {
         effect_terrain,
         terrain_sound,
         terrain_flags,
+        terrain_spray,
         lookup,
     })
 }
@@ -232,6 +261,25 @@ mod tests {
         // No ground-effect layer, or an unknown class, is silent.
         assert_eq!(cat.resolve(7, None), None);
         assert_eq!(cat.resolve(9999, None), None);
+    }
+
+    /// The sprays on 12340 data: Snow's two, and no other terrain's.
+    #[test]
+    fn only_snow_names_a_spray_on_real_data() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_footstep_catalog(&mut chain).expect("load footstep catalog");
+        assert_eq!(cat.terrain_spray.len(), 12);
+        for &terrain in cat.terrain_spray.keys() {
+            let sprays = [false, true].map(|walking| cat.terrain_spray(terrain, walking));
+            let want = if terrain == 3 {
+                [Some(11), Some(12)]
+            } else {
+                [None, None]
+            };
+            assert_eq!(sprays, want, "{terrain}");
+        }
+        assert_eq!(cat.terrain_spray(9999, true), None);
     }
 
     /// The footprint bit on 12340 data, Snow and Sand only, and the six `FootprintTextures` rows.

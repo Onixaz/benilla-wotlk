@@ -219,7 +219,6 @@ pub(super) fn sync_dressup_booth(
                     mats.pane_batch(&mut booth_light.pane, &b.material, &b.twins, &b.loops);
                 BoothBillboardSpec {
                     sort: b.sort,
-                    origin: b.origin,
                     attached: b.attached,
                     mesh: b.mesh.clone(),
                     material,

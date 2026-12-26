@@ -83,7 +83,7 @@ pub struct CensusReport {
     /// `"unrestricted"`, or the number of window sub-frusta. `None` with [`CensusReport::room`].
     pub windows: Option<String>,
     /// The eye the portal authority computed [`Self::room`], [`Self::windows`] and the PVS from,
-    /// the last propagated camera transform; after a teleport it lags the drawn eye.
+    /// the last camera place; after a teleport it lags the drawn eye.
     pub pvs_eye: Option<Vec3>,
     /// The backdrop: `"dome"` for the `Light.dbc` gradient alone, else the drawn sky models and
     /// their weights (whose batches carry no [`ModelPart`], so no other count sees them); `None`

@@ -69,9 +69,9 @@ pub(crate) struct BindChecks<'w, 's> {
     /// The party slots and raid roster as the frame began; a harness without them has no group.
     roster: Option<Res<'w, super::group_relation::GroupRoster>>,
     names: Option<Res<'w, crate::names::NameCache>>,
-    /// The range leg's positions: the pose the hover picks against, as last frame propagated it,
+    /// The range leg's positions: the pose the hover picks against, as last frame drew it,
     /// so the VM feed, the cursor and both binds read one pose. Never the camera's, which
-    /// `publish_camera_pose` rewrites mid-frame.
+    /// `set_world_camera` rewrites mid-frame.
     poses: Query<'w, 's, &'static GlobalTransform, Without<benilla_world::view::WorldCamera>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Res<'w, super::SpellModifiers>,
@@ -606,6 +606,31 @@ fn click_unit_step(
         return;
     }
     bind_target_unit(&mut ladder, &checks, entity, guid);
+    ladder.press.defer(&mut ui);
+}
+
+/// [`click_unit_in_world`] for a GameObject or corpse (`0x80bc80`); other kinds are left alone.
+pub(crate) fn click_object_in_world(world: &mut World, entity: Entity) {
+    crate::script_calls::press_step(world, click_object_step, entity);
+}
+
+fn click_object_step(
+    In(entity): In<Entity>,
+    kinds: Query<(&crate::net::Guid, &crate::net::NetEntity)>,
+    checks: BindChecks,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ladder: crate::spell::CastLadder,
+) {
+    let Ok((guid, net)) = kinds.get(entity) else {
+        return;
+    };
+    match net.kind {
+        benilla_protocol::EntityKind::GameObject => world::bind_target_object(&mut ladder, guid.0),
+        benilla_protocol::EntityKind::Corpse => {
+            corpse::bind_target_corpse(&mut ladder, &checks, entity, guid.0);
+        }
+        _ => return,
+    }
     ladder.press.defer(&mut ui);
 }
 
@@ -1857,5 +1882,23 @@ mod tests {
         t.enter(3365, commit, 0x0800);
         assert!(t.wants(TargetingWants::GameObject));
         assert!(!t.wants(TargetingWants::Item));
+    }
+
+    /// The right press stops the cursor and signals inside its step, before any later system.
+    #[test]
+    fn the_right_press_signals_the_stop_inside_its_step() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["CURRENT_SPELL_CAST_CHANGED"],
+            "SpellIsTargeting()",
+        );
+        rig.world().resource_mut::<SpellTargeting>().enter(
+            HEAL,
+            super::super::cast_send::CastCommit::Spell,
+            0x2,
+        );
+        let heard = rig.frame(cancel_targeting_on_right_press);
+        assert!(!heard.is_empty(), "the stop signals");
+        assert!(heard.iter().all(|l| l.ends_with(" 1")), "{heard:?}");
+        assert!(!rig.world().resource::<SpellTargeting>().active());
     }
 }

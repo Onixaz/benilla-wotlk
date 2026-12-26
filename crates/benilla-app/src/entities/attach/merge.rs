@@ -239,6 +239,25 @@ pub(in crate::entities) fn group_part(
     part
 }
 
+/// Splits a WMO's groups of parts so that each draws one group of the WMO, the grain its culls
+/// judge (`0x79a160`); `rooms` is each part's.
+pub(in crate::entities) fn split_rooms(groups: Vec<BodyGroup>, rooms: &[u16]) -> Vec<BodyGroup> {
+    let mut out: Vec<BodyGroup> = Vec::with_capacity(groups.len());
+    for g in groups {
+        let from = out.len();
+        for m in g.members {
+            let room = rooms.get(m as usize);
+            let same = |o: &&mut BodyGroup| rooms.get(o.first() as usize) == room;
+            match out[from..].iter_mut().find(same) {
+                Some(o) => o.members.push(m),
+                None => out.push(BodyGroup { members: vec![m] }),
+            }
+        }
+    }
+    out.sort_by_key(BodyGroup::first);
+    out
+}
+
 /// Whether every member resolves the same materials at dress time: a character slot with no
 /// look falls back to each batch's own materials, which the key does not compare.
 pub(in crate::entities) fn same_materials(
@@ -295,6 +314,19 @@ mod tests {
             weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
             ..Default::default()
         }
+    }
+
+    /// Batches of two WMO groups under one material split by group, for the culls judge a group.
+    #[test]
+    fn a_wmos_merged_batches_split_by_their_group() {
+        let group = |members: &[u32]| BodyGroup {
+            members: members.to_vec(),
+        };
+        let rooms = [0, 1, 0, 1, 2];
+        assert_eq!(
+            split_rooms(vec![group(&[0, 1, 2]), group(&[3, 4])], &rooms),
+            [group(&[0, 2]), group(&[1]), group(&[3]), group(&[4])]
+        );
     }
 
     #[test]

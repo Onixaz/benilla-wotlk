@@ -266,6 +266,41 @@ fn hit_rect_insets_default_to_zero() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// The wheel walk asks each wheel frame under the pointer from the top down and stops at the first
+/// whose `OnMouseWheel` runs (`0x494915`, `0x48fdb0`): never an ancestor that does not lie under
+/// the pointer, and never a frame out of the wheel list.
+#[test]
+fn a_wheel_notch_passes_a_scriptless_frame_to_the_next_one_under_the_pointer() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        ran = ""
+        function box(name, parent, strata, x)
+            local f = CreateFrame("Frame", name, parent)
+            f:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", x, 0) f:SetWidth(100) f:SetHeight(100)
+            f:SetFrameStrata(strata)
+            f:EnableMouseWheel(true)
+            return f
+        end
+        function log(self) ran = ran .. self:GetName() end
+        box("Below", nil, "LOW", 0):SetScript("OnMouseWheel", log)
+        box("Owner", nil, "MEDIUM", 300):SetScript("OnMouseWheel", log)
+        box("Child", Owner, "HIGH", 0)
+        local off = box("Off", nil, "HIGH", 0)
+        off:SetScript("OnMouseWheel", log) off:EnableMouseWheel(false)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert!(!s.mouse_wheel(50.0, 50.0, 1.0), "no world frame took it");
+    assert_eq!(s.eval::<String>("return ran").unwrap(), "Below");
+    s.run(r#"ran = "" Child:SetScript("OnMouseWheel", log)"#)
+        .unwrap();
+    s.mouse_wheel(50.0, 50.0, 1.0);
+    assert_eq!(s.eval::<String>("return ran").unwrap(), "Child");
+}
+
 #[test]
 fn the_mouse_wheel_flag_round_trips_and_the_scrolling_kinds_are_born_enabled() {
     let s = script();

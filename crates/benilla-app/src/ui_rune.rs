@@ -8,11 +8,10 @@ use bevy::prelude::*;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_formats::SpellRuneCostCatalog;
 use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
-use benilla_ui::script::{RuneEvent, RuneRegen, RuneState, ScriptValue};
+use benilla_ui::script::{RuneChange, RuneEvent, RuneRegen, RuneState, ScriptValue};
 
 use crate::net::{NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
 use crate::ui_action::Spells;
-use crate::ui_script::live::UiEvents;
 
 /// `castFlags` the start and go handlers require before predicting runes (`0x806742`,
 /// `0x806766`): the caster's power left, and the rune block.
@@ -99,129 +98,140 @@ fn load_rune_costs(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
 }
 
-/// The rune packets and our casts' rune blocks, applied as each handler runs, their events fired
-/// once it returns: `SMSG_CONVERT_RUNE` (`0x5ee020`), `SMSG_RESYNC_RUNES` (`0x5ee440`),
+/// The rune packets and our casts' rune blocks, each slot's event fired at its write
+/// ([`run_change`]): `SMSG_CONVERT_RUNE` (`0x5ee020`), `SMSG_RESYNC_RUNES` (`0x5ee440`),
 /// `SMSG_ADD_RUNE_POWER` (`0x5ee520`), and our own rune spell's start or go (`0x8068c0`-`0x8068f6`,
 /// `0x80e6ad`-`0x80e712`); a start predicts only while our `UNIT_FIELD_FLAGS_2 & 0x100` is clear
 /// (`0x8068a1`-`0x8068b3`).
-#[allow(clippy::too_many_arguments)] // a Bevy system's full input set
-fn on_rune_packet(
-    In(ev): In<SessionEvent>,
-    mut runes: ResMut<Runes>,
-    self_guid: Res<SelfGuid>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    spells: Option<Res<Spells>>,
-    clock: Res<crate::ui_script::UiClock>,
-    mut ui: ResMut<UiEvents>,
-) {
-    let me = self_q.iter().next();
-    // The rates off our object; without it a rune's recharge time stays as it was (`0x5ee163`).
-    let regen = me.map(|m| regen_of(&m.0));
-    // The milliseconds of this frame's `GetTime`, the clock the reference stamps runes on.
-    let now_ms = (clock.ui_now * 1000.0) as u32;
-    let state = &mut runes.state;
-    let events = match ev {
-        SessionEvent::ConvertRune(c) => state.convert(c.rune, c.kind),
-        SessionEvent::ResyncRunes(r) => state.resync(r.count, &r.runes, now_ms, regen.as_ref()),
-        SessionEvent::AddRunePower { mask } => state.add_power(mask, now_ms, regen.as_ref()),
+fn on_rune_packet(In(ev): In<SessionEvent>, world: &mut World) {
+    use crate::net::handlers::step;
+    let Some((now_ms, regen)) = step(world, clock_and_rates, ()) else {
+        return;
+    };
+    let change = match ev {
+        SessionEvent::ConvertRune(c) => Some(RuneChange::convert(c.rune, c.kind)),
+        SessionEvent::ResyncRunes(r) => Some(RuneChange::resync(r.count, r.runes, now_ms, regen)),
+        SessionEvent::AddRunePower { mask } => Some(RuneChange::add_power(mask, now_ms, regen)),
         SessionEvent::CastRunes {
             caster,
             spell_id,
             cast_flags,
-            runes: wire,
             start,
+            runes: wire,
         } => {
-            let held =
-                me.filter(|m| !(start && m.0.unit_flags2() & UNIT_FLAG2_NO_POWER_PREDICT != 0));
-            let ours = held.is_some() && Some(caster) == self_guid.0;
-            let flagged = cast_flags & CAST_FLAG_POWER_LEFT_SELF != 0
-                && cast_flags & CAST_FLAG_RUNE_LIST != 0;
-            let rune_spell = spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(spell_id))
-                .is_some_and(|d| d.power_type == POWER_RUNE);
-            if !(ours && flagged && rune_spell) {
-                return;
-            }
-            // `ours` holds our object, so its rates are there.
-            let Some(regen) = regen.as_ref() else {
-                return;
-            };
-            state.set_predicted(
-                u32::from(wire.before),
-                u32::from(wire.after),
-                Some(&wire.progress),
-                now_ms,
-                regen,
-            )
+            let ours = step(world, predicts, (caster, spell_id, cast_flags, start));
+            // A predicting cast is ours, so its rates are there.
+            regen.filter(|_| ours == Some(true)).map(|regen| {
+                RuneChange::predict(
+                    u32::from(wire.before),
+                    u32::from(wire.after),
+                    Some(&wire.progress),
+                    now_ms,
+                    regen,
+                )
+            })
         }
-        _ => return,
+        _ => None,
     };
-    if !events.is_empty() {
-        runes.epoch = runes.epoch.wrapping_add(1);
+    if let Some(change) = change {
+        run_change(world, change);
     }
-    fire(&mut ui, events);
+}
+
+/// The milliseconds of this frame's `GetTime`, the clock the reference stamps runes on, and the
+/// rates off our object; without it a rune's recharge time stays as it was (`0x5ee163`).
+fn clock_and_rates(
+    self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    clock: Res<crate::ui_script::UiClock>,
+) -> (u32, Option<RuneRegen>) {
+    let regen = self_q.iter().next().map(|me| regen_of(&me.0));
+    ((clock.ui_now * 1000.0) as u32, regen)
+}
+
+/// Whether `caster`'s start or go of `spell_id` predicts our runes.
+fn predicts(
+    In((caster, spell_id, cast_flags, start)): In<(u64, u32, u32, bool)>,
+    self_guid: Res<SelfGuid>,
+    self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    spells: Option<Res<Spells>>,
+) -> bool {
+    let ours = self_guid.0 == Some(caster)
+        && self_q
+            .iter()
+            .next()
+            .is_some_and(|m| !start || m.0.unit_flags2() & UNIT_FLAG2_NO_POWER_PREDICT == 0);
+    let flagged =
+        cast_flags & CAST_FLAG_POWER_LEFT_SELF != 0 && cast_flags & CAST_FLAG_RUNE_LIST != 0;
+    let rune_spell = spells
+        .as_deref()
+        .and_then(|s| s.catalog.get(spell_id))
+        .is_some_and(|d| d.power_type == POWER_RUNE);
+    ours && flagged && rune_spell
 }
 
 /// The regen tick, which the player's power regen runs for the active player, alive
 /// (`0x728a2f`-`0x728a33`) with `UNIT_FIELD_FLAGS_2 & 0x800` (`0x728a45`-`0x728a4b`), while its
-/// display power is runic power (`0x728aa1`). A rune coming ready fires from the tick, as the
-/// reference's update signals it.
+/// display power is runic power (`0x728aa1`). A rune coming ready fires from the tick, at its
+/// slot's write ([`run_change`]).
 pub(crate) fn tick_runes(world: &mut World) {
-    crate::script_calls::raising_step(world, tick_runes_body);
+    if let Some(change) =
+        crate::script_calls::step_ran(world.run_system_cached(due_runes)).flatten()
+    {
+        run_change(world, change);
+    }
 }
 
-/// [`tick_runes`]'s body: what it raises fires as the step returns.
-fn tick_runes_body(
-    mut runes: ResMut<Runes>,
+/// The change a tick owes; a quiet tick leaves the table unmarked.
+fn due_runes(
+    runes: Res<Runes>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     clock: Res<crate::ui_script::UiClock>,
-    mut ui: ResMut<UiEvents>,
-) {
-    let Some(me) = self_q.iter().next().filter(|me| {
+) -> Option<RuneChange> {
+    let me = self_q.iter().next().filter(|me| {
         !me.0.is_dead_or_ghost()
             && me.0.unit_flags2() & UNIT_FLAG2_REGENERATE_POWER != 0
             && me.0.unit_power_type() == POWER_RUNIC_POWER
-    }) else {
-        return;
-    };
+    })?;
     let now_ms = (clock.ui_now * 1000.0) as u32;
-    // A quiet tick leaves the table unmarked.
-    let events = runes
-        .bypass_change_detection()
-        .state
-        .tick(now_ms, &regen_of(&me.0));
-    if events.is_empty() {
-        return;
-    }
-    runes.set_changed();
-    runes.epoch = runes.epoch.wrapping_add(1);
-    fire(&mut ui, events);
+    runes.state.due(now_ms, &regen_of(&me.0))
 }
 
-/// Queue a rune change's events in the reference's order.
-fn fire(ui: &mut UiEvents, events: Vec<RuneEvent>) {
-    for event in events {
-        match event {
-            RuneEvent::Power { rune, usable } => ui.fire(
+/// Run `change` with the `World` lent at each event: a slot's listeners run before the next slot
+/// is written (`0x5ee240`, `0x5ee440`, `0x5ee520`), and the usable update after the last
+/// (`0x5ee047`, `0x5ee3c2`).
+fn run_change(world: &mut World, mut change: RuneChange) {
+    loop {
+        let Some(mut runes) = world.get_resource_mut::<Runes>() else {
+            return;
+        };
+        let Some(event) = change.step(&mut runes.state) else {
+            return;
+        };
+        runes.epoch = runes.epoch.wrapping_add(1);
+        let (name, args) = match event {
+            RuneEvent::Power { rune, usable } => (
                 "RUNE_POWER_UPDATE",
                 vec![ScriptValue::Int(i64::from(rune)), ScriptValue::Bool(usable)],
             ),
             RuneEvent::Type { rune } => {
-                ui.fire("RUNE_TYPE_UPDATE", vec![ScriptValue::Int(i64::from(rune))])
+                ("RUNE_TYPE_UPDATE", vec![ScriptValue::Int(i64::from(rune))])
             }
-            RuneEvent::ActionBarCooldown => ui.fire("ACTIONBAR_UPDATE_COOLDOWN", vec![]),
-            // The usable update (`0x5ee047`, `0x5ee3c2`).
-            RuneEvent::Usable => ui.world(crate::ui_action::usable_cache::step(
-                crate::ui_action::usable_cache::Pass::Full,
-            )),
-        }
+            RuneEvent::ActionBarCooldown => ("ACTIONBAR_UPDATE_COOLDOWN", vec![]),
+            RuneEvent::Usable => {
+                use crate::ui_action::usable_cache;
+                usable_cache::step(usable_cache::Pass::Full)(world);
+                crate::ui_script::live::fire_handler_events(world);
+                continue;
+            }
+        };
+        crate::ui_script::safe_world::raise(world, name, args);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_script::live::UiEvents;
     use benilla_protocol::field::{
         FIELD_PLAYER_RUNE_REGEN_1, FIELD_UNIT_BYTES_0, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH,
         FIELD_UNIT_MAXHEALTH,
@@ -316,5 +326,61 @@ mod tests {
                 "start {start} flags2 {flags2:#x}: ready {ready:#x}"
             );
         }
+    }
+
+    use crate::script_calls::raise_step_tests::RaiseRig;
+
+    /// Our death knight at 20 s with `ready` runes, the rest spent at 1 ms and due at 10 s.
+    fn rig(ready: u32, reads: &str) -> RaiseRig {
+        let mut rig = RaiseRig::new(&["RUNE_POWER_UPDATE", "RUNE_TYPE_UPDATE"], reads);
+        rig.fields(&[
+            (FIELD_UNIT_BYTES_0, u32::from(POWER_RUNIC_POWER) << 24),
+            (FIELD_UNIT_FLAGS_2, UNIT_FLAG2_REGENERATE_POWER),
+        ]);
+        let regen: Vec<_> = (0..4)
+            .map(|k| (FIELD_PLAYER_RUNE_REGEN_1 + k, 0.1f32.to_bits()))
+            .collect();
+        rig.fields(&regen);
+        let world = rig.world();
+        world.resource_mut::<Runes>().state.set_predicted(
+            0xff,
+            ready,
+            None,
+            1,
+            &[0.1; benilla_ui::script::RUNE_KINDS],
+        );
+        world.insert_resource(crate::ui_script::UiClock { ui_now: 20.0 });
+        rig
+    }
+
+    /// The tick writes and signals a rune at a time (`0x5ee240`): with two due, the first one's
+    /// listener reads the second still recharging, before any later system runs.
+    #[test]
+    fn a_rune_coming_ready_signals_before_the_next_one_is_written() {
+        let mut rig = rig(0xfc, "(...), (select(3, GetRuneCooldown(2)))");
+        assert_eq!(
+            rig.frame(tick_runes),
+            ["RUNE_POWER_UPDATE 1 false 1", "RUNE_POWER_UPDATE 2 true 1"]
+        );
+        assert!(rig.frame(tick_runes).is_empty(), "each comes ready once");
+    }
+
+    /// `SMSG_RESYNC_RUNES` signals each rune before the next one's kind is set (`0x5ee440`).
+    #[test]
+    fn a_resync_signals_each_rune_before_the_next_is_set() {
+        let mut rig = rig(0xff, "(...), GetRuneType(1), GetRuneType(2)");
+        crate::net::handlers::dispatch(
+            rig.world(),
+            vec![SessionEvent::ResyncRunes(
+                benilla_protocol::messages::ResyncRunes {
+                    count: 2,
+                    runes: vec![(3, 0), (3, 0)],
+                },
+            )],
+        );
+        assert_eq!(
+            rig.heard(),
+            ["RUNE_POWER_UPDATE 1 4 1 1", "RUNE_POWER_UPDATE 2 4 4 1"]
+        );
     }
 }

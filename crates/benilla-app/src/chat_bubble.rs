@@ -6,9 +6,12 @@
 //!   overhead name, [`BubblesActive`]), and the local player is within 25 yd (3-D). Self is not
 //!   excluded. A new line replaces the old bubble, never queues.
 //! - Removal: the plate's bind (`0x725739`) and the unit's disable (`0x7350ee`) drop the bubble.
-//! - Anchor: unit z + height × model scale + 0.7, bottom-seated, growing upward. The height is the
-//!   Stand sequence box's Z extent from the model header, not the posed attachment the overhead
-//!   name reads, latched once per chat line.
+//! - Anchor: unit z + height + 0.7, bottom-seated, growing upward. The height is the posed overhead
+//!   attachment's over the model. The world step takes the point (`0x56c6f5`-`0x56c775`) and every
+//!   render projects it as it stands (`0x56c3b5`).
+//! - Shown while the interface is, else hidden with its time and fade running on (`0x56c559`).
+//! - Fade: in while the last render drew the speaker (`0x56c5ca`) and it is within 25 yd
+//!   (`0x56c5e9`), else out.
 //! - Stacking: the live list sits in show-time order, oldest at the head (`0x56cde0`), and takes
 //!   frame levels 2, 3, 4… from the head (`0x56d215`), so the newest speaker's card stacks on top.
 //!
@@ -17,9 +20,6 @@
 //!
 //! Deviation: sizes ride the plates' damped diagonal basis ([`plate_basis`]), not the unbounded
 //! reference law, so bubble text and plate text keep one em at every window size.
-//!
-//! Not built: the reference also fades a bubble whose speaker's model data is not resident or whose
-//! scene-entity flag is clear; only distance is re-tested here.
 
 use std::collections::HashMap;
 
@@ -30,11 +30,13 @@ use benilla_ui::layout::Rect as GxRect;
 use benilla_ui::script::{inset_atlas_bleed, pieces, Backdrop, Insets};
 use benilla_ui::script::{JustifyH, JustifyV, Outline};
 
-use crate::entities::StandBoxHeight;
-use crate::net::{Embodied, Guid, NetEntity, SelfGuid};
+use crate::entities::mount::MountChild;
+use crate::entities::{AttachPoints, VisualAttached, ATTACH_OVERHEAD, ATTACH_OVERHEAD_MOUNTED};
+use crate::net::{Guid, NetEntity, SelfGuid, SelfPlayer};
 use crate::ui_chat::{default_color, ChatEventKind};
 use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
 use crate::ui_text::{layout_text_quads, measure_text, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::vehicle::{Passenger, UnitPlaces};
 use crate::vplates::{device_snap, gx_px, plate_basis, text_px, VPlates};
 use benilla_assets::{AssetSet, WorldAssets};
 use benilla_world::view::WorldCamera;
@@ -62,7 +64,7 @@ const BG_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Background";
 const EDGE_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Backdrop";
 const TAIL_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Tail";
 
-/// The 0.7 yd lift over the anchor height.
+/// The 0.7 yd lift over the anchor height (`0x56c769`).
 const LIFT: f32 = 0.7;
 /// The spawn and per-frame range gate, 25 yd squared (`[0xa104b0]`, read at `0x7200ce` and in the
 /// per-frame update at `0x56c5e9`).
@@ -237,7 +239,8 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     {
         return refuse("v-plate-on-speaker");
     }
-    let mut me = world.query_filtered::<&Transform, (With<Embodied>, crate::portrait::NotBooth)>();
+    let mut me =
+        world.query_filtered::<&Transform, (With<SelfPlayer>, crate::portrait::NotBooth)>();
     let Ok(self_tf) = me.single(world).copied() else {
         return refuse("no-local-player");
     };
@@ -249,9 +252,6 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
         .get_resource::<SelfGuid>()
         .is_some_and(|s| s.0 == Some(sender_guid));
     let c = default_color(kind);
-    // The one-time height query (scaled by `[unit+0x90]`). A model with no bounds reads 0 and the
-    // bubble sits 0.7 above the feet, as in the reference.
-    let lift = world.get::<StandBoxHeight>(entity).map_or(0.0, |h| h.0) * tf.scale.y;
     let now = world.get_resource::<Time>().map_or(0.0, Time::elapsed_secs);
     let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() else {
         return;
@@ -271,9 +271,12 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
             ],
             born: now,
             duration: duration_secs(words, is_self),
-            lift,
+            point: None,
+            shown: true,
+            drawn: None,
             alpha: 0.0,
             relink: true,
+            seat: None,
         },
     );
 }
@@ -288,13 +291,21 @@ struct Bubble {
     born: f32,
     /// The steady window after the fade-in ([`duration_secs`]).
     duration: f32,
-    /// Stand-box height × model scale, latched at spawn as the reference does (`bubble+0x354`).
-    lift: f32,
+    /// Its world point as the last world step stored it (`0x56c74a`, `0x56c75c`, `0x56c775`);
+    /// `None` until one finds the model loaded, and no render seats the bubble before (`[+0x2dc]`).
+    point: Option<Vec3>,
+    /// Whether the last world step showed its frame (`0x56c564`) or hid it (`0x56c56b`).
+    shown: bool,
+    /// Whether the last render that drew a world drew the speaker; `None` before the first read.
+    drawn: Option<bool>,
     /// Fade alpha 0..1, ramped toward the eligibility verdict.
     alpha: f32,
     /// The creation's relink flag (`0x56c981`, bit `0x8`): the world step re-inserts it in sorted
     /// order once (`0x56d199`-`0x56d1b1`).
     relink: bool,
+    /// Where the last render put it, from the world frame's bottom left corner, y up, in window
+    /// diagonals, as its anchor holds it (`0x56c4bb`); `None` until one has.
+    seat: Option<Vec2>,
 }
 
 /// The live bubbles by speaker guid, at most one per unit, and the world step's frame-level order.
@@ -352,23 +363,43 @@ fn load_bubble_art(
     });
 }
 
+/// A speaker at the world step: its body's frame, whether its model is loaded, whether it is mounted
+/// and whether it rides a vehicle.
+type Speaker = (
+    Entity,
+    &'static Guid,
+    &'static GlobalTransform,
+    Has<VisualAttached>,
+    Has<MountChild>,
+    Has<Passenger>,
+);
+
 /// The chat bubbles' world step (`0x4fa057` -> `0x56d050`), in the world frame's work after its
-/// `OnUpdate`: ramp each bubble's fade against its lifetime and the 25 yd re-test, drop the dead
-/// ones, publish [`BubblesActive`], and re-insert the relinked bubbles when the camera moved or
-/// one is new (`0x56d071`-`0x56d1b1`).
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
+/// `OnUpdate`: show or hide each bubble with the interface, ramp its fade against its lifetime, the
+/// speaker's last draw and the 25 yd re-test, take its point, drop the dead ones, publish
+/// [`BubblesActive`], and re-insert the relinked bubbles when the camera moved or one is new
+/// (`0x56d071`-`0x56d1b1`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
 fn update_bubbles(
     mut bubbles: ResMut<Bubbles>,
     mut active: ResMut<BubblesActive>,
     vplates: Res<VPlates>,
-    units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
-    self_q: Query<&Transform, (With<Embodied>, crate::portrait::NotBooth)>,
-    camera: Query<&Transform, With<WorldCamera>>,
+    units: Query<Speaker, (With<NetEntity>, crate::portrait::NotBooth)>,
+    self_q: Query<Entity, (With<SelfPlayer>, crate::portrait::NotBooth)>,
+    camera: Query<(&Transform, Option<&Camera>), With<WorldCamera>>,
+    attach: AttachPoints,
+    places: UnitPlaces,
+    scene: benilla_world::scene_draw::SceneShown,
+    world_ui: Res<crate::ui_script::WorldUiShown>,
     time: Res<Time>,
 ) {
     // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
     // world step counts as a move (the stored flag starts clear).
-    let cam_pos = camera.single().ok().map(|t| t.translation);
+    let camera = camera.single().ok();
+    let cam_pos = camera.map(|(t, _)| t.translation);
+    // Whether the last render drew a world: one that did not (`0x4f8f0d`, `0x4f8f1e`) ran no cull,
+    // and each speaker's verdict stands.
+    let culled = camera.is_none_or(|(_, c)| c.is_none_or(|c| c.is_active));
     let cam_moved = match cam_pos {
         Some(p) => {
             let moved = !bubbles.seen_camera || bubbles.last_camera != Some(p);
@@ -385,17 +416,24 @@ fn update_bubbles(
     active.0.clear();
     let now = time.elapsed_secs();
     let step = time.delta_secs() / FADE_SECS;
-    let self_tf = self_q.single().ok();
+    let me = self_q.single().ok().and_then(|e| places.position(e));
+    // `[0xac80a8]`, on until a script turns it off.
+    let ui_shown = world_ui.0;
     // The typed sender lookup, a linear scan of the small streamed set.
-    let find = |guid: u64| units.iter().find(|(_, g, _)| g.0 == guid);
+    let find = |guid: u64| units.iter().find(|u| u.1 .0 == guid);
     if bubbles.live.is_empty() {
         bubbles.order.clear();
         return;
     }
     let mut dead = Vec::new();
     for (guid, b) in bubbles.live.iter_mut() {
-        let Some((entity, _, tf)) = find(*guid) else {
+        let Some((entity, _, body, loaded, mounted, riding)) = find(*guid) else {
             dead.push(*guid); // the speaker despawned, and its bubble with it
+            continue;
+        };
+        // With no player of ours the bubble goes (`0x56c506`).
+        let Some(me) = me else {
+            dead.push(*guid);
             continue;
         };
         // The plate's bind removes the unit's bubble (`0x72572e`-`0x725742`); a plated speaker is
@@ -403,6 +441,22 @@ fn update_bubbles(
         if vplates.0.contains(&entity) {
             dead.push(*guid);
             continue;
+        }
+        // A model still loading holds the bubble as it is, its point and its time (`0x56c546`).
+        if !loaded {
+            active.0.insert(entity);
+            continue;
+        }
+        b.shown = ui_shown;
+        // The speaker's position (`0x56c59a`), a passenger's through its enter and exit (`0x56c588`).
+        let Some(at) = places.shown(entity) else {
+            continue;
+        };
+        // The speaker's place in the last scene cull (`0x56c5ca` -> `0x77f0b0`): set on every body
+        // (`0x792ecc`, `0x7930ee`, `0x7932db`) and cleared on a kept one (`0x79314a`, `0x793362`),
+        // by the frustum the world's rect fits.
+        if culled || b.drawn.is_none() {
+            b.drawn = Some(scene.kept(entity));
         }
         if now >= b.born + b.duration + FADE_SECS {
             // The permanent fade-out; at 0 the frame recycles (`0x56c6b3`-`0x56c6b5`).
@@ -412,15 +466,26 @@ fn update_bubbles(
                 continue;
             }
         } else {
-            // The 25 yd gate, re-tested every frame: out of range fades out, back in fades in.
-            let eligible = self_tf
-                .is_some_and(|s| (tf.translation - s.translation).length_squared() <= MAX_DIST_SQ);
+            // Undrawn (`0x56c5d4`) or not within 25 yd (`0x56c5f4`) fades out, both back fade in.
+            let near = (at - me).length_squared() < MAX_DIST_SQ;
+            let eligible = b.drawn == Some(true) && near;
             b.alpha = if eligible {
                 (b.alpha + step).min(1.0)
             } else {
                 (b.alpha - step).max(0.0)
             };
         }
+        // The posed attachment 18, 29 on a mount, over the model's own height, for a passenger its
+        // place on the seat (`0x56c6fa`-`0x56c744`).
+        let point = if mounted {
+            ATTACH_OVERHEAD_MOUNTED
+        } else {
+            ATTACH_OVERHEAD
+        };
+        let on_seat = (riding && !mounted).then(|| attach.root(entity));
+        let feet = on_seat.flatten().unwrap_or(body.translation());
+        let height = attach.point(entity, point, feet).y - feet.y;
+        b.point = Some(at + Vec3::Y * (height + LIFT));
         // The name stays suppressed while the bubble exists, faded or not (`+0xc3c` ≠ 0).
         active.0.insert(entity);
     }
@@ -469,13 +534,17 @@ fn insert_sorted(order: &mut Vec<u64>, live: &HashMap<u64, Bubble>, guid: u64) {
     order.insert(at, guid);
 }
 
-/// The bubbles' render step (`0x56c340` at the paint's render): project each live bubble's anchor
-/// through this frame's camera in its frame-level order and append its quads.
+/// The bubbles' render step (`0x56c340` at the paint's render): project each live bubble's stored
+/// point (`0x56c3b5`) through this frame's camera in its frame-level order and append its quads.
+/// With no world to draw the render returns ahead of the walk that seats them (`0x4f8f0d`,
+/// `0x4f8f1e`; `0x4f9248`), and one that projects behind the camera is not seated anew
+/// (`0x56c3c7`): each, a frame of the interface, draws where the last render put it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn draw_bubbles(
-    bubbles: Res<Bubbles>,
+    mut bubbles: ResMut<Bubbles>,
     units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
     camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
+    view: Res<benilla_world::camera_step::WorldViewRect>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
     art: Option<Res<BubbleArt>>,
@@ -501,25 +570,38 @@ fn draw_bubbles(
     let cam_tf = GlobalTransform::from(*cam_pose);
     let scale = window.single().map_or(1.0, Window::scale_factor);
     let trace = std::env::var("WOW_BUBBLE_TRACE").as_deref() == Ok("1");
-    for (rank, &guid) in bubbles.order.iter().enumerate() {
-        let Some(b) = bubbles.live.get(&guid) else {
+    let Some(rect) = view.on(cam) else {
+        return; // no window: nothing draws
+    };
+    let (window, corner) = (rect.window(), rect.corner());
+    let Bubbles { live, order, .. } = &mut *bubbles;
+    for (rank, &guid) in order.iter().enumerate() {
+        let Some(b) = live.get_mut(&guid) else {
             continue; // dropped since the world step
         };
-        if b.alpha <= 0.0 {
-            continue;
-        }
         let Some((entity, _, tf)) = find(guid) else {
             continue; // the speaker despawned since the world step
         };
-        // The anchor, from this frame's `Transform` and constants only. A seat behind the camera
-        // draws nothing and keeps its state.
-        let seat_world = tf.translation + Vec3::Y * (b.lift + LIFT);
-        let Ok(seat) = cam.world_to_viewport(&cam_tf, seat_world) else {
-            refuse("not-on-screen (behind the camera)", guid);
-            continue;
+        let Some(point) = b.point else {
+            continue; // no model yet, and no place (`0x56c37a`)
         };
-        let Some(viewport) = cam.logical_viewport_size() else {
-            refuse("no-viewport", guid);
+        // Off the world frame's rect it is seated all the same: `0x56c3c3` tests the projection's
+        // four side flags as one word, and no point is past all four sides. Behind the camera the
+        // projection leaves that word unwritten (`0x4f6db8`), a bug: here it is no new seat.
+        let at = rect.project(cam, &cam_tf, point);
+        if let Some(at) = at {
+            b.seat = Some((Vec2::new(at.x, window.y - at.y) - corner) / window.length());
+        }
+        // A hidden one is seated all the same (`0x56c37a` tests its place alone).
+        if b.alpha <= 0.0 || !b.shown {
+            continue;
+        }
+        let last = |seat: Vec2| {
+            let at = seat * window.length() + corner;
+            Vec2::new(at.x, window.y - at.y)
+        };
+        let Some(seat) = at.or(b.seat.map(last)) else {
+            refuse("never seated", guid);
             continue;
         };
         draw_bubble(
@@ -528,11 +610,11 @@ fn draw_bubbles(
             art,
             b,
             seat,
-            viewport,
+            window,
             scale,
             trace,
             entity,
-            seat_world,
+            point,
             tf.translation,
             cam_pose,
             level_z(rank),
@@ -673,9 +755,9 @@ fn draw_bubble(
             frame.min.x, frame.min.y, frame.max.x, frame.max.y, b.text
         );
     }
-    // The jitter decomposition (`WOW_MOVE_TRACE` tag `bub`): `anchor=` and `pos=` differ by a
-    // latched constant on Y only, so a wobble between them is a defect. Not the eprintln above,
-    // whose unbuffered writes would distort frame pacing.
+    // The jitter decomposition (`WOW_MOVE_TRACE` tag `bub`): `anchor=` and `pos=` differ by the
+    // step's height, on Y only for a loaded model off a vehicle, so a wobble across is a defect.
+    // Not the eprintln above, whose unbuffered writes would distort frame pacing.
     if benilla_assets::trace::enabled_for("bub") {
         let (cp, cf) = (cam_pose.translation, cam_pose.forward());
         benilla_assets::trace::line(
@@ -753,6 +835,9 @@ impl Plugin for ChatBubblePlugin {
             );
     }
 }
+
+#[cfg(test)]
+mod world_step_tests;
 
 #[cfg(test)]
 mod tests {
@@ -932,9 +1017,12 @@ mod tests {
             color: [0.0; 3],
             born,
             duration: 1.0,
-            lift: 0.0,
+            point: Some(Vec3::ZERO),
+            shown: true,
+            drawn: Some(true),
             alpha: 1.0,
             relink,
+            seat: None,
         }
     }
 
@@ -1013,6 +1101,7 @@ mod tests {
             },
             Guid(8),
             Transform::from_xyz(0.0, 0.0, 5.0),
+            VisualAttached,
         ));
         say(&mut app, 8);
         app.world_mut()
@@ -1052,10 +1141,14 @@ mod tests {
             .init_resource::<Bubbles>()
             .init_resource::<BubblesActive>()
             .init_resource::<VPlates>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
             .init_resource::<UiQuads>()
+            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::vehicle::VehicleTables>()
+            .init_resource::<Time<Real>>()
             .insert_resource(SelfGuid(Some(1)))
             .add_systems(Update, update_bubbles);
-        app.world_mut().spawn((Embodied, Transform::default()));
+        app.world_mut().spawn((SelfPlayer, Transform::default()));
         let speaker = app
             .world_mut()
             .spawn((
@@ -1066,6 +1159,7 @@ mod tests {
                 },
                 Guid(7),
                 Transform::from_xyz(5.0, 0.0, 0.0),
+                VisualAttached,
             ))
             .id();
         (app, speaker)

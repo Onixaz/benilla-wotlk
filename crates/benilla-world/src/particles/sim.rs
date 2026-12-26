@@ -211,7 +211,7 @@ fn drive_child(
             &mut child.gate_prev,
         );
         let free = child.pool.saturating_sub(child.particles.len());
-        for _ in 0..take_births(child.def.burst(), &mut child.accumulator, free) {
+        for _ in 0..take_births(child.def.burst(), emitting, &mut child.accumulator, free) {
             let (base, dir) = emit_local(&child.def, now, &mut child.rng);
             let local = base - origin;
             let speed = now.emission_speed * (1.0 + now.speed_variation * rand_s11(&mut child.rng));
@@ -564,6 +564,7 @@ pub(super) fn simulate_particles(
                     rng,
                     owner_reach,
                     sort_group,
+                    sort_host,
                     size_scale,
                     water_bound,
                     texture,
@@ -965,7 +966,7 @@ pub(super) fn simulate_particles(
                     }
                 }
                 let free = pool.saturating_sub(particles.len());
-                for _ in 0..take_births(def.burst(), accumulator, free) {
+                for _ in 0..take_births(def.burst(), emitting, accumulator, free) {
                     let rolls = BirthRolls::roll(def, rng);
                     let (base, dir) = emit_local(def, &now, rng);
                     let speed = now.emission_speed
@@ -1080,9 +1081,8 @@ pub(super) fn simulate_particles(
                 } else {
                     placement.translation
                 };
-                // Written directly for same-frame readers: we run after propagation, at the world root.
-                // The local takes no change mark, so next frame's propagation does not re-walk a leaf
-                // whose global this write already holds.
+                // Written directly for same-frame readers: we run after the animate, at the world
+                // root.
                 if entity_tf.translation != anchor {
                     entity_tf.bypass_change_detection().translation = anchor;
                 }
@@ -1159,10 +1159,12 @@ pub(super) fn simulate_particles(
                 }
                 // The place among the model's batches, by the emitter's own plane; a child pool takes
                 // its own plane at the parent's depth (`0x822ce3`).
+                // An attached model's sort depth is its top model's (`0x82e371`).
+                let sort_origin = sort_host.and_then(|h| owners.at(h)).unwrap_or(*anchor_pos);
                 let sort = |plane: i16| {
                     sort_group.map(|group| crate::model_render::EffectSort {
                         group,
-                        origin: *anchor_pos,
+                        origin: sort_origin,
                         center: ride.to_world(emitter_world),
                         plane,
                         kind: crate::model_render::EffectKind::Particles,

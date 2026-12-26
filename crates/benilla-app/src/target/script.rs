@@ -361,6 +361,7 @@ mod tests {
         world.init_resource::<scan::DirectionalTarget>();
         world.init_resource::<crate::ui_totem::Totems>();
         world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<benilla_world::camera_step::WorldViewRect>();
         world.init_resource::<scan::TabHistory>();
         world.init_resource::<Time>();
         world.init_resource::<UiEvents>();

@@ -115,7 +115,7 @@ impl Plugin for SkyPlugin {
                         .in_set(crate::lighting::LightingConsumeSet),
                 ),
             )
-            // After propagation (`BillboardPlace`), from the camera's same-frame pose.
+            // After the animate (`BillboardPlace`), from the camera's same-frame pose.
             .add_systems(
                 PostUpdate,
                 follow_camera.in_set(crate::schedule::SkyDraw::Dome),
@@ -222,7 +222,7 @@ fn follow_camera(
     tf.translation = cam_gt.translation();
     tf.rotation = Quat::IDENTITY;
     tf.scale = Vec3::splat(far * 0.9);
-    // Propagation already ran this frame, so the direct global write is what renders.
+    // Past the animate, so the direct global write is what renders.
     *gt = GlobalTransform::from(*tf);
 }
 

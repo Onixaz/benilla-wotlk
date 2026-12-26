@@ -223,6 +223,7 @@ fn spawn_egui_camera(mut commands: Commands) {
         // Named for [`crate::preflight`]'s MSAA check, which reports cameras by name.
         Name::new("egui dev-overlay camera"),
         Camera2d,
+        benilla_world::camera_step::FullWindowView,
         // Set explicitly: `Camera` requires `Msaa`, default `Sample4`, and Bevy keys the 2D depth
         // texture on the target alone, so this must match the player-UI camera's `Msaa::Off` or a
         // pass fails validation. egui feathers its own edges anyway.

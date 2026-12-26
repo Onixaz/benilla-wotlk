@@ -24,6 +24,7 @@ mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
+mod place;
 mod ride;
 mod seats;
 mod shot;
@@ -45,6 +46,7 @@ pub(crate) use passenger::{
     party_seat_events, set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait,
     SEATED,
 };
+pub(crate) use place::UnitPlaces;
 pub(crate) use ride::{seat_of, seat_tail, world_frame, SeatPose, SeatTurns, VehicleSeatLoop};
 
 use bevy::prelude::*;
@@ -705,6 +707,9 @@ impl VehicleRead for VehicleLive<'_, '_> {
 /// update raised in turn (`0x5fb3f3`).
 pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     let at = crate::player::mover_sync::input_time(world);
+    if sets_mover_pitch(world, request) {
+        crate::player::mover_sync::set_ends_auto_move(world);
+    }
     let Ok((angles, leave)) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
     };
@@ -722,6 +727,22 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
             ui.fire("VEHICLE_ANGLE_UPDATE", control::angle_args(angle));
         }
     }
+}
+
+/// Whether `request` is a pitch set on the mover (`0x5fb3a0` -> `0x72ead0` at `0x5fb47b`), which
+/// `VehicleAimIncrement` makes on foot too (`0x5fb4b0`); a full-speed pitcher takes another set.
+fn sets_mover_pitch(world: &World, request: VehicleRequest) -> bool {
+    let mover = world.get_resource::<MoverGlobal>().map_or(0, |m| m.0);
+    let on_mover = match request {
+        VehicleRequest::Pitch { unit, .. } => unit == mover,
+        VehicleRequest::AimChange(_) => true,
+        _ => false,
+    };
+    on_mover
+        && mover != 0
+        && world
+            .get_resource::<crate::player::Player>()
+            .is_some_and(|p| p.move_flags2() & aim::FLAG2_FULL_SPEED_PITCHING == 0)
 }
 
 /// The exit's pet dismiss (`0x74c849`): true when it is the vehicle's own (`0x5d47fe`); a pet other
@@ -940,27 +961,27 @@ pub(crate) fn raise_angle(world: &mut World, angle: [f32; 2]) {
 /// The input control's per-frame step's angle report (`0x4fa33c` -> `0x5fab70`): a mover whose
 /// movement flags hold `0xc0` (pitching) reports its pitch (`0x5fac35`-`0x5fac4b`) reading the
 /// mover's pitch through `+0x14c`, with `0x5fa910` needing only a vehicle record.
-fn report_vehicle_aim_angle(
-    mut commands: Commands,
+fn report_vehicle_aim_angle(world: &mut World) {
+    let ran = world.run_system_cached(pitching_angle);
+    if let Some(angle) = crate::script_calls::step_ran(ran).flatten() {
+        raise_angle(world, angle);
+    }
+}
+
+/// The angle a pitching mover reports, if it has a vehicle record.
+fn pitching_angle(
     mover: Query<Option<&Vehicle>, With<crate::net::ActiveMover>>,
     player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
-) {
-    let Some(player) = player else {
-        return;
-    };
-    let Ok(vehicle) = mover.single() else {
-        return;
-    };
-    let Some(rec) = vehicle.and_then(|v| tables.vehicle(v.id)).filter(|_| {
+) -> Option<[f32; 2]> {
+    let player = player?;
+    let vehicle = mover.single().ok()?;
+    let rec = vehicle.and_then(|v| tables.vehicle(v.id)).filter(|_| {
         player.driven.block.flags
             & (benilla_movement::flags::PITCH_UP | benilla_movement::flags::PITCH_DOWN)
             != 0
-    }) else {
-        return;
-    };
-    let angle = control::angle_update(rec, player.driven.block.pitch);
-    commands.queue(move |world: &mut World| raise_angle(world, angle));
+    })?;
+    Some(control::angle_update(rec, player.driven.block.pitch))
 }
 
 #[cfg(test)]
@@ -1368,5 +1389,40 @@ mod tests {
         let live = state.get_mut(&mut w);
         let exiting = live.unit(ME).expect("still a passenger");
         assert_eq!((exiting.state, exiting.seat), (5, None));
+    }
+
+    /// A pitching mover's angle reports inside the input control's step (`0x4fa33c`), before any
+    /// later system.
+    #[test]
+    fn a_pitching_movers_angle_fires_inside_its_step() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["VEHICLE_ANGLE_UPDATE"],
+            "select('#', ...)",
+        );
+        let mut cat = VehicleCatalog::default();
+        cat.vehicles.insert(36, VehicleRec::default());
+        let me = rig.me;
+        let w = rig.world();
+        w.insert_resource(VehicleTables {
+            catalog: Arc::new(cat),
+            ..Default::default()
+        });
+        w.entity_mut(me).insert((
+            crate::net::ActiveMover,
+            Vehicle {
+                id: 36,
+                raw_facing: 0.0,
+            },
+        ));
+        assert!(rig.frame(report_vehicle_aim_angle).is_empty(), "level");
+        rig.world()
+            .resource_mut::<crate::player::Player>()
+            .driven
+            .block
+            .flags |= benilla_movement::flags::PITCH_UP;
+        assert_eq!(
+            rig.frame(report_vehicle_aim_angle),
+            ["VEHICLE_ANGLE_UPDATE 2 1"]
+        );
     }
 }

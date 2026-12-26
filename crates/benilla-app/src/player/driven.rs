@@ -904,6 +904,18 @@ impl Unit for PlayerUnit<'_> {
                 .is_some_and(benilla_movement::spline::Path::live)
         {
             self.asked.fall = Some(FallStart::Jump(e.time));
+            // The mover's is its `MSG_MOVE_JUMP` too, sent at once (`0x6eb39b`).
+            if self.mover {
+                let st = self.status(b, e.time);
+                self.send.send_queued_event(
+                    &mut self.asked.ran,
+                    self.flags2,
+                    super::move_queue::MoveEvent::Jump,
+                    st,
+                    e.time,
+                );
+                *self.deadline = e.time.wrapping_add(HEARTBEAT_MS);
+            }
         }
     }
 }
@@ -1943,25 +1955,31 @@ mod tests {
         assert_eq!(fall(mf::FALLING), None, "already in the air");
     }
 
-    /// A rising swimmer's step that meets the surface jumps with no queued event (`0x760f63`), and
-    /// the step raises the jump event (`0x6eb39b`).
-    #[test]
-    fn a_step_out_of_the_water_starts_the_jump_animation() {
-        use benilla_movement::math::{Bounds, Facet, Plane};
-        let mut water = |_: &Bounds, _: &Bounds, q: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
-            if q == benilla_movement::query::LIQUID {
-                f.push(Facet {
-                    plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), 0.0),
-                    v: [
-                        MVec3::new(-1000.0, -1000.0, 0.0),
-                        MVec3::new(1000.0, -1000.0, 0.0),
-                        MVec3::new(0.0, 1000.0, 0.0),
-                    ],
-                });
-                i.push(1);
-            }
-            true
-        };
+    /// Water with its surface at height 0.
+    fn water(
+        _: &benilla_movement::math::Bounds,
+        _: &benilla_movement::math::Bounds,
+        q: u32,
+        f: &mut Vec<benilla_movement::math::Facet>,
+        i: &mut Vec<u64>,
+    ) -> bool {
+        use benilla_movement::math::{Facet, Plane};
+        if q == benilla_movement::query::LIQUID {
+            f.push(Facet {
+                plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), 0.0),
+                v: [
+                    MVec3::new(-1000.0, -1000.0, 0.0),
+                    MVec3::new(1000.0, -1000.0, 0.0),
+                    MVec3::new(0.0, 1000.0, 0.0),
+                ],
+            });
+            i.push(1);
+        }
+        true
+    }
+
+    /// A player swimming straight up from 4 yd under the surface, the clock at 1000 ms.
+    fn rising_swimmer() -> crate::player::Player {
         let mut p = crate::player::Player::default();
         let b = &mut p.driven.block;
         b.swim_speed = 4.7;
@@ -1973,46 +1991,222 @@ mod tests {
         b.start_swim();
         b.start_vertical(true);
         p.driven.last_ms = Some(1000);
-        for now_ms in (1050..4000).step_by(50) {
-            let mut run = super::Run {
-                now_ms,
+        p.move_flags = super::super::movement_net::outbound_flags(p.driven.block.flags, false);
+        p
+    }
+
+    /// One 50 ms update of `p` in the [`water`].
+    fn water_update(p: &mut crate::player::Player, now_ms: u32) -> Asked {
+        let mut run = super::Run {
+            now_ms,
+            held: false,
+            mover: benilla_movement::query::Mover {
+                locally_controlled: true,
+                active_mover: true,
+                ghost: false,
+            },
+            asked: Asked::default(),
+            events: true,
+            waiting: false,
+            packet_offset: 0,
+            flags2: 0,
+            seat: None,
+            stage: super::Stage::Start,
+        };
+        let send = super::super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        };
+        p.driven.step(
+            &mut run,
+            &[],
+            &mut water,
+            &|_| None,
+            &|_| true,
+            &|_| true,
+            send,
+        );
+        run.asked
+    }
+
+    /// The update's stream as the controller hands it over, the movement messages it puts on
+    /// the wire.
+    fn streamed(
+        p: &mut crate::player::Player,
+        asked: Asked,
+        now_ms: u32,
+    ) -> Vec<(
+        crate::net::MoveKind,
+        u32,
+        Option<benilla_protocol::JumpInfo>,
+    )> {
+        use super::super::movement_net::{outbound_flags, ArcEdges, SkipClock};
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let flags = outbound_flags(p.driven.block.flags, false);
+        super::super::movement_net::stream_self_movement(
+            &tx,
+            p,
+            flags,
+            0.0,
+            ArcEdges {
+                ran: asked.ran,
+                ..Default::default()
+            },
+            now_ms as f32 / 1000.0,
+            &[],
+            None,
+            SkipClock {
+                dt: 0.05,
+                skipped: 0.0,
                 held: false,
-                mover: benilla_movement::query::Mover {
-                    locally_controlled: true,
-                    active_mover: true,
-                    ghost: false,
-                },
-                asked: Asked::default(),
-                events: true,
-                waiting: false,
-                packet_offset: 0,
-                flags2: 0,
-                seat: None,
-                stage: super::Stage::Start,
-            };
-            let send = super::super::movement_net::SendMemory {
-                angles: &mut p.reported_angles,
-                told_falling: &mut p.told_falling,
-                turn: &mut p.deferred_turn,
-                pitch: &mut p.deferred_pitch,
-            };
-            p.driven.step(
-                &mut run,
-                &[],
-                &mut water,
-                &|_| None,
-                &|_| true,
-                &|_| true,
-                send,
-            );
-            if p.driven.block.flags & mf::SWIMMING == 0 {
-                assert_ne!(p.driven.block.flags & mf::FALLING, 0, "in the air");
-                assert!(matches!(run.asked.fall, Some(FallStart::Jump(_))));
-                return;
+                mover: None,
+                refused: false,
+            },
+        );
+        rx.try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::Move {
+                    kind, flags, jump, ..
+                } => Some((kind, flags.bits(), jump)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A rising swimmer's step that meets the surface jumps with no queued event (`0x760f63`), and
+    /// the step raises the jump event and sends `MSG_MOVE_JUMP` (`0x6eb39b`), no
+    /// `MSG_MOVE_STOP_SWIM`, with the heartbeat's deadline set from it (`0x71f1d7`).
+    #[test]
+    fn a_step_out_of_the_water_jumps_on_the_animation_and_the_wire() {
+        use crate::net::MoveKind;
+        let mut p = rising_swimmer();
+        for now_ms in (1050..4000).step_by(50) {
+            let asked = water_update(&mut p, now_ms);
+            if p.driven.block.flags & mf::SWIMMING != 0 {
+                assert_eq!(asked.fall, None, "still under the surface");
+                assert!(streamed(&mut p, asked, now_ms)
+                    .iter()
+                    .all(|s| s.0 == MoveKind::Heartbeat));
+                continue;
             }
-            assert_eq!(run.asked.fall, None, "still under the surface");
+            assert_ne!(p.driven.block.flags & mf::FALLING, 0, "in the air");
+            let Some(FallStart::Jump(at)) = asked.fall else {
+                panic!("no jump");
+            };
+            assert_eq!(p.driven.deadline, at + super::HEARTBEAT_MS);
+            // The fall's clock stands at its start as the step's message goes (`0x9883b9`).
+            assert_eq!(asked.ran[0].status.fall_time, 0);
+            let block = p.driven.block;
+            let sent = streamed(&mut p, asked, now_ms);
+            let [(MoveKind::Jump, flags, Some(jump))] = sent[..] else {
+                panic!("{sent:?}");
+            };
+            assert_ne!(flags & mf::FALLING, 0);
+            assert_eq!(flags & (mf::SWIMMING | mf::ASCENDING), 0);
+            assert_eq!(jump.zspeed, block.fall_velocity);
+            assert!(jump.zspeed < 0.0, "upward");
+            assert_eq!(
+                (jump.cos_angle, jump.sin_angle, jump.xy_speed),
+                (
+                    block.move_dir_2d.x,
+                    block.move_dir_2d.y,
+                    block.current_speed
+                )
+            );
+            return;
         }
         panic!("the swimmer met the surface");
+    }
+
+    /// A jump pressed at the surface is one `MSG_MOVE_JUMP`: its event clears `SWIMMING` ahead of
+    /// the step (`0x988370`), which then finds no water to leave.
+    #[test]
+    fn a_queued_jump_out_of_the_water_is_sent_once() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use crate::net::MoveKind;
+        let mut p = rising_swimmer();
+        p.driven.queue.enqueue(Queued {
+            time: 1000,
+            event: MoveEvent::Jump,
+        });
+        let asked = water_update(&mut p, 1050);
+        assert_eq!(p.driven.block.flags & mf::SWIMMING, 0);
+        let kinds: Vec<_> = streamed(&mut p, asked, 1050).iter().map(|s| s.0).collect();
+        assert_eq!(kinds, [MoveKind::Jump]);
+    }
+
+    /// The swim decision's stop (`0x730e83`) is no jump: the step sends none and the stream
+    /// sends `MSG_MOVE_STOP_SWIM`.
+    #[test]
+    fn the_swim_decision_s_stop_still_sends_stop_swim() {
+        let mut p = rising_swimmer();
+        p.driven.verbs(&Intent::default());
+        assert_eq!(p.driven.block.flags & mf::SWIMMING, 0);
+        let asked = water_update(&mut p, 1050);
+        assert_eq!(asked.fall, None);
+        let sent = streamed(&mut p, asked, 1050);
+        assert!(
+            sent.iter().any(|s| s.0 == crate::net::MoveKind::StopSwim),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter().all(|s| s.0 != crate::net::MoveKind::Jump),
+            "{sent:?}"
+        );
+    }
+
+    /// The step's `MSG_MOVE_JUMP` is the active mover's alone, and none goes while a live path
+    /// carries it; a path that is done carries nothing (`0x6eb34e`-`0x6eb37d`).
+    #[test]
+    fn a_step_out_of_the_water_sends_no_jump_on_a_live_path_or_off_the_mover() {
+        use benilla_movement::block::SPLINE_DONE;
+        use benilla_movement::resolve::StepEvents;
+        use benilla_movement::spline::Path;
+        let jumps = |mover: bool, path_flags: Option<u32>| {
+            let mut player = crate::player::Player::default();
+            let mut b = MoveBlock {
+                flags: mf::FALLING,
+                ..Default::default()
+            };
+            let (mut asked, mut deadline) = (Asked::default(), 0);
+            let mut path = path_flags.map(|flags| Path {
+                flags,
+                ..Default::default()
+            });
+            let mut unit = PlayerUnit {
+                asked: &mut asked,
+                deadline: &mut deadline,
+                decks: &[],
+                path: &mut path,
+                target: &|_| None,
+                liquid: &|_| false,
+                present: &|_| true,
+                events: None,
+                waiting: false,
+                waited: false,
+                packet_offset: 0,
+                send: super::super::movement_net::memory(&mut player),
+                flags2: 0,
+                seat: None,
+                mover,
+            };
+            unit.step_events(
+                &mut b,
+                &StepEvents {
+                    time: 100,
+                    left: 10,
+                    flags: mf::SWIMMING,
+                    ..Default::default()
+                },
+            );
+            asked.ran.len()
+        };
+        assert_eq!(jumps(true, None), 1);
+        assert_eq!(jumps(true, Some(SPLINE_DONE)), 1);
+        assert_eq!(jumps(true, Some(0)), 0, "a live path");
+        assert_eq!(jumps(false, None), 0, "not the mover");
     }
 
     /// A spirit released where it stands: the unroot's ack says we fall (`0x98c550` at `0x6f0574`)

@@ -14,8 +14,8 @@ use benilla_assets::WorldAssets;
 use benilla_formats::SoundAdvancedRow;
 
 use super::kit::{
-    play_kit_ext, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory, SoundKits, Tag,
-    NEAR_SQ,
+    play_kit_ext, ActiveChannel, ChannelFade, Follow, KitRef, PlayExtras, SoundCategory, SoundKits,
+    Tag, NEAR_SQ,
 };
 use super::{math, SoundConfig, SoundOutput};
 
@@ -54,8 +54,8 @@ pub(super) struct Request {
     /// The way the cone faces; zero is no cone.
     pub(super) facing: Vec3,
     pub(super) tag: Tag,
-    /// The sound follows its source.
-    pub(super) follows: bool,
+    /// The object the sound follows.
+    pub(super) follows: Option<Entity>,
     pub(super) force_loop: bool,
     /// Play one take and end, whatever the row's usage.
     pub(super) one_take: bool,
@@ -73,7 +73,7 @@ pub(super) struct AdvancedSound {
     /// The hours' offset, drawn once (`0x4cb6a0`).
     offset: i32,
     pub(super) tag: Tag,
-    pub(super) follows: bool,
+    pub(super) follows: Option<Entity>,
     pub(super) pos: Vec3,
     facing: Vec3,
     /// How far the sound is heard: its kit's cutoff or its 2D radius; 0 is any distance.
@@ -319,6 +319,12 @@ impl AdvancedSounds {
             !end
         });
         before - sounds.len()
+    }
+
+    /// Drop the sounds on the handle of a kit effect that is gone, its root no longer `alive`; a
+    /// one-shot rings out (`0x6f8843`).
+    pub(super) fn end_with_effects(&mut self, alive: impl Fn(Entity) -> bool) {
+        self.remove(|s| s.usage != USAGE_ONCE && s.tag.handle_of.is_some_and(|root| !alive(root)));
     }
 
     /// Drop every sound and all ducking, as the world's teardown does (`0x4cb3b0`).
@@ -591,7 +597,8 @@ fn open(out: &mut SoundOutput, player: &mut Player, id: u32, fade: ChannelFade) 
         effect: s.tag.effect,
         held: s.tag.held,
         spell_loop: s.tag.spell_loop,
-        fixed_position: true,
+        follow: Follow::Stay,
+        handle_of: s.tag.handle_of,
         force_loop: looped,
         once: !looped,
         fade: Some(fade),

@@ -780,6 +780,118 @@ fn a_rate_override_node_refuses_the_wound() {
     assert!(wounded(free), "no node: the flinch lays as before");
 }
 
+/// A `$HIT` key's wound (`0x736640` at `0x6f7b5e`) is posed at its first frame in the frame the key
+/// fires, behind the scene's clock (`0x81c9cd`), and once; a dead unit, a template that refuses it
+/// and a rate node (`0x736672`, `0x736690`) take none.
+#[test]
+fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
+    use super::wound::{play_key_wounds, KeyWound};
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    const ENTRY: u16 = 3;
+    const STOIC: u32 = 1783;
+    const PLAIN: u32 = 69;
+    let mut app = app();
+    app.add_message::<KeyWound>().add_systems(
+        PostUpdate,
+        play_key_wounds.after(bevy::app::AnimationSystems),
+    );
+    app.world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            STOIC,
+            Some(crate::names::CreatureRecord {
+                type_flags: DO_NOT_PLAY_WOUND_ANIM,
+                ..Default::default()
+            }),
+        );
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let spawn = |app: &mut App, entry: u32, health: u32| {
+        let clips = [(0, true), (1, false), (6, true), (8, false)]
+            .iter()
+            .zip(&nodes)
+            .map(|(&(id, looping), &node)| AnimClip {
+                node,
+                ..clip(id, 0, looping)
+            })
+            .collect();
+        app.world_mut()
+            .spawn((
+                ModelAnimations {
+                    graph: graph.clone(),
+                    clips,
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: Default::default(),
+                },
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimationGraphHandle(graph.clone()),
+                AnimDriver::default(),
+                benilla_world::rig_anim::SecondaryAnimNodes::default(),
+                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (ENTRY, entry),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                ])),
+            ))
+            .id()
+    };
+    let free = spawn(&mut app, PLAIN, 100);
+    let dead = spawn(&mut app, PLAIN, 0);
+    let stoic = spawn(&mut app, STOIC, 100);
+    let iced = spawn(&mut app, PLAIN, 100);
+    app.world_mut().entity_mut(iced).insert(
+        crate::aura_visual::AuraNodes::with_rate_node_for_tests(11958, 0.0),
+    );
+    advance(&mut app, 16);
+
+    // The key fires in the frame's effect walk, behind the unit's own pass.
+    app.add_systems(
+        PostUpdate,
+        (move |mut out: MessageWriter<KeyWound>, mut fired: Local<bool>| {
+            if !std::mem::replace(&mut *fired, true) {
+                out.write_batch([free, dead, stoic, iced].map(|entity| KeyWound { entity }));
+            }
+        })
+        .before(play_key_wounds),
+    );
+    advance(&mut app, 16);
+    let at = |app: &App, e: Entity| {
+        let node = app.world().get::<AnimDriver>(e).unwrap().wound?.node;
+        let player = app.world().get::<AnimationPlayer>(e).unwrap();
+        Some(player.animation(node).unwrap().seek_time())
+    };
+    assert_eq!(at(&app, free), Some(0.0), "laid this frame, at its start");
+    let secondary = app
+        .world()
+        .get::<benilla_world::rig_anim::SecondaryAnimNodes>(free);
+    assert!(
+        secondary.unwrap().nodes[0].is_some(),
+        "noted a secondary blend before the pose is read"
+    );
+    assert_eq!([dead, stoic, iced].map(|e| at(&app, e)), [None; 3]);
+    advance(&mut app, 16);
+    assert_eq!(at(&app, free), Some(0.016), "played once, and on its way");
+}
+
 /// The whiff's 0.5× touches swings only, not a kit special in the same `Mode::Swing` slot.
 #[test]
 fn whiff_slowdown_spares_a_non_swing_oneshot() {
@@ -2644,6 +2756,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
                 ranged: Some((2, 0x2)),
                 main_sheath: 3,
                 off_sheath: 4,
+                off_inv: 0,
                 ranged_sheath: 1,
                 ranged_inv: 0x0f,
                 materials: [1, 6, 2],
@@ -9922,4 +10035,155 @@ fn a_kits_stand_leaves_a_seated_passenger_seated() {
     kit_anim(&mut app, unit, 0, 0);
     assert_eq!(base_clip(&app, unit).0, 69);
     assert!(driver(&app, unit).overlay.is_none());
+}
+
+/// The setter refuses state 2 for a player of a class flagged `0x8` (`0x736d75`-`0x736dc2`), the
+/// server byte's call included (`0x737b05`): a paladin keeps state 1 and sends nothing, a warrior
+/// takes it.
+#[test]
+fn a_relic_class_never_takes_the_ranged_state() {
+    const PALADIN: u32 = 2;
+    const WARRIOR: u32 = 1;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let classes = benilla_formats::load_chr_classes(&mut chain).expect("ChrClasses");
+    let store = |class: u32, sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_0, class << 8),
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+        ]))
+    };
+    for (class, ranged) in [(PALADIN, 1u8), (WARRIOR, 2)] {
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx));
+        app.insert_resource(crate::chr_classes::ChrClassTable(classes.clone()));
+        let (unit, _) = spawn_on_clips(&mut app, catalog(), &[(0, true)]);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert((crate::net::SelfPlayer, store(class, 1)));
+        app.update();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+        app.world_mut().write_message(SheathRequest {
+            entity: unit,
+            state: 2,
+        });
+        app.update();
+        assert_eq!(sheath(&app), Some(ranged), "class {class}: the request");
+        let sent: Vec<u32> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::SetSheathed { state } => Some(state),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, if ranged == 2 { vec![2] } else { vec![] });
+        // The byte changes away and back to 2.
+        for byte in [1, 2] {
+            app.world_mut().entity_mut(unit).insert(store(class, byte));
+            app.update();
+        }
+        assert_eq!(sheath(&app), Some(ranged), "class {class}: the server byte");
+    }
+}
+
+/// While the base plays an unarmed anim the setter resolves a stow of a held weapon back to melee
+/// (`0x736d39`-`0x736d6f`), so the request changes nothing.
+#[test]
+fn an_unarmed_anim_keeps_the_weapon_drawn_through_a_stow() {
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    // AttackUnarmed, or Attack1H, which is not an unarmed anim with the main hand full.
+    for (anim, want) in [(16u16, 1u8), (17, 0)] {
+        let mut app = app();
+        let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (anim, row(anim))]));
+        let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (anim, false)]);
+        app.world_mut().entity_mut(unit).insert((
+            Wielded {
+                main: Some((2, 7)),
+                ..Default::default()
+            },
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+            ])),
+        ));
+        app.update();
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: anim,
+            seq: 1,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        app.world_mut().write_message(SheathRequest {
+            entity: unit,
+            state: 0,
+        });
+        app.update();
+        let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
+        assert_eq!(drv.sheath_anim(), Some(anim), "the clip is still playing");
+        assert_eq!(drv.sheath_state(), Some(want), "anim {anim}");
+    }
+}
+
+/// The reconcile's calls reach the setter for the state already held (`0x7383cf`): AttackUnarmed's
+/// `0x10` stow of a sheathed sword is rewritten to melee there and draws it.
+#[test]
+fn an_unarmed_anims_stow_draws_a_sheathed_weapon() {
+    let row = |behavior: u16, weapon_flags: u32| AnimEntry {
+        weapon_flags,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    let mut app = app();
+    let catalog = AnimData(AnimDataCatalog::from_rows([
+        (0, row(0, 0)),
+        (16, row(16, 0x10)),
+    ]));
+    let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (16, false)]);
+    app.world_mut().entity_mut(unit).insert((
+        Wielded {
+            main: Some((2, 7)),
+            ..Default::default()
+        },
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            100,
+        )])),
+    ));
+    app.update();
+    let sheath = |app: &App| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .sheath_state()
+    };
+    assert_eq!(sheath(&app), Some(0), "stowed on Stand");
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 16,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    assert_eq!(sheath(&app), Some(1));
 }

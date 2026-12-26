@@ -9,7 +9,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::{sound_kit_flags, SoundEmitter};
 use benilla_world::terrain_stream::TileSounds;
 
-use super::kit::{drop_handles, play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory};
+use super::kit::{drop_handles, play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory};
 use super::{advanced::Player, SoundOutput};
 
 /// One plain loop of a loaded tile, started again when it comes back in range.
@@ -82,7 +82,7 @@ fn start(out: &mut SoundOutput, player: &mut Player, l: &Loop, force_loop: bool)
     let extras = PlayExtras {
         source: Some(l.tile),
         latch: Latch::Chunk(l.index),
-        fixed_position: true,
+        follow: Follow::Stay,
         force_loop,
         facing: wow_to_bevy(l.emitter.direction),
         ..default()
