@@ -14703,6 +14703,43 @@ fn the_channels_answer_at_the_logout_events() {
     assert_eq!(cvars.get("charzChanLogout"), Some("1:1,Charz"));
 }
 
+/// A dropped socket leaves the records alone until the chat shutdown (`0x529172` -> `0x5072b0`), so
+/// the UI shutdown ahead of it, the save's (`0x529053`), still reads them: on an unattended
+/// reconnect, at the re-entry.
+#[test]
+fn a_dropped_session_keeps_the_channels_for_the_ui_shutdown() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    join_charz(&mut rig);
+    rig.packets(vec![joined_notice("Charz")], 1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "RegisterCVar('charzChanDropped', '-') local f = CreateFrame('Frame') \
+             f:RegisterEvent('PLAYER_LOGOUT') f:SetScript('OnEvent', function() \
+               SetCVar('charzChanDropped', table.concat({ GetChannelList() }, ',')) end)",
+        )
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.app
+        .world_mut()
+        .write_message(crate::net::DisconnectedMessage {
+            reason: "socket".into(),
+            end: benilla_protocol::SessionEnd::Lost,
+            session_over: false,
+            kick_reason: 0,
+        });
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<NextState<crate::char_select::ClientState>>()
+        .set(crate::char_select::ClientState::InWorld);
+    rig.run(2);
+    let cvars = rig.app.world().resource::<crate::cvars::Cvars>();
+    assert_eq!(cvars.get("charzChanDropped"), Some("1,Charz"));
+}
+
 /// A reload reads the records where they live: the fresh files' `GetChannelName` answers the joined
 /// channel from `PLAYER_LOGIN` on, and nothing relists, as 12340's UI load fires no
 /// `CHANNEL_UI_UPDATE`.
