@@ -12,7 +12,7 @@ use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 
-use crate::clutter::{scatter_tile_clutter, ClutterConfig, GroundClutter};
+use crate::clutter::{scatter_tile_clutter, ClutterChunk, ClutterConfig, GroundClutter};
 use crate::collision::{walk_layers, GroundDecalSurface, PickOccluder, WalkGround};
 use crate::interior::WmoResidency;
 use crate::lighting::SharedLightBuffer;
@@ -144,6 +144,30 @@ impl TerrainStreamer {
     /// The map is one global WMO with no terrain (`0xcf08f4`): its WDT's header flags bit 0.
     pub fn is_wmo_only_map(&self) -> bool {
         self.global_wmo
+    }
+}
+
+#[cfg(test)]
+impl TerrainStreamer {
+    /// One spawned tile, with nothing on it yet.
+    pub(crate) fn with_tile(handle: Handle<AdtTile>) -> Self {
+        let tile = TileState {
+            handle,
+            entity: Some(Entity::PLACEHOLDER),
+            material: None,
+            next_cell: 0,
+            furnished: true,
+            placements: Vec::new(),
+            liquid: Vec::new(),
+            wall: None,
+            clutter: Vec::new(),
+            welds: Vec::new(),
+            merged: Vec::new(),
+        };
+        Self {
+            tiles: HashMap::from([((33, 27), tile)]),
+            ..default()
+        }
     }
 }
 
@@ -1216,14 +1240,18 @@ fn despawn_tile_owned(commands: &mut Commands, t: &TileState) {
 }
 
 /// Re-scatter the loaded tiles when `groundEffectDensity` changes, as the reference's setter
-/// dirties the detail-doodad pools (`0x780710`). It watches the density value, since
-/// `ClutterConfig` also holds the detail-doodad cutout; the first sight only arms.
-fn rescatter_clutter(
+/// dirties the detail-doodad pools (`0x780710`). The reference drops the tufts and fills every
+/// chunk in view again within one frame (`0x79a946`, then `0x7d3fe0` at `0x799e97`); here the old
+/// tufts stay until `stream_chunk_clutter` fills every chunk in reach, in the next frame. It
+/// watches the density value, since `ClutterConfig` also holds the detail-doodad cutout; the first
+/// sight only arms.
+pub(crate) fn rescatter_clutter(
     mut commands: Commands,
     mut streamer: ResMut<TerrainStreamer>,
     adts: Res<Assets<AdtTile>>,
     clutter: Option<Res<GroundClutter>>,
     cfg: Res<ClutterConfig>,
+    mut chunks: Query<&mut ClutterChunk>,
     mut last: Local<Option<f32>>,
 ) {
     let prev = last.replace(cfg.density);
@@ -1238,22 +1266,27 @@ fn rescatter_clutter(
         if tile.entity.is_none() {
             continue;
         }
-        let Some(adt) = adts.get(&tile.handle) else {
-            continue;
-        };
-        for e in tile.clutter.drain(..) {
-            commands.entity(e).try_despawn();
+        for &e in &tile.clutter {
+            if let Ok(mut chunk) = chunks.get_mut(e) {
+                chunk.rescatter(cfg.density);
+            }
         }
-        scatter_tile_clutter(
-            &mut commands,
-            tile.handle.id(),
-            &adt.chunks,
-            tx as u32,
-            ty as u32,
-            &clutter.catalog,
-            cfg.density,
-            &mut tile.clutter,
-        );
+        // A tile that came in at density 0 has no chunks registered yet.
+        if tile.clutter.is_empty() {
+            let Some(adt) = adts.get(&tile.handle) else {
+                continue;
+            };
+            scatter_tile_clutter(
+                &mut commands,
+                tile.handle.id(),
+                &adt.chunks,
+                tx as u32,
+                ty as u32,
+                &clutter.catalog,
+                cfg.density,
+                &mut tile.clutter,
+            );
+        }
         n += 1;
     }
     if n > 0 {

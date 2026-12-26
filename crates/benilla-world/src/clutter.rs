@@ -3,7 +3,7 @@
 //! `groundEffectDist` (the world's detail-doodad distance, read by the chunk render prep at
 //! `0x7d3fe0`), the reference's per-chunk detail-doodad build and unlink.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
@@ -14,7 +14,7 @@ use crate::view::WorldCamera;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::LockRecover;
-use benilla_assets::{AdtTile, AssetSet, WorldAssets};
+use benilla_assets::{clutter_fade, AdtTile, AssetSet, WorldAssets};
 use benilla_formats::{
     load_detail_model, load_ground_effect_catalog, scatter_ground_doodads, ChunkMesh,
     DetailModelSize, GroundDoodadPlacement, GroundEffectCatalog, ModelBlend, RenderSubmesh,
@@ -33,7 +33,7 @@ impl Plugin for ClutterPlugin {
             .add_systems(
                 Update,
                 (
-                    remesh_on_cutout_change,
+                    update_clutter_materials,
                     stream_chunk_clutter,
                     evict_clutter_geometry,
                     scope_clutter_geometry,
@@ -45,31 +45,48 @@ impl Plugin for ClutterPlugin {
     }
 }
 
-/// Drop the built meshes when the cutout value moves (a density write must not re-mesh): the ref is
-/// baked into the material. The reference's `detailDoodadAlpha` is a console command, not a CVar,
-/// so it never persists.
-fn remesh_on_cutout_change(
-    mut commands: Commands,
+/// Give the built tufts a new `groundEffectDist` or cutout in place, so no frame is without them:
+/// their materials hold both, where the reference's pass reads them each time it draws (`0x7b1ac6`
+/// and `0x7b2fcb`, `0x7b2d9f`). The reference's `detailDoodadAlpha` is a console command, not a
+/// CVar, so it never persists.
+fn update_clutter_materials(
     cfg: Res<ClutterConfig>,
-    mut chunks: Query<&mut ClutterChunk>,
-    mut last: Local<Option<f32>>,
+    chunks: Query<&ClutterChunk>,
+    assets: Option<ResMut<WorldAssets>>,
+    mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut last: Local<Option<(f32, f32)>>,
 ) {
-    let Some(prev) = last.replace(cfg.alpha_ref) else {
+    let now = (cfg.fade_far, cfg.alpha_ref);
+    let Some(prev) = last.replace(now) else {
         return;
     };
-    if prev == cfg.alpha_ref {
+    if prev == now {
         return;
     }
-    let mut n = 0;
-    for mut cc in &mut chunks {
-        for e in cc.built.drain(..) {
-            commands.entity(e).try_despawn();
-            n += 1;
+    let shared: HashSet<AssetId<WowModelMaterial>> = chunks
+        .iter()
+        .flat_map(|cc| &cc.built)
+        .map(|(_, material)| material.id())
+        .collect();
+    for &id in &shared {
+        let Some(material) = materials.get_mut(id) else {
+            continue;
+        };
+        material.extension.clutter_fade = clutter_fade(cfg.fade_far);
+        // An untextured batch is opaque and has no cutout.
+        if let AlphaMode::Mask(cutoff) = &mut material.base.alpha_mode {
+            *cutoff = cfg.alpha_ref;
         }
     }
+    // The cache's keys name the old values, so a later build must not find these materials.
+    if let Some(mut assets) = assets {
+        assets.model_materials.clear();
+    }
     info!(
-        "clutter: detailDoodadAlpha {} — dropped {n} built mesh(es) to re-cut",
-        (cfg.alpha_ref * 255.0).round() as u32
+        "clutter: groundEffectDist {}, detailDoodadAlpha {} — {} material(s) changed",
+        cfg.fade_far,
+        (cfg.alpha_ref * 255.0).round() as u32,
+        shared.len()
     );
 }
 
@@ -204,8 +221,8 @@ impl ClutterGeometry {
     }
 }
 
-/// One MCNK chunk's clutter, scattered on its first build and meshed only while inside the
-/// detail-doodad horizon.
+/// One MCNK chunk's clutter, scattered on its first build and on the first after a density change,
+/// and meshed only while inside the detail-doodad horizon.
 #[derive(Component)]
 pub(crate) struct ClutterChunk {
     /// The chunk's terrain box grown by a tuft's height, in Bevy space. The gate measures to its
@@ -213,15 +230,38 @@ pub(crate) struct ClutterChunk {
     bounds: (Vec3, Vec3),
     /// The chunk the tufts scatter from.
     source: ClutterSource,
-    /// Placements by model path, each model merged into one mesh per submesh; `None` until the
-    /// first build scatters them.
+    /// Placements by model path, each model merged into one mesh per submesh; `None` until a
+    /// build scatters them at the source's density.
     models: Option<Vec<(String, Vec<ShadedPlacement>)>>,
-    /// The built meshes, children of this entity; empty when not built.
-    built: Vec<Entity>,
+    /// The built meshes, children of this entity, with their materials; empty when not built.
+    /// While `models` is `None` they are the tufts of the density before.
+    built: Vec<(Entity, Handle<WowModelMaterial>)>,
+}
+
+impl ClutterChunk {
+    /// Scatter again at `density`. The built tufts stay until [`stream_chunk_clutter`] has the
+    /// new ones, in the next frame, so the chunk is never bare in between.
+    pub(crate) fn rescatter(&mut self, density: f32) {
+        self.source.density = density;
+        self.models = None;
+    }
+
+    /// Whether a build would change what the chunk draws. One that places no tuft never does.
+    fn needs_build(&self) -> bool {
+        self.models
+            .as_ref()
+            .is_none_or(|models| self.built.is_empty() && !models.is_empty())
+    }
+
+    fn drop_built(&mut self, commands: &mut Commands) {
+        for (mesh, _) in self.built.drain(..) {
+            commands.entity(mesh).try_despawn();
+        }
+    }
 }
 
 /// Where a [`ClutterChunk`] scatters from: its tile's ADT, its index there, the tile's grid
-/// position (the scatter's seed) and the density it was registered at.
+/// position (the scatter's seed) and the density.
 struct ClutterSource {
     tile: AssetId<AdtTile>,
     chunk: usize,
@@ -239,7 +279,8 @@ const CLUTTER_TEARDOWN_HYSTERESIS: f32 = 6.0;
 /// How far a tuft reaches above the terrain (yd); the chunk's box is grown by it.
 const CLUTTER_TUFT_HEIGHT: f32 = 3.0;
 
-/// Most chunks built per frame, so an arrival in a dense area spreads over a few frames.
+/// Most chunks built per frame, so an arrival in a dense area spreads over a few frames. A new
+/// distance or density isn't held to it.
 const CLUTTER_BUILDS_PER_FRAME: usize = 8;
 
 /// The reference's per-tuft detail-doodad diffuse, picked from the chunk's MCSH map at the
@@ -404,7 +445,7 @@ fn build_chunk_clutter(
     images: &mut Assets<Image>,
     materials: &mut Assets<WowModelMaterial>,
     commands: &mut Commands,
-) -> Vec<Entity> {
+) -> Vec<(Entity, Handle<WowModelMaterial>)> {
     let mut out = Vec::new();
     for (model_path, placements) in models {
         let subs = &geometry.model(assets, model_path).subs;
@@ -457,17 +498,20 @@ fn build_chunk_clutter(
                 images,
                 materials,
             );
-            out.push(
-                commands
-                    .spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY))
-                    .id(),
-            );
+            let part = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                ))
+                .id();
+            out.push((part, material));
         }
     }
     if !out.is_empty() {
         // Parent at apply time: a tile unload in between despawns the chunk, and `add_children`
         // on a dead parent panics, so the orphans are despawned instead.
-        let children = out.clone();
+        let children: Vec<Entity> = out.iter().map(|&(part, _)| part).collect();
         commands.queue(
             move |world: &mut World| match world.get_entity_mut(chunk_entity) {
                 Ok(mut parent) => {
@@ -514,6 +558,7 @@ pub(crate) fn stream_chunk_clutter(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut seen: Local<[Option<(f32, f32)>; 2]>,
 ) {
     // Both are absent without an install, and a hard `ResMut` would fail validation and panic.
     let (Some(mut geometry), Some(mut assets), Some(clutter)) = (geometry, assets, clutter) else {
@@ -521,6 +566,17 @@ pub(crate) fn stream_chunk_clutter(
     };
     let Some((cam_tf, projection)) = cam.iter().next() else {
         return;
+    };
+    // The reference fills every chunk in view in the frame after a new distance or density
+    // (`0x79a946`, then `0x7d3fe0` at `0x799e97`). `rescatter_clutter` runs in `PostUpdate`, so a
+    // density reaches the chunks one run after the config: the cap is off for both runs.
+    let now = (cfg.density, cfg.fade_far);
+    let fill = seen.iter().flatten().any(|&s| s != now);
+    *seen = [seen[1], Some(now)];
+    let cap = if fill {
+        usize::MAX
+    } else {
+        CLUTTER_BUILDS_PER_FRAME
     };
     let cam_pos = cam_tf.translation();
     // Without a perspective projection, the world camera's fovy stands in, at Bevy's default aspect.
@@ -541,22 +597,20 @@ pub(crate) fn stream_chunk_clutter(
     let mut wanted: Vec<(f32, Entity)> = Vec::new();
     for (ent, mut cc) in &mut chunks {
         let d2 = box_distance_squared(cam_pos, cc.bounds);
-        if cc.built.is_empty() {
-            if d2 <= build_d2 {
+        if d2 <= build_d2 {
+            if cc.needs_build() {
                 wanted.push((d2, ent));
             }
-        } else if d2 > drop_d2 {
-            for e in cc.built.drain(..) {
-                commands.entity(e).try_despawn();
-            }
+        } else if d2 > drop_d2 && !cc.built.is_empty() {
+            cc.drop_built(&mut commands);
         }
     }
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let backlog = wanted.len().saturating_sub(CLUTTER_BUILDS_PER_FRAME);
+    let backlog = wanted.len().saturating_sub(cap);
 
     // Pass 2: spend the frame's budget on the nearest of them.
     let (mut late, mut late_nearest) = (0usize, f32::MAX);
-    for &(d2, ent) in wanted.iter().take(CLUTTER_BUILDS_PER_FRAME) {
+    for &(d2, ent) in wanted.iter().take(cap) {
         let Ok((_, mut cc)) = chunks.get_mut(ent) else {
             continue;
         };
@@ -569,14 +623,14 @@ pub(crate) fn stream_chunk_clutter(
                 continue;
             };
             let models = scatter_chunk(chunk, &clutter.catalog, &cc.source, &mut geometry, &assets);
-            if models.is_empty() {
-                // Nothing to build, ever: the chunk leaves rather than take a build slot each frame.
-                commands.entity(ent).try_despawn();
+            let empty = models.is_empty();
+            cc.models = Some(models);
+            if empty {
+                cc.drop_built(&mut commands);
                 continue;
             }
-            cc.models = Some(models);
         }
-        if d2 < visible_d2 {
+        if !fill && d2 < visible_d2 {
             late += 1;
             late_nearest = late_nearest.min(d2.sqrt());
         }
@@ -592,6 +646,8 @@ pub(crate) fn stream_chunk_clutter(
             &mut materials,
             &mut commands,
         );
+        // The old tufts leave in the frame the new ones come.
+        cc.drop_built(&mut commands);
         cc.built = built;
     }
     // With a backlog the cap made it late, the expected burst behind a login or teleport's loading
@@ -618,6 +674,8 @@ pub(crate) fn stream_chunk_clutter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain_stream::{rescatter_clutter, TerrainStreamer};
+    use benilla_assets::materials::WowModelExt;
 
     /// A tuft's vertices stand where the placement's axes put them, through the change to Bevy
     /// space: upright, a yaw about the up axis; leaning, on the ground's normal and mirrored.
@@ -655,6 +713,343 @@ mod tests {
             benilla_assets::coords::bevy_to_wow(Vec3::from_array(shaded.ground_normal)),
             [0.6, 0.0, 0.8],
         );
+    }
+
+    /// A material as clutter's, at 1 yd and the default cutout.
+    fn clutter_material(app: &mut App) -> Handle<WowModelMaterial> {
+        app.world_mut()
+            .resource_mut::<Assets<WowModelMaterial>>()
+            .add(WowModelMaterial {
+                base: StandardMaterial {
+                    alpha_mode: AlphaMode::Mask(DETAIL_DOODAD_ALPHA_REF),
+                    ..default()
+                },
+                extension: WowModelExt {
+                    clutter_fade: clutter_fade(1.0),
+                    model_flags: Vec4::ZERO,
+                    sun_scale: Vec4::ZERO,
+                    tint: Vec4::ONE,
+                    sidn: Vec4::ZERO,
+                    anim_slots: Vec4::ZERO,
+                    wmo_unified: Vec4::ZERO,
+                    combiner: Vec4::ZERO,
+                    stage1: Vec4::ZERO,
+                    texture2: None,
+                    light_buf: noop_buffer(),
+                },
+            })
+    }
+
+    /// A buffer of a device that renders nothing.
+    fn noop_buffer() -> bevy::render::render_resource::Buffer {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+            .into()
+    }
+
+    /// A new `groundEffectDist` or cutout reaches the built tufts' materials in the same frame and
+    /// leaves the meshes and the tufts' places alone; a density change leaves the materials alone.
+    #[test]
+    fn a_new_distance_or_cutout_changes_the_built_materials_in_place() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<WowModelMaterial>()
+            .insert_resource(ClutterConfig {
+                density: 1.5,
+                alpha_ref: DETAIL_DOODAD_ALPHA_REF,
+                fade_far: 1.0,
+            })
+            .add_systems(Update, update_clutter_materials);
+        let material = clutter_material(&mut app);
+        let mesh = app.world_mut().spawn_empty().id();
+        let chunk = app
+            .world_mut()
+            .spawn(ClutterChunk {
+                bounds: (Vec3::ZERO, Vec3::ONE),
+                source: ClutterSource {
+                    tile: AssetId::default(),
+                    chunk: 0,
+                    tile_x: 0,
+                    tile_y: 0,
+                    density: 1.5,
+                },
+                models: Some(Vec::new()),
+                built: vec![(mesh, material.clone())],
+            })
+            .id();
+        // The built material's distance and cutout, in the frame of `change`.
+        let mut after = |change: fn(&mut ClutterConfig)| {
+            change(&mut app.world_mut().resource_mut::<ClutterConfig>());
+            app.update();
+            assert!(app.world().get_entity(mesh).is_ok(), "the mesh stays");
+            let cc = app.world().get::<ClutterChunk>(chunk).expect("the chunk");
+            assert_eq!(cc.built, [(mesh, material.clone())]);
+            assert!(cc.models.is_some(), "the scatter is kept");
+            let materials = app.world().resource::<Assets<WowModelMaterial>>();
+            let m = materials.get(&material).expect("the material");
+            assert_eq!(
+                m.extension.clutter_fade,
+                clutter_fade(m.extension.clutter_fade.y)
+            );
+            let AlphaMode::Mask(cutoff) = m.base.alpha_mode else {
+                panic!("the cutout is gone");
+            };
+            (m.extension.clutter_fade.y, cutoff)
+        };
+        const REF: f32 = DETAIL_DOODAD_ALPHA_REF;
+        assert_eq!(after(|_| ()), (1.0, REF));
+        assert_eq!(after(|c| c.fade_far = 140.0), (140.0, REF), "further");
+        assert_eq!(after(|c| c.fade_far = 70.4), (70.4, REF), "nearer");
+        assert_eq!(after(|c| c.alpha_ref = 1.0), (70.4, 1.0), "the cutout");
+        assert_eq!(after(|c| c.density = 4.0), (70.4, 1.0), "the density");
+    }
+
+    /// A tile with a row of flat chunks, 40 yd apart from the camera on, grassy all over with an
+    /// effect and models of the install.
+    struct Field {
+        app: App,
+        /// Nearest first.
+        chunks: Vec<Entity>,
+        _tile: Handle<AdtTile>,
+    }
+
+    impl Field {
+        /// All chunks built. The tile came in at density 0, without chunks, and the first density
+        /// is a new setting.
+        fn new(data: &std::path::Path, count: usize) -> Self {
+            let mut chain = benilla_formats::open_chain(data).expect("the patch chain");
+            let catalog = load_ground_effect_catalog(&mut chain).expect("the ground effects");
+            let effect = (1..100_000)
+                .find(|&id| catalog.effect(id).is_some())
+                .expect("an effect with a model");
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+                .init_asset::<WowModelMaterial>()
+                .init_asset::<Mesh>()
+                .init_asset::<Image>()
+                .init_asset::<AdtTile>()
+                .init_resource::<ClutterGeometry>()
+                .insert_resource(WorldAssets::open(chain, noop_buffer()))
+                .insert_resource(GroundClutter { catalog })
+                .insert_resource(ClutterConfig {
+                    density: 0.0,
+                    alpha_ref: DETAIL_DOODAD_ALPHA_REF,
+                    fade_far: 10_000.0,
+                })
+                .add_systems(
+                    Update,
+                    (update_clutter_materials, stream_chunk_clutter).chain(),
+                )
+                // After the build, as in the app.
+                .add_systems(PostUpdate, rescatter_clutter);
+            let tile = app
+                .world_mut()
+                .resource_mut::<Assets<AdtTile>>()
+                .add(AdtTile::from_chunks(
+                    (0..count).map(|i| flat_chunk(i, effect)).collect(),
+                ));
+            app.insert_resource(TerrainStreamer::with_tile(tile.clone()));
+            app.world_mut()
+                .spawn((WorldCamera, GlobalTransform::IDENTITY));
+            app.update();
+            app.world_mut().resource_mut::<ClutterConfig>().density = 1.5;
+            // The chunks are registered at the end of the first frame and built in the second.
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            let mut chunks: Vec<(usize, Entity)> = world
+                .query::<(Entity, &ClutterChunk)>()
+                .iter(world)
+                .map(|(e, cc)| (cc.source.chunk, e))
+                .collect();
+            chunks.sort_unstable();
+            assert_eq!(chunks.len(), count);
+            Self {
+                app,
+                chunks: chunks.into_iter().map(|(_, e)| e).collect(),
+                _tile: tile,
+            }
+        }
+
+        fn config(&mut self) -> Mut<'_, ClutterConfig> {
+            self.app.world_mut().resource_mut::<ClutterConfig>()
+        }
+
+        fn look_from(&mut self, at: Vec3) {
+            let world = self.app.world_mut();
+            let mut cameras = world.query_filtered::<&mut GlobalTransform, With<WorldCamera>>();
+            *cameras.single_mut(world).expect("the camera") = GlobalTransform::from_translation(at);
+        }
+
+        fn frames(&mut self, count: usize) -> Vec<usize> {
+            for _ in 0..count {
+                self.app.update();
+            }
+            self.drawn()
+        }
+
+        /// The vertices each chunk draws; 0 is a bare chunk. Its children are its built meshes
+        /// alone, so old and new tufts never stand together.
+        fn drawn(&self) -> Vec<usize> {
+            let world = self.app.world();
+            let meshes = world.resource::<Assets<Mesh>>();
+            let vertices = |part: Entity| {
+                let mesh = world.get::<Mesh3d>(part).expect("a built mesh");
+                meshes.get(&mesh.0).expect("its mesh").count_vertices()
+            };
+            self.chunks
+                .iter()
+                .map(|&chunk| {
+                    let built = &world.get::<ClutterChunk>(chunk).expect("the chunk").built;
+                    let children = world.get::<Children>(chunk).map_or(0, |c| c.len());
+                    assert_eq!(children, built.len(), "old and new tufts at once");
+                    built.iter().map(|&(part, _)| vertices(part)).sum::<usize>()
+                })
+                .collect()
+        }
+
+        /// The distance each built mesh fades at.
+        fn fades(&self) -> Vec<f32> {
+            let world = self.app.world();
+            let materials = world.resource::<Assets<WowModelMaterial>>();
+            self.chunks
+                .iter()
+                .flat_map(|&chunk| &world.get::<ClutterChunk>(chunk).expect("the chunk").built)
+                .map(|(_, m)| materials.get(m).expect("live").extension.clutter_fade.y)
+                .collect()
+        }
+    }
+
+    /// Out of reach of every distance the tests set.
+    const AWAY: Vec3 = Vec3::new(1e6, 0.0, 0.0);
+
+    fn flat_chunk(index: usize, effect: u32) -> ChunkMesh {
+        const UNIT: f32 = benilla_formats::TILE_SIZE / 128.0;
+        let positions = (0..145).map(|k| {
+            let (row, col) = (k / 17, k % 17);
+            // The nine corners of a row, then its eight centres half a cell on.
+            let half = if col < 9 { 0.0 } else { 0.5 };
+            let (south, east) = (row as f32 + half, (col % 9) as f32 + half);
+            [-south * UNIT - 40.0 * index as f32, -east * UNIT, 0.0]
+        });
+        ChunkMesh {
+            positions: positions.collect(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: vec![String::new()],
+            layer_effect_ids: vec![effect],
+            layer_flags: vec![0],
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            mcsh: None,
+            shadow_shift: 0,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x: index as u32,
+            index_y: 0,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt: Vec::new(),
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
+        }
+    }
+
+    /// The frame of a density change draws the old tufts and the next one the new ones, in every
+    /// chunk: never none, never both, and no cap.
+    #[test]
+    fn a_new_density_keeps_the_old_tufts_until_the_new_ones_come() {
+        const N: usize = 2 * CLUTTER_BUILDS_PER_FRAME + 3;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut field = Field::new(&data, N);
+        let old = field.drawn();
+        assert!(old.iter().all(|&n| n > 0), "all built: {old:?}");
+        field.config().density = 4.0;
+        assert_eq!(field.frames(1), old, "the frame of the change");
+        let new = field.frames(1);
+        let denser = new.iter().zip(&old).all(|(n, o)| n > o);
+        assert!(denser, "{new:?} after {old:?}");
+        assert_eq!(field.frames(1), new, "settled");
+
+        // A new density each frame, as an addon may set: no chunk is ever bare.
+        for density in [2.0, 3.0, 4.0, 6.0, 8.0] {
+            field.config().density = density;
+            assert!(field.frames(1).iter().all(|&n| n > 0), "density {density}");
+        }
+        // A density that places nothing takes the old tufts away, and the next one brings tufts.
+        field.config().density = 0.0;
+        assert!(field.frames(2).iter().all(|&n| n == 0));
+        field.config().density = 1.5;
+        assert_eq!(field.frames(2), old);
+    }
+
+    /// A longer distance fills all it reaches in its own frame.
+    #[test]
+    fn a_longer_distance_fills_its_reach_in_one_frame() {
+        const N: usize = 2 * CLUTTER_BUILDS_PER_FRAME + 3;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut field = Field::new(&data, N);
+        let all = field.drawn();
+        field.config().fade_far = 1.0;
+        let near = field.frames(3);
+        assert!(near[0] > 0 && near[1..].iter().all(|&n| n == 0), "{near:?}");
+        field.config().fade_far = 10_000.0;
+        assert_eq!(field.frames(1), all);
+    }
+
+    /// Without a new setting a frame builds no more chunks than the cap, nearest first.
+    #[test]
+    fn an_arrival_builds_a_few_chunks_a_frame() {
+        const CAP: usize = CLUTTER_BUILDS_PER_FRAME;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut field = Field::new(&data, 2 * CAP + 3);
+        let all = field.drawn();
+        field.look_from(AWAY);
+        assert!(field.frames(2).iter().all(|&n| n == 0), "out of reach");
+        field.look_from(Vec3::ZERO);
+        for built in [CAP, 2 * CAP] {
+            let now = field.frames(1);
+            assert_eq!(now[..built], all[..built]);
+            assert!(now[built..].iter().all(|&n| n == 0), "{built}: {now:?}");
+        }
+        assert_eq!(field.frames(1), all);
+    }
+
+    /// A chunk built after a new distance fades at it, also when an earlier material was made for
+    /// that distance and changed since.
+    #[test]
+    fn a_chunk_built_after_a_new_distance_fades_at_it() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut field = Field::new(&data, 2);
+        field.config().fade_far = 20_000.0;
+        field.frames(1);
+        let fades = field.fades();
+        assert!(!fades.is_empty() && fades.iter().all(|&far| far == 20_000.0));
+        // Every tuft goes, and with them what a change in place could reach.
+        field.look_from(AWAY);
+        field.frames(1);
+        assert!(field.fades().is_empty());
+        field.config().fade_far = 10_000.0;
+        field.frames(1);
+        field.look_from(Vec3::ZERO);
+        field.frames(1);
+        let fades = field.fades();
+        assert!(!fades.is_empty() && fades.iter().all(|&far| far == 10_000.0));
     }
 
     /// The fade ramp `wow_model.wgsl` evaluates, mirrored as a pin on its constants.
