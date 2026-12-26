@@ -134,9 +134,17 @@ impl ObjectFields {
     pub fn unit_health(&self) -> Option<u32> {
         self.get_u32(FIELD_UNIT_HEALTH)
     }
-    /// Health as `0x71c2c0` reads it: the predicted copy `SMSG_HEALTH_UPDATE` set, else raw.
+    /// The predicted health copy (`[unit+0xfb0]`): what `SMSG_HEALTH_UPDATE` set, else raw.
     pub fn unit_predicted_health(&self) -> Option<u32> {
         self.predicted_health().or_else(|| self.unit_health())
+    }
+    /// Health as `0x71c2c0` reads it: the predicted copy while `predictedHealth` is on, else the field.
+    pub fn unit_health_read(&self, predicted: bool) -> Option<u32> {
+        if predicted {
+            self.unit_predicted_health()
+        } else {
+            self.unit_health()
+        }
     }
     /// `UNIT_FIELD_MAXHEALTH`: full hit points.
     pub fn unit_max_health(&self) -> Option<u32> {
@@ -156,30 +164,30 @@ impl ObjectFields {
             || self.unit_stand_state() == STAND_STATE_DEAD
     }
     /// Health as `UnitHealth` (`0x60eb60`) reads it: 0 under `UNIT_DYNFLAG_DEAD` for a unit
-    /// outside our party/raid and its pets (`!in_group`, `0x512a30`), else the predicted copy
-    /// `SMSG_HEALTH_UPDATE` set (`0x71c2cb`), else raw. `UnitHealthMax` has no such gate.
-    pub fn unit_shown_health_for(&self, in_group: bool) -> Option<u32> {
+    /// outside our party/raid and its pets (`!in_group`, `0x512a30`), else
+    /// [`Self::unit_health_read`] under `predictedHealth`. `UnitHealthMax` has no such gate.
+    pub fn unit_shown_health_for(&self, in_group: bool, predicted: bool) -> Option<u32> {
         if !in_group && self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0 {
             return Some(0);
         }
-        self.unit_predicted_health()
+        self.unit_health_read(predicted)
     }
     /// Health as `UnitHealth` reads it for a unit outside our group (`0x60eb60`).
-    pub fn unit_shown_health(&self) -> Option<u32> {
-        self.unit_shown_health_for(false)
+    pub fn unit_shown_health(&self, predicted: bool) -> Option<u32> {
+        self.unit_shown_health_for(false, predicted)
     }
     /// Power as `UnitPower` (`0x60ed40`) reads it: 0 under `UNIT_DYNFLAG_DEAD` for a unit outside
     /// our party/raid and its pets (`!in_group`, `0x512a30`), else divided by
     /// [`power_display_scale`].
-    pub fn unit_shown_power_for(&self, ty: u8, in_group: bool) -> Option<u32> {
+    pub fn unit_shown_power_for(&self, ty: u8, in_group: bool, predicted: bool) -> Option<u32> {
         if !in_group && self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0 {
             return (ty < 7).then_some(0);
         }
-        Some(self.unit_power(ty)? / power_display_scale(u32::from(ty)))
+        Some(self.unit_power_read(ty, predicted)? / power_display_scale(u32::from(ty)))
     }
     /// Power as `UnitPower` reads it for a unit outside our group (`0x60ed40`).
-    pub fn unit_shown_power(&self, ty: u8) -> Option<u32> {
-        self.unit_shown_power_for(ty, false)
+    pub fn unit_shown_power(&self, ty: u8, predicted: bool) -> Option<u32> {
+        self.unit_shown_power_for(ty, false, predicted)
     }
     /// Maximum power as `UnitManaMax` reads it: divided, with no dead gate.
     pub fn unit_shown_max_power(&self, ty: u8) -> Option<u32> {
@@ -253,13 +261,24 @@ impl ObjectFields {
         }
         (self.get_u32(FIELD_UNIT_BYTES_2).unwrap_or(0) >> 24) as u8
     }
-    /// `UNIT_FIELD_POWER1..7`: current power of type `ty`, on the wire's raw scale (`0x71c2e0`);
-    /// a predicted value `SMSG_POWER_UPDATE` set reads first, as `UnitPower` reads the client's
-    /// predicted copy.
+    /// The predicted power copy of type `ty` (`[unit+0xfb4]`), on the wire's raw scale: what
+    /// `SMSG_POWER_UPDATE` set, else the field.
     pub fn unit_power(&self, ty: u8) -> Option<u32> {
         if let Some(predicted) = self.predicted_power(ty) {
             return Some(predicted);
         }
+        self.unit_power_field(ty)
+    }
+    /// Power as `0x71c2e0` reads it: the predicted copy while `predictedPower` is on, else
+    /// `UNIT_FIELD_POWER1..7`.
+    pub fn unit_power_read(&self, ty: u8, predicted: bool) -> Option<u32> {
+        if predicted {
+            self.unit_power(ty)
+        } else {
+            self.unit_power_field(ty)
+        }
+    }
+    fn unit_power_field(&self, ty: u8) -> Option<u32> {
         (ty < 7).then(|| self.get_u32(FIELD_UNIT_POWER1 + u16::from(ty)))?
     }
     /// `UNIT_FIELD_MAXPOWER1..7`: maximum power of type `ty`, raw (`0x60ef40`).
