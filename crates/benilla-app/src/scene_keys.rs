@@ -16,8 +16,7 @@
 //! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
 //! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
 //! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
-//! plays the one-shots, claims the ambient emitter pool's 32 entries and draws a kit's file from
-//! the one random stream.
+//! plays the one-shots, starts the models' loops and draws a kit's file from the one random stream.
 //!
 //! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
 //! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
@@ -48,11 +47,9 @@
 //! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). That
 //! list membership is the doodad gate's animate edge too: a linked host's player runs and its
 //! park marker is absent, so one rejected inside 10 yd keeps animating and firing its keys. A
-//! doodad outside the list fires nothing and holds none of the pool's
-//! entries; scanning every resident doodad would let far, inaudible ones take the pool's channels
-//! by claim order. A bind-posed model with a sound marker gets a clock-only host
-//! (`doodad_anim::spawn_anim_host`). A registration is released only by `$DSE`, a `$DSL` naming
-//! another id, or the doodad's teardown, so a campfire behind the camera keeps sounding.
+//! doodad outside the list fires nothing and starts no loop. A bind-posed model with a sound
+//! marker gets a clock-only host (`doodad_anim::spawn_anim_host`). A loop ends only by `$DSE` or
+//! the doodad's teardown, so a campfire behind the camera keeps sounding.
 //!
 //! A doodad's clock is [`DoodadAnimHost::arm_clock`]'s, which the gate's resume seeks the player
 //! to. Its scan window is one frame wide off the absolute scene clock, which the reference advances

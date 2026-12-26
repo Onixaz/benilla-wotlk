@@ -2188,7 +2188,7 @@ fn the_render_runs_in_its_sub_order() {
             "::footprints::spawn_footprints",
         ),
         (
-            "::sound::emitter_pool::release_emitters_on_despawn",
+            "::sound::emitter_pool::follow_and_release_emitters",
             "::sound::anim_events::route_anim_events",
         ),
         (

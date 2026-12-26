@@ -1181,6 +1181,12 @@ impl ActiveChannel {
         self.looping
     }
 
+    /// Where the channel sounds; `None` is 2D.
+    #[cfg(test)]
+    pub(super) fn pos(&self) -> Option<Vec3> {
+        self.pos
+    }
+
     /// The pitch last set over the opening rate.
     #[cfg(test)]
     pub(super) fn pitch(&self) -> f32 {

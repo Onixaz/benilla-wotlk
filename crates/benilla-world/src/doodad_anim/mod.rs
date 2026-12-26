@@ -360,6 +360,15 @@ pub struct MoverGate {
 }
 
 impl MoverGate {
+    /// A point's gate, for a prop a test stages.
+    #[cfg(feature = "test-support")]
+    pub fn staged() -> Self {
+        Self {
+            center: Vec3::ZERO,
+            radius: 0.0,
+        }
+    }
+
     /// The gate's sphere this frame, from the anim root's world transform.
     fn sphere(&self, root: &GlobalTransform) -> crate::particles::EmitterFade {
         let (scale, _, _) = root.to_scale_rotation_translation();

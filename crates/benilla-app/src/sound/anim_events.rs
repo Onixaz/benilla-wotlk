@@ -114,9 +114,8 @@ pub(super) fn route_anim_events(
             // `$DSL` starts the model's one loop unless it plays (`0x7bd6fc`): a wrap never
             // retriggers it, nor does another id's marker take its place.
             b"$DSL" if ev.data != 0 => {
-                // The emitter sits at the marker, not the model: both lanes pass the event's world
-                // point to the pool (via `[ebp+0x10]`, the GameObject arm its `p3`). `$DSL` markers
-                // sit up to 67.6 yd off their model's origin.
+                // The loop starts at the marker, up to 67.6 yd off its model's origin: both lanes pass
+                // the event's world point (`[ebp+0x10]`, the GameObject arm its `p3`).
                 if let Some(at) = ev
                     .pos
                     .or_else(|| transforms.get(ev.entity).ok().map(|t| t.translation()))

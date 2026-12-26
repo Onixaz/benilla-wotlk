@@ -1,7 +1,9 @@
 //! The loops of placed models: a doodad's or a GameObject's `$DSL`, and a GameObject's looping
 //! display slot. Each owner holds one sound (doodad `+0x158`), started by its key while none plays,
-//! at the key's place, and never moved. A key beside a sounding copy of its kit starts nothing, so
-//! a row of torches that touch is one fire (`0x4cfe00`).
+//! at the key's place. A GameObject then takes its loop to its own place each frame (`0x70b24e`),
+//! and a map object that moves takes its doodads' to theirs (`0x7c15dc`); any other stays put. A
+//! key beside a sounding copy of its kit starts nothing, so a row of torches that touch is one fire
+//! (`0x4cfe00`).
 //!
 //! A loop past its range stops here and starts again in range; the reference mutes it
 //! ([`super::kit`]).
@@ -9,9 +11,11 @@
 use std::collections::HashSet;
 
 use bevy::ecs::entity::EntityHashMap;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_assets::WorldAssets;
+use benilla_world::doodad_anim::MoverGate;
 use benilla_world::schedule::WorldStage;
 
 use super::advanced::Player;
@@ -21,6 +25,8 @@ use super::kit::{
     SoundKits, NEAR_SQ,
 };
 use super::{math, AudioListener, SoundConfig, SoundOutput};
+use crate::pass_now::PlacedNow;
+use crate::transport::Transport;
 
 /// Which arm starts a loop, for its fades in and out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +113,32 @@ impl AmbientEmitterPool {
     }
 }
 
+/// Where the owners of the loops are.
+#[derive(SystemParam)]
+struct Owners<'w, 's> {
+    placed: PlacedNow<'w, 's>,
+    /// The doodads of the GameObjects that are map objects.
+    props: Query<'w, 's, (Ref<'static, Transform>, &'static ChildOf), With<MoverGate>>,
+    hulls: Query<'w, 's, (Ref<'static, Transform>, Has<Transport>)>,
+}
+
+impl Owners<'_, '_> {
+    /// Where `owner` takes its loop this frame; `None` leaves the loop where it is, as a lift's or a
+    /// tram's own model does: its move (`0x7b5870`) sets no sound.
+    fn place(&self, owner: Entity, lane: Lane) -> Option<Vec3> {
+        if lane == Lane::Doodad {
+            // A ship or a lift is placed every frame, docked or not (`0x71365a`, `0x713312`), a
+            // building only while it rises or sinks (`0x70e750`).
+            let (prop, hull) = self.props.get(owner).ok()?;
+            let (at, transport) = self.hulls.get(hull.parent()).ok()?;
+            if !transport && !at.is_changed() && !prop.is_changed() {
+                return None;
+            }
+        }
+        self.placed.global(owner).map(|t| t.translation())
+    }
+}
+
 /// Play every loop in range that has no sound yet, or lost it out of range, and the map's own
 /// sounds.
 pub(super) fn pump_emitters(
@@ -177,17 +209,44 @@ pub(super) fn pump_emitters(
     }
 }
 
-/// End the loops of despawned owners.
-fn release_emitters_on_despawn(
+/// End the loops of despawned owners and take the others to their owners (`0x4c5b90`), advanced
+/// sounds too (`0x4c5ba4`).
+fn follow_and_release_emitters(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
     // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
-    mut transports: RemovedComponents<crate::transport::Transport>,
+    mut transports: RemovedComponents<Transport>,
+    owners: Owners,
     mut pool: ResMut<AmbientEmitterPool>,
     mut out: NonSendMut<SoundOutput>,
 ) {
     for entity in doodads.read().chain(gos.read()).chain(transports.read()) {
         pool.release(&mut out, entity);
+    }
+    let mut moved = false;
+    for (&owner, h) in &mut pool.held {
+        if let Some(pos) = owners.place(owner, h.lane).filter(|&p| p != h.pos) {
+            h.pos = pos;
+            moved = true;
+        }
+    }
+    if !moved {
+        return;
+    }
+    let place = |tag: &kit::Tag| {
+        let own = tag.latch == Latch::ObjectLoop;
+        let held = tag.source.filter(|_| own).and_then(|s| pool.held.get(&s));
+        held.map(|h| h.pos)
+    };
+    for c in &mut out.channels {
+        if let Some(pos) = place(&c.tag()) {
+            c.place(pos);
+        }
+    }
+    for s in out.advanced.sounds_mut() {
+        if let Some(pos) = place(&s.tag) {
+            s.pos = pos;
+        }
     }
 }
 
@@ -195,9 +254,9 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AmbientEmitterPool>().add_systems(
         PostUpdate,
         (
-            // The despawn release, then the keys, then the plays, then the frame pump: an arbitrary
-            // order would cost a frame of latency on a stop.
-            release_emitters_on_despawn.before(super::SoundPlays),
+            // The world update's moves (`0x4f69ca`) and releases, then the keys, then the plays, then
+            // the frame pump.
+            follow_and_release_emitters.before(super::SoundPlays),
             pump_emitters
                 .in_set(super::EmitterPump)
                 .after(super::SoundPlays)
@@ -248,6 +307,154 @@ mod tests {
             "2.4 yd squared is under 6"
         );
         assert!(pool.held.contains_key(&owner(3)));
+    }
+
+    /// A frame of the owners, the emitters and the pump; where the one channel sounds, if one does.
+    fn frame(rig: &mut Rig) -> Option<Vec3> {
+        follow(rig);
+        play(rig)
+    }
+
+    fn follow(rig: &mut Rig) {
+        let followed = rig.world.run_system_cached(follow_and_release_emitters);
+        followed.expect("the owners' moves");
+    }
+
+    /// The frame past its keys.
+    fn play(rig: &mut Rig) -> Option<Vec3> {
+        let played = rig.world.run_system_cached(pump_emitters);
+        played.expect("the plays");
+        rig.frame(0.1);
+        let channels = &rig.out().channels;
+        assert!(channels.len() < 2, "one loop");
+        channels.first().map(|c| c.pos().expect("placed"))
+    }
+
+    /// A rig over [`FIRE`] and [`LAMP`], the lamp's row advanced, with `owner` holding a loop of
+    /// `kit` from a key at `key`, where it sounds in the key's frame.
+    fn rig_with(kit: u32, lane: Lane, key: Vec3, owner: impl Fn(&mut World) -> Entity) -> Rig {
+        let advanced = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..test_rig::kit(LAMP, 30.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([test_rig::kit(FIRE, 30.0), advanced], [row]);
+        rig.world.init_resource::<AmbientEmitterPool>();
+        let owner = owner(&mut rig.world);
+        follow(&mut rig);
+        let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+        pool.start(rig.out(), &kits(), owner, kit, key, lane);
+        rig.world.insert_resource(pool);
+        assert_eq!(play(&mut rig), Some(key), "{kit} at its key");
+        rig
+    }
+
+    fn move_to(rig: &mut Rig, entity: Entity, pos: Vec3) {
+        let mut at = rig.world.get_mut::<Transform>(entity).unwrap();
+        at.translation = pos;
+    }
+
+    /// A GameObject's loop starts at its key and is at the object from the next frame on, wherever
+    /// it goes and in range again once it comes back (`0x70b24e`); both kinds of kit
+    /// (`0x4c5ba4`).
+    #[test]
+    fn a_gameobjects_loop_rides_the_object() {
+        for (kit, lane) in [
+            (FIRE, Lane::GameObject),
+            (FIRE, Lane::DisplaySlot),
+            (LAMP, Lane::GameObject),
+        ] {
+            let go = std::cell::Cell::new(Entity::PLACEHOLDER);
+            let mut rig = rig_with(kit, lane, at(7.0), |world| {
+                go.set(world.spawn(Transform::from_translation(at(5.0))).id());
+                go.get()
+            });
+            let go = go.get();
+            assert_eq!(frame(&mut rig), Some(at(5.0)), "{kit} at the object");
+            move_to(&mut rig, go, at(20.0));
+            assert_eq!(frame(&mut rig), Some(at(20.0)), "{kit} rides");
+            move_to(&mut rig, go, at(90.0));
+            assert_eq!(frame(&mut rig), None, "{kit} rode out of range");
+            move_to(&mut rig, go, at(10.0));
+            assert_eq!(frame(&mut rig), Some(at(10.0)), "{kit} rode back in");
+        }
+    }
+
+    /// A prop of a map object at `hull` yards, `off` from it.
+    fn prop(world: &mut World, hull: f32, off: f32) -> (Entity, Entity) {
+        let hull = world.spawn(Transform::from_translation(at(hull))).id();
+        let place = (Transform::from_translation(at(off)), ChildOf(hull));
+        (hull, world.spawn((place, MoverGate::staged())).id())
+    }
+
+    /// The loop of a ship's prop is at the prop from the next frame on, docked or under way
+    /// (`0x71365a` -> `0x7c15dc`); both kinds of kit.
+    #[test]
+    fn a_ships_props_loop_rides_the_ship() {
+        for kit in [FIRE, LAMP] {
+            let ship = std::cell::Cell::new(Entity::PLACEHOLDER);
+            let mut rig = rig_with(kit, Lane::Doodad, at(7.0), |world| {
+                let (hull, prop) = prop(world, 5.0, 1.0);
+                world.entity_mut(hull).insert(Transport::parked());
+                ship.set(hull);
+                prop
+            });
+            assert_eq!(frame(&mut rig), Some(at(6.0)), "{kit} docked");
+            move_to(&mut rig, ship.get(), at(20.0));
+            assert_eq!(frame(&mut rig), Some(at(21.0)), "{kit} under way");
+        }
+    }
+
+    /// The loop of a still map object's prop stays at its key until the object moves, as a building
+    /// does while it rises (`0x70e750`).
+    #[test]
+    fn a_buildings_props_loop_moves_with_the_building() {
+        let house = std::cell::Cell::new(Entity::PLACEHOLDER);
+        let mut rig = rig_with(FIRE, Lane::Doodad, at(7.0), |world| {
+            let (hull, prop) = prop(world, 5.0, 1.0);
+            house.set(hull);
+            prop
+        });
+        for _ in 0..3 {
+            assert_eq!(frame(&mut rig), Some(at(7.0)));
+        }
+        move_to(&mut rig, house.get(), at(4.0));
+        assert_eq!(frame(&mut rig), Some(at(5.0)));
+    }
+
+    /// A lift's own model leaves its loop where it started (`0x7b5870`).
+    #[test]
+    fn a_lifts_own_loop_stays_where_it_started() {
+        let car = std::cell::Cell::new(Entity::PLACEHOLDER);
+        let mut rig = rig_with(FIRE, Lane::Doodad, at(7.0), |world| {
+            let place = Transform::from_translation(at(5.0));
+            car.set(world.spawn((place, Transport::parked())).id());
+            car.get()
+        });
+        move_to(&mut rig, car.get(), at(20.0));
+        assert_eq!(frame(&mut rig), Some(at(7.0)));
+    }
+
+    /// A doodad's key beside a loop that moved there starts none (`0x7bd71c`).
+    #[test]
+    fn a_moved_loop_counts_where_it_is() {
+        let go = std::cell::Cell::new(Entity::PLACEHOLDER);
+        let mut rig = rig_with(FIRE, Lane::GameObject, at(5.0), |world| {
+            go.set(world.spawn(Transform::from_translation(at(5.0))).id());
+            go.get()
+        });
+        frame(&mut rig);
+        move_to(&mut rig, go.get(), at(15.0));
+        frame(&mut rig);
+        let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+        pool.start(rig.out(), &kits(), owner(900), FIRE, at(15.0), Lane::Doodad);
+        pool.start(rig.out(), &kits(), owner(901), FIRE, at(5.0), Lane::Doodad);
+        assert!(!pool.held.contains_key(&owner(900)));
+        assert!(pool.held.contains_key(&owner(901)));
     }
 
     /// A key that fires again moves nothing and swaps nothing.

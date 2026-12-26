@@ -131,8 +131,9 @@ impl GoDisplayLane<'_, '_> {
         if kit == 0 {
             return true;
         }
-        // Where the key fired, not the object's origin: both lanes take the event's world position
-        // (`[ebp+0x10]`) verbatim. Many shipped events sit off their origin, up to 63.4 yd.
+        // Where the key fired, not the object's origin: both lanes play at the event's world position
+        // (`[ebp+0x10]`), up to 63.4 yd off it. The loop is at the object from the next frame on
+        // (`0x70b24e`).
         let pos = ev.pos.unwrap_or_else(|| transform.translation());
         // A looping kit is the object's one loop, so a re-fired marker is a no-op, not a restart.
         if kit_looping(kits, kit) {
