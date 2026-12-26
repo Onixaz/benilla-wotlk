@@ -2508,6 +2508,9 @@ fn gameobject_info(
     );
 }
 
+/// The dead stand state, `UNIT_FIELD_BYTES_1` byte 0 (`0x73f0e8`).
+pub(crate) const STAND_STATE_DEAD: u32 = 7;
+
 /// A field watch on any object, run in the values walk's field order (`0x4d5620`-`0x4d56d7`).
 #[derive(Clone, Copy)]
 enum FieldWatch {
@@ -2544,6 +2547,8 @@ enum FieldWatch {
     VisibleEntry(u16),
     /// Another player's visible slot range, on its first moved field: the inventory script watch (`0x614190` on `+0x21c`).
     Inventory(u16),
+    /// Another unit's `UNIT_FIELD_BYTES_1` stand state changed to dead: its handler's target leg (`0x73f4a0` -> `0x73f127`).
+    StandDead,
     /// Another unit's `UNIT_FIELD_LEVEL` moved: its level handler's plate refresh (`0x72e3a0` -> `0x98ef10`).
     Level,
 }
@@ -2569,6 +2574,7 @@ impl FieldWatch {
             Self::Attack(_) | Self::Skinnable | Self::Aura | Self::Unselectable => FIELD_UNIT_FLAGS,
             Self::Renamed => FIELD_UNIT_PET_NAME_TIMESTAMP,
             Self::Number => FIELD_UNIT_PETNUMBER,
+            Self::StandDead => benilla_protocol::field::FIELD_UNIT_BYTES_1,
             Self::Level => benilla_protocol::field::FIELD_UNIT_LEVEL,
         }
     }
@@ -2786,6 +2792,9 @@ fn run_watches(
             FieldWatch::Unselectable => crate::ui_focus::unselectable_watch(&mut sc.ui, guid),
             FieldWatch::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
             FieldWatch::Number => pet_number_watch(sc, guid),
+            FieldWatch::StandDead => sc
+                .ui
+                .world(move |world| crate::ui_focus::stand_state_died(world, guid)),
             FieldWatch::Level => sc
                 .ui
                 .world(move |world| crate::vplates::level_watch(world, guid)),
@@ -4123,6 +4132,15 @@ fn merge_fields(
             // Another unit's level handler, a type handler ahead of the field's script watch.
             if !own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL) {
                 merged.watches.push(FieldWatch::Level);
+            }
+            // The stand-state handler returns on our own unit (`0x73f46b`-`0x73f474`) and acts on a
+            // change alone (`0x73f0cb`).
+            if !own
+                && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_1)
+                && e.old & 0xff != STAND_STATE_DEAD
+                && e.new & 0xff == STAND_STATE_DEAD
+            {
+                merged.watches.push(FieldWatch::StandDead);
             }
             if e.unit_field(benilla_protocol::field::FIELD_UNIT_NPC_FLAGS) {
                 merged.npc_flags = Some((e.old, e.new));
