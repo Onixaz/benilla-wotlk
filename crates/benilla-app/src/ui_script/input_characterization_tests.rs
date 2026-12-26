@@ -1287,6 +1287,38 @@ fn toggle_sheath_sets_and_sends_inside_its_call() {
     assert_eq!((sent, state), (vec![1], Some(1)));
 }
 
+/// The toggle's ranged candidate is cleared for a class flagged `0x8` (`0x6e2565`-`0x6e2586`): with
+/// only the ranged slot filled a paladin's press makes no call, a warrior's draws it.
+#[test]
+fn a_relic_class_never_toggles_to_the_ranged_state() {
+    use benilla_protocol::field::FIELD_UNIT_BYTES_0;
+    for (class, want) in [(2u32, vec![]), (1, vec![2])] {
+        let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        rig.run(1);
+        let body = armed(&mut rig);
+        let world = rig.app.world_mut();
+        world
+            .entity_mut(body)
+            .insert(crate::creature_anim::Wielded {
+                ranged: Some((4, 7)),
+                ..Default::default()
+            });
+        world
+            .get_mut::<crate::net::ObjectStore>(body)
+            .expect("our fields")
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_UNIT_BYTES_0,
+                class << 8,
+            )]));
+        rx.try_iter().count();
+        lua(&mut rig, "ToggleSheath()");
+        assert_eq!(sheaths(&rx), want, "class {class}");
+    }
+}
+
 /// `JumpOrAscendStart()` jumps inside its call (`0x5fbf80`): the stand, the AFK clear and the jump
 /// start, which closes the loot there (`0x72eb80` -> `0x523640` at `0x72ebd2`) and queues the
 /// jump's event (`0x6ecc20` -> `0x6ec090`), so no packet leaves in the call; the movement idle's

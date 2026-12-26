@@ -159,7 +159,12 @@ pub(crate) fn toggle_sheath(world: &mut World) {
 
 /// [`toggle_sheath`]'s guards and pick: our body and the state it sets, `None` where the toggle
 /// makes no call.
-fn toggle_sheath_pick(player: Option<Res<Player>>, body: BodyQuery) -> Option<(Entity, u8)> {
+fn toggle_sheath_pick(
+    player: Option<Res<Player>>,
+    body: BodyQuery,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    classes: Option<Res<crate::chr_classes::ChrClassTable>>,
+) -> Option<(Entity, u8)> {
     let player = player?;
     let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
         return None;
@@ -178,11 +183,21 @@ fn toggle_sheath_pick(player: Option<Res<Player>>, body: BodyQuery) -> Option<(E
     // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all. The weapon
     // getter's held read: a disarmed hand is not worn.
     let w = wielded.copied().unwrap_or_default();
+    let class_flags = crate::creature_anim::class_flags(store, classes.as_deref());
+    // `0x6e2565`-`0x6e2586`: the flag `0x8` clears the ranged candidate.
     let worn = (
         w.armed_main().is_some() || w.armed_off().is_some(),
-        w.ranged.is_some(),
+        w.ranged.is_some() && class_flags & crate::creature_anim::CLASS_FLAG_NO_RANGED_SHEATH == 0,
     );
-    crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn)
+    let cur = drv.sheath_state().unwrap_or(0);
+    let next = crate::creature_anim::toggle_sheath_next(cur, worn)?;
+    let gate = crate::creature_anim::SheathGate {
+        catalog: anim_data.as_deref().map(|d| &d.0),
+        wielded: Some(&w),
+        class_flags,
+        never_sheathe: false,
+    };
+    gate.admit(drv.sheath_anim(), cur, next, false)
         .map(|state| (e, state))
 }
 
