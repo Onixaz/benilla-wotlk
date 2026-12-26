@@ -565,3 +565,93 @@ fn a_knockback_ends_the_follow_at_its_receipt_ahead_of_the_movement_idle() {
         (vec!["AUTOFOLLOW_END".to_string()], false)
     );
 }
+
+/// A pitch set of our mover clears the tracking ahead of its event (`0x72eb06`):
+/// `AUTOFOLLOW_END` fires inside the call and the walk stops. `VehicleAimIncrement` makes one on
+/// foot (`0x5fb4b0` -> `0x72ead0`), the sky click's arm another (`0x72f160`). The follow's own
+/// steering holds the clear off and runs on.
+#[test]
+fn a_pitch_set_ends_a_walking_follow_inside_its_call() {
+    for sky in [false, true] {
+        let Some(mut rig) = following_steered() else {
+            return;
+        };
+        rig.run(3);
+        assert!(control_saw_follow(&rig), "its own steering leaves it on");
+        assert!(forward(&rig), "the body runs");
+        call(&mut rig, "");
+        let log = if sky {
+            crate::player::sky_arm_pitch(rig.app.world_mut(), 0.5);
+            super::live::with_live_world(rig.app.world_mut(), |s| {
+                s.eval::<String>("return table.concat(LOG, ',')")
+            })
+            .expect("a VM")
+            .expect("the chunk runs")
+        } else {
+            call(&mut rig, "VehicleAimIncrement(0.1)")
+        };
+        let walks = rig
+            .app
+            .world()
+            .resource::<crate::player::Player>()
+            .auto_forward();
+        assert_eq!(
+            (log.as_str(), walks),
+            ("AUTOFOLLOW_END:nil", false),
+            "{sky}"
+        );
+        rig.run(1);
+        assert!(!forward(&rig), "its stop ran");
+    }
+}
+
+/// Whether our body's movement word runs forward.
+fn forward(rig: &Rig) -> bool {
+    let player = rig.app.world().resource::<crate::player::Player>();
+    player.driven.block.flags & benilla_movement::flags::FORWARD != 0
+}
+
+/// A relative move under the look sets the body's facing whether or not it changes (`0x5fb345`),
+/// so a move and its release in one input pass end the follow inside the move (`0x72ea86`). The
+/// orbit's move reaches no set and leaves it on.
+#[test]
+fn a_look_move_ends_the_follow_and_an_orbit_move_does_not() {
+    use crate::player::CameraControl;
+    for (verb, delta, ends) in [
+        ("TurnOrActionStart", 40.0, true),
+        ("TurnOrActionStart", 0.0, true),
+        ("CameraOrSelectOrMoveStart", 40.0, false),
+    ] {
+        let Some(mut rig) = following() else {
+            return;
+        };
+        // The verbs are protected: run as a key binding, which is secure.
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run_binding(&format!("{verb}()")))
+            .expect("a VM")
+            .expect("the verb runs");
+        let world = rig.app.world_mut();
+        assert!(
+            world.resource::<CameraControl>().is_looking(),
+            "the look engages inside the call"
+        );
+        assert!(
+            world
+                .resource::<crate::player::FollowState>()
+                .guid
+                .is_some(),
+            "a press with no move ends nothing inside its call"
+        );
+        crate::player::take_relative_move(
+            world,
+            crate::async_clock::LookMove {
+                delta: bevy::prelude::Vec2::new(delta, 0.0),
+                at: 0,
+            },
+        );
+        let on = world
+            .resource::<crate::player::FollowState>()
+            .guid
+            .is_some();
+        assert_eq!(!on, ends, "{verb} {delta}");
+    }
+}

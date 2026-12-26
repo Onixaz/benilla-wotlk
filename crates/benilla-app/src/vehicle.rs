@@ -705,6 +705,9 @@ impl VehicleRead for VehicleLive<'_, '_> {
 /// update raised in turn (`0x5fb3f3`).
 pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     let at = crate::player::mover_sync::input_time(world);
+    if sets_mover_pitch(world, request) {
+        crate::player::mover_sync::set_ends_auto_move(world);
+    }
     let Ok((angles, leave)) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
     };
@@ -722,6 +725,22 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
             ui.fire("VEHICLE_ANGLE_UPDATE", control::angle_args(angle));
         }
     }
+}
+
+/// Whether `request` is a pitch set on the mover (`0x5fb3a0` -> `0x72ead0` at `0x5fb47b`), which
+/// `VehicleAimIncrement` makes on foot too (`0x5fb4b0`); a full-speed pitcher takes another set.
+fn sets_mover_pitch(world: &World, request: VehicleRequest) -> bool {
+    let mover = world.get_resource::<MoverGlobal>().map_or(0, |m| m.0);
+    let on_mover = match request {
+        VehicleRequest::Pitch { unit, .. } => unit == mover,
+        VehicleRequest::AimChange(_) => true,
+        _ => false,
+    };
+    on_mover
+        && mover != 0
+        && world
+            .get_resource::<crate::player::Player>()
+            .is_some_and(|p| p.move_flags2() & aim::FLAG2_FULL_SPEED_PITCHING == 0)
 }
 
 /// The exit's pet dismiss (`0x74c849`): true when it is the vehicle's own (`0x5d47fe`); a pet other
