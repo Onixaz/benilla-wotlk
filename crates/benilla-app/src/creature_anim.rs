@@ -1275,13 +1275,13 @@ pub(crate) mod spell_visual;
 use blood::{blood_spurts, load_blood_tables};
 use env_damage::{hard_landing_dust, load_env_damage_table};
 pub(crate) use env_damage::{lands_hard, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
-pub(crate) use spell_visual::area_kit_models;
 use spell_visual::{
     apply_anim_kit_effects, arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch,
     arm_mount_poof_fx, arm_unit_edge_fx, load_spell_visuals, play_delayed_area_kits,
     play_dest_loc_casts, play_state_done_kits, replay_morph_kit, route_cast_visuals,
     track_violence_level, MorphLatch, StateDoneKit,
 };
+pub(crate) use spell_visual::{area_kit_models, kit_makes_no_model};
 // `crate::aura_visual`'s tests drive the aura-slot watcher directly.
 #[cfg(test)]
 pub(crate) use spell_visual::arm_aura_state_fx as arm_aura_state_fx_for_test;

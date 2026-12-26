@@ -22,7 +22,7 @@ use benilla_world::schedule::WorldStage;
 use super::advanced::Player;
 use super::chunk_sound::ChunkSounds;
 use super::kit::{
-    self, let_go, play_kit_ext, too_close, ChannelFade, Follow, KitRef, Latch, PlayExtras,
+    self, let_go, play_kit_ext, too_close, within, ChannelFade, Follow, KitRef, Latch, PlayExtras,
     SoundCategory, SoundKits, NEAR_SQ,
 };
 use super::{math, AudioListener, SoundConfig, SoundOutput};
@@ -55,6 +55,10 @@ struct Held {
     kit: u32,
     pos: Vec3,
     lane: Lane,
+    /// How far its kit is heard, 0 for any distance and for an advanced sound, which stays listed.
+    range: f32,
+    /// The kit's advanced row, 0 for none.
+    row: u32,
     /// A channel or an advanced sound plays it, read off the output each frame.
     live: bool,
 }
@@ -93,12 +97,14 @@ impl AmbientEmitterPool {
         if self.held.values().any(taken) || too_close(out, kit, pos) {
             return; // `0x7bd71c`, `0x70c251`, `0x70c000`
         }
-        let live = false;
+        let plain = row.advanced_id == 0;
         let held = Held {
             kit,
             pos,
             lane,
-            live,
+            range: if plain { row.distance_cutoff } else { 0.0 },
+            row: row.advanced_id,
+            live: false,
         };
         self.held.insert(owner, held);
     }
@@ -185,6 +191,11 @@ pub(super) fn pump_emitters(
         }
     }
     for (&owner, h) in held.iter().filter(|(_, h)| !h.live) {
+        // What the play would refuse, without its variation spent (`0x4ca130`).
+        if !within(listener.pos, h.pos, h.range) || h.row != 0 && out.advanced.beside(h.row, h.pos)
+        {
+            continue;
+        }
         let extras = PlayExtras {
             source: Some(owner),
             latch: Latch::ObjectLoop,
@@ -487,6 +498,57 @@ mod tests {
         pool.release(rig.out(), owner(1));
         pool.start(rig.out(), &kits, owner(2), LAMP, at(500.0), Lane::Doodad);
         assert!(pool.held.contains_key(&owner(2)));
+    }
+
+    /// A loop refused a voice, or kept out by a listed sound of its row beside it, spends none of its
+    /// variations and starts once it can (`0x4ca130`).
+    #[test]
+    fn a_refused_loop_spends_no_variation() {
+        let of = |id, advanced_id| benilla_formats::SoundKit {
+            advanced_id,
+            files: (0..3).map(|i| (format!("{id}{i}.wav"), 1)).collect(),
+            ..test_rig::kit(id, 30.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        const OTHER: u32 = 77;
+        let kits_of = |row| [of(FIRE, row), of(OTHER, row)];
+        for row_id in [0, 1] {
+            let mut rig = Rig::with(kits_of(row_id), [row]);
+            let doodad = rig.world.spawn_empty().id();
+            let looping = PlayExtras {
+                force_loop: true,
+                ..default()
+            };
+            assert!(rig.play(OTHER, Some(at(6.0)), looping));
+            rig.frame(0.1);
+            rig.out().engine.voices = 1;
+            let kits = SoundKits::new(benilla_formats::SoundKitCatalog::from_rows(kits_of(row_id)));
+            let mut pool = AmbientEmitterPool::default();
+            pool.start(rig.out(), &kits, doodad, FIRE, at(5.0), Lane::Doodad);
+            assert!(pool.held.contains_key(&doodad));
+            rig.world.insert_resource(pool);
+            let mut frames = |n| {
+                for _ in 0..n {
+                    let pumped = rig.world.run_system_cached(pump_emitters);
+                    pumped.expect("the emitters");
+                    rig.frame(0.1);
+                }
+                let live = rig.out().channels.iter().any(|c| c.kit == FIRE);
+                let left = rig.world.resource::<SoundKits>().picks_left(FIRE);
+                (live, left)
+            };
+            assert_eq!(frames(10), (false, None), "{row_id}: refused");
+            kit::stop_all(rig.out());
+            kit::clear_advanced(rig.out());
+            let pumped = rig.world.run_system_cached(pump_emitters);
+            pumped.expect("the emitters");
+            rig.frame(0.1);
+            assert!(rig.out().channels.iter().any(|c| c.kit == FIRE), "{row_id}");
+        }
     }
 
     /// The `$DSL` of a doodad on a kit whose row plays once: the caller's loop mode makes it a loop

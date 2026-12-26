@@ -36,6 +36,14 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 2e-3
 }
 
+/// The gain of channel `i`'s place at the listener, its rolloff being `attenuation`.
+fn heard(rig: &mut Rig, i: usize, attenuation: f32) -> f32 {
+    let listener = rig.world.resource::<crate::sound::AudioListener>().pos;
+    let c = &rig.out().channels[i];
+    let pos = c.pos().expect("placed");
+    c.mixed().1.attenuated(attenuation, listener, pos)
+}
+
 /// The fade levels of `HUM`'s channels, oldest first.
 fn levels(rig: &mut Rig) -> Vec<f32> {
     let hums = rig.out().channels.iter().filter(|c| c.kit == HUM);
@@ -114,10 +122,9 @@ fn an_unknown_usage_and_a_missing_row_are_silent() {
     assert_eq!(listed(&mut rig), 0);
 }
 
-/// The caller's loop mode makes any usage a loop (`0x4cb6b1`); a caller with nothing to end it with
-/// makes a loop one take.
+/// The caller's loop mode makes any usage a loop (`0x4cb6b1`).
 #[test]
-fn the_caller_can_force_a_loop_or_one_take() {
+fn the_caller_can_force_a_loop() {
     let mut looped = rig(row(USAGE_ONCE));
     let force = PlayExtras {
         force_loop: true,
@@ -126,14 +133,6 @@ fn the_caller_can_force_a_loop_or_one_take() {
     assert!(looped.play(HUM, at(5.0), force));
     looped.frames(5, 1.0);
     assert_eq!(levels(&mut looped), [1.0]);
-    let mut once = rig(row(USAGE_LOOP));
-    let take = PlayExtras {
-        one_take: true,
-        ..default()
-    };
-    assert!(once.play(HUM, at(5.0), take));
-    once.frames(4, 0.5);
-    assert_eq!(listed(&mut once), 0);
 }
 
 /// Several files on an interval change the take: the old one fades out over 3 s under the new
@@ -160,6 +159,81 @@ fn a_loop_of_several_files_changes_its_take() {
     one.play(HUM, at(5.0), PlayExtras::default());
     one.frames(80, 0.1);
     assert_eq!(one.out().channels[0].mixed().0.map(|t| t.number), Some(1));
+}
+
+/// The take a next one plays over keeps its 2D part and its place through its fade, the next alone
+/// following the sound (`0x4ca94d`, `0x4caa17`); its cone still turns with the listener
+/// (`0x8dcf80`).
+#[test]
+fn an_old_take_keeps_its_2d_part_and_its_place() {
+    let row = SoundAdvancedRow {
+        interval: [2000, 2000],
+        inner_radius_2d: 10.0,
+        outer_radius_2d: 20.0,
+        cone_angles: [90.0, 180.0],
+        cone_outside_volume: 0.25,
+        ..row(USAGE_LOOP)
+    };
+    let mut rig = Rig::with([hum(3)], [row]);
+    let unit = rig.world.spawn(Transform::from_xyz(30.0, 0.0, 0.0)).id();
+    let ride = PlayExtras {
+        source: Some(unit),
+        force_loop: true,
+        facing: Vec3::X,
+        ..default()
+    };
+    rig.play(HUM, at(30.0), ride);
+    rig.frames(22, 0.1);
+    assert_eq!(levels(&mut rig).len(), 2);
+    let pans = |rig: &mut Rig| {
+        let channels = rig.out().channels.iter();
+        channels.map(|c| c.mixed().1.pan).collect::<Vec<_>>()
+    };
+    assert_eq!(pans(&mut rig), [1.0, 1.0]);
+    rig.world.get_mut::<Transform>(unit).unwrap().translation.x = 15.0;
+    rig.frame(0.1);
+    assert_eq!(pans(&mut rig), [1.0, 0.5]);
+    assert_eq!(rig.out().channels[0].pos(), at(30.0));
+    assert_eq!(rig.out().channels[1].pos(), at(15.0));
+    assert!(near(heard(&mut rig, 0, 1.0), 0.25), "behind the old take");
+    rig.listen_at(Vec3::new(45.0, 0.0, 0.0));
+    rig.frame(0.0);
+    assert!(near(heard(&mut rig, 0, 1.0), 1.0), "in front of it");
+}
+
+/// A loop refused a voice, at its start or its take change, plays on without one and is heard once
+/// a voice is free, its variations unspent.
+#[test]
+fn a_loop_refused_a_voice_comes_back() {
+    let row = SoundAdvancedRow {
+        interval: [2000, 2000],
+        ..row(USAGE_LOOP)
+    };
+    let mut rig = Rig::with([hum(3), kit(2, 50.0)], [row]);
+    let other = PlayExtras {
+        force_loop: true,
+        ..default()
+    };
+    rig.play(HUM, at(5.0), PlayExtras::default());
+    rig.frames(15, 0.1);
+    assert!(rig.play(2, at(5.0), other));
+    rig.out().engine.voices = 2;
+    let left = |rig: &mut Rig| rig.world.resource::<SoundKits>().picks_left(HUM);
+    let spent = left(&mut rig);
+    rig.frames(20, 0.1);
+    assert_eq!(listed(&mut rig), 1, "it stays in the list");
+    assert_eq!(levels(&mut rig).len(), 1, "the old take alone");
+    let denied = rig.out().voices_denied;
+    assert_eq!(denied, 0, "it asks for a voice before it plays");
+    assert_eq!(left(&mut rig), spent, "no variation goes to a refusal");
+    rig.frames(10, 0.1);
+    let level = levels(&mut rig);
+    assert_eq!(level.len(), 1, "it is back in the old take's voice");
+    assert!(rig
+        .out()
+        .channels
+        .iter()
+        .any(|c| c.kit == HUM && c.live_take().is_some()));
 }
 
 /// A sound is all 2D inside its inner radius, all 3D past the outer one, and between in between.
@@ -207,7 +281,7 @@ fn a_cone_quiets_the_sound_behind_it() {
     let mut amp = |x: f32| {
         rig.listen_at(Vec3::new(x, 0.0, 0.0));
         rig.frame(0.1);
-        rig.out().channels[0].mixed().1.attenuated(1.0)
+        heard(&mut rig, 0, 1.0)
     };
     assert!(near(amp(20.0), 1.0));
     assert!(near(amp(0.0), 0.25));
@@ -217,7 +291,7 @@ fn a_cone_quiets_the_sound_behind_it() {
 /// (`0x4c6c96`), and its end stops a loop (`0x6f885d`) and lets a one-shot ring out (`0x6f8868`).
 #[test]
 fn an_effects_advanced_sound_is_on_its_handle() {
-    for (usage, after) in [(USAGE_LOOP, 0), (USAGE_ONCE, 1)] {
+    for (usage, after) in [(USAGE_LOOP, 0), (USAGE_REPEAT, 1), (USAGE_ONCE, 1)] {
         let mut rig = rig(row(usage));
         let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
         let root = rig.world.spawn(Transform::default()).id();
@@ -239,7 +313,12 @@ fn an_effects_advanced_sound_is_on_its_handle() {
         rig.world.despawn(root);
         rig.frame(0.1);
         let left = (listed(&mut rig), levels(&mut rig).len());
-        assert_eq!(left, (after, after), "{usage}: past the effect");
+        assert_eq!(left, (0, after), "{usage}: past the effect");
+        rig.world.get_mut::<Transform>(unit).unwrap().translation.x = 12.0;
+        rig.frame(0.1);
+        for c in &rig.out().channels {
+            assert_eq!(c.pos(), at(12.0), "{usage}: it rings out on its unit");
+        }
     }
 }
 
@@ -256,7 +335,6 @@ fn advanced(row: SoundAdvancedRow) -> AdvancedSound {
         tag: Tag::default(),
         follows: None,
         force_loop: false,
-        one_take: false,
         stacks: false,
     };
     let mut kits = SoundKits::new(benilla_formats::SoundKitCatalog::empty_for_tests());

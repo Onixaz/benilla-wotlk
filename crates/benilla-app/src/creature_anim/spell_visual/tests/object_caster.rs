@@ -22,6 +22,8 @@ const IMPACT_AREA_KIT: u32 = 13;
 const TARGET_KIT: u32 = 14;
 const CASTER_KIT: u32 = 15;
 const PRECAST_KIT: u32 = 16;
+/// Every kit's model, without which a cast with no caster is silent.
+const MODEL: u32 = 8;
 /// Each kit's sound is its id plus this, so a play is told by its sound.
 const SOUND: u32 = 900;
 
@@ -36,6 +38,7 @@ fn kit(id: u32, anim: Option<u16>) -> (u32, VisualKit) {
         VisualKit {
             sound: Some(id + SOUND),
             anim_id: anim,
+            world_effect: Some(MODEL),
             ..Default::default()
         },
     )
@@ -65,7 +68,10 @@ fn app(speed: f32, missile: bool) -> App {
             kit(TARGET_KIT, None),
             kit(CASTER_KIT, None),
         ]),
-        HashMap::from([(7, "Spells\\Fireball_Missile_High.mdx".to_string())]),
+        HashMap::from([
+            (7, "Spells\\Fireball_Missile_High.mdx".to_string()),
+            (MODEL, "Spells\\Ring.mdx".to_string()),
+        ]),
     )
 }
 

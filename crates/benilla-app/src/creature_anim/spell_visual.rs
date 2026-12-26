@@ -93,8 +93,9 @@ pub(crate) enum SpellKitSound {
     /// object's (`0x73a557`).
     EndKit { entity: Entity, kit_id: u32 },
     /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
-    /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound; a flight's targeting
-    /// kit loops (`0x745454`) as `hold`'s effect, by unit, spell and kit, until it ends.
+    /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound, for the model that
+    /// carries it or, with none, as `hold`'s effect; a flight's targeting kit loops (`0x745454`) as
+    /// `hold`'s effect, by unit, spell and kit, until it ends.
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
@@ -801,6 +802,18 @@ fn resolve_kit_effects(visuals: &SpellVisualCatalog, kit: &VisualKit) -> Vec<FxS
         .filter_map(|(tag, effect)| slot(tag, effect, None))
         .chain(rows)
         .collect()
+}
+
+/// Whether kit `id` makes no effect model on a unit, or `at_point`, so that its sound is an effect
+/// of its own (`0x6f7e40`).
+pub(crate) fn kit_makes_no_model(visuals: &SpellVisualCatalog, id: u32, at_point: bool) -> bool {
+    visuals.kit(id).is_some_and(|kit| {
+        if at_point {
+            area_kit_models(visuals, kit).next().is_none()
+        } else {
+            resolve_kit_effects(visuals, kit).is_empty()
+        }
+    })
 }
 
 /// The held missile model of a flagged row: column 8's file at column 16's attachment, `None`
@@ -1648,7 +1661,8 @@ fn play_kit_at(
     );
 }
 
-/// An area kit at a point: only its head, world and base slots and its attach rows (`0x745230`).
+/// An area kit at a point: only its head, world and base slots and its attach rows (`0x745230`),
+/// with no caster its base (`0x802385`) and world (`0x8023ff`) slots alone.
 #[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_area_kit_at(
     kit: &VisualKit,
@@ -1660,7 +1674,7 @@ fn play_area_kit_at(
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let slots = area_slots(kit);
+    let slots = area_slots(kit).filter(|&(tag, _)| owner.is_some() || tag != AREA_PLAY_TAGS[0]);
     play_models_at(
         kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
     );
@@ -1710,16 +1724,23 @@ fn play_models_at(
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let rows = visuals
-        .model_attachments(kit.id)
-        .iter()
+    let rows = visuals.model_attachments(kit.id).iter();
+    let rows = rows
+        .filter(|_| owner.is_some())
         .map(|a| (0, a.effect, Some(*a)));
     let models: Vec<_> = slots
         .map(|(tag, e)| (tag, e, None))
         .chain(rows)
         .filter_map(|(tag, e, row)| Some((tag, e, row, visuals.effect_path(e)?)))
         .collect();
-    let first = (0..models.len()).min_by_key(|&i| effect_order(models[i].0, models[i].2.is_some()));
+    // With no model the sound is an effect of its unit's list (`0x6f7e60`); a cast with no caster
+    // makes its models alone, the first carrying the sound (`0x802374`, `0x8023f1`).
+    let carried = !models.is_empty();
+    let order = |i: &usize| effect_order(models[*i].0, models[*i].2.is_some());
+    let first = match owner {
+        Some(_) => (0..models.len()).min_by_key(order),
+        None => carried.then_some(0),
+    };
     for (i, (_, effect, attach, path)) in models.into_iter().enumerate() {
         bursts.write(crate::entities::dest_fx::GroundBurst {
             path: path.to_string(),
@@ -1734,12 +1755,13 @@ fn play_models_at(
             voice: kit.sound.filter(|_| first == Some(i)),
         });
     }
-    if let Some(kit_sound) = kit.sound {
+    if let Some(kit_sound) = kit.sound.filter(|_| carried || owner.is_some()) {
         // Impacts and area plays with a spell clear the loop bit (`0x7453f8`, `0x745467`).
+        let own = owner.filter(|_| !carried);
         sounds.write(SpellKitSound::PlayAt {
             pos,
             kit_sound,
-            hold: None,
+            hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot(None))),
         });
     }
     if let Some(group) = kit.shake {

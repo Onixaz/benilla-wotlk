@@ -3,8 +3,8 @@
 //! and mixes its sounds as their rows say (`0x4ca7b0`): a loop that changes its take, a one-shot
 //! that comes again, the hours a sound keeps, how far it is 2D, and what it ducks while it is near.
 //!
-//! Deviation, for the voices it saves: a loop past its range holds no channel, only its fade
-//! ([`AdvancedSound::away`]), and a one-shot neither heard nor ducking as it starts is not opened;
+//! Deviation, for the voices it saves: a loop past its range or refused a voice holds no channel,
+//! only its fade ([`AdvancedSound::away`]), and a one-shot neither heard nor ducking as it starts is not opened;
 //! the reference plays both in silence.
 
 use anyhow::Result;
@@ -14,8 +14,8 @@ use benilla_assets::WorldAssets;
 use benilla_formats::SoundAdvancedRow;
 
 use super::kit::{
-    play_kit_ext, ActiveChannel, ChannelFade, Follow, KitRef, PlayExtras, SoundCategory, SoundKits,
-    Tag, NEAR_SQ,
+    play_kit_ext, within, ActiveChannel, ChannelFade, Follow, KitRef, PlayExtras, SoundCategory,
+    SoundKits, Tag, NEAR_SQ,
 };
 use super::{math, SoundConfig, SoundOutput};
 
@@ -57,8 +57,6 @@ pub(super) struct Request {
     /// The object the sound follows.
     pub(super) follows: Option<Entity>,
     pub(super) force_loop: bool,
-    /// Play one take and end, whatever the row's usage.
-    pub(super) one_take: bool,
     /// Skip the near test, the caller's distance check at 0 (`0x4cb5d2`).
     pub(super) stacks: bool,
 }
@@ -94,7 +92,7 @@ pub(super) struct AdvancedSound {
     take: u32,
     /// The current take has a live channel, read off the channels each update.
     voiced: bool,
-    /// The fade of a loop playing past its range, which holds no channel.
+    /// The fade of a loop playing without a channel, past its range or refused a voice.
     away: Option<ChannelFade>,
 }
 
@@ -114,7 +112,7 @@ impl AdvancedSound {
     }
 
     fn heard_from(&self, listener: Vec3) -> bool {
-        self.range <= 0.0 || math::audible(math::dist_sq(listener, self.pos), self.range)
+        within(listener, self.pos, self.range)
     }
 
     /// The least and the most of the interval (`0x4ca8ff`).
@@ -187,13 +185,31 @@ impl AdvancedSound {
         !self.placed() || d < inner || (d < outer && self.in_range)
     }
 
-    /// The gain of the cone at `listener`: whole inside the inner angle, the outside volume past
-    /// the outer one, both over the full circle (`0x8dcf80`).
-    fn cone(&self, listener: Vec3) -> f32 {
-        let [inside, outside] = self.row.cone_angles;
+    fn cone(&self) -> Cone {
+        Cone {
+            facing: self.facing,
+            angles: self.row.cone_angles,
+            outside_volume: self.row.cone_outside_volume,
+        }
+    }
+}
+
+/// The way a sound faces and how it falls off behind; a zero facing is no cone.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Cone {
+    facing: Vec3,
+    angles: [f32; 2],
+    outside_volume: f32,
+}
+
+impl Cone {
+    /// The gain at `listener` of a sound at `pos`: whole inside the inner angle, the outside volume
+    /// past the outer one, both over the full circle (`0x8dcf80`).
+    fn gain(&self, listener: Vec3, pos: Vec3) -> f32 {
+        let [inside, outside] = self.angles;
         let (Some(facing), Some(to)) = (
             self.facing.try_normalize(),
-            (listener - self.pos).try_normalize(),
+            (listener - pos).try_normalize(),
         ) else {
             return 1.0;
         };
@@ -202,9 +218,9 @@ impl AdvancedSound {
             1.0
         } else if angle < outside {
             let part = (angle - inside) / (outside - inside);
-            1.0 + (self.row.cone_outside_volume - 1.0) * part
+            1.0 + (self.outside_volume - 1.0) * part
         } else {
-            self.row.cone_outside_volume
+            self.outside_volume
         }
     }
 }
@@ -244,7 +260,7 @@ pub(super) struct Mix {
     pub(super) pos: Option<Vec3>,
     /// How far the sound is 3D.
     pub(super) pan: f32,
-    cone: f32,
+    cone: Cone,
     /// The volume of the hour.
     pub(super) volume: f32,
     /// How far a loop is heard, 0 for any distance.
@@ -256,7 +272,7 @@ impl Default for Mix {
         Self {
             pos: None,
             pan: 1.0,
-            cone: 1.0,
+            cone: Cone::default(),
             volume: 1.0,
             range: 0.0,
         }
@@ -264,9 +280,9 @@ impl Default for Mix {
 }
 
 impl Mix {
-    /// The gain of the place, `attenuation` in 3D and whole in 2D.
-    pub(super) fn attenuated(&self, attenuation: f32) -> f32 {
-        1.0 + (attenuation * self.cone - 1.0) * self.pan
+    /// The gain at `listener` of the place `pos`, `attenuation` in 3D and whole in 2D.
+    pub(super) fn attenuated(&self, attenuation: f32, listener: Vec3, pos: Vec3) -> f32 {
+        1.0 + (attenuation * self.cone.gain(listener, pos) - 1.0) * self.pan
     }
 }
 
@@ -321,10 +337,11 @@ impl AdvancedSounds {
         before - sounds.len()
     }
 
-    /// Drop the sounds on the handle of a kit effect that is gone, its root no longer `alive`; a
-    /// one-shot rings out (`0x6f8843`).
+    /// Drop the sounds on the handle of a kit effect that is gone, its root no longer `alive`
+    /// (`0x6fa590` -> `0x4c744b`), a one-shot let go of counting as ended (`0x4cab2b`); what they
+    /// play is the pump's to stop or let ring (`0x6f8843`).
     pub(super) fn end_with_effects(&mut self, alive: impl Fn(Entity) -> bool) {
-        self.remove(|s| s.usage != USAGE_ONCE && s.tag.handle_of.is_some_and(|root| !alive(root)));
+        self.remove(|s| s.tag.handle_of.is_some_and(|root| !alive(root)));
     }
 
     /// Drop every sound and all ducking, as the world's teardown does (`0x4cb3b0`).
@@ -359,16 +376,25 @@ impl AdvancedSounds {
         })
     }
 
-    /// The mix of the channel that plays `take`; `None` once its sound is gone.
-    pub(super) fn mix(&self, take: Take, listener: Vec3) -> Option<Mix> {
+    /// The mix of the channel that plays `take` and had `last`; `None` once its sound is gone. A
+    /// take the next one plays over keeps its place and its 2D part (`0x4ca94d`, `0x4caa17`).
+    pub(super) fn mix(&self, take: Take, last: &Mix) -> Option<Mix> {
         let s = self.sound(take.id)?;
-        let current = take.number == s.take && (s.placed() || s.usage == USAGE_LOOP);
+        let (volume, range) = (s.volume, s.range);
+        if take.number != s.take {
+            return Some(Mix {
+                pos: None,
+                volume,
+                range,
+                ..*last
+            });
+        }
         Some(Mix {
-            pos: current.then_some(s.pos),
+            pos: (s.placed() || s.usage == USAGE_LOOP).then_some(s.pos),
             pan: s.pan,
-            cone: s.cone(listener),
-            volume: s.volume,
-            range: s.range,
+            cone: s.cone(),
+            volume,
+            range,
         })
     }
 
@@ -379,6 +405,12 @@ impl AdvancedSounds {
         }
     }
 
+    /// Whether a sound of the row `row` is listed beside `pos` (`0x4ca130`).
+    pub(super) fn beside(&self, row: u32, pos: Vec3) -> bool {
+        let mut sounds = self.sounds.iter();
+        sounds.any(|s| s.row.id == row && math::dist_sq(s.pos, pos) < NEAR_SQ)
+    }
+
     /// Add `request` on `row` (`0x4cb580`) and return its id; `None` when one of the row is near.
     fn add(
         &mut self,
@@ -386,11 +418,7 @@ impl AdvancedSounds {
         request: Request,
         kits: &mut SoundKits,
     ) -> Option<u32> {
-        let near = |p: Vec3| {
-            self.sounds
-                .iter()
-                .any(|s| s.row.id == row.id && math::dist_sq(s.pos, p) < NEAR_SQ)
-        };
+        let near = |p: Vec3| self.beside(row.id, p);
         // The refusal needs a place and the caller's check (`0x4cb5c9`, `0x4cb5d2` -> `0x4ca130`).
         if !request.stacks && request.pos.is_some_and(near) {
             return None;
@@ -412,12 +440,10 @@ impl AdvancedSounds {
         if row.cone_angles[1] < row.cone_angles[0] {
             row.cone_angles[0] = row.cone_angles[1]; // `0x4cb7f7`
         }
-        let usage = match request {
-            Request {
-                force_loop: true, ..
-            } => USAGE_LOOP,
-            Request { one_take: true, .. } => USAGE_ONCE,
-            _ => row.usage,
+        let usage = if request.force_loop {
+            USAGE_LOOP
+        } else {
+            row.usage
         };
         self.last_id += 1;
         self.sounds.push(AdvancedSound {
@@ -581,7 +607,12 @@ fn start(out: &mut SoundOutput, player: &mut Player, id: u32) -> Result<bool> {
     if silent && !(s.ducks() && s.ducks_at(listener)) {
         return Ok(false);
     }
-    open(out, player, id, fade)
+    let opened = open(out, player, id, fade)?;
+    // A loop refused a voice plays on without one, where the reference's goes virtual (`0x87d9cb`).
+    if let Some(s) = out.advanced.sound_mut(id).filter(|_| looped && !opened) {
+        s.away = Some(fade);
+    }
+    Ok(opened || looped)
 }
 
 /// Open the current take's channel at `fade`: a loop at its place even where it has none
@@ -597,7 +628,7 @@ fn open(out: &mut SoundOutput, player: &mut Player, id: u32, fade: ChannelFade) 
         effect: s.tag.effect,
         held: s.tag.held,
         spell_loop: s.tag.spell_loop,
-        follow: Follow::Stay,
+        follow: s.follows.map_or(Follow::Stay, Follow::Object),
         handle_of: s.tag.handle_of,
         force_loop: looped,
         once: !looped,
@@ -759,8 +790,8 @@ fn step(
     Ok(true)
 }
 
-/// Step the fades of the loops out of range by `dt` seconds, and open a channel for each that is
-/// heard again.
+/// Step the fades of the loops without a channel by `dt` seconds, and open one for each that is in
+/// range.
 pub(super) fn return_to_range(out: &mut SoundOutput, player: &mut Player, dt: f32) {
     for at in 0..out.advanced.sounds.len() {
         let s = &mut out.advanced.sounds[at];

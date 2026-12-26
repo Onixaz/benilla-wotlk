@@ -668,6 +668,20 @@ means and records the difference here.
   where it began while its unit walks away, where a plain loop goes along.
 - **benilla:** moves the loop with its unit, a plain one's way.
 
+### Spell effects: a repeating sound with no model never plays
+
+- **12340:** An effect whose kit makes no model ends once its sound is not playing (`0x6fa367`,
+  `0x6fa37c`). A sound whose `SoundEntriesAdvanced` row repeats on an interval opens only at a later
+  sound update, so the effect ends first and takes the sound off the list unheard.
+- **benilla:** keeps the sound until the unit's effects or the kit's are cleared, as a loop's is.
+
+### Advanced sounds: a sound that leaves the list jumps to full volume
+
+- **12340:** A channel's volume takes its hour's part from its listed sound (`0x4cb26f`) and 1.0 once
+  the sound is off the list (`0x4cb277`). A sound taken off it while its channel rings or fades out
+  part way up an hour slope jumps to full volume first.
+- **benilla:** keeps the last volume to the channel's end.
+
 ### Terrain shadow query: a reduced bitmap's row stride
 
 - **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the

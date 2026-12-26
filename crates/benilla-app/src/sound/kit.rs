@@ -515,20 +515,7 @@ pub(super) fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
 /// `System::init(512, …)` at `0x87d9cb`), so a voice that loses its slot goes virtual and returns
 /// when it is audible again; here it stops.
 fn claim_voice(out: &mut SoundOutput, candidate_amp: f32) -> bool {
-    let ceiling = out.engine.voices;
-    if out.live_voices() >= ceiling {
-        // Reap first: a channel that ended earlier this frame would still count against the
-        // ceiling until the pump runs.
-        out.channels
-            .retain(|c| c.handle.state() != PlaybackState::Stopped);
-    }
-    let stealable = out
-        .channels
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| stealable(c.looping, c.latch))
-        .map(|(i, c)| (i, c.amp));
-    match pick_voice_slot(stealable, out.live_voices(), ceiling, candidate_amp) {
+    match voice_slot(out, candidate_amp) {
         VoiceSlot::Free => true,
         VoiceSlot::Steal(i) => {
             // Stopping a waveform mid-sample clicks; fade it.
@@ -544,6 +531,32 @@ fn claim_voice(out: &mut SoundOutput, candidate_amp: f32) -> bool {
     }
 }
 
+/// Whether a new loop of `kit` as loud as `amp` finds no voice; one its louder copies silence needs
+/// none ([`Crowd`]).
+fn loop_refused(out: &mut SoundOutput, kit: u32, amp: f32) -> bool {
+    out.live_voices() >= out.engine.voices
+        && live_copies(&out.channels, kit, true).count() < SAME_KIT_MAX
+        && voice_slot(out, amp) == VoiceSlot::Denied
+}
+
+/// The slot a new sound as loud as `candidate_amp` would take.
+fn voice_slot(out: &mut SoundOutput, candidate_amp: f32) -> VoiceSlot {
+    let ceiling = out.engine.voices;
+    if out.live_voices() >= ceiling {
+        // Reap first: a channel that ended earlier this frame would still count against the
+        // ceiling until the pump runs.
+        out.channels
+            .retain(|c| c.handle.state() != PlaybackState::Stopped);
+    }
+    let stealable = out
+        .channels
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| stealable(c.looping, c.latch))
+        .map(|(i, c)| (i, c.amp));
+    pick_voice_slot(stealable, out.live_voices(), ceiling, candidate_amp)
+}
+
 /// Can the voice cap steal this channel? Never a loop, whose loss leaves a hole that stays open,
 /// and never a latch holder: its liveness is the unit's latch, so stealing it would let the unit
 /// fire again at once. The emote voice holds no latch, only a slot the next one stops.
@@ -551,7 +564,7 @@ fn stealable(looping: bool, latch: Latch) -> bool {
     !looping && matches!(latch, Latch::None | Latch::EmoteVoice)
 }
 
-/// What [`claim_voice`] decided.
+/// What [`voice_slot`] decided.
 #[derive(Debug, PartialEq, Eq)]
 enum VoiceSlot {
     /// Under the ceiling.
@@ -625,8 +638,6 @@ pub(super) struct PlayExtras {
     pub(super) facing: Vec3,
     /// Play beside a sound of the same advanced row, the caller's distance check at 0 (`0x4cb5d2`).
     pub(super) stacks: bool,
-    /// End after one take whatever the advanced row's usage, for a loop nothing would end.
-    pub(super) one_take: bool,
     /// The advanced sound's own play ([`super::advanced`]), which goes to a channel.
     pub(super) take: Option<Take>,
     /// What the sound follows.
@@ -747,7 +758,6 @@ pub(super) fn play_kit_ext(
         held,
         facing,
         stacks,
-        one_take,
         take,
         follow,
         handle_of,
@@ -772,7 +782,8 @@ pub(super) fn play_kit_ext(
         kit.distance_cutoff,
         kit.eax_def,
     );
-    if kit.files.is_empty() {
+    let files = kit.files.len();
+    if files == 0 {
         return Ok(false); // a kit with no files is playable-as-nothing, not an error
     }
 
@@ -785,19 +796,16 @@ pub(super) fn play_kit_ext(
 
     // Duplicate suppression, the gate's other arm: kit flag 0x20 and a same-kit channel still live
     // drop the play (lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
-    let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
-    // A loop past its range holds no channel and still counts.
-    let away = || out.advanced.sounds().iter();
-    let away = take.is_none() && away().any(|s| s.away_at(id, |_| true));
-    if no_duplicates_blocks(flags, live_same_kit + usize::from(away)) {
-        return Ok(false);
+    if flags & sound_kit_flags::NO_DUPLICATES != 0 {
+        let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
+        // A loop past its range holds no channel and still counts.
+        let away = || out.advanced.sounds().iter();
+        let away = take.is_none() && away().any(|s| s.away_at(id, |_| true));
+        if no_duplicates_blocks(flags, live_same_kit + usize::from(away)) {
+            return Ok(false);
+        }
     }
 
-    let weights: Vec<u32> = kits
-        .catalog
-        .get(id)
-        .map(|k| k.files.iter().map(|(_, w)| *w).collect())
-        .unwrap_or_default();
     let looping = loops(force_loop, once, flags);
     let tag = Tag {
         kit: id,
@@ -818,13 +826,13 @@ pub(super) fn play_kit_ext(
         if out.mixer.is_none() {
             return Ok(false);
         }
-        kits.pick_variation(id, &weights); // `0x4c6cd1`: this play's own pick is spent
+        kits.pick_variation(id); // `0x4c6cd1`: this play's own pick is spent
         let Some(row) = kits.advanced.get(advanced_id).copied() else {
             return Ok(false); // `0x4cb58c`
         };
         let request = advanced::Request {
             kit: id,
-            files: weights.len(),
+            files,
             cutoff,
             pos,
             facing,
@@ -832,7 +840,6 @@ pub(super) fn play_kit_ext(
             // 12340 attaches a spell's loop before it opens, to no effect (`0x4c5c91`), a bug.
             follows: follow.attach(pos, source, looping || spell_loop.is_some(), effect),
             force_loop,
-            one_take,
             stacks,
         };
         let mut player = advanced::Player {
@@ -846,22 +853,44 @@ pub(super) fn play_kit_ext(
 
     // Selection-time audibility: a positional kit beyond its cutoff never allocates. An advanced
     // sound has settled that itself.
-    let d_sq = pos.map(|p| math::dist_sq(listener, p));
-    if take.is_none() && cutoff > 0.0 && d_sq.is_some_and(|d| !math::audible(d, cutoff)) {
+    if take.is_none() && pos.is_some_and(|p| !within(listener, p, cutoff)) {
+        return Ok(false);
+    }
+
+    // Per-shot volume variation, flag 0x800. No 1.12 kit sets it.
+    let v = if flags & sound_kit_flags::VARY_VOLUME != 0 {
+        let draw = math::variation_draw(kits.rng.next());
+        math::variation_volume(Some(draw), volume, mult)
+    } else {
+        math::variation_volume(None, volume, mult)
+    };
+
+    let mix = take.and_then(|t| out.advanced.mix(t, &Mix::default()));
+    let duck = bus.duck(&out.advanced, category, take);
+    let mix = mix.unwrap_or_default();
+    let atten = pos.map_or(1.0, |p| {
+        let d = math::dist_sq(listener, p);
+        let atten = math::fmod_rolloff(d, min_dist) * near_field(d, cutoff);
+        mix.attenuated(atten, listener, p)
+    });
+    let amp = config.category_amp(category) * v * atten * mix.volume * duck;
+    // An advanced sound that only ducks takes no voice.
+    let voiceless = take.is_some() && amp == 0.0;
+    // A loop asks again each frame until it has a voice: no variation is spent on a refusal.
+    if looping && !voiceless && loop_refused(out, id, amp) {
         return Ok(false);
     }
 
     // An explicit index when the caller drives the cycle, else the depleting weighted pick.
     let pick = match variant {
-        Some(i) => i.min(weights.len() - 1),
-        None => kits.pick_variation(id, &weights),
+        Some(i) => i.min(files - 1),
+        None => kits.pick_variation(id),
     };
     if latch == Latch::EmoteVoice && benilla_assets::trace::enabled() {
         benilla_assets::trace::line(
             "voice",
             &format!(
-                "emote kit={id} file={pick} of {} mult={mult} flat={}",
-                weights.len(),
+                "emote kit={id} file={pick} of {files} mult={mult} flat={}",
                 pos.is_none()
             ),
         );
@@ -873,23 +902,9 @@ pub(super) fn play_kit_ext(
     // Decode (cached).
     let mut data = kits.sfx(assets, &path)?;
 
-    // Per-shot variation: 0x800 volume, 0x400 pitch. No 1.12 kit sets 0x800.
-    let v = if flags & sound_kit_flags::VARY_VOLUME != 0 {
-        let draw = math::variation_draw(kits.rng.next());
-        math::variation_volume(Some(draw), volume, mult)
-    } else {
-        math::variation_volume(None, volume, mult)
-    };
-
-    let mix = take.and_then(|t| out.advanced.mix(t, listener));
-    let duck = bus.duck(&out.advanced, category, take);
-    let mix = mix.unwrap_or_default();
-    let atten = d_sq.map_or(1.0, |d| {
-        mix.attenuated(math::fmod_rolloff(d, min_dist) * near_field(d, cutoff))
-    });
-    let amp = config.category_amp(category) * v * atten * mix.volume * duck;
     // A faded channel opens at its fade's level, but competes for a voice at its full one.
     let opening = amp * fade.map_or(1.0, |f| f.level());
+    // Per-shot pitch variation, flag 0x400.
     let mut rate = 1.0;
     if flags & sound_kit_flags::VARY_PITCH != 0 {
         let draw = math::variation_draw(kits.rng.next());
@@ -903,8 +918,7 @@ pub(super) fn play_kit_ext(
 
     // The same-kit cap and the global ceiling go last: they alone can stop another sound, and must
     // not for a play a cheaper gate drops.
-    // An advanced sound that only ducks takes no voice.
-    let crowd = if take.is_some() && amp == 0.0 {
+    let crowd = if voiceless {
         Crowd::opening(looping, 0)
     } else {
         let Some(crowd) = make_room(out, id, looping, amp) else {
@@ -1067,6 +1081,11 @@ pub(super) fn clear_advanced(out: &mut SoundOutput) {
             .fade_out_over(0.5);
         c.detach();
     }
+}
+
+/// Whether a sound at `pos` is heard at `listener`, `cutoff` 0 being any distance.
+pub(super) fn within(listener: Vec3, pos: Vec3, cutoff: f32) -> bool {
+    cutoff <= 0.0 || math::audible(math::dist_sq(listener, pos), cutoff)
 }
 
 /// Two copies of a kit nearer than this, squared, are one (`0x9e8cf8`).
@@ -1239,6 +1258,13 @@ impl ActiveChannel {
         self.pitch
     }
 
+    /// Take the channel off its owner's hands (`0x4cfb70`): it rings out, on its object still.
+    fn ring_out(&mut self) {
+        let attached = self.attached;
+        self.detach();
+        self.attached = attached;
+    }
+
     /// Cut the channel loose from its source and effect: the despawn reaper and the follow
     /// lose it, so it ends where it stands.
     pub(super) fn detach(&mut self) {
@@ -1282,7 +1308,8 @@ pub(super) fn set_source_kit_gain(out: &mut SoundOutput, source: Entity, kit_id:
 /// The fade a spell effect's loop stops with, 0.15 s (`0x9f23d4`, `0x6f885d`).
 const SPELL_LOOP_FADE_MS: u64 = 150;
 
-/// End the picked effects' sounds: a loop stops (`0x6f885d`), another rings out (`0x6f8868`).
+/// End the picked effects' sounds: a loop stops (`0x6f885d`), another rings out (`0x6f8868`), and
+/// neither is listed on, as 12340 drops one with the freed effect (`0x6fa590` -> `0x4c744b`).
 pub(super) fn stop_spell_loops(
     out: &mut SoundOutput,
     source: Entity,
@@ -1297,7 +1324,7 @@ pub(super) fn stop_spell_loops(
         if c.looping {
             c.handle.stop(mixer::fade(SPELL_LOOP_FADE_MS));
         } else {
-            c.detach();
+            c.ring_out();
         }
         !c.looping
     });
@@ -1455,21 +1482,22 @@ impl SoundKits {
 
     /// A kit's variation count (0 for unknown or file-less); the NPC greeting cycler uses it to
     /// know when repeat interacts reach the pissed line.
+    /// The plays left in `kit`'s shuffle, `None` before its first pick.
+    #[cfg(test)]
+    pub(super) fn picks_left(&self, kit: u32) -> Option<u32> {
+        Some(self.pick.get(&kit)?.remaining.iter().sum())
+    }
+
     pub(super) fn variations(&self, kit: u32) -> usize {
         self.catalog.get(kit).map_or(0, |k| k.files.len())
     }
 
     /// The text-emote sender's file pick (`0x4ceb70`): a file of `kit`, `-1` for a kit with none.
     pub(super) fn pick_file_index(&mut self, kit: u32) -> i32 {
-        let Some(weights) = self
-            .catalog
-            .get(kit)
-            .map(|k| k.files.iter().map(|(_, w)| *w).collect::<Vec<_>>())
-            .filter(|w| !w.is_empty())
-        else {
+        if self.variations(kit) == 0 {
             return -1;
-        };
-        self.pick_variation(kit, &weights) as i32
+        }
+        self.pick_variation(kit) as i32
     }
 
     /// `(file path, base volume)` of a picked variation, for zone music and ambience, which stream
@@ -1480,23 +1508,25 @@ impl SoundKits {
             return None;
         }
         let volume = kit.volume;
-        let weights: Vec<u32> = kit.files.iter().map(|(_, w)| *w).collect();
-        let pick = self.pick_variation(kit_id, &weights);
+        let pick = self.pick_variation(kit_id);
         let path = self.catalog.get(kit_id)?.files[pick].0.clone();
         Some((path, volume))
     }
 
     /// Weighted-random pick over the kit's *remaining* weight pool, refilled when exhausted.
-    fn pick_variation(&mut self, kit: u32, weights: &[u32]) -> usize {
-        if weights.len() == 1 {
+    fn pick_variation(&mut self, kit: u32) -> usize {
+        let files = self.catalog.get(kit).map_or(&[][..], |k| &k.files);
+        if files.len() < 2 {
             return 0;
         }
+        let weights = || files.iter().map(|(_, w)| *w);
         let st = self.pick.entry(kit).or_insert_with(|| PickState {
-            remaining: weights.to_vec(),
+            remaining: weights().collect(),
         });
         let mut total: u32 = st.remaining.iter().sum();
         if total == 0 {
-            st.remaining.copy_from_slice(weights);
+            st.remaining.clear();
+            st.remaining.extend(weights());
             total = st.remaining.iter().sum();
         }
         if total == 0 {
@@ -1634,7 +1664,7 @@ pub(super) fn pump_channels(
             ch.handle.stop(mixer::declick());
             return false;
         }
-        if let Some(mix) = ch.take.and_then(|t| advanced.mix(t, listener)) {
+        if let Some(mix) = ch.take.and_then(|t| advanced.mix(t, &ch.mix)) {
             if let Some(p) = mix.pos {
                 ch.place(p);
             }
@@ -1685,11 +1715,9 @@ pub(super) fn pump_channels(
             ch.handle.stop(mixer::declick());
             return false;
         }
-        let amp = config.category_amp(ch.category)
-            * ch.v
-            * faded
-            * ch.mix
-                .attenuated(math::fmod_rolloff(d_sq, ch.min_dist) * near_field(d_sq, ch.cutoff));
+        let atten = math::fmod_rolloff(d_sq, ch.min_dist) * near_field(d_sq, ch.cutoff);
+        let atten = ch.mix.attenuated(atten, listener, p);
+        let amp = config.category_amp(ch.category) * ch.v * faded * atten;
         if amp != ch.amp {
             ch.amp = amp;
             // Glide, not snap: a step is a click, and a hitch steps every live channel at once.
@@ -2002,12 +2030,16 @@ mod tests {
     /// With all-1 weights every variation plays once per cycle.
     #[test]
     fn depleting_pick_covers_all_variations_each_cycle() {
-        let mut kits = SoundKits::new(benilla_formats::SoundKitCatalog::empty_for_tests());
-        let weights = [1u32, 1, 1, 1, 1];
+        let five = benilla_formats::SoundKit {
+            files: (0..5).map(|i| (format!("{i}.wav"), 1)).collect(),
+            ..crate::sound::test_rig::kit(7, 0.0)
+        };
+        let catalog = benilla_formats::SoundKitCatalog::from_rows([five]);
+        let mut kits = SoundKits::new(catalog);
         for cycle in 0..3 {
             let mut seen = [false; 5];
             for _ in 0..5 {
-                let i = kits.pick_variation(7, &weights);
+                let i = kits.pick_variation(7);
                 assert!(!seen[i], "repeat within cycle {cycle}: index {i}");
                 seen[i] = true;
             }

@@ -9,7 +9,9 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::{sound_kit_flags, SoundEmitter};
 use benilla_world::terrain_stream::TileSounds;
 
-use super::kit::{drop_handles, play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory};
+use super::kit::{
+    drop_handles, play_kit_ext, within, Follow, KitRef, Latch, PlayExtras, SoundCategory,
+};
 use super::{advanced::Player, SoundOutput};
 
 /// One plain loop of a loaded tile, started again when it comes back in range.
@@ -17,6 +19,8 @@ struct Loop {
     tile: Entity,
     index: u32,
     emitter: SoundEmitter,
+    /// How far its kit is heard, 0 for any distance.
+    range: f32,
 }
 
 /// The tiles' sounds as they come and go.
@@ -56,6 +60,7 @@ impl ChunkSounds<'_, '_> {
                     tile,
                     index,
                     emitter,
+                    range: kit.distance_cutoff,
                 };
                 // The forced loop is the plain play's alone (`0x4c6dcc`, `0x4c6e4e`).
                 if kit.advanced_id != 0 {
@@ -68,7 +73,10 @@ impl ChunkSounds<'_, '_> {
                 }
             }
         }
-        for l in self.loops.iter() {
+        let listener = player.listener;
+        let heard = |l: &&Loop| within(listener, wow_to_bevy(l.emitter.position), l.range);
+        let heard = self.loops.iter().filter(heard);
+        for l in heard {
             let own = (Some(l.tile), Latch::Chunk(l.index));
             let mut live = out.channels.iter().map(|c| c.tag());
             if !live.any(|t| (t.source, t.latch) == own) {
