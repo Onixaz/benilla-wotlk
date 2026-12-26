@@ -541,10 +541,7 @@ pub(super) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
 }
 
 /// World head height above a unit's feet: the standing preset, or [`CAM_PIVOT_FALLBACK`] with no
-/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`) and a far-sight subject that is
-/// no unit. A camera pivot passes the raw `OBJECT_FIELD_SCALE_X`, as the
-/// reference reads it, not the 2 s-eased render scale only a selection ring uses; the listener
-/// passes the rendered scale.
+/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`), by the rendered scale.
 pub(crate) fn head_height(pivot: Option<&CameraPivot>, scale: f32) -> f32 {
     pivot.map_or(CAM_PIVOT_FALLBACK, |p| model_pivot_height(p, scale))
 }
