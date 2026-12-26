@@ -3,10 +3,14 @@
 //! `groundEffectDist` (the world's detail-doodad distance, read by the chunk render prep at
 //! `0x7d3fe0`), the reference's per-chunk detail-doodad build and unlink.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::{Aabb, MeshAabb};
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::image::Image;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
@@ -190,9 +194,12 @@ impl Default for ClutterConfig {
     }
 }
 
-/// Decoded clutter models by path: each detail M2 is decoded once, then merged per chunk.
+/// Decoded clutter models by path: each detail M2 is decoded once, and shared with the chunks that
+/// have tufts of it.
 #[derive(Resource, Default)]
-pub(crate) struct ClutterGeometry(pub(crate) benilla_assets::SpatialCache<String, ClutterModel>);
+pub(crate) struct ClutterGeometry(
+    pub(crate) benilla_assets::SpatialCache<String, Arc<ClutterModel>>,
+);
 
 /// A decoded detail model: its submeshes, and its size, which decides how many tufts a chunk has
 /// room for. A model that does not load has neither, and draws no tufts.
@@ -205,19 +212,20 @@ pub(crate) struct ClutterModel {
 impl ClutterGeometry {
     /// The model at `path`, decoded on its first use. A failure is cached too: such a model warns
     /// once while its area stays resident.
-    fn model(&mut self, assets: &WorldAssets, path: &str) -> &ClutterModel {
-        self.0.or_insert_with(path.to_string(), || {
+    fn model(&mut self, assets: &WorldAssets, path: &str) -> Arc<ClutterModel> {
+        let model = self.0.or_insert_with(path.to_string(), || {
             match load_detail_model(&assets.chain.lock_recover(), path) {
-                Ok((subs, size)) => ClutterModel {
+                Ok((subs, size)) => Arc::new(ClutterModel {
                     subs,
                     size: Some(size),
-                },
+                }),
                 Err(e) => {
                     warn!("ground clutter model {path} not loaded: {e:#}");
-                    ClutterModel::default()
+                    Arc::default()
                 }
             }
-        })
+        });
+        model.clone()
     }
 }
 
@@ -230,11 +238,10 @@ pub(crate) struct ClutterChunk {
     bounds: (Vec3, Vec3),
     /// The chunk the tufts scatter from.
     source: ClutterSource,
-    /// Placements by model path, each model merged into one mesh per submesh; `None` until a
-    /// build scatters them at the source's density.
-    models: Option<Vec<(String, Vec<ShadedPlacement>)>>,
+    /// The tufts in their batches; `None` until a build scatters them at the source's density.
+    tufts: Option<ChunkTufts>,
     /// The built meshes, children of this entity, with their materials; empty when not built.
-    /// While `models` is `None` they are the tufts of the density before.
+    /// While `tufts` is `None` they are the tufts of the density before.
     built: Vec<(Entity, Handle<WowModelMaterial>)>,
 }
 
@@ -243,14 +250,14 @@ impl ClutterChunk {
     /// new ones, in the next frame, so the chunk is never bare in between.
     pub(crate) fn rescatter(&mut self, density: f32) {
         self.source.density = density;
-        self.models = None;
+        self.tufts = None;
     }
 
     /// Whether a build would change what the chunk draws. One that places no tuft never does.
     fn needs_build(&self) -> bool {
-        self.models
+        self.tufts
             .as_ref()
-            .is_none_or(|models| self.built.is_empty() && !models.is_empty())
+            .is_none_or(|tufts| self.built.is_empty() && !tufts.is_empty())
     }
 
     fn drop_built(&mut self, commands: &mut Commands) {
@@ -262,12 +269,30 @@ impl ClutterChunk {
 
 /// Where a [`ClutterChunk`] scatters from: its tile's ADT, its index there, the tile's grid
 /// position (the scatter's seed) and the density.
+#[derive(Clone, Copy)]
 struct ClutterSource {
     tile: AssetId<AdtTile>,
     chunk: usize,
     tile_x: u32,
     tile_y: u32,
     density: f32,
+}
+
+/// A chunk's tufts in 12340's batches (`0x7b31e0`): the batches in the order they opened, the tufts
+/// of each in the order the scatter placed them, as 12340 writes a batch's geometry (`0x7b1b50`).
+/// Each batch becomes one mesh. The order the renderer draws the meshes in is its own, not 12340's.
+#[derive(Default)]
+struct ChunkTufts {
+    /// The models the tufts are of.
+    models: Vec<Arc<ClutterModel>>,
+    /// Each tuft with its model's index in `models`; no batch is empty.
+    batches: Vec<Vec<(usize, ShadedPlacement)>>,
+}
+
+impl ChunkTufts {
+    fn is_empty(&self) -> bool {
+        self.batches.is_empty()
+    }
 }
 
 /// Slack (yd) past the fade reach, so a chunk is built before any of its grass can show.
@@ -386,7 +411,7 @@ pub(crate) fn scatter_tile_clutter(
                         tile_y,
                         density,
                     },
-                    models: None,
+                    tufts: None,
                     built: Vec::new(),
                 })
                 .id(),
@@ -394,87 +419,134 @@ pub(crate) fn scatter_tile_clutter(
     }
 }
 
-/// One chunk's tufts by model path, tint and normal baked. It decodes the models the chunk's cells
-/// name, whose sizes the scatter needs; the build after it draws the same ones.
+/// A model by its chain path, as the catalog spells it.
+type NamedModel<'c> = (&'c str, Arc<ClutterModel>);
+
+/// The models of the layers a chunk's cells name, each decoded on its first use: all the scatter
+/// can place, so that it needs neither the cache nor the archives.
+fn chunk_models<'c>(
+    chunk: &ChunkMesh,
+    catalog: &'c GroundEffectCatalog,
+    geometry: &mut ClutterGeometry,
+    assets: &WorldAssets,
+) -> Vec<NamedModel<'c>> {
+    let mut models: Vec<NamedModel> = Vec::new();
+    for (layer, &effect_id) in chunk.layer_effect_ids.iter().enumerate() {
+        let mut cells = chunk.pred_tex.iter().zip(&chunk.no_effect_doodad);
+        if !cells.any(|(&named, &off)| usize::from(named) == layer && !off) {
+            continue;
+        }
+        let doodads = catalog.effect(effect_id).map(|effect| &effect.doodads);
+        for doodad in doodads.into_iter().flatten().flatten() {
+            if models.iter().all(|(path, _)| *path != doodad.model) {
+                models.push((doodad.model.as_str(), geometry.model(assets, &doodad.model)));
+            }
+        }
+    }
+    models
+}
+
+/// One chunk's tufts in their batches, tint and normal baked, from the models [`chunk_models`]
+/// gives.
 fn scatter_chunk(
     chunk: &ChunkMesh,
     catalog: &GroundEffectCatalog,
     source: &ClutterSource,
-    geometry: &mut ClutterGeometry,
-    assets: &WorldAssets,
-) -> Vec<(String, Vec<ShadedPlacement>)> {
-    // The scatter asks for every tuft, so the cache, which takes an owned key, is asked once.
-    let mut sizes: HashMap<&str, Option<DetailModelSize>> = HashMap::new();
+    models: &[NamedModel],
+) -> ChunkTufts {
+    // A chunk has a handful of models, so a search costs less than a hash of the path.
+    let find = |path: &str| models.iter().position(|(p, _)| *p == path);
     let placements = scatter_ground_doodads(
         chunk,
         catalog,
         source.tile_x,
         source.tile_y,
         source.density,
-        |path| {
-            sizes
-                .entry(path)
-                .or_insert_with(|| geometry.model(assets, path).size.clone())
-                .clone()
-        },
+        |path| models[find(path)?].1.size.as_ref(),
     );
-    let mut by_model: HashMap<&str, Vec<ShadedPlacement>> = HashMap::new();
+    let mut batches: Vec<Vec<(usize, ShadedPlacement)>> = Vec::new();
     for placement in &placements {
+        let Some(at) = find(placement.model) else {
+            continue;
+        };
+        if batches.len() <= placement.batch {
+            batches.resize_with(placement.batch + 1, Vec::new);
+        }
         let tint = mcsh_tint_at(chunk, placement.position);
-        by_model
-            .entry(placement.model)
-            .or_default()
-            .push(ShadedPlacement::new(placement, tint));
+        batches[placement.batch].push((at, ShadedPlacement::new(placement, tint)));
     }
-    by_model
-        .into_iter()
-        .map(|(path, tufts)| (path.to_string(), tufts))
-        .collect()
+    batches.retain(|b| !b.is_empty());
+    ChunkTufts {
+        models: models.iter().map(|(_, model)| model.clone()).collect(),
+        batches,
+    }
 }
 
-/// Build one chunk's clutter: each model's instances merged into one mesh per submesh, every tuft's
-/// transform, tint and ground normal baked in, spawned as children of `chunk_entity`.
-fn build_chunk_clutter(
-    chunk_entity: Entity,
-    models: &[(String, Vec<ShadedPlacement>)],
-    alpha_ref: f32,
-    fade_far: f32,
-    geometry: &mut ClutterGeometry,
-    assets: &mut WorldAssets,
-    meshes: &mut Assets<Mesh>,
-    images: &mut Assets<Image>,
-    materials: &mut Assets<WowModelMaterial>,
-    commands: &mut Commands,
-) -> Vec<(Entity, Handle<WowModelMaterial>)> {
-    let mut out = Vec::new();
-    for (model_path, placements) in models {
-        let subs = &geometry.model(assets, model_path).subs;
-        for sub in subs {
-            let vcount = sub.positions.len() * placements.len();
+/// One draw of a chunk's clutter: a batch's tufts of one texture and address mode in one mesh.
+struct ClutterPart {
+    texture: Option<String>,
+    wrap: (bool, bool),
+    mesh: Mesh,
+    aabb: Aabb,
+}
+
+/// What a batch is drawn with. The detail-doodad pass owns the rest of the render state.
+fn draw_key(sub: &RenderSubmesh) -> (Option<&str>, (bool, bool)) {
+    (sub.texture.as_deref(), (sub.wrap_x, sub.wrap_y))
+}
+
+/// A chunk's tufts in one mesh per batch, as the reference draws each batch of one texture
+/// (`0x7b31e0`) in one call, with every tuft's transform, tint and ground normal baked in: each
+/// mesh holds its batch's tufts in the scatter's order (`0x7b1b50`). The list comes in the
+/// batches' order, but the renderer draws the meshes in its own order (by material and mesh), not
+/// in 12340's (chunks near to far, a chunk's batches in turn: `0x79a790`, `0x7b36b0`). A batch
+/// whose models have submeshes of another [`draw_key`] takes one mesh per key, in the order they
+/// come.
+fn chunk_parts(tufts: &ChunkTufts) -> Vec<ClutterPart> {
+    let mut parts = Vec::new();
+    for batch in &tufts.batches {
+        let subs = |&(model, _): &(usize, ShadedPlacement)| tufts.models[model].subs.iter();
+        let mut keys = Vec::new();
+        for sub in batch.iter().flat_map(subs) {
+            if !keys.contains(&draw_key(sub)) {
+                keys.push(draw_key(sub));
+            }
+        }
+        for key in keys {
+            // Each tuft in the batch's order, and its submeshes of this key in theirs.
+            let of_key = || {
+                batch.iter().flat_map(move |tuft| {
+                    subs(tuft)
+                        .filter(move |sub| draw_key(sub) == key)
+                        .map(move |sub| (sub, &tuft.1))
+                })
+            };
+            let vcount: usize = of_key().map(|(sub, _)| sub.positions.len()).sum();
+            let icount: usize = of_key().map(|(sub, _)| sub.indices.len()).sum();
             let mut positions = Vec::with_capacity(vcount);
             let mut uvs = Vec::with_capacity(vcount);
             // The ground normal under each tuft, never the blade's own M2 normal.
             let mut normals = Vec::with_capacity(vcount);
             let mut colors = Vec::with_capacity(vcount);
-            let mut indices = Vec::with_capacity(sub.indices.len() * placements.len());
-            for sp in placements {
+            let mut indices = Vec::with_capacity(icount);
+            for (sub, sp) in of_key() {
+                let count = sub.positions.len();
                 let base = positions.len() as u32;
-                // One tint per tuft. The reference makes the grey the lit material (colour material
-                // on ambient and diffuse), `clamp(grey × light) × texture`; the shader multiplies
-                // it outside the clamp, `texture × grey × clamp(light)`, so under light above 1.0 a
-                // shadowed tuft comes out darker than the reference's.
+                // One tint per tuft. The reference makes the grey the lit material (colour
+                // material on ambient and diffuse), `clamp(grey × light) × texture`; the shader
+                // multiplies it outside the clamp, `texture × grey × clamp(light)`, so under
+                // light above 1.0 a shadowed tuft comes out darker than the reference's.
                 let tint = [sp.tint, sp.tint, sp.tint, 1.0];
-                for (i, p) in sub.positions.iter().enumerate() {
-                    positions.push(sp.vertex(*p));
-                    uvs.push(sub.uvs[i]);
-                    normals.push(sp.ground_normal);
-                    colors.push(tint);
-                }
+                positions.extend(sub.positions.iter().map(|p| sp.vertex(*p)));
+                uvs.extend_from_slice(&sub.uvs[..count]);
+                normals.extend(std::iter::repeat_n(sp.ground_normal, count));
+                colors.extend(std::iter::repeat_n(tint, count));
                 indices.extend(sub.indices.iter().map(|idx| base + idx));
             }
+            // Nothing reads it back: the renderer takes the buffers instead of copying them.
             let mut mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
+                RenderAssetUsages::RENDER_WORLD,
             );
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -482,31 +554,78 @@ fn build_chunk_clutter(
             // The MCSH tint, under the `VERTEX_COLORS` def the shader's clutter path reads.
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
             mesh.insert_indices(Indices::U32(indices));
-            let mesh = meshes.add(mesh);
-            // The detail-doodad pass owns the render state, never the batch: the reference sets one
-            // for every tuft (ALPHAREF `detailDoodadAlpha`, cull off, depth write on), and its
-            // per-slot draw binds only the texture.
-            let material = assets.model_material(
-                sub.texture.as_deref(),
-                ModelBlend::AlphaTest, // the pass's cutout, not the batch's authored blend
-                true,                  // cull off for every tuft, like the reference's pass
-                Some(alpha_ref),       // the detail-doodad alpha-test ref, not the general key
-                Some(fade_far),        // the detail-doodad distance fade
-                false,                 // not WMO: keeps the ground-normal N·L path
-                false,                 // not a doodad fade twin: clutter fades on its own path
-                (sub.wrap_x, sub.wrap_y), // the M2 texture record's own address mode
-                images,
-                materials,
-            );
-            let part = commands
-                .spawn((
-                    Mesh3d(mesh),
-                    MeshMaterial3d(material.clone()),
-                    Transform::IDENTITY,
-                ))
-                .id();
-            out.push((part, material));
+            parts.push(ClutterPart {
+                texture: key.0.map(str::to_string),
+                wrap: key.1,
+                aabb: mesh.compute_aabb().unwrap_or_default(),
+                mesh,
+            });
         }
+    }
+    parts
+}
+
+/// A chunk to build: what the main thread gathers for it, and what [`Self::run`] makes of that on
+/// any thread.
+struct ChunkBuild<'a> {
+    entity: Entity,
+    /// The squared distance to the camera.
+    d2: f32,
+    /// What to scatter from, for a chunk without tufts at its density.
+    scatter: Option<(&'a ChunkMesh, ClutterSource, Vec<NamedModel<'a>>)>,
+    tufts: ChunkTufts,
+    parts: Vec<ClutterPart>,
+}
+
+impl ChunkBuild<'_> {
+    fn run(&mut self, catalog: &GroundEffectCatalog) {
+        if let Some((chunk, source, models)) = &self.scatter {
+            self.tufts = scatter_chunk(chunk, catalog, source, models);
+        }
+        self.parts = chunk_parts(&self.tufts);
+    }
+}
+
+/// Spawn one chunk's built clutter as children of `chunk_entity`.
+fn spawn_chunk_clutter(
+    chunk_entity: Entity,
+    parts: Vec<ClutterPart>,
+    cfg: &ClutterConfig,
+    assets: &mut WorldAssets,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<WowModelMaterial>,
+    commands: &mut Commands,
+) -> Vec<(Entity, Handle<WowModelMaterial>)> {
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        // The detail-doodad pass owns the render state, never the batch: the reference sets one
+        // for every tuft (ALPHAREF `detailDoodadAlpha`, cull off, depth write on), and its
+        // per-slot draw binds only the texture.
+        let material = assets.model_material(
+            part.texture.as_deref(),
+            ModelBlend::AlphaTest, // the pass's cutout, not the batch's authored blend
+            true,                  // cull off for every tuft, like the reference's pass
+            Some(cfg.alpha_ref),   // the detail-doodad alpha-test ref, not the general key
+            Some(cfg.fade_far),    // the detail-doodad distance fade
+            false,                 // not WMO: keeps the ground-normal N·L path
+            false,                 // not a doodad fade twin: clutter fades on its own path
+            part.wrap,             // the M2 texture record's own address mode
+            images,
+            materials,
+        );
+        let entity = commands
+            .spawn((
+                Mesh3d(meshes.add(part.mesh)),
+                MeshMaterial3d(material.clone()),
+                Transform::IDENTITY,
+                part.aabb,
+                NoAutoAabb,
+                // The shadow maps' shader drops clutter too, but only vertex by vertex.
+                NotShadowCaster,
+            ))
+            .id();
+        out.push((entity, material));
     }
     if !out.is_empty() {
         // Parent at apply time: a tile unload in between despawns the chunk, and `add_children`
@@ -608,13 +727,15 @@ pub(crate) fn stream_chunk_clutter(
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let backlog = wanted.len().saturating_sub(cap);
 
-    // Pass 2: spend the frame's budget on the nearest of them.
-    let (mut late, mut late_nearest) = (0usize, f32::MAX);
-    for &(d2, ent) in wanted.iter().take(cap) {
-        let Ok((_, mut cc)) = chunks.get_mut(ent) else {
+    // Pass 2: spend the frame's budget on the nearest of them. Gather on this thread, scatter and
+    // merge on all, spawn on this one in the same order.
+    let catalog = &clutter.catalog;
+    let mut builds: Vec<ChunkBuild> = Vec::new();
+    for &(d2, entity) in wanted.iter().take(cap) {
+        let Ok((_, mut cc)) = chunks.get_mut(entity) else {
             continue;
         };
-        if cc.models.is_none() {
+        let scatter = if cc.tufts.is_none() {
             // The ADT leaves with its tile, which despawns this chunk in the same frame.
             let Some(chunk) = adts
                 .get(cc.source.tile)
@@ -622,24 +743,43 @@ pub(crate) fn stream_chunk_clutter(
             else {
                 continue;
             };
-            let models = scatter_chunk(chunk, &clutter.catalog, &cc.source, &mut geometry, &assets);
-            let empty = models.is_empty();
-            cc.models = Some(models);
-            if empty {
-                cc.drop_built(&mut commands);
-                continue;
-            }
+            let models = chunk_models(chunk, catalog, &mut geometry, &assets);
+            Some((chunk, cc.source, models))
+        } else {
+            None
+        };
+        builds.push(ChunkBuild {
+            entity,
+            d2,
+            scatter,
+            tufts: cc.tufts.take().unwrap_or_default(),
+            parts: Vec::new(),
+        });
+    }
+    crate::fanout::for_each_chunk_mut(&mut builds, 1, |builds| {
+        for build in builds {
+            build.run(catalog);
         }
-        if !fill && d2 < visible_d2 {
+    });
+    let (mut late, mut late_nearest) = (0usize, f32::MAX);
+    for build in builds {
+        let Ok((_, mut cc)) = chunks.get_mut(build.entity) else {
+            continue;
+        };
+        let empty = build.tufts.is_empty();
+        cc.tufts = Some(build.tufts);
+        if empty {
+            cc.drop_built(&mut commands);
+            continue;
+        }
+        if !fill && build.d2 < visible_d2 {
             late += 1;
-            late_nearest = late_nearest.min(d2.sqrt());
+            late_nearest = late_nearest.min(build.d2.sqrt());
         }
-        let built = build_chunk_clutter(
-            ent,
-            cc.models.as_deref().unwrap_or_default(),
-            cfg.alpha_ref,
-            cfg.fade_far,
-            &mut geometry,
+        let built = spawn_chunk_clutter(
+            build.entity,
+            build.parts,
+            &cfg,
             &mut assets,
             &mut meshes,
             &mut images,
@@ -688,6 +828,7 @@ mod tests {
             scale: 1.25,
             normal: [0.6, 0.0, 0.8],
             leans: false,
+            batch: 0,
         };
         let at = |t: &GroundDoodadPlacement, p| {
             let v = Vec3::from_array(ShadedPlacement::new(t, 1.0).vertex(p));
@@ -779,7 +920,7 @@ mod tests {
                     tile_y: 0,
                     density: 1.5,
                 },
-                models: Some(Vec::new()),
+                tufts: Some(ChunkTufts::default()),
                 built: vec![(mesh, material.clone())],
             })
             .id();
@@ -790,7 +931,7 @@ mod tests {
             assert!(app.world().get_entity(mesh).is_ok(), "the mesh stays");
             let cc = app.world().get::<ClutterChunk>(chunk).expect("the chunk");
             assert_eq!(cc.built, [(mesh, material.clone())]);
-            assert!(cc.models.is_some(), "the scatter is kept");
+            assert!(cc.tufts.is_some(), "the scatter is kept");
             let materials = app.world().resource::<Assets<WowModelMaterial>>();
             let m = materials.get(&material).expect("the material");
             assert_eq!(
@@ -1050,6 +1191,128 @@ mod tests {
         field.frames(1);
         let fades = field.fades();
         assert!(!fades.is_empty() && fades.iter().all(|&far| far == 10_000.0));
+    }
+
+    /// A batch is one mesh, its tufts in the batch's order whatever their model, as 12340 writes a
+    /// batch (`0x7b1b50`), and the list of meshes comes in the batches' order; a batch of two
+    /// texture keys takes two, and so on. The box holds all of a mesh's tufts.
+    #[test]
+    fn a_chunk_has_one_mesh_for_each_batch_in_12340s_order() {
+        let model = |texture: &str, wrap_x: bool, size: f32| {
+            Arc::new(ClutterModel {
+                subs: vec![RenderSubmesh {
+                    positions: vec![[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]],
+                    uvs: vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]],
+                    indices: vec![0, 1, 2],
+                    texture: Some(texture.to_string()),
+                    wrap_x,
+                    ..default()
+                }],
+                size: None,
+            })
+        };
+        let tuft = |model: usize, x: f32| {
+            let at = ShadedPlacement {
+                origin: Vec3::new(x, 0.0, 0.0),
+                axes: Mat3::IDENTITY,
+                tint: MCSH_LIT,
+                ground_normal: [0.0, 1.0, 0.0],
+            };
+            (model, at)
+        };
+        let tufts = ChunkTufts {
+            models: vec![
+                model("a", false, 1.0),
+                model("b", false, 1.0),
+                model("a", false, 2.0),
+                model("a", true, 1.0),
+                model("c", false, 1.0),
+            ],
+            batches: vec![
+                vec![tuft(0, 0.0), tuft(2, 10.0), tuft(0, 20.0)],
+                vec![tuft(1, 0.0)],
+                vec![tuft(0, 30.0), tuft(3, 40.0), tuft(4, 50.0)],
+            ],
+        };
+        let parts = chunk_parts(&tufts);
+        let firsts = |part: &ClutterPart| {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+                part.mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("no positions");
+            };
+            p.iter().step_by(3).map(|v| v[0]).collect::<Vec<_>>()
+        };
+        let keys: Vec<_> = parts
+            .iter()
+            .map(|p| (p.texture.as_deref(), p.wrap.0, firsts(p)))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (Some("a"), false, vec![0.0, 10.0, 20.0]),
+                (Some("b"), false, vec![0.0]),
+                (Some("a"), false, vec![30.0]),
+                (Some("a"), true, vec![40.0]),
+                (Some("c"), false, vec![50.0]),
+            ]
+        );
+        let Some(Indices::U32(indices)) = parts[0].mesh.indices() else {
+            panic!("no indices");
+        };
+        assert!(indices.iter().copied().eq(0..9), "{indices:?}");
+        let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::new(21.0, 0.0, 2.0));
+        assert_eq!(parts[0].aabb, aabb);
+    }
+
+    /// A stock chunk whose one texture fills three batches, the tufts of the first and second
+    /// mixed in the scatter: each batch is a mesh with its tufts in the scatter's order, every
+    /// vertex where the tuft puts it, the list of meshes in the batches' order.
+    #[test]
+    fn a_stock_chunk_draws_its_batches_in_12340s_order() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("the patch chain");
+        let catalog = load_ground_effect_catalog(&mut chain).expect("the ground effects");
+        let tile = benilla_formats::load_tile_mesh(&mut chain, "Northrend", 25, 24).expect("tile");
+        let chunk = tile
+            .chunks
+            .iter()
+            .find(|c| (c.index_x, c.index_y) == (9, 14))
+            .expect("the chunk");
+        let assets = WorldAssets::open(chain, noop_buffer());
+        let mut geometry = ClutterGeometry::default();
+        let models = chunk_models(chunk, &catalog, &mut geometry, &assets);
+        let source = ClutterSource {
+            tile: AssetId::default(),
+            chunk: 0,
+            tile_x: 25,
+            tile_y: 24,
+            density: 1.0,
+        };
+        let model = |path: &str| models.iter().find(|(p, _)| *p == path).expect("a model");
+        let placed = scatter_ground_doodads(chunk, &catalog, 25, 24, 1.0, |path| {
+            model(path).1.size.clone()
+        });
+        let tufts = scatter_chunk(chunk, &catalog, &source, &models);
+        let sizes: Vec<usize> = tufts.batches.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [43, 41, 22], "12340's batches");
+        let parts = chunk_parts(&tufts);
+        assert_eq!(parts.len(), 3, "one mesh for each batch");
+        for (b, part) in parts.iter().enumerate() {
+            let mut want: Vec<[f32; 3]> = Vec::new();
+            for t in placed.iter().filter(|t| t.batch == b) {
+                let shaded = ShadedPlacement::new(t, 1.0);
+                for sub in &model(t.model).1.subs {
+                    want.extend(sub.positions.iter().map(|p| shaded.vertex(*p)));
+                }
+            }
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(got)) =
+                part.mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("no positions");
+            };
+            assert!(got == &want, "batch {b}: the tufts in another order");
+        }
     }
 
     /// The fade ramp `wow_model.wgsl` evaluates, mirrored as a pin on its constants.

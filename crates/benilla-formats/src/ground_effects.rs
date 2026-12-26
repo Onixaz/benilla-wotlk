@@ -141,6 +141,10 @@ pub struct GroundDoodadPlacement<'c> {
     pub normal: [f32; 3],
     /// Whether the tuft leans with that triangle.
     pub leans: bool,
+    /// The chunk's batch the tuft is drawn in, 0 to 3, in the order the batches opened
+    /// (`0x7b31e0`). 12340 draws them in that order, each tuft of one in the order placed
+    /// (`0x7b36b0`, `0x7b1b50`).
+    pub batch: usize,
 }
 
 impl GroundDoodadPlacement<'_> {
@@ -241,7 +245,8 @@ impl Batches {
 
     /// Give a tuft its place: the first batch of its texture that stays under the room with it,
     /// else a new batch, which isn't measured; `None` with all four taken (`0x7b3220`-`0x7b3292`).
-    fn add(&mut self, size: &DetailModelSize) -> Option<&mut Batch> {
+    /// The batch comes with its index.
+    fn add(&mut self, size: &DetailModelSize) -> Option<(usize, &mut Batch)> {
         let fits = |b: &Batch| {
             b.texture == size.texture
                 && b.vertices + size.vertices < self.room
@@ -263,7 +268,7 @@ impl Batches {
         let batch = &mut self.open[at];
         batch.vertices += size.vertices;
         batch.indices += size.indices;
-        Some(batch)
+        Some((at, batch))
     }
 }
 
@@ -444,7 +449,8 @@ pub fn scatter_ground_doodads<'c, S: Borrow<DetailModelSize>>(
             }
             let mut yaw = (rng.signed_unit() + 1.0) * std::f32::consts::PI;
             let scale = rng.signed_unit() * SCALE_SPREAD + 1.0;
-            let Some(batch) = size(&doodad.model).and_then(|s| batches.add(s.borrow())) else {
+            let Some((at, batch)) = size(&doodad.model).and_then(|s| batches.add(s.borrow()))
+            else {
                 continue;
             };
             if doodad.leans {
@@ -457,6 +463,7 @@ pub fn scatter_ground_doodads<'c, S: Borrow<DetailModelSize>>(
                 scale,
                 normal: ground.normal,
                 leans: doodad.leans,
+                batch: at,
             });
         }
     }
@@ -965,6 +972,9 @@ mod tests {
             }
         });
         assert_eq!(models(&out), "1212");
+        // Neither fits a second time: each tuft opens a batch, in turn.
+        let batches: Vec<usize> = out.iter().map(|t| t.batch).collect();
+        assert_eq!(batches, [0, 1, 2, 3]);
     }
 
     /// A model that doesn't load leaves the other tufts where they are, and takes no room.
@@ -1010,14 +1020,14 @@ mod tests {
 
     /// Scatter a stock Northrend chunk at 16 cells and hold it against 12340: how many tufts find
     /// ground they can stand on, how many are kept and how many of those stand upright, and some
-    /// of them, by their place in the list.
+    /// of them, by their place in the list. Gives each tuft's batch, or nothing without the data.
     fn assert_stock_chunk(
         (tile_x, tile_y): (u32, u32),
         chunk: (u32, u32),
         counts: (usize, usize, usize),
         want: &[(usize, Tuft)],
-    ) {
-        let data = crate::wow_data_or_skip!();
+    ) -> Vec<usize> {
+        let data = crate::wow_data_or_skip!(Vec::new());
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_ground_effect_catalog(&mut chain).expect("load the catalog");
         let tile =
@@ -1049,6 +1059,16 @@ mod tests {
                 got.position
             );
         }
+        out.iter().map(|t| t.batch).collect()
+    }
+
+    /// How many tufts each batch has, in the order the batches opened.
+    fn batch_sizes(batches: &[usize]) -> Vec<usize> {
+        let mut sizes = vec![0; batches.iter().max().map_or(0, |b| b + 1)];
+        for &b in batches {
+            sizes[b] += 1;
+        }
+        sizes
     }
 
     /// The chunk under 4600 -4700: 12340 places 241 tufts and has room for 64 of them. Their
@@ -1075,7 +1095,11 @@ mod tests {
             // The last one, after a tuft that was left out; its own yaw would be 0.1005.
             (181, ("ZDgra01", [5718.105, -2115.891, 239.689], 4.3750, 1.2838, [-0.0935, -0.0296, 0.9952])),
         ];
-        assert_stock_chunk((35, 21), (15, 4), (208, 182, 90), &want);
+        let batches = assert_stock_chunk((35, 21), (15, 4), (208, 182, 90), &want);
+        if !batches.is_empty() {
+            assert!(batches[..46].iter().all(|&b| b == 0), "{batches:?}");
+            assert_eq!(batches[46], 1, "the first tuft of the second batch");
+        }
     }
 
     /// Leaning tufts share a yaw within a batch, not within the chunk: here one texture fills
@@ -1091,6 +1115,13 @@ mod tests {
             // In the second batch: the first one's yaw on this triangle is 5.8654.
             (41, ("DslBon05", [3791.458, 3426.507, 64.062], 4.6857, 0.7097, [0.0, 0.0, 1.0])),
         ];
-        assert_stock_chunk((25, 24), (9, 14), (106, 106, 27), &want);
+        let batches = assert_stock_chunk((25, 24), (9, 14), (106, 106, 27), &want);
+        if !batches.is_empty() {
+            // 12340's batches, in the order they opened, each of one texture (`0x7b31e0`); a tuft
+            // that fits goes back to the first one.
+            assert_eq!(batch_sizes(&batches), [43, 41, 22]);
+            assert_eq!(batches[..3], [0, 0, 0]);
+            assert_eq!(batches[41], 1);
+        }
     }
 }
