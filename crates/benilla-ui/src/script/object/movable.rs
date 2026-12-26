@@ -13,6 +13,7 @@
 use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::layout::{Anchor, Point};
+use crate::script::binding_abi::bool_or_default;
 use crate::script::{Model, SCREEN};
 use crate::widget::FrameHandle;
 
@@ -46,22 +47,24 @@ pub(crate) struct FrameSizing {
 /// Populate `m`'s movable and resizable methods.
 pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // SetMovable / IsMovable: a pure flag write, so clearing it mid-drag stops nothing. The
-    // argument is Lua truthiness, as the reference's `toboolean`.
+    // argument is `0x815500`'s with default 1 (`0x4a0830`), so a bare call sets the flag.
     m.set(
         "SetMovable",
-        lua.create_function(|lua, (this, flag): (Table, bool)| {
-            set_flag(lua, &this, Flag::Movable, flag)
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
+            let on = bool_or_default(args.front(), true);
+            set_flag(lua, &this, Flag::Movable, on)
         })?,
     )?;
     m.set(
         "IsMovable",
         lua.create_function(|lua, this: Table| get_flag(lua, &this, Flag::Movable))?,
     )?;
-    // SetResizable / IsResizable: the same pure flag write.
+    // SetResizable / IsResizable: the same pure flag write and argument read (`0x4a09b0`).
     m.set(
         "SetResizable",
-        lua.create_function(|lua, (this, flag): (Table, bool)| {
-            set_flag(lua, &this, Flag::Resizable, flag)
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
+            let on = bool_or_default(args.front(), true);
+            set_flag(lua, &this, Flag::Resizable, on)
         })?,
     )?;
     m.set(
@@ -140,10 +143,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     }
 
     // SetUserPlaced / IsUserPlaced: the bit that makes the layout cache save the frame's position;
-    // the one guarded setter, refusing a frame that is neither movable nor resizable.
+    // the one guarded setter, refusing a frame that is neither movable nor resizable before it
+    // reads the argument (`0x4a0cd6`, default 1).
     m.set(
         "SetUserPlaced",
-        lua.create_function(|lua, (this, flag): (Table, bool)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             let h = frame_handle_of(lua, &this)?;
             let mut model = crate::script::model_mut_of(lua);
             let ok = model
@@ -154,7 +158,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 return Err(not_flagged(&model, h, "movable or resizable"));
             }
             if let Some(f) = model.arena.frame_mut(h) {
-                f.user_placed = flag;
+                f.user_placed = bool_or_default(args.front(), true);
             }
             Ok(())
         })?,
