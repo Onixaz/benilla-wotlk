@@ -1400,6 +1400,17 @@ pub(crate) struct AnimDriver {
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
     dead: bool,
+    /// A witnessed death's plays, which a finished clip or a landing moves on.
+    death: Option<DeathRun>,
+}
+
+/// What a witnessed death's next play reads.
+#[derive(Clone, Copy)]
+struct DeathRun {
+    /// `[unit+0xa38] & 0x4000000`: the fall loop follows, and a landing plays the impact.
+    falls: bool,
+    /// Falling on the last pass, for the landing.
+    falling: bool,
 }
 
 impl AnimDriver {
@@ -1569,6 +1580,7 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             seat_end: None,
             dead: false,
+            death: None,
         }
     }
 }

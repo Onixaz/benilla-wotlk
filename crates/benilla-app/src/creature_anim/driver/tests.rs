@@ -6142,6 +6142,267 @@ fn a_flyer_bound_under_liquid_plays_drown() {
     assert!(player.is_playing_animation(nodes[&131]));
 }
 
+/// A unit on anim tier `tier` whose model authors `clips` (id, looping), 1 s each, under the
+/// 12340 `AnimationData.dbc` death rows, alive and standing.
+fn spawn_dier(
+    app: &mut App,
+    clips: &[(u16, bool)],
+    tier: u32,
+) -> (Entity, Vec<(u16, AnimationNodeIndex)>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    // id, behavior, tier, fallback, flags.
+    let rows = [
+        (0, 0, 0, 0, 0),
+        (1, 1, 0, 0, 10),
+        (6, 6, 0, 1, 43),
+        (40, 40, 0, 0, 0),
+        (131, 131, 0, 1, 11),
+        (132, 132, 0, 131, 43),
+        (466, 466, 0, 1, 10),
+        (467, 467, 0, 1, 10),
+        (468, 468, 0, 6, 10),
+        (469, 466, 3, 466, 10),
+        (470, 467, 3, 467, 10),
+        (471, 468, 3, 468, 10),
+        (472, 472, 0, 468, 43),
+        (473, 472, 3, 471, 43),
+    ];
+    app.insert_resource(AnimData(AnimDataCatalog::from_rows(rows.map(
+        |(id, behavior, tier, fallback, flags)| {
+            let entry = AnimEntry {
+                weapon_flags: 0,
+                fallback,
+                flags,
+                behavior,
+                tier,
+            };
+            (id, entry)
+        },
+    ))));
+    let handles: Vec<_> = clips
+        .iter()
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    for (i, &(id, _)) in clips.iter().enumerate() {
+        animation_lookup[id as usize] = i as u16;
+    }
+    let authored = clips
+        .iter()
+        .zip(&nodes)
+        .map(|(&(id, looping), &node)| AnimClip {
+            node,
+            blend_time: 0.0,
+            ..clip(id, 0, looping)
+        })
+        .collect();
+    let unit = app
+        .world_mut()
+        .spawn((
+            ModelAnimations {
+                graph: graph_handle.clone(),
+                clips: authored,
+                hand_close: [None, None],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup,
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: Default::default(),
+            },
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            MovementState::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
+            ])),
+        ))
+        .id();
+    app.update();
+    let ids = clips.iter().map(|c| c.0).zip(nodes).collect();
+    (unit, ids)
+}
+
+/// [`kill`], keeping the unit's anim tier.
+fn die(app: &mut App, unit: Entity, tier: u32) {
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
+        ])));
+}
+
+/// A flyer's model with the fly tier's three death clips, as `NorthrendDrake` authors them.
+const DRAKE: [(u16, bool); 5] = [
+    (0, true),
+    (1, false),
+    (469, false),
+    (470, true),
+    (471, false),
+];
+
+fn set_flags(app: &mut App, unit: Entity, flags: MoveFlags) {
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags,
+        ..Default::default()
+    });
+}
+
+/// Steps 2.5 s, adding each new (requested id, played clip) pair bone 0 takes to `seen`.
+fn watch_death(
+    app: &mut App,
+    unit: Entity,
+    ids: &[(u16, AnimationNodeIndex)],
+    seen: &mut Vec<(u16, u16)>,
+) {
+    for _ in 0..25 {
+        advance(app, 100);
+        let e = app.world().entity(unit);
+        let gait = e.get::<AnimDriver>().unwrap().gait.unwrap();
+        let main = e
+            .get::<AnimationTransitions>()
+            .unwrap()
+            .get_main_animation();
+        let played = ids.iter().find(|c| Some(c.1) == main).unwrap().0;
+        if seen.last() != Some(&(gait, played)) {
+            seen.push((gait, played));
+        }
+    }
+}
+
+/// A flyer killed in the air plays DeathStart, loops the fall while the fall bit is set, plays the
+/// impact as it lands and holds its last frame (`0x73b9a4`, `0x73d300`, `0x73b9f9`).
+#[test]
+fn a_flyer_killed_in_the_air_falls_in_its_loop_and_hits_the_ground() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
+    set_flags(&mut app, unit, move_flags::FALLING);
+    die(&mut app, unit, 3);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(466, 469), (467, 470)], "looping while it falls");
+    set_flags(&mut app, unit, MoveFlags::empty());
+    advance(&mut app, 100);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(468),
+        "the landing plays it at once"
+    );
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen[2..], [(468, 471), (472, 471)]);
+}
+
+/// The fall bit is written only as a death anim is armed, on a unit at anim tier 3 that falls,
+/// swims or flies (`0x738108`-`0x738129`): one killed on the ground goes straight to the impact.
+#[test]
+fn a_flyer_killed_on_the_ground_plays_no_fall_loop() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
+    die(&mut app, unit, 3);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(466, 469), (468, 471), (472, 471)]);
+}
+
+/// The clip's end asks by the requested id, whatever the model played for it: a model without
+/// the death anims plays Death, then lies in Dead (`0x73b9a4`, `0x73b9f9`).
+#[test]
+fn a_model_without_deathstart_dies_into_dead() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &[(0, true), (1, false), (6, false)], 0);
+    set_flags(&mut app, unit, move_flags::FALLING);
+    die(&mut app, unit, 0);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(466, 1), (468, 6), (472, 6)]);
+}
+
+/// A flyer without the death anims plays Death again for each fall loop it asks for, and Dead
+/// when it lands.
+#[test]
+fn a_flyer_without_death_anims_replays_death_while_it_falls() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &[(0, true), (1, false), (6, false)], 3);
+    set_flags(&mut app, unit, move_flags::FALLING);
+    die(&mut app, unit, 3);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(466, 1), (467, 1)]);
+    let death = ids[1].1;
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    let elapsed = player.animation(death).unwrap().elapsed();
+    assert!(elapsed < 1.1, "armed again at each end: {elapsed}");
+    set_flags(&mut app, unit, MoveFlags::empty());
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen[2..], [(468, 6), (472, 6)]);
+}
+
+/// With no Dead either, the impact and the hold resolve to Death stopped at its end, where the
+/// corpse already rests: nothing plays again, so Death's event keys fire once.
+#[test]
+fn a_model_with_death_alone_is_not_replayed_into_its_end() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &[(0, true), (1, false)], 0);
+    die(&mut app, unit, 0);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(466, 1), (468, 1), (472, 1)]);
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    let death = player.animation(ids[1].1).unwrap();
+    assert!(death.is_finished() && death.seek_time() >= 1.0);
+}
+
+/// A swimmer's Drown ends in Drowned (`0x73b769`-`0x73b79c`).
+#[test]
+fn drown_ends_in_drowned() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(
+        &mut app,
+        &[(0, true), (1, false), (131, false), (132, false)],
+        0,
+    );
+    set_flags(&mut app, unit, move_flags::SWIMMING);
+    die(&mut app, unit, 0);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(131, 131), (132, 132)]);
+}
+
+/// A unit that comes into view dead settles on Death and runs nothing on.
+#[test]
+fn a_streamed_in_corpse_plays_no_death_run() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimDriver::default());
+    set_flags(&mut app, unit, move_flags::FALLING);
+    die(&mut app, unit, 3);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    set_flags(&mut app, unit, MoveFlags::empty());
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(1, 1)]);
+}
+
 /// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's
 /// Stun (54140's state kit) stuns, and stands again when the aura goes.
 #[test]

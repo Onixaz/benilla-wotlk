@@ -32,9 +32,9 @@ use super::select::{
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
     find_resolved, move_flags, resolved, routed_behavior, AnimData, AnimDriver, AnimPlayFlags,
-    AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DefenseAnim, EmoteAnim, Engaged,
-    MovementState, NockLatch, Overlay, OverlayFade, SheathRequest, SheathSwapMessage, SwingImpact,
-    SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
+    AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DeathRun, DefenseAnim, EmoteAnim,
+    Engaged, MovementState, NockLatch, Overlay, OverlayFade, SheathRequest, SheathSwapMessage,
+    SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -832,6 +832,9 @@ fn drive_unit(
     if drv.dead != dead {
         drv.dead = dead;
     }
+    if !store_dead {
+        drv.death = None;
+    }
     // A display swap's carry-over is read once, by the rebuilt driver's first pass.
     let swap_replay = swap_replay.copied();
     if swap_replay.is_some() {
@@ -1038,6 +1041,23 @@ fn drive_unit(
         }
         let tier = anim_tier;
         let torso = drv.gait;
+        // A witnessed death's next clip, once this one ends or, with the fall bit set, at once on
+        // landing (`0x73d300`). A dying kit names the pose itself.
+        let falling = mv.flags.intersects(move_flags::FALLING);
+        let follow = drv
+            .death
+            .filter(|_| dying_kits.is_empty() && dying_recompute.is_none())
+            .zip(torso)
+            .and_then(|(run, torso)| {
+                if run.falls && run.falling && !falling {
+                    return Some(select::DEATH_END);
+                }
+                let clip = player.animation(tr.get_main_animation()?)?;
+                // A looping clip ends each time round, and asking for it again changes nothing.
+                let ended = clip.is_finished() || clip.completions() > 0;
+                let next = select::death_follow(select::behavior_of(torso, catalog), run.falls)?;
+                (ended && (next != torso || clip.is_finished())).then_some(next)
+            });
         let lying = torso.is_some_and(|g| g == DEATH || select::is_dead_or_dying(g, catalog));
         // The pick's own pose past the raw kit, on the model holding DeathStart as its tier asks
         // for it (`0x71dfc0`).
@@ -1061,6 +1081,8 @@ fn drive_unit(
             } else if let Some((id, play)) = dying_recompute.filter(|&(id, _)| torso != Some(id)) {
                 // A state kit's dead or dying anim plays, then the pick re-chooses (`0x73b33e`).
                 Some((pose_after(Some(id)).unwrap_or(id), play, false))
+            } else if let Some(id) = follow {
+                Some((id, AnimPlayFlags::default(), false))
             } else if lying {
                 None
             } else if store_dead {
@@ -1099,7 +1121,19 @@ fn drive_unit(
             };
             // The fallback walk and its direction mode run on a raw id too (`0x832bb7`).
             let dir = resolved(anims, played, catalog);
-            if let Some(c) = anims.find(dir.id).or_else(|| anims.find(STAND)) {
+            // A follow held at the end of the clip already resting there moves nothing: replaying
+            // it would fire that clip's event keys again.
+            let rests = follow == Some(id)
+                && dir.dir_flags == 3
+                && tr
+                    .get_main_animation()
+                    .and_then(|n| anims.clips.iter().find(|c| c.node == n))
+                    .is_some_and(|c| {
+                        let done = player.animation(c.node).is_some_and(|a| a.is_finished());
+                        c.anim_id == dir.id && done
+                    });
+            let clip = anims.find(dir.id).or_else(|| anims.find(STAND));
+            if let Some(c) = clip.filter(|_| !rests) {
                 // A witnessed death rolls its variation; a streamed-in corpse takes the head.
                 let settle = first && !restart;
                 let c = if settle {
@@ -1131,6 +1165,36 @@ fn drive_unit(
             drv.mode = Mode::Gait;
             drv.gait = Some(id);
             drv.deferred = None; // a normal arm clears the cache
+
+            // Only a witnessed death runs on. The pose a clip's end arms (DeathEndHold, Dead,
+            // Drowned) goes past the arm that writes the fall bit (`0x73ba36`-`0x73ba3c`).
+            let behavior = select::behavior_of(id, catalog);
+            let held = drv
+                .death
+                .filter(|_| follow == Some(id) && matches!(behavior, 6 | 132 | 472));
+            drv.death = (store_dead && (restart || !first)).then(|| DeathRun {
+                falls: held.map_or_else(
+                    || select::arms_death_fall(behavior, tier, mv.flags),
+                    |run| run.falls,
+                ),
+                falling,
+            });
+            if traced && benilla_assets::trace::enabled() {
+                benilla_assets::trace::line(
+                    "anim",
+                    &format!(
+                        "{subject}death arm {id} base={} falls={} tier={tier} flags={:08x}",
+                        tr.get_main_animation()
+                            .and_then(|n| anims.clips.iter().find(|c| c.node == n))
+                            .map_or(0, |c| c.anim_id),
+                        drv.death.is_some_and(|run| run.falls),
+                        mv.flags,
+                    ),
+                );
+            }
+        }
+        if let Some(run) = &mut drv.death {
+            run.falling = falling;
         }
         // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
         drv.anim_stand_state = mv.stand_state;
