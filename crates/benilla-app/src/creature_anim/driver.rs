@@ -1682,18 +1682,26 @@ fn drive_unit(
         return;
     }
     // A swap mid-fall (`0x73e75a`) plays the old torso anim again on the rebuilt model
-    // (`0x73e765`), which holds until the next re-pick.
+    // (`0x73e765`), or a state kit's in its place (`0x738db0`), which holds until the next re-pick.
     let mut replayed = false;
     if let Some(id) = swap_replay.and_then(|r| r.torso).filter(|_| first && falls) {
-        let dir = resolved(anims, id, catalog);
-        if let Some(c) = anims.find(dir.id) {
-            let active = tr.play(&mut player, c.node, Duration::from_secs_f32(c.blend_time));
-            if c.looping {
-                active.repeat();
-            }
-            apply_direction(&mut player, c, dir, 1.0);
-            drv.arm.arm(Bone::Base, id, catalog);
-            drv.gait = Some(id);
+        let plays = play::base_play_id(id, override_id, catalog);
+        if let Some(c) = anims.find(resolved(anims, plays, catalog).id) {
+            play::play_requested(
+                &mut drv,
+                &mut tr,
+                &mut player,
+                anims,
+                id,
+                c.looping,
+                relaxed,
+                1.0,
+                catalog,
+                rng,
+                override_id,
+                override_raw,
+            );
+            drv.gait = Some(plays);
             replayed = true;
         }
     }
@@ -2608,11 +2616,27 @@ fn drive_unit(
     }
     let window = drv.loop_window.filter(|&(n, _)| main == Some(n));
     let done = |n| player.animation(n).map_or(0, |a| a.completions());
+    // A jump's or a fall's anim a re-pick left on the base (`0x724250`) loops at its end (`0x73b6d3`,
+    // `0x73b6eb`), a flyer's re-picks (`0x73b6c3`, `0x73ee9f`).
+    let arc_loop = play::base_id(&drv, &tr, anims)
+        .filter(|_| {
+            drv.mode == Mode::Gait
+                && !mv.flags.intersects(move_flags::FLYING)
+                && ended.is_none()
+                && ride.is_none()
+                && seat_pose.is_none()
+                && seat_upper.is_none()
+        })
+        .and_then(|id| match select::behavior_of(id, catalog) {
+            37 | 38 => Some(select::Special::Jump.loop_id()),
+            select::FALL => Some(select::FALL),
+            _ => None,
+        });
     let ends = match window {
         Some((node, budget)) => done(node) >= budget,
-        // A state kit's anim of one pass in a Special loop's place.
+        // A state kit's anim of one pass in a Special loop's place, or the jump's start.
         None => {
-            matches!(drv.mode, Mode::Looping(_))
+            (matches!(drv.mode, Mode::Looping(_)) || arc_loop.is_some())
                 && main
                     .and_then(|n| player.animation(n))
                     .is_some_and(|a| a.is_finished())
@@ -2674,6 +2698,24 @@ fn drive_unit(
                     );
                     drv.mode = Mode::Looping(sp);
                 }
+            }
+            (Mode::Gait, _) if arc_loop.is_some_and(|id| !drv.arm.refuses(id, catalog)) => {
+                let id = arc_loop.unwrap_or(select::FALL);
+                play::play_requested(
+                    &mut drv,
+                    &mut tr,
+                    &mut player,
+                    anims,
+                    id,
+                    true,
+                    relaxed,
+                    1.0,
+                    catalog,
+                    rng,
+                    override_id,
+                    override_raw,
+                );
+                drv.gait = Some(play::base_play_id(id, override_id, catalog));
             }
             // Any other anim's end re-picks (`0x73ba72`).
             _ => {
@@ -2857,6 +2899,7 @@ fn drive_unit(
             ..split
         },
         touchdown: touchdown && !no_landing,
+        lands_silent: landed.is_some() && !touchdown && !quiet,
         arc_start,
         replayed,
         past_landing,

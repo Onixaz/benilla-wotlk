@@ -216,6 +216,169 @@ fn a_state_kit_in_a_fall_waits_for_the_loops_end_and_leaves_at_once() {
     }
 }
 
+/// A stand state changed in the air re-picks over Fall 40 and leaves it (`0x73f1ad`, `0x724250`), and a
+/// new model takes the old one's again (`0x73e765`): its end plays 40 through the state kit all the same
+/// (`0x73b6eb`), and the effect's leaving picks 40 at once (`0x724266`).
+#[test]
+fn a_state_kit_takes_a_fall_a_re_pick_left() {
+    for kit in [STUN, ONE_PASS] {
+        for swapped in [false, true] {
+            let mut rig = rig();
+            rig.stands(1);
+            rig.run(1300);
+            let falling = MovementState {
+                flags: FAR,
+                speed: 7.0,
+                stand_state: 1,
+                ..Default::default()
+            };
+            rig.insert(falling);
+            assert_eq!(rig.base(), Some(FALL));
+            rig.run(300);
+            rig.insert(MovementState {
+                stand_state: 0,
+                ..falling
+            });
+            if swapped {
+                rig.insert((
+                    AnimDriver::default(),
+                    AnimationTransitions::new(),
+                    AnimationPlayer::default(),
+                    crate::creature_anim::SwapReplay {
+                        restart: None,
+                        torso: Some(FALL),
+                    },
+                ));
+            }
+            stays(&mut rig, FALL, "falls on");
+            assert_eq!(rig.drv().mode, Mode::Gait);
+            for _ in 0..2 {
+                rig.insert(state_kit(kit, 0));
+                assert_eq!(rig.base(), Some(FALL), "airborne, so no pick");
+                rig.run(1000);
+                stays(&mut rig, kit, "the loop's end");
+                rig.ends_kit();
+                rig.app.update();
+                stays(&mut rig, FALL, "after the kit");
+            }
+            rig.moves(MoveFlags::empty());
+            assert_eq!(rig.base(), Some(39), "lands");
+        }
+    }
+    // The old anim's play goes through the kit too (`0x738db0`).
+    let mut rig = rig();
+    rig.moves(FAR);
+    rig.insert(state_kit(STUN, 0));
+    assert_eq!(rig.base(), Some(FALL));
+    rig.insert((
+        AnimDriver::default(),
+        AnimationTransitions::new(),
+        AnimationPlayer::default(),
+        crate::creature_anim::SwapReplay {
+            restart: None,
+            torso: Some(FALL),
+        },
+    ));
+    stays(&mut rig, STUN, "the new model");
+}
+
+/// The fall stage reads the id asked for (`0x724239`): over the anim a model without a Fall 40 fell back
+/// to, a re-pick in the air picks none.
+#[test]
+fn a_re_pick_over_a_falls_fallback_leaves_it() {
+    let mut rig = rig();
+    let mut e = rig.app.world_mut().entity_mut(rig.unit);
+    let clips = &mut e.get_mut::<ModelAnimations>().unwrap().clips;
+    clips.retain(|c| c.anim_id != FALL);
+    let falling = MovementState {
+        flags: FAR,
+        stand_state: 1,
+        ..Default::default()
+    };
+    rig.insert(falling);
+    assert_eq!(rig.base(), Some(STAND));
+    assert_eq!(rig.drv().arm.asked_base(), Some(FALL));
+    advance(&mut rig.app, 500);
+    rig.insert(MovementState {
+        stand_state: 0,
+        ..falling
+    });
+    rig.app.update();
+    assert_eq!(rig.drv().gait, Some(FALL));
+    assert!(base_time(&rig) > 0.4, "it plays on");
+}
+
+/// A jump's start that a re-pick left goes into the loop at its end (`0x73b6d3`), through a state kit too.
+#[test]
+fn a_jump_a_re_pick_left_loops_through_a_state_kit() {
+    for kit in [None, Some(STUN)] {
+        let mut rig = rig();
+        rig.insert(jump());
+        assert_eq!(rig.base(), Some(37));
+        rig.insert(MovementState {
+            stand_state: 1,
+            ..jump()
+        });
+        assert_eq!((rig.base(), rig.drv().mode), (Some(37), Mode::Gait));
+        if let Some(kit) = kit {
+            rig.insert(state_kit(kit, 0));
+            assert_eq!(rig.base(), Some(37), "airborne, so no pick");
+        }
+        rig.run(600);
+        stays(&mut rig, kit.unwrap_or(38), "the start's end");
+    }
+}
+
+/// A silent landing (`0x73d345`) leaves Fall 40 looping to the next event (`0x73b6eb`), a state kit's
+/// play among them (`0x73b34b`); a flyer's is picked anew (`0x73ee9f`).
+#[test]
+fn a_fall_a_silent_landing_left_loops_to_the_next_event() {
+    use crate::creature_anim::move_event::{Found, Landed};
+    use crate::net::MoveEventCue;
+    for flies in [false, true] {
+        let mut rig = rig();
+        rig.app.insert_resource(Mover(false));
+        let falling = MovementState {
+            flags: move_flags::FALLING,
+            air: Some(crate::creature_anim::AirState {
+                falls: true,
+                gravity_off: false,
+            }),
+            ..Default::default()
+        };
+        let event = MoveEventCue::next();
+        rig.insert((falling, event));
+        rig.app.update();
+        assert_eq!(rig.base(), Some(FALL));
+        let landed = Some(Landed {
+            stamp: MoveEventCue::stamp(),
+            ..Default::default()
+        });
+        let found = Found {
+            landed,
+            ..Default::default()
+        };
+        rig.insert((MovementState::default(), MoveEventCue(event.0, found)));
+        stays(&mut rig, FALL, "landed");
+        if flies {
+            rig.insert(MovementState {
+                flags: move_flags::FLYING,
+                ..Default::default()
+            });
+            assert_eq!(rig.base(), Some(FALL), "no event");
+            rig.run(1100);
+            assert_ne!(rig.base(), Some(FALL), "flies");
+            continue;
+        }
+        rig.insert(state_kit(STUN, 0));
+        rig.run(300);
+        assert_eq!(rig.base(), Some(STUN), "a kit re-picks on the ground");
+        rig.ends_kit();
+        rig.app.update();
+        assert_eq!(rig.base(), Some(STAND));
+    }
+}
+
 /// A jump taken under a state kit has the kit's anim, no airborne one, so its leaving picks Fall 40 and
 /// not the jump's loop (`0x724266`).
 #[test]

@@ -465,15 +465,16 @@ fn jump() -> FallStart {
     FallStart::Jump(MoveEventCue::stamp() as u32)
 }
 
-/// Tells the body the landing alone, no event with it.
+/// Tells the body the landing alone, no event with it, as [`MoveEventCue::tell`] does.
 fn tells(app: &mut App, host: Entity, landed: Landed) {
     let found = Found {
         landed: Some(landed),
         ..Default::default()
     };
+    let event = app.world().get::<MoveEventCue>(host).map_or(0, |c| c.0);
     app.world_mut()
         .entity_mut(host)
-        .insert(MoveEventCue(0, found));
+        .insert(MoveEventCue(event, found));
 }
 
 /// An arc in the air: started with a vertical speed, or far.
@@ -735,11 +736,14 @@ fn play_base(app: &mut App, unit: Entity, node: usize) {
     let (mut tr, mut player) = e
         .get_components_mut::<(&mut AnimationTransitions, &mut AnimationPlayer)>()
         .unwrap();
-    tr.play(
-        &mut player,
-        AnimationNodeIndex::new(node),
-        std::time::Duration::ZERO,
-    );
+    let node = AnimationNodeIndex::new(node);
+    tr.play(&mut player, node, std::time::Duration::ZERO);
+    let clips = &e.get::<ModelAnimations>().unwrap().clips;
+    let id = clips.iter().find(|c| c.node == node).map(|c| c.anim_id);
+    if let Some(id) = id {
+        let mut drv = e.get_mut::<AnimDriver>().unwrap();
+        drv.arm.arm(super::super::play::Bone::Base, id, None);
+    }
 }
 
 fn stop_base(app: &mut App, unit: Entity, node: usize) {
@@ -751,7 +755,7 @@ fn stop_base(app: &mut App, unit: Entity, node: usize) {
 
 /// A fall that no move event announced (a body met or dropped in mid-air) leaves the gait until a
 /// re-pick, which picks Fall (`0x724263`). Its end plays the landing if it lands loud (`0x73d320`)
-/// and re-picks if not.
+/// and leaves Fall 40 on to the next event if not (`0x73d345`, `0x73b6eb`).
 #[test]
 fn a_fall_with_no_event_keeps_the_gait_until_a_re_pick() {
     for kind in BODIES {
@@ -780,8 +784,15 @@ fn a_fall_with_no_event_keeps_the_gait_until_a_re_pick() {
                     mode(&app, anim)
                 );
             } else {
+                for _ in 0..3 {
+                    assert_eq!(gait_of(&app, anim), Some(40), "{kind:?}: a quiet end");
+                    assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+                    app.update();
+                }
+                raise(&mut app, host);
                 app.update();
-                assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: a quiet end");
+                app.update();
+                assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: the next event");
             }
         }
     }
@@ -1354,17 +1365,6 @@ fn an_outranking_vehicles_precast_takes_no_landing() {
     }
 }
 
-/// Whatever the last pass saw, a landing told loud plays its anim (`0x73d324`, `0x73d329`), a jump
-/// begun and landed inside one update too, and one told quiet plays none.
-#[test]
-fn a_landing_says_itself_whether_it_is_loud() {
-    let (fwd, none) = (move_flags::FORWARD, MoveFlags::empty());
-    for kind in BODIES {
-        for (flags, loud, land) in [
-            (fwd, true, Some(187)),
-            (none, true, Some(39)),
-            (fwd, false, None),
-            (none, false, None),
 /// A new model of a unit that landed plays no landing of its old one's (`0x73e410`, `0x73e806`), at rest
 /// or on the move, and takes its own first one.
 #[test]
@@ -1394,6 +1394,17 @@ fn a_new_model_plays_no_landing_again() {
     }
 }
 
+/// Whatever the last pass saw, a landing told loud plays its anim (`0x73d324`, `0x73d329`), a jump
+/// begun and landed inside one update too, and one told quiet plays none.
+#[test]
+fn a_landing_says_itself_whether_it_is_loud() {
+    let (fwd, none) = (move_flags::FORWARD, MoveFlags::empty());
+    for kind in BODIES {
+        for (flags, loud, land) in [
+            (fwd, true, Some(187)),
+            (none, true, Some(39)),
+            (fwd, false, None),
+            (none, false, None),
         ] {
             let (mut app, host, anim) = fighter(kind);
             moves(&mut app, host, flags, 7.0);

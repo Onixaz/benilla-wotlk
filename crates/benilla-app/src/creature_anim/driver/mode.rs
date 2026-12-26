@@ -74,6 +74,8 @@ pub(super) struct Frame<'a> {
     pub(super) mount_body: bool,
     /// Whether an arc that lands with an anim ended this pass (`0x73d320`).
     pub(super) touchdown: bool,
+    /// Whether a landing told this pass neither plays nor re-picks (`0x73d345`).
+    pub(super) lands_silent: bool,
     /// Whether the move event's own play of the arc's Special is due (`0x73ed7f`, `0x73edab`).
     pub(super) arc_start: bool,
     /// Whether a rebuilt model took its old torso anim again this pass (`0x73e765`), which is no
@@ -457,6 +459,7 @@ pub(super) fn run(
         draws_ranged,
         mount_body: _,
         touchdown,
+        lands_silent,
         arc_start,
         replayed,
         past_landing,
@@ -807,9 +810,11 @@ pub(super) fn run(
             // on to its next re-pick (`0x74b9f4`).
         }
         Mode::Looping(select::Special::Fall) if special.is_none() && !touchdown => {
-            // The fall ended with no landing anim: its end re-picks (`0x73d34d`, `0x73ede4`).
+            // The fall ended with no landing anim: its end re-picks (`0x73d34d`, `0x73ede4`), but a silent
+            // landing leaves the anim to the next event (`0x73d345`).
+            let stays = lands_silent && !event;
             drv.mode = Mode::Gait;
-            drv.gait = None;
+            drv.gait = base_id(drv, tr, anims).filter(|_| stays);
         }
         Mode::Looping(sp) => {
             if special != Some(sp) {
@@ -1105,12 +1110,8 @@ pub(super) fn run(
             // The fall stage (`0x7245a5`), ahead of every gait and pin: an airborne anim on the base
             // stays (`0x724250`), over any other it picks Fall 40 (`0x724266`).
             if falls && !claimed && !mounted && seat_pose.is_none() {
-                let playing = tr
-                    .get_main_animation()
-                    .and_then(|n| anims.clips.iter().find(|c| c.node == n))
-                    .map(|c| c.anim_id);
-                if let Some(id) =
-                    playing.filter(|&id| select::is_airborne(select::behavior_of(id, catalog)))
+                if let Some(id) = base_id(drv, tr, anims)
+                    .filter(|&id| select::is_airborne(select::behavior_of(id, catalog)))
                 {
                     drv.gait = Some(id);
                 } else if !drv.arm.refuses(select::FALL, catalog) {
