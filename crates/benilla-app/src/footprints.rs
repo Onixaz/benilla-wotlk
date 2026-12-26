@@ -159,6 +159,8 @@ fn print_frame(ink: &FootprintParams, scale: f32, foot: Vec3, yaw: f32) -> Optio
         // The reference gathers a print's faces apart from its other decals (`0x7a5f20`), without a
         // test of the way they point, and copies them all (`0x79fc12`-`0x79fcb1`).
         down_faces: true,
+        // No projector draws a print, so no lift takes one.
+        lifts: false,
     })
 }
 

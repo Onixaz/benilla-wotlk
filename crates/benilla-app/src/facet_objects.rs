@@ -64,6 +64,14 @@ impl Plugin for FacetObjectsPlugin {
                     .before(benilla_world::schedule::WorldStage::Stream),
             )
             .add_systems(
+                Update,
+                // The mark goes on the lift's doodad as it is made (`0x711a10`, at `0x711a64`):
+                // beside the feed above that hands the map that doodad, so both arrive together.
+                attach_lift_faces
+                    .in_set(crate::game_loop::StreamStep::Interest)
+                    .before(benilla_world::schedule::WorldStage::Stream),
+            )
+            .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 // The packets' handlers swap a building's defs (`0x70dfa0`), so our mover, which
                 // runs in the movement idle after them, meets the state they left.
@@ -101,6 +109,99 @@ fn has_ext(path: &str, ext: &str) -> bool {
 pub(crate) fn is_wmo(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("wmo"))
+}
+
+/// The model-local faces of a lift's drawn model, by model path, read once each: `None` for one
+/// that does not read or has none.
+#[derive(Default)]
+struct LiftFaces(HashMap<String, Option<avian3d::prelude::Collider>>);
+
+impl LiftFaces {
+    fn of(
+        &mut self,
+        assets: &benilla_assets::WorldAssets,
+        path: &str,
+    ) -> Option<&avian3d::prelude::Collider> {
+        use benilla_assets::LockRecover;
+        self.0
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                let mut chain = assets.chain.lock_recover();
+                let faces = benilla_formats::load_m2_lift_decal_faces(&mut chain, path)
+                    .map_err(|e| warn!("lift decal faces of {path}: {e:#}"))
+                    .ok()?;
+                lift_collider(&faces)
+            })
+            .as_ref()
+    }
+}
+
+/// Faces in raw model space as a model-local trimesh in Bevy's space; `None` for none.
+fn lift_collider(faces: &benilla_formats::CollisionMesh) -> Option<avian3d::prelude::Collider> {
+    let verts = faces
+        .positions
+        .iter()
+        .map(|p| benilla_assets::coords::wow_to_bevy(*p))
+        .collect();
+    let tris: Vec<[u32; 3]> = faces.indices.as_chunks::<3>().0.to_vec();
+    (!tris.is_empty()).then(|| avian3d::prelude::Collider::trimesh(verts, tris))
+}
+
+/// Gives each lift whose model is an M2 the faces its decal pass draws (`0x829aa0`), which the
+/// decals with bit 0 of their mode land on where the map lists the lift in a building
+/// ([`benilla_world::decal::LiftDecalSurface`]). Only a lift's own M2 carries the map's mark for
+/// it (`0x711a5b` -> `0x77fe00`); one that turns into another type or display loses or changes
+/// them.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+fn attach_lift_faces(
+    mut commands: Commands,
+    assets: Option<Res<benilla_assets::WorldAssets>>,
+    gos: Option<Res<GameObjects>>,
+    mut faces: Local<LiftFaces>,
+    objects: Query<
+        (
+            Entity,
+            &Guid,
+            &NetEntity,
+            &ObjectStore,
+            Option<&benilla_world::decal::LiftDecalSurface>,
+        ),
+        Or<(Changed<NetEntity>, Changed<ObjectStore>)>,
+    >,
+) {
+    let (Some(assets), Some(gos)) = (assets, gos) else {
+        return;
+    };
+    for (entity, guid, net, store, held) in &objects {
+        let model = (net.kind == EntityKind::GameObject
+            && store.0.gameobject_type_id() == TRANSPORT as i32)
+            .then(|| net.display_id.and_then(|d| gos.model_path(d)))
+            .flatten()
+            .filter(|path| is_m2(path));
+        let surface = model.and_then(|path| faces.of(&assets, path));
+        match (surface, held) {
+            (Some(surface), held) => {
+                // The same faces again leave the projections made on them alone.
+                if held.is_none_or(|h| {
+                    h.faces.shape().as_trimesh().map(|t| t.vertices().as_ptr())
+                        != surface.shape().as_trimesh().map(|t| t.vertices().as_ptr())
+                }) {
+                    commands
+                        .entity(entity)
+                        .insert(benilla_world::decal::LiftDecalSurface {
+                            guid: guid.0,
+                            faces: surface.clone(),
+                        });
+                }
+            }
+            (None, Some(_)) => {
+                commands
+                    .entity(entity)
+                    .remove::<benilla_world::decal::LiftDecalSurface>();
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// Whether a GameObject type moves its world object itself and gives it its guid (`0x711a10`): a
@@ -659,6 +760,88 @@ mod tests {
             .collect();
         assert_eq!(types, [11, 15, 35]);
         assert!(!moved(EntityKind::Unit, 11));
+    }
+
+    /// A lift (type 11) whose display is an M2 carries the faces its decal pass draws, read once
+    /// for every lift of that model, with its guid; a lift whose display is a WMO, another type of
+    /// the same M2 and a unit carry none, and a lift that turns into another type loses them
+    /// (`0x711a5b` -> `0x77fe00`).
+    #[test]
+    fn a_lift_with_an_m2_display_carries_its_decal_faces() {
+        use benilla_world::decal::LiftDecalSurface;
+        const ELEVATOR: u32 = 1;
+        const SHIP: u32 = 2;
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = benilla_formats::open_chain(&data).expect("open chain");
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let models = [
+            (
+                ELEVATOR,
+                "World\\Generic\\Undead\\Passive Doodads\\UndercityElevators\\UndeadElevator.mdx",
+            ),
+            (SHIP, "World\\wmo\\transports\\ship.wmo"),
+        ]
+        .into_iter()
+        .map(|(id, path)| (id, path.to_owned()))
+        .collect();
+        let mut app = App::new();
+        app.insert_resource(benilla_assets::WorldAssets::open(chain, light.into()))
+            .insert_resource(GameObjects::of(
+                benilla_formats::GameObjectCatalog::from_models(models),
+            ))
+            .add_systems(Update, attach_lift_faces);
+        let store = |go_type: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                go_type << 8,
+            )]))
+        };
+        let mut spawn = |guid: u64, kind: EntityKind, display: u32, go_type: u32| {
+            app.world_mut()
+                .spawn((
+                    Guid(guid),
+                    NetEntity {
+                        kind,
+                        display_id: Some(display),
+                        scale: 1.0,
+                    },
+                    store(go_type),
+                ))
+                .id()
+        };
+        let lift = spawn(7, EntityKind::GameObject, ELEVATOR, TRANSPORT);
+        let other_lift = spawn(8, EntityKind::GameObject, ELEVATOR, TRANSPORT);
+        let ship = spawn(9, EntityKind::GameObject, SHIP, TRANSPORT);
+        let chest = spawn(10, EntityKind::GameObject, ELEVATOR, 3);
+        let unit = spawn(11, EntityKind::Unit, ELEVATOR, TRANSPORT);
+        app.update();
+        let surface = |app: &App, e: Entity| {
+            app.world().get::<LiftDecalSurface>(e).map(|s| {
+                let mesh = s.faces.shape().as_trimesh().expect("a trimesh");
+                (s.guid, mesh.indices().len(), mesh.vertices().as_ptr())
+            })
+        };
+        let (guid, tris, shared) = surface(&app, lift).expect("the lift's faces");
+        assert_eq!((guid, tris), (7, 257), "the Undercity's lift");
+        let (guid, _, again) = surface(&app, other_lift).expect("the other lift's");
+        assert_eq!(guid, 8);
+        assert_eq!(shared, again, "read once");
+        for (e, what) in [(ship, "a WMO lift"), (chest, "a chest"), (unit, "a unit")] {
+            assert!(surface(&app, e).is_none(), "{what}");
+        }
+        app.world_mut().entity_mut(lift).insert(store(3));
+        app.update();
+        assert!(surface(&app, lift).is_none(), "no longer a lift");
+        assert!(
+            surface(&app, other_lift).is_some(),
+            "the other one keeps them"
+        );
     }
 
     #[test]

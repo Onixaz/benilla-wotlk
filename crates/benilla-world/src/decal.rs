@@ -9,6 +9,10 @@
 //!
 //! The reference gathers again at every draw (`0x7e35f0`). A cached projection holds while its
 //! [`ReceiverStamp`] does, which a model that moves elsewhere leaves alone.
+//!
+//! A decal with bit 0 of its mode ([`DecalFrame::lifts`]) is also drawn again on the model of each
+//! lift in a building that its box meets (`0x7e35f6`, [`FacetMap::decal_lifts`]): the faces of the
+//! lift's drawn batches ([`LiftDecalSurface`], `0x829aa0`), whichever way they point.
 
 use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};
 use avian3d::prelude::Collider;
@@ -19,11 +23,21 @@ use std::hash::BuildHasher;
 use crate::collision::GroundDecalSurface;
 use crate::liquid::LiquidSurface;
 use crate::particles::buffer::EffectVertex;
+use crate::terrain_stream::FacetMap;
 
 /// The decal-receiving faces of a GameObject's world model, model-local, on its root entity, whose
 /// `Transform` poses them; [`WorldDecal`] reads it. It is no physics collider: no trace hits it.
 #[derive(Component)]
 pub struct PosedDecalSurface(pub Collider);
+
+/// The faces that a lift's decal pass draws (`0x829aa0`), model-local, on the root entity of a
+/// GameObject of type 11 whose model is an M2, whose `Transform` poses them; `guid` is the one the
+/// facet map's lifts are listed by ([`FacetMap::decal_lifts`]). No trace hits it.
+#[derive(Component)]
+pub struct LiftDecalSurface {
+    pub guid: u64,
+    pub faces: Collider,
+}
 
 /// A decal's projection box around `center` (the owner's feet): a yaw-rotated rectangle, bounds in
 /// the rotated frame (`x' = dx·cos − dz·sin`, `z' = dz·cos + dx·sin`), times a vertical slab.
@@ -41,6 +55,9 @@ pub struct DecalFrame {
     /// Whether the faces that point down take the decal too: bit `0x4` of the mode the reference's
     /// caller passes its projector. Liquid surfaces take one either way ([`LiquidDecal`]).
     pub down_faces: bool,
+    /// Whether the lifts in a building take the decal too, on every face of their drawn model: bit
+    /// `0x1` of the mode (`0x7e35f6`).
+    pub lifts: bool,
 }
 
 impl DecalFrame {
@@ -316,6 +333,10 @@ type PosedReceiver = (
     Option<&'static Visibility>,
 );
 
+/// A lift's drawn model as a decal's receiver, posed by its root's `Transform`. The listing alone
+/// says whether it takes one (`0x7a2aa0` reads no hidden flag).
+type LiftReceiver = (Entity, Ref<'static, LiftDecalSurface>, &'static Transform);
+
 /// Projects decals onto the world's receiving surfaces, for every lane that draws flat on the
 /// ground; which colliders receive is decided at bake time by the MOPY material class. The
 /// GameObjects' world models are among them: the reference's collector walks every loaded world
@@ -324,6 +345,11 @@ type PosedReceiver = (
 pub struct WorldDecal<'w, 's> {
     surfaces: Query<'w, 's, &'static Collider, With<GroundDecalSurface>>,
     objects: Query<'w, 's, PosedReceiver, crate::particles::NoEffect>,
+    // A lift is a GameObject's own entity, never an emitter, a draw or a strip the effect sims
+    // write: the filter says so to the schedule, as `objects`' does.
+    lifts: Query<'w, 's, LiftReceiver, crate::particles::NoEffect>,
+    /// Which lifts are in a building, where the map links them; none without a map.
+    map: Option<Res<'w, FacetMap>>,
 }
 
 impl WorldDecal<'_, '_> {
@@ -342,12 +368,38 @@ impl WorldDecal<'_, '_> {
             return false;
         }
         let start = out.len();
-        self.for_each_tri(&frame.gather_aabb(), &mut |tri| {
+        let gather = frame.gather_aabb();
+        self.for_each_tri(&gather, &mut |tri| {
             if frame.takes(tri) {
                 emit_tri(out, tri, frame, &alpha, &uv);
             }
         });
+        if frame.lifts {
+            // Once for each time the walk lists it, every face of it (`0x7e3d20`-`0x7e3e11`).
+            for (_, surface, pose) in self.listed_lifts(&gather) {
+                for_each_posed_tri(&surface.faces, pose, &gather, |tri| {
+                    emit_tri(out, tri, frame, &alpha, &uv);
+                });
+            }
+        }
         out.len() > start
+    }
+
+    /// The lifts the map lists in a box, each as often as it is listed, whose faces are here.
+    fn listed_lifts(
+        &self,
+        gather: &ParryAabb,
+    ) -> impl Iterator<Item = (Entity, Ref<'_, LiftDecalSurface>, &Transform)> {
+        let listed = self
+            .map
+            .as_ref()
+            .map(|map| map.decal_lifts(&wow_bounds(gather)))
+            .unwrap_or_default();
+        listed.into_iter().filter_map(move |guid| {
+            self.lifts
+                .iter()
+                .find(|(_, surface, _)| surface.guid == guid)
+        })
     }
 
     /// Every receiving triangle whose bounds meet `gather`.
@@ -387,18 +439,51 @@ impl WorldDecal<'_, '_> {
             let version = FixedHasher.hash_one((entity, surface.last_changed().get(), pose));
             Some((ParryAabb::from_points(corners), version))
         });
+        let lifts = self.lifts.iter().filter_map(|(entity, surface, pose)| {
+            let faces = surface.faces.shape().as_trimesh()?.local_aabb();
+            let to_world = pose.compute_affine();
+            let corners = faces.vertices().map(|v| to_world.transform_point3(v));
+            let bounds = ParryAabb::from_points(corners);
+            // Where it is listed as well as where it stands: the map links it again as it moves,
+            // and as the buildings about it come and go.
+            let listed = self
+                .map
+                .as_ref()
+                .map(|map| map.decal_lifts(&wow_bounds(&bounds)));
+            let pose = [
+                pose.translation.extend(0.0),
+                pose.rotation.into(),
+                pose.scale.extend(0.0),
+            ]
+            .map(|v| v.to_array().map(f32::to_bits));
+            let version =
+                FixedHasher.hash_one((entity, surface.last_changed().get(), pose, listed));
+            Some((bounds, version))
+        });
         Receivers {
             surfaces: self.surfaces.iter().count(),
             objects: objects.collect(),
+            lifts: lifts.collect(),
         }
     }
 }
 
+/// A Bevy-space box as the map's, in WoW coordinates.
+fn wow_bounds(b: &ParryAabb) -> benilla_movement::math::Bounds {
+    use benilla_assets::coords::bevy_to_wow;
+    use benilla_movement::math::Vec3 as WowVec3;
+    let [a, c] = [b.mins, b.maxs].map(|p| bevy_to_wow(Vec3::new(p.x, p.y, p.z)));
+    let lo = WowVec3::new(a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2]));
+    let hi = WowVec3::new(a[0].max(c[0]), a[1].max(c[1]), a[2].max(c[2]));
+    benilla_movement::math::Bounds::new(lo, hi)
+}
+
 /// What [`WorldDecal`] projects onto in one frame: how many of the map's surfaces are resident, and
-/// the world box and version of each GameObject's world model shown.
+/// the world box and version of each GameObject's world model shown and of each lift's model.
 pub struct Receivers {
     surfaces: usize,
     objects: Vec<(ParryAabb, u64)>,
+    lifts: Vec<(ParryAabb, u64)>,
 }
 
 /// The receivers a projection was made from, for its cache key. It changes when a surface of the
@@ -411,14 +496,27 @@ pub struct ReceiverStamp {
 }
 
 impl Receivers {
-    /// How many receivers there are; with none, a decal has nothing to land on.
+    /// How many receivers there are but the lifts; with none, a decal that does not land on them
+    /// has nothing to land on.
     pub fn count(&self) -> usize {
         self.surfaces + self.objects.len()
     }
 
-    /// The stamp of a decal projected through `frame`.
+    /// The stamp of a decal projected through `frame`, the lifts in its box with it for one that
+    /// lands on them.
     pub fn stamp(&self, frame: &DecalFrame) -> ReceiverStamp {
-        self.stamp_in(&frame.gather_aabb())
+        let gather = frame.gather_aabb();
+        let mut stamp = self.stamp_in(&gather);
+        if frame.lifts {
+            stamp.objects = self
+                .lifts
+                .iter()
+                .filter(|(bounds, _)| bounds.intersects(&gather))
+                .fold(stamp.objects, |sum, (_, version)| {
+                    sum.wrapping_add(*version)
+                });
+        }
+        stamp
     }
 
     /// The stamp of what is gathered in a box.
@@ -426,7 +524,8 @@ impl Receivers {
         self.stamp_where(|bounds| bounds.intersects(gather))
     }
 
-    /// The stamp of every receiver: while it holds, every decal's does.
+    /// The stamp of every receiver but the lifts: while it holds, the stamp of every decal that
+    /// does not land on them does.
     pub fn stamp_all(&self) -> ReceiverStamp {
         self.stamp_where(|_| true)
     }
@@ -499,6 +598,7 @@ mod tests {
             min_y: -1.0,
             max_y: 1.0,
             down_faces: false,
+            lifts: false,
         }
     }
 
@@ -603,6 +703,7 @@ mod tests {
                 min_y: -2.0 * half,
                 max_y: 2.0 * half,
                 down_faces: false,
+                lifts: false,
             };
             let before = patch.covers.map(|(b, _)| b);
             let (mut kept, mut fresh) = (Vec::new(), Vec::new());
@@ -753,6 +854,230 @@ mod tests {
         for wall in [[a, b, up], [a, up, b]] {
             assert_eq!(taken(wall), [true; 3], "a wall, either way");
         }
+    }
+
+    /// A building of one outdoor group at the WoW origin, 18 yards wide and 9 high, as the map
+    /// holds a GameObject's world model, `copies` times over in one place.
+    fn building(copies: u8) -> crate::terrain_stream::FacetMap {
+        building_of(copies, true)
+    }
+
+    /// [`building`], solid or not.
+    fn building_of(copies: u8, solid: bool) -> crate::terrain_stream::FacetMap {
+        use crate::terrain_stream::{FacetMap, FacetModels, FacetWmoObject};
+        use benilla_assets::WmoModel;
+        use benilla_movement::math::{Bounds, Matrix, Vec3 as WowVec3};
+        use benilla_movement::{doodad, wmo};
+        use std::sync::Arc;
+        struct Root(WmoModel);
+        impl FacetModels for Root {
+            fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+                None
+            }
+            fn wmo(&self, _: &str) -> Option<&WmoModel> {
+                Some(&self.0)
+            }
+        }
+        let bounds = Bounds::new(WowVec3::new(-9.0, -9.0, 0.0), WowVec3::new(9.0, 9.0, 9.0));
+        let root = Root(WmoModel {
+            movement: Some(Arc::new(wmo::Model {
+                bounds,
+                group_bounds: vec![bounds],
+                group_flags: vec![0x8],
+                ground_types: vec![0],
+                portals: Default::default(),
+                loaded: true,
+                groups: vec![Some(Arc::new(wmo::Group::default()))],
+            })),
+            ..Default::default()
+        });
+        let mut matrix = Matrix::default();
+        for i in 0..4 {
+            matrix.rows[i][i] = 1.0;
+        }
+        let defs: Vec<FacetWmoObject> = (0..copies)
+            .map(|part| FacetWmoObject {
+                guid: 1,
+                part,
+                model: "building.wmo".into(),
+                matrix,
+                id: 0,
+                hidden: false,
+                solid,
+                moved: false,
+            })
+            .collect();
+        let mut map = FacetMap::new(false, |_, _| false);
+        map.set_wmo_objects(&defs, &root);
+        map
+    }
+
+    /// M2 game objects of `go_type` with these guids at WoW `at`, placed as a doodad of their own
+    /// when `doodad`, each a model 4 yards wide and 1 high.
+    fn place(map: &mut crate::terrain_stream::FacetMap, objects: &[(u64, u32, bool, [f32; 3])]) {
+        use crate::terrain_stream::FacetObject;
+        use benilla_movement::doodad;
+        use benilla_movement::math::{Bounds, Vec3 as WowVec3};
+        use std::sync::Arc;
+        let model = Arc::new(doodad::Model {
+            bounds: Bounds::new(WowVec3::new(-2.0, -2.0, 0.0), WowVec3::new(2.0, 2.0, 1.0)),
+            ..Default::default()
+        });
+        let list: Vec<FacetObject> = objects
+            .iter()
+            .map(|&(guid, go_type, doodad, position)| FacetObject {
+                guid,
+                model: "lift.m2".into(),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                go_type,
+                id: guid,
+                solid: false,
+                doodad,
+                room: None,
+            })
+            .collect();
+        map.set_objects(&list, &|_| Some(model.clone()));
+    }
+
+    /// The lifts that a box about WoW `at` lists.
+    fn listed(map: &crate::terrain_stream::FacetMap, at: [f32; 3]) -> Vec<u64> {
+        use benilla_movement::math::{Bounds, Vec3 as WowVec3};
+        let [x, y, z] = at;
+        map.decal_lifts(&Bounds::new(
+            WowVec3::new(x - 1.0, y - 1.0, z),
+            WowVec3::new(x + 1.0, y + 1.0, z + 2.0),
+        ))
+    }
+
+    /// Only a lift's own M2 in a building is listed for the decals (`0x7a2aa0`): not a chest, nor a
+    /// trapdoor's own M2, nor a lift outside every building; one in two groups is listed twice, and
+    /// no more than ten are.
+    #[test]
+    fn the_map_lists_the_lifts_in_its_buildings_alone() {
+        let at = [2.0, 1.0, 0.0];
+        let mut map = building(1);
+        place(
+            &mut map,
+            &[(7, 11, true, at), (8, 3, false, at), (9, 35, true, at)],
+        );
+        assert_eq!(listed(&map, at), [7]);
+        let mut open = building_of(1, false);
+        place(&mut open, &[(7, 11, true, at)]);
+        assert!(
+            listed(&open, at).is_empty(),
+            "in a building that is not solid"
+        );
+        let away = [100.0, 1.0, 0.0];
+        place(&mut map, &[(7, 11, true, away)]);
+        assert!(listed(&map, away).is_empty(), "outside every building");
+        assert!(listed(&map, at).is_empty(), "gone from it");
+
+        let mut map = building(2);
+        place(&mut map, &[(7, 11, true, at)]);
+        assert_eq!(listed(&map, at), [7, 7], "in two groups");
+        let many: Vec<(u64, u32, bool, [f32; 3])> = (1..=12).map(|g| (g, 11, true, at)).collect();
+        let mut map = building(1);
+        place(&mut map, &many);
+        assert_eq!(
+            listed(&map, at),
+            (1..=10).collect::<Vec<u64>>(),
+            "ten at most"
+        );
+    }
+
+    /// A lift whose model is not read yet is not listed (doodad flag `0x80`, `0x7a2aa0`), neither
+    /// while the map links it unread nor before the map has placed it.
+    #[test]
+    fn the_map_lists_no_lift_whose_model_is_not_read() {
+        let at = [2.0, 1.0, 0.0];
+        let mut map = building(1);
+        place(&mut map, &[(7, 11, true, at)]);
+        assert_eq!(listed(&map, at), [7], "read");
+        map.unread_building_doodads();
+        assert!(listed(&map, at).is_empty(), "linked, not read");
+
+        use crate::terrain_stream::FacetObject;
+        let mut map = building(1);
+        let lift = FacetObject {
+            guid: 7,
+            model: "lift.m2".into(),
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            go_type: 11,
+            id: 7,
+            solid: false,
+            doodad: true,
+            room: None,
+        };
+        map.set_objects(&[lift], &|_| None);
+        assert!(listed(&map, at).is_empty(), "not placed yet");
+    }
+
+    /// A ring, a reticle or a vehicle's aim (bit 0 of the mode) lands on a lift in a building, on
+    /// every face of its model, as often as the map lists it, and a decal without that bit does
+    /// not; one outside every building takes none.
+    #[test]
+    fn a_decal_with_bit_0_lands_on_a_lift_in_a_building() {
+        use bevy::ecs::system::RunSystemOnce;
+        let at = [2.0, 1.0, 0.0];
+        let feet = benilla_assets::coords::wow_to_bevy(at) + Vec3::Y;
+        // Model-local, a 2 yd square 1 up whose face points down, which only the lift pass keeps.
+        let faces = Collider::trimesh(
+            vec![
+                Vec3::new(-1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+            ],
+            vec![[0, 1, 2]],
+        );
+        let projected = |map: crate::terrain_stream::FacetMap, lifts: bool| {
+            let mut world = World::new();
+            world.insert_resource(map);
+            world.spawn((
+                LiftDecalSurface {
+                    guid: 7,
+                    faces: faces.clone(),
+                },
+                Transform::from_translation(benilla_assets::coords::wow_to_bevy(at)),
+            ));
+            world
+                .run_system_once(move |decals: WorldDecal| {
+                    let frame = DecalFrame {
+                        center: feet,
+                        lifts,
+                        ..frame()
+                    };
+                    let mut out = Vec::new();
+                    let hit = decals.project(&mut out, &frame, |_| 1.0, |x, z| [x, z]);
+                    assert_eq!(hit, !out.is_empty());
+                    assert!(out.iter().all(|v| (v.pos[1] - feet.y).abs() < 1e-4));
+                    // The stamp follows the lift with the bit alone.
+                    let stamps = decals.receivers().stamp(&frame)
+                        == decals.receivers().stamp(&DecalFrame {
+                            lifts: false,
+                            ..frame
+                        });
+                    (out.len(), stamps)
+                })
+                .unwrap()
+        };
+        let mut map = building(1);
+        place(&mut map, &[(7, 11, true, at)]);
+        let (once, same) = projected(map, true);
+        assert_eq!(once, 3, "the lift's one face");
+        assert!(!same, "the lift in the stamp");
+        let mut map = building(1);
+        place(&mut map, &[(7, 11, true, at)]);
+        assert_eq!(projected(map, false).0, 0, "no bit 0");
+        let mut map = building(2);
+        place(&mut map, &[(7, 11, true, at)]);
+        assert_eq!(projected(map, true).0, 6, "listed twice");
+        let mut map = building(1);
+        place(&mut map, &[(7, 11, true, [100.0, 1.0, 0.0])]);
+        assert_eq!(projected(map, true).0, 0, "the map has it outside");
     }
 
     #[test]

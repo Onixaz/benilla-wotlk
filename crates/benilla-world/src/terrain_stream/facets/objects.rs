@@ -12,6 +12,7 @@ use benilla_movement::link;
 use benilla_movement::math::{Bounds, Vec3};
 use benilla_movement::object::{object_bounds, object_matrix, Collision, Entity, ObjectLayer};
 use benilla_movement::terrain;
+use benilla_movement::wmo;
 use bevy::prelude::*;
 
 use super::FacetMap;
@@ -339,6 +340,79 @@ impl FacetMap {
             }
         }
         self.objects.list[i].links = links;
+    }
+}
+
+/// The GameObject type of a lift (`TRANSPORT`), the one type whose own M2 the map marks for the
+/// decals (`0x711a5b` -> `0x77fe00`, def flag `0x1000`).
+const LIFT: u32 = 11;
+/// How many lifts the decal projector takes (`0x7e365f`).
+const DECAL_LIFTS: usize = 10;
+
+impl FacetMap {
+    /// The lifts that a decal with bit 0 of its mode is drawn on again (`0x7e35f6` -> `0x7a2aa0`,
+    /// kinds `0x2000000`), by guid: each def not [`wmo::DEF_NOT_SOLID`] whose box meets `query`,
+    /// each of its groups read whose box meets it, each lift's own M2 in that group's doodads
+    /// that is read and whose box meets it, in that order, once for each group that holds it and
+    /// at most [`DECAL_LIFTS`]. A lift whose box reaches no building's group links into the
+    /// chunks alone, which the walk does not visit.
+    pub fn decal_lifts(&self, query: &Bounds) -> Vec<u64> {
+        let mut out = Vec::new();
+        for def in &self.defs {
+            if def.flags & wmo::DEF_NOT_SOLID != 0 || !doodad::overlaps(query, &def.bounds) {
+                continue;
+            }
+            let Some(model) = &def.model else { continue };
+            for g in &def.groups {
+                // `0x7ae4c0`: the group's file is read.
+                let read = model.loaded
+                    && model
+                        .groups
+                        .get(g.index as usize)
+                        .is_some_and(Option::is_some);
+                if !read || !doodad::overlaps(query, &g.bounds) {
+                    continue;
+                }
+                for d in &g.doodads {
+                    // Def flag `0x80`: its model is read.
+                    if d.pending.is_some() || !doodad::overlaps(query, &d.extent) {
+                        continue;
+                    }
+                    if !self.is_lift(d.id) {
+                        continue;
+                    }
+                    out.push(d.id);
+                    if out.len() == DECAL_LIFTS {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Marks every doodad linked into a building as not read yet (def flag `0x80` clear), its own
+    /// box as the one it was opened with: a map's doodad is linked before its model is read, which
+    /// a test of a GameObject's own M2, linked once read, can't reach otherwise.
+    #[cfg(test)]
+    pub(crate) fn unread_building_doodads(&mut self) {
+        for def in &mut self.defs {
+            for g in &mut Arc::make_mut(def).groups {
+                for d in &mut g.doodads {
+                    let d = Arc::make_mut(d);
+                    d.pending = Some(d.extent);
+                }
+            }
+        }
+    }
+
+    /// Whether the doodad id names a lift's own M2: a map's doodads carry none.
+    fn is_lift(&self, id: u64) -> bool {
+        self.objects
+            .by_guid
+            .get(&id)
+            .and_then(|&i| self.objects.list.get(i))
+            .is_some_and(|l| l.input.doodad && l.input.go_type == LIFT && l.doodad.is_some())
     }
 }
 

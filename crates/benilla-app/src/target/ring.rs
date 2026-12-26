@@ -411,6 +411,8 @@ fn ring_frame(feet: Vec3, radius: f32, fade_angle: f32) -> DecalFrame {
         max_y: vert,
         // Mode 1 for the selection and the click-to-move ring (`0x725a6d`, `0x727716`).
         down_faces: false,
+        // And bit 0: the lifts in a building take it too.
+        lifts: true,
     }
 }
 
@@ -1108,6 +1110,15 @@ mod tests {
         can_attack_from_player, cooperates_with_player, plate_is_friendly, ring_reaction, Factions,
         NoGroup, UNIT_FLAG_PVP_ATTACKABLE,
     };
+
+    /// The selection ring and the click-to-move ring have mode 1 (`0x725a6d`, `0x727716`): bit 0,
+    /// so they land on the lifts in a building (`0x7e35f6`), and not on faces that point down.
+    #[test]
+    fn the_rings_land_on_lifts() {
+        let frame = super::ring_frame(bevy::prelude::Vec3::ZERO, 1.0, 0.3);
+        assert!(frame.lifts);
+        assert!(!frame.down_faces);
+    }
 
     /// A reaction forced on the target's faction answers both directions ahead of every other leg
     /// for a player-controlled viewer, and not for one without the flag (`0x71f822`, `0x725439`).
