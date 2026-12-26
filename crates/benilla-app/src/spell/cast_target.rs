@@ -188,6 +188,8 @@ pub(crate) struct CastContext<'a> {
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of
     /// refusing.
     pub(crate) auto_dismount: bool,
+    /// Our stand state ([`AutoChecks::stand_state`]).
+    pub(crate) stand_state: u8,
     /// The auto-stand check (`0x71b090`).
     pub(crate) auto_stand: bool,
     /// The auto-unshift check (`0x71b130`).
@@ -338,6 +340,7 @@ impl CastTargeting<'_, '_> {
             auto_dismount: self
                 .auto
                 .dismount(self_store.map_or(0, |s| s.0.unit_flags())),
+            stand_state: self_store.map_or(0, |s| self.auto.stand_state(s)),
             auto_stand: self.auto.stand(),
             auto_unshift: self_store.is_some_and(|s| {
                 let form = u32::from(s.0.unit_shapeshift_form());
@@ -534,6 +537,15 @@ impl AutoChecks<'_> {
     /// The auto-stand check (`0x71b090`).
     pub(crate) fn stand(&self) -> bool {
         self.posture.as_deref().copied().unwrap_or_default().stand
+    }
+
+    /// Our stand state as the client keeps it (`0x6d64e0`, `[player+0x1920]`): set as it is sent,
+    /// ahead of the server's echo in `own`.
+    pub(crate) fn stand_state(&self, own: &ObjectStore) -> u8 {
+        let echoed = own.0.unit_stand_state();
+        self.player
+            .as_deref()
+            .map_or(echoed, |p| p.committed_stand_state(echoed))
     }
 
     /// The auto-dismount check (`0x71b0c0`) for our unit, carrying `unit_flags`.

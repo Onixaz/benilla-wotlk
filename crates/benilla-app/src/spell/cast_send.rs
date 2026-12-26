@@ -377,8 +377,7 @@ impl CastLadder<'_, '_> {
         let (prelude, refusal) = self.send_prelude(spell_id);
         // The send clears the cursor's pending cast before it goes out (`0x80b4a2`).
         self.ground.clear();
-        // The stand is set in its call, ahead of the packet (`0x80aed6`), so the send waits for it.
-        let stands = prelude.stand;
+        let stands = prelude.stand && self.press.raises_at_step();
         let cancel_auras = prelude.send(&self.commands, &mut self.ecs, &mut self.press);
         // A refusal ends the cursor's cast, then updates the selection (`0x7fee74`, `0x8055b5`).
         if let Some(reason) = refusal {
@@ -388,6 +387,7 @@ impl CastLadder<'_, '_> {
             return;
         }
         let send = SendCommit {
+            stands,
             cancel_auras,
             packet: SendPacket::Cursor { commit, bound },
             // The item send joins the shared tail that raises `SENT` for the active player (`0x80b2dc` -> `0x80b348`, `0x80b514`).
@@ -418,8 +418,7 @@ impl CastLadder<'_, '_> {
             },
             tail_at_step: true,
         };
-        // The form drop's listeners run before the send (`0x80af88` -> `0x721d89`, `0x80b4ee`).
-        if send.waits_for_the_drop() || (stands && self.press.raises_at_step()) {
+        if send.waits_for_its_prelude() {
             self.press.send_commit(send);
             return;
         }
@@ -445,7 +444,12 @@ impl CastLadder<'_, '_> {
         let spells = self.spells.as_deref();
         let def = spells.and_then(|s| s.catalog.get(spell_id));
         let fields = Some(&store.0);
-        match seated_leg(spell_id, def, fields, self.auto.stand()) {
+        match seated_leg(
+            spell_id,
+            def,
+            self.auto.stand_state(store),
+            self.auto.stand(),
+        ) {
             Ok(stand) => prelude.stand = stand,
             Err(reason) => return (prelude, Some(reason)),
         }
@@ -1374,6 +1378,7 @@ fn send_spell_cast(
         debug!("ui_action: cast {pressed} goes out as {spell_id}, the rank its target takes");
     }
     // The pending send's stand, dismount and unshift go out ahead of the cast.
+    let stands = prelude.stand && press.raises_at_step();
     let cancel_auras = prelude.send(commands, ecs, press);
     // Every commit files its record (`0x80cda8`), so a `UNIT_SPELLCAST_SENT` listener reads it: the pet's caster is the pet, an item use's the item (`0x805fc0`), else the player.
     let record = crate::spell::PendingRecord {
@@ -1399,6 +1404,7 @@ fn send_spell_cast(
     // Spell and item sends join the tail raising `SENT` for the active player, not the pet (`0x80b2dc` -> `0x80b348`, `0x80b514`).
     let player_commit = !matches!(commit, CastCommit::Pet { .. });
     let send = SendCommit {
+        stands,
         cancel_auras,
         packet: SendPacket::Attempt {
             commit,
@@ -1421,8 +1427,7 @@ fn send_spell_cast(
         tail_at_step: player_commit,
     };
     pending.mark_went(count);
-    // The form drop's listeners run before the send (`0x80af88` -> `0x721d89`, `0x80b4ee`).
-    if send.waits_for_the_drop() {
+    if send.waits_for_its_prelude() {
         press.send_commit(send);
         return;
     }
@@ -1579,6 +1584,8 @@ impl SendPacket {
 /// The pending send from its form drop on (`0x80324d`): the aura cancels (`0x803458`), `SENT` and the packet (`0x80b556`, `0x80b4ee`), the record and the tail, at a step after the drop's listeners.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SendCommit {
+    /// The prelude queued a stand at the step, which goes out ahead of the packet (`0x80aed6`).
+    stands: bool,
     /// The form's auras the drop cancels, sent after its listeners; empty when the drop did not raise at a step (the prelude sent them).
     cancel_auras: Vec<u32>,
     packet: SendPacket,
@@ -1593,9 +1600,10 @@ pub(crate) struct SendCommit {
 }
 
 impl SendCommit {
-    /// The prelude's form drop raised at a step, so this waits for its listeners.
-    fn waits_for_the_drop(&self) -> bool {
-        !self.cancel_auras.is_empty()
+    /// The send comes after the stand (`0x80aed6`) and the form drop's listeners (`0x80af88` ->
+    /// `0x721d89`), so this waits at its step for either.
+    fn waits_for_its_prelude(&self) -> bool {
+        self.stands || !self.cancel_auras.is_empty()
     }
 }
 
@@ -2024,13 +2032,8 @@ fn inhibit_legs(
         ctx.auto_dismount,
     )
     .map_err(|reason| (reason, None))?;
-    let stand = seated_leg(
-        spell_id,
-        def,
-        ctx.rel.self_store.map(|s| &s.0),
-        ctx.auto_stand,
-    )
-    .map_err(|reason| (reason, None))?;
+    let stand = seated_leg(spell_id, def, ctx.stand_state, ctx.auto_stand)
+        .map_err(|reason| (reason, None))?;
     // The water leg: 0x50 "Cannot use while swimming" for mounts, Travel Form and food, 0x58 "Can
     // only use while swimming" for Aquatic Form. Local, because vmangos's CheckCast has no such arm
     // and would grant Aquatic Form on land.
@@ -2105,17 +2108,16 @@ fn mounted_leg(
     Ok(dismount)
 }
 
-/// The seated block (`0x739650`, the send's `0x80ae90`): whether the send stands, or its refusal.
+/// The seated block (`0x739eb8`, the send's `0x80ae90`): whether the send stands, or its refusal.
 fn seated_leg(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
-    own: Option<&benilla_protocol::messages::ObjectFields>,
+    stand_state: u8,
     auto_stand: bool,
 ) -> Result<bool, u8> {
     // Unless `Attributes & 0x08000000`, a seated caster the auto-stand check refuses reads 0x3e
     // "You have to be standing"; any other stands at the send.
-    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0)
-        && own.is_some_and(|f| f.unit_stand_state() != 0);
+    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0) && stand_state != 0;
     if stand && !auto_stand {
         debug!("ui_action: cast {spell_id} refused locally — seated (0x3e)");
         return Err(0x3e);
@@ -2334,6 +2336,7 @@ mod tests {
             target_auras: None,
             self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
             auto_dismount: true,
+            stand_state: 0,
             auto_stand: true,
             auto_unshift: true,
             combo_points: 0,
@@ -2546,6 +2549,7 @@ mod tests {
                             self_store: Some(seated),
                             ..base.rel
                         },
+                        stand_state: 1,
                         auto_stand,
                         ..base
                     };
@@ -2570,6 +2574,19 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, ClientCommand::StandStateChange { state: 0 }));
             assert_eq!((cast, stood), (auto_stand, auto_stand));
+            // The stand is set ahead of the packet (`0x80aed6`, `0x80b4ee`).
+            if auto_stand {
+                assert!(
+                    matches!(
+                        sent.as_slice(),
+                        [
+                            ClientCommand::StandStateChange { state: 0 },
+                            ClientCommand::CastSpell { .. }
+                        ]
+                    ),
+                    "{sent:?}"
+                );
+            }
             assert_eq!(
                 world.get::<crate::creature_anim::Casting>(body).is_some(),
                 auto_stand,
@@ -3996,6 +4013,45 @@ mod tests {
         });
         assert!(sent.is_empty(), "{sent:?}");
         assert_eq!(refused, [CastFail::local(10, 0x3e)]);
+    }
+
+    /// The click reads our own copy of the stand state (`[player+0x1920]`, `0x6d64e0`), which a sit
+    /// or a stand sets as it is sent: neither waits for the server's echo.
+    #[test]
+    fn a_click_reads_the_stand_state_ahead_of_its_echo() {
+        let committed = |state: u8, auto_stand: bool| {
+            move |w: &mut World| {
+                w.resource_mut::<crate::player::Player>()
+                    .commit_stand_for_tests(state);
+                w.insert_resource(cast_target::AutoPosture {
+                    stand: auto_stand,
+                    unshift: true,
+                });
+            }
+        };
+        let (sent, refused) = click_under_cursor(&[], &[], None, committed(1, true));
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    ClientCommand::StandStateChange { state: 0 },
+                    ClientCommand::CastSpellAtDest { .. }
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert!(refused.is_empty());
+
+        let (sent, refused) = click_under_cursor(&[], &[], None, committed(1, false));
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(refused, [CastFail::local(10, 0x3e)]);
+
+        let (sent, refused) = click_under_cursor(&[], &[SEATED], None, committed(0, false));
+        assert!(
+            matches!(sent.as_slice(), [ClientCommand::CastSpellAtDest { .. }]),
+            "{sent:?}"
+        );
+        assert!(refused.is_empty());
     }
 
     /// Mounting under the cursor: the click dismounts (`0x80af40`) or refuses (`0x80af18`).
