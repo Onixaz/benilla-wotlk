@@ -106,6 +106,7 @@ pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
     time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut last_counters: Local<Option<[usize; 6]>>,
     net_cmds: Option<Res<crate::net::NetCommands>>,
 ) {
@@ -146,6 +147,13 @@ pub(super) fn release_post_snap_hold(
         player.settle_deadline = now + SETTLE_TIMEOUT;
     } else if now >= player.settle_deadline {
         player.end_settle(false, now);
+    }
+    // The first heartbeat goes 500 ms after the release, as it does after the hold's end and after a
+    // teleport's fall (`0x6e9b70` at `0x6f0629`, `0x71f1d7`); a held frame leaves the deadline behind.
+    // After a cinematic no rule of 12340 stands behind it: there its end leaves the deadline alone
+    // (`0x51d7c0`).
+    if !player.settling {
+        player.driven.deadline = clock.now().wrapping_add(super::driven::HEARTBEAT_MS);
     }
     // The worldport ack, the reference's post-load `0xDC`, goes at either end of the hold: the
     // server keeps an unacked transfer out of world until logout.
@@ -296,6 +304,38 @@ mod tests {
             0,
             "the release starts the deferred fall"
         );
+    }
+
+    /// Either end of the hold puts the first heartbeat 500 ms off (`0x6f0629`, `0x71f1d7`): the
+    /// deadline a load left behind would send one with the fall's first piece.
+    #[test]
+    fn the_release_sets_the_heartbeat_s_deadline() {
+        for resident in [true, false] {
+            let mut app = app();
+            {
+                let mut p = app.world_mut().resource_mut::<Player>();
+                p.world_stale = false;
+                p.driven.deadline = 7;
+            }
+            step(&mut app, 1.0, |p| p.scene_ready = false);
+            assert!(settling(&mut app));
+            let held = app.world().resource::<Player>().driven.deadline;
+            assert_eq!(held, 7, "a held frame leaves it");
+            let dt = if resident { 1.0 } else { SETTLE_TIMEOUT + 1.0 };
+            step(&mut app, dt, |p| {
+                p.total = 1;
+                p.focus_resident = resident;
+                p.scene_ready = resident;
+            });
+            if !resident {
+                // The changed counters pushed the backstop once.
+                step(&mut app, dt, |_| {});
+            }
+            assert!(!settling(&mut app), "resident {resident}");
+            let now = app.world().resource::<Time>().elapsed().as_millis() as u32;
+            let deadline = app.world().resource::<Player>().driven.deadline;
+            assert_eq!(deadline, now + 500, "resident {resident}");
+        }
     }
 
     #[test]

@@ -628,6 +628,7 @@ fn control_body(
     // (`0x6ef860`).
     let acks = wire_in::apply_server_moves(
         time,
+        idle_ms,
         &mut commands,
         &mut player,
         &mut cam,
@@ -687,9 +688,7 @@ fn control_body(
                 // settle hold the fall waits for its release ([`PostSnapRelease`]), so no ack carries it.
                 let b = &mut p.driven.block;
                 b.teleport(b.position, b.facing);
-                if !p.settling {
-                    b.start_falling_unless_free();
-                }
+                p.teleport_fall(idle_ms);
                 // The teleport's mask ends flight, the climb and the pitch (`0x98bac8`, `0x98bab0`).
                 p.flying = false;
                 p.mover_pitch = 0.0;

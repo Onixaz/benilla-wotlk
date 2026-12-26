@@ -997,13 +997,14 @@ pub(crate) fn body_acks_before_the_return(world: &mut World, guid: u64) {
 /// Apply this frame's server-authored movement and send each ack. Returns the forced speed and
 /// mode changes for the controller to queue as the mover's events in wire order, except
 /// pre-control or detached, where they are acked here.
-/// `self_pose` is the streamed self entity's translation and yaw, the take-control target, and
-/// `driven` that body's guid, its own modes word ([`crate::net::UnitMoveModes`]) and its second
-/// flags word.
+/// `now_ms` is the movement clock, `self_pose` the streamed self entity's translation and yaw, the
+/// take-control target, and `driven` that body's guid, its own modes word
+/// ([`crate::net::UnitMoveModes`]) and its second flags word.
 // `control`'s own transports query, passed through.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn apply_server_moves(
     time: &Time,
+    now_ms: u32,
     commands: &mut Commands,
     player: &mut Player,
     cam: &mut FlyCam,
@@ -1018,7 +1019,7 @@ pub(super) fn apply_server_moves(
     driven: Option<(u64, MoveFlags, u16)>,
     own_body: Option<OwnBody>,
 ) -> Vec<movement_net::OwedAck> {
-    let creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
+    let mut creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
     // A teleport that waited on its transport lands once the transport is in view, ahead of the
     // executor that runs its event (`0x6ef8c2`-`0x6ef8d3`).
     if let Some(t) = player
@@ -1031,6 +1032,11 @@ pub(super) fn apply_server_moves(
     // Cross-map worldport: snap, bump `CurrentMap` for the terrain streamer, ack if required.
     for w in worldports.read() {
         player.teleported = true;
+        player.awaits_create = w.needs_ack;
+        if w.needs_ack {
+            // One beside the port is the old world's, whose bodies the port destroyed (`0x403ba7`).
+            creates.clear();
+        }
         let riding = w.transport_entry.is_some() && player.ride.is_some();
         if riding {
             // Riding through: the pose is deck-local (`Player.cpp:2114`) and the boat survived the
@@ -1093,8 +1099,10 @@ pub(super) fn apply_server_moves(
     }
     // Our body's create forces its mover state in (`0x6f1520`), not a possessed unit's.
     for c in &creates {
+        // The body is there again, whichever unit we drive.
+        player.awaits_create = false;
         if player.foreign_mover.is_none() {
-            apply_self_create(player, c);
+            apply_self_create(player, c, now_ms);
         }
     }
     // Bare self-addressed moves, after the teleports so a same-frame teleport wins the pose.
@@ -1704,7 +1712,7 @@ const CREATE_FLAG_MASK: u32 = 0x77ff_fdff;
 /// Our body's create-block mover state, forced over a zeroed word (the create block's movement
 /// apply, `0x6f1520`, `0x77fffdff` with force set): the modes, root included, swimming, flight, the
 /// gait and the pitch, so a login mid-flight is flying from its first frame.
-fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
+fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     player.modes.merge_from_wire(c.flags);
     player.modes.flags2 = c.flags2;
     player.modes.rooted = c.flags.intersects(move_flags::ROOT);
@@ -1719,6 +1727,16 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
     player.driven.block.pitch = c.pitch;
     player.driven.block.update_anchors(false);
     player.create_deck = c.transport;
+    // The fall of a body the server put down at rest. The create queues one (`0x6f16a7`), which the
+    // executor drops under the hold our own init sets (`0x6e7f5f`); the server's time sync behind
+    // the create ends the hold, starts it (`0x6f05d2`-`0x6f05e6`) and sets the heartbeat's deadline
+    // whether it fell or not (`0x6f0629`). We keep no hold, so both are done here. Under the settle
+    // hold they wait for the release.
+    player.driven.block.flags2 = c.flags2;
+    if player.active && !player.settling {
+        player.driven.block.start_falling_unless_free();
+        player.driven.deadline = now_ms.wrapping_add(super::driven::HEARTBEAT_MS);
+    }
 }
 
 /// The reference's masked merge of a server-authored `MOVEMENTFLAGS` (`old ^ ((old ^ wire) &
@@ -2101,6 +2119,7 @@ mod self_move_tests {
                 flags2: 0x2,
                 pitch: 0.4,
             },
+            0,
         );
         assert!(p.modes.can_fly && p.flying && p.modes.hover && p.modes.rooted);
         assert!(!p.swimming);
@@ -2113,6 +2132,7 @@ mod self_move_tests {
                 flags2: 0,
                 pitch: 0.0,
             },
+            0,
         );
         assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
     }
@@ -2131,8 +2151,81 @@ mod self_move_tests {
                 flags2: 0,
                 pitch: 0.0,
             },
+            0,
         );
         assert_eq!(p.driven.block.flags, f::SWIMMING.bits());
+    }
+
+    /// A create for a body we drive in a loaded world starts its fall (`0x98b710` at `0x6f05e6`),
+    /// unless it swims, flies, floats or has gravity off (`0x6eaba0`) or is rooted (`0x98837b`). A
+    /// hover or a move in the create stops none. Before the seat and under the settle hold it
+    /// starts none.
+    #[test]
+    fn our_create_starts_the_fall_of_a_body_at_rest() {
+        let falls = |active, settling, flags: MoveFlags, flags2| {
+            let mut p = super::Player {
+                active,
+                settling,
+                ..Default::default()
+            };
+            super::apply_self_create(
+                &mut p,
+                &crate::net::SelfCreateMover {
+                    transport: None,
+                    flags,
+                    flags2,
+                    pitch: 0.0,
+                },
+                0,
+            );
+            p.driven.block.flags & f::FALLING.bits() != 0
+        };
+        for (flags, flags2, want) in [
+            (MoveFlags::empty(), 0, true),
+            (f::HOVER, 0, true),
+            (f::FORWARD, 0, true),
+            (f::SWIMMING, 0, false),
+            (f::CAN_FLY | f::FLYING, 0, false),
+            (f::DISABLE_GRAVITY, 0, false),
+            (MoveFlags::empty(), 0x4, false),
+            (f::ROOT, 0, false),
+        ] {
+            assert_eq!(
+                falls(true, false, flags, flags2),
+                want,
+                "{flags:?} {flags2:#x}"
+            );
+        }
+        assert!(!falls(true, true, MoveFlags::empty(), 0), "settling");
+        assert!(!falls(false, false, MoveFlags::empty(), 0), "not seated");
+    }
+
+    /// Our create puts the first heartbeat 500 ms off, whether the body falls or not (`0x6f0629`
+    /// -> `0x6e9b70`). Under the settle hold the deadline is the release's to set.
+    #[test]
+    fn our_create_sets_the_heartbeat_s_deadline() {
+        let created = |settling, flags| {
+            let mut p = super::Player {
+                active: true,
+                settling,
+                ..Default::default()
+            };
+            p.driven.deadline = 7;
+            super::apply_self_create(
+                &mut p,
+                &crate::net::SelfCreateMover {
+                    transport: None,
+                    flags,
+                    flags2: 0,
+                    pitch: 0.0,
+                },
+                9000,
+            );
+            p.driven.deadline
+        };
+        assert_eq!(created(false, MoveFlags::empty()), 9500);
+        assert_eq!(created(false, f::SWIMMING), 9500);
+        assert_eq!(created(true, MoveFlags::empty()), 7, "settling");
     }
 }
 
@@ -3502,6 +3595,7 @@ mod handover_tests {
         );
         let mut acks = apply_server_moves(
             &time,
+            time.elapsed().as_millis() as u32,
             &mut commands,
             &mut player,
             cam,
@@ -3923,6 +4017,183 @@ mod handover_tests {
         app.update();
         let acks: Vec<_> = mode_acks(&rx).iter().map(|a| (a.0, a.1, a.2)).collect();
         assert_eq!(acks, [(ME, MoveMode::CanFly, false)]);
+    }
+
+    /// A worldport's fall waits for our create, which the server sends once it has our ack: until
+    /// then 12340 has no body to drop (`0x4d6750` at `0x403ba7`, the ack at `0x403cd0`). A login's
+    /// create comes under the hold, whose release starts the fall.
+    #[test]
+    fn the_fall_after_a_map_change_outlives_our_create() {
+        let falling = |app: &App| {
+            let p = app.world().resource::<Player>();
+            p.driven.block.flags & benilla_movement::flags::FALLING != 0
+        };
+        let port = |needs_ack| WorldportMessage {
+            map_id: 571,
+            position: [10.0, 20.0, 30.0],
+            orientation: 0.0,
+            needs_ack,
+            transport_entry: None,
+        };
+        let create = SelfCreateMover {
+            transport: None,
+            flags: MoveFlags::empty(),
+            flags2: 0,
+            pitch: 0.0,
+        };
+
+        let (mut app, ..) = harness();
+        app.world_mut().resource_mut::<Player>().active = true;
+        app.world_mut().write_message(port(true));
+        app.update();
+        {
+            let mut p = app.world_mut().resource_mut::<Player>();
+            assert!(p.settling && p.owes_worldport_ack);
+            // The release, then the ack it sends.
+            p.end_settle(true, 1.0);
+            p.owes_worldport_ack = false;
+        }
+        assert!(!falling(&app), "no fall ahead of our create");
+        app.world_mut().write_message(create);
+        app.update();
+        assert!(falling(&app), "our create starts it");
+
+        let (mut app, ..) = harness();
+        app.world_mut().resource_mut::<Player>().active = true;
+        app.world_mut().write_message(port(false));
+        app.world_mut().write_message(create);
+        app.update();
+        assert!(!falling(&app), "held while the world loads");
+        app.world_mut()
+            .resource_mut::<Player>()
+            .end_settle(true, 1.0);
+        assert!(falling(&app), "the release starts it");
+    }
+
+    /// A map change aboard a transport acks at once and has no hold, but its fall and the first
+    /// heartbeat's 500 ms wait for our create all the same (`0x403ba7`, `0x6f05e6`, `0x6f0629`).
+    #[test]
+    fn a_map_change_aboard_falls_at_our_create() {
+        const SHIP: u64 = 0x1FC0_0000_0000_0006;
+        let (mut app, _, _, rx) = harness();
+        let entity = app
+            .world_mut()
+            .spawn((
+                Guid(SHIP),
+                Transform::from_xyz(5.0, 6.0, 7.0),
+                crate::player::go_store(0x8),
+            ))
+            .id();
+        {
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.settling = false;
+            p.driven.deadline = 7;
+            p.ride = Some(crate::player::state::PlayerRide {
+                entity,
+                guid: SHIP,
+                local_pos: Vec3::ZERO,
+                boat_yaw: 0.0,
+            });
+        }
+        let state = |app: &App| {
+            let p = app.world().resource::<Player>();
+            let falls = p.driven.block.flags & benilla_movement::flags::FALLING != 0;
+            (falls, p.driven.deadline)
+        };
+        app.world_mut().write_message(WorldportMessage {
+            map_id: 1,
+            position: [0.0, 0.0, -16.5],
+            orientation: 0.0,
+            needs_ack: true,
+            transport_entry: Some(164_871),
+        });
+        app.update();
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::WorldportAck)));
+        // The controller's step for the pose the worldport wrote.
+        let mut p = app.world_mut().resource_mut::<Player>();
+        assert!(p.ride.is_some() && !p.settling);
+        p.teleport_fall(9000);
+        assert_eq!(state(&app), (false, 7), "no fall ahead of our create");
+
+        app.world_mut().write_message(SelfCreateMover {
+            transport: None,
+            flags: MoveFlags::empty(),
+            flags2: 0,
+            pitch: 0.0,
+        });
+        app.update();
+        let now = app.world().resource::<Time>().elapsed().as_millis() as u32;
+        assert_eq!(state(&app), (true, now + 500), "our create starts it");
+
+        // From the create on a teleport has a body to drop.
+        let mut p = app.world_mut().resource_mut::<Player>();
+        p.driven.block.stop_falling();
+        p.teleport_fall(9000);
+        assert_eq!(state(&app), (true, 9500), "a later teleport falls at once");
+    }
+
+    /// Our create ends the wait of a map change whichever unit is the mover by then: a control
+    /// update behind it in the poll takes another at once (`dispatch_queued`), while the create is
+    /// read in the frame. Only its mover state is not forced on that unit.
+    #[test]
+    fn our_create_ends_the_wait_under_another_mover() {
+        let (mut app, ..) = harness();
+        app.world_mut().write_message(WorldportMessage {
+            map_id: 571,
+            position: [10.0, 20.0, 30.0],
+            orientation: 0.0,
+            needs_ack: true,
+            transport_entry: None,
+        });
+        app.update();
+        assert!(app.world().resource::<Player>().awaits_create);
+        app.world_mut().write_message(SelfCreateMover {
+            transport: None,
+            flags: move_flags::SWIMMING,
+            flags2: 0,
+            pitch: 0.0,
+        });
+        control(app.world_mut(), EYE, true);
+        app.update();
+        let p = app.world().resource::<Player>();
+        assert_eq!(p.foreign_mover, Some(EYE));
+        assert!(!p.awaits_create, "our body is there again");
+        assert!(!p.swimming, "the unit we drive takes none of its state");
+    }
+
+    /// The poll runs a map change behind its batch (`0x6334f0`), so our create in the same frame is
+    /// the old world's, destroyed by the change (`0x403ba7`): it ends no wait. A login's worldport
+    /// destroys no body of ours, and its create in the same frame is the one to take.
+    #[test]
+    fn a_create_beside_a_map_change_is_the_old_world_s() {
+        let port = |needs_ack| WorldportMessage {
+            map_id: 571,
+            position: [10.0, 20.0, 30.0],
+            orientation: 0.0,
+            needs_ack,
+            transport_entry: None,
+        };
+        let create = SelfCreateMover {
+            transport: None,
+            flags: move_flags::SWIMMING,
+            flags2: 0,
+            pitch: 0.0,
+        };
+        for needs_ack in [true, false] {
+            let (mut app, ..) = harness();
+            app.world_mut().write_message(create);
+            app.world_mut().write_message(port(needs_ack));
+            app.update();
+            let p = app.world().resource::<Player>();
+            assert_eq!(p.awaits_create, needs_ack, "needs_ack {needs_ack}");
+            assert_eq!(p.swimming, !needs_ack, "needs_ack {needs_ack}");
+            app.world_mut().write_message(create);
+            app.update();
+            let p = app.world().resource::<Player>();
+            assert!(!p.awaits_create && p.swimming, "needs_ack {needs_ack}");
+        }
     }
 
     /// The heartbeats on the wire as `(flags, pos)`.
