@@ -754,7 +754,7 @@ fn own_turn<R>(world: &mut World, step: impl FnOnce(&mut World) -> R) -> R {
 
 /// [`in_call_step`], with `tail` run on the step's result after its borrows end and ahead of its
 /// raises.
-fn step_then_fire<R>(
+pub(crate) fn step_then_fire<R>(
     world: &mut World,
     step: impl FnOnce(&mut World) -> R,
     tail: impl FnOnce(&mut World, &R),
