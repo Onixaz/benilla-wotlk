@@ -423,7 +423,7 @@ end)
 
 /// One event as the observer saw it.
 #[derive(Debug, Clone)]
-pub(super) struct Seen {
+pub(crate) struct Seen {
     pub event: String,
     pub args: String,
     pub verbs: BTreeMap<String, String>,
@@ -501,7 +501,7 @@ fn run_in_child() {
 }
 
 /// The headless client logged in with the production UI and the observer, and the packet line.
-pub(super) struct Rig {
+pub(crate) struct Rig {
     pub app: App,
     tx: Sender<SessionEvent>,
     seen: Vec<Seen>,
@@ -595,8 +595,9 @@ impl Rig {
         );
 
         let mut app = crate::game_plugins::schedule_tests::headless_client();
-        // Every rig frame ends in the check that the render's writes drew this frame.
-        crate::pass_now::frame_check::install(&mut app);
+        // Every rig frame ends in the check that every node and view is drawn where this frame's
+        // writes put it.
+        crate::drawn_frame::frame_check::install(&mut app);
         // A stub device, so every main-world system that makes GPU resources (the world store's light
         // buffer, the model and portrait targets) runs, and the world store opens the install's
         // tables; nothing renders. A system whose parameter is still missing panics the frame.
@@ -15570,6 +15571,7 @@ fn impact_key(rig: &mut Rig, attacker: u64) -> Vec<Seen> {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
     rig.run(2);
     rig.take()
@@ -16212,6 +16214,7 @@ fn a_frames_missile_miss_logs_ahead_of_its_impact_keys_unit_combat() {
         data: 0,
         anim_id: 0,
         pos: None,
+        effect: None,
     });
     world.write_message(crate::entities::MissileMiss {
         caster: me,

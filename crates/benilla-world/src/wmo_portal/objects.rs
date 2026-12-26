@@ -23,10 +23,13 @@ use crate::world_unit::{MovedObject, ObjectHidden};
 pub struct WmoObject {
     pub model: Handle<WmoModel>,
     pub guid: u64,
+    /// The damage state a destructible building shows, each a def of its own; `None` for any other.
+    pub state: Option<u8>,
 }
 
 /// The place [`WmoObject`]'s def took in the defs' order, by its model: kept while the object is
-/// hidden, as hiding leaves the def in the list with its flag `0x20` set.
+/// hidden, as hiding leaves the def in the list with its flag `0x20` set, and through a building's
+/// damage states, whose defs are all made at once (`0x710be0`).
 #[derive(Component, Clone, Copy)]
 pub(crate) struct WmoObjectDef {
     model: AssetId<WmoModel>,
@@ -111,7 +114,10 @@ pub(crate) fn place_wmo_objects(
             }
             continue;
         };
-        let uid = map.as_ref().and_then(|m| m.wmo_object_uid(object.guid));
+        let part = object.state.unwrap_or(0);
+        let uid = map
+            .as_ref()
+            .and_then(|m| m.wmo_object_uid(object.guid, part));
         if id.map(|i| i.0) != uid {
             match uid {
                 Some(uid) => commands.entity(entity).try_insert(WmoPlacementId(uid)),
@@ -140,11 +146,11 @@ pub(crate) fn place_wmo_objects(
             }
             continue;
         }
-        let def = match def.filter(|d| d.model == object.model.id()) {
-            Some(def) => *def,
-            None => WmoObjectDef {
-                model: object.model.id(),
-                order: WmoPlacementOrder(placements.take_placement_order()),
+        let def = WmoObjectDef {
+            model: object.model.id(),
+            order: match def {
+                Some(d) if d.model == object.model.id() || object.state.is_some() => d.order,
+                _ => WmoPlacementOrder(placements.take_placement_order()),
             },
         };
         let instance = WmoPortalInstance::placed(object.model.clone(), model, world_from_local, 0);
@@ -306,7 +312,11 @@ mod tests {
             .add(WmoModel::default());
         let entity = world
             .spawn((
-                WmoObject { model, guid: 7 },
+                WmoObject {
+                    model,
+                    guid: 7,
+                    state: None,
+                },
                 MovedObject,
                 Transform::from_xyz(1.0, 2.0, 3.0),
                 Visibility::default(),

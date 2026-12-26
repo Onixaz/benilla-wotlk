@@ -259,8 +259,9 @@ struct Rig {
 impl Rig {
     /// The whole client headless: us, `OLD` selected, `NEW` as `party1`, Bolt and Nova on the
     /// first two action slots with Nova's recovery [`RAN`] in, our pet with Claw on its bar, a
-    /// 1024×768 window, and a VM at [`NOW`] carrying the [`INSTRUMENT`] and the `J` binding. The
-    /// frame runs `steps` in the real graph's order; `None` where the build has no system names.
+    /// 1024×768 window with the pointer on the world frame, and a VM at [`NOW`] carrying the
+    /// [`INSTRUMENT`] and the `J` binding. The frame runs `steps` in the real graph's order; `None`
+    /// where the build has no system names.
     fn new(steps: &[Step]) -> Option<Rig> {
         let order = real_order(graph()?, steps);
         let mut app = headless_client();
@@ -389,13 +390,12 @@ impl Rig {
             bar.spells.pet_guid = PET;
             bar.spells.bar[0] = PetActionEntry::from(CLAW | (u32::from(PET_ACT_ENABLED) << 24));
         }
-        world.spawn((
-            Window {
-                resolution: WindowResolution::new(1024, 768),
-                ..default()
-            },
-            PrimaryWindow,
-        ));
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(512.0, 384.0)));
+        world.spawn((window, PrimaryWindow));
         let mut script = UiScript::new().expect("a VM");
         script.set_now(NOW);
         world.insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
@@ -420,6 +420,14 @@ impl Rig {
             &benilla_ui::bindings_xml::parse(PRESS_BINDING).expect("well-formed"),
         );
         script.run(INSTRUMENT).expect("the instrument loads");
+        // The world frame covers the screen, as `WorldFrame.xml` has it, under the pointer.
+        script.set_screen_size(1024.0, 768.0);
+        script
+            .run("CreateFrame('WorldFrame', 'WorldFrame'):SetAllPoints()")
+            .expect("the world frame loads");
+        script.resolve();
+        script.mouse_move(512.0, 384.0);
+        assert!(script.world_holds_mouse_focus(), "the pointer on the world");
         world.insert_non_send_resource(script);
         world.insert_resource(crate::ui_script::UiClock { ui_now: NOW });
         // In the world, where the input pass's world half runs.
@@ -537,7 +545,7 @@ impl Rig {
     }
 
     /// A left click on the world at `NEW`, as the OS delivers it: the button's down and up over
-    /// no frame, the press taking the pick under the cursor and the up's Stop settling it.
+    /// the world frame, the press taking the pick under the cursor and the up's Stop settling it.
     fn world_click(&mut self) {
         let world = self.app.world_mut();
         let new = world.resource::<GuidIndex>().0[&NEW];
@@ -1303,7 +1311,8 @@ fn a_press_after_the_key_that_ends_relative_mode_in_one_pass_goes_to_the_frame()
     ));
     let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
     let (window, mut w) = windows.single_mut(world).expect("the window");
-    w.set_cursor_position(Some(Vec2::new(512.0, 384.0)));
+    // Off where the rig left it: the move is what finds the button, as no step here lays out.
+    w.set_cursor_position(Some(Vec2::new(500.0, 384.0)));
     world
         .entity_mut(window)
         .insert(bevy::window::CursorOptions::default());

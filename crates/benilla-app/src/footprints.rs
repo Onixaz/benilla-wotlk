@@ -318,6 +318,28 @@ fn push_footprints(
 mod tests {
     use super::*;
 
+    /// A unit on a destructible building leaves prints by the floor of the state shown.
+    #[test]
+    fn a_buildings_shown_state_takes_the_prints() {
+        use crate::sound::footsteps::tests::{building_floors, on_parts};
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let steps = std::sync::Arc::new(steps);
+        // Snow under wood.
+        for (parts, answers) in building_floors(3, 4) {
+            let (mut world, unit) = on_parts(&parts);
+            let steps = steps.clone();
+            let leaves = move |point: WorldPoint| {
+                let who = Subject::Unit(unit);
+                leaves_prints(&point, &steps, who, &GlobalTransform::default())
+            };
+            let got = world.run_system_once(leaves).unwrap();
+            assert_eq!(got, answers, "{parts:?}");
+        }
+    }
+
     /// A unit on the floor of a GameObject that is no transport leaves prints by the floor's
     /// material: on snow, not on wood, and none where the object is hidden.
     #[test]
@@ -429,6 +451,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: Some(foot),
+            effect: None,
         });
         world.run_system_once(spawn_footprints).unwrap();
         let prints = world.resource::<Footprints>();

@@ -39,7 +39,7 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
             bounds_max: Vec3::ZERO,
             events: vec![benilla_assets::ClipEvent {
                 time: 0.5,
-                ident: *b"$TST",
+                ident: *b"$SND",
                 data: 0,
                 bone: 0,
                 offset: Vec3::ZERO,
@@ -120,7 +120,8 @@ fn key_window_app() -> App {
         .init_asset::<benilla_assets::WmoModel>()
         .init_resource::<benilla_world::view::ViewDistance>()
         .init_resource::<benilla_assets::AnimRng>();
-    app.add_message::<AnimSoundEvent>();
+    app.add_message::<AnimSoundEvent>()
+        .add_message::<crate::creature_anim::KeyWound>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(100),
     ));
@@ -164,7 +165,7 @@ fn an_effect_back_in_the_list_fires_no_key_it_passed_while_out() {
         app.update();
         cursor
             .read(app.world().resource::<Messages<AnimSoundEvent>>())
-            .filter(|ev| &ev.ident == b"$TST")
+            .filter(|ev| &ev.ident == b"$SND")
             .count()
     };
     // Linked up to 0.2 s, short of the key.

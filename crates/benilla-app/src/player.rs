@@ -88,6 +88,8 @@ use camera::{model_pivot_height, run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
+#[cfg(test)]
+pub(crate) use driven::{idle_update, stand_at};
 pub(crate) use movement_net::{heartbeat_now, transport_changed};
 pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
 pub(crate) use server_ride::{
@@ -117,7 +119,7 @@ pub(crate) use state::{
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
-pub(crate) use swim::{may_swim, swim_enter_depth};
+pub(crate) use swim::{may_swim, swim_enter_depth, SKIPS_SWIM_DECISION};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
 #[cfg(test)]

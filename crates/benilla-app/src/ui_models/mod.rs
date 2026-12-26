@@ -564,8 +564,8 @@ fn setup_tiles(
         &mut mirrors,
         &mut anim_mirrors,
     );
-    // One inactive camera per slot on its own layer, spawned up front: a camera spawned mid-frame
-    // misses Bevy's camera pass, so its pane would skip a frame.
+    // One inactive camera per slot on its own layer, spawned up front, so a pane's first frame
+    // finds its camera in the paint's queries.
     for slot in 0..UI_MODEL_FRAMES {
         commands.spawn((
             Name::new(format!("ui model frame camera {slot}")),

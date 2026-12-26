@@ -23,7 +23,7 @@
 //! - `SAME_FRAME cursor f=<frame> drawn=(x,y) size=(w,h) shown=<bool>`: on a change, the software
 //!   cursor's quad in its layer, at the pointer the draw read.
 //! - `SAME_FRAME booth f=<frame> e=<entity> local=(x,y,z) global=(x,y,z) gap=<yd>`: on a change, a
-//!   booth camera's pose against its propagated one, which its frustum and the draw read.
+//!   booth camera's local pose against its world one, which its frustum and the draw read.
 //! - `SAME_FRAME frame f=<frame> e=<entity> slot=<slot> scene=<bool> active=<bool> window=(w,h)
 //!   target=<size> viewport=<pos,size>`: on a change, each model frame's camera and the glue scene's
 //!   against the window's physical size that frame: a resize reaches the draw on its own frame when

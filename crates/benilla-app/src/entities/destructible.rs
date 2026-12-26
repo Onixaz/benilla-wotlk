@@ -5,7 +5,8 @@
 //!
 //! The reference builds all four models when the template lands (`0x710be0`) and shows the one
 //! the flags pick (`0x70dfa0`), whatever `GAMEOBJECT_DISPLAYID` says: here the picked state's
-//! display is the entity's live display, and a change swaps the model as a display move does.
+//! display is the entity's live display, and a change swaps the model as a display move does. The
+//! map holds a def for every state's model, and the picked one is solid ([`BuildingDefs`]).
 //!
 //! Each state model carries up to three doodad sets beside set 0: the destruction set a change
 //! into the state plays once, the impact set a hit plays, and the ambient set that loops while
@@ -21,10 +22,14 @@ use bevy::prelude::*;
 use crate::go_templates::GoTemplate;
 use crate::net::{Guid, NetEntity, ObjectStore};
 
+use benilla_world::decal::PosedDecalSurface;
 use benilla_world::terrain_stream::PendingCollider;
 use benilla_world::world_unit::MovedObject;
 
 use super::VisualAttached;
+
+mod defs;
+pub(crate) use defs::{tend_building_defs, BuildingDefs};
 
 /// `AnimationData` Stand, Custom0, Custom1 and Custom2.
 const STAND: u16 = 0;
@@ -58,6 +63,12 @@ pub(crate) struct Destructibles(pub(crate) DestructibleModels);
 /// both 3 (`0x70dfa0`).
 pub(crate) fn damage_state(flags: u32) -> usize {
     (((flags >> 8) & 0xE) >> 1) as usize
+}
+
+/// The damage state a destructible building shows; `None` for any other object.
+pub(crate) fn shown_state(store: &ObjectStore) -> Option<u8> {
+    (store.0.gameobject_type_id() == GO_TYPE_DESTRUCTIBLE_BUILDING)
+        .then(|| damage_state(store.0.gameobject_flags()) as u8)
 }
 
 /// The four states' displays (`0x710be0`): state 0 is the template's; with a row, each later
@@ -356,6 +367,7 @@ pub(super) fn track_building_states(
     parts: Query<(&Children, &GlobalTransform)>,
     solid: Query<(), Or<(With<avian3d::prelude::Collider>, With<PendingCollider>)>>,
     swaps: Query<&BuildingSwap>,
+    decals: Query<&PosedDecalSurface>,
     mut buildings: Query<
         (
             Entity,
@@ -454,6 +466,12 @@ pub(super) fn track_building_states(
                 }
                 if old_moved {
                     commands.entity(ghost).insert(MovedObject);
+                }
+                // While it is drawn it takes the decals, as each shown def does (`0x7a6a11`).
+                if let Ok(faces) = decals.get(entity) {
+                    commands
+                        .entity(ghost)
+                        .insert(PosedDecalSurface(faces.0.clone()));
                 }
                 ghost
             });
@@ -632,6 +650,7 @@ pub(crate) struct BuildingSwap {
 
 /// A ghost of an old building model, freed with its building.
 #[derive(Component, Clone, Copy, Debug)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(crate) struct BuildingGhostOf(Entity);
 
 /// A render part's rest placement under a rising building.
@@ -675,6 +694,7 @@ pub(super) fn tend_building_swaps(
     mut ghosts: Query<&mut Transform, (With<BuildingGhostOf>, Without<RiseRest>)>,
     orphans: Query<(Entity, &BuildingGhostOf)>,
     alive: Query<(), With<BuildingSwap>>,
+    mut moved: ResMut<benilla_world::rig_anim::MovedModels>,
 ) {
     // A ghost whose building left or settled goes with it.
     for (ghost, of) in &orphans {
@@ -721,6 +741,7 @@ pub(super) fn tend_building_swaps(
         let down =
             |root: &Transform, d: f32| root.rotation.inverse() * Vec3::NEG_Y * d / root.scale;
         let done = p >= 1.0;
+        moved.root(entity);
         let (new_depth, old_depth) = if done { (0.0, None) } else { rise.depths(p) };
         for c in children.into_iter().flatten() {
             if solid.contains(*c) {
@@ -756,11 +777,124 @@ pub(super) fn tend_building_swaps(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use super::*;
     use crate::go_templates::DestructibleTemplate;
+
+    /// A display whose model is one level floor `y` yards over its origin that takes decals, or no
+    /// such floor; `read` once its model is.
+    fn floor(y: Option<f32>, read: bool) -> crate::entities::display::DisplayModel {
+        use avian3d::prelude::Collider;
+        let level = |y: f32| {
+            let corner = |x: f32, z: f32| Vec3::new(x * 20.0, y, z * 20.0);
+            Collider::trimesh(
+                vec![
+                    corner(-1.0, -1.0),
+                    corner(1.0, -1.0),
+                    corner(1.0, 1.0),
+                    corner(-1.0, 1.0),
+                ],
+                vec![[0, 2, 1], [0, 3, 2]],
+            )
+        };
+        crate::entities::display::DisplayModel {
+            handle: crate::entities::ModelHandle::M2(Handle::default()),
+            parts: read.then(Vec::new),
+            decal_surface: y.map(level),
+            ..crate::entities::display::empty_shell()
+        }
+    }
+
+    /// `GAMEOBJECT_FLAGS` of a building's damaged and destroyed state.
+    pub(crate) const DAMAGED: u32 = 0x200;
+    pub(crate) const DESTROYED: u32 = 0x400;
+
+    /// A building at `at` for the tests of what its faces take: intact, a floor half a yard over its
+    /// origin; damaged, none; destroyed, one a quarter of a yard over it, whose model isn't read
+    /// until [`read_destroyed`].
+    pub(crate) fn building_with_floors(world: &mut World, at: Vec3) -> Entity {
+        const ENTRY: u32 = 190_219;
+        const ROW: u32 = 31;
+        crate::entities::attach::tests::init_build(world);
+        world.init_resource::<Assets<benilla_assets::WmoModel>>();
+        world.init_resource::<benilla_world::rig_anim::MovedModels>();
+        let row = DestructibleModel {
+            wmo: [0, 2, 3, 0],
+            heal_effect: 4,
+            ..Default::default()
+        };
+        world.insert_resource(Destructibles(DestructibleModels::from_rows(
+            [(ROW, row)].into_iter().collect(),
+        )));
+        world.insert_resource(crate::entities::GameObjects {
+            catalog: catalog(&[1, 2, 3]),
+            models: HashMap::from([
+                (1, floor(Some(0.5), true)),
+                (2, floor(None, true)),
+                (3, floor(Some(0.25), false)),
+            ]),
+        });
+        let mut data = [0; 24];
+        data[18] = ROW as i32;
+        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world
+            .resource_mut::<crate::go_templates::GameObjectTemplates>()
+            .insert(ENTRY, 33, 1, "Wall".into(), &data);
+        let pose = Transform::from_translation(at);
+        world
+            .spawn((
+                Guid(0xf110_0000_0000_0001 | u64::from(ENTRY) << 24),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::GameObject,
+                    display_id: Some(1),
+                    scale: 1.0,
+                },
+                flagged(0),
+                pose,
+                GlobalTransform::from(pose),
+                Visibility::Inherited,
+                DestructibleBuilding,
+            ))
+            .id()
+    }
+
+    pub(crate) fn read_destroyed(world: &mut World) {
+        let mut objects = world.resource_mut::<crate::entities::GameObjects>();
+        objects.models.insert(3, floor(Some(0.25), true));
+    }
+
+    /// A building's fields with these `GAMEOBJECT_FLAGS`.
+    pub(crate) fn flagged(flags: u32) -> ObjectStore {
+        use benilla_protocol::field::{FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_FLAGS};
+        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_GAMEOBJECT_FLAGS, flags),
+            (FIELD_GAMEOBJECT_BYTES_1, 33 << 8),
+        ]))
+    }
+
+    /// The part of a frame that draws `building`: its model built, the old one let go, then its
+    /// flags read. Its model gets a child to stand for what it draws.
+    pub(crate) fn draw_building(world: &mut World, building: Entity) {
+        use bevy::ecs::system::RunSystemOnce;
+        let others: Vec<Entity> = world
+            .query_filtered::<Entity, (With<NetEntity>, Without<DestructibleBuilding>)>()
+            .iter(world)
+            .collect();
+        for other in others {
+            world.entity_mut(other).insert(VisualAttached);
+        }
+        world
+            .run_system_once(crate::entities::attach::attach_entity_visuals)
+            .unwrap();
+        let built = world.entity(building);
+        if built.contains::<VisualAttached>() && !built.contains::<Children>() {
+            world.spawn((Transform::default(), ChildOf(building)));
+        }
+        world.run_system_once(tend_building_swaps).unwrap();
+        world.run_system_once(track_building_states).unwrap();
+    }
 
     fn catalog(ids: &[u32]) -> GameObjectCatalog {
         GameObjectCatalog::from_models(ids.iter().map(|&i| (i, format!("w{i}.wmo"))).collect())

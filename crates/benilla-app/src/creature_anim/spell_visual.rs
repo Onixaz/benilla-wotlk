@@ -1112,6 +1112,30 @@ pub(crate) enum KitKind {
     Targeting,
 }
 
+/// Whether the spell's own first `SpellVisual` row has flag 0x10 (`0x7453a3`), the effect flag
+/// 0x200000 that leaves an effect's sounds where they start.
+fn sound_stays(
+    spells: &crate::ui_action::Spells,
+    visuals: &SpellVisualCatalog,
+    spell_id: u32,
+) -> bool {
+    let display = spells.catalog.get(spell_id);
+    display
+        .and_then(|d| visuals.stages(d.visual))
+        .is_some_and(|s| s.flags & 0x10 != 0)
+}
+
+/// [`sound_stays`] for a sound whose spell may have no row (`0x74532d`), which follows.
+pub(crate) fn effect_sound_stays(
+    spells: Option<&crate::ui_action::Spells>,
+    visuals: Option<&SpellVisuals>,
+    spell_id: u32,
+) -> bool {
+    spells
+        .zip(visuals)
+        .is_some_and(|(s, v)| sound_stays(s, &v.0, spell_id))
+}
+
 /// The effect flag word a unit kit play gives its effect-list entries (`0x745230`, `0x6f802d`):
 /// the play type's bits, the raw-anim bit for kit flags `0x4` or `0x8` (`0x7453b5`), a mount aura's
 /// `0x800000` (`0x74542a`-`0x74544c`) and `0x6f802d`'s `0x800`.
@@ -1123,7 +1147,6 @@ fn kit_effect_flags(
     kind: KitKind,
 ) -> u32 {
     let display = spells.catalog.get(spell_id);
-    let stages = display.and_then(|d| visuals.stages(d.visual));
     let mut flags = 0u32;
     if kit.shake.is_some() {
         flags |= 0x10;
@@ -1131,7 +1154,7 @@ fn kit_effect_flags(
     if display.is_some_and(|d| d.missile > 0) {
         flags |= 0x40_0000;
     }
-    if stages.is_some_and(|s| s.flags & 0x10 != 0) {
+    if sound_stays(spells, visuals, spell_id) {
         flags |= 0x20_0000;
     }
     let raw_kit = benilla_formats::kit_flag::RAW_ANIM | benilla_formats::kit_flag::NO_TIER_RESOLVE;

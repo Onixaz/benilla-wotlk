@@ -73,7 +73,7 @@ impl Plugin for CloudsPlugin {
                         .in_set(crate::lighting::LightingConsumeSet),
                 ),
             )
-            // Camera-anchored after transform propagation, like the sky dome.
+            // Camera-anchored after the animate, like the sky dome.
             .add_systems(
                 PostUpdate,
                 layer::follow_cloud_dome.in_set(crate::schedule::SkyDraw::Clouds),

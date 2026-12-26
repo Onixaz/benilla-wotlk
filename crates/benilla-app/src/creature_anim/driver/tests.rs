@@ -780,6 +780,118 @@ fn a_rate_override_node_refuses_the_wound() {
     assert!(wounded(free), "no node: the flinch lays as before");
 }
 
+/// A `$HIT` key's wound (`0x736640` at `0x6f7b5e`) is posed at its first frame in the frame the key
+/// fires, behind the scene's clock (`0x81c9cd`), and once; a dead unit, a template that refuses it
+/// and a rate node (`0x736672`, `0x736690`) take none.
+#[test]
+fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
+    use super::wound::{play_key_wounds, KeyWound};
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    const ENTRY: u16 = 3;
+    const STOIC: u32 = 1783;
+    const PLAIN: u32 = 69;
+    let mut app = app();
+    app.add_message::<KeyWound>().add_systems(
+        PostUpdate,
+        play_key_wounds.after(bevy::app::AnimationSystems),
+    );
+    app.world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            STOIC,
+            Some(crate::names::CreatureRecord {
+                type_flags: DO_NOT_PLAY_WOUND_ANIM,
+                ..Default::default()
+            }),
+        );
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let spawn = |app: &mut App, entry: u32, health: u32| {
+        let clips = [(0, true), (1, false), (6, true), (8, false)]
+            .iter()
+            .zip(&nodes)
+            .map(|(&(id, looping), &node)| AnimClip {
+                node,
+                ..clip(id, 0, looping)
+            })
+            .collect();
+        app.world_mut()
+            .spawn((
+                ModelAnimations {
+                    graph: graph.clone(),
+                    clips,
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: Default::default(),
+                },
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimationGraphHandle(graph.clone()),
+                AnimDriver::default(),
+                benilla_world::rig_anim::SecondaryAnimNodes::default(),
+                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (ENTRY, entry),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                ])),
+            ))
+            .id()
+    };
+    let free = spawn(&mut app, PLAIN, 100);
+    let dead = spawn(&mut app, PLAIN, 0);
+    let stoic = spawn(&mut app, STOIC, 100);
+    let iced = spawn(&mut app, PLAIN, 100);
+    app.world_mut().entity_mut(iced).insert(
+        crate::aura_visual::AuraNodes::with_rate_node_for_tests(11958, 0.0),
+    );
+    advance(&mut app, 16);
+
+    // The key fires in the frame's effect walk, behind the unit's own pass.
+    app.add_systems(
+        PostUpdate,
+        (move |mut out: MessageWriter<KeyWound>, mut fired: Local<bool>| {
+            if !std::mem::replace(&mut *fired, true) {
+                out.write_batch([free, dead, stoic, iced].map(|entity| KeyWound { entity }));
+            }
+        })
+        .before(play_key_wounds),
+    );
+    advance(&mut app, 16);
+    let at = |app: &App, e: Entity| {
+        let node = app.world().get::<AnimDriver>(e).unwrap().wound?.node;
+        let player = app.world().get::<AnimationPlayer>(e).unwrap();
+        Some(player.animation(node).unwrap().seek_time())
+    };
+    assert_eq!(at(&app, free), Some(0.0), "laid this frame, at its start");
+    let secondary = app
+        .world()
+        .get::<benilla_world::rig_anim::SecondaryAnimNodes>(free);
+    assert!(
+        secondary.unwrap().nodes[0].is_some(),
+        "noted a secondary blend before the pose is read"
+    );
+    assert_eq!([dead, stoic, iced].map(|e| at(&app, e)), [None; 3]);
+    advance(&mut app, 16);
+    assert_eq!(at(&app, free), Some(0.016), "played once, and on its way");
+}
+
 /// The whiff's 0.5× touches swings only, not a kit special in the same `Mode::Swing` slot.
 #[test]
 fn whiff_slowdown_spares_a_non_swing_oneshot() {

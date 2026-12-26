@@ -178,8 +178,8 @@ pub(super) fn register(app: &mut App) {
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
         .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
-        // After transform propagation: a carried light (a torch in a hand) is a child of a moving
-        // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
+        // After the animate: a carried light (a torch in a hand) hangs on a moving bone, so its
+        // `GlobalTransform` is this frame's only once that has run.
         .add_systems(
             PostUpdate,
             (mark_drawn_lights, build_light_data)

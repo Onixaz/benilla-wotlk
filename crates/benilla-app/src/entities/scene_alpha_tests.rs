@@ -185,6 +185,7 @@ fn a_release_key_arms_the_blast_and_the_prop_batch_draws_its_alpha_that_frame() 
             data: 0,
             anim_id: 110,
             pos: None,
+            effect: None,
         });
     app.update();
     let tag = app.world().entity(batch).get::<MeshTag>().unwrap().0;

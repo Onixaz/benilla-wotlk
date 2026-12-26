@@ -2,7 +2,7 @@
 //! dressed parts, the rig and sequence clock, the character look ([`char_skin`]), emitters,
 //! lights, ribbons, GameObject collision, or a debug cube for a display that names no model.
 
-use avian3d::prelude::RigidBody;
+use avian3d::prelude::{Collider, RigidBody};
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
@@ -38,7 +38,7 @@ pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_previ
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]
-mod base_model_hide_tests;
+pub(super) mod base_model_hide_tests;
 #[cfg(test)]
 mod flags2_body_hide_pins;
 mod redress;
@@ -319,6 +319,7 @@ pub(super) fn attach_entity_visuals(
             Has<super::live_display::ShownRebuild>,
             Option<&super::mirror_image::MirrorLookOf>,
             Option<&super::model_scale::ModelScale>,
+            Has<Collider>,
         ),
         // A torn-down unit gets no model: the reference frees it at once.
         (
@@ -391,6 +392,7 @@ pub(super) fn attach_entity_visuals(
         shown_rebuild,
         mirror,
         model_scale,
+        collides,
     ) in &pending
     {
         if dropped.contains(&entity) {
@@ -939,10 +941,6 @@ pub(super) fn attach_entity_visuals(
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
             ));
-            // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
-            commands.entity(entity).insert(super::StandBoxHeight(
-                dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),
-            ));
             // Emitters ride their host bone's anchor, origin rebased into the bone frame
             // (`position − pivot`), as a doodad's do; an unrigged model's follow the entity.
             // The scene animate list's membership gates the tick (`0x821bfd` -> `0x828a00`).
@@ -1105,6 +1103,13 @@ pub(super) fn attach_entity_visuals(
                 });
             }
         }
+        // The hull of the model it showed goes with that model: a display without one is not solid.
+        if collides
+            && matches!(net.kind, EntityKind::GameObject)
+            && dm.is_none_or(|d| d.collider.is_none())
+        {
+            commands.entity(entity).remove::<Collider>();
+        }
         // The mount the visual was built on, for `reseat_mounts` to diff; stamped on a cube too,
         // so a model-less unit never churns.
         if matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
@@ -1169,7 +1174,7 @@ fn display_label(handle: &ModelHandle) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use bevy::ecs::world::CommandQueue;
@@ -1267,24 +1272,32 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
             .init_asset::<Mesh>()
-            .init_asset::<benilla_assets::materials::WowModelMaterial>()
-            .init_asset::<benilla_assets::WmoModel>()
-            .init_resource::<benilla_world::model_render::ModelMaterials>()
-            .init_resource::<super::super::corpse::BonesModels>()
-            .init_resource::<SkinComposites>()
-            .init_resource::<merge::MergedFormsCache>()
-            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
-            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
-            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
-            .init_resource::<benilla_world::rig_palette::RigPalettes>()
-            .init_resource::<benilla_world::collision::ColliderEpoch>()
-            .insert_resource(CubeAssets {
-                mesh: Handle::default(),
-                player_mesh: Handle::default(),
-                player_mat: Handle::default(),
-                npc_mat: Handle::default(),
-            });
+            .init_asset::<benilla_assets::materials::WowModelMaterial>();
+        init_build(app.world_mut());
         app
+    }
+
+    /// What the build reads beside the asset server, where `world` lacks it.
+    pub(in crate::entities) fn init_build(world: &mut World) {
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>();
+        world.init_resource::<Assets<benilla_assets::WmoModel>>();
+        world.init_resource::<benilla_world::model_render::ModelMaterials>();
+        world.init_resource::<super::super::corpse::BonesModels>();
+        world.init_resource::<SkinComposites>();
+        world.init_resource::<merge::MergedFormsCache>();
+        world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+        world.init_resource::<benilla_world::doodad_anim::TintAnimMaterials>();
+        world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        world.init_resource::<benilla_world::collision::ColliderEpoch>();
+        world.insert_resource(CubeAssets {
+            mesh: Handle::default(),
+            player_mesh: Handle::default(),
+            player_mat: Handle::default(),
+            npc_mat: Handle::default(),
+        });
     }
 
     #[test]
@@ -1327,6 +1340,51 @@ mod tests {
             world.entity(live).contains::<VisualAttached>(),
             "a live unit still builds"
         );
+    }
+
+    /// A GameObject is solid by the display it shows alone: one rebuilt on a display without a hull
+    /// gives up the hull of the one before, and one with a hull takes its own.
+    #[test]
+    fn a_display_without_a_hull_takes_the_last_ones_away() {
+        const HULL: u32 = 1;
+        const BARE: u32 = 2;
+        const UNKNOWN: u32 = 3;
+        let shell = |collider: Option<Collider>| DisplayModel {
+            handle: ModelHandle::M2(Handle::default()),
+            parts: Some(Vec::new()),
+            collider,
+            ..super::super::display::empty_shell()
+        };
+        let mut app = build_app();
+        app.insert_resource(GameObjects {
+            catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
+            models: std::collections::HashMap::from([
+                (HULL, shell(Some(Collider::cuboid(1.0, 2.0, 3.0)))),
+                (BARE, shell(None)),
+            ]),
+        })
+        .add_systems(Update, attach_entity_visuals);
+        let object = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::GameObject,
+                    display_id: Some(HULL),
+                    scale: 1.0,
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        for (display, solid) in [(HULL, true), (BARE, false), (HULL, true), (UNKNOWN, false)] {
+            let mut entity = app.world_mut().entity_mut(object);
+            entity.get_mut::<NetEntity>().unwrap().display_id = Some(display);
+            entity.remove::<VisualAttached>();
+            app.update();
+            let entity = app.world().entity(object);
+            assert!(entity.contains::<VisualAttached>(), "display {display}");
+            assert_eq!(entity.contains::<Collider>(), solid, "display {display}");
+        }
     }
 
     /// A rider that dismounted while its model was pending drops the mount child it ordered; the
