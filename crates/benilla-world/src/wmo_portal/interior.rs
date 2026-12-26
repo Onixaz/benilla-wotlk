@@ -1994,6 +1994,42 @@ mod tests {
         );
     }
 
+    /// A unit made with the static flag `0x2000` (`0x743853`, `0x781ac6`) links as a GameObject does
+    /// (`0x7c2fc4`), from half its height, and is linked again as it moves; one without the flag
+    /// takes one room at either place.
+    #[test]
+    fn a_flagged_unit_links_into_every_room_its_box_overlaps_as_it_moves() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let model = floors(&[(-10.0, 0.0, 0), (0.0, 0.0, 0)]);
+        let (mut world, _) = world_with(model, vec![true; 2]);
+        let at = |x: f32| GlobalTransform::from_translation(wow_to_bevy([x, 5.0, 0.0]));
+        let flagged = crate::world_unit::WorldUnit {
+            head_links: false,
+            ..unit(Some(ObjectLink {
+                anchor: Vec3::Y * 0.5,
+                bbox: [Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 2.0, 2.0)],
+            }))
+        };
+        let bodies = [flagged, unit(None)].map(|body| world.spawn((at(-1.0), body)).id());
+        let rooms = |world: &mut World| {
+            world.run_system_once(track_unit_interiors).unwrap();
+            bodies.map(|body| {
+                let claim = world.get::<UnitWmoRoom>(body).unwrap();
+                (claim.room().unwrap().group, claim.also_linked().to_vec())
+            })
+        };
+        assert_eq!(rooms(&mut world), [(0, vec![1]), (0, vec![])]);
+        for body in bodies {
+            world.entity_mut(body).insert(at(5.0));
+        }
+        assert_eq!(rooms(&mut world), [(1, vec![]), (1, vec![])]);
+        for body in bodies {
+            world.entity_mut(body).insert(at(1.0));
+        }
+        assert_eq!(rooms(&mut world), [(1, vec![0]), (1, vec![])]);
+    }
+
     /// A unit on a tram in a tunnel is linked to the tram's exterior group first and to the tunnel's
     /// room second (`0x7c2b39`-`0x7c2b5c`), the room that names it; a GameObject on it keeps the
     /// first link alone (`0x7c29ec`), no interior one, and links to every exterior group its box
