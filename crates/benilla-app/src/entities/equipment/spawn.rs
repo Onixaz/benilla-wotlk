@@ -324,6 +324,11 @@ fn spawn_slot(
     if seat_hidden {
         commands.entity(root).insert(super::SeatHidden);
     }
+    if dm.own_look {
+        commands
+            .entity(root)
+            .insert(benilla_world::model_fade::OwnLook);
+    }
     commands.entity(joint).add_child(root);
     // The glow hangs off the item's own attachment points, so it lives and dies with this root.
     if hs.visual != NO_GLOW {
@@ -876,11 +881,12 @@ mod tests {
     }
 
     fn attach_a_shoulder(welded: bool, riders: u32) -> Attached {
-        attach_a_shoulder_with(welded, riders, false)
+        attach_a_shoulder_with(welded, riders, false, false)
     }
 
-    /// [`attach_a_shoulder`], with `extras` a card, an emitter and a trail on the item.
-    fn attach_a_shoulder_with(welded: bool, riders: u32, extras: bool) -> Attached {
+    /// [`attach_a_shoulder`], with `extras` a card, an emitter and a trail on the item, and the item
+    /// with its own look or without.
+    fn attach_a_shoulder_with(welded: bool, riders: u32, extras: bool, own_look: bool) -> Attached {
         const KIND: ItemModelKind = ItemModelKind::ShoulderLeft;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
@@ -893,6 +899,7 @@ mod tests {
         let mut p = part(false);
         p.welded_billboard = welded;
         p.skinned_mesh = Some(skinned_handle());
+        dm.own_look = own_look;
         // One triangle, so a rigid mesh built from it has vertices to read.
         p.geometry = std::sync::Arc::new(benilla_formats::RenderSubmesh {
             positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -969,6 +976,12 @@ mod tests {
         app.add_systems(Update, attach_held_items);
         app.update();
 
+        let marked = app
+            .world_mut()
+            .query::<&benilla_world::model_fade::OwnLook>()
+            .iter(app.world())
+            .count();
+        assert_eq!(marked, usize::from(own_look));
         let tags: Vec<u32> = app
             .world_mut()
             .query::<&MeshTag>()
@@ -1196,7 +1209,7 @@ mod tests {
     #[test]
     fn an_item_ranks_in_its_wearers_transparent_order() {
         use benilla_world::model_render::SortOrigin;
-        let a = attach_a_shoulder_with(false, ATTACH_SLOTS as u32, true);
+        let a = attach_a_shoulder_with(false, ATTACH_SLOTS as u32, true, false);
         let wearer = a.wearer.to_bits();
         assert_eq!(a.sorts.len(), 2, "the mesh and the card");
         assert_eq!(a.sorts[0].model, a.sorts[1].model);
@@ -1209,6 +1222,15 @@ mod tests {
         }
         assert_eq!(a.cloud, Some((Some(wearer), Some(a.wearer))));
         assert_eq!(a.trail, Some(Some(wearer)));
+    }
+
+    /// A worn item with global flag `0x4` is marked, so that its wearer's highlight doesn't reach it
+    /// (`0x82e1d0`); the harness counts the marks.
+    #[test]
+    fn an_item_with_its_own_look_is_marked() {
+        for own_look in [false, true] {
+            attach_a_shoulder_with(false, ATTACH_SLOTS as u32, false, own_look);
+        }
     }
 
     /// A wearer with no rider rows (an invisible holder) gives its item a slot of its own: one

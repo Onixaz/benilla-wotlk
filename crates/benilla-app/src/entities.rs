@@ -1155,13 +1155,18 @@ impl Plugin for EntitiesPlugin {
                     (attach_missile_models, attach_ground_fx_models).chain(),
                     spell_fx::tend_world_plants,
                 ),
-                // After attach, so a tint clone's first drawn frame is on its own clock.
-                spell_fx::tick_fx_tint,
                 // Event keyframes and completion callbacks, after attach so a just-spawned
                 // instance's first window `[0, cur]` fires this frame.
                 // The scene's time advance runs a model's keys (`0x830fb0` at `0x8323bf`), then its
                 // sequence's completion (`0x82e790` at `0x8323dc`).
-                (spell_fx::fire_fx_anim_events, spell_fx::advance_fx_anim).chain(),
+                // Then the tints, after attach too, so a clone's first drawn frame is on its own clock
+                // and a sequence's first frame has its own colour.
+                (
+                    spell_fx::fire_fx_anim_events,
+                    spell_fx::advance_fx_anim,
+                    spell_fx::tick_fx_tint,
+                )
+                    .chain(),
                 // A gear change re-dresses the standing visual in place, every attachment left
                 // alone as in the reference; a new corpse arms its Dead or Drowned pose.
                 (attach::redress_player_looks, corpse::pose_corpses),

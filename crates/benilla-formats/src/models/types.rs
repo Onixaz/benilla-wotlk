@@ -261,7 +261,7 @@ pub struct RenderSubmesh {
     pub uv_rot_seq: Option<SeqLoops<[f32; 4]>>,
     /// The scaling loop per slot, as [`Self::uv_rot_seq`].
     pub uv_scale_seq: Option<SeqLoops<[f32; 2]>>,
-    /// The time-varying M2Color tint ([`mat_anim`](super::mat_anim)), carried on the material; the
+    /// The tint of an M2Color with more than one colour, as slot 0 plays it ([`mat_anim`](super::mat_anim)), carried on the material; the
     /// static vertex tint is then skipped so the two never double-apply.
     pub rgb_anim: Option<RgbAnim>,
     /// The tint counterpart of [`Self::uv_seq`].

@@ -25,6 +25,7 @@ use crate::creature_anim::{
 };
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
+use benilla_world::doodad_anim::FxTint;
 use benilla_world::model_render::{ModelKind, ModelPart};
 use benilla_world::particles;
 use benilla_world::vis_chain::VisChainOnly;
@@ -65,32 +66,28 @@ pub(super) fn ensure_model(fx: &mut SpellFx, asset_server: &AssetServer, path: &
         });
 }
 
-/// Per-instance tint clones, material id → `(RGB loop, attach time)`: one cast is one phase, so an
-/// animated M2Color cannot share the doodad lane's global clock. An entry drops with its material.
+/// Per-instance tint clones by material id: one cast is one phase, so an animated M2Color cannot
+/// share the doodad lane's global clock. An entry drops with its material.
 #[derive(Resource, Default)]
-pub(crate) struct FxTintAnims(
-    HashMap<
-        bevy::asset::AssetId<WowModelMaterial>,
-        (std::sync::Arc<benilla_formats::RgbAnim>, f32),
-    >,
-);
+pub(crate) struct FxTintAnims(HashMap<bevy::asset::AssetId<WowModelMaterial>, FxTint>);
 
-/// Re-sample every live clone's tint on its instance clock. Not capture-gated: `fxview` ages an
+/// Re-sample every live clone's tint in the sequence its instance plays. Not capture-gated: `fxview` ages an
 /// effect inside a capture, and no golden scenario spawns one.
 pub(crate) fn tick_fx_tint(
     time: Res<Time>,
     mut reg: ResMut<FxTintAnims>,
     mut materials: ResMut<Assets<WowModelMaterial>>,
+    hosts: benilla_world::doodad_anim::SeqHosts,
 ) {
     if reg.0.is_empty() {
         return;
     }
     let now = time.elapsed_secs();
-    reg.0.retain(|id, (anim, origin)| {
+    reg.0.retain(|id, tint| {
         let Some(mat) = materials.get_mut(*id) else {
             return false; // the instance despawned, and its clone with it
         };
-        let rgb = anim.sample(now - *origin);
+        let rgb = tint.sample(now, &hosts);
         mat.extension.tint = Vec4::new(rgb[0], rgb[1], rgb[2], 1.0);
         true
     });
@@ -104,18 +101,31 @@ pub(crate) struct FxMaterials<'a> {
     pub(crate) table: &'a mut benilla_world::mat_anim_table::MatAnimTable,
 }
 
+/// One part's tint on a new instance's clock, `None` where its colour never changes.
+fn fx_tint(part: &EntityPart, host: Entity, opening: Option<usize>, now: f32) -> Option<FxTint> {
+    FxTint::new(
+        part.rgb_anim.as_ref(),
+        part.rgb_seq.as_ref(),
+        host,
+        opening,
+        now,
+    )
+}
+
 /// One part's material for a new instance: the shared handle, or a per-instance clone when its RGB
-/// or texture transform animates. `shared` is the part's steady material or its blend twin. The UV
-/// lane reads `host`'s player.
+/// or texture transform animates. `shared` is the part's steady material or its blend twin. Both
+/// lanes read `host`'s player, which opens in file sequence slot `opening`.
 fn fx_part_material(
     part: &EntityPart,
     shared: &Handle<WowModelMaterial>,
     now: f32,
     host: Entity,
+    opening: Option<usize>,
     mats: &mut FxMaterials,
 ) -> Handle<WowModelMaterial> {
     let loops = part.uv_loops();
-    if part.rgb_anim.is_none() && !loops.any() {
+    let tint = fx_tint(part, host, opening, now);
+    if tint.is_none() && !loops.any() {
         return shared.clone();
     }
     // The shared material may still be parked (`model_render::lazy`).
@@ -123,8 +133,8 @@ fn fx_part_material(
     let Some(mut mat) = mats.store.get(shared.id()).cloned() else {
         return shared.clone(); // not built yet, though the parts were checked ready
     };
-    if let Some(anim) = &part.rgb_anim {
-        let t0 = anim.sample(0.0);
+    if let Some(tint) = &tint {
+        let t0 = tint.opening();
         mat.extension.tint = Vec4::new(t0[0], t0[1], t0[2], 1.0);
     }
     // Off the shared mat-anim table, or its delta would add to the clone's own rows.
@@ -136,8 +146,8 @@ fn fx_part_material(
         mat.extension.sun_scale.w = t0[1];
     }
     let handle = mats.store.add(mat);
-    if let Some(anim) = &part.rgb_anim {
-        mats.tint.0.insert(handle.id(), (anim.clone(), now));
+    if let Some(tint) = tint {
+        mats.tint.0.insert(handle.id(), tint);
     }
     if loops.any() {
         benilla_world::doodad_anim::register_fx_uv(
@@ -209,6 +219,11 @@ pub(crate) fn attach_effect_visuals(
             .entity(root)
             .insert(benilla_world::scene_list::DetachedModel);
     }
+    if dm.own_look {
+        commands
+            .entity(root)
+            .insert(benilla_world::model_fade::OwnLook);
+    }
     if !dm.attachment_visibility.is_empty() {
         commands
             .entity(root)
@@ -233,13 +248,19 @@ pub(crate) fn attach_effect_visuals(
         top.map_or(sort, |top| sort.hung_from(top))
     };
     let is_ground_decal = |part: &EntityPart| ground_anchor && part.ground_quad.is_some();
+    // The opening clip's file sequence slot keys each batch's per-sequence loops.
+    let played = dm
+        .animations
+        .as_ref()
+        .and_then(|a| a.preferred_clip(preferred_anim));
+    let played_seq = played.map(|c| c.seq_index);
     let part_materials: Vec<Handle<WowModelMaterial>> = parts
         .iter()
         .map(|p| {
             if is_ground_decal(p) {
                 p.material.clone()
             } else {
-                fx_part_material(p, &p.material, now, root, mats)
+                fx_part_material(p, &p.material, now, root, played_seq, mats)
             }
         })
         .collect();
@@ -255,7 +276,7 @@ pub(crate) fn attach_effect_visuals(
             let blend = p.fade_blend.as_ref().filter(|b| **b != p.material)?;
             Some(benilla_world::model_fade::AlphaTwin {
                 steady: steady.clone(),
-                blend: fx_part_material(p, blend, now, root, mats),
+                blend: fx_part_material(p, blend, now, root, played_seq, mats),
                 zfill: p.zfill.clone(),
                 always_transparent,
             })
@@ -279,12 +300,6 @@ pub(crate) fn attach_effect_visuals(
         _ => 0,
     };
     let rigged = rig_slot != 0;
-    // The opening clip's file sequence slot keys each batch's per-sequence alpha loops.
-    let played = dm
-        .animations
-        .as_ref()
-        .and_then(|a| a.preferred_clip(preferred_anim));
-    let played_seq = played.map(|c| c.seq_index);
     // Alpha and emitters follow the player's live sequence, as the animate kernel samples it: any
     // lane may play a `Decay` after the opening sequence.
     let seq_host = armed.then_some(root);
@@ -441,7 +456,6 @@ pub(crate) fn attach_effect_visuals(
             part.blend,
             part.additive,
             fog_bits,
-            part.rgb_anim.as_ref().map(|a| (a.clone(), now)),
             &quad,
             joint,
             ibp,
@@ -451,6 +465,9 @@ pub(crate) fn attach_effect_visuals(
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), now, played_seq)
                     .following_host(seq_host);
             commands.entity(decal).insert(mat_anim);
+        }
+        if let Some(tint) = fx_tint(part, root, played_seq, now) {
+            commands.entity(decal).insert(tint);
         }
     }
     for em in &dm.emitters {
@@ -3098,11 +3115,11 @@ mod tests {
         assert_eq!(twins, [Some((steady, blend, Some(prime))), None, None]);
     }
 
-    /// Whatever plays an effect, its alpha and its emitters follow the sequence its player is on:
-    /// the opening one, then the `Decay` that fades it out (`0x744870`). `Blizzard_Spawn.m2`'s
+    /// Whatever plays an effect, its alpha, its colour and its emitters follow the sequence its
+    /// player is on: the opening one, then the `Decay` that fades it out (`0x744870`). `Blizzard_Spawn.m2`'s
     /// ground glow does so, played at a point.
     #[test]
-    fn every_effects_alpha_and_emitters_follow_its_decay() {
+    fn every_effects_alpha_colour_and_emitters_follow_its_decay() {
         use benilla_world::doodad_anim::{sample_mat_anim, MatAnim};
         use benilla_world::particles::ParticleEmitter;
         use bevy::ecs::system::RunSystemOnce;
@@ -3126,6 +3143,33 @@ mod tests {
             loops(vec![(0.0, 0.5)]),
         ])
         .map(std::sync::Arc::new);
+        // `Stand` red, `Decay` from white to black, `InFlight` blue.
+        const RED: [f32; 3] = [1.0, 0.0, 0.0];
+        const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+        let colour = |period: f32, keys: Vec<(f32, [f32; 3])>| {
+            Some(benilla_formats::RgbAnim {
+                period,
+                step: false,
+                wrap: false,
+                gseq: false,
+                keys,
+            })
+        };
+        let stand = colour(0.0, vec![(0.0, RED)]);
+        let rgb_anim = stand.clone().map(std::sync::Arc::new);
+        let rgb_seq = benilla_formats::SeqLoops::new(vec![
+            stand,
+            colour(1.0, vec![(0.0, [1.0; 3]), (1.0, [0.0; 3])]),
+            colour(0.0, vec![(0.0, BLUE)]),
+        ])
+        .map(std::sync::Arc::new);
+        let global = std::sync::Arc::new(benilla_formats::RgbAnim {
+            period: 2.0,
+            step: false,
+            wrap: true,
+            gseq: true,
+            keys: vec![(0.0, RED), (1.0, BLUE), (2.0, RED)],
+        });
         let clips = [
             lifecycle_tests::clip(0, 0, false),
             lifecycle_tests::clip(lifecycle::ANIM_DECAY, 1, false),
@@ -3186,6 +3230,8 @@ mod tests {
                 let mut p = crate::entities::display_mirror_tests::part(billboard);
                 p.material = built.clone();
                 p.alpha_anim = alpha.clone();
+                p.rgb_anim = rgb_anim.clone();
+                p.rgb_seq = rgb_seq.clone();
                 p
             };
             let mut ground = part(None);
@@ -3272,11 +3318,38 @@ mod tests {
                     .map(|m| m.current)
                     .collect()
             };
+            // The mesh's and the card's materials, then the quad's own tint.
+            let tinted = |world: &mut World| -> Vec<[f32; 3]> {
+                world.run_system_once(tick_fx_tint).expect("the tint runs");
+                let ids: Vec<_> = world
+                    .query::<&MeshMaterial3d<WowModelMaterial>>()
+                    .iter(world)
+                    .map(|m| m.id())
+                    .collect();
+                let store = world.resource::<Assets<WowModelMaterial>>();
+                let mut all: Vec<[f32; 3]> = ids
+                    .iter()
+                    .map(|&id| store.get(id).expect("built").extension.tint)
+                    .map(|t| [t.x, t.y, t.z])
+                    .collect();
+                all.extend(
+                    world
+                        .run_system_once(
+                            |q: Query<&FxTint>, hosts: benilla_world::doodad_anim::SeqHosts| {
+                                q.iter().map(|t| t.sample(0.0, &hosts)).collect::<Vec<_>>()
+                            },
+                        )
+                        .expect("the decal's"),
+                );
+                all
+            };
             assert_eq!(
                 sampled(&mut world),
                 [opening; 3],
                 "{stage:?} {preferred:?}: mesh, card and ground quad open"
             );
+            let first = if preferred.is_some() { BLUE } else { RED };
+            assert_eq!(tinted(&mut world), [first; 3], "{stage:?} {preferred:?}");
             let anims = lifecycle_tests::test_anims(&clips);
             for (t, want) in [(0.0, 1.0), (0.25, 0.75), (1.0, 0.0)] {
                 let mut player = world.get_mut::<AnimationPlayer>(root).expect("armed");
@@ -3290,6 +3363,15 @@ mod tests {
                     [want; 3],
                     "{stage:?} {preferred:?}: {t} s into the `Decay`"
                 );
+                assert_eq!(tinted(&mut world), [[want; 3]; 3], "{stage:?} {t}: colour");
+                // A global sequence's colour runs on the instance's age, whatever plays (`0x82f2d0`).
+                let running = FxTint::new(Some(&global), None, root, None, 0.0).expect("it moves");
+                let at = world
+                    .run_system_once(move |hosts: benilla_world::doodad_anim::SeqHosts| {
+                        running.sample(0.5, &hosts)
+                    })
+                    .expect("the colour");
+                assert_eq!(at, [0.5, 0.0, 0.5], "{stage:?} {t}: a global sequence");
             }
         }
     }
@@ -3824,6 +3906,10 @@ pub(super) fn plain_effects() -> (benilla_assets::ModelEmitter, benilla_assets::
 #[cfg(test)]
 #[path = "host_sort_tests.rs"]
 mod host_sort_tests;
+
+#[cfg(test)]
+#[path = "host_look_tests.rs"]
+mod host_look_tests;
 
 #[cfg(test)]
 #[path = "link_1800_tests.rs"]
