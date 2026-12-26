@@ -20,6 +20,15 @@ const UNIT_FLAG_IN_COMBAT: u32 = 1 << 19;
 /// power (`0x60ed72`, `0x60effd`).
 const OWN_POWER_TYPE: i64 = 7;
 
+/// The integer of `predictedHealth` or `predictedPower`, read at every call (`0x71c2c5`,
+/// `0x71c2e8`); both are registered "1".
+fn predicting(model: &crate::script::model::Model, name: &str) -> bool {
+    model
+        .cvars
+        .get(name)
+        .is_none_or(|slot| super::super::instance::atoi(&slot.value) != 0)
+}
+
 /// `UnitPower`/`UnitPowerMax`: the token must pass `lua_isstring`, else the usage line raises. A
 /// numeric type goes through `lua_tointeger` (`0x84e070`, `fistp` at the default round-to-nearest)
 /// and outside `0..=7` answers 0; 7 or no type is the unit's display type. A held unit answers
@@ -52,9 +61,18 @@ fn unit_power(
     };
     let own = i64::from(u.power_type);
     let ty = if ty == OWN_POWER_TYPE { own } else { ty };
+    let field = u
+        .field_powers
+        .filter(|_| !predicting(&model, "predictedpower"));
     let shown = if ty == own {
         if max {
             u.max_power
+        } else if let Some(powers) = field {
+            usize::try_from(ty)
+                .ok()
+                .and_then(|i| powers.get(i))
+                .copied()
+                .unwrap_or(0)
         } else {
             u.power
         }
@@ -64,7 +82,7 @@ fn unit_power(
         let table = if max {
             &u.shown_max_powers
         } else {
-            &u.shown_powers
+            field.as_ref().unwrap_or(&u.shown_powers)
         };
         usize::try_from(ty)
             .ok()
@@ -404,7 +422,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 token,
                 r#"Usage: UnitHealth("unit")"#,
             )?);
-            with_unit(lua, &token, 0i64, |u| i64::from(u.health))
+            let predicted = predicting(
+                &lua.app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data"),
+                "predictedhealth",
+            );
+            with_unit(lua, &token, 0i64, |u| {
+                let field = u.field_health.filter(|_| !predicted);
+                i64::from(field.unwrap_or(u.health))
+            })
         })?,
     )?;
 

@@ -142,6 +142,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) cooldowns: ResMut<'w, crate::spell::Cooldowns>,
     /// The talent spell modifiers the power gate's cost goes through.
     pub(crate) spell_mods: Res<'w, crate::spell::SpellModifiers>,
+    /// `predictedHealth` and `predictedPower`, which the power gate reads.
+    pub(crate) cvars: Option<Res<'w, crate::cvars::Cvars>>,
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
     pub(crate) ground: ResMut<'w, super::targeting::SpellTargeting>,
     pub(crate) held_for_pick: ResMut<'w, HeldForPick>,
@@ -609,7 +611,12 @@ impl CastLadder<'_, '_> {
             return;
         }
         if let Some(store) = ctx.rel.self_store {
-            if !super::usable::can_afford(d, store, &self.spell_mods) {
+            if !super::usable::can_afford(
+                d,
+                store,
+                &self.spell_mods,
+                super::usable::Predicted::read(self.cvars.as_deref()),
+            ) {
                 self.press.push_local(spell_id, 0x4d);
                 return;
             }
@@ -866,6 +873,7 @@ impl CastLadder<'_, '_> {
             self.ground.as_mut(),
             &mut self.held_for_pick,
             (&self.area_gate, self.arena.in_arena()),
+            super::usable::Predicted::read(self.cvars.as_deref()),
             &mut self.press,
         );
     }
@@ -938,6 +946,7 @@ fn send_spell_cast(
     held_for_pick: &mut HeldForPick,
     // The area gate and whether the current map is an arena.
     (area_gate, in_arena): (&crate::area::CastAreaGate, bool),
+    predicted: super::usable::Predicted,
     press: &mut crate::ui_cast::PressSignals,
 ) {
     let now = Instant::now();
@@ -1215,7 +1224,7 @@ fn send_spell_cast(
     // its NO_POWER fail clears the running GCD.
     if !commit.is_item() {
         if let (Some(d), Some(store)) = (def, ctx.rel.self_store) {
-            if !super::usable::can_afford(d, store, spell_mods) {
+            if !super::usable::can_afford(d, store, spell_mods, predicted) {
                 debug!("ui_action: cast {spell_id} refused locally — not enough power (0x4d)");
                 press.push_local(spell_id, 0x4d);
                 return;
