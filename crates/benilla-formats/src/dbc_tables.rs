@@ -196,6 +196,7 @@ tables! {
         "SkillTiers" => skill_lines::skill_tiers_schema(),
         "SoundAmbience" => area_sound::ambience_schema(),
         "SoundEntries" => sound_entries::sound_entries_schema(),
+        "SoundEntriesAdvanced" => sound_advanced::schema(),
         "SoundFilter" => sound_filter::filter_schema(),
         "SoundFilterElem" => sound_filter::elem_schema(),
         "SoundProviderPreferences" => sound_provider::schema(),

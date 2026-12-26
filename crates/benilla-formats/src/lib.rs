@@ -267,6 +267,8 @@ mod footsteps;
 pub use footsteps::{load_footprint_textures, load_footstep_catalog, FootstepCatalog};
 mod death_thud;
 pub use death_thud::{load_death_thud_catalog, DeathThudCatalog};
+mod sound_advanced;
+pub use sound_advanced::{load_sound_advanced, SoundAdvancedCatalog, SoundAdvancedRow};
 mod sound_entries;
 pub use sound_entries::{load_sound_kit_catalog, sound_kit_flags, SoundKit, SoundKitCatalog};
 mod sound_provider;
