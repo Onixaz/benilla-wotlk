@@ -5217,6 +5217,25 @@ mod tests {
             .any(|c| matches!(c, ClientCommand::Loot { guid } if guid == CORPSE_GUID)));
         assert_eq!(world.resource::<Selection>().guid, Some(GOSSIP_GUID));
 
+        // A dead unit at 3 yd outranks the chest at 110 yd: 10000 on the squared distance
+        // (`0x5200dd`).
+        world.entity_mut(vendor).insert((
+            Transform::from_xyz(3.0, 0.0, 0.0),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x09),
+                (FIELD_OBJECT_ENTRY, 1),
+                (F_HEALTH, 0),
+                (F_MAXHEALTH, 100),
+            ]),
+        ));
+        world
+            .entity_mut(chest)
+            .insert(Transform::from_xyz(-110.0, 0.0, 0.0));
+        assert_eq!(eval_opt(&mut world, r#"return InteractUnit("B")"#), Some(1));
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::SetSelection { guid } if guid == VENDOR_GUID)));
+
         // 5. Missing object and empty `"target"` return nil and send nothing.
         world.resource_mut::<Selection>().target = None;
         world.resource_mut::<Selection>().guid = None;
