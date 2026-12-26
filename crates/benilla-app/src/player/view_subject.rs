@@ -12,12 +12,20 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use super::camera::{clamp_pivot, pivot_ceiling, CAM_PIVOT_CEIL};
 use super::{head_height, CameraPivot};
 use crate::creature_anim::move_flags::{self, MoveFlags};
-use crate::net::{Embodied, GuidIndex, ObjectStore, RemoteMotion, SelfPlayer, UnitMoveModes};
+use crate::creature_anim::MovementState;
+use crate::entities::dest_fx::AreaModel;
+use crate::entities::mount::MountChild;
+use crate::net::{
+    CreatureSwimming, Embodied, GuidIndex, NetEntity, ObjectStore, RemoteMotion, SelfPlayer,
+    UnitMoveModes,
+};
 use crate::transport::TransportRider;
 use crate::vehicle::{is_vehicle_transport, Passenger, Vehicle, VehicleTables, SEATED};
 use benilla_protocol::EntityKind;
+use benilla_world::scene_list::SceneBounds;
 
 /// The active camera's own world position (`[cam+0x8]`) and facing (`[cam+0x11c]`), used by
 /// `GetPlayerFacing` (`0x60a4ea`), the minimap layer update (`0x57c6fa`) and the minimap draw
@@ -58,19 +66,9 @@ pub(crate) struct RemoteView {
     pub(crate) entity: Entity,
     /// The subject's feet in world space, which the rig orbits.
     pub(crate) feet: Vec3,
-    /// Its framing pivot height above the feet, under the unit ceiling `0x718080` sets.
-    pub(crate) pivot_height: f32,
     /// Its facing, the yaw of its rotation, which a unit builds from its wire yaw alone; what
     /// `GetPlayerFacing` (`0x60a490`) answers while the camera follows it.
     pub(crate) facing: f32,
-}
-
-impl RemoteView {
-    /// The camera-collision boom's origin: the subject's framing pivot, standing in for the capsule
-    /// top our own body uses. Rooted at our body, the boom would sweep across the world to it.
-    pub(crate) fn sweep_origin(&self) -> Vec3 {
-        self.feet + Vec3::Y * self.pivot_height
-    }
 }
 
 /// What a unit is on, and how it moves.
@@ -78,7 +76,22 @@ type UnitCarriage = (
     Option<&'static TransportRider>,
     Option<&'static RemoteMotion>,
     Option<&'static UnitMoveModes>,
+    Has<CreatureSwimming>,
 );
+
+/// What sets a followed unit's heights: its scale, collision height and model, how it stands, and its
+/// mount.
+type UnitBody = (
+    &'static NetEntity,
+    Option<&'static crate::entities::CollisionHeight>,
+    Option<&'static CameraPivot>,
+    Option<&'static MovementState>,
+    Option<&'static ObjectStore>,
+    Option<&'static MountChild>,
+);
+
+/// A spell effect's own model: its sphere, once it is there, and its scale.
+type AreaBody = (Option<&'static SceneBounds>, &'static Transform);
 
 /// Reads what the camera asks of the unit it follows (`[cam+0x88]`): our body, or another under far
 /// sight or in a vehicle.
@@ -91,9 +104,109 @@ pub(super) struct FollowedUnit<'w, 's> {
     vehicles: Query<'w, 's, &'static Vehicle>,
     tables: Option<Res<'w, VehicleTables>>,
     index: Option<Res<'w, GuidIndex>>,
+    bodies: Query<'w, 's, UnitBody>,
+    pivots: Query<'w, 's, &'static CameraPivot>,
+    children: Query<'w, 's, &'static Children>,
+    areas: Query<'w, 's, AreaBody, (With<AreaModel>, Without<Camera>)>,
 }
 
 impl FollowedUnit<'_, '_> {
+    /// The followed unit's collision height (`[unit+0x854]`), `None` for what is no unit
+    /// (`0x605f90`).
+    pub(super) fn collision_height(&self, view: &ViewSubject) -> Option<f32> {
+        let driven = self.driven.single().ok();
+        let followed = view.remote.map(|v| v.entity).or(driven)?;
+        let (net, height, ..) = self.bodies.get(followed).ok()?;
+        matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+            .then(|| height.copied().unwrap_or_default().0)
+    }
+
+    /// The height over the feet of the point the camera turns around (`0x604e00`), `None` until the
+    /// unit's model is there, and its mount's (`0x6e6f80`). `swimming` is the driven body's own bit;
+    /// `stoops` says a sitting, lying or kneeling unit lowers it, which it does in first person.
+    pub(super) fn pivot_height(
+        &self,
+        view: &ViewSubject,
+        swimming: bool,
+        stoops: bool,
+    ) -> Option<f32> {
+        let driven = self.driven.single().ok();
+        let followed = view.remote.map(|v| v.entity).or(driven)?;
+        let Ok((net, height, pivot, movement, store, mount)) = self.bodies.get(followed) else {
+            return Some(head_height(self.pivots.get(followed).ok(), 1.0));
+        };
+        if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
+            return self.object_pivot(followed, net.scale);
+        }
+        let pivot = pivot?;
+        let swimming = if Some(followed) == driven {
+            swimming
+        } else {
+            self.units
+                .get(followed)
+                .is_ok_and(|(_, remote, modes, swims)| {
+                    swims
+                        || remote.is_some_and(|r| r.flags.intersects(move_flags::SWIMMING))
+                        || modes.is_some_and(|m| m.0.intersects(move_flags::SWIMMING))
+                })
+        };
+        // The raw `OBJECT_FIELD_SCALE_X`, not the eased render scale.
+        let mut lowered = pivot.height_local
+            - if swimming {
+                pivot.swim_drop_local
+            } else if mount.is_some() {
+                // Under every zoom, and whatever the stand state (`0x604f2b`, `0x605177`).
+                pivot.mount_drop_local
+            } else if stoops {
+                // Our own state is the one last asked for (`0x6d64fa`).
+                let state = movement.map_or_else(
+                    || store.map_or(0, |s| s.0.unit_stand_state()),
+                    |m| m.stand_state,
+                );
+                let drops = pivot.stand_state_drops_local;
+                drops.get(usize::from(state)).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+        if let Some(&MountChild(child)) = mount {
+            // The rider sits at the mount's seat, by the mount's own scale (`0x6051b5`).
+            // A flyer's `$CFM` height is left out: 12340 zeroes it on every update but the one that
+            // reads it (`0x600a29`, `0x600b50`), so it raises the camera 0.01 yd for two frames.
+            let (mount_net, _, mount_pivot, ..) = self.bodies.get(child).ok()?;
+            let mount_pivot = mount_pivot?;
+            if let Some(seat) = mount_pivot.seat_local {
+                let taxi =
+                    store.is_some_and(|s| s.0.unit_flags() & super::UNIT_FLAG_TAXI_FLIGHT != 0);
+                let fly_drop = if taxi {
+                    mount_pivot.fly_seat_drop_local
+                } else {
+                    0.0
+                };
+                lowered += (seat - fly_drop) * mount_net.scale;
+            }
+        }
+        // A morphed player keeps its own body's ceiling (`0x605287`); a rider's rides the mount.
+        let ceiling = pivot_ceiling(height.map(|h| h.0), net.kind == EntityKind::Player);
+        Some(clamp_pivot(lowered * net.scale, ceiling))
+    }
+
+    /// The height for what is no unit (`0x6052b0`): 0.99 of its model's sphere's radius for a spell
+    /// effect with a model, `None` until that is there, else 2 yd. The effect's scale counts twice,
+    /// as the object's own has it in too (`0x704eb3`).
+    fn object_pivot(&self, object: Entity, scale: f32) -> Option<f32> {
+        let model = self
+            .children
+            .get(object)
+            .ok()
+            .and_then(|c| self.areas.iter_many(c).next());
+        let (radius, scale) = match model {
+            Some((bounds, at)) => (bounds?.radius, scale * at.scale.x * at.scale.x),
+            None => (0.0, scale),
+        };
+        let height = if radius > 0.01 { 0.99 * radius } else { 2.0 };
+        Some(clamp_pivot(height * scale, CAM_PIVOT_CEIL))
+    }
+
     /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
     /// or is on a transport (`[cam+0xa0]`, `0x6075d7`).
     pub(super) fn keeps_view(&self, view: &ViewSubject, player: &super::Player) -> bool {
@@ -103,7 +216,7 @@ impl FollowedUnit<'_, '_> {
             player.move_flags
         } else {
             let unit = followed.and_then(|e| self.units.get(e).ok());
-            unit.map_or(MoveFlags::empty(), |(_, remote, modes)| {
+            unit.map_or(MoveFlags::empty(), |(_, remote, modes, _)| {
                 remote.map_or(MoveFlags::empty(), |r| r.flags)
                     | modes.map_or(MoveFlags::empty(), |m| m.0)
             })
@@ -269,22 +382,13 @@ pub(crate) fn on_far_sight_field(
     }
 }
 
-/// A far-sight subject's pose, model pivot, wire kind and scale, and collision height.
-type SubjectPose = (
-    &'static Transform,
-    Option<&'static CameraPivot>,
-    Option<&'static crate::net::NetEntity>,
-    Option<&'static crate::entities::CollisionHeight>,
-);
-
 /// Resolves our `PLAYER_FARSIGHT` into a pose, before the controller runs; a subject not yet
 /// streamed leaves the camera on the body.
 pub(super) fn publish_view_subject(
     mut subject: ResMut<ViewSubject>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     index: Res<GuidIndex>,
-    // The pivot height takes the raw `OBJECT_FIELD_SCALE_X`, not the eased render scale.
-    poses: Query<SubjectPose>,
+    poses: Query<&Transform>,
     cams: Query<(&Transform, &super::camera::FlyCam)>,
     vehicle: Option<Res<VehicleFocus>>,
     clear: Res<FarSightClear>,
@@ -297,18 +401,9 @@ pub(super) fn publish_view_subject(
     let resolved_anchor = anchor
         .and_then(|guid| index.0.get(&guid).copied())
         .and_then(|entity| Some((entity, poses.get(entity).ok()?)))
-        .map(|(entity, (t, pivot, net, height))| RemoteView {
+        .map(|(entity, t)| RemoteView {
             entity,
             feet: t.translation,
-            // `0x604e00` caps a unit subject's pivot under `0x718080` (`0x604e85`), as any target's.
-            pivot_height: if net
-                .is_some_and(|n| matches!(n.kind, EntityKind::Unit | EntityKind::Player))
-            {
-                super::body_pose::pivot_target(pivot, net, height, false)
-                    .unwrap_or_else(|| head_height(None, 1.0))
-            } else {
-                head_height(pivot, net.map_or(1.0, |n| n.scale))
-            },
             facing: t.rotation.to_euler(EulerRot::YXZ).0,
         });
     subject.unheld_subject = anchor.is_some() && resolved_anchor.is_none();
@@ -347,7 +442,6 @@ mod tests {
             remote: remote.map(|entity| RemoteView {
                 entity,
                 feet: Vec3::ZERO,
-                pivot_height: 1.0,
                 facing: 0.0,
             }),
             ..default()
@@ -571,13 +665,7 @@ mod tests {
         // A subject standing 100 yards away, at scale 1.
         let subject = app
             .world_mut()
-            .spawn((
-                Transform::from_xyz(100.0, 0.0, 0.0),
-                CameraPivot {
-                    height_local: 2.0,
-                    swim_drop_local: 0.0,
-                },
-            ))
+            .spawn(Transform::from_xyz(100.0, 0.0, 0.0))
             .id();
 
         // No far sight: the body.
@@ -614,7 +702,7 @@ mod tests {
             "far sight naming an unstreamed object → the body, never the world origin"
         );
 
-        // Streamed: the subject's feet, and its pivot as the sweep origin's height.
+        // Streamed: the subject's feet.
         app.world_mut()
             .resource_mut::<GuidIndex>()
             .0
@@ -626,12 +714,6 @@ mod tests {
             .remote
             .expect("a streamed far-sight object resolves");
         assert_eq!(remote.feet, Vec3::new(100.0, 0.0, 0.0));
-        assert_eq!(
-            remote.sweep_origin(),
-            Vec3::new(100.0, 2.0, 0.0),
-            "the boom sweeps from the SUBJECT's head, not ours — otherwise it is cast across the \
-             world and stops at the first wall in between"
-        );
 
         // Cleared to zero: home.
         set(&mut app, 0);
@@ -669,71 +751,245 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_far_sight_unit_frames_under_the_unit_ceiling_and_an_effect_does_not() {
-        let mut app = App::new();
-        const ME: u64 = 0x7;
-        app.init_resource::<ViewSubject>()
-            .init_resource::<FarSightClear>()
-            .init_resource::<GuidIndex>()
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
-            .add_systems(Update, publish_view_subject);
-        register(&mut app);
-        let tall = CameraPivot {
-            height_local: 12.86,
-            swim_drop_local: 0.0,
-        };
-        let net = |kind| crate::net::NetEntity {
+    const HUMAN: CameraPivot = CameraPivot {
+        height_local: 1.900_27,
+        swim_drop_local: 0.4449,
+        stand_state_drops_local: [
+            0.0, 1.0369, 0.0, 1.6908, 0.6348, 0.5359, 0.3053, 0.1407, 0.7455,
+        ],
+        mount_drop_local: 0.9798,
+        seat_local: None,
+        fly_seat_drop_local: 0.0,
+    };
+    const GNOME: CameraPivot = CameraPivot {
+        height_local: 0.876_87,
+        swim_drop_local: 0.136,
+        stand_state_drops_local: [
+            0.0, 0.2729, 0.0, 0.9828, -0.0719, -0.1652, -0.3553, 0.9743, 0.2434,
+        ],
+        mount_drop_local: 0.2186,
+        seat_local: None,
+        fly_seat_drop_local: 0.0,
+    };
+
+    fn net(kind: EntityKind, scale: f32) -> NetEntity {
+        NetEntity {
             kind,
             display_id: None,
-            scale: 1.0,
+            scale,
+        }
+    }
+
+    fn mount(seat_local: Option<f32>, fly_seat_drop_local: f32) -> CameraPivot {
+        CameraPivot {
+            seat_local,
+            fly_seat_drop_local,
+            ..default()
+        }
+    }
+
+    /// The pivot height of `remote`, or of the driven body.
+    fn pivot(
+        world: &mut World,
+        remote: Option<Entity>,
+        swimming: bool,
+        stoops: bool,
+    ) -> Option<f32> {
+        use bevy::ecs::system::RunSystemOnce;
+        let view = ViewSubject {
+            remote: remote.map(|entity| RemoteView {
+                entity,
+                feet: Vec3::ZERO,
+                facing: 0.0,
+            }),
+            ..default()
         };
-        // A vehicle whose model has no neck attachment, so its pivot is its whole box.
-        let vehicle = app
-            .world_mut()
-            .spawn((Transform::default(), tall, net(EntityKind::Unit)))
-            .id();
-        let effect = app
-            .world_mut()
-            .spawn((Transform::default(), tall, net(EntityKind::DynamicObject)))
-            .id();
-        let me = app
-            .world_mut()
-            .spawn((
-                SelfPlayer,
-                Transform::default(),
-                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
-            ))
-            .id();
-        let look_at = |app: &mut App, guid: u32, entity: Entity| {
-            app.world_mut()
-                .resource_mut::<GuidIndex>()
-                .0
-                .insert(u64::from(guid), entity);
-            const FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
-            let fields =
-                benilla_protocol::ObjectFields::from_pairs(&[(FARSIGHT, guid), (FARSIGHT + 1, 0)]);
-            *app.world_mut().get_mut::<ObjectStore>(me).unwrap() = ObjectStore(fields.clone());
-            crate::net::handlers::dispatch(
-                app.world_mut(),
-                vec![benilla_protocol::SessionEvent::ObjectValues { guid: ME, fields }],
-            );
-            app.update();
-            app.world()
-                .resource::<ViewSubject>()
-                .remote
-                .unwrap()
-                .pivot_height
-        };
-        let unit_cap = crate::player::camera::pivot_ceiling(None, false);
-        assert_eq!(
-            look_at(&mut app, 0x10, vehicle),
-            unit_cap,
-            "a unit is capped at the default collision height less 1/6 yd, as `0x718080` sets"
-        );
+        world
+            .run_system_once(move |unit: FollowedUnit| unit.pivot_height(&view, swimming, stoops))
+            .unwrap()
+    }
+
+    #[track_caller]
+    fn near(got: Option<f32>, want: f32) {
         assert!(
-            look_at(&mut app, 0x20, effect) > 12.0,
-            "a dynamic object takes no unit ceiling (`0x604e85` tests the unit bit)"
+            got.is_some_and(|g| (g - want).abs() < 2e-3),
+            "{got:?} is not {want}"
         );
+    }
+
+    /// A rider's pivot is over the mount's seat (`0x605193`-`0x60527f`), ours or another player's.
+    #[test]
+    fn a_rider_s_pivot_is_over_the_seat_of_its_mount() {
+        let mut world = World::new();
+        let store = |flags| {
+            let field = benilla_protocol::field::FIELD_UNIT_FLAGS;
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                field, flags,
+            )]))
+        };
+        let child = world.spawn(net(EntityKind::Unit, 1.0)).id();
+        for (own, stood, horse, low) in [
+            (GNOME, 0.876_87, 2.524, 1.9124),
+            (HUMAN, 1.864, 2.786, 2.1745),
+        ] {
+            // On foot, under the body's own ceiling.
+            let height = crate::entities::CollisionHeight(if stood < 1.0 { 1.2144 } else { 2.031 });
+            let rider = (net(EntityKind::Player, 1.0), own, height, store(0));
+            let me = world.spawn((rider, Embodied)).id();
+            near(pivot(&mut world, None, false, false), stood);
+
+            // Mounted, but not until the mount's model is there; the ceiling rides the mount.
+            world.entity_mut(child).remove::<CameraPivot>();
+            let tall = crate::entities::CollisionHeight(4.0);
+            world.entity_mut(me).insert((MountChild(child), tall));
+            assert_eq!(pivot(&mut world, None, false, false), None);
+            world.entity_mut(child).insert(mount(Some(1.8657), 2.0));
+            near(pivot(&mut world, None, false, false), horse);
+            // The same in first person, sitting or not, and for another player's rider.
+            near(pivot(&mut world, None, false, true), horse);
+            world.entity_mut(me).remove::<Embodied>();
+            near(pivot(&mut world, Some(me), false, false), horse);
+            // A swimmer loses its own swim drop in the place of the rider's.
+            world
+                .entity_mut(me)
+                .insert(UnitMoveModes(move_flags::SWIMMING));
+            let swum = own.height_local - own.swim_drop_local + 1.8657;
+            near(pivot(&mut world, Some(me), false, false), swum);
+            world.entity_mut(me).remove::<UnitMoveModes>();
+
+            // A gryphon's own scale of 0.8, and its body lowered in a taxi flight.
+            world
+                .entity_mut(child)
+                .insert((mount(Some(1.5676), 0.5), net(EntityKind::Unit, 0.8)));
+            near(pivot(&mut world, Some(me), false, false), low);
+            world
+                .entity_mut(me)
+                .insert(store(super::super::UNIT_FLAG_TAXI_FLIGHT));
+            let flown = low - 0.5 * 0.8;
+            near(pivot(&mut world, Some(me), false, false), flown);
+
+            // The unit's scale is over both; a mount without a seat adds nothing.
+            world
+                .entity_mut(me)
+                .insert((store(0), net(EntityKind::Player, 1.2)));
+            near(pivot(&mut world, Some(me), false, false), low * 1.2);
+            world.entity_mut(child).insert(mount(None, 2.0));
+            let bare = (own.height_local - own.mount_drop_local) * 1.2;
+            near(
+                pivot(&mut world, Some(me), false, false),
+                bare.max(5.0 / 6.0),
+            );
+            world.despawn(me);
+            world.entity_mut(child).insert(net(EntityKind::Unit, 1.0));
+        }
+    }
+
+    /// Sitting, lying, kneeling and dead lower a first-person pivot, by our own state and by
+    /// another unit's field.
+    #[test]
+    fn a_stand_state_lowers_the_pivot_in_first_person() {
+        let mut world = World::new();
+        let body = (
+            net(EntityKind::Player, 1.0),
+            crate::entities::CollisionHeight(2.031),
+        );
+        let me = world
+            .spawn((body, HUMAN, Embodied, MovementState::default()))
+            .id();
+        let field = benilla_protocol::field::FIELD_UNIT_BYTES_1;
+        for (state, want) in [
+            (0, 1.864),
+            (1, 0.8634),
+            (3, 0.8333),
+            (4, 1.2655),
+            (7, 1.7596),
+            (8, 1.1548),
+        ] {
+            world.get_mut::<MovementState>(me).unwrap().stand_state = state;
+            near(pivot(&mut world, None, false, true), want);
+            near(pivot(&mut world, None, false, false), 1.864);
+            // A swimmer's height knows no stand state.
+            near(pivot(&mut world, None, true, true), 1.4554);
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[(field, u32::from(state))]);
+            let other = world.spawn((body, HUMAN, ObjectStore(fields))).id();
+            near(pivot(&mut world, Some(other), false, true), want);
+        }
+        // A chair raises a gnome.
+        let small = crate::entities::CollisionHeight(1.2144);
+        world.entity_mut(me).insert((GNOME, small));
+        world.get_mut::<MovementState>(me).unwrap().stand_state = 4;
+        near(pivot(&mut world, None, false, true), 0.9489);
+    }
+
+    /// A followed creature that swims takes its swim height, whichever part of ours says so.
+    #[test]
+    fn a_followed_swimmer_takes_its_swim_height() {
+        let mut world = World::new();
+        world.spawn((net(EntityKind::Player, 1.0), HUMAN, Embodied));
+        let body = (
+            net(EntityKind::Unit, 1.0),
+            HUMAN,
+            crate::entities::CollisionHeight(2.0),
+        );
+        let other = world.spawn(body).id();
+        // Our own body's bit is not the followed unit's.
+        near(pivot(&mut world, Some(other), true, false), 1.8333);
+        world.entity_mut(other).insert(CreatureSwimming);
+        near(pivot(&mut world, Some(other), false, false), 1.4554);
+        world.entity_mut(other).remove::<CreatureSwimming>();
+        world
+            .entity_mut(other)
+            .insert(UnitMoveModes(move_flags::SWIMMING));
+        near(pivot(&mut world, Some(other), false, false), 1.4554);
+        // No model yet: the height holds.
+        world.entity_mut(other).remove::<CameraPivot>();
+        assert_eq!(pivot(&mut world, Some(other), false, false), None);
+    }
+
+    /// Any unit but a player is capped at a man's height (`0x718080`), and our own body by its own
+    /// height also as the centre of a vehicle's camera.
+    #[test]
+    fn each_followed_unit_has_its_own_ceiling() {
+        let mut world = World::new();
+        let tall = CameraPivot {
+            height_local: 12.86,
+            ..default()
+        };
+        let high = crate::entities::CollisionHeight(6.0);
+        let me = world.spawn((net(EntityKind::Player, 1.0), tall, high)).id();
+        let vehicle = world.spawn((net(EntityKind::Unit, 1.0), tall, high)).id();
+        let bare = world.spawn(tall).id();
+        near(pivot(&mut world, Some(me), false, false), 6.0 - 1.0 / 6.0);
+        near(pivot(&mut world, Some(vehicle), false, false), 1.8611);
+        near(pivot(&mut world, Some(bare), false, false), 12.86);
+    }
+
+    /// What is no unit is seen from 2 yd over it, a spell effect with a model from the top of the
+    /// model's sphere, Far Sight's 4.31 yd up (`0x6052b0`).
+    #[test]
+    fn an_effect_is_seen_from_the_top_of_its_model() {
+        let mut world = World::new();
+        let effect = world.spawn(net(EntityKind::DynamicObject, 1.0)).id();
+        let chest = world.spawn(net(EntityKind::GameObject, 1.5)).id();
+        near(pivot(&mut world, Some(effect), false, false), 2.0);
+        near(pivot(&mut world, Some(chest), false, false), 3.0);
+        let area = (AreaModel, Transform::default(), ChildOf(effect));
+        let model = world.spawn(area).id();
+        assert_eq!(pivot(&mut world, Some(effect), false, false), None);
+        for (radius, scale, want) in [
+            (4.353_712, 1.0, 4.310_175),
+            (1.0, 2.0, 3.96),
+            (0.01, 1.0, 2.0),
+            (0.1, 1.0, 5.0 / 6.0),
+            (30.0, 1.0, 15.0),
+        ] {
+            let bounds = SceneBounds {
+                bbox: [Vec3::ZERO; 2],
+                radius,
+            };
+            let at = Transform::from_scale(Vec3::splat(scale));
+            world.entity_mut(model).insert((bounds, at));
+            near(pivot(&mut world, Some(effect), false, false), want);
+        }
     }
 }
