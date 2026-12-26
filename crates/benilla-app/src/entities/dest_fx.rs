@@ -115,6 +115,16 @@ pub(crate) struct GroundBurst {
     pub(crate) held_by: Option<(Entity, u32)>,
     /// The transport the point is on, which the model rides while its unit lasts.
     pub(crate) ride: Option<crate::transport::DeckRide>,
+    /// Its kit's sound, on the one model of the kit that carries it.
+    pub(crate) voice: Option<u32>,
+}
+
+/// The model that carries its kit's sound, which ends with it (`0x6f8843`).
+#[derive(Component, Clone, Copy)]
+pub(crate) struct BurstVoice {
+    pub(crate) kit_sound: u32,
+    /// The point the kit played at.
+    pub(crate) at: Vec3,
 }
 
 /// One cast flying at a point or a unit, until it would land (`0x804b20`).
@@ -352,6 +362,12 @@ pub(super) fn spawn_ground_bursts(
         ));
         if let Some(ride) = burst.ride {
             e.insert(crate::transport::DeckEffect { ride, shift });
+        }
+        if let Some(kit_sound) = burst.voice {
+            e.insert(BurstVoice {
+                kit_sound,
+                at: burst.pos,
+            });
         }
     }
 }
@@ -604,6 +620,7 @@ mod tests {
             turn: Quat::IDENTITY,
             held_by,
             ride: None,
+            voice: None,
         };
         app.world_mut().write_message(burst(Some((caster, 0))));
         app.world_mut().write_message(burst(None));
@@ -657,6 +674,7 @@ mod tests {
                 turn: Quat::IDENTITY,
                 held_by: Some((caster, spell_id)),
                 ride: None,
+                voice: None,
             });
         }
         app.update();
@@ -740,6 +758,7 @@ mod tests {
                 turn: Quat::IDENTITY,
                 held_by: None,
                 ride,
+                voice: None,
             });
         }
         app.update();

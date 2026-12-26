@@ -178,10 +178,13 @@ fn a_sound_turns_2d_as_the_listener_comes_near() {
     }
 }
 
-/// A sound with no 2D radius is 3D however near.
+/// A sound with no outer 2D radius is 3D however near, inside its inner one too (`0x4ca973`).
 #[test]
 fn no_2d_radius_is_all_3d() {
-    let mut rig = rig(row(USAGE_LOOP));
+    let mut rig = rig(SoundAdvancedRow {
+        inner_radius_2d: 10.0,
+        ..row(USAGE_LOOP)
+    });
     rig.play(HUM, at(1.0), PlayExtras::default());
     rig.frames(2, 0.1);
     assert_eq!(rig.out().channels[0].mixed().1.pan, 1.0);
@@ -337,7 +340,7 @@ fn a_ducking_sound_lowers_the_others_and_lets_them_back() {
     assert_eq!(rig.out().advanced.duck(SoundCategory::Sfx, Some(own)), 1.0);
     // Between the two influences it holds; past the outer one it lets go, over 2 s.
     rig.listen_at(Vec3::new(0.0, 0.0, 0.0));
-    rig.frame(1.0);
+    rig.frames(4, 0.5);
     assert!(near(duck(&mut rig, SoundCategory::Sfx), 0.2));
     rig.listen_at(Vec3::new(-6.0, 0.0, 0.0));
     rig.frame(0.0);

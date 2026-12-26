@@ -112,6 +112,28 @@ pub(crate) enum LoopHold {
     State,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
+    /// A kit played once, by its sound's model (effect id, attachment); no spell's clear (`0x743b7a`).
+    OneShot(Option<(u32, u16)>),
+}
+
+/// An effect's place in the order a kit's are made in, the first carrying the sound (`0x745230`).
+pub(crate) fn effect_order(tag: u16, row: bool) -> usize {
+    const ORDER: [u16; 12] = [
+        0x14,
+        benilla_formats::WORLD_EFFECT_TAG,
+        0x13,
+        0x15,
+        0x16,
+        0x11,
+        0x22,
+        2,
+        1,
+        0x17,
+        0x18,
+        0x19,
+    ];
+    let slot = ORDER.iter().position(|&t| t == tag && !row);
+    slot.unwrap_or(ORDER.len())
 }
 
 /// A kit's camera shake (kit field 14 → `SpellEffectCameraShakes.dbc`), consumed by
@@ -719,6 +741,7 @@ fn play_point_targeting_kit(
             turn: Quat::IDENTITY,
             held_by: Some((caster, spell_id)),
             ride: deck_ride(deck, caster),
+            voice: None,
         });
     }
     if let Some(kit_sound) = kit.sound {
@@ -1572,7 +1595,7 @@ fn play_kit_at(
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let slots = kit.effects().map(|(_, e)| e);
+    let slots = kit.effects();
     play_models_at(kit, slots, pos, ride, visuals, sounds, shakes, bursts);
 }
 
@@ -1591,10 +1614,9 @@ fn play_area_kit_at(
 }
 
 /// The slots an area or targeting kit plays at a point.
-fn area_slots(kit: &VisualKit) -> impl Iterator<Item = u32> + '_ {
+fn area_slots(kit: &VisualKit) -> impl Iterator<Item = (u16, u32)> + '_ {
     kit.effects()
         .filter(|(tag, _)| AREA_PLAY_TAGS.contains(tag))
-        .map(|(_, e)| e)
 }
 
 /// The models a kit held at a point plants: `(path, attach row, scale)` in the area subset.
@@ -1607,7 +1629,7 @@ pub(crate) fn area_kit_models<'a>(
         .iter()
         .map(|a| (a.effect, Some(*a)));
     area_slots(kit)
-        .map(|e| (e, None))
+        .map(|(_, e)| (e, None))
         .chain(rows)
         .filter_map(|(effect, attach)| {
             let path = visuals.effect_path(effect)?;
@@ -1626,7 +1648,7 @@ fn point_scale(visuals: &SpellVisualCatalog, effect: u32) -> f32 {
 #[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_models_at(
     kit: &VisualKit,
-    slots: impl Iterator<Item = u32>,
+    slots: impl Iterator<Item = (u16, u32)>,
     pos: Vec3,
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
@@ -1637,19 +1659,24 @@ fn play_models_at(
     let rows = visuals
         .model_attachments(kit.id)
         .iter()
-        .map(|a| (a.effect, Some(*a)));
-    for (effect, attach) in slots.map(|e| (e, None)).chain(rows) {
-        if let Some(path) = visuals.effect_path(effect) {
-            bursts.write(crate::entities::dest_fx::GroundBurst {
-                path: path.to_string(),
-                pos,
-                attach,
-                scale: point_scale(visuals, effect),
-                turn: Quat::IDENTITY,
-                held_by: None,
-                ride,
-            });
-        }
+        .map(|a| (0, a.effect, Some(*a)));
+    let models: Vec<_> = slots
+        .map(|(tag, e)| (tag, e, None))
+        .chain(rows)
+        .filter_map(|(tag, e, row)| Some((tag, e, row, visuals.effect_path(e)?)))
+        .collect();
+    let first = (0..models.len()).min_by_key(|&i| effect_order(models[i].0, models[i].2.is_some()));
+    for (i, (_, effect, attach, path)) in models.into_iter().enumerate() {
+        bursts.write(crate::entities::dest_fx::GroundBurst {
+            path: path.to_string(),
+            pos,
+            attach,
+            scale: point_scale(visuals, effect),
+            turn: Quat::IDENTITY,
+            held_by: None,
+            ride,
+            voice: kit.sound.filter(|_| first == Some(i)),
+        });
     }
     if let Some(kit_sound) = kit.sound {
         // Impacts and area plays with a spell clear the loop bit (`0x7453f8`, `0x745467`).

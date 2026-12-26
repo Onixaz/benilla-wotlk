@@ -19,7 +19,7 @@ use benilla_world::dev_state::DebugState;
 
 use crate::net::ServerTime;
 
-use super::advanced::{self, Mix, Take};
+use super::advanced::{self, AdvancedSounds, Mix, Take};
 use super::math;
 use super::mixer::{self, StaticSoundData};
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -313,6 +313,9 @@ impl Bus {
     /// armor foley, and every play not routed elsewhere.
     pub(super) const DEFAULT: Bus = Bus(0);
 
+    /// Bus 3, the cinematics', which the two voice chat chimes also take (`0x4c902b`).
+    pub(super) const CINEMATIC: Bus = Bus(3);
+
     /// Bus 7, cap 1 (`0x986d74`): your character's error speech, its only tenant. The reference
     /// tries the annoyed line and then the ordinary one; this cap keeps the second from sounding
     /// over the first.
@@ -347,6 +350,14 @@ impl Bus {
     /// `CustomAttack[n]` column that replaces it and the parry or block clang. The deflect clang is
     /// a fixed kit on bus 0.
     pub(super) const MELEE_IMPACT: Bus = Bus(14);
+
+    /// The advanced sounds' ducking on this bus, none on 3 to 6 (`0x4cb287`, `0x4cb2a3`).
+    fn duck(self, advanced: &AdvancedSounds, category: SoundCategory, own: Option<Take>) -> f32 {
+        if (3..7).contains(&self.0) {
+            return 1.0;
+        }
+        advanced.duck(category, own.map(|t| t.id))
+    }
 
     /// The bus of a terrain footstep: your own character's or another unit's (`0x4cee50`).
     pub(super) const fn step(own: bool) -> Bus {
@@ -613,7 +624,7 @@ pub(super) struct PlayExtras {
     pub(super) facing: Vec3,
     /// Play beside a sound of the same advanced row, the caller's distance check at 0 (`0x4cb5d2`).
     pub(super) stacks: bool,
-    /// End after one take whatever the advanced row's usage.
+    /// End after one take whatever the advanced row's usage, for a loop nothing would end.
     pub(super) one_take: bool,
     /// The advanced sound's own play ([`super::advanced`]), which goes to a channel.
     pub(super) take: Option<Take>,
@@ -776,7 +787,11 @@ pub(super) fn play_kit_ext(
             pos,
             facing,
             tag,
-            follows: looping && source.is_some() && effect.is_none() && !fixed_position,
+            // 12340 attaches a spell's loop before it opens, to no effect (`0x4c5c91`), a bug.
+            follows: (looping || spell_loop.is_some())
+                && source.is_some()
+                && effect.is_none()
+                && !fixed_position,
             force_loop,
             one_take,
             stacks,
@@ -828,7 +843,7 @@ pub(super) fn play_kit_ext(
     };
 
     let mix = take.and_then(|t| out.advanced.mix(t, listener));
-    let duck = out.advanced.duck(category, take.map(|t| t.id));
+    let duck = bus.duck(&out.advanced, category, take);
     let mix = mix.unwrap_or_default();
     let atten = d_sq.map_or(1.0, |d| {
         mix.attenuated(math::fmod_rolloff(d, min_dist) * near_field(d, cutoff))
@@ -1160,6 +1175,12 @@ impl ActiveChannel {
         (self.take, self.mix, self.amp)
     }
 
+    /// Whether the channel loops its file.
+    #[cfg(test)]
+    pub(super) fn loops(&self) -> bool {
+        self.looping
+    }
+
     /// The pitch last set over the opening rate.
     #[cfg(test)]
     pub(super) fn pitch(&self) -> f32 {
@@ -1190,6 +1211,11 @@ pub(super) fn kit_looping(kits: &SoundKits, id: u32) -> bool {
         .is_some_and(|k| k.flags & sound_kit_flags::LOOPING != 0)
 }
 
+/// Whether kit `id` sounds until its owner ends it: a loop, or a row of no one-shot (`0x4c6e4e`).
+pub(super) fn kit_lasts(kits: &SoundKits, id: u32) -> bool {
+    kit_looping(kits, id) || kits.usage(id) != advanced::USAGE_ONCE
+}
+
 /// Set the fade gain of `source`'s channel on `kit_id` ([`ActiveChannel::gain`]), applied by the
 /// pump next frame. No-op if the channel is gone.
 pub(super) fn set_source_kit_gain(out: &mut SoundOutput, source: Entity, kit_id: u32, gain: f32) {
@@ -1203,14 +1229,24 @@ pub(super) fn set_source_kit_gain(out: &mut SoundOutput, source: Entity, kit_id:
 /// The fade a spell effect's loop stops with, 0.15 s (`0x9f23d4`, `0x6f885d`).
 const SPELL_LOOP_FADE_MS: u64 = 150;
 
-/// Stop the loops of `source`'s spell effects that `ends` picks, each effect its own sound.
+/// End the picked effects' sounds: a loop stops (`0x6f885d`), another rings out (`0x6f8868`).
 pub(super) fn stop_spell_loops(
     out: &mut SoundOutput,
     source: Entity,
     ends: impl Fn(SpellLoop) -> bool,
 ) {
-    stop_where(out, SPELL_LOOP_FADE_MS, |t| {
-        t.source == Some(source) && t.spell_loop.is_some_and(&ends)
+    let ends = |t: &Tag| t.source == Some(source) && t.spell_loop.is_some_and(&ends);
+    out.advanced.remove(|s| ends(&s.tag));
+    out.channels.retain_mut(|c| {
+        if !ends(&c.tag()) {
+            return true;
+        }
+        if c.looping {
+            c.handle.stop(mixer::fade(SPELL_LOOP_FADE_MS));
+        } else {
+            c.detach();
+        }
+        !c.looping
     });
 }
 
@@ -1222,7 +1258,7 @@ pub(super) fn stop_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32
 }
 
 /// Stop every kit channel, the sound-system restart's stop-all (`0x87ded0`). The advanced sounds
-/// stay and lose their ducking (`0x4c830d`, `0x4ca4e0`).
+/// stay and lose their ducking (`0x4c8467` -> `0x4ca4e0`).
 pub(super) fn stop_all(out: &mut SoundOutput) {
     out.advanced.clear_ducking();
     for mut c in out.channels.drain(..) {
@@ -1545,7 +1581,7 @@ pub(super) fn pump_channels(
             }
             ch.mix = mix;
         }
-        let duck = advanced.duck(ch.category, ch.take.map(|t| t.id));
+        let duck = ch.bus.duck(advanced, ch.category, ch.take);
         let faded = ch.mix.volume * duck * ch.gain * ch.fade.map_or(1.0, |f| f.level());
         // A tracked loop follows its unit; a despawned source keeps its last position until the
         // despawn reaper stops the channel.
@@ -2159,6 +2195,40 @@ mod tests {
         assert!(!loops(false, true, LOOPING));
         assert!(loops(true, false, 0));
         assert!(!loops(false, false, 0));
+    }
+
+    /// The cinematics' bus is not ducked, the effects' and an error speech's are (`0x4cb287`).
+    #[test]
+    fn a_ducking_sound_spares_the_cinematics_bus() {
+        use super::super::test_rig::{kit, Rig};
+        let ducker = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            usage: advanced::USAGE_ONCE,
+            duck: [0.25, 1.0, 1.0],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([ducker, kit(2, 50.0), kit(3, 50.0), kit(4, 50.0)], [row]);
+        rig.play(1, None, Default::default());
+        rig.frame(0.1);
+        let level = |rig: &mut Rig, id| {
+            let mut of = rig.out().channels.iter().filter(|c| c.kit == id);
+            of.next().expect("it plays").amp
+        };
+        for (id, bus, left) in [
+            (2, Bus::CINEMATIC, 1.0),
+            (3, Bus::DEFAULT, 0.25),
+            (4, Bus::ERROR_SPEECH, 0.25),
+        ] {
+            let extras = PlayExtras { bus, ..default() };
+            rig.play(id, None, extras);
+            assert_eq!(level(&mut rig, id), left, "{id} opens");
+        }
+        rig.frame(0.1);
+        assert_eq!([2, 3, 4].map(|id| level(&mut rig, id)), [1.0, 0.25, 0.25]);
     }
 
     /// A kit with flag 0x20 is still capped at one; the looser cap does not loosen it.

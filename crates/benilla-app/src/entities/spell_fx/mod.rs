@@ -683,6 +683,27 @@ impl FxAttached {
         }
     }
 
+    /// The `(effect, tag)` models of `spell_id`'s kit `kit_id`, played once.
+    #[cfg(test)]
+    pub(crate) fn played_once_for_tests(spell_id: u32, kit_id: u32, models: &[(u32, u16)]) -> Self {
+        let of = |&(effect, tag): &(u32, u16)| {
+            let mut one = Self::holding_for_tests(spell_id, None).instances;
+            let i = one.remove(0);
+            FxInstance {
+                persistent: false,
+                stage: FxStage::OneShot,
+                precast: None,
+                tag,
+                effect,
+                kit_id,
+                ..i
+            }
+        };
+        Self {
+            instances: models.iter().map(of).collect(),
+        }
+    }
+
     /// The test hold re-keyed to a cast count and a stamp.
     #[cfg(test)]
     pub(super) fn keyed_for_tests(mut self, cast_count: u8, seq: u64) -> Self {
@@ -711,6 +732,26 @@ impl FxAttached {
             .iter()
             .filter(|i| !i.decaying && i.class != FxClass::AuraState)
             .filter_map(|i| i.kit_anim)
+    }
+
+    /// The effect that carries the sound of the spell's kit just played once, the first made.
+    pub(crate) fn voice_of(&self, spell_id: u32, kit_id: u32) -> Option<(u32, u16)> {
+        let played = |i: &&FxInstance| {
+            i.spell_id == spell_id && i.kit_id == kit_id && !i.persistent && !i.decaying
+        };
+        let order = |i: &&FxInstance| crate::creature_anim::effect_order(i.tag, i.attach.is_some());
+        let first = self.instances.iter().filter(played).min_by_key(order)?;
+        Some((first.effect, first.tag))
+    }
+
+    /// Whether the spell's kit still has the `carrier` [`Self::voice_of`] named.
+    pub(crate) fn has(&self, spell_id: u32, kit_id: u32, carrier: (u32, u16)) -> bool {
+        self.instances.iter().any(|i| {
+            i.spell_id == spell_id
+                && i.kit_id == kit_id
+                && !i.persistent
+                && (i.effect, i.tag) == carrier
+        })
     }
 }
 

@@ -1479,17 +1479,18 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
         server_time: 0,
     });
     app.update();
+    // The world effect is made ahead of the base one, so it carries the sound (`0x745230`).
     let bursts: Vec<_> = app
         .world_mut()
         .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
         .drain()
-        .map(|b| (b.path, b.pos))
+        .map(|b| (b.path, b.pos, b.voice))
         .collect();
     assert_eq!(
         bursts,
         [
-            ("Spells\\Flamestrike_Impact_Base.mdx".to_string(), at),
-            ("Spells\\Blizzard_Spawn.mdx".to_string(), at),
+            ("Spells\\Flamestrike_Impact_Base.mdx".to_string(), at, None),
+            ("Spells\\Blizzard_Spawn.mdx".to_string(), at, Some(SPARK)),
         ]
     );
     let sounds: Vec<_> = app

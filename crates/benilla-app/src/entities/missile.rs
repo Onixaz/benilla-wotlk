@@ -1064,6 +1064,7 @@ fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
         turn: Quat::from_rotation_y(turn.to_euler(EulerRot::YXZ).0),
         held_by: None,
         ride: None,
+        voice: None,
     });
 }
 

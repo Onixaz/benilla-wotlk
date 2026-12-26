@@ -2,19 +2,22 @@
 //! column 15) played at the casting unit, split as the reference's looping test splits it. A plain
 //! kit is a positioned one-shot; a looping kit (Fireball's buildup 702, Arcane Missiles' hum 3136)
 //! is a channel tracked to the caster and owned by the spell effect that plays it, as the effect
-//! holds its sound (`effect+0x34`), and stops when that effect ends (`0x6f87c0`).
+//! holds its sound (`effect+0x34`), and stops when that effect ends (`0x6f87c0`). A kit whose
+//! advanced row is no one-shot is its effect's too, one played once ending with its model.
 
 use bevy::prelude::*;
 
 use crate::creature_anim::{KitEffectClear, LoopHold, SpellKitSound, UnitEffectClear};
+use crate::entities::dest_fx::BurstVoice;
+use crate::entities::spell_fx::FxAttached;
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    kit_looping, play_kit_ext, stop_spell_loops, KitRef, PlayExtras, SoundCategory, SoundKits,
-    SpellLoop,
+    any_sound, kit_lasts, play_kit_ext, stop_spell_loops, KitRef, PlayExtras, SoundCategory,
+    SoundKits, SpellLoop,
 };
-use super::{AudioListener, SoundConfig, SoundOutput};
+use super::{advanced, AudioListener, SoundConfig, SoundOutput};
 
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn route_spell_kit_sounds(
@@ -28,12 +31,21 @@ fn route_spell_kit_sounds(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
+    effects: Query<&FxAttached>,
+    bursts: Query<(Entity, &BurstVoice)>,
+    mut ended_bursts: RemovedComponents<BurstVoice>,
 ) {
+    for model in ended_bursts.read() {
+        stop_spell_loops(&mut out, model, |_| true);
+    }
+    end_one_shots(&mut out, &effects);
     if !events.is_empty() {
         if let (Some(mut kits), Some(assets)) = (kits, assets) {
             route_kit_events(
                 &mut events,
                 &transforms,
+                &effects,
+                &bursts,
                 &mut kits,
                 &assets,
                 &mut out,
@@ -48,6 +60,22 @@ fn route_spell_kit_sounds(
     }
     for c in list_clears.read() {
         end_unit_loops(&mut out, c, spells.as_deref());
+    }
+}
+
+/// End the advanced sounds of the kits played once whose carrying model is gone (`0x6f8843`).
+fn end_one_shots(out: &mut SoundOutput, effects: &Query<&FxAttached>) {
+    let ended = |s: &advanced::AdvancedSound| {
+        let (unit, l) = (s.tag.source?, s.tag.spell_loop?);
+        let LoopHold::OneShot(Some(carrier)) = l.hold else {
+            return None;
+        };
+        let live = effects.get(unit);
+        let live = live.is_ok_and(|e| e.has(l.spell_id, l.kit_id, carrier));
+        (!live).then_some((unit, l))
+    };
+    while let Some((unit, l)) = out.advanced.sounds().iter().find_map(ended) {
+        stop_spell_loops(out, unit, |o| o == l);
     }
 }
 
@@ -79,9 +107,10 @@ fn end_loops(out: &mut SoundOutput, end: SpellKitSound) {
         SpellKitSound::EndPrecast { entity, spell_id } => stop_spell_loops(out, entity, |l| {
             l.hold == LoopHold::Precast && spell_id.is_none_or(|id| id == l.spell_id)
         }),
-        SpellKitSound::EndSpell { entity, spell_id } => {
-            stop_spell_loops(out, entity, |l| l.spell_id == spell_id);
-        }
+        // `0x743b7a`
+        SpellKitSound::EndSpell { entity, spell_id } => stop_spell_loops(out, entity, |l| {
+            l.spell_id == spell_id && !matches!(l.hold, LoopHold::OneShot(_))
+        }),
         SpellKitSound::EndKit { entity, kit_id } => {
             stop_spell_loops(out, entity, |l| l.kit_id == kit_id);
         }
@@ -89,9 +118,9 @@ fn end_loops(out: &mut SoundOutput, end: SpellKitSound) {
     }
 }
 
-/// How a kit's sound at a point plays: a held looping one as its effect's own, any other once.
-fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, looping: bool) -> PlayExtras {
-    let owner = hold.filter(|_| looping);
+/// How a kit's sound at a point plays: a held one that `lasts` as its effect's own, any other once.
+fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, lasts: bool) -> PlayExtras {
+    let owner = hold.filter(|_| lasts);
     PlayExtras {
         source: owner.map(|(entity, ..)| entity),
         spell_loop: owner.map(|(_, spell_id, kit_id, hold)| SpellLoop {
@@ -111,6 +140,8 @@ fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, looping: bool) -> Play
 fn route_kit_events(
     events: &mut MessageReader<SpellKitSound>,
     transforms: &Query<&Transform, Without<Camera3d>>,
+    effects: &Query<&FxAttached>,
+    bursts: &Query<(Entity, &BurstVoice)>,
     kits: &mut SoundKits,
     assets: &WorldAssets,
     out: &mut SoundOutput,
@@ -130,17 +161,27 @@ fn route_kit_events(
                 kit_id,
                 hold,
             } => {
-                let spell_loop =
-                    hold.filter(|_| kit_looping(kits, kit_sound))
-                        .map(|hold| SpellLoop {
-                            spell_id,
-                            kit_id,
-                            hold,
-                        });
+                // A play that drops the loop flag (`0x7453f2`) keeps its row's usage (`0x4c6e4e`).
+                let hold = match hold {
+                    Some(hold) => kit_lasts(kits, kit_sound).then_some(hold),
+                    None => (kits.usage(kit_sound) != advanced::USAGE_ONCE).then(|| {
+                        let on = effects.get(entity).ok();
+                        LoopHold::OneShot(on.and_then(|e| e.voice_of(spell_id, kit_id)))
+                    }),
+                };
+                let spell_loop = hold.map(|hold| SpellLoop {
+                    spell_id,
+                    kit_id,
+                    hold,
+                });
                 if played_now.contains(&(entity, kit_sound, spell_loop)) {
                     continue;
                 }
                 played_now.push((entity, kit_sound, spell_loop));
+                if let Some(LoopHold::OneShot(Some(_))) = hold {
+                    // The model took the place of the last play's, which ended (`0x6f87c0`).
+                    stop_spell_loops(out, entity, |l| Some(l) == spell_loop);
+                }
                 let pos = transforms.get(entity).map(|t| t.translation).ok();
                 let looping = spell_loop.is_some();
                 // The line a headless probe greps to prove a spell's sound fired.
@@ -158,8 +199,6 @@ fn route_kit_events(
                         // A one-shot is no effect's to stop (`0x6f8868`).
                         source: spell_loop.map(|_| entity),
                         once: !looping,
-                        // An advanced loop ends with its effect (`0x4c7440`).
-                        one_take: !looping,
                         spell_loop,
                         ..default()
                     },
@@ -172,7 +211,18 @@ fn route_kit_events(
                 kit_sound,
                 hold,
             } => {
-                let extras = point_play(hold, kit_looping(kits, kit_sound));
+                // A kit played once sounds for the model that carries it, with none for one take.
+                let carried = || {
+                    let sounds = |v: &BurstVoice| v.kit_sound == kit_sound && v.at == pos;
+                    let taken = |e| any_sound(out, |t| t.source == Some(e));
+                    let mut models = bursts.iter().filter(|(_, v)| sounds(v)).map(|(e, _)| e);
+                    let model = models.find(|&e| !taken(e))?;
+                    Some((model, 0, 0, LoopHold::OneShot(None)))
+                };
+                let lasts = kit_lasts(kits, kit_sound);
+                let advanced = kits.usage(kit_sound) != advanced::USAGE_ONCE;
+                let hold = hold.or_else(|| carried().filter(|_| advanced));
+                let extras = point_play(hold, lasts);
                 debug!("spell kit sound {kit_sound} at {pos:?}");
                 if let Err(e) = play_kit_ext(
                     kits,
@@ -284,7 +334,7 @@ impl LoopRig {
 mod tests {
     use super::*;
     use crate::creature_anim::EffectListClear;
-    use crate::sound::kit::loops;
+    use crate::sound::kit::{kit_looping, loops};
 
     /// The shipped impact-area kits that name a looping sound, which must not loop.
     #[test]
@@ -301,8 +351,8 @@ mod tests {
         assert_eq!(count, 4);
     }
 
-    /// An impact at a point clears the loop bit (`0x7453f8`); a flight's targeting kit keeps it, as its
-    /// effect's sound (`0x745454`).
+    /// An impact at a point no model carries clears the loop bit (`0x7453f8`); a flight's targeting
+    /// kit keeps it, as its effect's sound (`0x745454`).
     #[test]
     fn point_impact_plays_a_looping_row_once() {
         let impact = point_play(None, true);
@@ -460,5 +510,124 @@ mod tests {
         route(&mut rig, end(1));
         assert!(rig.out().channels.is_empty());
         assert!(rig.out().advanced.sounds().is_empty());
+    }
+
+    /// The router over kit `HUM`, whose advanced row has `usage` and whose flags name no loop.
+    fn advanced_rig(usage: i32) -> crate::sound::test_rig::Rig {
+        use crate::sound::test_rig::{kit, Rig};
+        let hum = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..kit(HUM, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            usage,
+            duck: [1.0; 3],
+            interval: [100, 100],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([hum], [row]);
+        rig.world.init_resource::<Messages<SpellKitSound>>();
+        rig.world.init_resource::<Messages<UnitEffectClear>>();
+        rig.world.init_resource::<Messages<KitEffectClear>>();
+        rig
+    }
+
+    /// Route `msgs` and run `secs` on; whether the sound is listed and how many channels it has.
+    fn route(
+        rig: &mut crate::sound::test_rig::Rig,
+        msgs: impl IntoIterator<Item = SpellKitSound>,
+        secs: f32,
+    ) -> (usize, usize) {
+        rig.world.write_message_batch(msgs);
+        rig.world
+            .run_system_cached(route_spell_kit_sounds)
+            .expect("the router");
+        rig.frames((secs / 0.1).round() as usize, 0.1);
+        (rig.out().advanced.sounds().len(), rig.out().channels.len())
+    }
+
+    /// A state kit's advanced sound loops by its row alone and follows its unit (`0x4c6e4e`).
+    #[test]
+    fn an_effects_advanced_loop_needs_no_loop_flag() {
+        let mut rig = advanced_rig(advanced::USAGE_LOOP);
+        let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let state = play(unit, 1, LoopHold::State);
+        assert_eq!(route(&mut rig, [state], 4.0), (1, 1));
+        rig.world.get_mut::<Transform>(unit).unwrap().translation.x = 9.0;
+        rig.frame(0.1);
+        assert_eq!(rig.out().advanced.sounds()[0].pos.x, 9.0);
+        let end = SpellKitSound::EndSpell {
+            entity: unit,
+            spell_id: 1,
+        };
+        assert_eq!(route(&mut rig, [end], 0.0), (0, 0));
+    }
+
+    /// The end of an effect whose sound does not loop lets it ring out (`0x6f8868`).
+    #[test]
+    fn a_repeating_sound_rings_out_at_its_effects_end() {
+        let mut rig = advanced_rig(advanced::USAGE_REPEAT);
+        let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let state = play(unit, 1, LoopHold::State);
+        assert_eq!(route(&mut rig, [state], 0.4), (1, 1));
+        let end = SpellKitSound::EndSpell {
+            entity: unit,
+            spell_id: 1,
+        };
+        assert_eq!(route(&mut rig, [end], 0.3), (0, 1));
+        assert_eq!(route(&mut rig, [], 2.0), (0, 0));
+    }
+
+    /// An area kit's advanced loop stops with the model that carries it (`0x6f8843`, `0x6f885d`).
+    #[test]
+    fn an_area_kits_advanced_loop_ends_with_its_model() {
+        let mut rig = advanced_rig(advanced::USAGE_LOOP);
+        let at = Vec3::new(5.0, 0.0, 0.0);
+        let ring = SpellKitSound::PlayAt {
+            pos: at,
+            kit_sound: HUM,
+            hold: None,
+        };
+        let voice = BurstVoice { kit_sound: HUM, at };
+        let model = rig.world.spawn(voice).id();
+        assert_eq!(route(&mut rig, [ring], 3.0), (1, 1));
+        rig.world.despawn(model);
+        assert_eq!(route(&mut rig, [], 0.0), (0, 0));
+        assert_eq!(route(&mut rig, [ring], 3.0), (0, 0));
+    }
+
+    /// A cast kit's advanced loop ends with the first model made, not the spell's clear (`0x743b7a`).
+    #[test]
+    fn a_cast_kits_advanced_loop_ends_with_its_model() {
+        const HAND: (u32, u16) = (70, 0x15);
+        const HEAD: (u32, u16) = (71, 0x14);
+        let mut rig = advanced_rig(advanced::USAGE_LOOP);
+        let effects = |models: &[_]| FxAttached::played_once_for_tests(1, 5, models);
+        let place = Transform::from_xyz(5.0, 0.0, 0.0);
+        let unit = rig.world.spawn((place, effects(&[HAND, HEAD]))).id();
+        let cast = SpellKitSound::Play {
+            entity: unit,
+            kit_sound: HUM,
+            spell_id: 1,
+            kit_id: 5,
+            hold: None,
+        };
+        let clear = SpellKitSound::EndSpell {
+            entity: unit,
+            spell_id: 1,
+        };
+        assert_eq!(route(&mut rig, [cast], 3.0), (1, 1));
+        assert_eq!(route(&mut rig, [clear], 1.0), (1, 1));
+        assert_eq!(route(&mut rig, [cast], 1.0), (1, 1));
+        rig.world.entity_mut(unit).insert(effects(&[HAND]));
+        assert_eq!(route(&mut rig, [], 0.0), (0, 0));
+        rig.world.entity_mut(unit).remove::<FxAttached>();
+        assert_eq!(route(&mut rig, [cast], 3.0), (1, 1), "no model carries it");
+        let gone = SpellKitSound::EndKit {
+            entity: unit,
+            kit_id: 5,
+        };
+        assert_eq!(route(&mut rig, [gone], 0.0), (0, 0));
     }
 }

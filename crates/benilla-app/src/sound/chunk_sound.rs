@@ -1,6 +1,6 @@
 //! The sounds the map places in its chunks (`0x7c6060`): each plays from the load of its tile to
-//! the unload (`0x7c3370`), at its place, facing its own way. Its kit says whether it loops; most
-//! name an advanced row ([`super::advanced`]).
+//! the unload (`0x7c3370`), at its place, facing its own way. A plain
+//! kit loops whatever its flags (`0x7c6114`); one with a row plays by it ([`super::advanced`]).
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -57,8 +57,9 @@ impl ChunkSounds<'_, '_> {
                     index,
                     emitter,
                 };
-                if kit.advanced_id != 0 || kit.flags & sound_kit_flags::LOOPING == 0 {
-                    start(out, player, &new);
+                // The forced loop is the plain play's alone (`0x4c6dcc`, `0x4c6e4e`).
+                if kit.advanced_id != 0 {
+                    start(out, player, &new, false);
                     continue;
                 }
                 let single = kit.flags & sound_kit_flags::NO_DUPLICATES != 0;
@@ -71,17 +72,18 @@ impl ChunkSounds<'_, '_> {
             let own = (Some(l.tile), Latch::Chunk(l.index));
             let mut live = out.channels.iter().map(|c| c.tag());
             if !live.any(|t| (t.source, t.latch) == own) {
-                start(out, player, l);
+                start(out, player, l, true);
             }
         }
     }
 }
 
-fn start(out: &mut SoundOutput, player: &mut Player, l: &Loop) {
+fn start(out: &mut SoundOutput, player: &mut Player, l: &Loop, force_loop: bool) {
     let extras = PlayExtras {
         source: Some(l.tile),
         latch: Latch::Chunk(l.index),
         fixed_position: true,
+        force_loop,
         facing: wow_to_bevy(l.emitter.direction),
         ..default()
     };
@@ -149,7 +151,7 @@ mod tests {
         kits
     }
 
-    /// A tile's sounds start with it, a one-shot once; its unload fades the loops out.
+    /// A tile's sounds loop while it is loaded, a plain kit without the flag too (`0x7c6114`).
     #[test]
     fn a_tiles_sounds_play_while_it_is_loaded() {
         let mut rig = rig();
@@ -158,9 +160,10 @@ mod tests {
         for _ in 0..4 {
             frame(&mut rig, 0.5);
         }
-        assert_eq!(frame(&mut rig, 0.1), [1, 2]);
+        assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
+        assert!(rig.out().channels.iter().all(|c| c.loops()));
         rig.world.despawn(tile);
-        assert_eq!(frame(&mut rig, 0.1), [1, 2], "they fade");
+        assert_eq!(frame(&mut rig, 0.1), [1, 2, 3], "they fade");
         for _ in 0..3 {
             frame(&mut rig, 0.3);
         }
@@ -175,11 +178,37 @@ mod tests {
         tile(&mut rig, 80.0);
         assert!(frame(&mut rig, 0.1).is_empty());
         rig.listen_at(wow_to_bevy([60.0, 0.0, 0.0]));
-        assert_eq!(frame(&mut rig, 0.1), [1, 2]);
+        assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
         rig.listen_at(Vec3::ZERO);
         assert!(frame(&mut rig, 0.1).is_empty());
         rig.listen_at(wow_to_bevy([60.0, 0.0, 0.0]));
-        assert_eq!(frame(&mut rig, 0.1), [1, 2]);
+        assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
+    }
+
+    /// The forced loop does not reach a kit with an advanced row (`0x4c6e4e`).
+    #[test]
+    fn a_tiles_advanced_sound_keeps_its_rows_usage() {
+        let row = SoundAdvancedRow {
+            id: 1,
+            usage: super::super::advanced::USAGE_ONCE,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let once = SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let mut rig = Rig::with([once, kit(3, 50.0)], [row]);
+        rig.world.init_resource::<AmbientEmitterPool>();
+        let emitter = |kit| SoundEmitter {
+            kit,
+            position: [5.0, 0.0, 0.0],
+            direction: [0.0, 1.0, 0.0],
+        };
+        rig.world.spawn(TileSounds([1, 3].map(emitter).to_vec()));
+        assert_eq!(frame(&mut rig, 0.1), [1, 3]);
+        (0..4).for_each(|_| drop(frame(&mut rig, 0.5)));
+        assert_eq!(frame(&mut rig, 0.1), [3]);
     }
 
     /// A tile that loads under the loading screen sounds once it is gone.

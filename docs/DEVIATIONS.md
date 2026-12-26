@@ -652,6 +652,14 @@ means and records the difference here.
   arm of a dead unit, which stops it (`0x7468ef`), so every other change silences a living one.
 - **benilla:** leaves a playing loop alone.
 
+### Spell effects: an advanced loop does not follow its unit
+
+- **12340:** A spell effect attaches its kit's sound to its unit right after the play (`0x6f7fb6`),
+  and the attach returns when the sound has no open channel (`0x4c5c91`). A loop with a
+  `SoundEntriesAdvanced` row opens only at the next sound update, so it is never attached: it stays
+  where it began while its unit walks away, where a plain loop goes along.
+- **benilla:** moves the loop with its unit, a plain one's way.
+
 ### Terrain shadow query: a reduced bitmap's row stride
 
 - **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the
