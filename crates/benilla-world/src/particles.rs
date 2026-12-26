@@ -489,6 +489,16 @@ impl ParticleEmitter {
         self.on_owner_loss = OwnerLoss::Drain;
     }
 
+    /// Switch to [`OwnerLoss::Free`]: the effect is released, so its particles go with it.
+    pub fn free_on_owner_loss(&mut self) {
+        self.on_owner_loss = OwnerLoss::Free;
+    }
+
+    /// Whether losing its owner leaves its live particles to finish ([`OwnerLoss::Drain`]).
+    pub fn drains_on_owner_loss(&self) -> bool {
+        self.on_owner_loss == OwnerLoss::Drain
+    }
+
     /// The cloud's live world anchor, the census probe's distance subject.
     pub fn anchor_world(&self) -> Vec3 {
         self.anchor_pos
@@ -869,8 +879,9 @@ pub enum EmitClock {
     /// The loader-idle slot on the spawn-age clock: a placed doodad, a booth, a lane with no rig.
     #[default]
     Pinned,
-    /// A spell effect's armed slot (`None` is the idle) on the spawn-age clock: the instance is
-    /// fresh per play, so its global-sequence loops open at phase 0 with it.
+    /// The opening slot (`None` is the idle) of a spell effect that arms no player, on the
+    /// spawn-age clock: the instance is fresh per play, so its global-sequence loops open at phase
+    /// 0 with it.
     Effect(Option<usize>),
     /// A live `AnimationPlayer` picks the slot and clip time each frame, as the reference's animate
     /// kernel samples the current sequence.

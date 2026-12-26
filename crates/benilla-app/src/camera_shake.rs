@@ -604,7 +604,10 @@ mod tests {
         let mut world = crate::footfall::tests::stage();
         world.init_resource::<Messages<AnimSoundEvent>>();
         world.init_resource::<Time>();
-        world.insert_resource(crate::footfall::FootfallSwitches { prints: false });
+        world.insert_resource(crate::footfall::FootfallSwitches {
+            prints: false,
+            sprays: false,
+        });
         world.insert_resource(Shakes(spell_catalog()));
         world.insert_resource(Creatures::from_catalog(
             benilla_formats::CreatureCatalog::from_footfalls([(1, 0, -1, 4)]),

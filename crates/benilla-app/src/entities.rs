@@ -112,6 +112,7 @@ use spell_fx::{attach_spell_fx, resolve_spell_fx};
 
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
+pub(crate) mod effect_size;
 use dest_fx::{
     arm_ground_effects, attach_ground_fx_models, record_spells_in_transit, spawn_ground_bursts,
     tick_shard_emitters, SpellsInTransit,
@@ -287,6 +288,34 @@ impl Creatures {
         self.catalog.missile_collision(display_id)
     }
 
+    /// Displays with a loaded model of the given header box.
+    #[cfg(test)]
+    pub(crate) fn sized_for_tests(
+        catalog: CreatureCatalog,
+        boxes: impl IntoIterator<Item = (u32, [Vec3; 2])>,
+    ) -> Self {
+        let models = boxes
+            .into_iter()
+            .map(|(id, bbox_local)| {
+                let model = DisplayModel {
+                    bbox_local,
+                    ..display::empty_display()
+                };
+                (id, model)
+            })
+            .collect();
+        Self { catalog, models }
+    }
+
+    /// A display's model header box, `[min, max]` in Bevy model space, once its model has loaded
+    /// and its parts are built; `None` before.
+    pub(crate) fn loaded_box(&self, display_id: u32) -> Option<[Vec3; 2]> {
+        self.models
+            .get(&display_id)
+            .filter(|dm| dm.parts.is_some())
+            .map(|dm| dm.bbox_local)
+    }
+
     /// Whether a display id has a model row behind it (`CreatureDisplayInfo` →
     /// `CreatureModelData`), the chain the reference walks after the race row's id.
     pub(crate) fn resolves_model(&self, display_id: u32) -> bool {
@@ -341,6 +370,11 @@ impl Creatures {
     /// Whether a unit of this display leaves footprints at all.
     pub(crate) fn may_leave_footprints(&self, display_id: u32) -> bool {
         self.catalog.may_leave_footprints(display_id)
+    }
+
+    /// Whether a unit of this display's steps spray and splash at all.
+    pub(crate) fn may_spray(&self, display_id: u32) -> bool {
+        self.catalog.may_spray(display_id)
     }
 
     /// Whether a mount of this display jumps standing still.
@@ -589,6 +623,12 @@ pub(crate) struct Arrival(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
 
+/// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is given no
+/// liquid row's flags (`0x7a1c44`): its template's `type_flags` had `0x400000` as it was created
+/// (`0x743853`). It still finds the liquid itself.
+#[derive(Component)]
+pub(crate) struct NoLiquidFlags;
+
 /// A body showing the stalker model, the map entity flag `0x4000`: while no other model hangs on it
 /// the sort table leaves it out (`0x792e6e`, `0x792e79`), and the sorted-models pass stops one left
 /// out, bare or not (`0x7934d8` -> `0x79354d`).
@@ -674,8 +714,8 @@ pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut links: ResMut<Map
     links.created.push(ev.entity);
 }
 
-/// Stamp each net entity's [`Arrival`], [`MapLinkOrder`] and [`NoBlobShadow`] the frame it streams
-/// in, the link order in the order the entities were created.
+/// Stamp each net entity's [`Arrival`], [`MapLinkOrder`], [`NoBlobShadow`] and [`NoLiquidFlags`]
+/// the frame it streams in, the link order in the order the entities were created.
 pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
@@ -710,6 +750,9 @@ pub(crate) fn stamp_arrivals(
             // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
             if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {
                 commands.entity(entity).try_insert(NoBlobShadow);
+            }
+            if type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0 {
+                commands.entity(entity).try_insert(NoLiquidFlags);
             }
         }
         links.created = created;
@@ -2151,6 +2194,10 @@ mod world_unit_tests {
         assert_eq!(order(&app, plain), Some(1), "no record: tail-linked");
         assert_eq!(order(&app, head), Some(-1), "the flagged unit head-links");
         assert_eq!(order(&app, clear), Some(2), "the bit clear: tail-linked");
+        // The same create flag withholds the liquid's row flags (`0x781ac6`, `0x7a1c44`).
+        for (unit, want) in [(plain, false), (head, true), (clear, false)] {
+            assert_eq!(app.world().get::<NoLiquidFlags>(unit).is_some(), want);
+        }
     }
 }
 

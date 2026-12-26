@@ -390,6 +390,9 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     // world's enable word), which gates a step's print and nothing else of it (`0x723b02`). The
     // knob is `crate::footfall::FootfallSwitches::prints`.
     same("showfootprints", "1"),
+    // `showfootprintparticles` ("1", registered at `0x71534b`, no callback), which gates a step's
+    // spray and splash (`0x723bd7`). The knob is `crate::footfall::FootfallSwitches::sprays`.
+    same("showfootprintparticles", "1"),
     // `textureFilteringMode` (`0x4047e0`, "1", callback `0x4023c0`: refused outside [0, 5]), read
     // once at engine start into the filter and the anisotropy (`0xab6128`, `0xab6140`). The
     // first-run pass writes "1" from the hardware row's trilinear bit, which every fallback row
