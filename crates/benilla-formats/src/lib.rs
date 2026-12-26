@@ -436,6 +436,10 @@ mod area_poi;
 pub use area_poi::{load_area_poi_catalog, AreaPoi, AreaPoiCatalog};
 mod world_state_ui;
 pub use world_state_ui::{load_world_state_ui_catalog, WorldStateUiCatalog, WorldStateUiRow};
+mod world_state_zone_sounds;
+pub use world_state_zone_sounds::{
+    load_world_state_zone_sounds, WorldStateZoneSoundRow, WorldStateZoneSoundsCatalog,
+};
 mod area_table;
 pub use area_table::{load_area_table_catalog, AreaTableCatalog, AreaTableRow};
 mod chat_channels;

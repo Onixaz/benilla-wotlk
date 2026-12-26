@@ -1,10 +1,19 @@
-use crate::{
-	Decibels, StartTime, Tween, Value, info::Info, parameter::Parameter, sound::PlaybackState,
-};
+use crate::{StartTime, Tween, Value, info::Info, parameter::Parameter, sound::PlaybackState};
+
+/// A playback fade's level: a linear amplitude, 1 at full.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FadeLevel(f32);
+
+impl FadeLevel {
+	pub fn as_amplitude(self) -> f32 {
+		self.0
+	}
+}
 
 pub(crate) struct PlaybackStateManager {
 	state: State,
-	volume_fade: Parameter<Decibels>,
+	/// The fade's level, linear in amplitude from 0 to 1.
+	volume_fade: Parameter<f64>,
 }
 
 impl PlaybackStateManager {
@@ -13,19 +22,24 @@ impl PlaybackStateManager {
 			state: State::Playing,
 			volume_fade: fade_in_tween
 				.map(|tween| {
-					let mut parameter =
-						Parameter::new(Value::Fixed(Decibels::SILENCE), Decibels::SILENCE);
-					parameter.set(Value::Fixed(Decibels::IDENTITY), tween);
+					let mut parameter = Parameter::new(Value::Fixed(0.0), 0.0);
+					parameter.set(Value::Fixed(1.0), tween);
 					parameter
 				})
-				.unwrap_or_else(|| {
-					Parameter::new(Value::Fixed(Decibels::IDENTITY), Decibels::IDENTITY)
-				}),
+				.unwrap_or_else(|| Parameter::new(Value::Fixed(1.0), 1.0)),
 		}
 	}
 
-	pub fn interpolated_fade_volume(&self, amount: f64) -> Decibels {
-		self.volume_fade.interpolated_value(amount)
+	/// Fade to `level` at the tween's rate: its duration is the whole way between silence and full,
+	/// so a fade from partway takes that share of it, and one already under way keeps its course.
+	fn fade_to(&mut self, level: f64, mut tween: Tween) {
+		let way = (level - self.volume_fade.value()).abs().min(1.0);
+		tween.duration = tween.duration.mul_f64(way);
+		self.volume_fade.set(Value::Fixed(level), tween);
+	}
+
+	pub fn interpolated_fade_volume(&self, amount: f64) -> FadeLevel {
+		FadeLevel(self.volume_fade.interpolated_value(amount) as f32)
 	}
 
 	pub fn playback_state(&self) -> PlaybackState {
@@ -45,8 +59,7 @@ impl PlaybackStateManager {
 			return;
 		}
 		self.state = State::Pausing;
-		self.volume_fade
-			.set(Value::Fixed(Decibels::SILENCE), fade_out_tween);
+		self.fade_to(0.0, fade_out_tween);
 	}
 
 	pub fn resume(&mut self, start_time: StartTime, fade_in_tween: Tween) {
@@ -55,8 +68,7 @@ impl PlaybackStateManager {
 		}
 		if let StartTime::Immediate = start_time {
 			self.state = State::Resuming;
-			self.volume_fade
-				.set(Value::Fixed(Decibels::IDENTITY), fade_in_tween);
+			self.fade_to(1.0, fade_in_tween);
 		} else {
 			self.state = State::WaitingToResume {
 				start_time,
@@ -70,8 +82,7 @@ impl PlaybackStateManager {
 			return;
 		}
 		self.state = State::Stopping;
-		self.volume_fade
-			.set(Value::Fixed(Decibels::SILENCE), fade_out_tween);
+		self.fade_to(0.0, fade_out_tween);
 	}
 
 	pub fn mark_as_stopped(&mut self) {
