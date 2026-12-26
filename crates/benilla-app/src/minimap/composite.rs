@@ -237,18 +237,14 @@ pub(super) fn drive_composite(
                 rotation: Quat::from_rotation_z(-tile.rotation),
                 scale: tile.size.extend(1.0),
             };
-            // The composite draws in this paint (`0x4a8720`), after Bevy's passes: a placed tile
-            // takes its pose and bound at the sync point that lands it.
+            // The composite draws in this paint (`0x4a8720`): a tile stands as it is inserted.
             match rig.pool.get(i) {
                 Some(&e) => {
-                    commands
-                        .entity(e)
-                        .insert((
-                            Mesh2d(rig.quad.clone()),
-                            MeshMaterial2d(material),
-                            transform,
-                        ))
-                        .queue(crate::pass_now::place);
+                    commands.entity(e).insert((
+                        Mesh2d(rig.quad.clone()),
+                        MeshMaterial2d(material),
+                        transform,
+                    ));
                 }
                 None => {
                     let e = commands
@@ -258,7 +254,6 @@ pub(super) fn drive_composite(
                             transform,
                             RenderLayers::layer(MINIMAP_COMPOSITE_LAYER),
                         ))
-                        .queue(crate::pass_now::place)
                         .id();
                     rig.pool.push(e);
                 }

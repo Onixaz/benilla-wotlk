@@ -226,4 +226,20 @@ mod tests {
         assert_eq!(pos.kind, benilla_ui::messages::MsgKind::Error);
         assert_eq!(facing.kind, benilla_ui::messages::MsgKind::Error);
     }
+
+    /// The line shows inside the tick, its due time already moved on (`0xfa0` ms), so the next tick
+    /// is silent.
+    #[test]
+    fn the_line_shows_inside_the_tick() {
+        let mut rig =
+            crate::script_calls::raise_step_tests::RaiseRig::new(&["UI_ERROR_MESSAGE"], "(...)");
+        rig.lua("ERR_BADATTACKFACING = 'facing'");
+        let me = rig.me;
+        rig.world().entity_mut(me).insert(Engaged(0x9));
+        rig.world()
+            .resource_mut::<SwingRefusal>()
+            .latch(Latched::BadFacing, Duration::ZERO);
+        assert_eq!(rig.frame(show_swing_refusal), ["UI_ERROR_MESSAGE facing 1"]);
+        assert!(rig.frame(show_swing_refusal).is_empty(), "re-armed");
+    }
 }

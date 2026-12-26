@@ -25,8 +25,10 @@ use benilla_world::scene_list::{DetachedModel, SceneAnimLinked};
 use crate::portrait::StageRig;
 use benilla_world::view::WorldCamera;
 
-/// Time unset before a rig takes the marker, so a camera swing moves no entity between tables. Its
-/// pose stops at once, as 12340 unlinks a stopped model (`0x823f10`): [`RigPose::set_unlinked`].
+/// Time unset before a rig takes the marker. Its pose stops at once, as 12340 unlinks a stopped model
+/// (`0x823f10`): [`RigPose::set_unlinked`]. The marker also holds the unit's own steps, its tilt among
+/// them, which 12340 runs for every unit, drawn or not (`0x71fed0` by `0x79358a`): a performance
+/// deviation, so it waits.
 const PARK_AFTER_SECS: f32 = 0.5;
 
 /// Park or wake each rig by the scene's answer, before [`bevy::app::AnimationSystems`] so a wake
@@ -106,7 +108,7 @@ pub(super) fn gate_rig_animation(
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
     // The cull's per-model verdict (`0x823f10` at `0x793551`) chooses the animation LOD, ahead of
-    // the units' pre-animate (`0x71fa90` at `0x73dadc`) and the time advance.
+    // the units' pre-animate (`0x73dab0`) and the time advance.
     app.add_systems(
         PostUpdate,
         gate_rig_animation
@@ -595,6 +597,79 @@ mod tests {
             [2],
             "armed on the doorway's frame, its key fires the next"
         );
+    }
+
+    /// A body seeked to its clip's end, as a unit streamed in dead settles: the real advance has
+    /// finished it by the key walk, so no list entry fires the keys of its last step.
+    #[test]
+    fn a_settled_body_fires_no_end_keys_when_listed() {
+        use bevy::animation::transition::AnimationTransitions;
+        use bevy::animation::RepeatAnimation;
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let frame = |app: &mut App, millis: u64| {
+            let step = Duration::from_millis(millis);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+            let mut cursor = app
+                .world()
+                .resource::<Messages<AnimSoundEvent>>()
+                .get_cursor_current();
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            cursor.read(messages).count()
+        };
+        let place = |app: &mut App, body: Entity, at: Vec3| {
+            app.world_mut().entity_mut(body).insert((
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+            ));
+        };
+        // 50 yd: ahead the culls set it, behind nothing does.
+        let (ahead, behind) = (-Vec3::Z * 50.0, Vec3::Z * 50.0);
+        for unit in [true, false] {
+            for seen_at_spawn in [true, false] {
+                let mut app = scene_app();
+                spawn_placed_camera(&mut app);
+                frame(&mut app, 50);
+                frame(&mut app, 50);
+                let at = if seen_at_spawn { ahead } else { behind };
+                let (body, _) = spawn_rig(&mut app, at);
+                let mut entity = app.world_mut().entity_mut(body);
+                if !unit {
+                    entity.remove::<AnimDriver>();
+                    entity.insert(crate::go_anim::GoAnim::seen_in(
+                        crate::go_anim::GO_STATE_READY,
+                    ));
+                }
+                let mut anims = entity.get_mut::<ModelAnimations>().unwrap();
+                let node = anims.clips[0].node;
+                anims.clips[0].looping = false;
+                let mut key = anims.clips[0].events[0];
+                key.time = DUR - 0.05;
+                anims.clips[0].events = vec![key].into();
+                let mut player = AnimationPlayer::default();
+                let mut transitions = AnimationTransitions::new();
+                transitions
+                    .play(&mut player, node, Duration::ZERO)
+                    .set_repeat(RepeatAnimation::Never)
+                    .seek_to(DUR);
+                entity.insert((player, transitions));
+
+                assert_eq!(frame(&mut app, 50), 0, "unit={unit}: the spawn frame");
+                let player = app.world().get::<AnimationPlayer>(body).unwrap();
+                assert!(player.animation(node).unwrap().is_finished());
+                place(&mut app, body, behind);
+                frame(&mut app, 50);
+                // A longer frame, whose step reaches back past the key.
+                place(&mut app, body, ahead);
+                assert_eq!(
+                    frame(&mut app, 200),
+                    0,
+                    "unit={unit}, seen at spawn={seen_at_spawn}: listed later"
+                );
+            }
+        }
     }
 
     /// A staged rig (a booth doll, outside every world frustum) is never this gate's to park: the

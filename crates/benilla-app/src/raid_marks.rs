@@ -201,14 +201,12 @@ pub(crate) fn drive_raid_marks(
                 place.unwrap_or_default(),
                 RaidMarkBillboard,
             ))
-            // After Bevy's passes: it takes its frame itself, drawn this paint.
-            .queue(crate::pass_now::place)
             .id();
         marks.live[slot] = Some(LiveMark { marker, unit });
     }
 }
 
-/// Seats every live marker from this frame's propagated pose, in the nameplate placer's window,
+/// Seats every live marker from this frame's pose, in the nameplate placer's window,
 /// so a moving unit's mark never trails its name.
 #[allow(clippy::type_complexity)]
 fn place_raid_marks(

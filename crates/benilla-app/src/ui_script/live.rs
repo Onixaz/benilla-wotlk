@@ -155,6 +155,8 @@ pub(crate) struct LiveView<'w, 's> {
     /// The rune costs and cost modifiers the cooldown read's rune leg takes (`0x807c37`).
     rune_costs: Option<Res<'w, crate::ui_rune::RuneCosts>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    /// `predictedHealth` and `predictedPower`, the usable walk's power leg's.
+    cvars: Option<Res<'w, crate::cvars::Cvars>>,
     /// The player's book, which the book update builds (`0x53ca70`), and the rank chains.
     book: Option<Res<'w, crate::ui_spellbook::SpellBook>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
@@ -881,7 +883,7 @@ impl LiveState for LiveView<'_, '_> {
         self.notices.console_print(text);
     }
 
-    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> bool {
+    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> Option<bool> {
         let targeting = self.cast.targeting.as_deref().is_some_and(|t| t.active());
         self.cursor.write(write, targeting)
     }
@@ -4428,6 +4430,12 @@ impl UiEvents {
             }
         }
         world.resource_mut::<UiEvents>().put_back(UiEvents(kept));
+    }
+
+    /// The queue entry by entry, for a test that reads the state between two.
+    #[cfg(test)]
+    pub(crate) fn one_by_one(self) -> impl Iterator<Item = Self> {
+        self.0.into_iter().map(|e| Self(vec![e]))
     }
 
     /// The queued events as `NAME arg ...`, any other entry as `<world>`, in order.

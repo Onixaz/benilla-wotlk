@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use benilla_world::view::WorldCamera;
 
-use crate::creature_anim::{footfall_culls, move_flags, MovementState};
+use crate::creature_anim::{footfall_culls, footfall_spray_culls, move_flags, MovementState};
 use crate::net::{Embodied, ObjectStore};
 use crate::transport::TransportRider;
 
@@ -16,11 +16,16 @@ use crate::transport::TransportRider;
 pub(crate) struct FootfallSwitches {
     /// `showfootprints` (`0x723b02`): the prints alone, never the shake.
     pub(crate) prints: bool,
+    /// `showfootprintparticles` (`0x723bd7`): the spray and the splash.
+    pub(crate) sprays: bool,
 }
 
 impl Default for FootfallSwitches {
     fn default() -> Self {
-        Self { prints: true }
+        Self {
+            prints: true,
+            sprays: true,
+        }
     }
 }
 
@@ -76,6 +81,14 @@ impl Footfalls<'_, '_> {
         self.camera
             .single()
             .is_ok_and(|eye| !footfall_culls(eye.translation(), foot))
+    }
+
+    /// Whether `foot` is within the 25 yd of the camera's eye a spray and a splash show in
+    /// (`0x723ba3`).
+    pub(crate) fn near(&self, foot: Vec3) -> bool {
+        self.camera
+            .single()
+            .is_ok_and(|eye| !footfall_spray_culls(eye.translation(), foot))
     }
 
     /// Whether the unit's movement names a transport (`0x6e6f70`): the one its packets named

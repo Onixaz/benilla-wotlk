@@ -70,8 +70,8 @@ pub(crate) enum AuraEdge {
 }
 
 /// A unit's live auras by slot, and the order the aura UI lists them in. A record without an
-/// effect bit is an empty slot to every aura reader (`0x72f7a5`, `0x72c5e6`); only its spell and
-/// caster are kept, for the spell-id walks and the display-change re-add.
+/// effect bit is an empty slot to every aura reader (`0x72f7a5`, `0x72c5e6`); it is kept apart,
+/// for the spell-id walks, the display-change re-add and its own removal.
 #[derive(Component, Debug, Default, Clone, PartialEq)]
 #[require(crate::entities::mount::MountAnim)]
 #[component(storage = "SparseSet")]
@@ -87,10 +87,9 @@ pub(crate) struct UnitAuras {
     /// `ALL` packets folded in: each re-adds every live slot through the applied core
     /// (`0x72f904`, `0x72f97d`), whatever its previous state.
     all_packets: u64,
-    /// Slots holding a spell with no effect bit, with the caster guid the display-change re-add
-    /// reads (`0x728e70`, `0x724c77`): no reader of auras sees them, but the spell-id walks and
-    /// the re-add do.
-    inactive: BTreeMap<u8, (u32, u64)>,
+    /// Slots holding a spell with no effect bit: no reader of auras sees them, but the spell-id
+    /// walks, the display-change re-add (`0x728e70`, `0x724c77`) and their removal (`0x72f7c8`) do.
+    inactive: BTreeMap<u8, UnitAura>,
 }
 
 impl UnitAuras {
@@ -126,7 +125,7 @@ impl UnitAuras {
                     self.by_slot.remove(slot);
                     if let Some(r) = record.filter(|r| r.spell_id != 0) {
                         self.inactive
-                            .insert(*slot, (r.spell_id, r.caster.unwrap_or(update.unit)));
+                            .insert(*slot, UnitAura::from_record(*slot, update.unit, &r, now));
                     }
                 }
             }
@@ -148,6 +147,10 @@ impl UnitAuras {
             .filter_map(|slot| match pair(slot) {
                 (Some(old), new) if new.is_none_or(|n| n.spell_id != old.spell_id) => {
                     Some(AuraEdge::Removed(*old))
+                }
+                // An inactive slot left holding no spell, on any unit (`0x72f7c8`, `0x72215e`).
+                (None, None) if !after.inactive.contains_key(slot) => {
+                    self.inactive.get(slot).copied().map(AuraEdge::Removed)
                 }
                 _ => None,
             })
@@ -182,7 +185,7 @@ impl UnitAuras {
     /// Any slot holds `spell_id`, an effect applied or not (`0x7282a0`).
     pub(crate) fn holds_spell(&self, spell_id: u32) -> bool {
         self.by_slot.values().any(|a| a.spell_id == spell_id)
-            || self.inactive.values().any(|&(s, _)| s == spell_id)
+            || self.inactive.values().any(|a| a.spell_id == spell_id)
     }
 
     /// A slot holds `spell_id` with an effect bit set (`0x728300`).
@@ -200,11 +203,7 @@ impl UnitAuras {
             .by_slot
             .values()
             .map(|a| (a.slot, a.spell_id, a.expires_at))
-            .chain(
-                self.inactive
-                    .iter()
-                    .map(|(&slot, &(spell, _))| (slot, spell, 0.0)),
-            )
+            .chain(self.inactive.values().map(|a| (a.slot, a.spell_id, 0.0)))
             .collect();
         slots.sort_by_key(|&(slot, ..)| slot);
         slots
@@ -221,12 +220,12 @@ impl UnitAuras {
     /// display-change re-add applies every one (`0x728e70`).
     pub(crate) fn inactive(&self) -> impl Iterator<Item = (u8, u32, u64)> + '_ {
         self.inactive
-            .iter()
-            .map(|(&slot, &(spell, caster))| (slot, spell, caster))
+            .values()
+            .map(|a| (a.slot, a.spell_id, a.caster))
     }
     /// The caster guid of the inactive slot `slot`.
     pub(crate) fn inactive_caster(&self, slot: u8) -> Option<u64> {
-        self.inactive.get(&slot).map(|&(_, caster)| caster)
+        self.inactive.get(&slot).map(|a| a.caster)
     }
     /// Live auras in display order, the order `UnitAura`'s index counts (`0x72c9b0`).
     pub(crate) fn listed(&self) -> impl Iterator<Item = &UnitAura> + '_ {
@@ -504,7 +503,14 @@ fn dump_auras(table: &UnitAuras, catalog: Option<&benilla_formats::SpellCatalog>
 /// One packet's removed then applied spells, flagged removed, read off the table before it applies (`0x72f803`, `0x72f904`, `0x72f9dc`).
 fn own_aura_moves(held: Option<&UnitAuras>, update: &AuraUpdate) -> Vec<(u32, bool)> {
     let old = |slot: &u8| held.and_then(|h| h.by_slot.get(slot)).map(|a| a.spell_id);
-    let mut new: BTreeMap<u8, Option<u32>> = BTreeMap::new();
+    // Only a single update removes an inactive slot it empties (`0x722090`); `ALL` runs the
+    // removal core alone (`0x72f803`).
+    let inactive = |slot: &u8| {
+        let held = held.filter(|_| !update.all)?;
+        held.inactive.get(slot).map(|a| a.spell_id)
+    };
+    // Each touched slot's record, `None` where it is left holding no spell.
+    let mut new: BTreeMap<u8, Option<AuraRecord>> = BTreeMap::new();
     if update.all {
         new.extend(
             held.into_iter()
@@ -513,22 +519,19 @@ fn own_aura_moves(held: Option<&UnitAuras>, update: &AuraUpdate) -> Vec<(u32, bo
         );
     }
     for (slot, record) in &update.slots {
-        new.insert(
-            *slot,
-            record.filter(AuraRecord::is_live).map(|r| r.spell_id),
-        );
+        new.insert(*slot, record.filter(|r| r.spell_id != 0));
     }
-    let moved =
-        |(slot, spell): (&u8, &Option<u32>)| (old(slot) != *spell).then_some((old(slot), *spell));
-    let removed = new.iter().filter_map(moved).filter_map(|(o, _)| o);
-    let added: Vec<u32> = if update.all {
-        new.values().flatten().copied().collect()
-    } else {
-        new.iter()
-            .filter_map(moved)
-            .filter_map(|(_, n)| n)
-            .collect()
-    };
+    let live = |r: &Option<AuraRecord>| r.filter(AuraRecord::is_live).map(|r| r.spell_id);
+    // An active aura leaves unless its spell stays active; an inactive one only when the slot
+    // empties (`0x72f7a1`-`0x72f7cc`).
+    let removed = new.iter().filter_map(|(slot, r)| match r {
+        None => old(slot).or_else(|| inactive(slot)),
+        Some(_) => old(slot).filter(|&o| live(r) != Some(o)),
+    });
+    let added: Vec<u32> = new
+        .iter()
+        .filter_map(|(slot, r)| live(r).filter(|&n| update.all || old(slot) != Some(n)))
+        .collect();
     removed
         .map(|s| (s, true))
         .chain(added.into_iter().map(|s| (s, false)))
@@ -593,6 +596,79 @@ mod tests {
         assert_eq!(
             own_aura_moves(None, &update(false, vec![(3, Some(rec(5, 0x01, None)))])),
             vec![(5, false)]
+        );
+    }
+
+    /// An inactive slot leaves only when it empties (`0x72f7c8`), and only a single update reports
+    /// it (`0x722090`, against `ALL`'s bare core `0x72f803`).
+    #[test]
+    fn an_emptied_inactive_slot_is_removed_by_a_single_update_only() {
+        let mut held = UnitAuras::default();
+        held.apply(
+            &update(false, vec![(2, Some(rec(61451, 0, Some(0x99))))]),
+            0.0,
+        );
+        let moves = |all, slots| own_aura_moves(Some(&held), &update(all, slots));
+        let empty = vec![(2, None)];
+        assert_eq!(moves(false, empty.clone()), vec![(61451, true)]);
+        assert_eq!(moves(true, empty.clone()), vec![]);
+        assert_eq!(moves(true, vec![]), vec![]);
+        // Unchanged, or taken by another spell, inactive or live: nothing leaves.
+        assert_eq!(moves(false, vec![(2, Some(rec(61451, 0, None)))]), vec![]);
+        assert_eq!(moves(false, vec![(2, Some(rec(7, 0, None)))]), vec![]);
+        assert_eq!(
+            moves(false, vec![(2, Some(rec(7, 0x01, None)))]),
+            vec![(7, false)]
+        );
+    }
+
+    /// The log's diff reports it too, for any unit, with the slot's caster (`0x72215e`).
+    #[test]
+    fn an_emptied_inactive_slot_logs_its_removal() {
+        let mut held = UnitAuras::default();
+        held.apply(
+            &update(false, vec![(2, Some(rec(61451, 0, Some(0x99))))]),
+            0.0,
+        );
+        let empty = vec![(2, None)];
+        let removed = held.edges(&update(false, empty.clone()), 1.0);
+        assert!(matches!(
+            removed[..],
+            [AuraEdge::Removed(a)] if (a.spell_id, a.caster) == (61451, 0x99)
+        ));
+        assert!(held.edges(&update(true, empty), 1.0).is_empty());
+        assert!(held
+            .edges(&update(false, vec![(2, Some(rec(7, 0, None)))]), 1.0)
+            .is_empty());
+    }
+
+    /// Removals run in slot order, an inactive slot's among the live ones (`0x72f752`).
+    #[test]
+    fn an_inactive_removal_keeps_its_slot_order() {
+        let mut held = UnitAuras::default();
+        held.apply(
+            &update(
+                false,
+                vec![
+                    (0, Some(rec(1, 0x01, None))),
+                    (1, Some(rec(2, 0, None))),
+                    (2, Some(rec(3, 0x01, None))),
+                ],
+            ),
+            0.0,
+        );
+        let all_empty = update(
+            false,
+            vec![
+                (0, None),
+                (1, None),
+                (2, None),
+                (3, Some(rec(4, 0x01, None))),
+            ],
+        );
+        assert_eq!(
+            own_aura_moves(Some(&held), &all_empty),
+            vec![(1, true), (2, true), (3, true), (4, false)]
         );
     }
 

@@ -336,12 +336,12 @@ fn pump_emitters(
         let emitter = match pool.entries[e].voice {
             Some(em) => {
                 match emitters.get_mut(em) {
-                    // Compare first: a no-op write still re-propagates the transform.
+                    // Written on a move only, so its change mark means one.
                     Ok((mut tf, mut global)) => {
                         if tf.translation != nearest {
                             tf.translation = nearest;
-                            // A root: its propagated pose, which Bevy's pass ran ahead of this.
-                            *global = crate::pass_now::propagated(None, &tf);
+                            // A root, placed by the step that moves it.
+                            *global = (*tf).into();
                         }
                     }
                     // Only a query-filter mistake reaches this, freezing the ambience at its
@@ -362,7 +362,7 @@ fn pump_emitters(
                     .spawn((
                         PoolEmitter,
                         Transform::from_translation(nearest),
-                        // Spawned after Bevy's transform pass: a root's pose is its own.
+                        // Made in the render, past the animate: a root's place is its own.
                         GlobalTransform::from_translation(nearest),
                     ))
                     .id();

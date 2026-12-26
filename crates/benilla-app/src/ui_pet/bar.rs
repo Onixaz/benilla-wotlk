@@ -28,6 +28,8 @@ pub(crate) struct PetSlotWalk<'w, 's> {
     commands: Option<Res<'w, crate::net::NetCommands>>,
     combo: Option<Res<'w, crate::spell::ComboPoints>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    /// `predictedHealth` and `predictedPower`, the walk's power leg's.
+    cvars: Option<Res<'w, crate::cvars::Cvars>>,
     /// The map, for the walk's place legs.
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     /// The active player, the target leg's `autoSelfCast` unit.
@@ -97,6 +99,7 @@ impl PetSlotWalk<'_, '_> {
             party: crate::target::party_of(self.group.as_deref()),
             cooldowns,
             spell_mods,
+            predicted: crate::spell::usable::Predicted::read(self.cvars.as_deref()),
             carried: &std::collections::HashMap::new(),
             // The pet is not the active player: no rune spell is usable on it (`0x80182d`).
             runes: None,

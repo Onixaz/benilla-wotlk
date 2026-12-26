@@ -29,12 +29,14 @@ const NOT_READ: &[(&str, &str)] = &[
     ("Startup_Strings", "#245 the client's startup error text"),
     ("StringLookups", "#245 string lookups"),
     ("VideoHardware", "#245 graphics defaults by video card"),
-    ("WorldChunkSounds", "#244 per-chunk zone sounds"),
+    (
+        "WorldChunkSounds",
+        "per-chunk zone sounds: the 3.3.5a table has no rows (docs/DEVIATIONS.md)",
+    ),
     (
         "WorldSafeLocs",
         "#238 graveyards on the map: GetMapLandmarkInfo",
     ),
-    ("WorldStateZoneSounds", "#244 world-state zone sounds"),
 ];
 
 /// Tables benilla reads that 12340 loads and never reads: each is a reader the reference does

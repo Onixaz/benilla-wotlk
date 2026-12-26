@@ -44,8 +44,8 @@ mod spell;
 pub(crate) mod ui;
 mod vocal;
 mod water;
-mod weather;
 pub(crate) mod zone;
+pub(crate) mod zone_slots;
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {
@@ -62,6 +62,8 @@ pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use water::{LineCrossings, SplashLine};
+pub(crate) use zone::clear_for_new_world;
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 
@@ -202,19 +204,28 @@ impl Default for SoundConfig {
 }
 
 /// Copy the loading cover into [`SoundConfig::world_hold`] in `PreUpdate`, before every trigger.
-/// The one-frame lag behind the raise is what keeps the enter-world click audible. The falling edge
-/// is the screen's drop, which stops the soundscape (`0x409550`) ahead of the frame's own plays.
+/// The one-frame lag behind the raise is what keeps the enter-world click audible.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
     screen: Res<crate::loading_screen::LoadingScreen>,
-    zone: Option<NonSendMut<zone::ZoneAudio>>,
+    zone: Option<NonSendMut<crate::sound::zone::ZoneAudio>>,
+    slots: Option<ResMut<crate::sound::zone_slots::ZoneSoundSlots>>,
     time: Res<Time>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {
         config.world_hold = hold;
-        if let Some(mut zone) = zone.filter(|_| !hold) {
-            zone::stop_at_screen_drop(&mut zone, time.elapsed_secs_f64());
+        if !hold {
+            // The screen's drop (`0x409550`) stops the old sounds ahead of the frame's own plays.
+            if let (Some(mut zone), Some(mut slots)) = (zone, slots) {
+                let cx = crate::sound::zone_slots::music_context(
+                    time.elapsed_secs_f64(),
+                    Some(&*config),
+                    movie.as_deref(),
+                );
+                crate::sound::zone::on_screen_drop(&mut zone, &mut slots, cx);
+            }
         }
     }
 }
@@ -548,7 +559,6 @@ impl Plugin for SoundPlugin {
         death_thud::plugin(app);
         mount::plugin(app);
         water::plugin(app);
-        weather::plugin(app);
         emote::plugin(app);
         greeting::plugin(app);
         ui::plugin(app);
@@ -779,6 +789,39 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
         MIX_HEALTH_REPORT.as_secs(),
         20.0 * level.reduction.max(1e-6).log10(),
     );
+}
+
+/// Units a sound is asked for: the kind, whether it is our character, whether it is the active mover
+/// and `Sound_ListenerAtCharacter`; then whether a sound of the active mover is our own there, and
+/// whether a class vocal is ([`creature::own_vocal`]).
+#[cfg(test)]
+const OWN_CASES: [(benilla_protocol::EntityKind, [bool; 3], bool, bool); 7] = {
+    use benilla_protocol::EntityKind::{Player, Unit};
+    [
+        (Player, [true, true, true], true, true),
+        // Our character while we move something else, and what we may move meanwhile.
+        (Player, [true, false, true], false, true),
+        (Unit, [false, true, true], true, true),
+        (Player, [false, true, true], true, false),
+        (Unit, [false, false, true], false, false),
+        // The listener at the camera.
+        (Player, [true, true, false], false, false),
+        (Unit, [false, true, false], false, false),
+    ]
+};
+
+/// Makes `unit` one of [`OWN_CASES`] and puts the listener out of every sound's range, where only a
+/// play without a position opens.
+#[cfg(test)]
+fn stand_off(world: &mut World, unit: Entity, [you, moved, at_character]: [bool; 3]) {
+    if you {
+        world.entity_mut(unit).insert(crate::net::SelfPlayer);
+    }
+    if moved {
+        world.entity_mut(unit).insert(crate::net::ActiveMover);
+    }
+    world.resource_mut::<SoundConfig>().listener_at_character = at_character;
+    world.resource_mut::<AudioListener>().pos = Vec3::X * 1.0e6;
 }
 
 /// Seats the resources a sound system asks for over the install's files, with no device: a play

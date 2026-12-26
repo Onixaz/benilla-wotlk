@@ -88,6 +88,27 @@ impl Mist {
     pub(super) fn cut(&mut self) {
         self.budget = 0.0;
     }
+
+    #[cfg(test)]
+    pub(super) fn falling_for_test() -> Self {
+        Self {
+            nodes: vec![MistNode {
+                pos: Vec3::ZERO,
+                dir: Vec3::X,
+                tail: 0.0,
+                age: 0.0,
+                life: 2.7,
+                path: vec![0.0],
+                planar_speed: 1.0,
+            }],
+            budget: 0.5,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len_for_test(&self) -> usize {
+        self.nodes.len()
+    }
 }
 
 /// The first invalid group's index, which is how many groups before it were valid.

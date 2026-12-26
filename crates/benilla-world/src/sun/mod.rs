@@ -71,7 +71,7 @@ impl Plugin for SunPlugin {
         app.add_plugins(MaterialPlugin::<CelestialMaterial>::default())
             .add_plugins(MaterialPlugin::<StarMaterial>::default())
             .add_systems(Startup, setup_sun.after(AssetSet::Open))
-            // After propagation, so the follows place from this frame's camera: a frame of lag is
+            // After the animate, so the follows place from this frame's camera: a frame of lag is
             // ~1% of the glare's 12-unit distance, a visible swim.
             .add_systems(
                 PostUpdate,

@@ -37,9 +37,7 @@ use crate::player::Player;
 use crate::ui_pass::{UiQuad, UiQuadMask, UiQuads, UvRect};
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_world::wmo_portal::{
-    down_ray_seeds, standing_group, terrain_z_local, WmoPortalInstance, INTERIOR_PROBE_HEIGHT,
-};
+use benilla_world::wmo_portal::WmoPortalInstance;
 use benilla_world::world_map::CurrentMap;
 
 /// Yards per ADT tile.
@@ -441,9 +439,6 @@ fn setup_minimap(
     }
 }
 
-/// The standing-group cast's lift over the feet, for float safety, as the zone tracker casts.
-const STANDING_PROBE_LIFT: f32 = 0.1;
-
 /// Which WMO tiles a [`minimap_interior`] verdict draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WmoTiles {
@@ -454,16 +449,15 @@ enum WmoTiles {
 }
 
 /// The minimap's one containment verdict: the placement, model, tile stem and tile set of the WMO
-/// the draw's point `at` stands in, or `None` for terrain. There the reference draws the building's own tiles
-/// and no terrain, and the same flag picks the zoom index.
+/// the subject linked from `mid` stands in, or `None` for terrain. There the reference draws the
+/// building's own tiles and no terrain, and the same flag picks the zoom index.
 ///
-/// The standing group is the one owning the nearest face under the feet, terrain raced
-/// ([`standing_group`]); inside means it lacks MOGP `0x8`, the light node's `[node+0x90]` bit.
-/// Its `WMOAreaTable` rows decide the rest ([`wmo_minimap_mode`]). An inside flood seeds from the
-/// render down-ray's group ([`down_ray_seeds`]) where it finds one.
+/// The group is the one its links stop at (`0x7f5cd2`, `0x7f5ebd`); inside means it lacks MOGP
+/// `0x8`. Its `WMOAreaTable` rows decide the rest ([`wmo_minimap_mode`]), and a flood starts from it
+/// (`0x7a18ad`).
 fn minimap_interior<'a>(
     player: &Player,
-    at: Vec3,
+    mid: Vec3,
     instances: &Query<&WmoPortalInstance>,
     wmos: &'a Assets<WmoModel>,
     world: &benilla_world::world_point::WorldPoint,
@@ -472,56 +466,26 @@ fn minimap_interior<'a>(
     if !player.active || player.detached {
         return None;
     }
-    let feet = at + Vec3::Y * STANDING_PROBE_LIFT;
-    let eye = at + Vec3::Y * INTERIOR_PROBE_HEIGHT;
-    // The down-ray races the terrain, as the zone tracker does: grass above a mine is not in it.
-    let terrain = world.terrain_height_under(eye);
-    instances.iter().find_map(|inst| {
-        let model = wmos.get(&inst.handle)?;
-        if model.wmo_id == 0 {
-            return None;
-        }
-        let local_from_world = inst.world_from_local.inverse();
-        let feet_local = bevy_to_wow(local_from_world.transform_point3(feet));
-        // No face of a building whose collision box misses the column can own it.
-        let (lo, hi) = model.collision_bounds?;
-        if feet_local[0] < lo[0]
-            || feet_local[0] > hi[0]
-            || feet_local[1] < lo[1]
-            || feet_local[1] > hi[1]
-        {
-            return None;
-        }
-        let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, feet, z));
-        let group = standing_group(model, feet_local, terrain_local)?;
-        let flags = model.group_nav.get(group)?.flags;
-        let (root_row, group_row) = world.wmo_area_flags(
-            model.wmo_id,
-            u32::from(inst.name_set),
-            model.group_nav[group].area_table_id,
-        );
-        let inside = flags & interior::GROUP_EXTERIOR == 0;
-        let tiles =
-            match wmo_minimap_mode(root_row.unwrap_or(0), group_row.unwrap_or(0), flags, inside)? {
-                WmoMinimapMode::Whole => WmoTiles::Whole,
-                WmoMinimapMode::Flood { inside: true } => {
-                    let eye_local = bevy_to_wow(local_from_world.transform_point3(eye));
-                    let eye_terrain = terrain.map(|z| terrain_z_local(&local_from_world, eye, z));
-                    let seed = down_ray_seeds(model, eye_local, eye_terrain)
-                        .in_group
-                        .unwrap_or(group);
-                    WmoTiles::Flood { seed, inside: true }
-                }
-                WmoMinimapMode::Flood { inside: false } => WmoTiles::Flood {
-                    seed: group,
-                    inside: false,
-                },
-            };
-        let stem = asset_server
-            .get_path(inst.handle.id())
-            .and_then(|p| wmo_minimap_stem(&p.path().to_string_lossy()))?;
-        Some((inst.world_from_local, model, stem, tiles))
-    })
+    let room = world.standing_room(mid)?;
+    let inst = instances.get(room.instance).ok()?;
+    let model = wmos.get(&inst.handle).filter(|m| m.wmo_id != 0)?;
+    let group = usize::from(room.group);
+    let nav = model.group_nav.get(group)?;
+    let (root_row, group_row) =
+        world.wmo_area_flags(model.wmo_id, u32::from(inst.name_set), nav.area_table_id);
+    let inside = nav.flags & interior::GROUP_EXTERIOR == 0;
+    let (root_row, group_row) = (root_row.unwrap_or(0), group_row.unwrap_or(0));
+    let tiles = match wmo_minimap_mode(root_row, group_row, nav.flags, inside)? {
+        WmoMinimapMode::Whole => WmoTiles::Whole,
+        WmoMinimapMode::Flood { inside } => WmoTiles::Flood {
+            seed: group,
+            inside,
+        },
+    };
+    let stem = asset_server
+        .get_path(inst.handle.id())
+        .and_then(|p| wmo_minimap_stem(&p.path().to_string_lossy()))?;
+    Some((inst.world_from_local, model, stem, tiles))
 }
 
 /// Fill the widget hole: the tiles masked to the circle, then the blips and the player arrow, at
@@ -651,9 +615,15 @@ fn emit_minimap(
         texture: disc_mask,
         rect: slot.rect,
     });
+    // Linked from half its height up (`0x7370d0`).
+    let height = subject
+        .as_deref()
+        .filter(|s| !s.unheld_subject)
+        .and_then(|s| s.remote)
+        .map_or(player.collision_height.0, |r| world.unit_height(r.entity));
     let interior = minimap_interior(
         &player,
-        indoor_point,
+        indoor_point + Vec3::Y * (height * 0.5),
         &instances,
         &wmos,
         &world,
@@ -2253,7 +2223,6 @@ mod mask_tests {
             remote: Some(crate::player::RemoteView {
                 entity: dummy,
                 feet: Vec3::new(50.0, 60.0, 70.0),
-                pivot_height: 1.5,
                 facing: 4.0,
             }),
             unheld_subject: false,
@@ -2315,7 +2284,6 @@ mod mask_tests {
             Some(crate::player::RemoteView {
                 entity: remote_entity,
                 feet: Vec3::ZERO,
-                pivot_height: 1.5,
                 facing: 4.0,
             }),
             false,

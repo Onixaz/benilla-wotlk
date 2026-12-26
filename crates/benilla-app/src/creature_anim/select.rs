@@ -9,6 +9,11 @@ use crate::net::{RemoteMotion, Spline};
 /// Walk speed (yd/s) for a unit whose movement block has none; Run starts above 2×.
 pub(crate) const DEFAULT_WALK_SPEED: f32 = 2.5;
 
+/// Whether a unit at `speed` walks rather than runs (`0x716fa0`): up to twice its walk speed.
+pub(crate) fn walks(speed: f32, walk_speed: f32) -> bool {
+    speed <= 2.0 * walk_speed
+}
+
 /// At or above this speed (yd/s) a unit plays Sprint (143) over Run.
 const FAST_RUN_SPEED: f32 = 11.0;
 
@@ -583,7 +588,7 @@ fn claimed_candidates(
         let s = state.speed;
         return Some(if s >= FAST_RUN_SPEED {
             &[143, 5, 4, 0]
-        } else if s > 2.0 * walk_speed {
+        } else if !walks(s, walk_speed) {
             &[5, 4, 0]
         } else {
             &[4, 0]

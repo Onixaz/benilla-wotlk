@@ -523,6 +523,8 @@ pub(crate) fn on_cvar(
         "projectedtextures" => fx.projected.0 = int != 0,
         // `0x78d8f0`: the world's enable word, bit `0x400`, read at each step.
         "showfootprints" => fx.footfall.prints = int != 0,
+        // No callback (`0x71534b`): the record's integer, read at each step.
+        "showfootprintparticles" => fx.footfall.sprays = int != 0,
         // `0x78dcb0`: a mode the shadow cache cannot run (`0x8740d0`) is refused, else it applies
         // on the next frame. The reference echoes the mode's description to the console first.
         "extshadowquality" => match u8::try_from(int)

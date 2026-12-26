@@ -17,7 +17,7 @@ struct Hand {
 
 /// The frame's motion as one relative move the input pass takes (`0x5fba60`) with the look as
 /// the bit sets left it, charging the armed press first, then `control`'s call of
-/// [`run_look_session`], the both-button run read off the buttons the messages left.
+/// [`run_look_session`].
 fn look_frame(
     motion: Res<AccumulatedMouseMotion>,
     mut rig: ResMut<CameraControl>,
@@ -30,7 +30,6 @@ fn look_frame(
     let (mut window, mut opts) = window.into_inner();
     let focused = window.focused;
     let mut cam = cam.into_inner();
-    let both = rig.world_mouse.both();
     let any = binds.control_word() != 0 || rig.world_mouse.scripted();
     if any && rig.look.is_some() && look_holds_cursor(&rig, focused) {
         charge_click_tests(&mut tests, motion.delta, LookConfig::default());
@@ -65,7 +64,7 @@ fn look_frame(
         }
     }
     let word = binds.control_word();
-    run_look_session(both, word, &mut rig, &mut window, &mut opts, focused);
+    run_look_session(word, &mut rig, &mut window, &mut opts, focused);
 }
 
 /// A world with the camera, the window, a VM and nothing held; `over_ui` says where the cursor is.
@@ -166,11 +165,9 @@ fn cursor(world: &mut World) -> CursorOptions {
 /// owns the press, the binding's verb half; a release's Stop runs the default action in its call.
 fn binding(world: &mut World, b: MouseButton, down: bool) {
     use benilla_ui::script::{BindingInput, HeldInput};
-    let route = PressRoute {
-        other_frame: false,
-        relative: crate::player::mover_sync::mouse_bits(world),
-    };
-    let owned = world_button(world, b, down, None, route);
+    let owned = crate::player::mover_sync::mouse_bits(world)
+        || !world.resource::<crate::ui_script::PointerOverUi>().0;
+    world_button(world, b, down, owned);
     let held = match b {
         MouseButton::Right => HeldInput::TurnOrAction,
         _ => HeldInput::CameraOrSelectOrMove,
@@ -284,7 +281,6 @@ fn mouselook_start_turns_the_camera_and_the_character_with_no_button_held() {
         Some(LookButton::Right),
         "the right button's session"
     );
-    assert!(rig.freelook);
     let turned = yaw(&mut w);
     assert!(turned < 0.0, "the mouse turns the camera: {turned}");
     assert_eq!(
@@ -301,6 +297,46 @@ fn mouselook_start_turns_the_camera_and_the_character_with_no_button_held() {
     frame(&mut w, 40.0);
     assert!(yaw(&mut w) < turned);
     assert!(w.resource::<CameraControl>().is_looking());
+}
+
+/// Starting a mouse-look ends the turn that a dive began, with either button or `MouselookStart` and
+/// before the mouse moves (`0x601ff0`); the turn stays ended after the look.
+#[test]
+fn starting_a_look_ends_a_dive_s_turn() {
+    use super::super::camera_water::WaterBand::{Submerged, Surface};
+    let from = -50_f32.to_radians();
+    let step = |w: &mut World, band, pitch, dt| {
+        let mut rig = w.resource_mut::<CameraControl>();
+        rig.turned_pitch(band, &CameraOptions::default(), pitch, dt)
+    };
+    // A camera half way through its turn.
+    let turning = || {
+        let mut w = world(false);
+        frame(&mut w, 0.0);
+        step(&mut w, Surface, from, 0.1);
+        let half = step(&mut w, Submerged, from, 0.5);
+        assert!(half > from + 0.1, "turning: {half}");
+        (w, half)
+    };
+    let (mut w, half) = turning();
+    assert!(step(&mut w, Submerged, half, 0.1) > half, "it turns on");
+    for button in [None, Some(MouseButton::Left), Some(MouseButton::Right)] {
+        let (mut w, half) = turning();
+        match button {
+            Some(b) => press(&mut w, b),
+            None => lua(&mut w, "MouselookStart()"),
+        }
+        frame(&mut w, 0.0);
+        assert!(w.resource::<CameraControl>().is_looking(), "{button:?}");
+        assert_eq!(step(&mut w, Submerged, half, 0.1), half, "{button:?}");
+        match button {
+            Some(b) => release(&mut w, b),
+            None => lua(&mut w, "MouselookStop()"),
+        }
+        frame(&mut w, 0.0);
+        assert!(!w.resource::<CameraControl>().is_looking(), "{button:?}");
+        assert_eq!(step(&mut w, Submerged, half, 0.1), half, "{button:?}");
+    }
 }
 
 /// A relative move under the look turns our body only past the free look's gate (`0x5fa110` at
@@ -465,6 +501,20 @@ fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
     let c = cursor(&mut w);
     assert_eq!(c.grab_mode, CursorGrabMode::None);
     assert!(!c.visible, "the cinematic keeps the cursor hidden");
+}
+
+/// The bit stands from the cinematic's start, ahead of its first shot (`0x528be5`): a look that
+/// ends in the start's fade leaves the cursor hidden.
+#[test]
+fn a_look_ending_in_a_cinematics_fade_leaves_the_cursor_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::started_for_test());
+    lua(&mut w, "MouselookStop()");
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(!c.visible, "the start keeps the cursor hidden");
 }
 
 /// A look engages only in the bit set (`0x6047e0` at `0x5fa264`): a right press whose bit a

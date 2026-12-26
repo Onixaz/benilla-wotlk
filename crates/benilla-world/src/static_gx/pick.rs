@@ -185,7 +185,6 @@ mod tests {
         let mut b = batch_of(&fence, &g, Vec3::ZERO, None, ModelBlend::Opaque);
         b.fade = Some(GxFadeSeed {
             size: 0.8,
-            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),

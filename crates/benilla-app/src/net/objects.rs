@@ -2991,6 +2991,8 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
             sc.ui
                 .world(move |world| crate::combat_log::unit_dead(world, guid));
         }
+        // Then our casts at it and our target (`0x7292e7`, `0x7292f1`).
+        crate::ui_focus::unit_died(&mut sc.ui, guid);
         sc.ui
             .world(move |world| crate::ui_session::clear_interact_target(world, guid));
     };

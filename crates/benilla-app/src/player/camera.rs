@@ -502,38 +502,19 @@ pub(super) const CAM_PIVOT_CEIL: f32 = 15.0;
 pub(super) const CAM_PIVOT_FALLBACK: f32 = 1.8;
 
 /// A modeled unit's world framing-pivot height: [`CameraPivot`] × `scale`, clamped to
-/// `[CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL]`. `swimming` picks the preset per frame as the reference's
-/// pivot pick does (MOVEFLAG_SWIMMING): the swim drop gives the reference's `cam+0x124`. Its third
-/// preset is not built: `cam+0x11c`/`cam+0x120`, split on `cam+0x198 < 1.8315`, are both 1.9002692
-/// on a scale-1 human, and what sets them apart is untraced.
-pub(super) fn model_pivot_height(pivot: &CameraPivot, scale: f32, swimming: bool) -> f32 {
-    let local = if swimming {
-        pivot.height_local - pivot.swim_drop_local
-    } else {
-        pivot.height_local
-    };
-    (local * scale).clamp(CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL)
+/// `[CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL]`. A unit the camera follows has its own rule
+/// ([`super::view_subject::FollowedUnit::pivot_height`]).
+fn model_pivot_height(pivot: &CameraPivot, scale: f32) -> f32 {
+    (pivot.height_local * scale).clamp(CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL)
 }
 
-/// The ceiling on a camera target's pivot height (`0x718080`, read by `0x604e00`): a non-player
-/// unit's collision height less 1/6 yd, capped at `2.0278 − 1/6` yd, so a tall vehicle such as the
-/// Demolisher frames like a man-sized unit. A ceiling at or under 0 is the 15 yd default.
-///
-/// Deviation: the reference caps a player at its collision height less 1/6 too; that half is not
-/// applied, as a capture measured a human's pivot at 1.9003 yd and benilla's player collision
-/// heights are not yet checked against it.
-pub(crate) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
-    const UNIT_CAP: f32 = 2.027_777_7;
-    const MARGIN: f32 = 1.0 / 6.0;
-    if player {
-        return CAM_PIVOT_CEIL;
-    }
-    let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
-    let ceiling = if h <= UNIT_CAP {
-        h - MARGIN
-    } else {
-        UNIT_CAP - MARGIN
-    };
+/// The ceiling on a camera target's pivot height (`0x718080`, read at `0x605287`): the unit's
+/// collision height less 1/6 yd, for any but a player at most `2.0278 − 1/6` yd, so a tall vehicle
+/// such as the Demolisher frames like a man-sized unit. A ceiling at or under 0 is the 15 yd
+/// default. The collision height is the native display's, so a morphed player keeps the ceiling of
+/// its own body, and a mounted one's rides the mount.
+pub(super) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
+    let ceiling = max_camera_height(collision_height, player);
     if ceiling <= 0.0 {
         CAM_PIVOT_CEIL
     } else {
@@ -541,8 +522,20 @@ pub(crate) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 
     }
 }
 
+/// The greatest height the camera takes over a unit (`0x718080`).
+pub(crate) fn max_camera_height(collision_height: Option<f32>, player: bool) -> f32 {
+    const UNIT_CAP: f32 = 2.027_777_7;
+    const MARGIN: f32 = 1.0 / 6.0;
+    let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
+    if player || h <= UNIT_CAP {
+        h - MARGIN
+    } else {
+        UNIT_CAP - MARGIN
+    }
+}
+
 /// A pivot height under `0x604e00`'s clamp: the 5/6 yd floor first, then the ceiling.
-pub(crate) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
+pub(super) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
     if height < CAM_PIVOT_FLOOR {
         CAM_PIVOT_FLOOR
     } else if height >= ceiling {
@@ -553,12 +546,9 @@ pub(crate) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
 }
 
 /// World head height above a unit's feet: the standing preset, or [`CAM_PIVOT_FALLBACK`] with no
-/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`) and a far-sight subject, whose
-/// movement flags we do not carry. A camera pivot passes the raw `OBJECT_FIELD_SCALE_X`, as the
-/// reference reads it, not the 2 s-eased render scale only a selection ring uses; the listener
-/// passes the rendered scale.
+/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`), by the rendered scale.
 pub(crate) fn head_height(pivot: Option<&CameraPivot>, scale: f32) -> f32 {
-    pivot.map_or(CAM_PIVOT_FALLBACK, |p| model_pivot_height(p, scale, false))
+    pivot.map_or(CAM_PIVOT_FALLBACK, |p| model_pivot_height(p, scale))
 }
 
 /// A return in flight: the length it started from and the seconds since.
@@ -649,6 +639,16 @@ impl PivotGlide {
         self.channel.advance(dt)
     }
 
+    /// After the frame's pivot is `solved`: a live height more than 1/9 yd over it is put just over it
+    /// and takes two seconds back to its target, as the arm does (`0x607714`-`0x60775e`). It keeps
+    /// restarting while something holds the pivot down.
+    pub(super) fn hold_down(&mut self, solved: f32) {
+        if self.channel.live() - solved > CAM_RETURN_SLACK {
+            self.channel
+                .restart(solved + CAM_RETURN_LEAD, CAM_RETURN_SECS);
+        }
+    }
+
     /// `(live, target)`, for `WOW_CAM_DUMP`.
     pub(super) fn probe(&self) -> (f32, f32) {
         self.channel.probe()
@@ -714,9 +714,6 @@ pub(crate) struct CameraControl {
     pub(super) target_distance: f32,
     pub(super) collision_arm: CollisionArm,
     pub(super) look: Option<LookButton>,
-    /// Mouse-look is on: the reference's `[cam+0x90] & 1`. Written by [`run_look_session`], read
-    /// the same frame for `cameraTerrainTilt`'s hand-off.
-    pub(super) freelook: bool,
     /// The driven vehicle's legal facings, in world yaw ([`crate::vehicle::facing`]): a key turn
     /// stops at a limit and a synced mouse-look holds the camera's yaw there. Set each frame by
     /// the vehicle rig facts and at each relative move.
@@ -746,12 +743,16 @@ pub(crate) struct CameraControl {
     pub(super) smart_pivot: SmartPivot,
     /// `cameraTerrainTilt`'s ground-pitch channel and its 100 ms probe throttle ([`TerrainTilt`]).
     pub(super) terrain_tilt: TerrainTilt,
+    /// The turn as the followed unit dives or comes up ([`super::camera_water::DiveTilt`]).
+    pub(super) dive_tilt: super::camera_water::DiveTilt,
     /// `cameraBobbing`'s session latch and eye offset ([`HeadBob`]).
     pub(super) head_bob: HeadBob,
     /// The sweep clipped the camera on the frame just seated: the reference's
     /// `[cam+0x90] & 0x30000`, written only by the solver, [`SmartPivot`]'s sixth conjunct; the
     /// look session reads it a frame later, as does.
     pub(super) clipped: bool,
+    /// Something over the pivot held it down on the frame just seated (`[cam+0x98] & 0x20000`).
+    pub(super) overhead: bool,
     /// The vehicle seat zoom last applied, by its count.
     pub(super) vehicle_zoom_seen: u32,
     /// The distance before a seat's zoom, which its exit restores.
@@ -772,6 +773,11 @@ pub(crate) struct CameraControl {
     /// (`0x75a1c0`, read by `0x604490`). This camera's yaw follows the mover, so the view turns by
     /// the facing's lag behind it. Written by the seat camera.
     pub(crate) vehicle_chase: Option<VehicleChase>,
+    /// Where a vehicle seat's centre is looked at from, while a seat's camera is held. Written by the
+    /// seat camera.
+    pub(crate) vehicle_head: Option<crate::vehicle::VehicleHead>,
+    /// How much of the way from there to the centre is open.
+    pub(super) clear_centre: crate::vehicle::ClearCentre,
     /// The vehicle the fade last reached, to hand back opaque.
     pub(super) vehicle_faded: Option<Entity>,
     /// The vehicle zoom is on (`0x600590`): a 50 yd default max, its own saved distance.
@@ -786,10 +792,35 @@ impl CameraControl {
         self.look.is_some()
     }
 
+    /// The camera's `pitch` with the ground's lean that a mouse-look takes in as it starts and gives
+    /// back as it ends, then turned by a dive or a rise. A mouse-look is either button's
+    /// (`[cam+0x98] & 1`, set by `0x601ff0` as the first of the word's mouse bits goes down,
+    /// `0x5fa242`-`0x5fa264`).
+    fn turned_pitch(
+        &mut self,
+        band: super::camera_water::WaterBand,
+        options: &super::camera_dynamics::CameraOptions,
+        mut pitch: f32,
+        dt: f32,
+    ) -> f32 {
+        let looking = self.look.is_some();
+        let handed = self.terrain_tilt.hand_off(looking);
+        if handed != 0.0 {
+            pitch = (pitch + handed).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+        }
+        self.dive_tilt.advance(band, looking, options, pitch, dt)
+    }
+
     /// The target orbit distance, for a test reading a restored view.
     #[cfg(test)]
     pub(crate) fn target_distance_for_test(&self) -> f32 {
         self.target_distance
+    }
+
+    /// Whether the zoom asked for is a first-person one, which picks the pivot height a seated or
+    /// lying unit lowers (`[cam+0x1e8]` under 1.8315 at `0x6046b1`).
+    pub(super) fn wants_first_person(&self) -> bool {
+        self.target_distance < FIRST_PERSON_DISTANCE
     }
 
     /// In first person (`0x5fe3a0`): the live distance (`[cam+0x118]`) is under 1.8315 yd. That is
@@ -807,6 +838,7 @@ impl CameraControl {
     pub(crate) fn at_distance_for_test(distance: f32) -> Self {
         Self {
             distance,
+            target_distance: distance,
             ..default()
         }
     }
@@ -1075,44 +1107,23 @@ fn publish_turn_or_action(world: &mut World) {
     crate::ui_script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
 }
 
-/// Where a mouse button message went, which decides whether the world frame's handler runs it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct PressRoute {
-    /// A frame other than the world frame took it: the capture, else the hovered frame
-    /// (`0x495527`-`0x49552e`).
-    pub(crate) other_frame: bool,
-    /// The mouse was in relative mode as it was dispatched: the filter sent it straight to the
-    /// world frame (`0x51fac0`), or the world frame holds the capture.
-    pub(crate) relative: bool,
-}
-
 /// A mouse button message as the world frame takes it, in the input pass as the message is taken
-/// (`0x480410`), after the UI's handlers and before the button's binding: whether the press went to
-/// the world frame (`route`: in relative mode, or past every other frame onto the viewport off the
-/// UI at `pointer`, the pointer in window pixels as this message found it), the world's down
-/// setting its channel's held bit and its up clearing it, so a frame appearing under the locked
-/// cursor cannot steal it, and the right button's release ending a scripted channel too wherever
-/// its press went: in relative mode every button event goes to the world frame, whose TURNORACTION
-/// up runs `TurnOrActionStop`. A right press the world frame takes runs its mouse-down hook first
-/// ([`world_right_press`]); a press another frame took runs nothing of the world frame's handler.
-pub(crate) fn world_button(
-    world: &mut World,
-    button: MouseButton,
-    down: bool,
-    pointer: Option<Vec2>,
-    route: PressRoute,
-) -> bool {
-    let Ok(Some(owned)) = world.run_system_cached_with(world_owns_press, (pointer, route)) else {
-        return false;
-    };
+/// (`0x480410`), after the UI's handlers and before the button's binding. `owned` is the pass's
+/// answer to whose a press is, the one its binding runs on too: the world frame's down sets its
+/// channel's held bit and its up clears it, so a frame appearing under the locked cursor cannot
+/// steal it, and the right button's release ends a scripted channel too wherever its press went:
+/// in relative mode every button event goes to the world frame, whose TURNORACTION up runs
+/// `TurnOrActionStop`. A right press the world frame takes runs its mouse-down hook first
+/// ([`world_right_press`]); a press it did not get runs nothing of its handler.
+pub(crate) fn world_button(world: &mut World, button: MouseButton, down: bool, owned: bool) {
     let b = match button {
         MouseButton::Right => LookButton::Right,
         MouseButton::Left => LookButton::Left,
-        _ => return owned,
+        _ => return,
     };
     let was_mouse = super::mover_sync::mouse_bits(world);
     let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
-        return false;
+        return;
     };
     rig.world_mouse.take(b, down, owned);
     // The right release clearing `MouselookStart`'s bit is that bit's clear, which ends the free
@@ -1126,25 +1137,6 @@ pub(crate) fn world_button(
         world_right_press(world);
     }
     publish_turn_or_action(world);
-    owned
-}
-
-/// Whether a press at `pointer` went to the world frame ([`world_button`]); `None` with no camera.
-fn world_owns_press(
-    In((pointer, route)): In<(Option<Vec2>, PressRoute)>,
-    // A mouse-disabled nameplate lets the world frame keep the mouse focus (`0x4fa091`), so a
-    // drag that starts over a plate is the world frame's drag and turns the camera, and its
-    // button-up default action reads the focused plate (`0x4f78be`).
-    pointer_over_ui: Res<crate::ui_script::PointerOverUi>,
-    cameras: Query<&Camera, With<FlyCam>>,
-    window: Single<&Window, With<PrimaryWindow>>,
-) -> Option<bool> {
-    let camera = cameras.single().ok()?;
-    Some(
-        !route.other_frame
-            && (route.relative
-                || (cursor_in_viewport(&window, camera, pointer) && !pointer_over_ui.0)),
-    )
 }
 
 /// The world frame's right mouse-down hook (`0x51fb00` at `0x4f6c34`), ahead of the button's binding
@@ -1246,7 +1238,6 @@ pub(crate) fn turn_bit_cleared_in_call(world: &mut World) {
 pub(crate) fn free_look_disabled_in_call(world: &mut World, keep: bool) {
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         rig.look = None;
-        rig.freelook = false;
         rig.vehicle_facing_latched = false;
         rig.cursor_released = false;
         rig.follow.sticky = keep;
@@ -1274,7 +1265,7 @@ fn cursor_to_normal(
         return;
     }
     let shown =
-        !cinematic.is_some_and(|c| c.is_playing()) && !movie.is_some_and(|m| m.is_playing());
+        !cinematic.is_some_and(|c| c.hides_cursor()) && !movie.is_some_and(|m| m.is_playing());
     cursor_opts.grab_mode = CursorGrabMode::None;
     cursor_opts.visible = shown;
     if let Some(pos) = stash {
@@ -1431,9 +1422,10 @@ impl FlyCam {
 
 /// A model's framing-pivot height in model-local yards before scale, the reference's camera-target
 /// height: `attach17.z + 0.0972` from M2 attachment 17 where the model has one, else `0.9 ×` the
-/// vertex box's Z extent; `0.0` for a display with no bounds. Stamped on every modeled unit at
-/// attach; [`model_pivot_height`] makes it the world pivot.
-#[derive(Component, Clone, Copy)]
+/// collision box's Z extent; `0.0` for a display with no bounds. Stamped on every modeled unit at
+/// attach, a mount's child included, with what lowers it and what a mount raises it by. The drops
+/// are [`benilla_formats::M2Bounds`]'s, and may be under zero.
+#[derive(Component, Clone, Copy, Debug, Default)]
 #[component(storage = "SparseSet")]
 pub(crate) struct CameraPivot {
     pub height_local: f32,
@@ -1441,6 +1433,14 @@ pub(crate) struct CameraPivot {
     /// ([`benilla_formats::M2Bounds::swim_pivot_drop`], `StandSeq.max.z − SwimSeq.max.z`); `0.0`
     /// with no Swim sequence, where the two presets coincide.
     pub swim_drop_local: f32,
+    /// How far it drops in first person, by stand state.
+    pub stand_state_drops_local: [f32; 9],
+    /// How far it drops for a rider.
+    pub mount_drop_local: f32,
+    /// On a mount: the seat's height, `None` without one.
+    pub seat_local: Option<f32>,
+    /// On a mount: how far the seat drops in a taxi flight.
+    pub fly_seat_drop_local: f32,
 }
 
 /// The mouse-look session at the movement idle: cursor focus, then the hand-off between the
@@ -1450,7 +1450,6 @@ pub(crate) struct CameraPivot {
 /// turns the view as the input pass takes it (`0x5fba60`). A session lasts while its
 /// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session.
 pub(super) fn run_look_session(
-    both_buttons: bool,
     // The bindings' word ([`WorldMouse::holds`]).
     word: u32,
     rig: &mut CameraControl,
@@ -1477,9 +1476,6 @@ pub(super) fn run_look_session(
             }
         }
     }
-    // Freelook is right-held mouse-look or a both-button run, which steers like it; a left-drag
-    // orbit is not.
-    rig.freelook = rig.look == Some(LookButton::Right) || (rig.look.is_some() && both_buttons);
 }
 
 /// The bit set's free-look enable inside its call, the word first holding a mouse bit (`0x6047e0`
@@ -1604,8 +1600,9 @@ fn engage_look(
     cursor_opts: &mut CursorOptions,
 ) {
     rig.look = Some(button);
-    // `0x601ff0` clears `m_flags & 0x4` on entering freelook.
+    // `0x601ff0` clears `m_flags & 0x4` on entering freelook, and ends a turn of the pitch.
     rig.vehicle_facing_latched = false;
+    rig.dive_tilt.stop();
     if focused {
         take_cursor(rig, window, cursor_opts);
     } else {
@@ -1691,62 +1688,67 @@ fn sync_look_focus(
 }
 
 /// Seat the camera on whatever it orbits: our own body, or the far-sight subject `PLAYER_FARSIGHT`
-/// names (Mind Vision, Sentry Totem, Mind Control), substituting the orbit centre, sweep origin and
-/// pivot target before [`seat_camera`]. Both of the controller's seat paths call it, as far sight
-/// outlives a spline or a possession (Sentry Totem has no interrupt flags).
+/// names (Mind Vision, Sentry Totem, Mind Control), substituting the orbit centre and the pivot's
+/// target before [`seat_camera`]. Both of the controller's seat paths call it, as far sight
+/// outlives a spline or a possession (Sentry Totem has no interrupt flags). `body` is the followed
+/// unit's collision height, `None` for what is no unit; `pivot` its pivot height, `None` until its
+/// model is there, which holds the channel.
 pub(super) fn seat_on_subject(
     dt: f32,
     turn_delta: f32,
     feet: Vec3,
-    head: Vec3,
-    body_pivot: Option<f32>,
+    body: Option<f32>,
+    pivot: Option<f32>,
     view: &super::view_subject::ViewSubject,
     rig: &mut CameraControl,
     cam: &mut FlyCam,
     cam_t: &mut Mut<Transform>,
     collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    lens: &benilla_world::collision::CameraLens<'_>,
     follow: &FollowInput,
     dynamics: &DynamicsInput,
 ) {
-    // The sweep origin moves with the subject: our own head would cast the boom across the world.
-    let (orbit_pos, sweep_from) = match view.remote {
-        Some(v) => (v.feet, v.sweep_origin()),
-        None => (feet, head),
-    };
+    let mut orbit_pos = view.remote.map_or(feet, |v| v.feet);
+    // A vehicle seat's centre, unless far sight looks elsewhere.
+    match rig.vehicle_head {
+        Some(head) if view.remote.is_none_or(|v| v.entity == head.centre) => {
+            let (height, _) = rig.pivot.probe();
+            let water = dynamics.options.water_collision;
+            orbit_pos = rig
+                .clear_centre
+                .step(head.at, orbit_pos, height, dt, |from, way| {
+                    collide.camera_ray(from, way, water)
+                });
+        }
+        Some(_) => {}
+        None => rig.clear_centre = default(),
+    }
     // The framing height is the channel's, easing to the target over `|Δh| / 1.2` s; a far-sight
     // subject feeds the same channel.
-    let live_pivot = rig
-        .pivot
-        .advance(view.remote.map(|v| v.pivot_height).or(body_pivot), dt);
-    // `cameraWaterCollision`'s pivot corridor (`super::camera_water`), classified against the
-    // channel's target (`[cam+0x1c8]`), as the reference does. `headroom` is 1.0: the reference's
-    // vertical head-room probe is not built, so a low ceiling keeps the full reach.
+    let live_pivot = rig.pivot.advance(pivot, dt);
+    // `cameraWaterCollision`'s pivot corridor (`super::camera_water`), by the followed unit's own
+    // depth and collision height (`0x6072a3`).
     let (_, pivot_target) = rig.pivot.probe();
-    let (band, depth) = super::camera_water::classify(
-        // Our own body's cached surface, only while watching our own body: the reference reads the
-        // camera target's liquid object, and far sight carries none.
-        view.remote
-            .is_none()
-            .then_some(dynamics.surface_y)
-            .flatten(),
-        orbit_pos.y,
-        pivot_target,
-    );
+    let (surface, height) = dynamics.water.unzip();
+    let (band, depth) =
+        super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
+    cam.pitch = rig.turned_pitch(band, &dynamics.options, cam.pitch, dt);
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)
     } else {
         super::camera_water::corridor_off(live_pivot)
     };
-    let orbit_pivot = super::camera_water::pivot_height(&corridor, pivot_target, live_pivot, 1.0);
-    // The corridor floor also lifts the sweep origin, which keeps the arm off the water. The
-    // reference starts the boom at the clamped pivot height, `surface + 2/9` in the surface band;
-    // ours starts at the head, `surface + 0.171` on a surface-swimming human male. `max` only
-    // raises it, so dry land and the submerge band are untouched.
-    let sweep_from = Vec3::new(
-        sweep_from.x,
-        sweep_from.y.max(orbit_pos.y + corridor.floor),
-        sweep_from.z,
-    );
+    let floor = orbit_pos + Vec3::Y * corridor.floor;
+    let reach = super::camera_water::reach(&corridor, pivot_target, live_pivot);
+    let headroom = collide.head_room(floor, reach, dynamics.options.water_collision);
+    let orbit_pivot = super::camera_water::pivot_height(&corridor, reach, headroom, body);
+    rig.pivot.hold_down(orbit_pivot);
+    // It lets the view pivot as a clipped arm does, but not in flight (`0x5ffe2b`).
+    rig.overhead = headroom.is_some()
+        && !dynamics
+            .subject
+            .move_flags
+            .intersects(crate::creature_anim::move_flags::FLYING);
     // `cameraTerrainTilt`'s probe looks at the ground ahead of the subject: a level ray along its
     // facing from `feet + 5/3`, the hit pulled back `5/18`, then a `64/9` drop, so the slope is
     // that of the ground being walked onto, the subject's own under far sight.
@@ -1777,13 +1779,6 @@ pub(super) fn seat_on_subject(
         &dynamics.options,
         dt,
     );
-    // The mouse-look hand-off, after the channel steps; the reference fires it from the input
-    // handler, at most one frame of channel motion apart (a fortieth of a degree at
-    // `cameraGroundSmoothSpeed`).
-    let handed = rig.terrain_tilt.hand_off(rig.freelook);
-    if handed != 0.0 {
-        cam.pitch = (cam.pitch + handed).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
-    }
 
     // `cameraBobbing`: the session runs whatever the CVar says and only its output is gated. It
     // reads the zoom, not the collided arm, as the reference's first conjunct is `[cam+0xec]`: a
@@ -1795,33 +1790,42 @@ pub(super) fn seat_on_subject(
         dt,
         turn_delta,
         orbit_pos,
-        sweep_from,
         orbit_pivot,
         rig,
         cam,
         cam_t,
         collide,
+        lens,
         follow,
         dynamics,
     );
 }
 
-/// Seat the third-person camera: orient it, sweep the arm from `head` toward the ideal seat
+/// The arm's direction for an eye the water moved: turned to the pivot `to_pivot` away, which
+/// 12340 does only with `cameraWaterCollision` off (`0x6075ee`-`0x60765a`). `None` keeps the arm's
+/// own: for a unit on a transport or that may fly, under a vehicle's yaw offset, and close to the
+/// pivot. 12340 turns every frame; an eye on its arm looks at the pivot already.
+fn look_back(keeps_view: bool, vehicle_yaw_offset: f32, to_pivot: Vec3) -> Option<Quat> {
+    let keeps = keeps_view || vehicle_yaw_offset != 0.0 || to_pivot.length_squared() <= 0.1;
+    (!keeps).then(|| Transform::default().looking_to(to_pivot, Vec3::Y).rotation)
+}
+
+/// Seat the third-person camera: orient it, sweep the arm from the pivot toward the ideal seat
 /// (in at once, out over two seconds), write the transform, and set the self-avatar fade. A keyboard turn
 /// (and the drunk veer on `turn_delta`) carries the camera rigidly; a transport deck's turn is
 /// applied in [`super::control`]'s ride block, outside the look-session gate here, which would
-/// drop it during a drag. `player_pos`, `head` and `cam_pivot_height` are [`seat_on_subject`]'s
-/// orbit centre, sweep origin and framing height.
+/// drop it during a drag. `player_pos` and `cam_pivot_height` are [`seat_on_subject`]'s
+/// orbit centre and framing height.
 pub(super) fn seat_camera(
     dt: f32,
     turn_delta: f32,
     player_pos: Vec3,
-    head: Vec3,
     cam_pivot_height: f32,
     rig: &mut CameraControl,
     cam: &mut FlyCam,
     cam_t: &mut Mut<Transform>,
     collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    lens: &benilla_world::collision::CameraLens<'_>,
     follow: &FollowInput,
     dynamics: &DynamicsInput,
 ) {
@@ -1837,9 +1841,9 @@ pub(super) fn seat_camera(
         cam.yaw = yaw;
     }
     // The framing pivot is `feet + cam_pivot_height`; at zoom 0 the camera sits on it. One sweep
-    // runs from the head (the capsule's top hemisphere centre) to `pivot - fwd·zoom`, and body
-    // collision keeps the head inside the room, so the camera never ends up past a wall or ceiling.
-    // The cast ignores origin penetration, so a head grazing a surface still casts outward. The
+    // runs from it to `pivot - fwd·zoom` (`0x6060fe`), so a small swimmer's meets the surface from
+    // below; the head-room keeps the pivot inside the room, so the camera never ends up past a wall
+    // or ceiling. The cast ignores origin penetration, so a pivot grazing a surface still casts. The
     // seat is built from the unbiased pitch and the view from the biased one: the reference stores
     // the eye before rotating the basis `[cam+0x14]` by the bias `[cam+0x104]`, so the arm never
     // swings and the look does.
@@ -1873,23 +1877,37 @@ pub(super) fn seat_camera(
     } else {
         Quat::from_rotation_y(rig.vehicle_yaw_offset) * cam_fwd
     };
-    let seat = pivot - arm_fwd * rig.distance;
-    let boom = seat - head;
-    let boom_len = boom.length().max(1.0e-3);
-    // The camera collides with the WMO camera/LOS faces (DETAIL kept, NOCAMCOLLIDE dropped),
-    // terrain, doodads and GameObjects. Under `cameraWaterCollision` (default on) it also hits the
-    // waterline: the reference ORs the ADT-liquid nibble `0xf0000` into the camera solver's query
-    // word, reaching a two-sided Möller–Trumbore test over the chunk's MCLQ slots with no near
-    // floor. That leg is a ray (the liquid test has no radius), so `cast_camera` traces water as a
-    // ray and solids as a sphere.
-    let hit = collide.cast_camera(head, boom, dynamics.options.water_collision);
+    // The arm is traced as long as the zoom or, on the way out, what it heads for (`0x605d76`):
+    // terrain, buildings, doodads, GameObjects and, under `cameraWaterCollision` (default on), the
+    // waterline.
+    let full = rig.distance.max(rig.target_distance);
+    let arm = benilla_world::collision::CameraArm {
+        from: pivot,
+        back: -cam_fwd,
+        to_eye: -arm_fwd,
+        length: full,
+        sway: rig.head_bob.offset(),
+    };
+    let cut = collide.camera_arm(&arm, lens, dynamics.options.water_collision);
     // The solver's clip verdict (the reference solver's `0x30000`, OR'd into `[cam+0x90]` by the
     // driver): [`SmartPivot`]'s sixth conjunct, so an unobstructed camera never pivots.
-    rig.clipped = hit.is_some();
-    let open = hit.unwrap_or(boom_len);
-    let arm_length = rig.collision_arm.step(open, boom_len, dt);
-    let frac = (arm_length / boom_len).clamp(0.0, 1.0);
-    let seated = head + boom * frac;
+    rig.clipped = cut.is_some() || rig.overhead;
+    let open = cut.unwrap_or(full);
+    let arm_length = rig.collision_arm.step(open, rig.distance, dt);
+    let seated = pivot - arm_fwd * arm_length;
+    // Clear of a waterline at the eye, unless the arm is in all the way (`0x6061d8`).
+    let (seated, moved) = if rig.distance > 0.0 && arm_length > 0.0 {
+        collide.hold_off_water(pivot, seated, lens)
+    } else {
+        (seated, false)
+    };
+    // The vehicle's pitch offset and the bias turn the view after this (`0x607696`, `0x6076bd`).
+    let rotation = (moved && !dynamics.options.water_collision)
+        .then_some(pivot - seated)
+        .and_then(|to| look_back(dynamics.subject.keeps_view, rig.vehicle_yaw_offset, to))
+        .map_or(rotation, |look| {
+            look * Quat::from_rotation_x(bias + rig.vehicle_pitch_offset)
+        });
     // The head bob is a world-space translation of the eye, added last into the slot
     // [`crate::camera_shake`] writes, as the reference folds the bob into the shake's accumulator
     // and applies the pair once. Zero when nothing bobs.
@@ -1904,16 +1922,14 @@ pub(super) fn seat_camera(
             cam_t.set_changed();
         }
     }
-    // The eye is never moved for liquid, as in the reference (no liquid-height query): the
-    // submersion probe flips the frame once the lowest near-plane corner crosses the surface, a few
-    // inches at `nearclip`'s 0.1. `WOW_CAM_DUMP`: the realized pose per frame, bit-exact; `open`
-    // beside the eased arm shows a hit/miss alternation in the cast before the camera moves.
+    // `WOW_CAM_DUMP`: the realized pose per frame, bit-exact; `open` beside the eased arm shows a
+    // hit/miss alternation in the cast before the camera moves.
     if cam_dump_enabled() {
         // `follow`: the offset, classified state, input word and `elapsed/dur+delay` (`-1`
         // unarmed); `off` moving while unarmed means something else moved the camera.
         let (elapsed, delay, dur) = rig.follow.probe().unwrap_or((-1.0, -1.0, -1.0));
         eprintln!(
-            "[cam] yaw {:.6} pitch {:.6} dist {:.6} open {:.6} coll {:.6} frac {:.6} \
+            "[cam] yaw {:.6} pitch {:.6} dist {:.6} open {:.6} coll {:.6} \
              pos [{:.6},{:.6},{:.6}] bits [{:08x},{:08x},{:08x}] \
              follow off {:.6} state {:?} word {:06x} arm {:.3}/{:.3}+{:.3}",
             cam.yaw,
@@ -1921,7 +1937,6 @@ pub(super) fn seat_camera(
             rig.distance,
             open,
             arm_length,
-            frac,
             translation.x,
             translation.y,
             translation.z,
@@ -2203,27 +2218,6 @@ fn apply_self_fade_to_descendants(
     }
 }
 
-/// True if the OS pointer is over the world camera's viewport (the whole window when it has none).
-fn cursor_in_viewport(window: &Window, camera: &Camera, pointer: Option<Vec2>) -> bool {
-    // The headless hover probe's aim stands in for a missing cursor, as in the UI's mouse feed.
-    let probe = || crate::target::hover_probe_point().map(|p| p * window.scale_factor());
-    let at = pointer.map(|p| p * window.scale_factor());
-    let Some(cursor) = at
-        .or_else(|| window.physical_cursor_position())
-        .or_else(probe)
-    else {
-        return false;
-    };
-    match &camera.viewport {
-        Some(vp) => {
-            let min = vp.physical_position.as_vec2();
-            let max = min + vp.physical_size.as_vec2();
-            cursor.x >= min.x && cursor.y >= min.y && cursor.x < max.x && cursor.y < max.y
-        }
-        None => true,
-    }
-}
-
 /// Free-fly (pre-connect or detached): WASD in the camera basis, Space/C up and down, Ctrl 5×.
 /// [`super::control`] parks the mover first, so the wire never extrapolates a phantom walk.
 pub(super) fn fly_free(
@@ -2342,6 +2336,374 @@ mod tests {
         assert_eq!(at(6.5), 1.0);
     }
 
+    /// The seat holds the eye off the water, whatever `cameraWaterCollision` says, and leaves a
+    /// camera with its arm in where it is (`0x6061d8`). A moved eye turns to the pivot with that CVar
+    /// off, but not for a unit that keeps the view, under a vehicle's yaw offset or near the pivot
+    /// (`0x6075ee`), and a vehicle's pitch offset comes on top (`0x607696`).
+    #[test]
+    fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
+        use avian3d::prelude::PhysicsPlugins;
+        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.init_resource::<MoverTraceExclusions>().add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ));
+        app.init_asset::<Mesh>();
+        app.world_mut()
+            .spawn(benilla_world::collision::waterline_for_tests());
+        app.finish();
+        app.cleanup();
+        app.update();
+        // The eye's distance and height, from a pivot 0.05 yd over the surface along a level arm, and
+        // whether the view turns back to the pivot. A hair of a yaw offset leaves the eye in place.
+        for (water_collision, keeps_view, (yaw_offset, pitch_offset), distance, want, turns) in [
+            (true, false, (0.0, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (0.0, 0.0), 4.0, 2.0 / 9.0, true),
+            (false, false, (0.0, 0.2), 4.0, 2.0 / 9.0, true),
+            (false, true, (0.0, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (1e-4, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (0.0, 0.0), 0.25, 2.0 / 9.0, false),
+            (true, false, (0.0, 0.0), 0.0, 0.05, false),
+        ] {
+            app.world_mut()
+                .spawn((FlyCam::test_default(), Transform::default()));
+            let seat =
+                move |collide: WorldCollision, mut cams: Query<(&mut FlyCam, &mut Transform)>| {
+                    let (mut cam, mut at) = cams.single_mut().expect("one camera");
+                    let feet = Vec3::new(0.0, -1.45, 0.0);
+                    let mut rig = CameraControl::at_distance_for_test(distance);
+                    rig.vehicle_yaw_offset = yaw_offset;
+                    rig.vehicle_pitch_offset = pitch_offset;
+                    seat_camera(
+                        0.01,
+                        0.0,
+                        feet,
+                        1.5,
+                        &mut rig,
+                        &mut cam,
+                        &mut at,
+                        &collide,
+                        &CameraLens::new(None, 16.0 / 9.0, 0.1),
+                        &FollowInput {
+                            cfg: FollowConfig::default(),
+                            face_yaw: 0.0,
+                            command: 0,
+                        },
+                        &DynamicsInput {
+                            options: super::super::camera_dynamics::CameraOptions {
+                                water_collision,
+                                ..default()
+                            },
+                            smooth_style: FollowStyle::default(),
+                            tracking_style: FollowStyle::default(),
+                            subject: super::super::camera_dynamics::SubjectState {
+                                keeps_view,
+                                ..default()
+                            },
+                            nearclip: 0.1,
+                            water: None,
+                        },
+                    );
+                    (at.translation, *at.forward())
+                };
+            let (at, view) = app.world_mut().run_system_once(seat).unwrap();
+            assert!(
+                (at - Vec3::new(0.0, want, distance)).length() < 2e-3,
+                "{water_collision}, {distance} yd out: {at}"
+            );
+            let level = Vec3::NEG_Z;
+            let back = (Vec3::new(0.0, 0.05, 0.0) - at).normalize_or(level);
+            let look = if turns { back } else { level };
+            let look = Quat::from_rotation_x(pitch_offset) * look;
+            assert!(
+                (view - look).length() < 2e-3,
+                "{water_collision}, {keeps_view}, {yaw_offset}, {pitch_offset}, {distance} yd out: looks {view}"
+            );
+            let cam = app
+                .world_mut()
+                .query_filtered::<Entity, With<FlyCam>>()
+                .single(app.world())
+                .expect("one camera");
+            app.world_mut().despawn(cam);
+        }
+    }
+
+    /// The arm starts at the pivot for every body (`0x6060fe`): a swimming gnome's meets the surface
+    /// from below, a level one runs into a wall higher than the pivot and over one lower, and a low
+    /// ceiling takes the pivot down with it.
+    #[test]
+    fn the_arm_starts_at_the_pivot_of_every_body() {
+        use avian3d::prelude::{Collider, PhysicsPlugins, RigidBody};
+        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.init_resource::<MoverTraceExclusions>().add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ));
+        app.init_asset::<Mesh>();
+        app.world_mut()
+            .spawn(benilla_world::collision::waterline_for_tests());
+        let mut slab = |half: Vec3, at: Vec3| {
+            app.world_mut().spawn((
+                RigidBody::Static,
+                Collider::cuboid(2.0 * half.x, 2.0 * half.y, 2.0 * half.z),
+                Transform::from_translation(at),
+            ));
+        };
+        // Walls 1 and 2 yd high at z 1, and a ceiling 1.7 yd up, each beside a body of its own.
+        slab(Vec3::new(2.0, 0.5, 0.05), Vec3::new(20.0, 0.5, 1.0));
+        slab(Vec3::new(2.0, 1.0, 0.05), Vec3::new(30.0, 1.0, 1.0));
+        slab(Vec3::new(2.0, 0.05, 6.0), Vec3::new(40.0, 1.75, 0.0));
+        app.finish();
+        app.cleanup();
+        app.update();
+        let ninth = 1.0 / 9.0;
+        let (gnome, human, tall) = ((0.8768, 1.2144), (1.8643, 2.031), (2.4, 2.6));
+        let deep = -(5.0 / 6.0 + 0.3);
+        // At the surface a gnome's pivot is 2/9 over it and the eye with it; 1.03 yd deep, past its
+        // collision height less 2/9 but not its pivot plus 2/9, it is under.
+        for (name, (pivot, body), feet, pitch, distance, height, reach) in [
+            (
+                "a gnome at the surface",
+                (5.0 / 6.0, 1.2144),
+                Vec3::NEG_Y * 0.95,
+                0.0,
+                4.0,
+                2.0 / 9.0,
+                Some(4.0),
+            ),
+            (
+                "a gnome just under",
+                (5.0 / 6.0, 1.2144),
+                Vec3::NEG_Y * 1.03,
+                0.0,
+                4.0,
+                -2.0 / 9.0,
+                Some(4.0),
+            ),
+            // 0.3 yd under the surface with the pivot, the arm 10 degrees up.
+            (
+                "a gnome dives",
+                (5.0 / 6.0, 1.2144),
+                Vec3::new(0.0, deep, 0.0),
+                -0.1745,
+                5.55,
+                -2.0 / 9.0,
+                None,
+            ),
+            (
+                "a gnome's low wall",
+                gnome,
+                Vec3::X * 20.0,
+                0.0,
+                4.0,
+                0.8768,
+                Some(0.95 - ninth),
+            ),
+            (
+                "a human's low wall",
+                human,
+                Vec3::X * 20.0,
+                0.0,
+                4.0,
+                1.8643,
+                Some(4.0),
+            ),
+            (
+                "a human's wall",
+                human,
+                Vec3::X * 30.0,
+                0.0,
+                4.0,
+                1.8643,
+                Some(0.95 - ninth),
+            ),
+            (
+                "a tall one's wall",
+                tall,
+                Vec3::X * 30.0,
+                0.0,
+                4.0,
+                2.4,
+                Some(4.0),
+            ),
+            (
+                "a gnome's ceiling",
+                gnome,
+                Vec3::X * 40.0,
+                0.0,
+                4.0,
+                0.8768,
+                Some(4.0),
+            ),
+            (
+                "a human's ceiling",
+                human,
+                Vec3::X * 40.0,
+                0.0,
+                4.0,
+                1.7 - ninth,
+                Some(4.0),
+            ),
+            (
+                "a flyer's ceiling",
+                human,
+                Vec3::X * 40.0,
+                0.0,
+                4.0,
+                1.7 - ninth,
+                Some(4.0),
+            ),
+            (
+                "in first person",
+                human,
+                Vec3::X * 40.0,
+                0.0,
+                0.0,
+                1.7 - ninth,
+                Some(0.0),
+            ),
+        ] {
+            app.world_mut()
+                .spawn((FlyCam::test_default(), Transform::default()));
+            let flying = name == "a flyer's ceiling";
+            let mut subject = super::super::camera_dynamics::SubjectState::default();
+            if flying {
+                subject.move_flags = crate::creature_anim::move_flags::FLYING;
+            }
+            let seat =
+                move |collide: WorldCollision, mut cams: Query<(&mut FlyCam, &mut Transform)>| {
+                    let (mut cam, mut at) = cams.single_mut().expect("one camera");
+                    cam.park(0.0, pitch);
+                    let mut rig = CameraControl::at_distance_for_test(distance);
+                    seat_on_subject(
+                        0.01,
+                        0.0,
+                        feet,
+                        Some(body),
+                        Some(pivot),
+                        &super::super::view_subject::ViewSubject::default(),
+                        &mut rig,
+                        &mut cam,
+                        &mut at,
+                        &collide,
+                        &CameraLens::new(None, 16.0 / 9.0, 0.1),
+                        &FollowInput {
+                            cfg: FollowConfig {
+                                style: FollowStyle::Never,
+                                ..default()
+                            },
+                            face_yaw: 0.0,
+                            command: 0,
+                        },
+                        &DynamicsInput {
+                            options: super::super::camera_dynamics::CameraOptions {
+                                water_collision: true,
+                                terrain_tilt: false,
+                                ..default()
+                            },
+                            smooth_style: FollowStyle::Never,
+                            tracking_style: FollowStyle::Never,
+                            subject,
+                            nearclip: 0.1,
+                            water: (feet.y < 0.0).then_some((0.0, body)),
+                        },
+                    );
+                    (at.translation, rig.clipped)
+                };
+            let (at, clipped) = app.world_mut().run_system_once(seat).unwrap();
+            assert!((at.y - height).abs() < 2e-3, "{name}: {at}");
+            if let Some(reach) = reach {
+                assert!((at.z - reach).abs() < 2e-3, "{name}: {at}");
+                // A lowered pivot counts as a clip, but not in flight.
+                let under = feet.y == 0.0 && height < pivot && !flying;
+                assert_eq!(clipped, reach < distance || under, "{name}");
+            }
+            let cam = app
+                .world_mut()
+                .query_filtered::<Entity, With<FlyCam>>()
+                .single(app.world())
+                .expect("one camera");
+            app.world_mut().despawn(cam);
+        }
+    }
+
+    /// A look with either button is a mouse-look: a dive turns the camera at once in it, and it takes
+    /// the ground's lean into the pitch first, so that a dive in the same frame ends at its own pitch.
+    #[test]
+    fn a_look_with_either_button_turns_the_pitch_at_once() {
+        use super::super::camera_dynamics::{CameraOptions, SubjectState};
+        use super::super::camera_water::WaterBand::{Submerged, Surface};
+        let options = CameraOptions {
+            terrain_tilt: true,
+            ..default()
+        };
+        let walking = SubjectState {
+            move_flags: crate::creature_anim::move_flags::FORWARD,
+            ..default()
+        };
+        let dt = 1.0 / 60.0;
+        let from = -30_f32.to_radians();
+        let five = -5_f32.to_radians();
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-5, "{got}, not {want}");
+        let on_a_hill = || {
+            let mut rig = CameraControl::at_distance_for_test(5.0);
+            for _ in 0..900 {
+                rig.terrain_tilt
+                    .advance(|| 0.5, true, &walking, FollowStyle::Smart, &options, dt);
+            }
+            let lean = rig.terrain_tilt.pitch();
+            assert!(lean > 0.1, "uphill: {lean}");
+            near(rig.turned_pitch(Surface, &options, from, dt), from);
+            (rig, lean)
+        };
+        for look in [None, Some(LookButton::Left), Some(LookButton::Right)] {
+            let (mut rig, lean) = on_a_hill();
+            rig.look = look;
+            let still = rig.turned_pitch(Surface, &options, from, dt);
+            let (mut rig, _) = on_a_hill();
+            rig.look = look;
+            let dived = rig.turned_pitch(Submerged, &options, from, dt);
+            if look.is_some() {
+                near(still, from + lean);
+                near(dived, five);
+            } else {
+                near(still, from);
+                assert!(dived > from && dived < from + 0.01, "eased: {dived}");
+            }
+        }
+    }
+
+    /// A pivot held down comes back over two seconds, from just over where it was held
+    /// (`0x607714`-`0x60775e`), and arming its target each frame does not disturb that.
+    #[test]
+    fn a_pivot_held_down_returns_over_two_seconds() {
+        let mut g = PivotGlide::default();
+        let dt = 1.0 / 60.0;
+        g.advance(Some(1.8643), dt);
+        g.hold_down(1.8643 - 0.1);
+        assert_eq!(g.probe().0, 1.8643, "within the slack it stays");
+        for _ in 0..30 {
+            g.advance(Some(1.8643), dt);
+            g.hold_down(1.6);
+            assert!((g.probe().0 - (1.6 + CAM_RETURN_LEAD)).abs() < 1e-3);
+        }
+        let back = glide_run(&mut g, Some(1.8643), 2.1);
+        let half = (1.6 + CAM_RETURN_LEAD + 1.8643) / 2.0;
+        assert!((back[59] - half).abs() < 0.01, "half way: {}", back[59]);
+        assert!(back[110] < 1.8643, "not there yet");
+        assert_eq!(back.last(), Some(&1.8643));
+    }
+
     #[test]
     fn the_arm_pulls_in_at_once_and_returns_over_two_seconds() {
         let mut arm = CollisionArm::at(6.0);
@@ -2381,6 +2743,11 @@ mod tests {
         assert!(rig.in_first_person(), "a wall holds the camera at 1 yd");
         rig.collision_arm.step(6.0, 6.0, CAM_RETURN_SECS);
         assert!(!rig.in_first_person(), "clear of it, back at the zoom");
+
+        // The pivot's height goes by the zoom asked for, whatever the arm (`0x6046b1`).
+        assert!(rig.wants_first_person());
+        rig.target_distance = FIRST_PERSON_DISTANCE;
+        assert!(!rig.wants_first_person());
     }
 
     /// Stepping in frames lands where the one long step does: the span is seconds, not frames.
@@ -2504,11 +2871,11 @@ mod tests {
     fn the_pivot_target_is_clamped_to_the_references_band() {
         let p = CameraPivot {
             height_local: 2.0,
-            swim_drop_local: 0.0,
+            ..default()
         };
-        assert_eq!(model_pivot_height(&p, 1.0, false), 2.0);
-        assert_eq!(model_pivot_height(&p, 0.01, false), CAM_PIVOT_FLOOR);
-        assert_eq!(model_pivot_height(&p, 100.0, false), CAM_PIVOT_CEIL);
+        assert_eq!(model_pivot_height(&p, 1.0), 2.0);
+        assert_eq!(model_pivot_height(&p, 0.01), CAM_PIVOT_FLOOR);
+        assert_eq!(model_pivot_height(&p, 100.0), CAM_PIVOT_CEIL);
     }
 
     /// A creature's pivot stops at `2.0278 − 1/6` yd whatever its height, a short one's at its own
@@ -2524,48 +2891,18 @@ mod tests {
         assert_eq!(clamp_pivot(1.59, unit), 1.59, "the Catapult's is under it");
         let short = pivot_ceiling(Some(1.5), false);
         assert!((short - (1.5 - 1.0 / 6.0)).abs() < 1e-6);
-        assert_eq!(
-            pivot_ceiling(Some(2.5), true),
-            CAM_PIVOT_CEIL,
-            "a player is not capped"
-        );
+        // A player has no man-sized cap, only its own body's: a mounted one, a human male on foot,
+        // and a gnome (1.056 at a model scale of 1.15) in a human's shape.
+        for (h, pivot, want) in [
+            (3.4, 1.9, 1.9),
+            (2.031, 1.900_269_2, 2.031 - 1.0 / 6.0),
+            (1.2144, 1.900_269_2, 1.2144 - 1.0 / 6.0),
+        ] {
+            let got = clamp_pivot(pivot, pivot_ceiling(Some(h), true));
+            assert!((got - want).abs() < 1e-6, "{h}: {got}");
+        }
         assert_eq!(pivot_ceiling(Some(0.1), false), CAM_PIVOT_CEIL);
         assert_eq!(clamp_pivot(0.2, 0.5), CAM_PIVOT_FLOOR);
-    }
-
-    /// The swim preset, `cam+0x124`: the standing height less `StandSeq.max.z − SwimSeq.max.z`. The
-    /// Human Male figures are computed from its shipped model with the reference's formula:
-    /// standing 1.9002692, swimming 1.5120120.
-    #[test]
-    fn swimming_takes_the_lower_pivot_preset() {
-        let human = CameraPivot {
-            height_local: 1.9002692,
-            swim_drop_local: 0.3882572,
-        };
-        assert!((model_pivot_height(&human, 1.0, false) - 1.9002692).abs() < 1e-5);
-        assert!((model_pivot_height(&human, 1.0, true) - 1.512_012).abs() < 1e-5);
-        // The preset scales, then clamps: the reference clamps all three presets alike.
-        assert!(
-            (model_pivot_height(&human, 2.0, true) - 2.0 * 1.512_012).abs() < 1e-5,
-            "the swim preset scales like its sibling"
-        );
-        assert_eq!(model_pivot_height(&human, 0.01, true), CAM_PIVOT_FLOOR);
-        assert_eq!(model_pivot_height(&human, 100.0, true), CAM_PIVOT_CEIL);
-    }
-
-    /// A model with no Swim sequence (the reference needs both ids 0 and 0x2a) has a drop of 0.0,
-    /// so its swim preset is the standing one.
-    #[test]
-    fn a_model_that_cannot_swim_keeps_the_standing_preset() {
-        let chicken = CameraPivot {
-            height_local: 1.2,
-            swim_drop_local: 0.0,
-        };
-        assert_eq!(
-            model_pivot_height(&chicken, 1.0, true),
-            model_pivot_height(&chicken, 1.0, false),
-        );
-        assert_eq!(model_pivot_height(&chicken, 1.0, true), 1.2);
     }
 
     /// A press that has travelled `yaw`/`pitch` degrees of camera rotation.
@@ -2925,11 +3262,10 @@ mod tests {
     }
 
     /// A right mouse-down in the world ends repair mode inside its message, the world frame's hook
-    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); the same press on a UI frame leaves it
-    /// standing, and so does one a UI frame holding the capture takes with the pointer over the
-    /// world (`0x495527`), which arms no world button either. The hook never tests the cursor: a
-    /// press that reaches it with a payload held (the world frame holding the capture, past the
-    /// game UI's filter) runs it whole.
+    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); a press the world frame did not get
+    /// leaves it standing and arms no world button. The hook never tests the cursor: a press that
+    /// reaches it with a payload held (the world frame holding the capture, past the game UI's
+    /// filter) runs it whole. Whose a press is, the input pass's own tests ask.
     #[test]
     fn a_right_press_in_the_world_ends_repair_mode_and_one_on_the_ui_does_not() {
         use benilla_ui::script::{MerchantState, UiScript};
@@ -2937,10 +3273,9 @@ mod tests {
 
         // One right press with repair mode armed; returns whether repair mode survived it and
         // whether the world took the button down.
-        let press = |over_ui: bool, payload_held: bool, other_frame: bool| {
+        let press = |owned: bool, payload_held: bool| {
             let mut world = World::new();
             world.init_resource::<ButtonInput<MouseButton>>();
-            world.insert_resource(crate::ui_script::PointerOverUi(over_ui));
             world.init_resource::<CameraControl>();
             world.spawn((
                 Camera::default(),
@@ -2967,11 +3302,7 @@ mod tests {
             }
             world.insert_non_send_resource(script);
 
-            let route = PressRoute {
-                other_frame,
-                relative: false,
-            };
-            world_button(&mut world, MouseButton::Right, true, None, route);
+            world_button(&mut world, MouseButton::Right, true, owned);
             (
                 world.non_send_resource::<UiScript>().repair_mode(),
                 world
@@ -2982,22 +3313,17 @@ mod tests {
         };
 
         assert_eq!(
-            press(false, false, false),
+            press(true, false),
             (false, true),
             "a right press in the world ends repair mode"
         );
         assert_eq!(
-            press(true, false, false),
+            press(false, false),
             (true, false),
             "a right press on a UI frame never reaches the world's hook"
         );
         assert_eq!(
-            press(false, false, true),
-            (true, false),
-            "a press a UI frame's capture takes runs nothing of the world frame's, over the world"
-        );
-        assert_eq!(
-            press(false, true, false),
+            press(true, true),
             (false, true),
             "the hook runs whole with a payload held"
         );

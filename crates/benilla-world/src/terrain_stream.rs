@@ -50,7 +50,8 @@ pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
 pub use spawn::{
-    m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode, SpawnedModel,
+    emitter_fade, m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode,
+    SpawnedModel,
 };
 // The position queries and the area authority.
 pub(crate) use facets::TileChunks;
@@ -73,6 +74,11 @@ const SPAWN_BUDGET: Duration = Duration::from_millis(4);
 /// placements, and attaching finished colliders. Large enough to saturate CPU instead of idling
 /// between 60 Hz VSync intervals while keeping the loading screen responsive (~20 Hz).
 const COVER_SPAWN_BUDGET: Duration = Duration::from_millis(50);
+
+/// On the root of a tile with a sliding ground layer: while one is resident, the shared light blob
+/// carries the slides' offsets ([`crate::lighting`]'s `GroundSlide`).
+#[derive(Component)]
+pub(crate) struct SlidingGround;
 
 /// The streamer's residency state: the loaded tiles and the entity each spawned as.
 /// The Effects page's two terrain switches, read by the shared light blob's row 19 every frame, so
@@ -178,6 +184,8 @@ pub struct Placements {
     /// Bumped wherever a placement spawns, is handed off or is released: the resident-WMO set's
     /// one input ([`sync_interior_volumes`]). The resource's own change mark moves every frame.
     spawn_epoch: u64,
+    /// Bumped wherever a GameObject's WMO joins or leaves the placements.
+    object_epoch: u64,
     /// Bumped wherever a placement or prop gains its [`spawn::Sleeper`]: with
     /// [`Self::spawn_epoch`], the dormant table's inputs. A prop's spawn moves no spawn epoch.
     sleeper_epoch: u64,
@@ -194,9 +202,21 @@ impl Placements {
             .collect()
     }
 
-    /// The placement spawn/handoff/release epoch: moves wherever a placement spawns or leaves.
-    pub fn spawn_epoch(&self) -> u64 {
-        self.spawn_epoch
+    /// Moves wherever a placement spawns or leaves, a tile's or a GameObject's WMO.
+    pub fn change_epoch(&self) -> u64 {
+        self.spawn_epoch.wrapping_add(self.object_epoch)
+    }
+
+    /// The next place in the map object defs' order, for a def that joins their tail now.
+    pub(crate) fn take_placement_order(&mut self) -> u32 {
+        let order = self.next_placement_order;
+        self.next_placement_order += 1;
+        order
+    }
+
+    /// A GameObject's WMO joined or left the placements.
+    pub(crate) fn note_object_change(&mut self) {
+        self.object_epoch += 1;
     }
 }
 
@@ -471,6 +491,10 @@ impl Plugin for TerrainPlugin {
                     spawn_loaded_placements,
                     flush_hull_welds,
                     flush_static_merge,
+                    // After the transports' tick, which ran ahead of the stage, and the facet map,
+                    // whose defs it names.
+                    crate::wmo_portal::place_wmo_objects,
+                    crate::wmo_portal::pool_wmo_objects,
                     sync_interior_volumes,
                 )
                     .chain()
@@ -806,12 +830,7 @@ fn stream_terrain(
                 alpha_array: adt.alpha_array.clone(),
                 shadow_array: adt.shadow_array.clone(),
                 env_cubes: adt.env_cubes.clone(),
-                params: Vec4::new(
-                    benilla_formats::TERRAIN_LAYER_TILES,
-                    f32::from(u8::from(adt.big_alpha)),
-                    f32::from(u8::from(adt.has_env_cubes)),
-                    0.0,
-                ),
+                params: tile_params(adt),
                 light_buf: shared_light.0.clone(),
             },
         });
@@ -825,6 +844,9 @@ fn stream_terrain(
         // `furnish_tile_cells` spawns them a few per frame; the root keeps the visibility chain.
         let mut tile_ent = commands.spawn((Transform::IDENTITY, Visibility::default()));
         tile_ent.vis_chain_only();
+        if adt.has_sliding_layers {
+            tile_ent.insert(SlidingGround);
+        }
         if let Some((verts, tris)) = collider_data {
             // Terrain takes the selection ring, clamps the pick (the reference's world trace) and
             // is the body's ground.
@@ -1065,8 +1087,7 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
         return;
     }
     let handle: Handle<WmoModel> = asset_server.load(wmo_url(&w.model));
-    let placement_order = placements.next_placement_order;
-    placements.next_placement_order += 1;
+    let placement_order = placements.take_placement_order();
     placements.by_id.insert(
         w.unique_id,
         Placement {
@@ -1250,7 +1271,11 @@ fn sync_interior_volumes(
     placements: Res<Placements>,
     mut vols: ResMut<WmoResidency>,
     mut seen: Local<Option<u64>>,
+    mut seen_objects: Local<u64>,
 ) {
+    if std::mem::replace(&mut *seen_objects, placements.object_epoch) != placements.object_epoch {
+        vols.objects_changed();
+    }
     if seen.replace(placements.spawn_epoch) == Some(placements.spawn_epoch) {
         return;
     }
@@ -1400,6 +1425,17 @@ fn release_probe_slots(commands: &mut Commands, slots: Vec<u16>) {
     });
 }
 
+/// A tile's `TerrainExtension::params`: its layers' tiling, then its switches.
+fn tile_params(adt: &AdtTile) -> Vec4 {
+    let on = |switch: bool| f32::from(u8::from(switch));
+    Vec4::new(
+        benilla_formats::TERRAIN_LAYER_TILES,
+        on(adt.big_alpha),
+        on(adt.has_env_cubes),
+        on(adt.has_flagged_layers),
+    )
+}
+
 /// The terrain base material, backface-culled so the ground is see-through from below, as in the
 /// reference: its terrain pass never sets render state `0x14` and keeps the device baseline cull
 /// on; only the liquid passes and the WDL mesh clear it. Front faces point up only while the
@@ -1466,6 +1502,20 @@ mod focus_tests {
 #[cfg(test)]
 mod residency_tests {
     use super::*;
+
+    /// `terrain.wgsl` reads each switch of a tile in a lane of its own: `y` the weighted blend, `z`
+    /// the reflection cubes, `w` the flags above the layers' indices.
+    #[test]
+    fn a_tiles_switches_reach_their_params() {
+        let mut adt = AdtTile::from_chunks(Vec::new());
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 0.0, 0.0));
+        adt.has_flagged_layers = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 0.0, 1.0));
+        adt.has_env_cubes = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 1.0, 1.0));
+        adt.big_alpha = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 1.0, 1.0, 1.0));
+    }
 
     /// A frame with no placement spawned or released leaves the residency unwritten, even when
     /// another system wrote `Placements` (the art scope touches its material cache every frame).

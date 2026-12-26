@@ -3,11 +3,14 @@
 
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
+use benilla_protocol::messages::ObjectType;
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, WorldAssets};
 
-use super::{find_resolved, select, AnimDriver, Wielded};
+use super::{find_resolved, select, AnimDriver, Wielded, ITEM_CLASS_WEAPON};
+use crate::chr_classes::ChrClassTable;
+use crate::net::ObjectStore;
 
 /// A unit's visual sheath state per arm while a draw/stow ceremony plays: each weapon moves at its
 /// own clip's `$SHL`/`$SHR` key, not when the state changes. Absent, the committed state rules.
@@ -82,10 +85,93 @@ pub(crate) struct SheathRequest {
     pub(crate) state: u8,
 }
 
+/// `ChrClasses.dbc` flag `0x8`, relics in the ranged slot: such a player never holds state 2.
+pub(crate) const CLASS_FLAG_NO_RANGED_SHEATH: u32 = 0x8;
+
+/// The class flags the sheath setter reads: a player's (`0x736d7a`-`0x736dbe`), 0 for any other.
+pub(crate) fn class_flags(store: Option<&ObjectStore>, classes: Option<&ChrClassTable>) -> u32 {
+    let player = store.filter(|s| s.0.object_type() == Some(ObjectType::Player));
+    match (player.and_then(|s| s.0.unit_class()), classes) {
+        (Some(class), Some(table)) => table.0.flags(u32::from(class)),
+        _ => 0,
+    }
+}
+
+/// What the one sheath-state setter (`0x736d30`) reads of a unit before it commits a state.
+#[derive(Clone, Copy)]
+pub(crate) struct SheathGate<'a> {
+    pub(crate) catalog: Option<&'a AnimDataCatalog>,
+    pub(crate) wielded: Option<&'a Wielded>,
+    /// [`class_flags`].
+    pub(crate) class_flags: u32,
+    /// The creature template's `type_flags` carry `0x10000000`.
+    pub(crate) never_sheathe: bool,
+}
+
+impl SheathGate<'_> {
+    /// The state the setter commits for `requested` over `cur` while `anim` plays, or `None` where
+    /// it returns early: nothing committed, nothing sent. The server byte's call passes `no_send`.
+    pub(crate) fn admit(
+        self,
+        anim: Option<u16>,
+        cur: u8,
+        requested: u8,
+        no_send: bool,
+    ) -> Option<u8> {
+        // An unarmed anim rewrites the request (`0x736d39`-`0x736d6f`).
+        let state = if anim.is_some_and(|id| self.unarmed_anim(id)) {
+            self.unarmed_state(requested)
+        } else {
+            requested
+        };
+        // `0x736d75`-`0x736dc2`.
+        if state == 2 && self.class_flags & CLASS_FLAG_NO_RANGED_SHEATH != 0 {
+            return None;
+        }
+        // `0x736dc8`, then `0x736dd4`-`0x736deb`, which no-send switches off.
+        if state == cur || (self.never_sheathe && !no_send) {
+            return None;
+        }
+        Some(state)
+    }
+
+    /// `0x721ed0`: the row's BehaviorID is AttackUnarmed 16, ParryUnarmed 20, ReadyUnarmed 25,
+    /// AttackUnarmedOff 117 or SpecialUnarmed 118 (`0x71d450`), or a combat one (`0x71d590`) with
+    /// the main hand empty.
+    fn unarmed_anim(self, anim: u16) -> bool {
+        let Some(behavior) = self.catalog.and_then(|c| c.behavior(anim)) else {
+            return false;
+        };
+        matches!(behavior, 16 | 20 | 25 | 117 | 118)
+            || (matches!(
+                behavior,
+                10 | 16..=24 | 30 | 36 | 57..=59 | 85..=88 | 95 | 117 | 118 | 170..=179 | 212
+            ) && self.wielded.and_then(Wielded::armed_main).is_none())
+    }
+
+    /// `0x715d00`: melee with nothing but a holdable (`InventoryType` 23) or less becomes stowed;
+    /// stowed with a shield (14) or a weapon in hand becomes melee.
+    fn unarmed_state(self, requested: u8) -> u8 {
+        let w = self.wielded.copied().unwrap_or_default();
+        let (main, off) = (w.armed_main(), w.armed_off());
+        match requested {
+            1 if main.is_none() && (off.is_none() || w.off_inv == 23) => 0,
+            0 if (off.is_some() && w.off_inv == 14)
+                || [main, off]
+                    .into_iter()
+                    .flatten()
+                    .any(|(class, _)| class == ITEM_CLASS_WEAPON) =>
+            {
+                1
+            }
+            state => state,
+        }
+    }
+}
+
 /// The state a Z press asks for next, or `None` where the reference makes no call (`ToggleSheath`,
 /// over the committed state `[unit+0xd40]`): melee, then ranged, then stowed, each gated on what is
-/// worn in each slot. Deviation: the class lookup that can also clear the ranged candidate (meaning
-/// inferred) is skipped, because a class failing it cannot equip one.
+/// worn in each slot; the caller clears ranged for a class flagged `0x8` (`0x6e2580`).
 pub(crate) fn toggle_sheath_next(cur: u8, (melee, ranged): (bool, bool)) -> Option<u8> {
     match cur {
         0 if melee => Some(1),
@@ -345,6 +431,102 @@ pub(super) fn advance_sheath_ceremony(
 mod tests {
     use super::*;
 
+    const SWORD: (u8, u8) = (2, 7);
+    const SHIELD: (u8, u8) = (4, 6);
+
+    /// Rows by id: each anim stands for its own BehaviorID.
+    fn behaviors() -> AnimDataCatalog {
+        AnimDataCatalog::from_rows([0u16, 16, 17, 20, 24, 25, 117, 118].map(|id| {
+            let row = benilla_formats::AnimEntry {
+                weapon_flags: 0,
+                fallback: 0,
+                flags: 0,
+                behavior: id,
+                tier: 0,
+            };
+            (id, row)
+        }))
+    }
+
+    fn held(main: Option<(u8, u8)>, off: Option<(u8, u8)>, off_inv: u32) -> Wielded {
+        Wielded {
+            main,
+            off,
+            off_inv,
+            ..Default::default()
+        }
+    }
+
+    fn admit(w: &Wielded, anim: u16, cur: u8, requested: u8) -> Option<u8> {
+        let catalog = behaviors();
+        SheathGate {
+            catalog: Some(&catalog),
+            wielded: Some(w),
+            class_flags: 0,
+            never_sheathe: false,
+        }
+        .admit(Some(anim), cur, requested, false)
+    }
+
+    #[test]
+    fn an_unarmed_anim_rewrites_the_request_by_what_is_held() {
+        let sword = held(Some(SWORD), None, 0);
+        for anim in [16, 20, 25, 117, 118] {
+            assert_eq!(
+                admit(&sword, anim, 1, 0),
+                None,
+                "anim {anim} keeps the sword"
+            );
+            assert_eq!(admit(&sword, anim, 0, 0), Some(1), "anim {anim} draws it");
+        }
+        assert_eq!(admit(&sword, 0, 1, 0), Some(0), "Stand rewrites nothing");
+        // A shield counts, a holdable alone does not and cannot be drawn.
+        let shield = held(None, Some(SHIELD), 14);
+        assert_eq!(admit(&shield, 25, 1, 0), None);
+        let holdable = held(None, Some((4, 0)), 23);
+        assert_eq!(admit(&holdable, 25, 1, 0), Some(0));
+        assert_eq!(admit(&holdable, 25, 1, 1), Some(0));
+        assert_eq!(admit(&Wielded::default(), 25, 0, 1), None);
+        // Ranged is left as asked.
+        assert_eq!(admit(&sword, 25, 0, 2), Some(2));
+        // A disarmed weapon is not held.
+        let disarmed = Wielded {
+            disarmed: true,
+            ..sword
+        };
+        assert_eq!(admit(&disarmed, 25, 1, 0), Some(0));
+    }
+
+    #[test]
+    fn a_combat_anim_is_unarmed_only_with_the_main_hand_empty() {
+        let off = held(None, Some(SWORD), 22);
+        let both = held(Some(SWORD), Some(SWORD), 22);
+        for anim in [16, 17, 24] {
+            assert_eq!(
+                admit(&off, anim, 1, 0),
+                None,
+                "anim {anim}, empty main hand"
+            );
+        }
+        for anim in [17, 24] {
+            assert_eq!(admit(&both, anim, 1, 0), Some(0), "anim {anim}, armed");
+        }
+    }
+
+    #[test]
+    fn a_class_without_ranged_sheathing_is_refused_state_two_with_or_without_no_send() {
+        let gate = SheathGate {
+            catalog: None,
+            wielded: None,
+            class_flags: CLASS_FLAG_NO_RANGED_SHEATH,
+            never_sheathe: false,
+        };
+        for no_send in [false, true] {
+            assert_eq!(gate.admit(None, 1, 2, no_send), None);
+            assert_eq!(gate.admit(None, 1, 0, no_send), Some(0));
+        }
+    }
+
     #[test]
     fn the_z_press_walks_melee_then_ranged_then_stowed() {
         const MELEE_AND_BOW: (bool, bool) = (true, true);
@@ -379,6 +561,7 @@ mod tests {
             ranged: Some((2, 2)), // bow
             main_sheath: 3,
             off_sheath: 4,
+            off_inv: 14,
             ranged_sheath: 1,
             ranged_inv: 0x0f,     // INVTYPE_RANGED, the left arm
             materials: [1, 6, 2], // metal sword, plate shield, wood bow (real 5875 values)
