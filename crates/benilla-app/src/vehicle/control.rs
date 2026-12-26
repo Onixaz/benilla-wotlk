@@ -14,7 +14,7 @@ use benilla_ui::script::ScriptValue;
 
 use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::player::Player;
-use crate::ui_script::safe_world::raise;
+use crate::ui_script::safe_world;
 
 use crate::transport::TransportRider;
 
@@ -179,7 +179,7 @@ pub(crate) fn report_angle(world: &mut World, pitch: f32) {
     else {
         return;
     };
-    raise(world, "VEHICLE_ANGLE_UPDATE", args);
+    safe_world::raise(world, "VEHICLE_ANGLE_UPDATE", args);
 }
 
 /// The mover setter (`0x729010`): a guid other than the global's is stored and the tail runs.
@@ -271,7 +271,7 @@ fn set_mover_tail(world: &mut World, guid: u64) {
     }
     let held = guid != 0 && held_unit(world, guid);
     if held {
-        raise(world, "VEHICLE_UPDATE", Vec::new());
+        safe_world::raise(world, "VEHICLE_UPDATE", Vec::new());
     }
     update_sliders(world, held.then_some(guid));
 }
@@ -317,10 +317,10 @@ pub(super) fn update_sliders(world: &mut World, unit: Option<u64>) {
         } else {
             Vec::new()
         };
-        raise(world, event, args);
+        safe_world::raise(world, event, args);
     }
     if let Some(angle) = angle.filter(|_| unit.is_some()) {
-        raise(world, "VEHICLE_ANGLE_UPDATE", angle_args(angle));
+        safe_world::raise(world, "VEHICLE_ANGLE_UPDATE", angle_args(angle));
     }
 }
 

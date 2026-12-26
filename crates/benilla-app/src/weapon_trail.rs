@@ -271,7 +271,7 @@ pub(crate) fn fire_weapon_trails(
     latch.0.retain(|e, _| units.contains(*e));
 }
 
-/// Step every live swing and write its strip into the shared effect stream, after propagation so
+/// Step every live swing and write its strip into the shared effect stream, after the animate so
 /// the prop's `GlobalTransform` is this frame's blade pose.
 fn draw_weapon_trails(
     time: Res<Time>,
@@ -381,7 +381,6 @@ impl Plugin for WeaponTrailPlugin {
                 PostUpdate,
                 draw_weapon_trails
                     .in_set(benilla_world::schedule::SceneStep::Draw)
-                    .after(benilla_world::rig_anim::finalize_rig_worlds)
                     // A lane that writes before the frame's clear loses everything it pushed.
                     .after(benilla_world::particles::buffer::begin_effect_frame),
             );

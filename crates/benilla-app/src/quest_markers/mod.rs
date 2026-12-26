@@ -15,6 +15,9 @@
 //!   190 raised (+0.517 to +0.427) while the unit has a live overhead name (`[unit+0xb0]`,
 //!   `0x7e5150`) or holds a nameplate (`[unit+0xc38] != 0`, `0x715560`), clear of the text.
 //!
+//! - Order: an attached model's (`0x719395`), so the marker's see-through batches rank among its
+//!   unit's.
+//!
 //! Every marker M2 is one bone with a three-key translation bob. A seat entity under the unit's
 //! overhead joint carries the `1/L`. The `!` models (a plain bone) animate through the doodad rail
 //! ([`benilla_world::doodad_anim::spawn_anim_host`]), ungated, since markers are few. The `?`
@@ -40,6 +43,7 @@ use benilla_assets::m2_url;
 use benilla_assets::WorldAssets;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::mesh_tag::spawn_tag;
+use benilla_world::model_render::{M2BatchSort, SortOrigin};
 use bevy::mesh::MeshTag;
 
 use crate::entities::overhead_slot;
@@ -338,6 +342,8 @@ fn build_markers(
             };
             match &sub.billboard {
                 Some(info) => {
+                    let sort =
+                        M2BatchSort::card(&sub.geometry, seat.to_bits(), SortOrigin::Entity(seat));
                     let child = commands
                         .spawn((
                             Mesh3d(
@@ -354,9 +360,13 @@ fn build_markers(
                             MarkerCardPivot(info.pivot),
                         ))
                         .id();
+                    if let Some(sort) = sort {
+                        commands.entity(child).insert(sort.hung_from(unit));
+                    }
                     commands.entity(root).add_child(child);
                 }
                 None => {
+                    let sort = M2BatchSort::of(&sub.geometry, seat.to_bits());
                     // Plain geometry under the seat: the skinned twin on the host's palette rig
                     // when the model animates, else the static mesh (capture mode, a full palette).
                     let use_rig = marker_slot != 0;
@@ -383,12 +393,15 @@ fn build_markers(
                                 .insert(benilla_world::rig_palette::RigPart(h.root));
                         }
                     }
+                    if let Some(sort) = sort {
+                        commands.entity(child).insert(sort.hung_from(unit));
+                    }
                     commands.entity(seat).add_child(child);
                 }
             }
         }
         // `RigFrame`: the host root is a rig inside the unit's anchor subtree, so re-seating the
-        // overhead anchor must re-finalize the marker rig the same frame (`finalize_rig_worlds`).
+        // overhead anchor must pose the marker rig again the same frame.
         if let Some(h) = host {
             commands
                 .entity(h.root)
@@ -496,16 +509,17 @@ fn show_markers(
 /// Bakes each new seat's `1/L` once, as the reference does at attach, skipped at exactly 1.0 (the
 /// reference's identity guard).
 ///
-/// Deviation: we wait for propagation to settle the joint matrix, so the marker is always constant
-/// size. The reference reads the parent's `model+0xbc` as it stands at attach, and a parent still
-/// at its constructor identity (a body still streaming, or a mount model pending) leaves the marker
+/// Deviation: we wait for the joint to be placed, so the marker is always constant size. The
+/// reference reads the parent's `model+0xbc` as it stands at attach, and a parent still at its
+/// constructor identity (a body still streaming, or a mount model pending) leaves the marker
 /// unscaled and proportional to the NPC for good. We keep the settled read because it is
 /// deterministic and is what the reference shows over a placed NPC.
 fn bake_seat_scale(
-    mut seats: Query<(&mut MarkerSeat, &ChildOf, &mut Transform)>,
+    mut commands: Commands,
+    mut seats: Query<(Entity, &mut MarkerSeat, &ChildOf, &Transform)>,
     joints: Query<&GlobalTransform, Without<MarkerSeat>>,
 ) {
-    for (mut seat, parent, mut tf) in &mut seats {
+    for (entity, mut seat, parent, tf) in &mut seats {
         if seat.scaled {
             continue;
         }
@@ -514,18 +528,20 @@ fn bake_seat_scale(
         };
         let l = joint.affine().matrix3.x_axis.length();
         if l <= 0.0 {
-            continue; // not propagated yet: retry next frame
+            continue; // not placed yet: retry next frame
         }
         #[allow(clippy::float_cmp)] // the reference's exact identity guard (fcomp 1.0)
         if l != 1.0 {
-            tf.scale = Vec3::splat(1.0 / l);
+            commands
+                .entity(entity)
+                .insert(tf.with_scale(Vec3::splat(1.0 / l)));
         }
         seat.scaled = true;
     }
 }
 
-/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation, in
-/// the world update ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
+/// Re-seats every card from its seat's world placement. Runs in PostUpdate after the animate,
+/// ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
 /// rides the same frame's seat.
 fn re_seat_cards(
     seats: Query<&GlobalTransform, With<MarkerSeat>>,
@@ -584,6 +600,7 @@ impl Plugin for QuestMarkersPlugin {
             re_seat_cards
                 .in_set(crate::game_loop::PostPaint::Scene)
                 .after(bevy::transform::TransformSystems::Propagate)
+                .before(benilla_world::model_render::ModelVisSet)
                 .before(benilla_world::schedule::SceneStep::Pose),
         );
     }
@@ -736,6 +753,153 @@ mod tests {
                     shown
                 );
             }
+        }
+    }
+
+    /// A mark hangs from its unit's model (`0x719395`): its batches and cards rank in the unit's
+    /// transparent order.
+    #[test]
+    fn a_marks_batches_rank_in_its_units_order() {
+        let info = benilla_assets::BillboardInfo {
+            bone: 0,
+            pivot: Vec3::ZERO,
+            kind: benilla_formats::BillboardKind::Spherical,
+            scale_anim: None,
+            seq_translations: Vec::new(),
+        };
+        let submesh = |billboard: Option<benilla_assets::BillboardInfo>| {
+            let geometry = benilla_formats::RenderSubmesh {
+                positions: vec![[0.0; 3]; 3],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uvs: vec![[0.0; 2]; 3],
+                indices: vec![0, 1, 2],
+                joints: vec![[0; 4]; 3],
+                weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+                sort: Some(benilla_formats::BatchSort::default()),
+                ..Default::default()
+            };
+            benilla_assets::ModelSubmesh {
+                geometry: std::sync::Arc::new(geometry),
+                texture: None,
+                texture2: None,
+                skin_slot: None,
+                geoset_id: 0,
+                char_slot: None,
+                blend: benilla_formats::ModelBlend::Opaque,
+                two_sided: false,
+                interior: false,
+                emissive: false,
+                icon_slot: false,
+                sidn: None,
+                window: false,
+                additive: false,
+                env_map: false,
+                no_depth_write: false,
+                no_depth_test: false,
+                fog_policy: benilla_formats::FogPolicy::Scene,
+                billboard,
+                alpha_anim: None,
+                uv_anim: None,
+                uv_seq: None,
+                uv_rot_seq: None,
+                uv_scale_seq: None,
+                rgb_anim: None,
+                rgb_seq: None,
+                wmo_batch: None,
+                ground_quad: None,
+            }
+        };
+        let model = M2Model {
+            submeshes: vec![submesh(None), submesh(Some(info))],
+            bounds: None,
+            collision: None,
+            hull: Default::default(),
+            emitters: Vec::new(),
+            ribbons: Vec::new(),
+            lights: Vec::new(),
+            skeleton: Default::default(),
+            inverse_bindposes: Handle::default(),
+            animations: None,
+            first_seq_span: None,
+            idle_seq_bounds: None,
+            sequences: Vec::new(),
+            attachments: Vec::new(),
+            attachment_visibility: Default::default(),
+            markers: Vec::new(),
+            portrait_camera: None,
+            portrait_camera_rejected: false,
+            camera0: None,
+            pane_camera: None,
+            cameras: Vec::new(),
+            string_anchors: None,
+            cch_marker: None,
+            global_flags: 0,
+        };
+        // A noop device backs the light buffer, which nothing here draws.
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<M2Model>()
+            .init_asset::<benilla_assets::materials::WowModelMaterial>()
+            .init_resource::<benilla_world::model_forms::ModelForms>()
+            .init_resource::<benilla_world::model_render::ModelMaterials>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<GuidIndex>()
+            .insert_resource(benilla_world::lighting::SharedLightBuffer(light.into()))
+            .add_systems(Update, build_markers);
+        let handle = app.world_mut().resource_mut::<Assets<M2Model>>().add(model);
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            ..Default::default()
+        };
+        let world = app.world_mut();
+        let unit = world
+            .spawn((
+                BoneAttach {
+                    points: HashMap::from([(18, (0, Vec3::Y))]),
+                    markers: HashMap::new(),
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        world
+            .entity_mut(unit)
+            .insert(benilla_world::rig_anim::RigPose::new(unit, &skeleton));
+        world.resource_mut::<GuidIndex>().0.insert(0xdead, unit);
+        world.spawn((
+            QuestMarkerRoot {
+                handle,
+                ..root(None, None)
+            },
+            Transform::IDENTITY,
+            Visibility::default(),
+        ));
+        app.update();
+        let sorts: Vec<M2BatchSort> = app
+            .world_mut()
+            .query::<&M2BatchSort>()
+            .iter(app.world())
+            .copied()
+            .collect();
+        assert_eq!(sorts.len(), 2, "a batch and a card");
+        for sort in sorts {
+            assert_eq!(sort.group, unit.to_bits());
+            assert!(
+                matches!(sort.origin, SortOrigin::Host(e) | SortOrigin::Entity(e) if e == unit)
+            );
         }
     }
 }

@@ -680,8 +680,7 @@ fn pin_scene(
     fx_state: Option<Res<FxViewState>>,
     mut player: ResMut<crate::player::Player>,
     roots: Query<&Transform, Without<WorldCamera>>,
-    mut cam: Query<(Entity, &mut Transform), With<WorldCamera>>,
-    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
+    mut cam: Query<PinnedView, With<WorldCamera>>,
 ) {
     perf.visible = false;
     // A glue screen has no world, clock or camera to pin.
@@ -704,7 +703,7 @@ fn pin_scene(
         // Off to the side: straight down degenerates `looking_at` with Y up.
         let eye = wow_to_bevy([p[0] - 25.0, p[1] - 25.0, p[2] + 40.0]);
         let pinned = Transform::from_translation(eye).looking_at(wow_to_bevy(p), Vec3::Y);
-        pin_camera(&mut cam, &mut views, pinned);
+        pin_camera(&mut cam, pinned);
         return;
     }
 
@@ -725,20 +724,25 @@ fn pin_scene(
         _ => (wow_to_bevy(scenario.eye), wow_to_bevy(scenario.look)),
     };
     let pinned = Transform::from_translation(eye).looking_at(look, Vec3::Y);
-    pin_camera(&mut cam, &mut views, pinned);
+    pin_camera(&mut cam, pinned);
 }
 
-/// Pins the world camera: the render draws after Bevy's passes, so a moved pin takes its pose
-/// and frustum here, drawn in this paint (`0x4a8720`).
-fn pin_camera(
-    cam: &mut Query<(Entity, &mut Transform), With<WorldCamera>>,
-    views: &mut crate::pass_now::ViewNow<With<WorldCamera>>,
-    pinned: Transform,
-) {
-    for (entity, mut t) in cam.iter_mut() {
+/// The world camera as a pin moves it.
+type PinnedView = (
+    &'static mut Transform,
+    &'static mut GlobalTransform,
+    &'static Projection,
+    &'static mut bevy::camera::primitives::Frustum,
+);
+
+/// Pins the world camera: the render draws after its step, so a moved pin takes its pose and
+/// frustum here, drawn in this paint (`0x4a8720`).
+fn pin_camera(cam: &mut Query<PinnedView, With<WorldCamera>>, pinned: Transform) {
+    for (mut t, mut global, lens, mut frustum) in cam.iter_mut() {
         if *t != pinned {
             *t = pinned;
-            views.refresh(entity, Some(&pinned), None);
+            *global = pinned.into();
+            *frustum = lens.compute_frustum(&global);
         }
     }
 }

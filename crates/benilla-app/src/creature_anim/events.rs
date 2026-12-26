@@ -5,6 +5,7 @@ use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_world::scene_list::SceneBounds;
 use benilla_world::wmo_portal::UnitWmoRoom;
 use bevy::animation::graph::AnimationNodeIndex;
+use bevy::animation::ActiveAnimation;
 use bevy::prelude::*;
 
 use super::{resolved_id, AnimDriver};
@@ -25,6 +26,17 @@ pub(crate) struct AnimSoundEvent {
     /// fire as the event kernel does for every dispatcher. Not the object's origin: 149 of 244
     /// shipped `$DSL` keys sit off it, up to 67.6 yd. `None` uses the object's own transform.
     pub(crate) pos: Option<Vec3>,
+    /// The attached kit effect whose callback fired the key at `entity`; `None` for a model's own.
+    pub(crate) effect: Option<EffectSound>,
+}
+
+/// What an attached kit effect's event callback gives its `$SND` (`0x6f7b00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EffectSound {
+    /// The effect's model root, which holds its one sound handle (`0x6f7c05`).
+    pub(crate) root: Entity,
+    /// The sound follows the target unit (`0x6f7c13` clear).
+    pub(crate) follows: bool,
 }
 
 /// The frame a fired key's world point resolves in: a rigged model composes the key's bone-local
@@ -63,6 +75,11 @@ const FOOTFALL_RADIUS_SQ: f32 = 2500.0;
 /// a NaN (`test ah,0x41; je`), as `>` does.
 pub(crate) fn footfall_culls(a: Vec3, b: Vec3) -> bool {
     footfall_dist2(a, b) > FOOTFALL_RADIUS_SQ
+}
+
+/// The spray's and the splash's own radius, 625 yd² (25 yd), by the same compare (`0x723ba3`).
+pub(crate) fn footfall_spray_culls(a: Vec3, b: Vec3) -> bool {
+    footfall_dist2(a, b) > 625.0
 }
 
 /// The gate's `dist²`, rounded to f32 once.
@@ -144,7 +161,7 @@ impl KeyOut for Vec<AnimSoundEvent> {
 }
 
 /// Fires the event keys one unit's base and overlay clips crossed since last frame. A `t = 0` key
-/// re-fires on every loop wrap, as in the reference's walker.
+/// re-fires on every loop wrap, as in the reference's walker. `relisted` is [`scan_start`]'s.
 pub(crate) fn fire_unit_keys(
     (entity, anims, player, drv, world, pose): (
         Entity,
@@ -154,15 +171,16 @@ pub(crate) fn fire_unit_keys(
         &GlobalTransform,
         Option<&benilla_world::rig_anim::RigPose>,
     ),
-    placed: &crate::pass_now::PlacedNow,
+    placed: &benilla_world::rig_anim::KeyPlace,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
+    relisted: Option<f32>,
     out: &mut impl KeyOut,
 ) {
-    // The keys resolve in this frame's world matrix (`0x7197d0` at `0x71fed0`), set ahead of the
-    // time advance, through the bones the last animate posed.
-    let world = placed.global(entity).unwrap_or(*world);
-    let root = pose.and_then(|p| placed.global(p.joints_root));
+    // The keys resolve in the matrices of the last animate (`0x830dc0` returns at `0x830dd2`), not
+    // in the place this frame's pre-animate set.
+    let world = placed.of(entity).unwrap_or(*world);
+    let root = pose.and_then(|p| placed.frame(p));
     let frame = EventFrame {
         world: &world,
         rig: pose.zip(root.as_ref()),
@@ -174,16 +192,14 @@ pub(crate) fn fire_unit_keys(
             .clips
             .iter()
             .filter(|c| c.anim_id == id)
-            .filter_map(|c| {
-                player
-                    .animation(c.node)
-                    .map(|a| (c, a.seek_time(), a.speed()))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((clip, cur, speed)) = playing {
-            if let Some(prev) = advance_track(&mut tracks.base, entity, clip.node, cur) {
+            .filter_map(|c| player.animation(c.node).map(|a| (c, a)))
+            .min_by(|a, b| a.1.seek_time().total_cmp(&b.1.seek_time()));
+        if let Some((clip, active)) = playing {
+            let cur = active.seek_time();
+            let last = &mut tracks.base;
+            if let Some(prev) = scan_start(last, entity, clip.node, clip, active, relisted) {
                 // A fallback played reversed (`0x826b00` mode 1) sweeps `(cur, prev]`.
-                if speed < 0.0 {
+                if active.speed() < 0.0 {
                     scan_events(clip, entity, cur, prev, &frame, out);
                 } else {
                     scan_events(clip, entity, prev, cur, &frame, out);
@@ -202,7 +218,8 @@ pub(crate) fn fire_unit_keys(
         if let Some(clip) = clip {
             if let Some(active) = player.animation(ov.node) {
                 let cur = active.seek_time();
-                if let Some(prev) = advance_track(&mut tracks.overlay, entity, ov.node, cur) {
+                let last = &mut tracks.overlay;
+                if let Some(prev) = scan_start(last, entity, ov.node, clip, active, relisted) {
                     scan_events(clip, entity, prev, cur, &frame, out);
                 }
             }
@@ -235,6 +252,55 @@ pub(crate) fn advance_track(
         -1.0
     } else {
         was.seek
+    })
+}
+
+/// The seek to scan a playing node from: the track's memory, or for a model back in the animate
+/// list (`relisted`, the frame's delta) this frame's step alone.
+pub(crate) fn scan_start(
+    last: &mut TrackMemory,
+    entity: Entity,
+    node: AnimationNodeIndex,
+    clip: &AnimClip,
+    active: &ActiveAnimation,
+    relisted: Option<f32>,
+) -> Option<f32> {
+    let cur = active.seek_time();
+    let Some(delta) = relisted else {
+        return advance_track(last, entity, node, cur);
+    };
+    let still = active.is_finished() || active.is_paused();
+    let step = if still { 0.0 } else { delta * active.speed() };
+    let lap = (active.completions() > 0).then_some(clip.duration);
+    relisted_track(last, entity, node, cur, step, lap)
+}
+
+/// The key walk keeps nothing per model: its window is the scene's time less its step up to the
+/// scene's time (`0x832288`-`0x83228d`). So a model back in the list opens `step` behind `cur`,
+/// wrapped by `lap`, the length of a looped clip; `None` where the clip did not move.
+pub(crate) fn relisted_track(
+    last: &mut TrackMemory,
+    entity: Entity,
+    node: AnimationNodeIndex,
+    cur: f32,
+    step: f32,
+    lap: Option<f32>,
+) -> Option<f32> {
+    last.insert(
+        entity,
+        TrackSeek {
+            node,
+            seek: cur,
+            armed: false,
+        },
+    );
+    let prev = cur - step;
+    (step != 0.0).then_some(match lap {
+        Some(length) if prev < 0.0 => prev + length,
+        Some(length) if prev > length => prev - length,
+        // A clip armed inside the step opens at its head, `t = 0` included.
+        None if prev <= 0.0 => -1.0,
+        _ => prev,
     })
 }
 
@@ -304,6 +370,7 @@ pub(crate) fn fire_clip_event(
         data: e.data,
         anim_id: clip.anim_id,
         pos: Some(pos),
+        effect: None,
     });
 }
 
@@ -430,6 +497,24 @@ mod tests {
             advance_track(&mut last, unit, death, 2.0),
             Some(2.0),
             "the window opens at the settle stamp — (2.0, 2.0] is empty"
+        );
+    }
+
+    /// The window of a model back in the list: the frame's step, wrapped by a lap, opening at the
+    /// head for a clip armed inside it, and empty for a clip that stood still.
+    #[test]
+    fn a_relisted_window_is_this_frames_step() {
+        let (mut last, unit, walk, _) = track();
+        let mut open = |cur, step, lap| relisted_track(&mut last, unit, walk, cur, step, lap);
+        assert_eq!(open(0.75, 0.25, None), Some(0.5));
+        assert_eq!(open(0.25, 0.25, None), Some(-1.0), "armed: t = 0 included");
+        assert_eq!(open(0.25, 0.5, Some(1.0)), Some(0.75), "over the wrap");
+        assert_eq!(open(0.875, -0.25, Some(1.0)), Some(0.125), "reversed, over");
+        assert_eq!(open(0.75, 0.0, None), None, "held");
+        assert_eq!(
+            advance_track(&mut last, unit, walk, 0.875),
+            Some(0.75),
+            "the next frame scans on from the relisted one"
         );
     }
 

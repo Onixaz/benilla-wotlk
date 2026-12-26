@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use super::entries::{self, CombatLogClock, NameRef, NameSources, NewEntry};
 use super::producers::LogCtx;
 use crate::names::NameKey;
+use crate::net::{GuidIndex, ObjectStore};
 
 /// The store and the name callbacks its entries wait on (`0xadb950`), in ask order.
 #[derive(Resource, Default)]
@@ -87,9 +88,18 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
         Some(true) => send(world),
         Some(false) => {}
     }
-    let Ok((entry, asks)) = world.run_system_cached_with(build, new) else {
+    let Ok((entry, asks, stale)) = world.run_system_cached_with(build, new) else {
         return;
     };
+    for (pet_number, guid) in stale {
+        world.resource_scope(|world, mut names: Mut<crate::names::NameCache>| {
+            names.reask_pet(
+                pet_number,
+                guid,
+                world.resource::<crate::net::NetCommands>(),
+            );
+        });
+    }
     let mut record_waits = world.remove_non_send_resource::<crate::items::RecordWaits>();
     let mut name_waits = Vec::new();
     let send_now = world
@@ -139,19 +149,20 @@ fn now_ms(time: Option<&Time<bevy::time::Real>>) -> u64 {
 /// One name an entry asked: its mask bit, the record and the guid.
 type Ask = (u8, NameRef, u64);
 
-/// The entry's flags and names read at its step (`0x74dcb0`, `0x74fd40`, `0x750210`), and the
-/// names still asked.
+/// The entry's flags and names read at its step (`0x74dcb0`, `0x74fd40`, `0x750210`), the names
+/// still asked, and the stale pet records to ask again, each with its pet's guid.
 fn build(
     In(new): In<NewEntry>,
     ctx: LogCtx,
     sources: NameSources,
     clock: Option<Res<CombatLogClock>>,
     time: Option<Res<Time<bevy::time::Real>>>,
-) -> (CombatLogEntry, Vec<Ask>) {
+) -> (CombatLogEntry, Vec<Ask>, Vec<(u32, u64)>) {
     let now = now_ms(time.as_deref());
     let inputs = ctx.flag_inputs();
     let store_of = |g| ctx.store(g);
     let mut asks: Vec<Ask> = Vec::new();
+    let mut stale: Vec<(u32, u64)> = Vec::new();
     // The name lookup (`0x74fd40`): the name now, or `UNKNOWNOBJECT` and a callback on its record.
     let mut end = |guid: u64, mask: u8| -> benilla_ui::script::CombatLogUnit {
         if guid == 0 {
@@ -163,12 +174,16 @@ fn build(
             NameKey::of(guid, store_of(guid)).map(NameRef::Unit)
         };
         let name = match key {
-            Some(key) => match sources.answer(key, guid) {
-                Some(name) => name,
-                None => {
+            Some(key) => match sources.stale_pet(key, store_of(guid), true) {
+                Some(pet_number) => {
+                    stale.push((pet_number, guid));
                     asks.push((mask, key, guid));
                     None
                 }
+                None => sources.answer(key, guid).unwrap_or_else(|| {
+                    asks.push((mask, key, guid));
+                    None
+                }),
             },
             None => None,
         };
@@ -204,7 +219,7 @@ fn build(
     if asks.is_empty() {
         sanitize(&mut entry, &sources);
     }
-    (entry, asks)
+    (entry, asks, stale)
 }
 
 /// `0x750270` for the recycled entries: their name callbacks and item record waits go; the waits
@@ -323,23 +338,41 @@ pub(crate) fn record_landed(world: &mut World, wait: u32) {
 /// `0x74fe90` for one wait: the name read again, its bit cleared, and an entry now named in full
 /// sanitized, then sent when it is the pending one.
 fn callback(world: &mut World, wait: u32) {
-    if world
-        .run_system_cached_with(land_one, wait)
-        .unwrap_or(false)
-    {
+    let Ok((ready, stale)) = world.run_system_cached_with(land_one, wait) else {
+        return;
+    };
+    // A callback's mismatch drops the record and asks nothing (`0x74f80d`, `0x74f823`).
+    if let Some(pet_number) = stale {
+        world
+            .resource_mut::<crate::names::NameCache>()
+            .forget_pet(pet_number);
+    }
+    if ready {
         send(world);
     }
 }
 
-fn land_one(In(wait): In<u32>, mut log: ResMut<CombatLog>, sources: NameSources) -> bool {
+/// Whether the landed entry is now to be sent, and the pet record the read found stale.
+fn land_one(
+    In(wait): In<u32>,
+    mut log: ResMut<CombatLog>,
+    sources: NameSources,
+    index: Res<GuidIndex>,
+    stores: Query<&ObjectStore>,
+) -> (bool, Option<u32>) {
     let Some(at) = log.waits.iter().position(|w| w.id == wait) else {
-        return false;
+        return (false, None);
     };
     let w = log.waits.remove(at);
-    // The name now, `UNKNOWNOBJECT` for an empty answer (`0x74feb1`).
-    let name = sources.answer(w.key, w.guid).flatten();
+    // The name now, `UNKNOWNOBJECT` for an empty answer (`0x74feb1`) or a stale pet record.
+    let unit = index.0.get(&w.guid).and_then(|&e| stores.get(e).ok());
+    let stale = sources.stale_pet(w.key, unit, false);
+    let name = match stale {
+        Some(_) => None,
+        None => sources.landed(w.key, w.guid),
+    };
     let Some(entry) = log.store.get_mut(w.entry) else {
-        return false;
+        return (false, stale);
     };
     match w.mask {
         1 => entry.source.name = name,
@@ -351,10 +384,10 @@ fn land_one(In(wait): In<u32>, mut log: ResMut<CombatLog>, sources: NameSources)
         }
     }
     if !log.store.name_landed(w.entry, w.mask) {
-        return false;
+        return (false, stale);
     }
     if let Some(entry) = log.store.get_mut(w.entry) {
         sanitize(entry, &sources);
     }
-    log.store.pending() == Some(w.entry)
+    (log.store.pending() == Some(w.entry), stale)
 }

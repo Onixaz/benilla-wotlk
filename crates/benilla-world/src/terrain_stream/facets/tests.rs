@@ -15,7 +15,7 @@ use benilla_movement::math::{Bounds, Facet, Vec3};
 use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
 use benilla_movement::wmo::{self, PlacedWmo};
 
-use super::{answer_hash, FacetMap, FacetModels, FacetObject};
+use super::{answer_hash, FacetMap, FacetModels, FacetObject, WalkLevels};
 use benilla_assets::WmoModel;
 
 /// A tile's side in yards.
@@ -1282,4 +1282,91 @@ fn an_object_links_into_shown_defs_alone() {
     assert_eq!(on(&map), [1, 1], "in both once it moves");
     map.move_wmo_object(GUID, at, GUID, true);
     assert_eq!(on(&map), [0, 1]);
+}
+
+/// A destructible building's placement is the def of the damage state it shows, and keeps the place
+/// its defs took together (`0x710be0`); any other object's new model takes the list's tail
+/// (`0x7bf1a5`).
+#[test]
+fn a_buildings_placement_is_the_def_of_the_state_it_shows() {
+    use crate::terrain_stream::Placements;
+    use crate::wmo_portal::{place_wmo_objects, WmoObject, WmoPlacementId, WmoPlacementOrder};
+    use benilla_assets::WmoModel;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::prelude::*;
+
+    const GUID: u64 = 0xf110_0000_0000_0001;
+    let state = |part: u8| super::FacetWmoObject {
+        guid: GUID,
+        part,
+        model: "floor.wmo".into(),
+        matrix: benilla_movement::object::object_matrix(
+            benilla_movement::math::Vec3::default(),
+            [0.0, 0.0, 0.0, 1.0],
+            1.0,
+        ),
+        id: GUID,
+        hidden: part != 0,
+        solid: part == 0,
+        moved: false,
+    };
+    let mut map = FacetMap::new(false, |_, _| false);
+    map.set_wmo_objects(&[state(0), state(1)], &floors());
+    let uids = [0, 1].map(|part| map.wmo_object_uid(GUID, part));
+    assert!(uids[0].is_some() && uids[1].is_some() && uids[0] != uids[1]);
+
+    let mut world = World::new();
+    world.insert_resource(map);
+    world.init_resource::<Placements>();
+    world.init_resource::<Assets<WmoModel>>();
+    let entity = world
+        .spawn((Transform::default(), Visibility::default()))
+        .id();
+    let mut show = |state: Option<u8>| {
+        let model = world
+            .resource_mut::<Assets<WmoModel>>()
+            .add(WmoModel::default());
+        world.entity_mut(entity).insert(WmoObject {
+            model,
+            guid: GUID,
+            state,
+        });
+        world.run_system_once(place_wmo_objects).unwrap();
+        // Another object made since.
+        world.resource_mut::<Placements>().take_placement_order();
+        (
+            world.get::<WmoPlacementId>(entity).map(|id| id.0),
+            world.get::<WmoPlacementOrder>(entity).map(|o| o.0),
+        )
+    };
+    let intact = show(Some(0));
+    assert_eq!(intact.0, uids[0]);
+    assert_eq!(show(Some(1)), (uids[1], intact.1));
+    assert_ne!(show(None).1, intact.1);
+}
+
+/// A walk that ends at the first doodad below its class (`0x799b41`) comes to each one that no such
+/// doodad is ahead of, however the levels were set.
+#[test]
+fn a_walk_comes_to_a_doodad_no_lower_one_is_ahead_of() {
+    let mut seed = 12340u32;
+    let mut roll = move |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    let mut levels = WalkLevels::new(vec![0; 40]);
+    let check = |levels: &WalkLevels| {
+        for i in 0..40 {
+            for class in 0..6 {
+                let walked = levels.own[..i].iter().all(|&l| usize::from(l) >= class);
+                assert_eq!(levels.reaches(i, class), walked, "{i} at {class}");
+            }
+        }
+    };
+    check(&levels);
+    for _ in 0..400 {
+        levels.set(roll(40) as usize, roll(6) as u8);
+        check(&levels);
+    }
+    check(&WalkLevels::new(levels.own.clone()));
 }

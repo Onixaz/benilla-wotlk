@@ -364,9 +364,10 @@ pub trait LiveState {
     fn console_print(&mut self, _text: String) {}
 
     /// A cursor verb's write of the mode cell, inside its call (`0x616800`, `0x616920`), with
-    /// the device cursor rebuilt in the same call (`0x6162c0`); `false` where no cell is lent.
-    fn cursor_write(&mut self, _write: super::CursorWrite) -> bool {
-        false
+    /// the device cursor rebuilt in the same call (`0x6162c0`): whether the mode moved, `None`
+    /// where no cell is lent.
+    fn cursor_write(&mut self, _write: super::CursorWrite) -> Option<bool> {
+        None
     }
 
     /// The held payload changed inside its call: 12340 rebuilds the device cursor from the mode

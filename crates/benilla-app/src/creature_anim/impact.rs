@@ -283,6 +283,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
     }
@@ -533,5 +534,46 @@ mod tests {
         stop(&mut app, a);
         app.update();
         assert_eq!(drain(&mut app, &mut cursor), vec![(0x2, 1, true, None)]);
+    }
+
+    /// A key's `UNIT_COMBAT` fires inside the step, in key order, before any later system
+    /// (`0x755a60`).
+    #[test]
+    fn each_keys_unit_combat_fires_inside_the_step() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["UNIT_COMBAT"],
+            "(...), (select(2, ...)), (select(4, ...))",
+        );
+        let me = rig.me;
+        let world = rig.world();
+        for damage in [11, 22] {
+            let attacker = world
+                .spawn(crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                })
+                .id();
+            let hit = SwingMessage {
+                damage,
+                ..swing(attacker, Some(me), 1)
+            };
+            cache_swing(&mut world.resource_mut::<PendingImpacts>(), hit);
+            world.write_message(AnimSoundEvent {
+                entity: attacker,
+                ident: *b"$AH0",
+                data: 0,
+                anim_id: 0,
+                pos: None,
+                effect: None,
+            });
+        }
+        assert_eq!(
+            rig.frame(route_swing_impacts),
+            [
+                "UNIT_COMBAT player WOUND 11 1",
+                "UNIT_COMBAT player WOUND 22 1"
+            ]
+        );
     }
 }

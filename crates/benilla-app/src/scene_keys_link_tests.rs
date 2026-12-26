@@ -68,6 +68,78 @@ fn live(app: &App, e: Entity) -> usize {
     app.world().get::<ParticleEmitter>(e).unwrap().live()
 }
 
+/// A 0.5 yd model at a WoW point with one emitter on it.
+fn trailing(app: &mut App, at: [f32; 3], model: impl Bundle) -> (Entity, Entity) {
+    let at = benilla_assets::coords::wow_to_bevy(at);
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::from_translation(at),
+            GlobalTransform::from_translation(at),
+            SceneBounds {
+                bbox: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+                radius: 0.5,
+            },
+            MapLinkOrder(0),
+            model,
+        ))
+        .id();
+    let emitter = benilla_assets::ModelEmitter {
+        def: benilla_world::testing::plain_particle_def(),
+        texture: Some(Handle::default()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let em = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            // The frames a free effect root's visuals attach with: no parent model.
+            spawn_emitter(
+                &mut commands,
+                &emitter,
+                Transform::IDENTITY,
+                EmitterFrames {
+                    owner: Some((root, [0.0; 3])),
+                    anchor: Some(root),
+                    ..default()
+                },
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(em)
+        .insert(GlobalTransform::IDENTITY);
+    (root, em)
+}
+
+/// A missile sets itself animating each step (`0x701ed7`), so its trail runs on 40 yd behind the
+/// camera, where a wire object's holds.
+#[test]
+fn a_missiles_trail_runs_on_out_of_view() {
+    let missile = benilla_world::scene_list::MapModel {
+        reach: benilla_world::scene_list::ModelReach::SelfSet,
+        link_point: Vec3::ZERO,
+        all_rooms: false,
+    };
+    let mut app = culls_and_sim();
+    let (flying, trail) = trailing(&mut app, [-40.0, 0.0, 0.0], missile);
+    let (chest, smoke) = trailing(&mut app, [-40.0, 5.0, 0.0], SceneAnimLinked::default());
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(live(&app, trail) > 0, "the missile's trail emits");
+    assert_eq!(live(&app, smoke), 0, "the object's emitter holds");
+    let kept = |e| app.world().get::<SceneKept>(e).unwrap().0;
+    assert!(!kept(flying) && !kept(chest), "neither draws");
+}
+
 /// A static GameObject (no clip, no key walk) carries an emitter on its model: the culls set it in
 /// view and stop it 40 yd behind the camera, and its emitter ticks and freezes with that verdict.
 #[test]

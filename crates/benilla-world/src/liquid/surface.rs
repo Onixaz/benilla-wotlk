@@ -236,6 +236,27 @@ impl LiquidAssets {
     }
 }
 
+#[cfg(test)]
+impl LiquidAssets {
+    /// A still sheet for a building's exterior pools.
+    pub(crate) fn drawing_still() -> Self {
+        Self {
+            materials: HashMap::from([(
+                LiquidKey {
+                    sheet: 0,
+                    path: LiquidPath::WmoExterior,
+                    scroll: false,
+                },
+                LiquidEntry {
+                    material: Handle::default(),
+                },
+            )]),
+            kind_sheets: HashMap::from([(LiquidKind::Still, 0)]),
+            ..Default::default()
+        }
+    }
+}
+
 /// Marks a spawned liquid surface: one per MCNK liquid layer or WMO group pool.
 #[derive(Component)]
 pub struct LiquidSurface;
@@ -885,6 +906,7 @@ mod tests {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_flags: Vec::new(),
             env_base: false,
             alpha_map: None,
             shadow: None,

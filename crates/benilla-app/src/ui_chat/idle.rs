@@ -506,8 +506,12 @@ mod tests {
         app.world_mut()
             .resource_mut::<Time<Real>>()
             .advance_by(Duration::from_millis(idle_ms));
-        app.world_mut()
-            .spawn((SelfPlayer, ObjectStore(ObjectFields::from_pairs(fields))));
+        // In our control, as the world entry leaves our body (`0x6e80b6`).
+        app.world_mut().spawn((
+            SelfPlayer,
+            crate::player::LocalControl,
+            ObjectStore(ObjectFields::from_pairs(fields)),
+        ));
 
         let script = benilla_ui::script::UiScript::new().unwrap();
         script
@@ -658,13 +662,12 @@ mod tests {
         assert!(app.world().resource::<AfkMirror>().is_afk());
         assert!(sits(&rx.try_iter().collect::<Vec<_>>()).is_empty());
 
-        // On a taxi (bit 20): seated, not marked.
+        // On a taxi (bit 20): not marked, and the setter the sit leg calls refuses (`0x6dcb9d`).
         let (mut app, rx) = world(300_000, &[(UNIT_FLAGS, 0x0010_0000)]);
         app.world_mut().run_system_once(idle_handler).unwrap();
         assert!(!app.world().resource::<AfkMirror>().is_afk());
         let sent = rx.try_iter().collect::<Vec<_>>();
-        assert_eq!(sits(&sent), [1]);
-        assert_eq!(sent.len(), 1, "the sit alone: {sent:?}");
+        assert!(sent.is_empty(), "no sit and no mark: {sent:?}");
 
         // Mounted: marked, not seated.
         let (mut app, rx) = world(300_000, &[(MOUNT_DISPLAY_ID, 6080)]);

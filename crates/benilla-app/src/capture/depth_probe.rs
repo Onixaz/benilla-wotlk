@@ -186,9 +186,10 @@ fn collect_quads(
     let (Ok((camera, cam_tf, projection)),) = (cam.single(),) else {
         return;
     };
-    let Some(vp) = camera.physical_viewport_size() else {
+    let Some(view) = camera.physical_viewport_rect() else {
         return;
     };
+    let (at, vp) = (view.min.as_vec2(), view.size());
     // The frame's own matrices, the same pair `depthdump` projects with.
     let clip_from_world = projection.get_clip_from_view() * cam_tf.to_matrix().inverse();
     for (entity, emitter) in &emitters {
@@ -219,10 +220,11 @@ fn collect_quads(
                     break;
                 }
                 let ndc = clip.truncate() / clip.w;
-                corners[i] = Vec2::new(
-                    (ndc.x + 1.0) * 0.5 * vp.x as f32,
-                    (1.0 - ndc.y) * 0.5 * vp.y as f32,
-                );
+                corners[i] = at
+                    + Vec2::new(
+                        (ndc.x + 1.0) * 0.5 * vp.x as f32,
+                        (1.0 - ndc.y) * 0.5 * vp.y as f32,
+                    );
                 dmin = dmin.min(ndc.z);
                 dmax = dmax.max(ndc.z);
             }
@@ -464,7 +466,7 @@ fn read_depth(
             }
             let at = (y * staging.bytes_per_row + x * 4) as usize;
             let d = f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-            match view_point(&view_from_clip, ndc_of(x, y, size.width, size.height), d) {
+            match view_point(&view_from_clip, ndc_of(x, y, view.viewport), d) {
                 // Along the ray (what `WOW_PICK` reports) and to the camera plane (what depth
                 // encodes); they differ by 15% at the frame edge.
                 Some(p) => info!(
@@ -553,11 +555,13 @@ fn report_quad(
     );
 }
 
-/// A physical pixel's centre in NDC. Framebuffer rows run down, NDC y runs up.
-fn ndc_of(x: u32, y: u32, width: u32, height: u32) -> Vec2 {
+/// A physical pixel's centre in the NDC of the view at `viewport`, its corner and its size.
+/// Framebuffer rows run down, NDC y runs up.
+fn ndc_of(x: u32, y: u32, viewport: UVec4) -> Vec2 {
+    let [left, top, width, height] = viewport.as_vec4().to_array();
     Vec2::new(
-        (x as f32 + 0.5) / width as f32 * 2.0 - 1.0,
-        1.0 - (y as f32 + 0.5) / height as f32 * 2.0,
+        (x as f32 + 0.5 - left) / width * 2.0 - 1.0,
+        1.0 - (y as f32 + 0.5 - top) / height * 2.0,
     )
 }
 
@@ -613,6 +617,16 @@ mod tests {
     fn depth_of(dist: f32) -> f32 {
         let clip = proj() * Vec4::new(0.0, 0.0, -dist, 1.0);
         clip.z / clip.w
+    }
+
+    /// A pixel is read in the part of the target its view draws in.
+    #[test]
+    fn a_pixel_is_measured_from_its_views_corner() {
+        let whole = UVec4::new(0, 0, 100, 50);
+        assert_eq!(ndc_of(0, 0, whole), Vec2::new(-0.99, 0.98));
+        let part = UVec4::new(40, 10, 100, 50);
+        assert_eq!(ndc_of(40, 10, part), ndc_of(0, 0, whole));
+        assert_eq!(ndc_of(139, 59, part), ndc_of(99, 49, whole));
     }
 
     #[test]

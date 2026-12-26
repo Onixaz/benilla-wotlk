@@ -135,19 +135,17 @@ impl RuneState {
         }
     }
 
-    /// `SMSG_CONVERT_RUNE` (`0x5ee020`): the slot takes `kind`; the reference does not check the
-    /// wire's slot, so one past the table is dropped here.
-    pub fn convert(&mut self, rune: u8, kind: u8) -> Vec<RuneEvent> {
-        let Some(slot) = self.kinds.get_mut(usize::from(rune)) else {
-            return Vec::new();
-        };
-        *slot = kind;
-        vec![RuneEvent::Type { rune: rune + 1 }, RuneEvent::Usable]
+    /// Run the whole of `change`, its events in order, with no listener between its steps.
+    fn run(&mut self, mut change: RuneChange) -> Vec<RuneEvent> {
+        std::iter::from_fn(|| change.step(self)).collect()
     }
 
-    /// `SMSG_RESYNC_RUNES` (`0x5ee440`): the count, then each listed rune's kind in both tables and
-    /// its recharge restarted from the progress byte. A full rune keeps a last-used time ten
-    /// seconds back, and the ready mask is left alone.
+    /// [`RuneChange::convert`], run whole.
+    pub fn convert(&mut self, rune: u8, kind: u8) -> Vec<RuneEvent> {
+        self.run(RuneChange::convert(rune, kind))
+    }
+
+    /// [`RuneChange::resync`], run whole.
     pub fn resync(
         &mut self,
         count: u32,
@@ -155,49 +153,25 @@ impl RuneState {
         now_ms: u32,
         regen: Option<&RuneRegen>,
     ) -> Vec<RuneEvent> {
-        self.count = count;
-        let mut events = Vec::new();
-        for (i, &(kind, progress)) in runes.iter().enumerate().take(MAX_RUNES) {
-            self.kinds[i] = kind;
-            self.base_kinds[i] = kind;
-            let progress = progress_of(progress);
-            self.last_used_ms[i] = started_ago(now_ms, progress);
-            self.compute_recharge(i, progress, now_ms, regen);
-            events.push(RuneEvent::Power {
-                rune: i as u8 + 1,
-                usable: false,
-            });
-        }
-        events
+        self.run(RuneChange::resync(
+            count,
+            runes.to_vec(),
+            now_ms,
+            regen.copied(),
+        ))
     }
 
-    /// `SMSG_ADD_RUNE_POWER` (`0x5ee520`): each masked live rune not already ready gets a finished
-    /// recharge; the ready mask is left to the regen tick.
+    /// [`RuneChange::add_power`], run whole.
     pub fn add_power(
         &mut self,
         mask: u32,
         now_ms: u32,
         regen: Option<&RuneRegen>,
     ) -> Vec<RuneEvent> {
-        let mut events = Vec::new();
-        for i in 0..(self.count as usize).min(MAX_RUNES) {
-            let bit = 1 << i;
-            if mask & bit != 0 && self.ready & bit == 0 {
-                self.last_used_ms[i] = now_ms.wrapping_sub(10_000);
-                self.compute_recharge(i, 1.0, now_ms, regen);
-                events.push(RuneEvent::Power {
-                    rune: i as u8 + 1,
-                    usable: false,
-                });
-            }
-        }
-        events.push(RuneEvent::ActionBarCooldown);
-        events
+        self.run(RuneChange::add_power(mask, now_ms, regen.copied()))
     }
 
-    /// The predicted-runes set (`0x5ee240`): `after` becomes the ready mask. A rune ready in
-    /// `before` and spent in `after` starts its recharge from its progress byte, unless already
-    /// started; one coming ready, or ready with a start left over, clears.
+    /// [`RuneChange::predict`], run whole.
     pub fn set_predicted(
         &mut self,
         before: u32,
@@ -206,36 +180,13 @@ impl RuneState {
         now_ms: u32,
         regen: &RuneRegen,
     ) -> Vec<RuneEvent> {
-        self.ready = after;
-        let mut events = Vec::new();
-        for i in 0..MAX_RUNES {
-            let bit = 1 << i;
-            let rune = i as u8 + 1;
-            if before & bit != 0 && after & bit == 0 {
-                if self.last_used_ms[i] == 0 {
-                    let share = progress
-                        .and_then(|p| p.get(i))
-                        .map_or(0.0, |&b| progress_of(b));
-                    self.last_used_ms[i] = started_ago(now_ms, share);
-                    self.compute_recharge(i, share, now_ms, Some(regen));
-                    events.push(RuneEvent::Power {
-                        rune,
-                        usable: false,
-                    });
-                }
-            } else if after & bit != 0 && (before & bit == 0 || self.last_used_ms[i] != 0) {
-                self.last_used_ms[i] = 0;
-                self.recharge_ms[i] = 0;
-                events.push(RuneEvent::Power { rune, usable: true });
-            }
-        }
-        events.push(RuneEvent::Usable);
-        events
+        self.run(RuneChange::predict(before, after, progress, now_ms, *regen))
     }
 
     /// The death knight's regen tick (`0x728aa6`-`0x728af8`): every rune not ready whose
-    /// recharge time has come joins the ready mask, through [`Self::set_predicted`].
-    pub fn tick(&mut self, now_ms: u32, regen: &RuneRegen) -> Vec<RuneEvent> {
+    /// recharge time has come joins the ready mask, through [`RuneChange::predict`]; `None` when
+    /// none has.
+    pub fn due(&self, now_ms: u32, regen: &RuneRegen) -> Option<RuneChange> {
         let mut ready = self.ready;
         for i in 0..MAX_RUNES {
             let bit = 1 << i;
@@ -243,10 +194,7 @@ impl RuneState {
                 ready |= bit;
             }
         }
-        if ready == self.ready {
-            return Vec::new();
-        }
-        self.set_predicted(self.ready, ready, None, now_ms, regen)
+        (ready != self.ready).then(|| RuneChange::predict(self.ready, ready, None, now_ms, *regen))
     }
 
     /// The predicted-runes count by type (`0x5ee3d0`): live ready runes of `kind`.
@@ -254,6 +202,176 @@ impl RuneState {
         (0..(self.count as usize).min(MAX_RUNES))
             .filter(|&i| self.kinds[i] == kind && self.ready & (1 << i) != 0)
             .count() as u32
+    }
+}
+
+/// One change of the rune table, run a slot at a time: the reference writes a slot and signals it
+/// before it touches the next (`0x5ee240`, `0x5ee440`, `0x5ee520`), so a listener reads the later
+/// slots as they were.
+#[derive(Clone, Debug)]
+pub struct RuneChange {
+    kind: ChangeKind,
+    now_ms: u32,
+    /// The active player's rates; `None` without the player object.
+    regen: Option<RuneRegen>,
+    /// The slot the next step starts at; [`MAX_RUNES`] is the closing event, past it the end.
+    next: usize,
+}
+
+/// What a [`RuneChange`] writes.
+#[derive(Clone, Debug)]
+enum ChangeKind {
+    Convert {
+        rune: u8,
+        kind: u8,
+    },
+    Resync {
+        count: u32,
+        runes: Vec<(u8, u8)>,
+    },
+    AddPower {
+        mask: u32,
+    },
+    Predict {
+        before: u32,
+        after: u32,
+        progress: [u8; MAX_RUNES],
+    },
+}
+
+impl RuneChange {
+    fn new(kind: ChangeKind, now_ms: u32, regen: Option<RuneRegen>) -> Self {
+        Self {
+            kind,
+            now_ms,
+            regen,
+            next: 0,
+        }
+    }
+
+    /// `SMSG_CONVERT_RUNE` (`0x5ee020`): the slot takes `kind`; the reference does not check the
+    /// wire's slot, so one past the table is dropped here.
+    pub fn convert(rune: u8, kind: u8) -> Self {
+        Self::new(ChangeKind::Convert { rune, kind }, 0, None)
+    }
+
+    /// `SMSG_RESYNC_RUNES` (`0x5ee440`): the count, then each listed rune's kind in both tables and
+    /// its recharge restarted from the progress byte. A full rune keeps a last-used time ten
+    /// seconds back, and the ready mask is left alone.
+    pub fn resync(count: u32, runes: Vec<(u8, u8)>, now_ms: u32, regen: Option<RuneRegen>) -> Self {
+        Self::new(ChangeKind::Resync { count, runes }, now_ms, regen)
+    }
+
+    /// `SMSG_ADD_RUNE_POWER` (`0x5ee520`): each masked live rune not already ready gets a finished
+    /// recharge; the ready mask is left to the regen tick.
+    pub fn add_power(mask: u32, now_ms: u32, regen: Option<RuneRegen>) -> Self {
+        Self::new(ChangeKind::AddPower { mask }, now_ms, regen)
+    }
+
+    /// The predicted-runes set (`0x5ee240`): `after` becomes the ready mask. A rune ready in
+    /// `before` and spent in `after` starts its recharge from its progress byte, unless already
+    /// started; one coming ready, or ready with a start left over, clears.
+    pub fn predict(
+        before: u32,
+        after: u32,
+        progress: Option<&[u8]>,
+        now_ms: u32,
+        regen: RuneRegen,
+    ) -> Self {
+        let mut shares = [0; MAX_RUNES];
+        for (to, from) in shares.iter_mut().zip(progress.unwrap_or_default()) {
+            *to = *from;
+        }
+        Self::new(
+            ChangeKind::Predict {
+                before,
+                after,
+                progress: shares,
+            },
+            now_ms,
+            Some(regen),
+        )
+    }
+
+    /// Run the change up to its next event, which the caller fires before the next step; `None`
+    /// once it is done.
+    pub fn step(&mut self, runes: &mut RuneState) -> Option<RuneEvent> {
+        while self.next < MAX_RUNES {
+            let slot = self.next;
+            self.next += 1;
+            if let Some(event) = self.write(slot, runes) {
+                return Some(event);
+            }
+        }
+        if self.next > MAX_RUNES {
+            return None;
+        }
+        self.next += 1;
+        match self.kind {
+            ChangeKind::Convert { rune, .. } => {
+                (usize::from(rune) < MAX_RUNES).then_some(RuneEvent::Usable)
+            }
+            ChangeKind::Resync { .. } => None,
+            ChangeKind::AddPower { .. } => Some(RuneEvent::ActionBarCooldown),
+            ChangeKind::Predict { .. } => Some(RuneEvent::Usable),
+        }
+    }
+
+    /// Slot `i`'s write and the event it signals; the first slot's step also writes what the
+    /// change sets ahead of its walk.
+    fn write(&self, i: usize, runes: &mut RuneState) -> Option<RuneEvent> {
+        let (bit, rune) = (1u32 << i, i as u8 + 1);
+        let (now_ms, regen) = (self.now_ms, self.regen.as_ref());
+        let power = |usable| Some(RuneEvent::Power { rune, usable });
+        match &self.kind {
+            ChangeKind::Convert { rune: slot, kind } => {
+                if usize::from(*slot) != i {
+                    return None;
+                }
+                runes.kinds[i] = *kind;
+                Some(RuneEvent::Type { rune })
+            }
+            ChangeKind::Resync { count, runes: wire } => {
+                runes.count = *count;
+                let &(kind, progress) = wire.get(i)?;
+                runes.kinds[i] = kind;
+                runes.base_kinds[i] = kind;
+                let progress = progress_of(progress);
+                runes.last_used_ms[i] = started_ago(now_ms, progress);
+                runes.compute_recharge(i, progress, now_ms, regen);
+                power(false)
+            }
+            ChangeKind::AddPower { mask } => {
+                if i >= runes.count as usize || mask & bit == 0 || runes.ready & bit != 0 {
+                    return None;
+                }
+                runes.last_used_ms[i] = now_ms.wrapping_sub(10_000);
+                runes.compute_recharge(i, 1.0, now_ms, regen);
+                power(false)
+            }
+            ChangeKind::Predict {
+                before,
+                after,
+                progress,
+            } => {
+                runes.ready = *after;
+                if before & bit != 0 && after & bit == 0 {
+                    if runes.last_used_ms[i] != 0 {
+                        return None;
+                    }
+                    let share = progress_of(progress[i]);
+                    runes.last_used_ms[i] = started_ago(now_ms, share);
+                    runes.compute_recharge(i, share, now_ms, regen);
+                    power(false)
+                } else if after & bit != 0 && (before & bit == 0 || runes.last_used_ms[i] != 0) {
+                    runes.last_used_ms[i] = 0;
+                    runes.recharge_ms[i] = 0;
+                    power(true)
+                } else {
+                    None
+                }
+            }
+        }
     }
 }
 
@@ -354,6 +472,11 @@ mod tests {
         RuneState::default()
     }
 
+    /// The regen tick at `now_ms`, run whole.
+    fn tick(r: &mut RuneState, now_ms: u32) -> Vec<RuneEvent> {
+        r.due(now_ms, &DK).map_or_else(Vec::new, |c| r.run(c))
+    }
+
     const SPENT_1: RuneEvent = RuneEvent::Power {
         rune: 1,
         usable: false,
@@ -407,9 +530,12 @@ mod tests {
         assert_eq!(r.recharge_ms[0], 59_999);
         assert_eq!(r.ready_of_kind(0), 1);
         let spare = |rune| RuneEvent::Power { rune, usable: true };
-        assert_eq!(r.tick(50_016, &DK), [spare(7), spare(8), RuneEvent::Usable]);
-        assert!(r.tick(59_998, &DK).is_empty());
-        assert_eq!(r.tick(59_999, &DK), [READY_1, RuneEvent::Usable]);
+        assert_eq!(
+            tick(&mut r, 50_016),
+            [spare(7), spare(8), RuneEvent::Usable]
+        );
+        assert!(tick(&mut r, 59_998).is_empty());
+        assert_eq!(tick(&mut r, 59_999), [READY_1, RuneEvent::Usable]);
         assert_eq!((r.ready & 1, r.last_used_ms[0]), (1, 0));
     }
 
@@ -476,7 +602,7 @@ mod tests {
             [SPENT_1, RuneEvent::ActionBarCooldown]
         );
         assert_eq!(r.recharge_ms[0], 12_000);
-        assert_eq!(r.tick(12_000, &DK), [READY_1, RuneEvent::Usable]);
+        assert_eq!(tick(&mut r, 12_000), [READY_1, RuneEvent::Usable]);
     }
 
     /// Below 0.01 runes a second there is no recharge time and no duration.
