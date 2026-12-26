@@ -6,7 +6,12 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{KitEffectClear, LoopHold, SpellKitSound, UnitEffectClear};
+use crate::creature_anim::spell_visual::kit_sound_can_be_own;
+use crate::creature_anim::{
+    KitEffectClear, LoopHold, SpellKitSound, SpellVisuals, UnitEffectClear,
+};
+use crate::far_sight::Viewer;
+use crate::net::ActiveMover;
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
@@ -22,7 +27,10 @@ fn route_spell_kit_sounds(
     mut list_clears: MessageReader<UnitEffectClear>,
     mut kit_clears: MessageReader<KitEffectClear>,
     spells: Option<Res<crate::ui_action::Spells>>,
+    visuals: Option<Res<SpellVisuals>>,
     transforms: Query<&Transform, Without<Camera3d>>,
+    movers: Query<Entity, With<ActiveMover>>,
+    viewer: Viewer,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -34,6 +42,12 @@ fn route_spell_kit_sounds(
             route_kit_events(
                 &mut events,
                 &transforms,
+                viewer.our_unit(movers.iter().next()),
+                |spell_id, kit_id| {
+                    visuals.as_deref().is_some_and(|v| {
+                        kit_sound_can_be_own(spells.as_deref(), &v.0, spell_id, kit_id)
+                    })
+                },
                 &mut kits,
                 &assets,
                 &mut out,
@@ -111,6 +125,10 @@ fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, looping: bool) -> Play
 fn route_kit_events(
     events: &mut MessageReader<SpellKitSound>,
     transforms: &Query<&Transform, Without<Camera3d>>,
+    // The unit whose kit sounds are our own ([`Viewer::our_unit`]).
+    our_unit: Option<Entity>,
+    // Whether a spell's kit lets its one-shot sound be our own unit's ([`kit_sound_can_be_own`]).
+    can_be_own: impl Fn(u32, u32) -> bool,
     kits: &mut SoundKits,
     assets: &WorldAssets,
     out: &mut SoundOutput,
@@ -143,6 +161,8 @@ fn route_kit_events(
                 played_now.push((entity, kit_sound, spell_loop));
                 let pos = transforms.get(entity).map(|t| t.translation).ok();
                 let looping = spell_loop.is_some();
+                // A loop plays at the unit, our own too (`0x6f9bfb`).
+                let own = our_unit == Some(entity) && !looping && can_be_own(spell_id, kit_id);
                 // The line a headless probe greps to prove a spell's sound fired.
                 debug!("spell kit sound {kit_sound} on {entity:?} (looping {looping})");
                 if let Err(e) = play_kit_ext(
@@ -158,6 +178,7 @@ fn route_kit_events(
                         // A one-shot is no effect's to stop (`0x6f8868`).
                         source: spell_loop.map(|_| entity),
                         once: !looping,
+                        own,
                         spell_loop,
                         ..default()
                     },
@@ -414,5 +435,175 @@ mod tests {
             Some(&spells),
         );
         assert_eq!(rig.live(), [(other, HUM, 133)]);
+    }
+
+    /// `CharacterSplashSoundMedium` and `CharacterSplashSoundSmall`, two one-shots.
+    const SPLASH: u32 = 1096;
+    const SMALL_SPLASH: u32 = 1090;
+    /// Spells and their visuals: one with no flags, one with flag 0x10.
+    const FREE: u32 = 1;
+    const IN_PLACE: u32 = 2;
+    /// Kits with an effect model and without.
+    const MODEL: u32 = 5;
+    const BARE: u32 = 6;
+
+    /// What [`route_spell_kit_sounds`] asks for over the install's files, with [`FREE`], [`IN_PLACE`],
+    /// [`MODEL`] and [`BARE`].
+    fn kit_world(data: &std::path::Path) -> World {
+        use benilla_formats::{SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages};
+        let mut world = World::new();
+        let chain = benilla_formats::open_chain(data).expect("open chain");
+        super::super::deviceless_rig(&mut world, chain);
+        let visual = |flags| VisualStages {
+            flags,
+            ..Default::default()
+        };
+        let row = |id, effect| {
+            let mut kit = VisualKit {
+                id,
+                ..Default::default()
+            };
+            kit.effect_slots[0] = effect;
+            (id, kit)
+        };
+        world.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables_with_paths(
+            [(FREE, visual(0)), (IN_PLACE, visual(0x10))].into(),
+            [row(MODEL, Some(9)), row(BARE, None)].into(),
+            [(9, "effect.m2".to_string())].into(),
+        )));
+        let display = |visual| SpellDisplay {
+            visual,
+            ..Default::default()
+        };
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [FREE, IN_PLACE].map(|id| (id, display(id))).into(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        world.init_resource::<Messages<SpellKitSound>>();
+        world.init_resource::<Messages<UnitEffectClear>>();
+        world.init_resource::<Messages<KitEffectClear>>();
+        world
+    }
+
+    /// A kit's sound on `entity`, as a cast plays it.
+    fn kit_sound_on(entity: Entity, kit_sound: u32, spell_id: u32, kit_id: u32) -> SpellKitSound {
+        SpellKitSound::Play {
+            entity,
+            kit_sound,
+            spell_id,
+            kit_id,
+            hold: Some(LoopHold::Precast),
+        }
+    }
+
+    /// A one-shot kit sound of the active mover is our own unit's when one of the kit's models plays it
+    /// and the visual has no flag 0x10 (`0x6f9bad`-`0x6f9bc5`). A loop (`0x6f9bfb`), a kit with no
+    /// model (`0x6f7e75`) and a kit at a point have a position.
+    #[test]
+    fn the_active_movers_kit_sound_has_no_position() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, own, _) in super::super::OWN_CASES {
+            for (kit_sound, spell_id, kit_id, heard) in [
+                (SPLASH, FREE, MODEL, own),
+                (SPLASH, IN_PLACE, MODEL, false),
+                (SPLASH, FREE, BARE, false),
+                (HUM, FREE, MODEL, false),
+                (SPLASH, 0, 0, false),
+            ] {
+                let mut world = kit_world(&data);
+                let unit = world.spawn(Transform::default()).id();
+                super::super::stand_off(&mut world, unit, case);
+                // Kit 0 stands for a play at a point.
+                world.write_message(if kit_id == 0 {
+                    SpellKitSound::PlayAt {
+                        pos: Vec3::ZERO,
+                        kit_sound,
+                        hold: None,
+                    }
+                } else {
+                    kit_sound_on(unit, kit_sound, spell_id, kit_id)
+                });
+                world.run_system_once(route_spell_kit_sounds).unwrap();
+                let got = world.resource::<SoundKits>().opened(kit_sound);
+                assert_eq!(
+                    got, heard,
+                    "{kind:?} {case:?}: {kit_sound} {spell_id} {kit_id}"
+                );
+            }
+        }
+    }
+
+    /// Whose kit sounds have no position (`0x7450b0`): `moved` names the mover among our character
+    /// and another unit, `field` the unit our `PLAYER_FARSIGHT` names, `engaged` far sight's bit. Both
+    /// units play a kit; the answer is whether our character's was flat, then the other's.
+    fn flat_kit_sounds(moved: Option<u64>, field: u64, engaged: bool) -> Option<(bool, bool)> {
+        use crate::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
+        use crate::net::{GuidIndex, ObjectStore, SelfGuid};
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT};
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!(None);
+        let mut world = kit_world(&data);
+        let store =
+            |pairs: &[(u16, u32)]| ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs));
+        let player = store(&[
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_PLAYER_FARSIGHT, field as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, 0),
+        ]);
+        let me = world.spawn((Transform::default(), player)).id();
+        let unit = store(&[(FIELD_OBJECT_TYPE, 0x9)]);
+        let other = world.spawn((Transform::default(), unit)).id();
+        super::super::stand_off(&mut world, me, [true, moved == Some(ME), true]);
+        super::super::stand_off(&mut world, other, [false, moved == Some(OTHER), true]);
+        world.insert_resource(SelfGuid(Some(ME)));
+        world.insert_resource(GuidIndex([(ME, me), (OTHER, other)].into_iter().collect()));
+        world.insert_resource(CombatModeFlags(u32::from(engaged) * MODE_FAR_SIGHT));
+        world.write_message(kit_sound_on(me, SPLASH, FREE, MODEL));
+        world.write_message(kit_sound_on(other, SMALL_SPLASH, FREE, MODEL));
+        world.run_system_once(route_spell_kit_sounds).unwrap();
+        let kits = world.resource::<SoundKits>();
+        Some((kits.opened(SPLASH), kits.opened(SMALL_SPLASH)))
+    }
+
+    const ME: u64 = 0x10;
+    const OTHER: u64 = 0x20;
+
+    /// With no active mover, as under fear, a kit's sound on our character still has no position
+    /// (`0x7450d8`), and another unit's has one.
+    #[test]
+    fn with_control_lost_our_characters_kit_sound_has_no_position() {
+        for (moved, flat) in [
+            (None, (true, false)),
+            (Some(ME), (true, false)),
+            (Some(OTHER), (false, true)),
+        ] {
+            let Some(got) = flat_kit_sounds(moved, 0, false) else {
+                return;
+            };
+            assert_eq!(got, flat, "the mover {moved:?}");
+        }
+    }
+
+    /// While our character looks through far sight at another unit, that unit's kit sound has no
+    /// position and our character's has one, whether we still move ourselves, as in Mind Vision, or
+    /// not. With the bit clear, or the unit not held, ours has none (`0x745106`, `0x745132`).
+    #[test]
+    fn in_far_sight_the_viewed_units_kit_sound_has_no_position() {
+        const GONE: u64 = 0x30;
+        for (moved, field, engaged, flat) in [
+            (Some(ME), OTHER, true, (false, true)),
+            (None, OTHER, true, (false, true)),
+            (Some(OTHER), OTHER, true, (false, true)),
+            (Some(ME), OTHER, false, (true, false)),
+            (Some(ME), GONE, true, (true, false)),
+        ] {
+            let Some(got) = flat_kit_sounds(moved, field, engaged) else {
+                return;
+            };
+            assert_eq!(got, flat, "{moved:?} {field:#x} {engaged}");
+        }
     }
 }

@@ -543,6 +543,8 @@ pub(super) struct PlayExtras {
     pub(super) latch: Latch,
     /// The voice bus this play competes on; defaults to the uncapped bus 0.
     pub(super) bus: Bus,
+    /// A sound of our own unit ([`placement`]).
+    pub(super) own: bool,
     /// The reference's per-shot multiplier (1.0 at every site but one), applied inside
     /// [`math::variation_volume`] before the 0..1 clamp and distance attenuation.
     pub(super) volume_mult: Volume,
@@ -588,6 +590,29 @@ impl Follow {
             Self::Object(object) => Some(object),
             Self::Stay => None,
         }
+    }
+}
+
+/// The volume of our own unit's sounds under [`placement`] (`0x9f2818`).
+const OWN_VOLUME: f32 = 0.65;
+
+/// Where a sound plays and its volume scale. While `Sound_ListenerAtCharacter` is on, a sound of our
+/// own unit has no position and plays at [`OWN_VOLUME`]; any other plays at `pos` in full. Thirteen
+/// plays of the reference ask this, each for itself: the splash (`0x746763`-`0x7467c6`), the step
+/// (`0x4cf200`), the foley (`0x4cfc89`), the barks (`0x7474b0`), the vocals (`0x747310`,
+/// `0x7631a0`), the emote voice (`0x746f66`), a pushed object sound (`0x746a0e`), the dismount
+/// (`0x7470d0`), a spell kit's sound (`0x6f9b7c`) and its model's `$SND` key (`0x6f7b69`) among
+/// them. Which unit is our own differs: the active mover, our character or either, and for a kit's
+/// sound [`crate::far_sight::Viewer::our_unit`].
+pub(super) fn placement(
+    own: bool,
+    listener_at_character: bool,
+    pos: Option<Vec3>,
+) -> (Option<Vec3>, f32) {
+    if own && listener_at_character {
+        (None, OWN_VOLUME)
+    } else {
+        (pos, 1.0)
     }
 }
 
@@ -666,6 +691,7 @@ pub(super) fn play_kit_ext(
         dedupe_exempt,
         latch,
         bus,
+        own,
         volume_mult: Volume(mult),
         voice_filter,
         fade,
@@ -679,6 +705,8 @@ pub(super) fn play_kit_ext(
     if config.world_hold {
         return Ok(false);
     }
+    let (pos, scale) = placement(own, config.listener_at_character, pos);
+    let mult = mult * scale;
     let kit = match kit_ref {
         KitRef::Id(id) => kits.catalog.get(id),
         KitRef::Name(name) => kits.catalog.by_name(name),
@@ -1643,6 +1671,17 @@ mod tests {
         assert_eq!(Follow::SourceLoop.attach(None, source, true, None), None);
         assert_eq!(Follow::SourceLoop.attach(at, source, false, None), None);
         assert_eq!(Follow::SourceLoop.attach(at, source, true, Some(3)), None);
+    }
+
+    /// Our own unit's sound has no position and plays at 0.65 with the listener on the character. Any
+    /// other unit's, or any with the listener at the camera, plays at its point in full.
+    #[test]
+    fn a_sound_of_our_own_unit_is_flat_and_quieter() {
+        let at = Some(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(placement(true, true, at), (None, 0.65));
+        assert_eq!(placement(true, false, at), (at, 1.0));
+        assert_eq!(placement(false, true, at), (at, 1.0));
+        assert_eq!(placement(false, false, at), (at, 1.0));
     }
 
     /// Every bus in use has the cap of its dword at `0x9f2268`.

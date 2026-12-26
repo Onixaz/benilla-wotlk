@@ -35,14 +35,6 @@ pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 
 // ── Character controller ─────────────────────────────────────────────────────────
 
-/// Capsule radius (yd), the movement constructor's placeholder 1/3. The reference overwrites it per
-/// model from `CreatureModelData` (female 0.20835); not built here.
-pub(crate) const CAPSULE_RADIUS: f32 = 1.0 / 3.0;
-/// Capsule total height (yd), one for every body: the swept shape and the head and feet offsets.
-/// Numerically [`DEFAULT_COLLISION_HEIGHT`], but a unit's depth lines use its per-model
-/// [`crate::entities::CollisionHeight`] instead.
-pub(crate) const CAPSULE_HEIGHT: f32 = 2.027_777_7;
-
 /// The movement constructor's collision height, before the reference sets the model's: the depth
 /// lines' fallback for a unit whose display id has no `CreatureModelData` row.
 pub(crate) const DEFAULT_COLLISION_HEIGHT: f32 = 2.027_777_7;
@@ -371,7 +363,7 @@ pub(crate) struct Player {
     /// facing change can carry it as a move.
     pub(super) last_pos: [f32; 3],
     /// A stand state committed locally, sent or from `SMSG_STANDSTATE_UPDATE`, whose echo into
-    /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1d68]`.
+    /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1920]`.
     pub(super) stand_pending: Option<u8>,
     /// Holding the body still, gravity off, after a teleport, summon or login until the
     /// destination's colliders stream in. Released by the terrain streamer on residency or at
@@ -440,9 +432,8 @@ pub(crate) struct Player {
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
     pub(crate) collision_height: crate::entities::CollisionHeight,
-    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera's
-    /// water corridor reads this a frame late, as the reference's camera reads the tick's cache
-    /// through the field accessor; the lag keeps its depth off a band edge.
+    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera
+    /// asks for its own once the body has moved ([`super::view_subject`]).
     pub(crate) liquid_surface: Option<f32>,
     /// The mover pitch (radians, +up), the movement block's `+0x20`, live in every mode: mouse-look
     /// sets it straight to the camera pitch within ±89° (the pitch setter, which stores before any
@@ -618,6 +609,12 @@ impl Player {
         Some(self.received_at.swap_remove(i).1)
     }
 
+    /// Whether the driven body is being put somewhere it did not move to: a teleport, the settle hold
+    /// until its place is there (which a cinematic holds too), or the wait for a new mover's pose.
+    pub(super) fn put_elsewhere(&self) -> bool {
+        self.teleported || self.settling || self.reseat
+    }
+
     /// Take the queued knockbacks, oldest first, each launched and acked by the executor
     /// (`0x6f027e`). Deviation: the settle hold, benilla's own wait for the ground with
     /// no reference counterpart, keeps them queued until it ends, where the reference would launch
@@ -752,9 +749,15 @@ impl Player {
     }
 
     /// The stand state this client has committed: its local prediction until the server's echo
-    /// of `UNIT_FIELD_BYTES_1` lands, then that byte (`[player+0x1d68]`).
+    /// of `UNIT_FIELD_BYTES_1` lands, then that byte (`[player+0x1920]`).
     pub(crate) fn committed_stand_state(&self, echoed: u8) -> u8 {
         self.stand_pending.unwrap_or(echoed)
+    }
+
+    /// Commit `state` ahead of the server's echo.
+    #[cfg(test)]
+    pub(crate) fn commit_stand_for_tests(&mut self, state: u8) {
+        self.stand_pending = Some(state);
     }
 
     /// End the settle hold, called by its one release ([`super::PostSnapRelease`]): `resident` is
@@ -1056,6 +1059,21 @@ mod knockback_tests {
         let taken: Vec<u32> = player.take_knockbacks().iter().map(|k| k.counter).collect();
         assert_eq!(taken, vec![8, 9]);
         assert!(player.knockback.is_empty());
+    }
+
+    /// A teleport, the settle hold and a new mover's wait each put the driven body somewhere else.
+    #[test]
+    fn a_body_is_put_elsewhere_until_it_stands_there() {
+        assert!(!Player::default().put_elsewhere());
+        for mark in 0..3 {
+            let player = Player {
+                teleported: mark == 0,
+                settling: mark == 1,
+                reseat: mark == 2,
+                ..Default::default()
+            };
+            assert!(player.put_elsewhere(), "mark {mark}");
+        }
     }
 
     /// The teleport's fall from rest waits out the settle hold, so no ack sent during it carries

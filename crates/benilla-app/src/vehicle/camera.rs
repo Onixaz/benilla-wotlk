@@ -13,7 +13,8 @@
 //!   `(off.y, -off.x, off.z)` turned by the focus's facing. The orbit centre slides there from
 //!   where it stood by the transition's progress and back on the exit, chased under the seat's
 //!   chase rates and springs, and builds on the camera of a vehicle that is itself seated
-//!   ([`chase`], `0x759d80`).
+//!   ([`chase`], `0x759d80`). What stands between it and the head of the vehicle the rides end at
+//!   pulls it in ([`centre`], `0x759580`).
 //!
 //! - the vehicle's camera pitch and yaw offsets ease in on the enter and out on the exit
 //!   (`0x74c0e0`, `0x6007b0`, `0x6006a0`), over the seat's own camera timing (`flagsB & 0x40`
@@ -32,16 +33,18 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::VehicleSeatRec;
 
 use crate::net::{GuidIndex, NetEntity, SelfPlayer};
-use crate::player::camera::FlyCam;
+use crate::player::camera::{max_camera_height, FlyCam};
 use crate::player::camera_zoom::{
     set_vehicle_zoom, VehicleSeatZoom, VehicleZoom, ZoomLimit, CAM_DIST_MIN,
 };
-use crate::player::{head_height, CameraPivot, RemoteView, VehicleFocus};
 use crate::player::{CameraControl, VehicleChase};
+use crate::player::{RemoteView, VehicleFocus};
 
 use super::{Passenger, Vehicle, VehicleTables};
 
+mod centre;
 mod chase;
+pub(crate) use centre::{ClearCentre, VehicleHead};
 use chase::{Frame, Step, VehicleCam};
 
 /// A seat's zoom range, `(min, max)`, each bound `None` for the default.
@@ -615,6 +618,25 @@ fn chase_facing(
     chase
 }
 
+/// The head of the vehicle the rides of a passenger of `vehicle` end at (`0x7595c9`-`0x759605`).
+fn root_head(
+    mut vehicle: Entity,
+    index: &GuidIndex,
+    chain: &Query<ChainUnit>,
+    heights: &Query<&crate::entities::CollisionHeight>,
+) -> Option<Vec3> {
+    for _ in 0..CHAIN_DEPTH {
+        let (_, Some(p), ..) = chain.get(vehicle).ok()? else {
+            break;
+        };
+        vehicle = *index.0.get(&p.vehicle)?;
+    }
+    let (tf, .., net, _) = chain.get(vehicle).ok()?;
+    let player = net.is_some_and(|n| n.kind == benilla_protocol::EntityKind::Player);
+    let height = heights.get(vehicle).ok().map(|h| h.0);
+    Some(tf.translation + Vec3::Y * max_camera_height(height, player))
+}
+
 /// Feed the seat's zoom range and focus to the camera.
 #[allow(clippy::type_complexity)] // a Bevy system's full input set
 pub(super) fn feed_vehicle_camera(
@@ -623,20 +645,12 @@ pub(super) fn feed_vehicle_camera(
             Entity,
             &Transform,
             Option<&Passenger>,
-            Option<&CameraPivot>,
-            Option<&NetEntity>,
             Option<&super::passenger::Transit>,
             Has<crate::net::Embodied>,
         ),
         With<SelfPlayer>,
     >,
-    units: Query<(
-        &Transform,
-        Option<&CameraPivot>,
-        Option<&NetEntity>,
-        Option<&crate::entities::CollisionHeight>,
-        Has<crate::net::Embodied>,
-    )>,
+    units: Query<(&Transform, Has<crate::net::Embodied>)>,
     vehicles: Query<&Vehicle>,
     chain: Query<ChainUnit>,
     movers: Query<(&Transform, Has<Vehicle>), With<crate::net::Embodied>>,
@@ -646,20 +660,20 @@ pub(super) fn feed_vehicle_camera(
     zoom: Option<ResMut<VehicleSeatZoom>>,
     focus: Option<ResMut<VehicleFocus>>,
     mut memory: Local<CameraMemory>,
-    (mut rig, time, models, mut cvars, cams, player): (
+    (mut rig, time, models, mut cvars, cams, player, heights): (
         Option<ResMut<CameraControl>>,
         Res<Time<Real>>,
         Query<(&GlobalTransform, &benilla_assets::ModelAnimations)>,
         Option<ResMut<crate::cvars::Cvars>>,
         Query<&FlyCam, With<benilla_world::view::WorldCamera>>,
         Option<Res<crate::player::Player>>,
+        Query<&crate::entities::CollisionHeight>,
     ),
 ) {
     let (Some(limit), Some(mut zoom), Some(mut focus)) = (limit, zoom, focus) else {
         return;
     };
-    let Ok((own, own_tf, passenger, own_pivot, own_net, transit, own_embodied)) = me.single()
-    else {
+    let Ok((own, own_tf, passenger, transit, own_embodied)) = me.single() else {
         return;
     };
     let now = time.elapsed_secs_f64();
@@ -796,6 +810,16 @@ pub(super) fn feed_vehicle_camera(
         if rig.vehicle_chase != chase {
             rig.vehicle_chase = chase;
         }
+        let head = stepped.as_ref().and_then(|(s, ..)| {
+            let vehicle = *index.0.get(&passenger?.vehicle)?;
+            Some(VehicleHead {
+                centre: s.target,
+                at: root_head(vehicle, &index, &chain, &heights)?,
+            })
+        });
+        if rig.vehicle_head != head {
+            rig.vehicle_head = head;
+        }
         let (pitch, yaw) = (memory.pitch.at(now), memory.yaw.at(now));
         if rig.vehicle_pitch_offset != pitch || rig.vehicle_yaw_offset != yaw {
             rig.vehicle_pitch_offset = pitch;
@@ -849,21 +873,14 @@ pub(super) fn feed_vehicle_camera(
     focus.0 = centre
         .filter(|&(_, at)| at != mover_at)
         .and_then(|(entity, feet)| {
-            let (tf, pivot, net, ceiling, embodied) = if entity == own {
-                (own_tf, own_pivot, own_net, f32::INFINITY, own_embodied)
+            let (tf, embodied) = if entity == own {
+                (own_tf, own_embodied)
             } else {
-                let (tf, pivot, net, height, embodied) = units.get(entity).ok()?;
-                // A vehicle is a camera target under its unit ceiling (`0x718080`).
-                let ceiling = crate::player::pivot_ceiling(height.map(|h| h.0), false);
-                (tf, pivot, net, ceiling, embodied)
+                units.get(entity).ok()?
             };
             Some(RemoteView {
                 entity,
                 feet,
-                pivot_height: crate::player::clamp_pivot(
-                    head_height(pivot, net.map_or(1.0, |n| n.scale)),
-                    ceiling,
-                ),
                 facing: unit_facing(tf, embodied, player),
             })
         });

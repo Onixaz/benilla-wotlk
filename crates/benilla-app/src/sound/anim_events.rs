@@ -28,10 +28,10 @@ use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 
 use super::emitter_pool::AmbientEmitterPool;
-use super::emote::{
-    play_emote_voice, voice_placement, EmoteSounds, EmoteVoice, VoiceOwners, VOICE_ATTACH,
+use super::emote::{play_emote_voice, EmoteSounds, EmoteVoice, VoiceOwners, VOICE_ATTACH};
+use super::kit::{
+    placement, play_kit_ext, Follow, KitRef, PlayExtras, SoundCategory, SoundKits, Volume,
 };
-use super::kit::{play_kit_ext, Follow, KitRef, PlayExtras, SoundCategory, SoundKits, Volume};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// `$TRD`'s height above the unit's origin, a constant the arm adds; the arm is handed no point.
@@ -69,7 +69,7 @@ type Bodies<'w, 's> = Query<'w, 's, (&'static NetEntity, Option<&'static MountBo
 /// How a `$SND`/`$DSO` key's kit plays, `None` where its dispatcher skips the key. A model's own
 /// sits at `pos`, at full volume. An attached effect's `$SND` plays at its target unit (`0x6f7b69`)
 /// on the effect's one sound handle: the active mover's own (`0x6f7b81`) is placed as
-/// [`voice_placement`] says, and a positioned one follows the unit unless the effect's sounds stay
+/// [`placement`] says, and a positioned one follows the unit unless the effect's sounds stay
 /// put (`0x6f7c13`).
 fn key_play(
     ev: &AnimSoundEvent,
@@ -81,7 +81,7 @@ fn key_play(
     // Its handle keeps the kit's own loop mode (`0x6f7c08`), whatever object it hangs on.
     if let (Some(EffectSound { root, follows }), Some(at)) = (ev.effect, pos) {
         let own = units.get(ev.entity).is_ok_and(|(.., mover)| mover);
-        let (pos, scale) = voice_placement(own, config.listener_at_character, at);
+        let (pos, scale) = placement(own, config.listener_at_character, Some(at));
         let extras = PlayExtras {
             volume_mult: Volume(scale),
             follow: if follows {
