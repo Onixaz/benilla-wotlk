@@ -10,7 +10,7 @@ use benilla_formats::{ParamsNow, ParticleEmitterDef};
 use bevy::prelude::*;
 
 #[cfg(test)]
-mod animate_list_tests;
+pub(crate) mod animate_list_tests;
 pub mod buffer;
 mod depthdump;
 mod dumps;
@@ -596,7 +596,7 @@ pub struct EmitterFade {
     /// component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
     /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
-    /// skips the scene add's feather (`0x791d65`/`0x791d6a`) up to its fade level's far edge.
+    /// skips the scene add's feather (`0x791d65`/`0x791d6a`): its chunk's class alone cuts it.
     pub(crate) no_fade: bool,
 }
 
@@ -615,6 +615,11 @@ impl EmitterFade {
         }
     }
 
+    /// The tag that draws the owner's batches with its rooms.
+    pub(crate) fn room_tag(&self) -> Option<crate::wmo_portal::WmoGroupVis> {
+        self.room.clone()
+    }
+
     /// The gate of a placement that is nobody's furniture, for dependent-crate tests.
     #[cfg(feature = "test-support")]
     pub fn test_sphere(radius: f32, size: f32, center: Vec3) -> Self {
@@ -629,15 +634,14 @@ impl EmitterFade {
     }
 
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches;
-    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the alpha
-    /// `0x791d5a` loads at 1.0 up to its fade level's far edge, where the cull cuts it (`0x7999bc`).
+    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the 1.0
+    /// `0x791d5a` loads at any distance: only the class of the cull that visits it cuts it
+    /// (`0x7999bc`).
     pub fn distance_alpha(&self, cam_pos: Vec3) -> f32 {
-        let dist = self.center.distance(cam_pos);
         if self.no_fade {
-            crate::model_fade::doodad_fade_alpha_no_feather(self.size, dist)
-        } else {
-            crate::model_fade::doodad_fade_alpha(self.size, dist)
+            return 1.0;
         }
+        crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos))
     }
 
     /// Whether a prop riding a moving object, which no map cull visits, is in the frame's draw set.
@@ -1267,10 +1271,10 @@ pub(crate) mod tests {
     }
 
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: the owner keeps
-    /// alpha 1.0 (`0x791d5a`) inside its band, and the cull's fade-level skip (`0x7999bc`) cuts it
-    /// past its level's far edge.
+    /// alpha 1.0 (`0x791d5a`) at any distance, and the class of the cull that visits it cuts it
+    /// (`0x7999bc`).
     #[test]
-    fn a_no_fade_owner_draws_at_full_alpha_inside_its_band_and_culls_past_its_far_edge() {
+    fn a_no_fade_owner_keeps_full_alpha_at_any_distance() {
         let mut f = EmitterFade {
             radius: 1.0,
             size: 0.6, // fade level 0: the 25..30 yd band
@@ -1294,10 +1298,9 @@ pub(crate) mod tests {
         f.no_fade = true;
         assert_eq!(
             f.distance_alpha(Vec3::ZERO),
-            0.0,
-            "culled past the 30 yd far edge"
+            1.0,
+            "its own distance cuts nothing past the 30 yd far edge"
         );
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true));
     }
 
     #[test]

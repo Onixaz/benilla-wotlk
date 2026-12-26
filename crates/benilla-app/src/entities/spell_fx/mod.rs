@@ -635,6 +635,14 @@ impl FxInstance {
 }
 
 impl FxAttached {
+    /// Whether any instance's model hangs on the body's model, as all but the ones standing in the
+    /// world by it do (`0x6f8c59`, `0x8274f0`).
+    pub(crate) fn any_attached(&self) -> bool {
+        self.instances
+            .iter()
+            .any(|i| i.root.is_some() && i.tag != benilla_formats::WORLD_EFFECT_TAG)
+    }
+
     /// Drop the held missile model `which` names, returning its spawned root for the caller to end.
     pub(super) fn release_precast(&mut self, which: PrecastDrop) -> Option<Entity> {
         let mut root = None;

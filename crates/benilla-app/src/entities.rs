@@ -59,6 +59,7 @@ use equipment::{
 
 /// GameObject art kits, hung on the object's own attachment points.
 mod art_kit;
+pub(crate) use art_kit::AppliedArtKit;
 /// Item and enchant glows, hung on the item's own attachment points.
 mod item_glow;
 pub(crate) use item_glow::ItemGlowAttached;
@@ -587,6 +588,13 @@ pub(crate) struct Arrival(pub(crate) f32);
 /// (`0x793a8e`): its template's `type_flags` had `0x2000000` as it was created (`0x743863`).
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
+
+/// A body showing the stalker model, the map entity flag `0x4000`: while no other model hangs on it
+/// the sort table leaves it out (`0x792e6e`, `0x792e79`), and the sorted-models pass stops one left
+/// out, bare or not (`0x7934d8` -> `0x79354d`).
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+pub(crate) struct StalkerModel;
 
 /// The map entity list's one link sequence (`0x7c0670`): whatever makes a map entity, wire object,
 /// missile, effect model or shard emitter, takes its place from it as it is made. A head link takes
@@ -1953,6 +1961,7 @@ mod world_unit_tests {
                 "WmoPropsResolved",
                 <wmo_props::WmoPropsResolved as Component>::STORAGE_TYPE,
             ),
+            ("StalkerModel", <StalkerModel as Component>::STORAGE_TYPE),
         ] {
             assert_eq!(storage, StorageType::SparseSet, "{name}");
         }

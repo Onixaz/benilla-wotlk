@@ -65,6 +65,12 @@ pub(crate) fn damage_state(flags: u32) -> usize {
     (((flags >> 8) & 0xE) >> 1) as usize
 }
 
+/// The damage state a destructible building shows; `None` for any other object.
+pub(crate) fn shown_state(store: &ObjectStore) -> Option<u8> {
+    (store.0.gameobject_type_id() == GO_TYPE_DESTRUCTIBLE_BUILDING)
+        .then(|| damage_state(store.0.gameobject_flags()) as u8)
+}
+
 /// The four states' displays (`0x710be0`): state 0 is the template's; with a row, each later
 /// state takes the row's WMO when `GameObjectDisplayInfo` has it, else the state before it's.
 /// Without a row the later states have no model.
@@ -452,6 +458,12 @@ pub(super) fn track_building_states(
                     ))
                     .add_children(&shown)
                     .id();
+                // The placement is the new model's now, and its groups list none of the old.
+                for &part in &shown {
+                    commands
+                        .entity(part)
+                        .queue_silenced(benilla_world::doodad_anim::ObjectProp::leave_rooms);
+                }
                 if old_moved {
                     commands.entity(ghost).insert(MovedObject);
                 }

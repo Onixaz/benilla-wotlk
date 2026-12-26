@@ -10,9 +10,10 @@
 //! or exterior group whose box fails the frustum (`0x799df5`, `0x79a205`) gets no cull call, and
 //! one the culls keep is set only while its distance fade is above zero (`0x791daf`, `0x791e1f`,
 //! `0x791e28`): the def flag `0x800` (`0x791d65`/`0x791d6a`, from MDDF flag `0x1` at
-//! `0x7beda0`/`0x7beda6`) skips the feather at alpha 1.0 (`0x791d5a`) up to its fade level's far
-//! edge, where the cull's fade-level skip (`0x7999bc`) cuts it, and the objectFade bit clear
-//! (`0x791d50`/`0x791d5f`, #585) skips the fade. The room walk's 10 yd test runs for every interior
+//! `0x7beda0`/`0x7beda6`) skips the feather at alpha 1.0 (`0x791d5a`), and the objectFade bit clear
+//! (`0x791d50`/`0x791d5f`, #585) skips the fade. One whose fade level is below the class of the
+//! chunk, bucket or room that comes to it (`0x7999bc`, `0x798821`, `0x799bb2`) is not reached
+//! through it. The room walk's 10 yd test runs for every interior
 //! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
 //! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
 //! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
@@ -65,7 +66,7 @@ use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
-use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate};
+use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate, ObjectProp};
 use benilla_world::ext_shadow::EntityCasts;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::ParentModel;
@@ -73,12 +74,12 @@ use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNo
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
     self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
-    MapLinkOrder, MapModel, ModelReach, Placed, SceneAnimLinked, SceneBounds, SceneCast, SceneCull,
-    SceneKept, SceneRooms, SetStep, SortView,
+    MapLinkOrder, MapModel, ModelReach, ModelStep, Placed, SceneAnimLinked, SceneBounds, SceneCast,
+    SceneCull, SceneKept, SceneRooms, SetStep, SortView,
 };
 use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
-use benilla_world::wmo_portal::UnitWmoRoom;
+use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
 use benilla_world::world_unit::{MovedObject, ObjectHidden};
 
 use crate::creature_anim::events::{fire_unit_keys, KeyOut, ScannedUnit, UnitTracks};
@@ -86,6 +87,8 @@ use crate::creature_anim::{
     advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
 };
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
+use crate::entities::spell_fx::FxAttached;
+use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
@@ -107,6 +110,7 @@ type CullDoodad = (
     &'static mut DoodadAnimHost,
     Option<&'static DoodadOrder>,
     Option<&'static WorldObject>,
+    Option<&'static ObjectProp>,
 );
 
 /// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
@@ -125,8 +129,15 @@ type UnkeyedModel = (
     Has<ObjectHidden>,
     &'static GlobalTransform,
     Option<&'static MapLinkOrder>,
+    Has<WmoPortalInstance>,
     MapModelKind,
     Has<MovedObject>,
+);
+/// What hangs on a body showing the stalker model.
+type StalkerModels = (
+    Option<&'static HeldAttached>,
+    Option<&'static FxAttached>,
+    Option<&'static AppliedArtKit>,
 );
 /// A map model's cull facts, and the two kinds whose keys play: a shard emitter's shards and a
 /// dynamic object's own model. A missile sets no event callback, and an effect placed by position
@@ -221,6 +232,22 @@ fn walk_key(step: SetStep, entity: Entity) -> std::cmp::Reverse<(SetStep, Entity
 /// The verdicts a cull leaves on a model: kept for the draw, and reaching a shadow map.
 type CullVerdict = (&'static mut SceneKept, Option<&'static mut SceneCast>);
 
+/// The marks the culls write on a model, and the models a mark of their own judges.
+type CullMarks<'w, 's> = (
+    Query<'w, 's, &'static mut SceneAnimLinked>,
+    Query<'w, 's, CullVerdict>,
+    Query<'w, 's, (), With<MoverGate>>,
+    Query<'w, 's, StalkerModels, With<StalkerModel>>,
+);
+
+/// What the culls keep from frame to frame.
+type CullState<'w> = (
+    ResMut<'w, AnimateList>,
+    ResMut<'w, scene_list::GroupCulls>,
+    ResMut<'w, SceneDoodads>,
+    Res<'w, EntityCasts>,
+);
+
 /// The culls' half of the scene render's animate list: sets, stops and links the models this
 /// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. In 12340
 /// the sort-table cull (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`)
@@ -238,24 +265,31 @@ pub(crate) fn cull_scene_anim_list(
     gos: Query<CullGo, KeyedGo>,
     units: Query<ScannedUnit>,
     unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
-    (mut links, mut kept_marks, movers): (
-        Query<&mut SceneAnimLinked>,
-        Query<CullVerdict>,
-        Query<(), With<MoverGate>>,
-    ),
+    (mut links, mut kept_marks, movers, stalkers): CullMarks<'_, '_>,
     map_orders: Query<&'static MapLinkOrder>,
     placed: benilla_world::rig_anim::AskedPlace,
     mut commands: Commands,
-    (mut list, mut groups, mut scene_doodads, casts): (
-        ResMut<AnimateList>,
-        ResMut<scene_list::GroupCulls>,
-        ResMut<SceneDoodads>,
-        Res<EntityCasts>,
-    ),
+    (mut list, mut groups, mut scene_doodads, casts): CullState<'_>,
     mut gone: KeyedGone,
 ) {
     // A model that despawned or lost its clips leaves the list with its track memory.
     gone.forget(&mut list);
+    // The stalker model with no model hung on it goes to the left-out list ahead of every test
+    // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
+    // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
+    let as_stalker = |entity: Entity, step: ModelStep| {
+        let Ok((held, fx, kit)) = stalkers.get(entity) else {
+            return step;
+        };
+        let bare = !held.is_some_and(HeldAttached::any_attached)
+            && !fx.is_some_and(FxAttached::any_attached)
+            && !kit.is_some_and(AppliedArtKit::any_attached);
+        if bare || matches!(step, ModelStep::Set(SetStep::LeftOut(..))) {
+            ModelStep::Stop
+        } else {
+            step
+        }
+    };
     // No world camera, no world scene render and no animate list: a rig harness's units fire in
     // the key walk while their park lets them animate.
     let Ok((camera, projection)) = camera.single() else {
@@ -300,7 +334,7 @@ pub(crate) fn cull_scene_anim_list(
     // `0x799b70`).
     scene_doodads.reach(
         |entity| {
-            let (_, host, _, object) = doodads.get(entity).ok()?;
+            let (_, host, _, object, ..) = doodads.get(entity).ok()?;
             Some(DoodadPlace {
                 host,
                 // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its
@@ -317,9 +351,12 @@ pub(crate) fn cull_scene_anim_list(
     );
     for i in 0..scene_doodads.reached().len() {
         let entity = scene_doodads.reached()[i];
-        let Ok((_, mut host, order, object)) = doodads.get_mut(entity) else {
+        let Ok((_, mut host, order, object, prop)) = doodads.get_mut(entity) else {
             continue;
         };
+        if let Some((prop, root)) = prop.and_then(|p| Some((p, placed.of(entity)?))) {
+            prop.place(&mut host, &root);
+        }
         let map_id = object.map(|o| o.id);
         let in_reach = scene_list::doodad_in_reach(&host, &cull);
         let step = if in_reach {
@@ -336,7 +373,7 @@ pub(crate) fn cull_scene_anim_list(
                 &mut groups,
             )
         } else {
-            scene_list::ModelStep::Stop
+            ModelStep::Stop
         };
         // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only the set
         // at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
@@ -377,6 +414,7 @@ pub(crate) fn cull_scene_anim_list(
             &occlusion,
             &mut groups,
         );
+        let step = as_stalker(entity, step);
         let linked_now = if let Some(step) = step.set() {
             list.linked.push((step, entity, Model::Object));
             true
@@ -411,6 +449,7 @@ pub(crate) fn cull_scene_anim_list(
             &occlusion,
             &mut groups,
         );
+        let step = as_stalker(entity, step);
         let linked_now = if let Some(step) = step.set() {
             list.linked.push((step, entity, Model::Unit));
             true
@@ -427,11 +466,21 @@ pub(crate) fn cull_scene_anim_list(
         );
     }
     // The remaining attached visuals and the map models: their effects follow the same membership.
-    for (entity, bounds, room, hidden, world, link, (model, shards, emits, area), moved) in &unkeyed
-    {
+    for (entity, bounds, room, hidden, world, link, building, kind, moved) in &unkeyed {
+        let (model, shards, emits, area) = kind;
         // One hung on a bone stands where its parents do this frame.
         let world = placed.of(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
+        // A WMO object is a placement, no map entity (`0x711a10`): the culls judge its groups.
+        if building {
+            write_link(entity, !hidden);
+            keep(
+                entity,
+                !hidden,
+                !hidden && casts.takes_object(eye, at.centre, at.radius, true),
+            );
+            continue;
+        }
         let link = link.copied().unwrap_or_default();
         let reach = model.map_or(ModelReach::Near, |m| m.reach);
         let step = scene_list::reach_step(
@@ -446,6 +495,7 @@ pub(crate) fn cull_scene_anim_list(
             &mut groups,
             reach,
         );
+        let step = as_stalker(entity, step);
         // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
         write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
         if area {
@@ -1409,6 +1459,17 @@ mod tests {
 
     /// Two doodads of one exterior group 65 yd ahead, whose MODR positions in the group are `modr_of_a` and `modr_of_b`, as the placement spawn stamps them from the model's per-group MODR index; the `$TST` keys the scene walk fires, in order.
     fn group_doodads_fired(modr_of_a: u16, modr_of_b: u16) -> (Entity, Entity, Vec<Entity>) {
+        ordered_doodads_fired(
+            DoodadOrder::listed(&[modr_of_a]),
+            DoodadOrder::listed(&[modr_of_b]),
+        )
+    }
+
+    /// [`group_doodads_fired`] for two places in the group's doodad list.
+    fn ordered_doodads_fired(
+        order_of_a: DoodadOrder,
+        order_of_b: DoodadOrder,
+    ) -> (Entity, Entity, Vec<Entity>) {
         use benilla_assets::{WmoGroupNav, WmoModel};
         use benilla_world::doodad_anim::DoodadAnimHost;
         use bevy::animation::graph::AnimationNodeIndex;
@@ -1445,7 +1506,7 @@ mod tests {
                 flooded: vec![None],
             })
             .id();
-        let mut doodad = |at: [f32; 3], modr: u16| {
+        let mut doodad = |at: [f32; 3], order: DoodadOrder| {
             let center = benilla_assets::coords::wow_to_bevy(at);
             app.world_mut()
                 .spawn((
@@ -1461,14 +1522,12 @@ mod tests {
                     .with_box_size(2.0),
                     clip_anims(0, 0.5),
                     GlobalTransform::from_translation(center),
-                    DoodadOrder {
-                        modr: std::sync::Arc::from(vec![modr]),
-                    },
+                    order,
                 ))
                 .id()
         };
-        let a = doodad([62.0, -3.0, 1.0], modr_of_a);
-        let b = doodad([62.0, 3.0, 1.0], modr_of_b);
+        let a = doodad([62.0, -3.0, 1.0], order_of_a);
+        let b = doodad([62.0, 3.0, 1.0], order_of_b);
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
@@ -1492,6 +1551,62 @@ mod tests {
         assert_eq!(fired, [b, a], "b sits later in the group's MODR list");
         let (a, b, fired) = group_doodads_fired(7, 3);
         assert_eq!(fired, [a, b], "a sits later in the group's MODR list");
+    }
+
+    /// A WMO object's override set links its props at the head of the group's list as `0x7bf740`
+    /// walks MODR (`0x7bf7fd` -> `0x7bf803`), the others at its tail (`0x7bf80a`): the overriding
+    /// props are set first, the later named ahead, so the key walk fires them last.
+    #[test]
+    fn an_override_sets_props_are_set_ahead_of_the_groups_others() {
+        let own = |i: u16| DoodadOrder::listed(&[i]);
+        let over = |i: u16| DoodadOrder::overriding(&[i]);
+        let (a, b, fired) = ordered_doodads_fired(over(7), own(3));
+        assert_eq!(fired, [b, a], "the override set's prop is set first");
+        let (a, b, fired) = ordered_doodads_fired(own(0), over(7));
+        assert_eq!(fired, [a, b], "whichever entity it is");
+        let (a, b, fired) = ordered_doodads_fired(over(3), over(7));
+        assert_eq!(fired, [a, b], "and the later named of two is set first");
+    }
+
+    /// The stalker model with nothing hung on it (map entity flag `0x4000`, `0x792e6e`) goes to the
+    /// left-out list; with a model hung on it (`0x792e79`) it is culled as any object. The
+    /// sorted-models pass stops a stalker left out either way (`0x7934d8` -> `0x79354d`), 20 yd
+    /// behind the camera, where any other object is set.
+    #[test]
+    fn a_bare_stalker_model_is_left_out_and_one_with_an_attached_model_is_not() {
+        let mut app = key_app();
+        let bare = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        let near = spawn_keyed_go(&mut app, [5.0, 0.0, 0.0], -2);
+        let armed = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -3);
+        let behind = spawn_keyed_go(&mut app, [-20.0, 0.0, 0.0], -4);
+        let other = spawn_keyed_go(&mut app, [-20.0, 0.0, 0.0], -5);
+        let item = app.world_mut().spawn_empty().id();
+        let all = [bare, near, armed, behind, other];
+        for e in all {
+            app.world_mut().entity_mut(e).insert(SceneBounds::default());
+        }
+        for e in [bare, near] {
+            let stalker = (StalkerModel, HeldAttached::default());
+            app.world_mut().entity_mut(e).insert(stalker);
+        }
+        for e in [armed, behind] {
+            let stalker = (StalkerModel, HeldAttached::hung(item));
+            app.world_mut().entity_mut(e).insert(stalker);
+        }
+        // A GameObject's art kit hangs models on it as well.
+        let kitted = spawn_keyed_go(&mut app, [40.0, 2.0, 0.0], -6);
+        let kit = crate::entities::AppliedArtKit::hung(item);
+        let stalker = (SceneBounds::default(), StalkerModel, kit);
+        app.world_mut().entity_mut(kitted).insert(stalker);
+        let all = [bare, near, armed, behind, other, kitted];
+        let fired = fire_frame(&mut app, &all);
+        assert!(fired[0] == other && fired.len() == 3, "{fired:?}");
+        assert!(fired.contains(&armed) && fired.contains(&kitted));
+        let world = app.world();
+        let kept = |e| world.get::<SceneKept>(e).unwrap().0;
+        let linked = |e| world.get::<SceneAnimLinked>(e).unwrap().0;
+        assert_eq!(all.map(kept), [false, false, true, false, false, true]);
+        assert_eq!(all.map(linked), [false, false, true, false, true, true]);
     }
 
     /// Seeks each entity's paused 1 s clip across its `$TST` key (armed at 0.1 s, crossed at
@@ -1631,9 +1746,7 @@ mod tests {
                 .with_box_size(box_size),
                 clip_anims(0, 0.5),
                 GlobalTransform::from_translation(center),
-                DoodadOrder {
-                    modr: std::sync::Arc::from(vec![0]),
-                },
+                DoodadOrder::listed(&[0]),
             ))
             .id()
     }
@@ -1895,9 +2008,7 @@ mod tests {
                 .with_box_size(15.0),
                 clip_anims(0, 0.5),
                 GlobalTransform::from_translation(centre),
-                DoodadOrder {
-                    modr: std::sync::Arc::from(vec![0]),
-                },
+                DoodadOrder::listed(&[0]),
             ))
             .id()
     }
@@ -2193,9 +2304,7 @@ mod tests {
                 clip_anims(0, 0.5),
                 player,
                 GlobalTransform::from_translation(center),
-                DoodadOrder {
-                    modr: std::sync::Arc::from(vec![0]),
-                },
+                DoodadOrder::listed(&[0]),
             ))
             .id()
     }
@@ -2524,10 +2633,10 @@ mod tests {
 
     /// A map doodad with MDDF flag `0x1` carries the def flag `0x800` (`0x7beda0`/`0x7beda6`),
     /// which skips the scene add's feather (`0x791d65`/`0x791d6a`, alpha 1.0 from `0x791d5a`)
-    /// inside its fade level's band; the cull's fade-level skip (`0x7999bc`) cuts it past the far
-    /// edge, so it links and fires inside the band and never beyond.
+    /// at any distance: only the class its chunk is walked at cuts it (`0x7999bc`), so it links and
+    /// fires in a near chunk and never in one past its level.
     #[test]
-    fn a_map_doodad_with_mddf_flag_one_links_inside_its_band_and_not_past_its_far_edge() {
+    fn a_map_doodad_with_mddf_flag_one_is_its_chunks_class_to_cut() {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
@@ -2548,7 +2657,7 @@ mod tests {
         assert_eq!(
             keys_over(&mut app, 5),
             [near],
-            "the near doodad links and fires; the one past its 30 yd far edge fires nothing"
+            "the near doodad links and fires; the one in a chunk past its class fires nothing"
         );
         assert_eq!(list_of(&app), [near]);
     }
@@ -2663,7 +2772,7 @@ mod tests {
     }
 
     /// A keyed map doodad host at a WoW point carrying the placement id `uid`, a `$TST` key at
-    /// 0.5 s on a 1 s clip and a 20 yd placed box (fade level 4, far edge 1250 yd).
+    /// 0.5 s on a 1 s clip and a 20 yd placed box (fade level 3, far edge 750 yd).
     fn spawn_map_doodad(app: &mut App, uid: u32, at: [f32; 3]) -> Entity {
         use bevy::animation::graph::AnimationNodeIndex;
         let node = AnimationNodeIndex::new(0);
@@ -3123,6 +3232,143 @@ mod tests {
         assert_eq!(list_of(&app), [doodad], "and it links");
     }
 
+    /// Re-sizes a doodad's placed box, which picks its fade level, with def flag `0x800`, so that
+    /// only a cull's class can cut it (`0x791d65`).
+    fn unfeathered(app: &mut App, doodad: Entity, box_size: f32) {
+        let mut doodad = app.world_mut().entity_mut(doodad);
+        let host = doodad.take::<DoodadAnimHost>().expect("a doodad host");
+        doodad.insert(host.with_box_size(box_size).with_no_fade());
+    }
+
+    /// The exterior-doodad cull passes over a doodad whose fade level is below the chunk's class
+    /// (`0x7999bc`), the chunk's distance and not the doodad's own: beside the camera but listed by
+    /// a chunk 150 yd off, a 3 yd doodad (level 1) is not reached and a 10 yd one (level 2) is; a
+    /// near chunk listing the small one reaches it.
+    #[test]
+    fn a_map_doodad_below_its_chunks_class_is_passed_over_for_the_next_chunk_naming_it() {
+        let run = |chunks: &[ChunkRefs<'_>]| {
+            let mut app = key_app();
+            place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            app.insert_resource(map_facet_map(chunks, &[1, 2]));
+            let small = spawn_map_doodad(&mut app, 1, [40.0, 4.0, 0.5]);
+            let large = spawn_map_doodad(&mut app, 2, [40.0, 4.0, 0.5]);
+            unfeathered(&mut app, small, 3.0);
+            unfeathered(&mut app, large, 10.0);
+            keys_over(&mut app, 5);
+            let listed = list_of(&app);
+            (listed.contains(&small), listed.contains(&large))
+        };
+        assert_eq!(run(&[(15, 10, &[1, 2])]), (false, true), "class 2");
+        assert_eq!(
+            run(&[(15, 10, &[1, 2]), (15, 14, &[1])]),
+            (true, true),
+            "the near chunk's class takes it"
+        );
+    }
+
+    /// On a map whose chunks name their doodads by falling size (`MPHD` bit 3, `0xcf08d0` bit
+    /// `0x8`) a chunk's walk ends at the first below its class (`0x799b41`): the one named after it
+    /// is not reached, whatever its size.
+    #[test]
+    fn a_sorted_chunks_walk_ends_at_the_first_doodad_below_its_class() {
+        let run = |by_size: bool| {
+            let mut app = key_app();
+            place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            // The map's own placements are 1 yd boxes, level 0 or 1, under the class 2.
+            let mut map = map_facet_map(&[(15, 10, &[1, 2])], &[1, 2]);
+            map.set_doodads_by_size(by_size);
+            app.insert_resource(map);
+            let after = spawn_map_doodad(&mut app, 2, [40.0, 4.0, 0.5]);
+            keys_over(&mut app, 5);
+            list_of(&app).contains(&after)
+        };
+        assert!(run(false), "an unsorted chunk's walk goes on");
+        assert!(!run(true), "a sorted one's returns");
+    }
+
+    /// A 3 yd doodad (level 1) and a 10 yd one (level 2) of `building`, both past the feather, at a
+    /// WoW point: whether each links.
+    fn small_and_large_link(app: &mut App, building: Entity, at: [f32; 3]) -> (bool, bool) {
+        let [small, large] = [3.0, 10.0].map(|size| {
+            let prop = prop_at(app, building, at);
+            unfeathered(app, prop, size);
+            prop
+        });
+        keys_over(app, 5);
+        let listed = list_of(app);
+        (listed.contains(&small), listed.contains(&large))
+    }
+
+    /// The room walk passes over a doodad below its group's class (`0x799bb2`), taken from the group
+    /// box's nearest corner (`0x79a2c3`) and not from the doodad: 150 yd into a room that starts
+    /// 150 yd off only the large one is reached, and in one that starts by the camera both are.
+    #[test]
+    fn a_prop_below_its_rooms_class_is_passed_over() {
+        let run = |start: f32| {
+            let mut app = key_app();
+            let room = one_group_building(&mut app, 0, [start, -20.0, -5.0], [190.0, 20.0, 5.0]);
+            small_and_large_link(&mut app, room, [160.0, 0.0, 0.0])
+        };
+        assert_eq!(run(150.0), (false, true));
+        assert_eq!(run(5.0), (true, true), "the group's class, not the prop's");
+    }
+
+    /// An exterior group's doodads take the class of the bucket they are walked in (`0x798821`): in a
+    /// group that starts by the camera the small one is reached near it and not 150 yd off.
+    #[test]
+    fn a_group_doodad_below_its_buckets_class_is_passed_over() {
+        let run = |at: f32| {
+            let mut app = key_app();
+            let group = one_group_building(&mut app, 0x8, [5.0, -20.0, -5.0], [190.0, 20.0, 5.0]);
+            small_and_large_link(&mut app, group, [at, 0.0, 0.0])
+        };
+        assert_eq!(run(160.0), (false, true));
+        assert_eq!(run(20.0), (true, true));
+    }
+
+    /// Each doodad read raises the box of every chunk naming it while its tile still settles
+    /// (`0x7b55e0` over its parents, `0x7b4fb5`), so a doodad 38 yd tall in a flat chunk is reached
+    /// when only its top is in view.
+    #[test]
+    fn a_doodad_read_in_a_settling_tile_raises_its_chunks_box() {
+        use benilla_movement::doodad;
+        use benilla_movement::math::{Bounds, Vec3 as MVec3};
+        let run = |raised: bool| {
+            let mut app = key_app();
+            // Pitched 60 degrees up on a 90 degree view: its lower edge climbs 15 degrees.
+            place_camera(&mut app, [-40.0, 50.0, 1.0], [1.0, 0.0, 1.732]);
+            let mut map = benilla_world::terrain_stream::FacetMap::new(false, |_, _| true);
+            map.set_pending_boxes(
+                31,
+                31,
+                &[ref_chunk(14, 15, vec![0.0; 145], vec![1], Vec::new())],
+            );
+            if raised {
+                let tall = doodad::Model {
+                    bounds: Bounds::new(MVec3::new(-0.5, -0.5, 0.0), MVec3::new(0.5, 0.5, 38.0)),
+                    ..doodad::Model::default()
+                };
+                let placed = benilla_formats::Doodad {
+                    model: "tall.m2".into(),
+                    position: [0.0; 3],
+                    rotation: [0.0; 3],
+                    scale: 1.0,
+                    unique_id: 1,
+                    flags: 0,
+                    raw_scale: 1024,
+                    raw_position: [0.0; 3],
+                };
+                map.raise_pending(31, 31, &placed, std::sync::Arc::new(tall));
+            }
+            app.insert_resource(map);
+            let doodad = spawn_map_doodad(&mut app, 1, [20.0, 60.0, 35.0]);
+            keys_over(&mut app, 5);
+            list_of(&app).contains(&doodad)
+        };
+        assert!(!run(false), "the flat chunk is out of view");
+        assert!(run(true), "its raised box is in it");
+    }
+
     /// The tile walk adds a chunk only when its 4x4 block rect overlaps the frustum corners'
     /// chunk rect (`0x7d6ccc` -> `0x7d6690`, the bounding box of the frustum corners converted at
     /// `0x7959cb`-`0x795a42`): chunk (12, 12) sits one 4x4 block past the frustum's chunk-X edge
@@ -3135,6 +3381,9 @@ mod tests {
         app.insert_resource(map_facet_map(&[(0, 12, &[1]), (12, 12, &[2])], &[1, 2]));
         let control = spawn_map_doodad(&mut app, 1, [-600.0, 928.0, 0.0]);
         let beyond = spawn_map_doodad(&mut app, 2, [-600.0, 928.0, 10.0]);
+        // Fade level 4, which no chunk's class passes over: the chunks stand 769 yd off.
+        unfeathered(&mut app, control, 150.0);
+        unfeathered(&mut app, beyond, 150.0);
         assert_eq!(
             keys_over(&mut app, 5),
             [control],

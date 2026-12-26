@@ -370,6 +370,70 @@ impl MoverGate {
     }
 }
 
+/// On the anim root of a WMO GameObject's prop that its groups list: its sphere in the root's model
+/// frame, placed through the root's world for the culls that visit it, as `0x7b64f0` places the
+/// doodads anew with their def.
+#[derive(Component, Clone, Copy, Debug)]
+#[component(storage = "SparseSet")]
+pub struct ObjectProp {
+    /// The model-space bound centre.
+    pub(crate) center: Vec3,
+    /// The model-space sphere radius, before any placement scale.
+    pub(crate) radius: f32,
+}
+
+impl ObjectProp {
+    /// Moves the culls' sphere of `host` to where its root stands.
+    pub fn place(&self, host: &mut Mut<DoodadAnimHost>, root: &GlobalTransform) {
+        let center = root.transform_point(self.center);
+        if host.fade.center != center {
+            host.fade.center = center;
+        }
+    }
+
+    /// Takes a prop off its groups' lists, to ride what now carries it: a building's old model that
+    /// stays up beside the new one.
+    pub fn leave_rooms(mut entity: EntityWorldMut) {
+        entity.remove::<(
+            crate::wmo_portal::WmoGroupVis,
+            crate::scene_list::DoodadOrder,
+        )>();
+        let Some(prop) = entity.take::<Self>() else {
+            return;
+        };
+        entity.insert(MoverGate {
+            center: prop.center,
+            radius: prop.radius,
+        });
+        // No cull judges it from here on.
+        let mut batches = Vec::new();
+        if let Some(mut host) = entity.get_mut::<DoodadAnimHost>() {
+            host.fade.instance = None;
+            host.fade.room = None;
+            (host.linked, host.kept) = (true, true);
+            batches.clone_from(&host.meshes);
+        }
+        let id = entity.id();
+        entity.world_scope(|world| {
+            // The glow cards among them are world roots, which no walk of the object's parts meets.
+            for batch in batches {
+                let Ok(mut batch) = world.get_entity_mut(batch) else {
+                    continue;
+                };
+                batch.remove::<crate::wmo_portal::WmoGroupVis>();
+                if let Some(mut kept) = batch.get_mut::<crate::scene_list::SceneKept>() {
+                    kept.0 = true;
+                }
+            }
+            if let Some(mut doodads) =
+                world.get_resource_mut::<crate::scene_doodads::SceneDoodads>()
+            {
+                doodads.release(id);
+            }
+        });
+    }
+}
+
 impl DoodadAnimHost {
     /// The placement's batches.
     pub fn batches(&self) -> &[Entity] {
@@ -430,8 +494,8 @@ impl DoodadAnimHost {
     }
 
     /// Sets the map doodad flag `0x800` (MDDF flag `0x1`, `0x7beda0`/`0x7beda6`), which skips
-    /// the scene add's feather at alpha 1.0 up to its fade level's far edge (`0x791d65`/`0x791d6a`,
-    /// `0x791d5a`), for dependent-crate tests.
+    /// the scene add's feather at alpha 1.0 (`0x791d65`/`0x791d6a`, `0x791d5a`) and leaves it to the
+    /// culls' classes, for dependent-crate tests.
     #[cfg(feature = "test-support")]
     pub fn with_no_fade(mut self) -> Self {
         self.fade.no_fade = true;
@@ -741,6 +805,8 @@ fn gate_doodad_anim(
         if let Some(mut p) = player {
             if animating {
                 if let Some((node, duration)) = host.clip {
+                    // One sequence plays (`0x832ab0`): a host's first arm drops the loader's seed.
+                    p.stop_all();
                     let anim = p.start(node);
                     anim.repeat();
                     if duration > 0.0 {
@@ -1711,6 +1777,37 @@ mod tests {
         assert_eq!(state(kept), (true, true, true));
         assert_eq!(state(occluded), (false, true, false), "linked, not drawn");
         assert_eq!(state(unvisited), (false, false, false), "not walked");
+    }
+
+    /// A host in view on its first frame plays the sequence its first arm rolled alone, not blended
+    /// with the loader's seed, which plays from birth.
+    #[test]
+    fn a_first_arm_replaces_the_loaders_seed() {
+        let mut app = gate_app();
+        add_gate(&mut app);
+        world_camera(&mut app);
+        let (seed, armed) = (AnimationNodeIndex::new(1), AnimationNodeIndex::new(2));
+        let mut player = AnimationPlayer::default();
+        player.play(seed).repeat();
+        let host = DoodadAnimHost {
+            meshes: Vec::new(),
+            fade: crate::particles::EmitterFade::sphere(2.0, Vec3::new(0.0, 0.0, -20.0)),
+            clip: Some((armed, 2.0)),
+            armed_at: 0.0,
+            window_hi: f32::INFINITY,
+            anim_id: Some(153),
+            linked: true,
+            kept: true,
+            active: false,
+            drawn: false,
+            parked_at: 0.0,
+            fade_out: None,
+        };
+        let host = app.world_mut().spawn((host, player)).id();
+        app.update();
+        let player = app.world().get::<AnimationPlayer>(host).unwrap();
+        let playing: Vec<_> = player.playing_animations().map(|(&n, _)| n).collect();
+        assert_eq!(playing, [armed]);
     }
 
     /// The gate's resources, with no system.

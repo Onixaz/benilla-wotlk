@@ -322,6 +322,21 @@ pub(crate) struct HeldAttached {
     spawned: [Option<Entity>; ATTACH_SLOTS],
 }
 
+impl HeldAttached {
+    /// Whether any slot's model hangs on the body.
+    pub(crate) fn any_attached(&self) -> bool {
+        self.spawned.iter().any(Option::is_some)
+    }
+
+    /// One slot filled with `root`, for a test.
+    #[cfg(test)]
+    pub(crate) fn hung(root: Entity) -> Self {
+        let mut held = Self::default();
+        held.spawned[0] = Some(root);
+        held
+    }
+}
+
 /// The nocked ammo's slot in [`HeldAttached`], the `ammo` of [`ATTACH_SLOT_NAMES`].
 const AMMO_SLOT: usize = 6;
 
