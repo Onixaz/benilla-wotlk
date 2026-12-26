@@ -70,6 +70,8 @@ pub struct GroundShade {
     /// A shadow-map mode past 1 is set: the reference skips the MCSH query and commits the lit
     /// intensity (`0x7a1e32`), the maps shading the body instead.
     maps_lit: bool,
+    /// The node is never stepped: it keeps the intensity and the ambient it was made with.
+    unstepped: bool,
     /// The ambient word is the sky's, read where it is needed: from the node's making (`0x781c17`)
     /// until a room takes it, and again once a ramp back to the sky's has landed (`0x7a1f91`).
     follows_sky: bool,
@@ -93,6 +95,7 @@ impl Default for GroundShade {
             indoor: false,
             on_wmo: false,
             maps_lit: false,
+            unstepped: false,
             follows_sky: true,
             ambient: Vec3::ZERO,
             ambient_target: Vec3::ZERO,
@@ -103,6 +106,20 @@ impl Default for GroundShade {
 }
 
 impl GroundShade {
+    /// The node of an object whose update steps none, a corpse's: units, players and GameObjects alone
+    /// step theirs (`0x73452f`, `0x70d065`, by the type table at `0x4f69ec`).
+    pub fn unstepped() -> Self {
+        Self {
+            unstepped: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the world update steps this node.
+    pub fn steps(&self) -> bool {
+        !self.unstepped
+    }
+
     /// The committed intensity (`[node+0xa4]`), which the bake fold multiplies its diffuse word by.
     pub(crate) fn intensity(&self) -> f32 {
         2.5 - 2.0 * self.t
@@ -145,6 +162,13 @@ impl GroundShade {
     /// after the one that lands (`0x7a1f91`-`0x7a1fa8`). `was_outside`: the target so far was the
     /// sky's too. Returns whether the node still holds an ambient of its own.
     pub(crate) fn ambient_to_sky(&mut self, sky: Vec3, was_outside: bool) -> bool {
+        if self.unstepped {
+            // The sky's of its making, for as long as it lies there.
+            if self.follows_sky {
+                self.ambient_to_floor(sky, sky);
+            }
+            return true;
+        }
         let landed = was_outside && self.ambient == self.ambient_target;
         if self.follows_sky || landed || self.ambient == sky {
             self.follows_sky = true;
@@ -350,6 +374,7 @@ pub(crate) fn update_ground_shade(
     // A root's byte moved (or first landed) this frame: every card re-resolves.
     let mut bytes_moved = false;
     for (root, gt, mut shade, is_self, unit, removed) in &mut roots {
+        let held = removed || shade.unstepped;
         // Hidden, or left out by the last scene cull.
         let hidden = !scene.drawn(root);
         let is_unit = unit.is_some_and(|u| u.character_light);
@@ -362,7 +387,7 @@ pub(crate) fn update_ground_shade(
             let s = &*shade;
             if s.sampled
                 && gt.translation().distance_squared(s.last_pos) < RESAMPLE_DIST_SQ
-                && (removed || s.t == s.effective_target() && s.ambient == s.ambient_target)
+                && (held || s.t == s.effective_target() && s.ambient == s.ambient_target)
                 && if hidden {
                     s.asserted.is_none()
                 } else {
@@ -418,7 +443,7 @@ pub(crate) fn update_ground_shade(
             );
             shade.logged_target = target;
         }
-        if !removed {
+        if !held {
             shade.t = ramp_toward(shade.t, target, step);
             let a = shade.ambient;
             let at = shade.ambient_target;

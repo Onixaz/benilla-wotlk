@@ -99,8 +99,8 @@ enum AppliedLaw {
     Matte,
     /// Indoors on the footprint bake, evaluated from this probe-table slot.
     Bake(u16),
-    /// Outdoors with an ambient still on its way from a room's: the sun at once, and the node's own
-    /// ambient, from this slot. A slot carries no shade byte; the node's intensity is in its words.
+    /// Outdoors with an ambient of the node's own, one still on its way from a room's or one never
+    /// stepped: the sun, and that ambient, from this slot. A slot carries no shade byte; the node's intensity is in its words.
     Sunlit(u16),
 }
 
@@ -556,7 +556,7 @@ pub(crate) fn fold_node_light(
 }
 
 /// Lights each entity part by where its anchor stands: outside, the scene light × the ramped
-/// intensity byte, or its own probe while its ambient is on the way back from a room's; in a room,
+/// intensity byte, or its own probe while it holds an ambient of its own; in a room,
 /// the footprint bake folded into that probe, or the day/night matte. An anchor rays again only when it moves or a building streams; its parts are
 /// written only when its law changes, or through [`InteriorReauthor`].
 #[allow(clippy::type_complexity)]

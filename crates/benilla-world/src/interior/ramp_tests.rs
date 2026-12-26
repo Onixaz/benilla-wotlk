@@ -294,6 +294,36 @@ fn a_removed_body_fades_out_with_the_light_it_had() {
     assert_words(held(&app, body), had, "fading out");
 }
 
+/// Nothing steps a corpse's node (`0x4f69ec`), so in a room or out, in a shadow or not, it keeps the
+/// intensity it was made with and the sky's ambient of that moment, whatever the clock does after.
+/// Its class still picks the sun or the floor's light (`0x7c1730`).
+#[test]
+fn a_corpse_keeps_the_ambient_it_was_made_with() {
+    for at in [Vec3::ZERO, OUTSIDE] {
+        let mut app = world_with_room(None);
+        shade_outside(&mut app);
+        let (body, _) = body(&mut app, false, GroundShade::unstepped(), at);
+        frame(&mut app, LONG);
+        let made = held(&app, body);
+        assert_eq!(made.ambient, [0.2, 0.7, 0.2], "at {at}");
+        assert_eq!(node(&app, body).intensity(), 1.0, "at {at}");
+        assert_eq!(made.outside, at == OUTSIDE);
+
+        let mut night = app.world_mut().resource_mut::<WowLighting>();
+        night.ambient = [0.1, 0.1, 0.3];
+        night.diffuse = [0.3, 0.3, 0.9];
+        frame(&mut app, LONG);
+        let later = held(&app, body);
+        assert_eq!(later.ambient, made.ambient, "at {at}");
+        let sun = if at == OUTSIDE {
+            [0.3, 0.3, 0.9]
+        } else {
+            made.diffuse
+        };
+        assert_eq!(later.diffuse, sun, "at {at}");
+    }
+}
+
 /// The node of a body the culls leave out steps too, so it is right on the frame that draws it
 /// again.
 #[test]

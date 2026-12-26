@@ -539,9 +539,12 @@ pub(super) fn attach_entity_visuals(
             let bake_center = dm.map(|d| d.bake_center_local).unwrap_or(Vec3::ZERO);
             // One ground-shade state per object (the reference's `[obj+0xe0]`), the same 2.5/0.5
             // MCSH chase for every kind; `insert_if_new` so a rebuild keeps the ramped state.
-            commands
-                .entity(entity)
-                .insert_if_new(benilla_world::entity_shade::GroundShade::default());
+            commands.entity(entity).insert_if_new(match net.kind {
+                EntityKind::Unit | EntityKind::Player | EntityKind::GameObject => {
+                    benilla_world::entity_shade::GroundShade::default()
+                }
+                _ => benilla_world::entity_shade::GroundShade::unstepped(),
+            });
             // A GameObject's attach point ([`benilla_world::interior::ContainmentAttach`]).
             commands
                 .entity(entity)
@@ -1179,6 +1182,7 @@ fn display_label(handle: &ModelHandle) -> String {
 pub(super) mod tests {
     use super::*;
     use benilla_assets::{ModelJoint, ModelSkeleton};
+    use benilla_world::entity_shade::GroundShade;
     use bevy::ecs::world::CommandQueue;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
@@ -1404,6 +1408,70 @@ pub(super) mod tests {
             world.entity(live).contains::<VisualAttached>(),
             "a live unit still builds"
         );
+    }
+
+    const NODE_DISPLAY: u32 = 9;
+
+    /// The build over one empty model, for whatever wants it.
+    fn node_app() -> App {
+        let shell = || DisplayModel {
+            handle: ModelHandle::M2(Handle::default()),
+            parts: Some(Vec::new()),
+            ..super::super::display::empty_shell()
+        };
+        let mut app = build_app();
+        app.insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(NODE_DISPLAY, shell())]),
+        })
+        .insert_resource(GameObjects {
+            catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
+            models: std::collections::HashMap::from([(NODE_DISPLAY, shell())]),
+        })
+        .add_systems(Update, attach_entity_visuals);
+        app
+    }
+
+    fn node_object(app: &mut App, kind: EntityKind) -> Entity {
+        app.world_mut()
+            .spawn((
+                NetEntity {
+                    kind,
+                    display_id: Some(NODE_DISPLAY),
+                    scale: 1.0,
+                },
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
+                super::super::Equipment {
+                    settled: true,
+                    ..Default::default()
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id()
+    }
+
+    /// Whether the world update steps an object's light node; `None` without one.
+    fn steps(app: &App, object: Entity) -> Option<bool> {
+        app.world()
+            .get::<GroundShade>(object)
+            .map(GroundShade::steps)
+    }
+
+    /// Units, players and GameObjects step their light nodes, and a corpse does not (`0x4f69ec`).
+    #[test]
+    fn a_corpses_light_node_is_never_stepped() {
+        let mut app = node_app();
+        for (kind, want) in [
+            (EntityKind::Unit, true),
+            (EntityKind::Player, true),
+            (EntityKind::GameObject, true),
+            (EntityKind::Corpse, false),
+        ] {
+            let object = node_object(&mut app, kind);
+            app.update();
+            assert_eq!(steps(&app, object), Some(want), "{kind:?}");
+        }
     }
 
     /// A GameObject is solid by the display it shows alone: one rebuilt on a display without a hull
