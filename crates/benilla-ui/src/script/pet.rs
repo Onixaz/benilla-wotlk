@@ -577,7 +577,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // The six one-shot orders each write the slot word the bar's own reaction or command slot
-    // carries and re-enter, as a `CastPetAction` press does; PetAttack takes the current selection.
+    // carries and re-enter, as a `CastPetAction` press does; `PetAttack` alone reads arguments.
     // With no pet bar the order is silently dropped.
     for (name, packed) in [
         ("PetPassiveMode", order(PET_ACT_REACTION, PET_REACT_PASSIVE)),
@@ -591,7 +591,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ),
         ("PetWait", order(PET_ACT_COMMAND, PET_COMMAND_STAY)),
         ("PetFollow", order(PET_ACT_COMMAND, PET_COMMAND_FOLLOW)),
-        ("PetAttack", order(PET_ACT_COMMAND, PET_COMMAND_ATTACK)),
     ] {
         g.set(
             name,
@@ -603,6 +602,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+
+    // PetAttack([unit [, exact]]) (`0x5d55b0`): a string that is not empty names the unit (`0x5d55c8`-`0x5d55d9`), else it is the order at the selection.
+    g.set(
+        "PetAttack",
+        lua.create_function(|lua, args: MultiValue| {
+            if !live_bar().has_bar {
+                return Ok(());
+            }
+            let unit = args
+                .front()
+                .and_then(|v| super::binding_abi::optional_string(lua, v))
+                .filter(|u| !u.is_empty());
+            let call = match unit {
+                Some(unit) => super::ScriptCall::PetAttack {
+                    unit,
+                    exact: super::binding_abi::bool_or_default(args.get(1), false),
+                },
+                None => super::ScriptCall::PetOrder(order(PET_ACT_COMMAND, PET_COMMAND_ATTACK)),
+            };
+            crate::script::calls::make(lua, call);
+            Ok(())
+        })?,
+    )?;
 
     // PetStopAttack() (`0x5d5640`): the clear runs inside the call (`0x5d4650`).
     g.set(
@@ -1170,6 +1192,33 @@ mod tests {
                 ]
             );
             assert!(s.take_pet_orders().is_empty(), "drained");
+        });
+    }
+
+    /// `PetAttack`'s first argument is a string or a number (`0x5d55c8`); anything else, and the empty string, is the order at the selection (`0x5d55d4`, `0x5d55d9`). The second is an optional boolean (`0x5d55fe`).
+    #[test]
+    fn pet_attack_reads_a_unit_or_a_name() {
+        use crate::script::ScriptCall;
+        let mut s = UiScript::new().unwrap();
+        let mut pets_v = crate::script::live::lend_pets(true, true, true, slots());
+        crate::script::live::lending(&mut pets_v, || {
+            s.run("PetAttack(nil) PetAttack('') PetAttack(true) PetAttack({})")
+                .unwrap();
+            assert_eq!(s.take_pet_orders(), vec![0x0700_0002; 4]);
+            s.run("PetAttack('focus') PetAttack(5, 1) PetAttack('Kobold', '0')")
+                .unwrap();
+            let named = |unit: &str, exact| ScriptCall::PetAttack {
+                unit: unit.into(),
+                exact,
+            };
+            assert_eq!(
+                s.take_script_calls(),
+                vec![
+                    named("focus", false),
+                    named("5", true),
+                    named("Kobold", false)
+                ]
+            );
         });
     }
 

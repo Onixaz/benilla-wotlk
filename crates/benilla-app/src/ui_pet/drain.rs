@@ -111,6 +111,17 @@ impl PetPress<'_, '_> {
         self.press(0, PetActionEntry::from(packed), None, sink)
     }
 
+    /// `PetAttack` with a unit or a name: the Attack order at `guid`, what it resolved to. The send takes it as it is, never the selection (`0x5d4235`).
+    pub(crate) fn attack_at(
+        &mut self,
+        guid: u64,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) -> PetCast {
+        let word = u32::from(benilla_protocol::messages::PET_ACT_COMMAND) << 24;
+        let entry = PetActionEntry::from(word | PET_COMMAND_ATTACK);
+        self.press(0, entry, Some(guid), sink)
+    }
+
     /// The pet book's `CastSpell(id, "pet")` (`0x53bc40`): the spell word `id | 0x1000000` through
     /// the bar's dispatcher, at `target` if one is passed.
     pub(crate) fn cast_book_spell(
@@ -125,7 +136,7 @@ impl PetPress<'_, '_> {
 
     /// The pet-action send (`0x5d4210`), under [`PetBar`]'s pet guid, never one from the VM, so a
     /// press queued as the pet leaves dies here. `CMSG_PET_ACTION` echoes the slot's word, which
-    /// the server dispatches on its type, with `passed` or else the selection as the target. The
+    /// the server dispatches on its type, with `passed`, even 0, or else the selection as the target. The
     /// usability predicate comes first (`0x5d4285`), and a refusal sends nothing.
     fn press(
         &mut self,
@@ -205,7 +216,7 @@ impl PetPress<'_, '_> {
         };
         // The passed target, else the selection (`0x5d4240`).
         let selected = selection.guid;
-        let mut target_guid = passed.filter(|&g| g != 0).or(selected).unwrap_or(0);
+        let mut target_guid = passed.or(selected).unwrap_or(0);
         // `AttributesEx4 & 0x20` (`0x5d4407`) or a possessed pet casts as the pet (`0x5d445a`).
         if let Some(spell) = spell {
             if pet_cannot_cast(pet_store.0.unit_flags(), spell) {
@@ -230,18 +241,34 @@ impl PetPress<'_, '_> {
         }
         // Only Attack runs the attack validator, whose pick can move the selection (`0x5d4500`).
         let refused = if is_attack_order(entry) {
-            crate::ui_action::attack_actor_refusal(
-                Some(pet_store),
-                pet.self_guid.0,
-                crate::spell::validator::MountedGate::creature(pet_store, names.as_deref()),
-                sink,
-                // No range leg: a mounted pet that got this far fights mounted (`0x72bdb0`).
-            ) || match pick.target(None, selection.as_mut(), seam, false, sink) {
+            let mounted =
+                crate::spell::validator::MountedGate::creature(pet_store, names.as_deref());
+            match passed {
+                // A passed unit is validated as it is, with no pick (`0x72c0d6`), no change of target (`0x72c18c`) and no message (`0x5d44f4`).
                 Some(guid) => {
-                    target_guid = guid;
-                    false
+                    crate::ui_action::attack_actor_blocked(
+                        Some(pet_store),
+                        pet.self_guid.0,
+                        mounted,
+                    )
+                    .is_some()
+                        || !pick.takes(guid)
                 }
-                None => true,
+                None => {
+                    crate::ui_action::attack_actor_refusal(
+                        Some(pet_store),
+                        pet.self_guid.0,
+                        mounted,
+                        sink,
+                        // No range leg: a mounted pet that got this far fights mounted (`0x72bdb0`).
+                    ) || match pick.target(None, selection.as_mut(), seam, false, sink) {
+                        Some(guid) => {
+                            target_guid = guid;
+                            false
+                        }
+                        None => true,
+                    }
+                }
             }
         } else {
             false
