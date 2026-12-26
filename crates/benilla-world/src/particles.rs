@@ -955,10 +955,9 @@ impl Plugin for ParticlePlugin {
         app.add_plugins(render::EffectLanePlugin)
             .init_resource::<ParticleTuning>()
             .init_resource::<buffer::EffectQuads>()
-            // After the billboard joint palette: an emitter on a billboarded bone must read this
-            // frame's replaced pose, which an `Update` read loses (avian's fixed-loop sync
-            // re-propagates from locals). `begin_effect_frame` clears the stream before both
-            // writers, this sim and the ribbon sim, so their order is free.
+            // After the animate: an emitter reads its bone's place of this frame.
+            // `begin_effect_frame` clears the stream before both writers, this sim and the ribbon
+            // sim, so their order is free.
             .add_systems(
                 PostUpdate,
                 (
@@ -971,9 +970,7 @@ impl Plugin for ParticlePlugin {
                 )
                     .chain()
                     .in_set(crate::schedule::SceneStep::Effects)
-                    .after(crate::billboard::billboard_joint_palette)
-                    .after(crate::rig_anim::finalize_rig_worlds)
-                    // And after card facing: an item's emitter can ride a meshless billboard card.
+                    // After card facing: an item's emitter can ride a meshless billboard card.
                     .after(crate::billboard::face_billboards),
             )
             // Re-arm the write-order tripwire (`buffer::EffectQuads::cleared_this_frame`).

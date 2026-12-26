@@ -24,6 +24,7 @@ mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
+mod place;
 mod ride;
 mod seats;
 mod shot;
@@ -45,6 +46,7 @@ pub(crate) use passenger::{
     party_seat_events, set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait,
     SEATED,
 };
+pub(crate) use place::UnitPlaces;
 pub(crate) use ride::{seat_of, seat_tail, world_frame, SeatPose, SeatTurns, VehicleSeatLoop};
 
 use bevy::prelude::*;

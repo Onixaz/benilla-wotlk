@@ -294,15 +294,8 @@ impl UiWalk {
             }
             lua!(|s| s.pointer_left_window());
         }
-        // The layers hand the world frame only a press no frame above took, so its binding
-        // (`0x563150` at `0x4f6c76`) reads the arbiter's answer as this move left it.
+        // The world's wheel binding reads the arbiter's answer as this move left it.
         arbitrate(&mut p);
-    }
-
-    /// The pointer in window pixels as the pass's last move left it, the world frame's press test
-    /// reads.
-    pub(crate) fn pointer(&self) -> Option<Vec2> {
-        self.pointer
     }
 
     /// Who owns the next key: a focused box takes it whole, except the arrows a box in alt-arrow

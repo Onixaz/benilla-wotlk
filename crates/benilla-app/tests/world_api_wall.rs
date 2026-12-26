@@ -171,6 +171,8 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("rig_palette::RigPalettes", "record"),
     ("rig_palette::RigSkin", "record"),
     ("rig_rider::RigRider", "record"),
+    ("scene_list::MapModel", "record"),
+    ("scene_list::ModelReach", "record"),
     ("scene_list::Placed", "record"),
     ("scene_list::SceneBounds", "record"),
     ("scene_list::SceneCull", "record"),
@@ -220,9 +222,7 @@ const PUBLISHED: &[(&str, &str)] = &[
 /// `CLOSE/move-engine`: engine code in a game file moves engine-side; `CLOSE/move-game`: gameplay
 /// moves out of the engine. Closing a leak is deleting its row.
 const SORTED_LEAKS: &[(&str, &str)] = &[
-    ("billboard::BillboardJointRig", "CLOSE/absorb"),
     ("billboard::billboard_basis", "CLOSE/move-engine"),
-    ("billboard::billboard_joint_palette", "CLOSE/absorb"),
     ("clutter::ClutterConfig", "CLOSE/absorb"),
     ("collision::PickOccluder", "CLOSE/absorb"),
     ("decal::DecalFrame", "CLOSE/absorb"),

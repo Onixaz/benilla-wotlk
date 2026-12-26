@@ -42,6 +42,8 @@ pub(crate) use framing::{
 };
 use framing::{body_frame, frame, PORTRAIT_FOV};
 mod booth;
+#[cfg(test)]
+pub(crate) use booth::stand_stage;
 /// Translucency twins, one type for the preview and booth halves of a batch so they agree.
 pub(crate) use booth::BoothTwins;
 use booth::{
@@ -254,7 +256,7 @@ pub(crate) struct PortraitPart {
 pub(crate) struct PortraitRider {
     pub(crate) static_mesh: Handle<Mesh>,
     pub(crate) material: Handle<WowModelMaterial>,
-    /// The body-skeleton bone the rider's joint entity belongs to.
+    /// The body-skeleton bone the rider hangs on.
     pub(crate) bone: u16,
     /// The attach point's Bevy-space offset under that bone ([`crate::entities::BoneAttach`]).
     pub(crate) offset: Vec3,
@@ -1717,7 +1719,8 @@ fn sync_portraits(
                     if cam.0 == *token {
                         *target = RenderTarget::Image(fresh.clone().into());
                         // The camera takes the fresh target's size for this frame's bake.
-                        let info = crate::pass_now::target_info(&target, &party.images);
+                        let info =
+                            benilla_world::camera_step::target_info(&target, None, &party.images);
                         fit_cam(&mut cams, token, info);
                     }
                 }
@@ -2456,8 +2459,8 @@ fn sync_body_booth(
                 Transform::from_rotation(Quat::from_rotation_y(yaw))
                     .with_scale(Vec3::splat(model_scale)),
             )
-            // The pose lands after Bevy's transform and palette passes, so it takes its
-            // propagated root, rig rows and anchor seats here for this paint (`0x82f0f0`).
+            // The pose lands after the scene's animate, so it takes its place, rig rows and
+            // anchor seats here for this paint (`0x82f0f0`).
             .queue(crate::model_frame::pose_scene);
         *last_pose = Some((yaw, model_scale));
         booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
@@ -2619,14 +2622,18 @@ fn gate_booth_cameras(
                 false
             }
         };
+        // A camera drawn into the window follows its size, moved or not (`0x95feef`).
+        let target = (booth.in_place() || booth.target == BoothTarget::Ground)
+            .then(|| window_target_info.clone())
+            .flatten();
+        let resized = target.is_some()
+            && !benilla_world::camera_step::same_target(
+                target.as_ref(),
+                cam.computed.target_info.as_ref(),
+            );
         // A model frame draws in this paint (`0x4a8720`), after Bevy's passes: a camera switched
-        // on or moved takes its lens and frustum here. It keeps the target size Bevy's camera pass gave the UI camera it draws inside.
-        if active && (turned_on || moved) {
-            let target = if booth.in_place() {
-                window_target_info.clone()
-            } else {
-                None
-            };
+        // on, moved or resized takes its lens and frustum here.
+        if active && (turned_on || moved || resized) {
             crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, target);
         }
         // Park the scene with its camera; a woken rig takes its pose for the wake window's first
@@ -2784,9 +2791,9 @@ fn aim(cams: &mut BoothCams, token: &str, rig: &(Transform, Projection)) {
         }
         *t = rig.0;
         *p = rig.1.clone();
-        // A model frame draws in this paint (`0x4a8720`), after Bevy's passes: the camera takes
-        // its propagated pose, fitted lens and frustum here.
-        *g = crate::pass_now::propagated(None, &t);
+        // A model frame draws in this paint (`0x4a8720`): the camera takes its place, fitted lens
+        // and frustum here.
+        *g = (*t).into();
         crate::model_frame::fit_view(&mut c, &mut p, &g, &mut f, None);
     }
 }
@@ -2801,21 +2808,17 @@ pub(super) fn fit_cam(cams: &mut BoothCams, token: &str, target: Option<RenderTa
     }
 }
 
-/// Whether two lenses are the same before the camera pass fits their aspect to the viewport.
+/// Whether two lenses are the same before the camera's step fits their aspect and near clip plane.
 fn same_lens(a: &Projection, b: &Projection) -> bool {
     match (a, b) {
         (Projection::Perspective(a), Projection::Perspective(b)) => {
-            a.fov == b.fov
-                && a.near == b.near
-                && a.far == b.far
-                && a.near_clip_plane == b.near_clip_plane
+            a.fov == b.fov && a.near == b.near && a.far == b.far
         }
         _ => false,
     }
 }
 
-/// A booth camera's pose and lens, with what Bevy's transform, camera and frustum passes derive
-/// from them.
+/// A booth camera's pose and lens, with what its step derives from them.
 pub(super) type BoothCams<'w, 's> = Query<
     'w,
     's,
@@ -2834,8 +2837,9 @@ mod tests {
     use super::*;
     use crate::entities::ItemModelKind;
 
-    /// The UV and tint lane [`PaneMats`] takes.
+    /// The UV and tint lane [`PaneMats`] takes, and what a pane's animate does.
     fn init_lane(app: &mut App) {
+        benilla_world::rig_anim::place_plugin(app);
         app.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>();

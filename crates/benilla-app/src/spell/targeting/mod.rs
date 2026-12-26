@@ -69,9 +69,9 @@ pub(crate) struct BindChecks<'w, 's> {
     /// The party slots and raid roster as the frame began; a harness without them has no group.
     roster: Option<Res<'w, super::group_relation::GroupRoster>>,
     names: Option<Res<'w, crate::names::NameCache>>,
-    /// The range leg's positions: the pose the hover picks against, as last frame propagated it,
+    /// The range leg's positions: the pose the hover picks against, as last frame drew it,
     /// so the VM feed, the cursor and both binds read one pose. Never the camera's, which
-    /// `publish_camera_pose` rewrites mid-frame.
+    /// `set_world_camera` rewrites mid-frame.
     poses: Query<'w, 's, &'static GlobalTransform, Without<benilla_world::view::WorldCamera>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Res<'w, super::SpellModifiers>,

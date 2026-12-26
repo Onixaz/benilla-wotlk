@@ -64,9 +64,10 @@ pub(super) fn dump_emitter(
     // The world-space quads this frame just wrote; empty when a live pool pushed nothing.
     written: &[EffectVertex],
 ) {
-    let Some(vp) = camera.physical_viewport_size() else {
+    let Some(view) = camera.physical_viewport_rect() else {
         return;
     };
+    let (at, vp) = (view.min.as_vec2(), view.size());
     // The stream's own vertices, read back rather than recomputed so a bad write shows as itself.
     if written.is_empty() {
         info!("PARTICLE_DEPTHDUMP f={fidx} stream EMPTY (0 verts — pool live, nothing pushed)");
@@ -101,7 +102,7 @@ pub(super) fn dump_emitter(
         (clip.w > 0.0).then(|| (clip.truncate() / clip.w, -v.z))
     };
     let px = |ndc: Vec3| {
-        Vec2::new(
+        at + Vec2::new(
             (ndc.x + 1.0) * 0.5 * vp.x as f32,
             (1.0 - ndc.y) * 0.5 * vp.y as f32,
         )

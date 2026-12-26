@@ -38,7 +38,7 @@ pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_previ
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]
-mod base_model_hide_tests;
+pub(super) mod base_model_hide_tests;
 #[cfg(test)]
 mod flags2_body_hide_pins;
 mod redress;
@@ -923,10 +923,6 @@ pub(super) fn attach_entity_visuals(
             // The overhead fallback for a model with no PlayerName attachment.
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
-            ));
-            // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
-            commands.entity(entity).insert(super::StandBoxHeight(
-                dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),
             ));
             // Emitters ride their host bone's anchor, origin rebased into the bone frame
             // (`position − pivot`), as a doodad's do; an unrigged model's follow the entity.

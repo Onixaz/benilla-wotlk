@@ -102,6 +102,7 @@ fn fire_live_shot(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     subjects: Query<(&Guid, &Transform), (With<NetEntity>, Without<SelfPlayer>)>,
     camera: Query<(&Camera, &Transform), With<WorldCamera>>,
+    view: Res<benilla_world::camera_step::WorldViewRect>,
     names: Res<NameCache>,
     net_commands: Res<NetCommands>,
     mut refused: Local<bool>,
@@ -138,7 +139,9 @@ fn fire_live_shot(
             return;
         };
         let cam_tf = GlobalTransform::from(*cam_pose);
-        let viewport = cam.logical_viewport_size().unwrap_or(Vec2::ZERO);
+        let Some(rect) = view.on(cam) else {
+            return;
+        };
         let want_lc = want.to_lowercase();
         // `resolve` sends the name query on a miss, so scanning fills the cache within frames.
         let mut found: Option<(String, f32, Vec2)> = None;
@@ -162,10 +165,10 @@ fn fire_live_shot(
             if !name.to_lowercase().contains(&want_lc) || dist > shot.require_dist {
                 continue;
             }
-            let Ok(screen) = cam.world_to_viewport(&cam_tf, tf.translation) else {
+            let Some(screen) = rect.project(cam, &cam_tf, tf.translation) else {
                 continue; // behind the camera
             };
-            if screen.x < 0.0 || screen.y < 0.0 || screen.x > viewport.x || screen.y > viewport.y {
+            if !rect.holds(screen) {
                 continue; // in front, but outside the frame
             }
             if found.as_ref().is_none_or(|(_, d, _)| dist < *d) {

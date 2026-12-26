@@ -37,7 +37,7 @@ use super::seed::{
     down_ray_claim, down_ray_seeds, link_legs, up_ray_claim, DownRayClaim, LinkHit, LinkPortals,
 };
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
-use crate::scene_list::{GroupLinkOrder, Placed, SceneBounds};
+use crate::scene_list::{GroupLinkOrder, MapModel, Placed, SceneBounds};
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::world_unit::ObjectLink;
 
@@ -312,9 +312,48 @@ fn moved_past_threshold(seen: Vec3, before: Placed, pos: Vec3, after: Placed) ->
         || before.radius - after.radius > OUT
 }
 
-/// Maintain [`UnitWmoRoom`] on every net entity with the faces-only down-ray of the zone-text
-/// claim, cast from the unit's own position as the client casts its position legs. Which leg the
-/// reference's per-unit liquid depth uses, and whether it scopes to the group rather than the
+/// What the room link reads of a map entity: a wire body's own facts, or a [`MapModel`]'s link point
+/// and box.
+#[derive(Clone, Copy)]
+struct LinkBody {
+    /// The multi-room link's inputs (`0x7c2e70`), `None` for the single one (`0x7c2a70`).
+    link: Option<ObjectLink>,
+    /// The single link's point, in model space.
+    point: Vec3,
+    /// Head-linked into its rooms (`0x7c201c`).
+    head_links: bool,
+}
+
+impl LinkBody {
+    /// The wire body's facts where there is one, else the map model's; a model tail-links, since no
+    /// creator of one passes the create flag `0x1` (`0x781ab2`).
+    fn of(
+        body: Option<&crate::world_unit::WorldUnit>,
+        model: Option<&MapModel>,
+        bounds: Option<&SceneBounds>,
+    ) -> Option<Self> {
+        if let Some(body) = body {
+            return Some(Self {
+                link: body.link,
+                point: Vec3::Y * (body.height * 0.5),
+                head_links: body.head_links,
+            });
+        }
+        let model = model?;
+        Some(Self {
+            link: model.all_rooms.then(|| ObjectLink {
+                anchor: model.link_point,
+                bbox: bounds.map_or([Vec3::ZERO; 2], |b| b.bbox),
+            }),
+            point: model.link_point,
+            head_links: false,
+        })
+    }
+}
+
+/// Maintain [`UnitWmoRoom`] on every net entity and [`MapModel`] with the faces-only down-ray of the
+/// zone-text claim, cast from the unit's own position as the client casts its position legs. Which
+/// leg the reference's per-unit liquid depth uses, and whether it scopes to the group rather than the
 /// placement, is untraced.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn track_unit_interiors(
@@ -325,17 +364,24 @@ pub(super) fn track_unit_interiors(
     adt_tiles: Res<Assets<AdtTile>>,
     residency: Res<crate::interior::WmoResidency>,
     mut cursor: ResMut<RoomLinkCursor>,
-    mut units: Query<(
-        Entity,
-        Ref<GlobalTransform>,
-        Option<Ref<SceneBounds>>,
-        &crate::world_unit::WorldUnit,
-        Option<&mut UnitWmoRoom>,
-    )>,
+    mut units: Query<
+        (
+            Entity,
+            Ref<GlobalTransform>,
+            Option<Ref<SceneBounds>>,
+            Option<&crate::world_unit::WorldUnit>,
+            Option<&MapModel>,
+            Option<&mut UnitWmoRoom>,
+        ),
+        Or<(With<crate::world_unit::WorldUnit>, With<MapModel>)>,
+    >,
     footprints: Query<&WmoFootprint>,
 ) {
     let generation = residency.generation();
-    for (entity, transform, bounds, body, claim) in &mut units {
+    for (entity, transform, bounds, body, model, claim) in &mut units {
+        let Some(body) = LinkBody::of(body, model, bounds.as_deref()) else {
+            continue; // unreachable: the filter takes one or the other
+        };
         // World position, not the local one: a mounted unit's `Transform` is seat-relative.
         let pos = transform.translation();
         // A settled unit keeps its room; the generation leg re-claims one a building streamed in
@@ -396,7 +442,7 @@ pub(super) fn track_unit_interiors(
                 None => {
                     // `0x7370d0`: a unit links from half its collision height through its model
                     // matrix, the cast 0.1 above that (`0x7c2a70`).
-                    let mid = transform.transform_point(Vec3::Y * (body.height * 0.5));
+                    let mid = transform.transform_point(body.point);
                     let room = room_cast(
                         &wmos,
                         &instances,
@@ -425,7 +471,7 @@ pub(super) fn track_unit_interiors(
                             w[0],
                             w[1],
                             w[2],
-                            body.height,
+                            body.point.y * 2.0,
                             if feet == room { "" } else { " DIFFERS" }
                         ),
                         );
@@ -1803,6 +1849,53 @@ mod tests {
         assert!(
             unit_claim.also_linked().is_empty(),
             "a unit links into one room"
+        );
+    }
+
+    /// A [`MapModel`] links as the entity bit `0x2000` says (`0x7c2fc4`): a missile or effect model
+    /// into the one room under its own link point (`0x7c2a70`), a shard emitter into every room its
+    /// box overlaps (`0x7c2e70`).
+    #[test]
+    fn a_map_model_links_by_its_own_point_and_room_rule() {
+        use crate::scene_list::ModelReach;
+        use bevy::ecs::system::RunSystemOnce;
+
+        // Rooms 0 and 1 meet at x = 0; 2 is above room 0.
+        let model = floors(&[(-10.0, 0.0, 0), (0.0, 0.0, 0), (-10.0, 20.0, 0)]);
+        let (mut world, building) = world_with(model, vec![true; 3]);
+        let at = GlobalTransform::from_translation(wow_to_bevy([-1.0, 5.0, 1.0]));
+        let bounds = SceneBounds {
+            bbox: [Vec3::splat(-2.0), Vec3::splat(2.0)],
+            radius: 2.0,
+        };
+        let model = |link_point, all_rooms| MapModel {
+            reach: ModelReach::Any,
+            link_point,
+            all_rooms,
+        };
+        let missile = world.spawn((at, bounds, model(Vec3::ZERO, false))).id();
+        let raised = world.spawn((at, bounds, model(Vec3::Y * 20.0, false))).id();
+        let emitter = world.spawn((at, bounds, model(Vec3::ZERO, true))).id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        let claim = |e| world.get::<UnitWmoRoom>(e).unwrap().clone();
+        let room = |group| {
+            Some(WmoRoom {
+                instance: building,
+                group,
+            })
+        };
+        assert_eq!(claim(missile).room(), room(0));
+        assert!(claim(missile).also_linked().is_empty(), "one room");
+        assert_eq!(
+            claim(raised).room(),
+            room(2),
+            "from the point, not the origin"
+        );
+        assert_eq!(claim(emitter).room(), room(0));
+        assert_eq!(
+            claim(emitter).also_linked(),
+            &[1],
+            "and the room it overlaps"
         );
     }
 

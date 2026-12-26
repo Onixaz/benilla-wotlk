@@ -1075,44 +1075,23 @@ fn publish_turn_or_action(world: &mut World) {
     crate::ui_script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
 }
 
-/// Where a mouse button message went, which decides whether the world frame's handler runs it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct PressRoute {
-    /// A frame other than the world frame took it: the capture, else the hovered frame
-    /// (`0x495527`-`0x49552e`).
-    pub(crate) other_frame: bool,
-    /// The mouse was in relative mode as it was dispatched: the filter sent it straight to the
-    /// world frame (`0x51fac0`), or the world frame holds the capture.
-    pub(crate) relative: bool,
-}
-
 /// A mouse button message as the world frame takes it, in the input pass as the message is taken
-/// (`0x480410`), after the UI's handlers and before the button's binding: whether the press went to
-/// the world frame (`route`: in relative mode, or past every other frame onto the viewport off the
-/// UI at `pointer`, the pointer in window pixels as this message found it), the world's down
-/// setting its channel's held bit and its up clearing it, so a frame appearing under the locked
-/// cursor cannot steal it, and the right button's release ending a scripted channel too wherever
-/// its press went: in relative mode every button event goes to the world frame, whose TURNORACTION
-/// up runs `TurnOrActionStop`. A right press the world frame takes runs its mouse-down hook first
-/// ([`world_right_press`]); a press another frame took runs nothing of the world frame's handler.
-pub(crate) fn world_button(
-    world: &mut World,
-    button: MouseButton,
-    down: bool,
-    pointer: Option<Vec2>,
-    route: PressRoute,
-) -> bool {
-    let Ok(Some(owned)) = world.run_system_cached_with(world_owns_press, (pointer, route)) else {
-        return false;
-    };
+/// (`0x480410`), after the UI's handlers and before the button's binding. `owned` is the pass's
+/// answer to whose a press is, the one its binding runs on too: the world frame's down sets its
+/// channel's held bit and its up clears it, so a frame appearing under the locked cursor cannot
+/// steal it, and the right button's release ends a scripted channel too wherever its press went:
+/// in relative mode every button event goes to the world frame, whose TURNORACTION up runs
+/// `TurnOrActionStop`. A right press the world frame takes runs its mouse-down hook first
+/// ([`world_right_press`]); a press it did not get runs nothing of its handler.
+pub(crate) fn world_button(world: &mut World, button: MouseButton, down: bool, owned: bool) {
     let b = match button {
         MouseButton::Right => LookButton::Right,
         MouseButton::Left => LookButton::Left,
-        _ => return owned,
+        _ => return,
     };
     let was_mouse = super::mover_sync::mouse_bits(world);
     let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
-        return false;
+        return;
     };
     rig.world_mouse.take(b, down, owned);
     // The right release clearing `MouselookStart`'s bit is that bit's clear, which ends the free
@@ -1126,25 +1105,6 @@ pub(crate) fn world_button(
         world_right_press(world);
     }
     publish_turn_or_action(world);
-    owned
-}
-
-/// Whether a press at `pointer` went to the world frame ([`world_button`]); `None` with no camera.
-fn world_owns_press(
-    In((pointer, route)): In<(Option<Vec2>, PressRoute)>,
-    // A mouse-disabled nameplate lets the world frame keep the mouse focus (`0x4fa091`), so a
-    // drag that starts over a plate is the world frame's drag and turns the camera, and its
-    // button-up default action reads the focused plate (`0x4f78be`).
-    pointer_over_ui: Res<crate::ui_script::PointerOverUi>,
-    cameras: Query<&Camera, With<FlyCam>>,
-    window: Single<&Window, With<PrimaryWindow>>,
-) -> Option<bool> {
-    let camera = cameras.single().ok()?;
-    Some(
-        !route.other_frame
-            && (route.relative
-                || (cursor_in_viewport(&window, camera, pointer) && !pointer_over_ui.0)),
-    )
 }
 
 /// The world frame's right mouse-down hook (`0x51fb00` at `0x4f6c34`), ahead of the button's binding
@@ -2203,27 +2163,6 @@ fn apply_self_fade_to_descendants(
     }
 }
 
-/// True if the OS pointer is over the world camera's viewport (the whole window when it has none).
-fn cursor_in_viewport(window: &Window, camera: &Camera, pointer: Option<Vec2>) -> bool {
-    // The headless hover probe's aim stands in for a missing cursor, as in the UI's mouse feed.
-    let probe = || crate::target::hover_probe_point().map(|p| p * window.scale_factor());
-    let at = pointer.map(|p| p * window.scale_factor());
-    let Some(cursor) = at
-        .or_else(|| window.physical_cursor_position())
-        .or_else(probe)
-    else {
-        return false;
-    };
-    match &camera.viewport {
-        Some(vp) => {
-            let min = vp.physical_position.as_vec2();
-            let max = min + vp.physical_size.as_vec2();
-            cursor.x >= min.x && cursor.y >= min.y && cursor.x < max.x && cursor.y < max.y
-        }
-        None => true,
-    }
-}
-
 /// Free-fly (pre-connect or detached): WASD in the camera basis, Space/C up and down, Ctrl 5×.
 /// [`super::control`] parks the mover first, so the wire never extrapolates a phantom walk.
 pub(super) fn fly_free(
@@ -2925,11 +2864,10 @@ mod tests {
     }
 
     /// A right mouse-down in the world ends repair mode inside its message, the world frame's hook
-    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); the same press on a UI frame leaves it
-    /// standing, and so does one a UI frame holding the capture takes with the pointer over the
-    /// world (`0x495527`), which arms no world button either. The hook never tests the cursor: a
-    /// press that reaches it with a payload held (the world frame holding the capture, past the
-    /// game UI's filter) runs it whole.
+    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); a press the world frame did not get
+    /// leaves it standing and arms no world button. The hook never tests the cursor: a press that
+    /// reaches it with a payload held (the world frame holding the capture, past the game UI's
+    /// filter) runs it whole. Whose a press is, the input pass's own tests ask.
     #[test]
     fn a_right_press_in_the_world_ends_repair_mode_and_one_on_the_ui_does_not() {
         use benilla_ui::script::{MerchantState, UiScript};
@@ -2937,10 +2875,9 @@ mod tests {
 
         // One right press with repair mode armed; returns whether repair mode survived it and
         // whether the world took the button down.
-        let press = |over_ui: bool, payload_held: bool, other_frame: bool| {
+        let press = |owned: bool, payload_held: bool| {
             let mut world = World::new();
             world.init_resource::<ButtonInput<MouseButton>>();
-            world.insert_resource(crate::ui_script::PointerOverUi(over_ui));
             world.init_resource::<CameraControl>();
             world.spawn((
                 Camera::default(),
@@ -2967,11 +2904,7 @@ mod tests {
             }
             world.insert_non_send_resource(script);
 
-            let route = PressRoute {
-                other_frame,
-                relative: false,
-            };
-            world_button(&mut world, MouseButton::Right, true, None, route);
+            world_button(&mut world, MouseButton::Right, true, owned);
             (
                 world.non_send_resource::<UiScript>().repair_mode(),
                 world
@@ -2982,22 +2915,17 @@ mod tests {
         };
 
         assert_eq!(
-            press(false, false, false),
+            press(true, false),
             (false, true),
             "a right press in the world ends repair mode"
         );
         assert_eq!(
-            press(true, false, false),
+            press(false, false),
             (true, false),
             "a right press on a UI frame never reaches the world's hook"
         );
         assert_eq!(
-            press(false, false, true),
-            (true, false),
-            "a press a UI frame's capture takes runs nothing of the world frame's, over the world"
-        );
-        assert_eq!(
-            press(false, true, false),
+            press(true, true),
             (false, true),
             "the hook runs whole with a payload held"
         );

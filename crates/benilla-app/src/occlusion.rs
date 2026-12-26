@@ -19,13 +19,12 @@ use benilla_world::world_map::CurrentMap;
 /// Builds this frame's occlusion volumes and occlusion buffer ahead of the scene cull.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn build_occlusion_queries(
-    camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
+    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     live: Res<WorldLive>,
     view: Res<ViewDistance>,
     map: Option<Res<CurrentMap>>,
     rooms: SceneRooms,
     culling: Res<WorldCulling>,
-    placed: crate::pass_now::PlacedNow,
     sort_portal: Res<SortPortalView>,
     wmos: Res<Assets<WmoModel>>,
     instances: Query<(Entity, &WmoPortalInstance)>,
@@ -42,13 +41,12 @@ pub(crate) fn build_occlusion_queries(
         // and never builds the volumes or fills the buffer.
         queries.clear();
     } else {
-        let Ok((entity, camera_tf, projection)) = camera.single() else {
+        let Ok((camera_tf, projection)) = camera.single() else {
             queries.clear();
             return;
         };
-        let camera_tf = placed.global(entity).unwrap_or(*camera_tf);
         let map_id = map.as_deref().map_or(0, |m| m.0);
-        let Some(mut frame) = OcclusionFrame::new(&camera_tf, projection, view.farclip, map_id)
+        let Some(mut frame) = OcclusionFrame::new(camera_tf, projection, view.farclip, map_id)
         else {
             queries.clear();
             return;
@@ -56,7 +54,7 @@ pub(crate) fn build_occlusion_queries(
         frame.set_sort_portal(&sort_portal);
         // The resident areas ranked nearest first from the area of interest (`0x7b5950`), as the
         // chunk-lane ties read them.
-        let sort_view = SortView::of_camera(&camera_tf);
+        let sort_view = SortView::of_camera(camera_tf);
         let areas = rooms.area_order(&sort_view);
         queries.reset_counts();
         queries.build_volumes(&frame);
@@ -163,7 +161,7 @@ impl Plugin for OcclusionPlugin {
                     .in_set(WorldWork::Scene)
                     .in_set(benilla_world::schedule::SceneQueries)
                     .after(benilla_world::schedule::SceneModels)
-                    // The world render sets the projection (`0x872c10` at `0x4f9086`) before the scene (`0x4f909f`).
+                    // The world render sets the viewport (`0x681f60` at `0x4f905a`) before the scene (`0x4f909f`).
                     .after(bevy::camera::CameraUpdateSystems)
                     .before(bevy::app::AnimationSystems)
                     .before(crate::go_anim::AnimKeyFire)

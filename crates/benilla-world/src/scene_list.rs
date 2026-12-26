@@ -172,6 +172,33 @@ impl Default for SceneKept {
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SceneCast(pub bool);
 
+/// How a map entity that is no wire object reaches the animate list: a missile (`0x701d88`), an
+/// effect model placed by position (`0x6f9926`), a shard emitter (`0x7fb674`), an aim marker
+/// (`0x6fdefd`), or the area model a dynamic object draws (`0x7438ab`). It takes a
+/// [`MapLinkOrder`] and stands in the culls by its own [`SceneBounds`].
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[require(SceneKept, SceneCast, SceneAnimLinked(true))]
+pub struct MapModel {
+    /// Where the left-out pass sets it animating.
+    pub reach: ModelReach,
+    /// The point its room link casts from, in model space (`0x780267`-`0x780282`).
+    pub link_point: Vec3,
+    /// Linked into every room its box overlaps (`0x7c2e70`, taken at `0x7c2fc4` for the entity bit
+    /// `0x2000`), else into one (`0x7c2a70`).
+    pub all_rooms: bool,
+}
+
+/// Which left-out models the sorted-models pass (`0x793450`) sets animating.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelReach {
+    /// Those within 33.3 yd (`0x793510`), as any wire object.
+    Near,
+    /// All, by the entity bit `0x400` (`0x7934df`-`0x7934e6`).
+    Any,
+    /// All, and it sets itself animating in its own step, ahead of the culls (`0x701ed7`).
+    SelfSet,
+}
+
 /// A model's attachment visibility tracks baked per sequence slot: the parent's animate samples
 /// each into its per-attachment record byte (`0x82e550` at `0x830956`, `0x82b270` at `0x82e5b8`)
 /// at the record's own bone state (`0x82e5a1`-`0x82e5ab`), which the child walk reads at
@@ -1547,11 +1574,41 @@ pub fn object_step(
     occlusion: &crate::occlusion::OcclusionQueries,
     groups_culled: &mut GroupCulls,
 ) -> ModelStep {
+    reach_step(
+        view,
+        cull,
+        at,
+        link,
+        room,
+        hidden,
+        rooms,
+        occlusion,
+        groups_culled,
+        ModelReach::Near,
+    )
+}
+
+/// [`object_step`] for a model of `reach`: the culls judge it as any object, and the left-out pass
+/// sets one with the entity bit `0x400` animating at any distance (`0x7934df`-`0x7934e6`).
+#[allow(clippy::too_many_arguments)] // the culls' inputs
+pub fn reach_step(
+    view: &SortView,
+    cull: &SceneCull,
+    at: &Placed,
+    link: MapLinkOrder,
+    room: Option<&UnitWmoRoom>,
+    hidden: bool,
+    rooms: &SceneRooms,
+    occlusion: &crate::occlusion::OcclusionQueries,
+    groups_culled: &mut GroupCulls,
+    reach: ModelReach,
+) -> ModelStep {
     // Static flag `0x4`: the entity is never added to the sort table (`0x7b55b9`) and the room cull skips it (`0x7932ce`).
     if hidden {
         return ModelStep::NotReached;
     }
-    let near = within_reach(view.eye, Vec3::from(bevy_to_wow(at.centre)));
+    let near =
+        reach != ModelReach::Near || within_reach(view.eye, Vec3::from(bevy_to_wow(at.centre)));
     let frame = CullFrame {
         view,
         cull,
@@ -2711,6 +2768,47 @@ pub(crate) mod tests {
             Some(rejected),
             "the pass sets after every cull, so its objects fire before the buckets and rooms"
         );
+    }
+
+    /// The entity bit `0x400` (`0x7934df`-`0x7934e6`): a left-out model past 33.3 yd is set where a
+    /// wire object is stopped, undrawn all the same; the culls and the last bucket judge it alike.
+    #[test]
+    fn a_model_of_any_reach_is_set_where_a_wire_object_is_stopped() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let step = |at: [f32; 3], reach| {
+                    reach_step(
+                        &view,
+                        &cull,
+                        &chest(at, 1.0),
+                        MapLinkOrder(3),
+                        None,
+                        false,
+                        &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
+                        reach,
+                    )
+                };
+                // Outside a side plane 40 yd ahead, in view, and past the last bucket.
+                [[40.0, 45.0, 1.0], [40.0, 0.0, 1.0], [2500.0, 0.0, 1.0]]
+                    .map(|at| [step(at, ModelReach::Near), step(at, ModelReach::Any)])
+            })
+            .expect("the step system runs");
+        let [[object, model], seen, past] = steps;
+        assert_eq!(object, ModelStep::Stop);
+        assert!(
+            matches!(model.set(), Some(SetStep::LeftOut(LeftOut::Rejected, 1, _))) && !model.kept(),
+            "set by the left-out pass, undrawn: {model:?}"
+        );
+        assert!(seen[0].kept() && seen[0] == seen[1], "in view: {seen:?}");
+        assert_eq!(past, [ModelStep::NotReached; 2], "past the last bucket");
     }
 
     /// The culls' three answers: a doodad the frustum rejects is set within 10 yd and stopped

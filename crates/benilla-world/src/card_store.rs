@@ -203,7 +203,7 @@ pub(crate) fn plugin(app: &mut App) {
         app.add_systems(
             Update,
             admit_stored_cards
-                .after(crate::view::publish_camera_pose)
+                .after(crate::view::CameraPoseSet)
                 // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         );

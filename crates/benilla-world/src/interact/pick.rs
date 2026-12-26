@@ -12,6 +12,7 @@ use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
 use super::WorldObject;
+use crate::camera_step::WorldRect;
 
 /// The resident pick geometry of one drawn batch, shared with the model asset; the render mesh is
 /// `RENDER_WORLD`-only. A keyed entity with neither this nor [`PickBox`] is not pickable.
@@ -78,16 +79,18 @@ pub type PickParts<'w, 's> = Query<
     ),
 >;
 
-/// The nearest hit among `pickable` under the logical `cursor`: `(entity, world point, distance)`.
+/// The nearest hit among `pickable` under the window's logical `cursor`, through the world's `rect`:
+/// `(entity, world point, distance)`.
 /// Only `pickable` can be hit, so a caller that passes only unit meshes clicks through a doodad.
 pub fn pick_at_cursor(
     cursor: Vec2,
     camera: &Camera,
     cam_tf: &GlobalTransform,
+    rect: &WorldRect,
     pickable: &HashSet<Entity>,
     parts: &PickParts,
 ) -> Option<(Entity, Vec3, f32)> {
-    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let ray = rect.ray(camera, cam_tf, cursor)?;
     cast_pick_ray(ray, pickable, parts, false)
         .into_iter()
         .next()
@@ -136,17 +139,18 @@ pub fn cast_object_ray(
     out
 }
 
-/// [`cast_object_ray`] through a screen pixel.
+/// [`cast_object_ray`] through a point of the window, `None` outside the world's `rect`.
 pub fn pick_object_at_cursor(
     cursor: Vec2,
     camera: &Camera,
     cam_tf: &GlobalTransform,
+    rect: &WorldRect,
     pickable: &HashSet<Entity>,
     parts: &PickParts,
     objects: &Query<&WorldObject>,
     sources: &[&dyn PickSource],
 ) -> Option<ObjectHit> {
-    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let ray = rect.ray(camera, cam_tf, cursor)?;
     cast_object_ray(ray, pickable, parts, objects, sources, false)
         .into_iter()
         .next()

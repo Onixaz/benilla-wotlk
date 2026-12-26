@@ -449,7 +449,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 let placement = host_world.mul_transform(prop.local);
                 for em in &m.emitters {
                     // The emitter rides its host bone's anchor when the prop animates, else the
-                    // prop root; either owner's propagated transform carries the hull's motion.
+                    // prop root; either owner's place carries the hull's motion.
                     let owner = host
                         .as_ref()
                         .and_then(|h| h.anchor(em.def.bone))
@@ -482,7 +482,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                         },
                     ) {
                         // Parented, so the off-map hide and the despawn reach the flame; the sim
-                        // writes its transform after propagation, so the parent never moves it.
+                        // writes its transform after the animate, so the parent never moves it.
                         commands.entity(entity).add_child(e);
                         emitters += 1;
                     }

@@ -118,11 +118,13 @@ impl Transit {
     }
 }
 
-/// The place a motion starts from (`0x7489c0`): the model's position and the unit's yaw in the
-/// world, and what carries the position from its post on.
+/// The place a motion starts from (`0x7489c0`): the model's position, the unit's own and its yaw in
+/// the world, and what carries the positions from their post on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TransitStart {
     pub(super) at: Vec3,
+    /// The unit's own position (`0x748b4a`), which its place is read from (`0x7482a0`).
+    stood: Vec3,
     pub(super) yaw: f32,
     /// The object the start goes along with (`[record+0x40]`).
     guid: Option<u64>,
@@ -134,6 +136,8 @@ pub(crate) struct TransitStart {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Along {
     offset: Vec3,
+    /// [`TransitStart::stood`]'s (`0x74a2ab`-`0x74a2df`, `0x74a343`).
+    stood: Vec3,
     unit: bool,
 }
 
@@ -164,6 +168,7 @@ impl TransitStart {
         };
         Some(Self {
             at,
+            stood: super::ride::world_frame(world, unit)?.0,
             yaw,
             guid,
             along: None,
@@ -176,13 +181,21 @@ impl TransitStart {
         self.along = self.guid.and_then(|guid| {
             let e = held_unit(world, guid)?;
             let unit = world.get::<ObjectStore>(e).is_some_and(|s| s.is_unit());
-            let offset = if unit {
-                self.at - super::ride::world_frame(world, e)?.0
+            let (offset, stood) = if unit {
+                let on = super::ride::world_frame(world, e)?.0;
+                (self.at - on, self.stood - on)
             } else {
-                let frame = world.get::<Transform>(e)?;
-                frame.compute_affine().inverse().transform_point3(self.at)
+                let off = world.get::<Transform>(e)?.compute_affine().inverse();
+                (
+                    off.transform_point3(self.at),
+                    off.transform_point3(self.stood),
+                )
             };
-            Some(Along { offset, unit })
+            Some(Along {
+                offset,
+                stood,
+                unit,
+            })
         });
     }
 
@@ -193,16 +206,35 @@ impl TransitStart {
         unit: impl Fn(u64) -> Option<Vec3>,
         frame: impl Fn(u64) -> Option<Transform>,
     ) -> Vec3 {
+        self.carried(self.at, |a| a.offset, unit, frame)
+    }
+
+    /// The unit's own start now, carried the same (`0x7482da`, `0x74835a`).
+    pub(super) fn stood_now(
+        &self,
+        unit: impl Fn(u64) -> Option<Vec3>,
+        frame: impl Fn(u64) -> Option<Transform>,
+    ) -> Vec3 {
+        self.carried(self.stood, |a| a.stood, unit, frame)
+    }
+
+    fn carried(
+        &self,
+        still: Vec3,
+        offset: impl Fn(&Along) -> Vec3,
+        unit: impl Fn(u64) -> Option<Vec3>,
+        frame: impl Fn(u64) -> Option<Transform>,
+    ) -> Vec3 {
         self.guid
             .zip(self.along)
             .and_then(|(guid, a)| {
                 Some(if a.unit {
-                    unit(guid)? + a.offset
+                    unit(guid)? + offset(&a)
                 } else {
-                    frame(guid)?.transform_point(a.offset)
+                    frame(guid)?.transform_point(offset(&a))
                 })
             })
-            .unwrap_or(self.at)
+            .unwrap_or(still)
     }
 }
 
@@ -578,7 +610,11 @@ fn update_transport(world: &mut World, unit: Entity, to: Option<(u64, i8)>, cue:
             return;
         }
     }
-    begin(world, unit, target, to.map(|(guid, _)| guid), allowed);
+    // A vehicle not held is a change to none, which keeps the row (`0x74cfd9`).
+    let to = to
+        .map(|(guid, _)| guid)
+        .filter(|&g| !is_vehicle_transport(g) || held_unit(world, g).is_some());
+    begin(world, unit, target, to, allowed);
 }
 
 /// A seat to begin on: its vehicle, with its `Vehicle.dbc` id, and slot.
