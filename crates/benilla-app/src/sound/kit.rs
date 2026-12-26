@@ -1053,6 +1053,19 @@ pub(super) fn stop_spell_loops(
     });
 }
 
+/// Fade out `source`'s channels on kit `kit_id` over `ms` and give them up, so the kit can be
+/// opened again at once.
+pub(super) fn fade_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32, ms: u64) {
+    out.channels.retain_mut(|c| {
+        if c.source == Some(source) && c.kit == kit_id {
+            c.handle.stop(mixer::fade(ms));
+            false
+        } else {
+            true
+        }
+    });
+}
+
 /// Force-stop `source`'s channels on kit `kit_id`. Kit-scoped so the source's greeting survives.
 pub(super) fn stop_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32) {
     out.channels.retain_mut(|c| {
