@@ -354,7 +354,7 @@ impl ZoneAudio {
     }
 }
 
-/// Startup: load the zone-audio and exploration-sound catalogs.
+/// Startup: load the zone-audio catalog and the two race-sound ones.
 fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
@@ -381,6 +381,17 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
             commands.insert_resource(ExplorationSounds(cat));
         }
         Err(e) => warn!("sound: exploration-sound catalog failed to load: {e:#}"),
+    }
+    let loaded = {
+        let mut chain = assets.chain.lock_recover();
+        benilla_formats::load_race_splash_sounds(&mut chain)
+    };
+    match loaded {
+        Ok(kits) => {
+            info!("sound: {} races with a splash sound", kits.len());
+            commands.insert_resource(super::water::RaceSplashes(kits));
+        }
+        Err(e) => warn!("sound: race splash sounds failed to load: {e:#}"),
     }
     let loaded = {
         let mut chain = assets.chain.lock_recover();

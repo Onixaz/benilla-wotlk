@@ -301,18 +301,26 @@ impl UiScript {
         })
     }
 
-    /// [`Self::hit_test`] over the frames that take the wheel: the same rect and clip rules, gated
-    /// on the wheel flag alone.
-    fn hit_test_wheel(&self, x: f32, y: f32) -> Option<u32> {
+    /// The frame that takes a wheel notch at `(x, y)`, and whether its `OnMouseWheel` does: the walk
+    /// down the wheel frames (`0x494915`) passes one whose rect misses (`0x494940`) and one with no
+    /// script (`0x48fdb0`), and the world frame takes a notch without one (`0x4f5c80`).
+    fn wheel_taker(&self, x: f32, y: f32) -> Option<(u32, bool)> {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
+        let scripted = |fh: FrameHandle| {
+            model
+                .scripts
+                .get(&fh)
+                .is_some_and(|s| s.contains("OnMouseWheel"))
+        };
         let fh = order::hit_test(&sorted, &model.arena, order::EventList::Wheel, |fh| {
-            // The wheel flag alone: the wheel index is separate from the mouse's, so the wheel
-            // passes a frame that only takes the mouse, as a scroll pane's chrome does.
-            model.arena.is_mouse_wheel_enabled(fh) && rect_hits(&model, &scroll_sources, fh, x, y)
+            // The wheel flag alone: the wheel index is separate from the mouse's.
+            model.arena.is_mouse_wheel_enabled(fh)
+                && (scripted(fh) || is_world_handle(&model, fh))
+                && rect_hits(&model, &scroll_sources, fh, x, y)
         })?;
-        model.frame_to_id.get(&fh).copied()
+        Some((model.frame_to_id.get(&fh).copied()?, scripted(fh)))
     }
 
     /// [`Self::hit_test_frame`] as a frame id, the id the app and the Lua bindings use.
@@ -1148,41 +1156,26 @@ impl UiScript {
         }
     }
 
-    /// A wheel spin at `(x, y)`: fires `OnMouseWheel(self, delta)` on the hit frame, or on its
-    /// nearest ancestor with the script when it has none; the reference instead lets its wheel
-    /// sweep continue past a frame with no script. `delta` passes through as given; the reference
-    /// passes only its sign, `+1` or `-1`.
-    pub fn mouse_wheel(&mut self, x: f32, y: f32, delta: f32) {
-        let target: Option<u32> = {
-            // The wheel flag, not the mouse bit: the reference's wheel dispatcher walks its own
-            // index and ignores hover, capture and `EnableMouse`.
-            let hit = self.hit_test_wheel(x, y);
-            let model = self.model_ref();
-            hit.and_then(|id| {
-                let mut h = *model.id_to_frame.get(&id)?;
-                loop {
-                    if model
-                        .scripts
-                        .get(&h)
-                        .is_some_and(|s| s.contains("OnMouseWheel"))
-                    {
-                        // A frame carrying a handler was registered through Lua, so it has an id.
-                        return model.frame_to_id.get(&h).copied();
-                    }
-                    h = model.arena.frame(h)?.parent?;
-                }
-            })
+    /// A wheel notch at `(x, y)`: fires `OnMouseWheel(self, delta)` on the frame that takes it, hover,
+    /// capture and `EnableMouse` ignored. Returns whether the world frame took it with no script of
+    /// its own, whose handler then runs the notch's binding (`0x4f5cce`, `0x4f5ce9`). `delta` passes
+    /// through as given; the reference passes only its sign, `+1` or `-1`.
+    pub fn mouse_wheel(&mut self, x: f32, y: f32, delta: f32) -> bool {
+        let Some((id, scripted)) = self.wheel_taker(x, y) else {
+            return false;
         };
-        if let Some(id) = target {
-            if let Err(e) = event::fire_widget_handler(
-                &self.lua,
-                id,
-                "OnMouseWheel",
-                vec![Value::Number(f64::from(delta))],
-            ) {
-                self.push_error(e);
-            }
+        if !scripted {
+            return true;
         }
+        if let Err(e) = event::fire_widget_handler(
+            &self.lua,
+            id,
+            "OnMouseWheel",
+            vec![Value::Number(f64::from(delta))],
+        ) {
+            self.push_error(e);
+        }
+        false
     }
 }
 
@@ -1240,7 +1233,7 @@ fn frame_hits(
 
 /// The hit test alone (`0x48f730`): the laid-out rect (`0x48f736`) and the clip, never the mouse
 /// flag.
-fn rect_hits(
+pub(super) fn rect_hits(
     model: &Model,
     sources: &crate::widget::HandleMap<FrameHandle, Rect>,
     fh: FrameHandle,

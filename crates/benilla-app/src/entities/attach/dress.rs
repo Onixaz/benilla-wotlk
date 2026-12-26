@@ -253,6 +253,8 @@ pub(super) struct PartDress<'a> {
     /// `Pending` for a fresh visual; a re-dress joins the unit's own appear-fade clock, so a new
     /// geoset neither pops opaque nor starts a second ramp.
     pub(super) fade: JoinedFade,
+    /// Each part's group in a GameObject's WMO, whose culls judge the batch.
+    pub(super) rooms: Option<&'a [u16]>,
 }
 
 impl PartDress<'_> {
@@ -349,6 +351,11 @@ pub(super) fn spawn_part(
     }
     if let Some(group) = group {
         child.insert(group);
+    }
+    if let Some(&room) = dress.rooms.and_then(|rooms| rooms.get(index)) {
+        child.insert(benilla_world::wmo_portal::WmoGroupVis::of_object(
+            dress.unit, room,
+        ));
     }
     insert_pick_marker(&mut child, dress.kind, part.geometry.hit_skip);
     // The unit's base model batches carry its flag `0x4000` hide (`0x73e3e1`-`0x73e3fe`); an
@@ -636,6 +643,7 @@ mod tests {
         };
         let empty: CharSkinMaterials = (None, None, None, (None, None));
         let dress = PartDress {
+            rooms: None,
             unit,
             mounted_by: None,
             kind: ModelKind::Creature,
@@ -696,6 +704,7 @@ mod tests {
         };
         let empty: CharSkinMaterials = (None, None, None, (None, None));
         let dress = PartDress {
+            rooms: None,
             unit,
             mounted_by: None,
             kind: ModelKind::Creature,
@@ -773,6 +782,7 @@ mod tests {
             };
             let empty: CharSkinMaterials = (None, None, None, (None, None));
             let dress = PartDress {
+                rooms: None,
                 unit,
                 mounted_by: None,
                 kind,
@@ -851,6 +861,7 @@ mod tests {
             };
             let empty: CharSkinMaterials = (None, None, None, (None, None));
             let dress = PartDress {
+                rooms: None,
                 unit,
                 mounted_by: None,
                 kind,

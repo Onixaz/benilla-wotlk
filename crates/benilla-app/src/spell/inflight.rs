@@ -45,6 +45,8 @@ pub(crate) struct PendingRecord {
     pub(crate) pet: bool,
     /// The entry of the item that started it, which the current-item test (`0x805fc0`) reads.
     pub(crate) item: Option<u32>,
+    /// The unit it was cast at (`[record+0x30]`), 0 for none.
+    pub(crate) target: u64,
 }
 
 impl PendingRecord {
@@ -56,6 +58,7 @@ impl PendingRecord {
             caster,
             pet: false,
             item: None,
+            target: 0,
         }
     }
 }
@@ -159,6 +162,14 @@ impl PendingCast {
         self.release_where(|r| r.spell_id == spell_id)
     }
 
+    /// Release every record cast at `target`, oldest first (`0x8063e0`'s walk); none for 0.
+    pub(crate) fn release_target(&mut self, target: u64) -> Vec<PendingRecord> {
+        if target == 0 {
+            return Vec::new();
+        }
+        self.release_where(|r| r.target == target)
+    }
+
     fn release_where(&mut self, pick: impl Fn(&PendingRecord) -> bool) -> Vec<PendingRecord> {
         let (out, keep) = std::mem::take(&mut self.records)
             .into_iter()
@@ -225,15 +236,43 @@ pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)]
             });
         }
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            ui.cast_edge(crate::ui_cast::CastBarEdge::Cancelled {
+            // The end names the cancelled record's own spell and count (`0x7fee19`, `0x7fee2c`).
+            ui.cast_edge(crate::ui_cast::CastBarEdge::Failed {
                 caster: unit,
-                reason: wire_reason,
+                spell_id: record.spell_id,
+                cast_count: record.count,
+                reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
             });
             ui.cast_edge(crate::ui_cast::CastBarEdge::Selection);
             ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
         }
     }
 }
+
+/// The death's cast walk (`0x8063e0`): every pending cast aimed at `target`, whoever casts it, ends through `0x806200` with reason `0x6d`.
+pub(crate) fn cancel_casts_at(world: &mut World, target: u64) {
+    let Some(me) = world.get_resource::<SelfGuid>().and_then(|g| g.0) else {
+        return;
+    };
+    let Some(mut pending) = world.get_resource_mut::<PendingCast>() else {
+        return;
+    };
+    let records = pending.release_target(target);
+    if let Some(mut strike) = world.get_resource_mut::<QueuedMeleeSpell>() {
+        for record in &records {
+            strike.clear_record(record.spell_id, record.count);
+        }
+    }
+    // The casting unit (`[record+0x10]`): the pet for its casts, else the player, an item use's too.
+    let records: Vec<_> = records
+        .into_iter()
+        .map(|r| (r, if r.pet { r.caster } else { me }))
+        .collect();
+    cancel_records(world, &records, TARGET_DEAD_REASON);
+}
+
+/// The death's cancel reason (`0x7292e1`), `TARGETS_DEAD`.
+const TARGET_DEAD_REASON: u8 = 0x6d;
 
 /// The pet setter's modal test and cancel (`0x5d6afb`-`0x5d6b24`): a record of the new head, a changed guid or an empty head cancels the handed guid's records (`0x806390`, reason `0x1b` at `0x8063c1`).
 pub(crate) fn pet_setter_cancel(world: &mut World, changed: bool, handed: u64) {
@@ -893,9 +932,11 @@ mod tests {
                     .resource::<crate::ui_script::live::UiEvents>()
                     .cast_edges(),
                 [
-                    crate::ui_cast::CastBarEdge::Cancelled {
+                    crate::ui_cast::CastBarEdge::Failed {
                         caster: PET,
-                        reason: 0x1b
+                        spell_id: CLAW,
+                        cast_count: 4,
+                        reason: benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)
                     },
                     crate::ui_cast::CastBarEdge::Selection,
                     crate::ui_cast::CastBarEdge::RecastStop

@@ -39,33 +39,36 @@ fn near_zero(v: f32) -> bool {
     v.abs() < MAIL_TIME_EPSILON
 }
 
+/// The parts of the per-frame step: the recent senders, then the next-mail time.
+pub(super) const STEP_PARTS: usize = MAIL_RECENT_SENDERS + 1;
+
 impl MailPending {
     /// `HasNewMail()` (`0x56f350`): `|countdown| < ε`, false at equality and for NaN.
     pub(crate) fn has_new_mail(&self) -> bool {
         near_zero(self.countdown)
     }
 
-    /// The per-frame step (`0x56ded0`): each named sender and the next-mail time count down while
-    /// positive and floor at 0; the count of `UPDATE_PENDING_MAIL`s it signals, one for each that
-    /// lands inside ε (`0x56df1d`, `0x56df70`).
-    pub(super) fn step(&mut self, delta_secs: f32) -> usize {
-        let mut signals = 0;
-        for s in self.senders.iter_mut().flatten() {
-            if (s.guid != 0 || s.entry != 0) && s.delay > 0.0 {
-                s.delay = (s.delay - delta_secs).max(0.0);
-                if near_zero(s.delay) {
-                    signals += 1;
-                }
+    /// Part `part` of the per-frame step (`0x56ded0`), the caller firing its signal before the next
+    /// part runs: each named sender in turn, then the next-mail time, counts down while positive and
+    /// floors at 0; whether it landed inside ε, which signals `UPDATE_PENDING_MAIL` (`0x56df1d`,
+    /// `0x56df70`).
+    pub(super) fn step(&mut self, part: usize, delta_secs: f32) -> bool {
+        let Some(slot) = self.senders.get_mut(part) else {
+            if self.countdown <= 0.0 || self.countdown.is_nan() {
+                return false;
             }
-        }
-        if self.countdown > 0.0 {
             let diff = f64::from(self.countdown) - f64::from(delta_secs);
             self.countdown = if diff > 0.0 { diff as f32 } else { 0.0 };
-            if self.has_new_mail() {
-                signals += 1;
-            }
-        }
-        signals
+            return self.has_new_mail();
+        };
+        let Some(s) = slot
+            .as_mut()
+            .filter(|s| (s.guid != 0 || s.entry != 0) && s.delay > 0.0)
+        else {
+            return false;
+        };
+        s.delay = (s.delay - delta_secs).max(0.0);
+        near_zero(s.delay)
     }
 
     /// The `MSG_QUERY_NEXT_MAIL_TIME` reply (`0x56daf0`): the time and the first three senders as
@@ -159,6 +162,13 @@ mod tests {
         }
     }
 
+    /// The whole per-frame step; how many of its parts signal.
+    fn step(p: &mut MailPending, delta_secs: f32) -> usize {
+        (0..STEP_PARTS)
+            .filter(|&part| p.step(part, delta_secs))
+            .count()
+    }
+
     fn sender(guid: u64, delay: f32) -> MailSender {
         MailSender {
             guid,
@@ -183,15 +193,19 @@ mod tests {
     #[test]
     fn the_step_counts_down_and_signals_once_at_zero() {
         let mut none = pending_at(-86400.0);
-        assert_eq!(none.step(1.0), 0);
+        assert_eq!(step(&mut none, 1.0), 0);
         assert_eq!(none.countdown, -86400.0);
 
         let mut counting = pending_at(0.5);
-        assert_eq!(counting.step(0.125), 0);
+        assert_eq!(step(&mut counting, 0.125), 0);
         assert_eq!(counting.countdown, 0.375);
-        assert_eq!(counting.step(10.0), 1);
+        assert_eq!(step(&mut counting, 10.0), 1);
         assert!(counting.has_new_mail());
-        assert_eq!(counting.step(1.0), 0, "a reached zero does not re-signal");
+        assert_eq!(
+            step(&mut counting, 1.0),
+            0,
+            "a reached zero does not re-signal"
+        );
     }
 
     #[test]
@@ -203,7 +217,7 @@ mod tests {
         assert_eq!(listed, vec![0xA], "a sender still in transit is not listed");
         // Its countdown runs with the frame and signals on arrival, once for each that lands.
         p.apply_query_reply(30.0, &[sender(0xA, 0.0), sender(0xB, 30.0)]);
-        assert_eq!(p.step(30.0), 2, "the sender and the next-mail time");
+        assert_eq!(step(&mut p, 30.0), 2, "the sender and the next-mail time");
         assert_eq!(p.delivered_senders().count(), 2);
         // A later reply with fewer senders clears the rest.
         p.apply_query_reply(-86400.0, &[]);
@@ -264,5 +278,25 @@ mod tests {
             !p.update_recent_senders(|guid, _| guid == 0xB),
             "none left to drop"
         );
+    }
+
+    /// Each landing signals before the next countdown runs (`0x56ded0`): with a sender and the
+    /// next-mail time landing in one frame, the sender's listener reads no new mail yet, before
+    /// any later system runs.
+    #[test]
+    fn a_senders_landing_signals_before_the_next_mail_time_lands() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["UPDATE_PENDING_MAIL"],
+            "HasNewMail()",
+        );
+        let mut pending = MailPending::default();
+        pending.apply_query_reply(5.0, &[sender(0xA, 5.0)]);
+        rig.world().insert_resource(pending);
+        rig.advance(6.0);
+        assert_eq!(
+            rig.frame(super::super::update_pending_mail),
+            ["UPDATE_PENDING_MAIL nil 1", "UPDATE_PENDING_MAIL 1 1"]
+        );
+        assert!(rig.frame(super::super::update_pending_mail).is_empty());
     }
 }

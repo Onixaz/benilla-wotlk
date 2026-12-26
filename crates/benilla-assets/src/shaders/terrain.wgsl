@@ -1,7 +1,9 @@
 // Terrain splat shader: a custom vertex and fragment stage on Bevy's StandardMaterial. Blends up to
-// four tiled layers by a per-chunk alpha map, lit as the reference's fixed-function terrain:
+// four tiled layers by a per-chunk alpha map, lit as the reference's terrain shaders do, which draw
+// a chunk's layers in one pass (`0x7d2d70`: `Terrain.bls`, and `Terrain1.bls` to `Terrain3.bls`):
 //   diffuse  = clamp(ambient (row 1) + diffuse (row 0)·max(N·L, 0) + Σ point·att·N·L), evaluated
-//     and clamped per vertex (GL T&L), Gouraud-interpolated, modulated 1× into the texture;
+//     and clamped per vertex, Gouraud-interpolated, modulated 1× into each layer's texture before
+//     the layers are blended; a layer with MCLY flag `0x80` takes none of it;
 //   specular = clamp(row 9 · max(N·H, 0)^20) per vertex (local viewer), times the sheen mask (the
 //     `_s` texture's per-texel alpha, blended like the colour), added after the modulate.
 // Evaluated per pixel, or unmasked, the near-white row 9 would wash lit ground to cream.
@@ -37,7 +39,8 @@ struct TerrainVertex {
 @group(#{MATERIAL_BIND_GROUP}) @binding(111) var env_cubes: texture_cube_array<f32>;
 
 // Per-tile Vec4 uniforms, packed into one buffer (binding 106); the field order must match the Rust
-// `TerrainExtension`. params.x = layer tiling factor; params.y = 1 on a big-alpha map; zw unused.
+// `TerrainExtension`. params.x = layer tiling factor; params.y = 1 on a big-alpha map; params.z = 1
+// with a reflection base layer on the tile; params.w = 1 with a layer that slides or takes no light.
 struct TerrainParams {
     params: vec4<f32>,
 };
@@ -52,7 +55,9 @@ struct WowLight {
     light_spec: vec4<f32>,    // rgb = row 9 specular color; w = shininess (20). rgb == 0 disables.
     fog_color: vec4<f32>,     // rgb = row 7 fog (raw, gamma 0..1); w = enable (>0.5 ⇒ blend).
     fog_params: vec4<f32>,    // x = fog_start yd; y = fog_end yd; z = shadow cutoff; w = farclip wall.
-    _unused: array<vec4<f32>, 6>, // rows 6-11.
+    // The slides' texture offsets at speed 1, two directions a row (`GroundSlide::rows`).
+    slide: array<vec4<f32>, 4>, // rows 6-9
+    _unused: array<vec4<f32>, 2>, // rows 10-11.
     shadow_mode: vec4<f32>,   // row 12: w = mode 5.
     _water: array<vec4<f32>, 4>, // rows 13-16: liquid swatches, unread by terrain.
     grade: vec4<f32>,         // row 17: reserved, layout only.
@@ -73,10 +78,11 @@ struct TerrainVsOut {
     @location(0) world_position: vec4<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) uv_b: vec2<f32>,
-    @location(4) color: vec4<f32>,
+    // Flat: it carries whole numbers, the same on every vertex of a chunk.
+    @location(4) @interpolate(flat) color: vec4<f32>,
     @location(5) specular: vec3<f32>,
-    // The Gouraud diffuse, summed and clamped per vertex as GL T&L does: an over-gamut light (a
-    // carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
+    // The Gouraud diffuse, summed and clamped per vertex as the reference does: an over-gamut light
+    // (a carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
     // where clamping per pixel would pin a wide plateau at white.
     @location(6) primary: vec3<f32>,
     // A reflection base layer's cube lookup, generated per vertex as the reference's texgen is.
@@ -249,6 +255,46 @@ fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
     return select(pow(linear, r), linear, r == 1.0);
 }
 
+// A layer's flags in `color`, above its array index (`ChunkShading::color`).
+const LAYER_FLAG_SCALE: i32 = 4096;
+// MCLY flags: `0x40` slides, `0x80` takes no light.
+const LAYER_SLIDES: i32 = 0x40;
+const LAYER_UNLIT: i32 = 0x80;
+// The divisors of a slide by MCLY bits 3 to 5 (`0xaf14f8`).
+const SLIDE_SPEEDS = array<f32, 8>(64.0, 48.0, 32.0, 16.0, 8.0, 4.0, 2.0, 1.0);
+
+// What a sliding layer adds to its texture coordinates (`0x7d2ea5`): the offset of its direction
+// (bits 0 to 2) over its speed.
+fn slide_offset(flags: i32) -> vec2<f32> {
+    let direction = flags & 7;
+    let pair = wow_light.slide[direction / 2];
+    var speeds = SLIDE_SPEEDS;
+    return select(pair.xy, pair.zw, (direction & 1) == 1) / speeds[(flags >> 3u) & 7];
+}
+
+// The light on a layer: none on an unlit one, whose texture stays as it is (`Terrain1.bls`
+// permutations 16 to 31).
+fn layer_light(flags: i32, primary: vec3<f32>) -> vec3<f32> {
+    return select(primary, vec3<f32>(1.0), (flags & LAYER_UNLIT) != 0);
+}
+
+// One planar layer's texel, slid and lit; `.a` is the sheen mask, which no flag touches.
+fn layer_texel(
+    index: i32,
+    flags: i32,
+    tiled: vec2<f32>,
+    ddx: vec2<f32>,
+    ddy: vec2<f32>,
+    primary: vec3<f32>,
+) -> vec4<f32> {
+    var uv = tiled;
+    if ((flags & LAYER_SLIDES) != 0) {
+        uv += slide_offset(flags);
+    }
+    let texel = textureSampleGrad(layer_array, splat_samp, uv, index, ddx, ddy);
+    return vec4<f32>(texel.rgb * layer_light(flags, primary), texel.a);
+}
+
 @fragment
 fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let eye_z = in.world_position.w;
@@ -259,8 +305,16 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     }
 
     // Per-chunk array indices baked per vertex, COLOR the 4 layers and UV1.x the alpha; constant
-    // across a chunk, so they interpolate back to the integer.
-    let li = vec4<i32>(round(in.color));
+    // across a chunk, so they interpolate back to the integer. A layer's flags are above its index,
+    // and only a tile with a flagged layer takes them apart.
+    var li = vec4<i32>(round(in.color));
+    var flags = vec4<i32>(0);
+    if (t.params.w > 0.5) {
+        let word = abs(li);
+        flags = word / LAYER_FLAG_SCALE;
+        let index = word % LAYER_FLAG_SCALE;
+        li = select(index, -index, li < vec4<i32>(0));
+    }
     let ai = i32(round(in.uv_b.x));
 
     let tiled = in.uv * t.params.x;
@@ -281,50 +335,50 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         a = textureSampleLevel(alpha_array, splat_samp, auv, ai, 0.0);
     }
 
+    let primary = in.primary;
     // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. A negative base index names a
     // reflection cube (`-1 - index`); `t.params.z` is uniform per tile so tiles without cubes
     // skip the cubemap sample completely.
-    var s0 = textureSampleGrad(layer_array, splat_samp, tiled, max(li.x, 0), ddx, ddy);
+    var s0 = layer_texel(max(li.x, 0), flags.x, tiled, ddx, ddy, primary);
     if (t.params.z > 0.5) {
+        // A cube's lookup has no offset to slide (`Terrain.bls`), but the light flag holds for it.
         let env0 =
             textureSampleBias(env_cubes, splat_samp, in.env_dir, max(-li.x - 1, 0), view.mip_bias);
-        s0 = select(s0, env0, li.x < 0);
+        s0 = select(s0, vec4<f32>(env0.rgb * layer_light(flags.x, primary), env0.a), li.x < 0);
     }
 
-    // The splat. On a big-alpha map the layers are a weighted sum: the base pass scales layer 0 by
-    // `1 − saturate(a.r + a.g + a.b)` and each later pass adds its layer times its own weight
-    // (`GxBlend_NoAlphaAdd`, `0x7d13f0`). Otherwise each layer lerps over the result so far
-    // (`GxBlend_Alpha`, `0x7d1ad0`). The `.a` sheen mask blends with the colour's weights (the
+    // The splat, over layers already lit. On a big-alpha map the layers are a weighted sum: the base
+    // pass scales layer 0 by `1 − saturate(a.r + a.g + a.b)` and each later pass adds its layer times
+    // its own weight (`GxBlend_NoAlphaAdd`, `0x7d13f0`). Otherwise each layer lerps over the result
+    // so far (`GxBlend_Alpha`, `0x7d1ad0`). The `.a` sheen mask blends with the colour's weights (the
     // fragment program's `secondary · texture[0].w`).
     var texel: vec4<f32>;
     if (t.params.y > 0.5) {
         let base_w = 1.0 - saturate(a.r + a.g + a.b);
         texel = s0 * base_w;
         if (a.r > 0.0) {
-            texel += textureSampleGrad(layer_array, splat_samp, tiled, li.y, ddx, ddy) * a.r;
+            texel += layer_texel(li.y, flags.y, tiled, ddx, ddy, primary) * a.r;
         }
         if (a.g > 0.0) {
-            texel += textureSampleGrad(layer_array, splat_samp, tiled, li.z, ddx, ddy) * a.g;
+            texel += layer_texel(li.z, flags.z, tiled, ddx, ddy, primary) * a.g;
         }
         if (a.b > 0.0) {
-            texel += textureSampleGrad(layer_array, splat_samp, tiled, li.w, ddx, ddy) * a.b;
+            texel += layer_texel(li.w, flags.w, tiled, ddx, ddy, primary) * a.b;
         }
     } else {
         texel = s0;
         if (a.r > 0.0) {
-            texel = mix(texel, textureSampleGrad(layer_array, splat_samp, tiled, li.y, ddx, ddy), a.r);
+            texel = mix(texel, layer_texel(li.y, flags.y, tiled, ddx, ddy, primary), a.r);
         }
         if (a.g > 0.0) {
-            texel = mix(texel, textureSampleGrad(layer_array, splat_samp, tiled, li.z, ddx, ddy), a.g);
+            texel = mix(texel, layer_texel(li.z, flags.z, tiled, ddx, ddy, primary), a.g);
         }
         if (a.b > 0.0) {
-            texel = mix(texel, textureSampleGrad(layer_array, splat_samp, tiled, li.w, ddx, ddy), a.b);
+            texel = mix(texel, layer_texel(li.w, flags.w, tiled, ddx, ddy, primary), a.b);
         }
     }
-    let color = texel.rgb;
+    let lit = texel.rgb;
     let specmask = texel.a;
-
-    let primary = in.primary;
 
     // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through
     // `terrainp_s.bls`, which reads the MCSH bit from the blend texture's alpha (1 lit, 0 shadowed)
@@ -349,9 +403,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     );
 
     // The `terrainp_s.bls` combine, then an LDR clamp:
-    //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint)
+    //   diffuse  = lit layers · (0.3·shadow + 0.7)       (a flat −30% in shadow, no tint)
     //   specular = sheen · mask · shadow                 (none in shadow)
-    let diffuse_term = color * primary * (0.3 * shadow_lit + 0.7);
+    let diffuse_term = lit * (0.3 * shadow_lit + 0.7);
     // Terrain Highlights off draws no sheen (the map's specular flag, `0x7bd8a0`).
     let spec_term = in.specular * specmask * shadow_lit * wow_light.terrain_opts.z;
     var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));

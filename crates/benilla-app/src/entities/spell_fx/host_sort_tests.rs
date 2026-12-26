@@ -84,6 +84,7 @@ fn app() -> (App, [Entity; 3]) {
     app.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
     app.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
     app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+    app.init_resource::<crate::entities::MapLinks>();
     let entities = std::array::from_fn(|_| app.world_mut().spawn_empty().id());
     (app, entities)
 }

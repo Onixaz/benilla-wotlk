@@ -35,10 +35,23 @@ pub(super) fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("WOW_DORMANT").as_deref() != Ok("0"))
 }
 
-/// Whether `eye` is within `margin` of the owner's fade band; a band-less owner is always near.
+/// How far from the eye the owner can draw: its fade band's far edge, `None` for a band-less one.
+/// Under def flag `0x800` the class of its chunk cuts it instead (`0x7999bc`), by the chunk's
+/// distance along the camera's facing: the doodad can stand a chunk's diagonal past it, and twice
+/// as far off at the edge of a 120-degree view.
+fn reach(fade: &EmitterFade) -> Option<f32> {
+    const CHUNK_DIAGONAL: f32 = crate::occlusion::BUCKET_YARDS * std::f32::consts::SQRT_2;
+    let (_, far) = crate::model_fade::fade_band(fade.size)?;
+    Some(if fade.no_fade {
+        2.0 * (far + CHUNK_DIAGONAL)
+    } else {
+        far
+    })
+}
+
+/// Whether `eye` is within `margin` of the owner's [`reach`]; a band-less owner is always near.
 pub(super) fn near(eye: Vec3, fade: &EmitterFade, margin: f32) -> bool {
-    crate::model_fade::fade_band(fade.size)
-        .is_none_or(|(_, far)| fade.center.distance(eye) <= far + margin)
+    reach(fade).is_none_or(|far| fade.center.distance(eye) <= far + margin)
 }
 
 /// Whether a placement with this gate can sleep: one with a fade band, under the switch.
@@ -104,8 +117,7 @@ pub(crate) struct DormantRow {
 impl DormantRow {
     fn new(id: u32, prop: Option<u32>, s: &Sleeper) -> Self {
         let edge = |margin: f32| {
-            crate::model_fade::fade_band(s.fade.size)
-                .map_or(f32::INFINITY, |(_, far)| (far + margin) * (far + margin))
+            reach(&s.fade).map_or(f32::INFINITY, |far| (far + margin) * (far + margin))
         };
         Self {
             center: s.fade.center,
@@ -265,16 +277,16 @@ mod tests {
         }
     }
 
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips only the feather; the cull's fade-level
-    /// skip (`0x7999bc`) still cuts the placement past its level's far edge, so it sleeps there.
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) leaves the cut to the class of the placement's
+    /// chunk (`0x7999bc`), so it stays awake as far off as a chunk of its class can hold it in view.
     #[test]
-    fn a_no_fade_placement_sleeps_past_its_far_edge() {
+    fn a_no_fade_placement_sleeps_past_where_its_chunks_class_can_reach() {
         let mut f = gate(0.5); // fade level 0: far 30 yd
         f.no_fade = true;
         assert!(sleepy(&f), "a banded placement still sleeps");
         assert!(
-            near(Vec3::new(31.0, 0.0, 0.0), &f, WAKE_MARGIN),
-            "inside its band plus the wake margin"
+            near(Vec3::new(120.0, 0.0, 0.0), &f, WAKE_MARGIN),
+            "past its own far edge, in a chunk that is not"
         );
         assert!(!near(Vec3::new(100_000.0, 0.0, 0.0), &f, WAKE_MARGIN));
         assert!(!near(Vec3::new(100_000.0, 0.0, 0.0), &f, SLEEP_MARGIN));
@@ -297,8 +309,10 @@ mod tests {
             interior_slot: None,
         };
         let row = DormantRow::new(1, None, &s);
-        assert_eq!(row.wake, (30.0 + WAKE_MARGIN) * (30.0 + WAKE_MARGIN));
-        assert_eq!(row.sleep, (30.0 + SLEEP_MARGIN) * (30.0 + SLEEP_MARGIN));
+        let far = reach(&s.fade).unwrap();
+        assert_eq!(row.wake, (far + WAKE_MARGIN) * (far + WAKE_MARGIN));
+        assert_eq!(row.sleep, (far + SLEEP_MARGIN) * (far + SLEEP_MARGIN));
+        assert_eq!(reach(&gate(0.5)), Some(30.0), "a feathering one's own edge");
     }
 
     /// The flat judge flips a row exactly where [`near`] does, with the sleep edge's hysteresis.

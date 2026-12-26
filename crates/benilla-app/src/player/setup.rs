@@ -90,7 +90,7 @@ pub(super) fn setup_player(
         msaa.level(),
         Projection::from(PerspectiveProjection {
             far: cam_far,
-            // Frame zero only: `view::stamp_near_clip` re-stamps the live `nearclip` every frame,
+            // Frame zero only: `camera_step::set_world_camera` re-stamps the live `nearclip` every frame,
             // as the reference's per-frame update overwrites its camera's `[cam+0x38]`.
             near: NEARCLIP_DEFAULT,
             fov: CAM_FOVY,
@@ -127,15 +127,18 @@ pub(super) fn setup_player(
 /// Runs the world camera in world or under the opaque loading screen, never behind the glue
 /// screens; the covered render compiles the world's pipelines before the first visible frame. It
 /// is wider than `world_is_live`, as the world streams in under the cover, but waits until the
-/// cover is presented, so the cover's first frame is not spent on a cold world render.
+/// cover is presented, so the cover's first frame is not spent on a cold world render. An empty
+/// world rect or window draws no world (`0x4f8edc`, `0x4f8eef`, `0x4f8f0d`, `0x4f8f1e`).
 pub(super) fn gate_world_camera(
     state: Res<State<crate::char_select::ClientState>>,
     loading: Res<crate::loading_screen::LoadingScreen>,
     cover: Res<crate::loading_screen::EntryCover>,
+    rect: Res<benilla_world::camera_step::WorldViewRect>,
     mut cams: Query<&mut Camera, With<WorldCamera>>,
 ) {
     let active = (*state.get() == crate::char_select::ClientState::InWorld || loading.covering())
-        && !cover.owes_a_present();
+        && !cover.owes_a_present()
+        && !rect.0.is_some_and(|r| r.is_empty());
     for mut camera in &mut cams {
         if camera.is_active != active {
             camera.is_active = active;

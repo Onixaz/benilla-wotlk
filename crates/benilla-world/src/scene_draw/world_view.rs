@@ -117,7 +117,9 @@ pub(super) fn fill_world_views(
             } else {
                 0
             },
-            building: building && part.kind == ModelKind::Wmo,
+            // A WMO GameObject's batch is tagged with its group too; a prop's or a pool's is not
+            // of these kinds.
+            building: building && matches!(part.kind, ModelKind::Wmo | ModelKind::GameObject),
             caster: shadows && !muted,
         })
     };

@@ -218,6 +218,13 @@ pub(super) fn find_item(model: &Model, query: &ItemQuery, flags: u32) -> Option<
     walk(model, flags).into_iter().find(|h| query.matches(h))
 }
 
+/// Whether the player holds `item_id` where the action setters look (`0x6311a7`, `0x630df3`): the
+/// places a search without a location reads, a broken item only with `any_state`.
+pub(super) fn holds(model: &Model, item_id: u32, any_state: bool) -> bool {
+    let flags = if any_state { IGNORE_STATE } else { 0 };
+    find_item(model, &ItemQuery::Id(item_id), flags).is_some()
+}
+
 /// An item id by a Lua number, link or name (`0x709de0`): a name only a held item carries.
 fn item_id_of(lua: &Lua, model: &Model, v: &Value) -> mlua::Result<u32> {
     Ok(match ItemQuery::of(lua, v, ItemQuery::Name)? {
@@ -274,7 +281,12 @@ pub(super) fn enchant_use_spell(model: &Model, item_id: u32) -> Option<u32> {
     let query = ItemQuery::Id(item_id);
     let item = find_item(model, &query, IN_EQUIPMENT | IGNORE_STATE)?;
     let slot = model.worn_slot(item.slot as usize)?;
-    slot.enchants
+    first_use_enchant(&slot.enchants)
+}
+
+/// The use spell of the first of an item's enchants that has one (`0x707c60`).
+pub(super) fn first_use_enchant(enchants: &[super::EnchantView]) -> Option<u32> {
+    enchants
         .iter()
         .map(|e| e.use_spell)
         .find(|&spell| spell != 0)

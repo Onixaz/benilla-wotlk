@@ -45,6 +45,14 @@ pub(crate) enum CollisionLayer {
 /// sweeping another radius tests another client.
 pub const CAMERA_PROBE_RADIUS: f32 = 0.3;
 
+/// How far short of the waterline the boom ends (yd): the reference takes `1/9` off an arm a hit
+/// shortened (`0x606173`-`0x606181`), which leaves the eye on the side it came from. The solid
+/// world's sphere keeps its own distance.
+const WATERLINE_BACKOFF: f32 = 1.0 / 9.0;
+
+/// The least height (yd) between the camera's eye and a liquid's surface (`0xa1ea24`).
+const EYE_OFF_WATER: f32 = 2.0 / 9.0;
+
 /// `CollisionLayers` for a WMO's walking collider, which the camera query never hits.
 pub(crate) fn walk_layers() -> CollisionLayers {
     CollisionLayers::new(CollisionLayer::Walk, LayerMask::ALL)
@@ -126,6 +134,24 @@ pub struct WalkGround;
 /// per-trace mask), applied by [`WorldCollision::cast_mover`]; empty on an ordinary frame.
 #[derive(Resource, Default)]
 pub struct MoverTraceExclusions(pub bevy::ecs::entity::EntityHashSet);
+
+/// A liquid's level surface at the origin, 10 yd wide, for the tests here and in the crates above.
+#[cfg(any(test, feature = "test-support"))]
+pub fn waterline_for_tests() -> impl bevy::prelude::Bundle {
+    let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let corners = vec![
+        corner(-5.0, -5.0),
+        corner(5.0, -5.0),
+        corner(5.0, 5.0),
+        corner(-5.0, 5.0),
+    ];
+    (
+        RigidBody::Static,
+        Collider::trimesh(corners, vec![[0u32, 2, 1], [0, 3, 2]]),
+        liquid_layers(),
+        bevy::prelude::Transform::default(),
+    )
+}
 
 /// Traces a body through the world one-sided: the reference drops a face approached from its back
 /// before any distance test, so the gate runs where candidates are enumerated ([`one_sided`]).
@@ -210,7 +236,8 @@ impl WorldCollision<'_, '_> {
     /// Sweeps the camera boom: how far along `movement` the arm may reach, `None` when clear.
     /// Two-sided, since a camera has no facing contract. The solid world takes a
     /// [`CAMERA_PROBE_RADIUS`] sphere; with `liquid` (`cameraWaterCollision`) set, the waterline
-    /// takes a ray ([`waterline_ray`](Self::waterline_ray)). The nearer hit wins.
+    /// takes a ray ([`waterline_ray`](Self::waterline_ray)) and ends [`WATERLINE_BACKOFF`] short of
+    /// it. The nearer hit wins.
     pub fn cast_camera(&self, from: Vec3, movement: Vec3, liquid: bool) -> Option<f32> {
         let solid = self
             .ms
@@ -223,10 +250,35 @@ impl WorldCollision<'_, '_> {
                 &Self::camera_filter(),
             )
             .map(|h| h.distance);
-        let water = liquid.then(|| self.waterline_ray(from, movement)).flatten();
+        let water = liquid
+            .then(|| self.waterline_ray(from, movement))
+            .flatten()
+            .map(|d| (d - WATERLINE_BACKOFF).max(0.0));
         match (solid, water) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
+        }
+    }
+
+    /// The camera's eye held off every liquid (`0x6061d0`), whatever `cameraWaterCollision` says: an
+    /// `eye` seated on the arm from `from` and within [`EYE_OFF_WATER`] of a surface goes that far
+    /// off it, on its own side. Where the solid world is in the way of the moved eye, the arm is cut
+    /// to what is open of it. The flag tells an eye moved off its arm from one left on it.
+    pub fn hold_off_water(&self, from: Vec3, eye: Vec3) -> (Vec3, bool) {
+        let over = eye + Vec3::Y * EYE_OFF_WATER;
+        let Some(down) = self.waterline_ray(over, Vec3::NEG_Y * (2.0 * EYE_OFF_WATER)) else {
+            return (eye, false);
+        };
+        let surface = over.y - down;
+        let held = if surface < eye.y {
+            surface + EYE_OFF_WATER
+        } else {
+            surface - EYE_OFF_WATER
+        };
+        let held = Vec3::new(eye.x, held, eye.z);
+        match self.cast_camera(from, held - from, false) {
+            Some(open) => (from + (eye - from).normalize_or_zero() * open, false),
+            None => (held, true),
         }
     }
 
@@ -713,6 +765,83 @@ mod moved_position_sync {
         );
     }
 
+    /// The world's own wiring, with no engine propagation: the physics step ahead of the frame, the
+    /// places by the insert observer, the movers' step and the scene's animate.
+    #[test]
+    fn colliders_stand_where_the_scene_placed_them() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(bevy::app::PreUpdate),
+        ));
+        app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
+            propagate_before_physics: false,
+            transform_to_position: false,
+            position_to_transform: false,
+            ..Default::default()
+        });
+        add_moved_position_sync(&mut app, bevy::app::PreUpdate);
+        use_change_aware_child_sync(&mut app);
+        use_change_aware_aabb_refit(&mut app);
+        app.init_asset::<Mesh>();
+        crate::rig_anim::scene_plugin(&mut app);
+        app.finish();
+        app.cleanup();
+
+        let hull = || (RigidBody::Static, Collider::sphere(0.5));
+        // A terrain chunk, a building with its hull below a node, and a prop whose hull comes late.
+        let terrain = app
+            .world_mut()
+            .spawn((hull(), Transform::from_xyz(3.0, 0.0, 0.0)))
+            .id();
+        let turn = Quat::from_rotation_y(0.8);
+        let building = app
+            .world_mut()
+            .spawn((
+                crate::rig_anim::SceneMover,
+                Transform::from_xyz(20.0, 0.0, 0.0).with_rotation(turn),
+            ))
+            .id();
+        let node = app
+            .world_mut()
+            .spawn((Transform::from_xyz(0.0, 2.0, 0.0), ChildOf(building)))
+            .id();
+        let wall = app
+            .world_mut()
+            .spawn((hull(), Transform::from_xyz(4.0, 0.0, 0.0), ChildOf(node)))
+            .id();
+        let prop = app
+            .world_mut()
+            .spawn((Transform::from_xyz(0.0, 0.0, 5.0), ChildOf(node)))
+            .id();
+        let stands = |app: &App, e: Entity, want: Vec3, what: &str| {
+            let (p, _) = pose(app, e);
+            let drawn = app.world().get::<GlobalTransform>(e).unwrap().translation();
+            assert!(p.abs_diff_eq(want, 1e-4), "{what}: {p}, not {want}");
+            assert!(drawn.abs_diff_eq(want, 1e-4), "{what} is drawn at {drawn}");
+        };
+        app.update();
+        stands(&app, terrain, Vec3::new(3.0, 0.0, 0.0), "the first step");
+        let at = |base: Vec3, local: Vec3| base + turn * (Vec3::Y * 2.0 + local);
+        let base = Vec3::new(20.0, 0.0, 0.0);
+        stands(&app, wall, at(base, Vec3::X * 4.0), "the wall");
+
+        // A transport under way: the frame moves it, the next one's step takes its hulls along.
+        let base = Vec3::new(26.0, 1.0, 0.0);
+        app.world_mut()
+            .get_mut::<Transform>(building)
+            .unwrap()
+            .translation = base;
+        app.world_mut().entity_mut(prop).insert(hull());
+        app.update();
+        app.update();
+        stands(&app, wall, at(base, Vec3::X * 4.0), "the moved wall");
+        stands(&app, prop, at(base, Vec3::Z * 5.0), "the late hull");
+        stands(&app, terrain, Vec3::new(3.0, 0.0, 0.0), "still ground");
+    }
+
     /// The collider tree's box for a collider: the one the mover's shape casts query.
     fn tree_box(app: &App, e: Entity) -> (Vec3, Vec3) {
         let key = *app
@@ -810,7 +939,7 @@ mod liquid_trace_mask {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::prelude::*;
 
-    /// A headless world holding one 10×10 horizontal surface on [`CollisionLayer::Liquid`].
+    /// A headless world holding [`waterline_for_tests`].
     fn world_with_waterline() -> App {
         let mut app = App::new();
         app.add_plugins((
@@ -822,20 +951,7 @@ mod liquid_trace_mask {
         ));
         app.init_asset::<Mesh>();
         app.init_resource::<MoverTraceExclusions>();
-        app.world_mut().spawn((
-            RigidBody::Static,
-            Collider::trimesh(
-                vec![
-                    Vec3::new(-5.0, 0.0, -5.0),
-                    Vec3::new(5.0, 0.0, -5.0),
-                    Vec3::new(5.0, 0.0, 5.0),
-                    Vec3::new(-5.0, 0.0, 5.0),
-                ],
-                vec![[0u32, 2, 1], [0, 3, 2]],
-            ),
-            liquid_layers(),
-            Transform::default(),
-        ));
+        app.world_mut().spawn(waterline_for_tests());
         app.finish();
         app.cleanup();
         app.update();
@@ -1063,8 +1179,8 @@ mod liquid_trace_mask {
         // A boom descending at 20 deg sheds the 2/9 yd clearance 0.65 yd along it (sin 20 deg).
         let aimed = open_arm(&mut app, feet_y, geo, 20.0f32.to_radians());
         assert!(
-            (aimed - 0.65).abs() < 0.05,
-            "aimed 20 deg up the boom must still stop ON the surface, got {aimed}"
+            (aimed - (0.65 - WATERLINE_BACKOFF)).abs() < 0.05,
+            "aimed 20 deg up the boom must still stop at the surface, got {aimed}"
         );
     }
 
@@ -1073,13 +1189,10 @@ mod liquid_trace_mask {
         let mut app = world_with_waterline();
         let on = descend_camera(&mut app, true);
         assert!(
-            on.is_some_and(|d| (d - 3.0).abs() < 0.01),
-            "with cameraWaterCollision the boom stops at the surface, got {on:?}"
-        );
-        assert!(
-            on.is_some_and(|d| d > 2.95),
-            "and it stops ON the plane, not a probe radius short of it — the water leg is a ray, \
-             which is what makes the corridor's 2/9 yd of clearance a clearance"
+            on.is_some_and(|d| (d - (3.0 - WATERLINE_BACKOFF)).abs() < 0.01),
+            "with cameraWaterCollision the boom stops 1/9 yd short of the surface, not a probe \
+             radius: the water leg is a ray, which is what makes the corridor's 2/9 yd of \
+             clearance a clearance; got {on:?}"
         );
         assert_eq!(
             descend_camera(&mut app, false),
@@ -1091,6 +1204,67 @@ mod liquid_trace_mask {
             None,
             "and the BODY passes through either way — a swimmer is not stopped by their own water"
         );
+    }
+
+    /// A level ceiling, 4 yd wide round `at`.
+    fn add_ceiling(app: &mut App, at: Vec3) {
+        let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        let corners = vec![
+            corner(-2.0, -2.0),
+            corner(2.0, -2.0),
+            corner(2.0, 2.0),
+            corner(-2.0, 2.0),
+        ];
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::trimesh(corners, vec![[0u32, 1, 2], [0, 2, 3]]),
+            Transform::from_translation(at),
+        ));
+        app.update();
+    }
+
+    fn held(app: &mut App, from: Vec3, eye: Vec3) -> (Vec3, bool) {
+        app.world_mut()
+            .run_system_once(move |c: WorldCollision| c.hold_off_water(from, eye))
+            .expect("system runs")
+    }
+
+    /// An eye near the surface is held 2/9 yd off it on its own side, straight up or down; one
+    /// further off stays where it is.
+    #[test]
+    fn the_eye_is_held_off_the_water_on_its_own_side() {
+        let mut app = world_with_waterline();
+        for (from, y, want) in [
+            (2.0, 0.1, EYE_OFF_WATER),
+            (2.0, 0.01, EYE_OFF_WATER),
+            (-2.0, -0.1, -EYE_OFF_WATER),
+            (2.0, -0.1, -EYE_OFF_WATER),
+            (2.0, 0.3, 0.3),
+            (-2.0, -0.3, -0.3),
+        ] {
+            let eye = Vec3::new(3.0, y, 1.0);
+            let (got, moved) = held(&mut app, Vec3::new(0.0, from, 0.0), eye);
+            assert_eq!(moved, want != y, "{y}");
+            assert!(
+                (got - Vec3::new(3.0, want, 1.0)).length() < 1e-4,
+                "{y}: {got}"
+            );
+        }
+        // Off the water's edge there is nothing to hold off.
+        let shore = Vec3::new(7.0, 0.1, 0.0);
+        assert_eq!(held(&mut app, Vec3::Y, shore), (shore, false));
+    }
+
+    /// Solid ground in the way of the moved eye cuts the arm it was seated on.
+    #[test]
+    fn a_ceiling_over_the_moved_eye_cuts_the_arm() {
+        let mut app = world_with_waterline();
+        add_ceiling(&mut app, Vec3::new(3.0, 0.45, 0.0));
+        let (from, eye) = (Vec3::new(0.0, 0.1, 0.0), Vec3::new(3.0, 0.1, 0.0));
+        let (got, moved) = held(&mut app, from, eye);
+        assert!(!moved, "back on its arm");
+        assert!((got.y - 0.1).abs() < 1e-4, "on its arm: {got}");
+        assert!(got.x > 0.1 && got.x < 2.9, "and shorter: {got}");
     }
 }
 

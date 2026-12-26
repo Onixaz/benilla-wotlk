@@ -451,6 +451,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: Some(foot),
+            effect: None,
         });
         world.run_system_once(spawn_footprints).unwrap();
         let prints = world.resource::<Footprints>();

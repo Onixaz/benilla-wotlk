@@ -182,8 +182,6 @@ struct GxFader {
     transform: Transform,
     /// The placed box's largest side, which picks the fade level.
     size: f32,
-    /// Def flag `0x800` skips the feather: steady at alpha 1.0 to the far edge, gone beyond.
-    no_fade: bool,
     local_center: Vec3,
     /// World box centre, which the scan measures the camera's distance to.
     center: Vec3,
@@ -365,9 +363,6 @@ pub struct GxPropBatch {
 pub struct GxFadeSeed {
     /// The placed box's largest side in yards; selects the fade level.
     pub size: f32,
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather (`0x791d5a` alpha 1.0) up to the
-    /// level's far edge; the cull (`0x7999bc`) cuts it beyond.
-    pub no_fade: bool,
     /// Model-local bbox centre; the fade distance is measured to its world image.
     pub local_center: Vec3,
     /// The placement's world bounding-sphere radius, about the centre's world image: its exiled
@@ -565,7 +560,6 @@ impl StaticGx {
                 object: b.object.clone(),
                 transform: b.transform,
                 size: seed.size,
-                no_fade: seed.no_fade,
                 local_center: seed.local_center,
                 center: b.transform.transform_point(seed.local_center),
                 radius: seed.radius,
@@ -887,7 +881,6 @@ mod tests {
         let g = tri([0.0; 3]);
         let mk_seed = || GxFadeSeed {
             size: 0.8,
-            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -982,7 +975,6 @@ mod tests {
     fn seed() -> GxFadeSeed {
         GxFadeSeed {
             size: 0.8,
-            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -1072,7 +1064,6 @@ mod tests {
         a.owner = (1, 1);
         a.fade = Some(GxFadeSeed {
             size: 0.8,
-            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),

@@ -25,6 +25,12 @@ struct FfxCombine {
 
 
 
+// The black about a world drawn in part of its target (`0x4f8f7e`).
+@fragment
+fn fs_surround() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+
 // Box4, full → ¼: four bilinear taps over a 4×4 footprint, each clamped to 1.0 like
 // the reference's byte target; an unclamped super-white would square into a hard glow disc.
 @fragment

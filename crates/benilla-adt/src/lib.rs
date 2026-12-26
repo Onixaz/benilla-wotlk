@@ -58,6 +58,13 @@ pub struct MclyFlags {
 }
 
 impl MclyFlags {
+    /// Bits 0 to 7, which move and light the layer (`0x7d2e10`, `0x7d2ea5`): `0x40` it slides,
+    /// bits 0-2 the direction, clockwise from north in steps of 45°, bits 3-5 the speed; `0x80`
+    /// it takes no light.
+    pub fn motion_and_light(&self) -> u8 {
+        self.value.to_le_bytes()[0]
+    }
+
     /// Bit 9 (0x200): the layer's MCAL alpha map is RLE-compressed.
     pub fn alpha_map_compressed(&self) -> bool {
         self.value & 0x200 != 0
@@ -788,6 +795,15 @@ mod tests {
 
     fn parse(bytes: &[u8]) -> Result<ParsedAdt> {
         parse_adt(&mut Cursor::new(bytes))
+    }
+
+    /// The low byte of a layer's flags, with the higher ones (`0x100` alpha, `0x400` cube) left out.
+    #[test]
+    fn a_layers_motion_and_light_are_the_low_byte() {
+        let flags = |value| MclyFlags { value }.motion_and_light();
+        assert_eq!(flags(0x1ea), 0xea);
+        assert_eq!(flags(0x580), 0x80);
+        assert_eq!(flags(0xffff_ff00), 0);
     }
 
     /// MHDR byte `0x30` (`0x7a06a0`): the shadow reduction exponent, 0 without the chunk or byte.

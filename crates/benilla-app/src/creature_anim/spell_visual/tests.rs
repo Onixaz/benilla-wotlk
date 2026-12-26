@@ -1483,13 +1483,20 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
         .world_mut()
         .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
         .drain()
-        .map(|b| (b.path, b.pos))
+        .map(|b| (b.path, b.pos, b.owner, b.looping))
         .collect();
+    // In the caster's effect list, for one pass (`0x745742`).
+    let held = Some((caster, 2120));
     assert_eq!(
         bursts,
         [
-            ("Spells\\Flamestrike_Impact_Base.mdx".to_string(), at),
-            ("Spells\\Blizzard_Spawn.mdx".to_string(), at),
+            (
+                "Spells\\Flamestrike_Impact_Base.mdx".to_string(),
+                at,
+                held,
+                false
+            ),
+            ("Spells\\Blizzard_Spawn.mdx".to_string(), at, held, false),
         ]
     );
     let sounds: Vec<_> = app
@@ -2591,6 +2598,7 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
     const AREA_KIT: u32 = 3270;
     const BEAM_KIT: u32 = 3271;
     const BOOM: u32 = 4100;
+    const RING: u32 = 5721;
     let at = Vec3::new(3.0, 0.0, 4.0);
     let kits = || {
         HashMap::from([
@@ -2598,6 +2606,7 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
                 AREA_KIT,
                 VisualKit {
                     sound: Some(BOOM),
+                    world_effect: Some(RING),
                     ..Default::default()
                 },
             ),
@@ -2663,9 +2672,17 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
         ..Default::default()
     };
 
-    let mut app = ground_app(1, 0.0, area, kits(), HashMap::new());
-    go(&mut app);
+    let paths = HashMap::from([(RING, "Spells\\Ring.mdx".to_string())]);
+    let mut app = ground_app(1, 0.0, area, kits(), paths);
+    let caster = go(&mut app);
     assert_eq!(booms(&mut app), 1, "Speed 0 plays it at GO");
+    let owners: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
+        .drain()
+        .map(|b| (b.owner, b.looping))
+        .collect();
+    assert_eq!(owners, [(Some((caster, 1)), false)], "the caster's own");
 
     let beam_row = VisualStages {
         cast: BEAM_KIT,
@@ -2689,7 +2706,7 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
                 to: at
             },
             deck: None,
-            source: Some(caster),
+            source: Some((caster, 1)),
         }]
     );
 
@@ -2828,7 +2845,7 @@ fn a_go_plays_the_area_kits_at_each_extra_point() {
         pos,
         wait,
         deck,
-        source: Some(caster),
+        source: Some((caster, 1)),
     };
     assert_eq!(
         delayed,
@@ -2890,6 +2907,68 @@ fn a_delayed_area_kit_on_a_transport_plays_where_it_has_moved() {
         })
         .collect();
     assert_eq!(played, vec![Vec3::new(2.0, 0.0, 50.0), at_go]);
+}
+
+/// A delayed area kit's models are in the effect list of the unit that holds it, a no-caster
+/// cast's in none; an impact kit at a point is in its target's.
+#[test]
+fn a_point_kits_models_belong_to_the_unit_that_plays_it() {
+    const KIT: u32 = 3270;
+    const EFFECT: u32 = 420;
+    const SPELL: u32 = 2120;
+    type Owned = (Option<(Entity, u32)>, u32, bool);
+    let owners = |app: &mut App| -> Vec<Owned> {
+        app.world_mut()
+            .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
+            .drain()
+            .map(|b| (b.owner, b.kit_id, b.looping))
+            .collect()
+    };
+    let stages = VisualStages {
+        impact: KIT,
+        ..Default::default()
+    };
+    let kits = HashMap::from([(
+        KIT,
+        VisualKit {
+            id: KIT,
+            effect_slots: [None, None, Some(EFFECT), None, None, None, None, None, None],
+            ..Default::default()
+        },
+    )]);
+    let paths = HashMap::from([(EFFECT, "Spells\\Base.mdx".to_string())]);
+    let mut app = ground_app(SPELL, 5.0, stages, kits, paths);
+    app.add_systems(Update, super::play_delayed_area_kits);
+    let (caster, target) = (
+        app.world_mut().spawn_empty().id(),
+        app.world_mut().spawn_empty().id(),
+    );
+    for source in [Some((caster, SPELL)), None] {
+        app.world_mut().write_message(super::DelayedAreaKit {
+            kit_id: KIT,
+            pos: Vec3::ZERO,
+            wait: super::AreaKitWait::Secs(0.0),
+            deck: None,
+            source,
+        });
+    }
+    app.update();
+    assert_eq!(
+        owners(&mut app),
+        [(Some((caster, SPELL)), KIT, false), (None, KIT, false)]
+    );
+
+    app.world_mut().write_message(cast_event(
+        target,
+        SPELL,
+        CastEventKind::Impact {
+            on_caster: false,
+            at: Some(Vec3::ONE),
+            caster,
+        },
+    ));
+    app.update();
+    assert_eq!(owners(&mut app), [(Some((target, SPELL)), KIT, false)]);
 }
 
 /// The beam test reads the cast, impact, state, channel and the two impact-kit columns, never
@@ -4967,7 +5046,7 @@ fn a_held_area_kit_plays_on_its_keyed_connect() {
             pos,
             wait: super::AreaKitWait::Secs(0.0),
             deck: None,
-            source: Some(caster),
+            source: Some((caster, SPELL)),
         }]
     );
     assert!(app.world().resource::<super::BeamKitWaits>().is_empty());
@@ -5006,11 +5085,11 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
     app.world_mut()
         .resource_mut::<super::BeamKitWaits>()
         .hold_targeting(caster, SPELL, KIT, Some((at, None)), 0.0);
-    let planted = |app: &mut App| -> Vec<(String, Vec3, Option<Entity>)> {
+    let planted = |app: &mut App| -> Vec<(String, Vec3, Option<Entity>, u32)> {
         app.world_mut()
             .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
             .drain()
-            .map(|b| (b.path, b.pos, b.held_by.map(|(e, _)| e)))
+            .map(|b| (b.path, b.pos, b.owner.map(|(e, _)| e), b.kit_id))
             .collect()
     };
     let rang_at = |app: &mut App| -> Vec<Vec3> {
@@ -5036,7 +5115,7 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
     app.update();
     assert_eq!(
         planted(&mut app),
-        vec![("Spells\\Base.m2".to_string(), at, Some(caster))],
+        vec![("Spells\\Base.m2".to_string(), at, Some(caster), KIT)],
         "the base slot alone, at the point, held by the caster"
     );
     assert_eq!(rang_at(&mut app), vec![at]);

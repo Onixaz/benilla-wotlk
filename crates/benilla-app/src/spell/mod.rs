@@ -41,8 +41,8 @@ pub(crate) use cast_target::{
 pub(crate) use combo::ComboPoints;
 pub(crate) use cooldowns::Cooldowns;
 pub(crate) use inflight::{
-    cancel_records, cast_interrupted_by_combat, inflight, pet_setter_cancel, ActiveChannel,
-    AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
+    cancel_casts_at, cancel_records, cast_interrupted_by_combat, inflight, pet_setter_cancel,
+    ActiveChannel, AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
     SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_DURATION, OP_GCD, OP_RADIUS};

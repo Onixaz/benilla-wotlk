@@ -388,17 +388,13 @@ fn spawn_slot(
         .filter(|_| dm.welds_billboard() && !dm.skeleton.joints.is_empty())
         .filter(|_| palettes.room_beyond_bodies())
         .and_then(|ibp| {
-            let joints =
-                benilla_world::rig_palette::spawn_joints(commands, root, root, &dm.skeleton);
-            if let Some(bb) =
-                benilla_world::billboard::BillboardJointRig::new(&dm.skeleton, &joints, root)
-            {
-                commands.entity(root).insert(bb);
-            }
             // A full palette table gives no rig: the static mesh and the wearer's slot instead.
-            let rig = benilla_world::rig_palette::RigSkin::allocate(palettes, joints, ibp.clone())?;
+            let bones = dm.skeleton.joints.len() as u32;
+            let rig =
+                benilla_world::rig_palette::RigSkin::allocate_bones(palettes, bones, ibp.clone())?;
             let slot = rig.slot;
-            commands.entity(root).insert(rig);
+            let pose = benilla_world::rig_anim::RigPose::new(root, &dm.skeleton);
+            commands.entity(root).insert((rig, pose));
             debug!(
                 "item rig: display {} welds a billboard bone → palette slot {slot} ({} bones)",
                 hs.display,
@@ -1000,7 +996,7 @@ mod tests {
             .copied();
         let joints = app
             .world_mut()
-            .query::<&benilla_world::billboard::BillboardJointRig>()
+            .query_filtered::<&benilla_world::rig_anim::RigPose, Without<HeldItems>>()
             .iter(app.world())
             .count();
         let mesh_joints = mesh.as_ref().and_then(|m| {
@@ -1163,7 +1159,7 @@ mod tests {
             "…and draws the skinned twin"
         );
         // A welded display needs the camera-replaced joint rig; a rigid rider frame cannot bend.
-        assert_eq!(a.joints, 1, "the welded item runs a billboard joint rig");
+        assert_eq!(a.joints, 1, "the welded item poses a rig of its own");
         assert!(a.rider.is_none(), "…and is not a rider");
     }
 

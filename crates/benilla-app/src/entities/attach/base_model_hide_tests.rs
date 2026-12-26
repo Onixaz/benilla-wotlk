@@ -84,7 +84,8 @@ fn spawn_unit(app: &mut App, flags2: u32) -> Entity {
         .id()
 }
 
-fn entity_part(billboard: bool) -> crate::entities::display::EntityPart {
+/// One opaque batch, a billboard card of bone 1 or not.
+pub(in crate::entities) fn entity_part(billboard: bool) -> crate::entities::display::EntityPart {
     crate::entities::display::EntityPart {
         mesh: Handle::default(),
         geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),
@@ -131,6 +132,7 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
     };
     let empty: CharSkinMaterials = (None, None, None, (None, None));
     let dress = PartDress {
+        rooms: None,
         unit,
         mounted_by: None,
         kind: ModelKind::Creature,
