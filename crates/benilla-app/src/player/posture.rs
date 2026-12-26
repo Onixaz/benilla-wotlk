@@ -76,13 +76,13 @@ pub(super) fn update(
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| {
-            // The stand-state setter's first guards, health ≤ 0 or `UNIT_DYNAMIC_FLAGS & 0x20`
-            // (feigning), without `unit_reads_dead`'s stand state 7.
+        .and_then(|(.., store, _, _, _, _, _)| {
+            // The stand-state setter's first guards, health ≤ 0 or `UNIT_FIELD_FLAGS_2 & 0x1`
+            // (feigning, `0x6dcbac`), without `unit_reads_dead`'s stand state 7.
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
-                    s.0.unit_is_dead() || s.0.unit_dynflag_dead(),
+                    s.0.unit_is_dead() || s.0.unit_feigns_death(),
                 )
             })
         })
@@ -166,7 +166,7 @@ fn toggle_sheath_pick(
     classes: Option<Res<crate::chr_classes::ChrClassTable>>,
 ) -> Option<(Entity, u8)> {
     let player = player?;
-    let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
+    let Ok((e, _, _, Some(drv), store, engaged, _, _, wielded, _)) = body.single() else {
         return None;
     };
     let stand_now = player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
@@ -216,7 +216,7 @@ fn reads_standing(player: Option<Res<Player>>, body: BodyQuery) -> bool {
     let echoed = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_stand_state()))
+        .and_then(|(.., store, _, _, _, _, _)| store.map(|s| s.0.unit_stand_state()))
         .unwrap_or(0);
     player.is_none_or(|p| p.committed_stand_state(echoed) == 0)
 }
@@ -296,11 +296,11 @@ fn set_stand_now(
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| {
+        .and_then(|(.., store, _, _, _, _, _)| {
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
-                    s.0.unit_is_dead() || s.0.unit_dynflag_dead(),
+                    s.0.unit_is_dead() || s.0.unit_feigns_death(),
                 )
             })
         })
@@ -325,7 +325,7 @@ fn set_stand_now(
 
 /// The stand state's local apply, as the reference's, reached from the stand-state setter after its
 /// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
-/// (`[player+0x1d68]`) and owes [`changed_tail`]; any call stows a drawn weapon for a state but 0
+/// (`[player+0x1920]`) and owes [`changed_tail`]; any call stows a drawn weapon for a state but 0
 /// or 2 (`0x73f0ba`). Returns whether the state changed, the compare that gates the tail
 /// (`0x6e2b50`).
 fn apply_locally(
@@ -343,7 +343,7 @@ fn apply_locally(
 /// A stand state but 0 or 2 stows a drawn weapon.
 fn stow(s: u8, body: &BodyQuery, sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>) {
     if s != 0 && s != 2 {
-        if let Ok((e, _, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
+        if let Ok((e, _, _, drv, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,
@@ -575,6 +575,14 @@ mod refusal_tests {
             let mut store = world.get_mut::<ObjectStore>(me).unwrap();
             store.0.hold_mount(2404);
         });
+    }
+
+    /// By the unit flag alone: `UNIT_DYNAMIC_FLAGS & 0x20`, a body that only looks dead, sits.
+    #[test]
+    fn the_setter_refuses_a_feigner() {
+        use benilla_protocol::field::{FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS_2};
+        assert_refused(&[(FIELD_UNIT_FLAGS_2, 0x1)], |_, _| {});
+        assert_sits(&[(FIELD_UNIT_DYNAMIC_FLAGS, 0x20)], |_, _| {});
     }
 
     #[test]

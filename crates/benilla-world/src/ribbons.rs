@@ -271,6 +271,40 @@ pub fn spawn_ribbon_linked(
     )
 }
 
+/// Whether first person hides a model: our own unit's body, and what hangs on it. At a zoom fade of
+/// 0 the player's draw bits clear (`0x4f8691`, `0x6e0886`-`0x6e08a5`, `0x4f8e35`-`0x4f8e8c`), and with
+/// them the whole of its trails, older edges too (`0x828eda`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct FirstPersonBody<'w, 's> {
+    viewer: Option<Res<'w, crate::view::Viewer>>,
+    #[allow(clippy::type_complexity)] // one query, a model's place in the chain
+    chain: Query<
+        'w,
+        's,
+        (
+            Has<crate::world_unit::ViewerUnit>,
+            Option<&'static crate::model_fade::ParentModel>,
+        ),
+    >,
+}
+
+impl FirstPersonBody<'_, '_> {
+    fn hides(&self, model: Entity) -> bool {
+        if self.viewer.as_ref().is_none_or(|v| v.self_fade > 0.0) {
+            return false;
+        }
+        let mut at = Some(model);
+        for _ in 0..crate::model_fade::MAX_MODEL_CHAIN {
+            match at.and_then(|m| self.chain.get(m).ok()) {
+                Some((true, _)) => return true,
+                Some((false, parent)) => at = parent.map(|p| p.0),
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
 /// Per frame: places nodes, commits and expires edges, applies gravity and writes the strips.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn simulate_ribbons(
@@ -289,6 +323,7 @@ pub(crate) fn simulate_ribbons(
     view: Res<crate::view::ViewDistance>,
     // The model roots' scene animate list membership written by the frame's culls.
     links: crate::scene_list::ModelLinks,
+    first_person: FirstPersonBody,
     rides: crate::ride_frame::RideFrames,
     mut verdict: ResMut<RibbonVerdict>,
     // A booth-layered trail draws to its own booth's camera, matched by layer, as an emitter does.
@@ -359,8 +394,12 @@ pub(crate) fn simulate_ribbons(
         let head = owner.and_then(|o| transforms.get(o).ok()).map(|owner_gt| {
             let node = owner_gt.transform_point(*local_offset);
             // The cross-section axis is the live bone's local +Y: the reference captures the basis
-            // each frame, and the strip spans `±heightAbove/Below` along that row alone.
-            let axis = (owner_gt.rotation() * wow_to_bevy([0.0, 1.0, 0.0])).normalize_or(Vec3::Y);
+            // each frame, and the strip spans `±heightAbove/Below` along that row alone, as long as the
+            // scales of the model and its bones make it (`0x97fa98`-`0x97faba`; below
+            // `0x97f777`-`0x97f799`, above `0x97f827`-`0x97f83d`).
+            let axis = owner_gt
+                .affine()
+                .transform_vector3(wow_to_bevy([0.0, 1.0, 0.0]));
             (node, axis)
         });
         if head.is_none() && (owner_loss != Some(&OwnerLoss::Drain) || edges.is_empty()) {
@@ -439,7 +478,7 @@ pub(crate) fn simulate_ribbons(
                     // moving owner out.
                     || (owner.is_none_or(|o| links.scene.drawn(o))
                         && crate::view::within_farclip(view.farclip, cam_pos, cam_fwd, node, 0.0)))
-        });
+        }) && !alpha_src.or(*owner).is_some_and(|m| first_person.hides(m));
 
         // The ribbon's tracks sample its own bone state (`0x830785`-`0x83078f`): the host bone's
         // slot and clip time for a Host trail, the fixed slot on the trail's age (wrapped by the
@@ -570,7 +609,9 @@ pub(crate) fn simulate_ribbons(
         // After the animate, so publish directly; trail entities sit at the world root.
         *entity_global = GlobalTransform::from(*entity_tf);
         // Each consecutive pair is one quad `[b₀, b₁, t₁, t₀]`, which the lane's `[0,1,2, 0,2,3]`
-        // splits into the strip's triangles `(t₀, b₀, t₁)` and `(b₀, b₁, t₁)`.
+        // splits into the strip's triangles `(t₀, b₀, t₁)` and `(b₀, b₁, t₁)`. The texture's first row
+        // is at the vertex below the node (`0x97f700` -> `0x97fef0`, `0x980289`), its last at the one
+        // above (`0x9802b2`); the older edges alike (`0x9804c6`, `0x9804db`).
         let mut pairs: Vec<(Vec3, Vec3, f32, [f32; 4])> = Vec::with_capacity(edges.len() + 1);
         pairs.push(match head {
             Some((node, axis)) => (node + axis * h_above, node - axis * h_below, 0.0, rgba),
@@ -598,10 +639,10 @@ pub(crate) fn simulate_ribbons(
             }
             let (ua0, ua1) = (u0 + (u1 - u0) * a0, u0 + (u1 - u0) * a1);
             for (pos, uv, color) in [
-                (b0, [ua0, v1], c0),
-                (b1, [ua1, v1], c1),
-                (t1, [ua1, v0], c1),
-                (t0, [ua0, v0], c0),
+                (b0, [ua0, v0], c0),
+                (b1, [ua1, v0], c1),
+                (t1, [ua1, v1], c1),
+                (t0, [ua0, v1], c0),
             ] {
                 quads.verts.push(EffectVertex {
                     pos: pos.to_array(),
@@ -847,3 +888,7 @@ mod link_tests;
 #[cfg(test)]
 #[path = "ribbons_alpha_tests.rs"]
 mod alpha_tests;
+
+#[cfg(test)]
+#[path = "ribbons_strip_tests.rs"]
+mod strip_tests;

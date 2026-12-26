@@ -183,9 +183,14 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         })
     })?;
 
-    // M2Color: an RGB track then a fixed16 alpha track.
+    // M2Color: an RGB track then a fixed16 alpha track. A sequence without RGB keys is black
+    // (`0x8302e8`-`0x8302f9`, read at `0x82b158`), and so is a colour no sequence keys (`0x8331a1`).
     let colors = records(b, h264::COLORS, 2 * TRACK_264, |r| {
-        Ok((t.vec3(r, [1.0; 3])?, t.fixed16(r + TRACK_264, 0x7fff)?))
+        let mut rgb = t.vec3(r, [0.0; 3])?;
+        if rgb.keys.is_empty() && rgb.interp <= 1 {
+            rgb.keys.push((0, [0.0; 3]));
+        }
+        Ok((rgb, t.fixed16(r + TRACK_264, 0x7fff)?))
     })?;
     let (color_rgb_tracks, color_alpha_tracks) = colors.into_iter().unzip();
 

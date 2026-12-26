@@ -48,7 +48,7 @@ fn board_and_dialog() -> UiScript {
 
 // ── The flag ──
 
-/// `SetToplevel`'s optional argument defaults to true, unlike `SetMovable`'s.
+/// `SetToplevel`'s optional argument defaults to true.
 #[test]
 fn the_flag_round_trips_and_defaults_off() {
     let s = script();
@@ -66,7 +66,7 @@ fn the_flag_round_trips_and_defaults_off() {
         s.eval::<bool>("return F:IsToplevel()").unwrap(),
         "SetToplevel() with no argument sets the bit"
     );
-    // Lua truthiness: addons write `SetToplevel(1)`.
+    // Addons write `SetToplevel(1)`.
     s.run("F:SetToplevel(nil); F:SetToplevel(1)").unwrap();
     assert!(s.eval::<bool>("return F:IsToplevel()").unwrap());
     assert!(s.errors().is_empty(), "{:?}", s.errors());

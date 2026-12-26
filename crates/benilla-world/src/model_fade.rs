@@ -285,6 +285,13 @@ pub struct ParentModel(pub Entity);
 #[component(storage = "SparseSet")]
 pub struct OwnAlpha;
 
+/// On the root of an attached model with the global flag `0x4`, which draws with its own alpha, tint
+/// and highlight and takes none of its parent's (read at `0x82e1d0` and `0x82f183`). Only the
+/// highlight's walk stops here so far.
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub struct OwnLook;
+
 /// The bound on a [`ParentModel`] walk, a cycle backstop: real chains are 1 to 3 links.
 pub const MAX_MODEL_CHAIN: usize = 8;
 

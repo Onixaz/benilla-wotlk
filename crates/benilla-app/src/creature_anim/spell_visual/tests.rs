@@ -6398,11 +6398,14 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
                 visual: SHOT_VISUAL,
                 missile: MISSILE_ROW,
                 speed: 24.0,
+                attributes_ex7: 0x80,
                 ..Default::default()
             },
         )])),
         ..crate::ui_action::Spells::empty_for_tests()
     });
+    app.insert_resource(crate::vehicle::MoverGlobal(PET));
+    app.init_resource::<crate::player::Player>();
     let mover = app
         .world_mut()
         .spawn((
@@ -6443,6 +6446,14 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
         ),
         "the press is sent at once"
     );
+    // `0x80b4de`: the send's `AttributesEx7` `0x80` queues the mover's stop.
+    assert!(app
+        .world()
+        .resource::<crate::player::Player>()
+        .driven
+        .queue
+        .events()
+        .eq([crate::player::move_queue::MoveEvent::Stop]));
     app.update();
     assert_eq!(
         played(&mut app),

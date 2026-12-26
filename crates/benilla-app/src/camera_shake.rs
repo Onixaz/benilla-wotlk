@@ -294,7 +294,7 @@ fn on_camera_shake(
     shakes.write(SpellKitShake::Play { entity, group });
     if sound_kit != 0 {
         sounds.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound,
+            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id: sound_kit,
             source: Some(entity),
         });

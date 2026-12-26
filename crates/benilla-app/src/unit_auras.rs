@@ -352,6 +352,14 @@ fn on_aura_update(
     // Whether the packet adds or removes an aura, the reader's `changed` (`0x72fb6e`).
     let all_moves = own_aura_moves(auras.as_deref(), &update);
     let changed = !all_moves.is_empty();
+    // A mount aura added on another unit updates the companions too (`0x7249bd` -> `0x724a6b`).
+    if let (false, Some(spells), Some(ui)) = (mine, spells.as_deref(), ui.as_mut()) {
+        for &(spell, removed) in &all_moves {
+            if !removed {
+                crate::ui_companion::mount_updates(spell, &spells.catalog, ui);
+            }
+        }
+    }
     let moves = mine.then_some(all_moves);
     let dump = mine && std::env::var_os("BENILLA_AURA_DUMP").is_some();
     let catalog = spells.as_deref().map(|s| &s.catalog);

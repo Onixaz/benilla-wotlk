@@ -383,22 +383,28 @@ fn reconcile_mounted_is_a_persistent_draw_block() {
 
 #[test]
 fn reconcile_ranged_exemption_and_remote_pull_through() {
-    // Ranged-drawn, the ranged exempt set's nine Load/Hold/Attack ids are exempt from the `& 0x10`
-    // stow…
-    for anim in [46, 49, 105, 106, 107, 109, 110, 111, 112] {
-        assert_eq!(reconcile_sheath(2, anim, 0x10, false, true, 2, false), None);
+    // Ranged-drawn, the ten ranged ids are exempt from the `& 0x10` stow and the `& 0x20` draw
+    // (`0x71d334`)…
+    for anim in [46, 49, 105, 106, 107, 108, 109, 110, 111, 112] {
+        for flags in [0x10, 0x20] {
+            assert_eq!(
+                reconcile_sheath(2, anim, flags, false, true, 2, false),
+                None,
+                "{anim} {flags:#x}"
+            );
+        }
     }
-    // …ReadyThrown 108 is not: it stows, and the driver's snap bracket keeps the thrown wind-up…
+    // …any other `& 0x20` clip draws melee over the ranged weapon (`0x7382d7`)…
     assert_eq!(
-        reconcile_sheath(2, 108, 0x10, false, true, 2, false),
-        Some(0)
+        reconcile_sheath(2, 133, 0x20, false, true, 2, false),
+        Some(1)
     );
     // …any other `& 0x10` clip stows while ranged-drawn (an emote lowers the bow)…
     assert_eq!(
         reconcile_sheath(2, 60, 0x10, false, true, 2, false),
         Some(0)
     );
-    // …and the melee draw rules do not apply while ranged-drawn.
+    // …and being engaged draws no melee weapon while ranged-drawn.
     assert_eq!(reconcile_sheath(2, 0, 0, true, true, 2, false), None);
     // A remote unit with no force takes the server byte (a swim ends, it redraws)…
     assert_eq!(reconcile_sheath(0, 0, 0, false, false, 1, false), Some(1));

@@ -26,7 +26,7 @@ pub use light_anim::{sample_light_anims, LightAnimClock};
 use mat_anim::tick_anim_materials;
 pub use mat_anim::{
     playing_seq, register_entity_uv, register_fx_uv, register_tint, sample_mat_anim, AnimMatPart,
-    MatAnim, TintAnimMaterials, TintLoop, UvAnimMaterials, UvLoops,
+    FxTint, MatAnim, SeqHosts, TintAnimMaterials, TintLoop, UvAnimMaterials, UvLoops,
 };
 pub(crate) use mat_anim::{register_stage1, register_uv, UvLoop};
 

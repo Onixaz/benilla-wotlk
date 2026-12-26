@@ -660,7 +660,7 @@ pub struct LiquidExt {
     #[sampler(101, visibility(fragment))]
     pub frames: Handle<Image>,
     /// Which lanes of the shared light this surface reads:
-    /// - `x` = fullbright (magma, slime): the sheet is the opaque body.
+    /// - `x` = fullbright (magma, slime): the sheet times the vertex colour is the opaque body.
     /// - `y` = ocean: rows 15/16 (`Light.dbc` IntBand 14/15), else rows 13/14 (IntBand 16/17).
     /// - `z` = a WMO interior group's liquid, fogged with the interior block (rows 18/19): the
     ///   reference gates its fog on the same as the group's geometry.
@@ -671,7 +671,8 @@ pub struct LiquidExt {
     /// interior.
     #[uniform(102)]
     pub path: Vec4,
-    /// `y` = frame count, `z` = scroll flag, `w` = clock enable.
+    /// `x`, `z` = the seconds a magma or slime sheet takes to slide by one repeat across (u) and
+    /// along (v), 0 to stand still; `y` = frame count; `w` = clock enable.
     #[uniform(102)]
     pub anim: Vec4,
     /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).
@@ -970,6 +971,20 @@ mod tests {
         assert_eq!(at(0), shallow, "row 0 is the shallow endpoint verbatim");
     }
 
+    /// 12340's magma material (`0x8a6090`): the sheet times the vertex colour (`psLiquidMagma.bls`),
+    /// slid along both axes, and fogged by the program's own rate (`vsLiquidMagma.bls`) in a building
+    /// too. Water keeps its colours, and the linear fog of its interior arm.
+    #[test]
+    fn magma_multiplies_its_vertex_colour_slides_and_fogs_by_the_rate() {
+        let src = include_str!("shaders/liquid.wgsl");
+        let arm = &src[src.find("if (w.kind.x > 0.5) {").expect("the magma arm")..];
+        let arm = &arm[..arm.find("\n    }").expect("closed")];
+        assert!(arm.contains("let body = in.vcolor.rgb * detail.rgb;"));
+        assert!(arm.contains("apply_fog(body, in.world_position.xyz, in.room_fog), 1.0)"));
+        assert!(src.contains("return uv + vec2<f32>(slide(w.anim.x), slide(w.anim.z));"));
+        assert!(src.contains("if (w.kind.z > 0.5 && w.kind.x < 0.5) {\n        fog_rate = 1.0;"));
+    }
+
     /// A unified TRANS batch's two passes keep their own fogs (`0x7a9380`): the lit pass the scene
     /// fog (`0x7a9656`), the ambient pass the group's (`0x7a96ea`), never black (`0x7a9877` is the
     /// fixed-function fallback). Fogging the sum toward `MOCV.a × fog` sank a dark-MOCV surface to
@@ -1025,5 +1040,30 @@ mod tests {
         let value = &src[at..][..src[at..].find(';').expect("closed")];
         let value: f32 = value.rsplit(' ').next().unwrap().parse().expect("a float");
         assert!(0.5 / 255.0 < value && value <= 1.0 / 255.0, "{value}");
+    }
+
+    /// A model's highlight is emission, which its batch colour doesn't multiply (`0x8201e6`-
+    /// `0x82033f`): a black batch under the mouse shows its texture in the highlight's colour, and a
+    /// lit one's colour goes in ahead of the one clamp. Mod and Mod2x take neither (`0x820229`-
+    /// `0x820237`).
+    #[test]
+    fn a_black_batch_still_shows_the_highlight() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        assert!(src.contains("return tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));"));
+        assert!(
+            !src.contains("wow_m2_unlit(base"),
+            "the unlit texel comes out of the coloured one again, which is 0 on a black batch"
+        );
+        let law = "return clamp(lit_model * c28 + highlight, vec3<f32>(0.0), vec3<f32>(1.0));";
+        let (vertex, fragment) = src.split_at(src.find("fn fragment(").expect("the fragment"));
+        assert!(vertex.contains(law));
+        let at = vertex.find("var c28 = inst_tint;").expect("the colour");
+        let colour = &vertex[at..vertex.find(law).unwrap()];
+        for part in ["if (highlighted) {", "vc.rgb", "m.tint.rgb", "matanim"] {
+            assert!(colour.contains(part), "{part}: {colour}");
+        }
+        assert!(fragment
+            .contains("if (highlighted && !is_wmo) {\n        lit_rgb = m2_tex * in.lit_primary;"));
+        assert!(fragment.contains("rgb = base.rgb * select(1.0, 0.5, is_mod2x);"));
     }
 }

@@ -900,8 +900,8 @@ pub struct TintAnimEntry {
 }
 
 impl TintAnimEntry {
-    /// The tint's delta row, quantized at the display's 1/255 step. An unresolved host reads white,
-    /// the multiplier's identity, so the batch is untinted rather than black.
+    /// The tint's delta row, quantized at the display's 1/255 step. An unresolved host holds the
+    /// seed, the first sequence's opening colour.
     pub(crate) fn delta(&self, now: f32, gseq_now: f64, playing: Option<(usize, f32)>) -> [f32; 4] {
         let rgb = match &self.anim {
             TintLoop::Shared(anim) => anim.sample(now),
@@ -910,7 +910,7 @@ impl TintAnimEntry {
                     seqs.seq(Some(seq))
                         .map(|l| l.sample(l.clock(band_t, gseq_now)))
                 })
-                .unwrap_or([1.0, 1.0, 1.0]),
+                .unwrap_or(self.seed),
         };
         let rgb = benilla_assets::quant255(rgb);
         [
@@ -919,6 +919,57 @@ impl TintAnimEntry {
             rgb[2] - self.seed[2],
             0.0,
         ]
+    }
+}
+
+/// A spell effect batch's tint on its own instance's clock, [`UvLoop::Instance`]'s twin for a lane
+/// that owns its material or its decal: the reference reads the colour in the sequence the model
+/// plays (`0x82b0a6`-`0x82b0c4`), so an effect's Hold and Decay take their own.
+#[derive(Component, Clone)]
+pub struct FxTint {
+    seqs: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+    single: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    host: Entity,
+    /// The file sequence slot it opens in, sampled on its age while the host has no player.
+    opening: Option<usize>,
+    attached_at: f32,
+}
+
+impl FxTint {
+    /// `None` for a batch whose colour never changes: the vertex colours carry it.
+    pub fn new(
+        single: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
+        seqs: Option<&std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+        host: Entity,
+        opening: Option<usize>,
+        attached_at: f32,
+    ) -> Option<Self> {
+        (single.is_some() || seqs.is_some()).then(|| Self {
+            seqs: seqs.cloned(),
+            single: single.cloned(),
+            host,
+            opening,
+            attached_at,
+        })
+    }
+
+    /// The colour it opens with.
+    pub fn opening(&self) -> [f32; 3] {
+        self.at(self.attached_at, None)
+    }
+
+    pub fn sample(&self, now: f32, hosts: &SeqHosts) -> [f32; 3] {
+        self.at(now, host_seq(hosts, Some(self.host)))
+    }
+
+    fn at(&self, now: f32, playing: Option<(usize, f32)>) -> [f32; 3] {
+        let age = now - self.attached_at;
+        let (seq, band_t) = playing.map_or((self.opening, age), |(seq, t)| (Some(seq), t));
+        self.seqs
+            .as_ref()
+            .and_then(|s| s.seq(seq))
+            .or(self.single.as_deref())
+            .map_or([1.0; 3], |l| l.sample(l.clock(band_t, f64::from(age))))
     }
 }
 
@@ -1294,6 +1345,32 @@ mod delta_tests {
             Some(slot),
             "and keeps the first row"
         );
+    }
+
+    /// A placement's tint follows the sequence its host plays, a constant black one included; with
+    /// no host yet it stays at the seed, so an unseen black glow never flashes white.
+    #[test]
+    fn a_per_placement_tint_reads_the_playing_slot_and_waits_at_its_seed() {
+        let held = |c: [f32; 3]| benilla_formats::RgbAnim {
+            period: 0.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, c)],
+        };
+        let seqs =
+            benilla_formats::SeqLoops::new(vec![Some(held([0.0; 3])), Some(held([1.0, 0.0, 0.0]))]);
+        let entry = TintAnimEntry {
+            anim: TintLoop::PerSeq {
+                seqs: std::sync::Arc::new(seqs.expect("two slots")),
+                host: Entity::PLACEHOLDER,
+            },
+            slot: 1,
+            seed: [0.0; 3],
+        };
+        assert_eq!(entry.delta(0.0, 0.0, None), [0.0; 4]);
+        assert_eq!(entry.delta(0.0, 0.0, Some((0, 0.3))), [0.0; 4]);
+        assert_eq!(entry.delta(0.0, 0.0, Some((1, 0.3))), [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

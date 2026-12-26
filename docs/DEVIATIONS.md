@@ -532,7 +532,8 @@ means and records the difference here.
   up or down snaps to that old height first, or lands on the spot.
 - **benilla:** starts the drop from the unit's drawn Z when the path arrives (a created unit's
   from its path's first point), and sets the unit falling until it lands, as the fall start means
-  to.
+  to. The death clips still read the word 12340 has there, without FALLING: a corpse on such a
+  path plays its impact at the end of its first clip, in the air, and no fall loop.
 
 ### Stopping transport: a turn back to the stop from the far leg
 
@@ -729,3 +730,14 @@ means and records the difference here.
   (`0x77f0b0`), which the tab target, the nameplates and the chat bubbles ask, says yes for as long
   as it lives.
 - **benilla:** neither draws it nor counts it as drawn, indoors as outdoors.
+
+### Camera: a flying mount's height marker
+
+- **12340:** Over a rider on a mount that may fly, the camera is raised by the height of the mount
+  model's `$CFM` event (`0x600b42`, added at `0x604796`). The camera's update sets that height to
+  zero every time (`0x600a29`) and reads it again only while the bit that says it was read is clear
+  (`0x600b1f`), which it is after the camera's target is set anew (`0x606948`). So it holds for one
+  update each time. The camera's height eases towards it for that long, and rises by about 0.01 yd
+  for two frames, about twice a second while the unit moves.
+- **benilla:** leaves the raise out, so the camera stays at the height it has in 12340 between those
+  frames.

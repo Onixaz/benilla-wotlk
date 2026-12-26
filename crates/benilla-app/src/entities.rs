@@ -625,7 +625,7 @@ pub(crate) struct NoBlobShadow;
 
 /// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is given no
 /// liquid row's flags (`0x7a1c44`): its template's `type_flags` had `0x400000` as it was created
-/// (`0x743853`). It still finds the liquid itself.
+/// (`0x743853`). It still finds the liquid itself, but no step of it splashes and it leaves no foam.
 #[derive(Component)]
 pub(crate) struct NoLiquidFlags;
 
@@ -1155,13 +1155,18 @@ impl Plugin for EntitiesPlugin {
                     (attach_missile_models, attach_ground_fx_models).chain(),
                     spell_fx::tend_world_plants,
                 ),
-                // After attach, so a tint clone's first drawn frame is on its own clock.
-                spell_fx::tick_fx_tint,
                 // Event keyframes and completion callbacks, after attach so a just-spawned
                 // instance's first window `[0, cur]` fires this frame.
                 // The scene's time advance runs a model's keys (`0x830fb0` at `0x8323bf`), then its
                 // sequence's completion (`0x82e790` at `0x8323dc`).
-                (spell_fx::fire_fx_anim_events, spell_fx::advance_fx_anim).chain(),
+                // Then the tints, after attach too, so a clone's first drawn frame is on its own clock
+                // and a sequence's first frame has its own colour.
+                (
+                    spell_fx::fire_fx_anim_events,
+                    spell_fx::advance_fx_anim,
+                    spell_fx::tick_fx_tint,
+                )
+                    .chain(),
                 // A gear change re-dresses the standing visual in place, every attachment left
                 // alone as in the reference; a new corpse arms its Dead or Drowned pose.
                 (attach::redress_player_looks, corpse::pose_corpses),
@@ -2023,6 +2028,10 @@ mod world_unit_tests {
         let mut app = App::new();
         let plain = app.world_mut().spawn(net(EntityKind::Unit, 1.25)).id();
         let chest = app.world_mut().spawn(net(EntityKind::GameObject, 1.0)).id();
+        let unflagged = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), NoLiquidFlags))
+            .id();
         let me = app
             .world_mut()
             .spawn((
@@ -2056,6 +2065,11 @@ mod world_unit_tests {
                 .wades,
             "…but a chest standing in a lake makes no ripple"
         );
+        // The shadow maps tell a creature from an object by this field, indoors as out.
+        let unflagged = w
+            .get::<benilla_world::world_unit::WorldUnit>(unflagged)
+            .expect("a unit without the liquid's flags is a body all the same");
+        assert!(unflagged.wades && unflagged.character_light, "and a unit");
 
         let mine = w
             .get::<benilla_world::world_unit::WorldUnit>(me)

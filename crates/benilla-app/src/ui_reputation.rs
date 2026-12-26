@@ -402,9 +402,7 @@ fn with_parts<R>(
 
 /// The player's reaction refresh re-asking every questgiver's status (`0x71f94b`).
 fn reask_quest_status(world: &mut World) {
-    if let Some(mut quest) = world.get_resource_mut::<crate::ui_quest::QuestStatuses>() {
-        quest.bump_reask();
-    }
+    crate::quest_markers::sweep(world);
 }
 
 /// The bindings' access over the lent `World`: the list and the store straight off the `World`,

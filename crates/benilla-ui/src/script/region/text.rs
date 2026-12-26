@@ -1,7 +1,7 @@
 //! The FontString-only methods: the string, its measured width, justification, non-space wrap and
 //! text height. The font block it shares with EditBox comes from [`crate::script::font_block`].
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::justify;
 
@@ -295,16 +295,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
 
     // SetNonSpaceWrap/CanNonSpaceWrap, FontString only: the getter (`0x48e010`) answers 1 or nil,
-    // nil from the constructor's `0x212` (`0x48530d`) or the font's bit until set, and a call with
-    // no argument enables.
+    // nil from the constructor's `0x212` (`0x48530d`) or the font's bit until set. The setter's
+    // argument is `0x815500`'s with default 1 (`0x48e530`), so a call with none enables.
     m.set(
         "SetNonSpaceWrap",
-        lua.create_function(|lua, (this, enable): (Table, Value)| {
-            let on = match &enable {
-                Value::Nil => true,
-                Value::Boolean(b) => *b,
-                _ => true,
-            };
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
+            let on = crate::script::binding_abi::bool_or_default(args.front(), true);
             let rh = region_handle_of(lua, &this)?;
             let mut model = crate::script::model_mut_of(lua);
             model.region_data.entry(rh).or_default().non_space_wrap = Some(on);

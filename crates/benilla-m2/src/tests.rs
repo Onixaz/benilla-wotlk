@@ -273,6 +273,32 @@ fn tracks_264_reads_the_parse_bands() {
     ));
 }
 
+/// A sequence without RGB keys, and a colour that no sequence keys, are black (`0x82b158`), not
+/// white; the alpha beside them stays 1. A cubic track, which is left unread, stays without keys.
+#[test]
+fn a_colour_without_keys_is_black() {
+    let mut m = empty();
+    m.array(
+        h::SEQUENCES,
+        2,
+        &[sequence(0, 100, IN_FILE), sequence(159, 50, IN_FILE)].concat(),
+    );
+    let keyed = m.track(1, 0xffff, &[&[(0, floats(&[1.0, 0.5, 0.25]))], &[]]);
+    let bare = m.track(1, 0xffff, &[&[], &[]]);
+    let cubic = m.track(2, 0xffff, &[&[], &[]]);
+    let alpha = m.track(1, 0xffff, &[&[(0, 0x7fffu16.to_le_bytes().to_vec())], &[]]);
+    let rec = [&keyed, &alpha, &bare, &alpha, &cubic, &alpha];
+    m.array(h::COLORS, 3, &rec.map(|t| t.as_slice()).concat());
+    let model = parse(&m).unwrap();
+    let rgb = &model.color_rgb_tracks;
+    let at = |s: usize| rgb[0].keys[rgb[0].ranges[s].0 as usize].1;
+    assert_eq!((at(0), at(1)), ([1.0, 0.5, 0.25], [0.0; 3]));
+    assert_eq!(rgb[1].keys, vec![(0, [0.0; 3])]);
+    assert!(rgb[2].keys.is_empty());
+    let alpha = &model.color_alpha_tracks[0];
+    assert!((alpha.keys[alpha.ranges[1].0 as usize].1 - 1.0).abs() < 1e-4);
+}
+
 /// `TanarisTrollGate.m2` swaps its intact and burnt gates with ±1 keys: both fixed16 records,
 /// the M2Color alpha and the M2TextureWeight, decode signed.
 #[test]

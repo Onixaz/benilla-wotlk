@@ -437,6 +437,14 @@ impl ChannelState {
             .map(|s| s.leave_asked)
     }
 
+    /// Whether a chat window's saved list keeps `name`: a custom channel's while a record we have not
+    /// asked to leave holds it (`0x4fda7d`-`0x4fda94`), a zone channel's Shortcut always.
+    pub(crate) fn saves_window_name(&self, name: &str) -> bool {
+        let shortcut =
+            |row: &benilla_formats::ChatChannelRow| row.shortcut.eq_ignore_ascii_case(name);
+        self.leave_asked(name) == Some(false) || self.channels.rows().iter().any(shortcut)
+    }
+
     /// The state of the slot holding `name`; `None` is the reference's no-record leg.
     pub(crate) fn slot_state(&self, name: &str) -> Option<SlotState> {
         self.number_of(name)

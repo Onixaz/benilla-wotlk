@@ -40,6 +40,31 @@ fn wolf() -> UnitState {
     }
 }
 
+/// The builder's bar is at the health field, not at the copy predicted off the combat log
+/// (`0x621341`).
+#[test]
+fn the_plates_bar_is_built_at_the_health_field() {
+    let mut s = script();
+    seed_level_strings(&mut s);
+    s.set_screen_size(800.0, 600.0);
+    let predicted = UnitState {
+        field_health: Some(42),
+        ..wolf()
+    };
+    s.set_unit("target", Some(predicted));
+    s.run(
+        r#"
+        local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
+        local tt = CreateFrame("GameTooltip", "TT")
+        local bar = CreateFrame("StatusBar", "TTStatusBar", tt)
+        tt:SetOwner(a, "ANCHOR_RIGHT")
+        assert(tt:SetUnit("target") == 1)
+        assert(bar:GetValue() == 42, "got " .. bar:GetValue())
+    "#,
+    )
+    .unwrap();
+}
+
 /// A creature: gold name, subtitle, the CLASS_TYPE level line, red Skinnable.
 #[test]
 fn creature_line_law() {
