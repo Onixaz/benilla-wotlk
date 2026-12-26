@@ -14,7 +14,6 @@ use crate::names::NameCache;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore, SelfGuid};
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
-use crate::ui_quest::QuestStatuses;
 use crate::ui_script::live::{UiEvents, UniqueSignals};
 
 /// The frame's unique signals (`0x615020`), absent in a bare app.
@@ -862,9 +861,7 @@ fn list_end(world: &mut World, tail: ListTail) {
         .slots
         .saturating_sub(group.party_slots().count() as u32);
     if flipped && me_held {
-        if let Some(mut quest) = world.get_resource_mut::<QuestStatuses>() {
-            quest.bump_reask();
-        }
+        crate::quest_markers::ask_all(world);
     }
     let old_leader = tail.before.leader;
     // The join edge (`0x6d918a`): nothing held before and a member seated, or a first raid.
@@ -2192,7 +2189,6 @@ mod tests {
         let mut world = handler_world();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
-        world.init_resource::<QuestStatuses>();
         world.insert_resource(SelfGuid(Some(ME)));
         world.init_resource::<Time<Real>>();
         world.insert_non_send_resource(UniqueSignals::default());
@@ -2446,16 +2442,19 @@ mod tests {
     /// with our object held, not on every list.
     #[test]
     fn the_quest_givers_are_reasked_only_when_the_raid_roster_flips() {
-        let (mut world, _rx) = list_world();
+        let (mut world, rx) = list_world();
         let me = world.spawn_empty().id();
         world.resource_mut::<GuidIndex>().0.insert(ME, me);
         let party = |t| group_list(t, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
-        let mut epochs = Vec::new();
+        let mut asks = Vec::new();
         for ev in [party(0), party(0), party(1), party(1), party(0)] {
             handle(&mut world, run_list, ev);
-            epochs.push(world.resource::<QuestStatuses>().reask_epoch());
+            let asked = rx
+                .try_iter()
+                .filter(|c| matches!(c, ClientCommand::QuestgiverStatusMultipleQuery));
+            asks.push(asked.count());
         }
-        assert_eq!(epochs, [0, 0, 1, 1, 2]);
+        assert_eq!(asks, [0, 0, 1, 0, 1]);
     }
 
     /// `0x572f90`: the clear drops a held roster with its line and `RAID_ROSTER_UPDATE`, then

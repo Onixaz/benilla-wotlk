@@ -24,8 +24,10 @@ fn world() -> (
         f:RegisterEvent("CHAT_MSG_ADDON")
         f:RegisterEvent("CHAT_MSG_SYSTEM")
         f:RegisterEvent("CHAT_MSG_MONSTER_SAY")
-        f:SetScript("OnEvent", function(_, e, a1, a2, a3, a4)
+        Targets = {}
+        f:SetScript("OnEvent", function(_, e, a1, a2, a3, a4, a5)
             Seen[#Seen + 1] = e .. ":" .. tostring(a1) .. ":" .. tostring(a4)
+            Targets[#Targets + 1] = tostring(a5)
         end)
     "#,
     )
@@ -309,6 +311,12 @@ fn a_monster_line_holds_only_on_an_unnamed_player_or_pet_receiver() {
         .insert_player(ANN, "Ann".into(), None);
     super::feed::land_cached(&mut world);
     assert_eq!(seen(&world)[2], "CHAT_MSG_MONSTER_SAY:Ann, die!:");
+    // `arg5` is the receiver's name, the packet's or its record's (`0x509f33`), empty with none.
+    let targets = world
+        .non_send_resource::<UiScript>()
+        .eval::<Vec<String>>("return Targets")
+        .unwrap();
+    assert_eq!(targets, ["Kobold", "", "Ann"]);
     assert_eq!(world.resource::<super::ChatLog>().pending_len(), 0);
 }
 

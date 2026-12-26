@@ -27,6 +27,7 @@
 mod query;
 
 use query::query_statuses;
+pub(crate) use query::{ask_all, refresh, sweep};
 
 use std::collections::HashMap;
 
