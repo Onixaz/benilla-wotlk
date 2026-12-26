@@ -391,7 +391,7 @@ pub const NEARCLIP_DEFAULT: f32 = 0.2;
 pub const CAM_FOVY: f32 = REFERENCE_CAMERA_FOV * 0.6;
 
 /// The game camera's fov in radians, π/2 (`0x606b30`); the projection uses 0.6 of it vertically.
-const REFERENCE_CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_2;
+pub(crate) const REFERENCE_CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_2;
 
 /// The world camera's lens and pose made current within `Update`, for every viewer authority there
 /// ([`crate::camera_step::set_world_camera`]): the scene's animate, in

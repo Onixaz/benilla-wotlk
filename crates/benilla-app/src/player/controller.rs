@@ -1352,15 +1352,25 @@ pub(super) fn seat(
     distance: Res<benilla_world::view::ViewDistance>,
     mut rig: ResMut<CameraControl>,
     collide: benilla_world::collision::WorldCollision,
+    facets: Option<Res<benilla_world::terrain_stream::FacetMap>>,
     followed: view_subject::FollowedUnit,
-    mut cameras: Query<(&mut Transform, &mut FlyCam), With<Camera>>,
+    mut cameras: Query<(&mut Transform, &mut FlyCam, &Projection), With<Camera>>,
 ) {
     let Some(s) = pending.0.take() else {
         return;
     };
-    let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
+    let Ok((mut cam_t, mut cam, projection)) = cameras.single_mut() else {
         return;
     };
+    let aspect = match projection {
+        Projection::Perspective(p) => p.aspect_ratio,
+        _ => 1.0,
+    };
+    let lens = benilla_world::collision::CameraLens::new(
+        facets.as_deref().map(|map| map as _),
+        aspect,
+        distance.nearclip,
+    );
     let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
     camera::seat_on_subject(
         s.dt,
@@ -1373,6 +1383,7 @@ pub(super) fn seat(
         &mut cam,
         &mut cam_t,
         &collide,
+        &lens,
         &camera::FollowInput {
             cfg: seat_follow_config(&follow_cfg, &view),
             face_yaw: s.face_yaw,
