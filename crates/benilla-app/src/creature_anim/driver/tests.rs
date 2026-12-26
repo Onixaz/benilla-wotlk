@@ -8570,7 +8570,7 @@ fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
 }
 
 /// A change of our own sheath byte applies only over the state it changed from (`0x737ae9`), so the
-/// server's echo of an older ask does not undo a newer one; another unit takes every change.
+/// server's echo of an older ask does not undo a newer third state; another unit takes every change.
 #[test]
 fn an_echo_of_an_older_sheath_ask_leaves_our_newer_one_alone() {
     let store = |sheath: u32| {

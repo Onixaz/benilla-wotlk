@@ -1250,7 +1250,7 @@ fn drive_unit(
     let sheath_byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
     // The unit is built on the byte (`0x73fa02`); a later change goes through the setter with
     // no-send 1 (`0x737b05`), for our own unit only while it holds the byte's old state
-    // (`0x737ae9`): the echo of an older ask leaves a newer one alone.
+    // (`0x737ae9`): the echo of an older ask leaves a newer third state alone.
     let cur = drv.sheath_cur.unwrap_or(0);
     if drv.sheath_cur.is_none() {
         drv.commit_sheath(sheath_byte);
