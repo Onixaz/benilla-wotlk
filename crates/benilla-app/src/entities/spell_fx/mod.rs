@@ -32,10 +32,10 @@ use benilla_world::vis_chain::VisChainOnly;
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 #[cfg(test)]
 pub(super) use lifecycle::tests as lifecycle_tests;
-pub(super) use lifecycle::{advance_fx_anim, burst_decay};
+pub(super) use lifecycle::{advance_fx_anim, burst_decay, ANIM_HOLD};
 use lifecycle::{
     clamped_ms, clip_start, decay_span, inv_speed, scaled_ms, scene_ms, FxAnimLife, FxClipStart,
-    FxDecay, FxRelive, ANIM_HOLD,
+    FxDecay, FxRelive,
 };
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then

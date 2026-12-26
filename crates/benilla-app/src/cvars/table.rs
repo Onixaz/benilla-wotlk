@@ -715,11 +715,12 @@ pub(crate) const REGISTERED: &[Registered] = &[
          fallback row a modern GPU reaches (693 on the reference install's `Logs/gx.log`, index 4) \
          on a multi-core CPU gives 777",
     ),
-    // `nearclip` (flags 1). The camera re-reads the record every frame: stamps `[cam+0x38]` from it
-    // through the handle that the reference caches, overwriting the ctor's 1/9 (`0x3de38e39`);
-    // `benilla_world::camera_step::set_world_camera` is that. The callback's derived global has no reader.
+    // `nearclip` (`0x78e53f`, flags 1). The camera re-reads the record every frame: stamps
+    // `[cam+0x38]` from it through the handle that the reference caches, overwriting the ctor's 1/9
+    // (`0x3de38e39`); `benilla_world::camera_step::set_world_camera` is that. The callback's derived
+    // global has no reader.
     // pfUI's `hdgraphic` writes 0.06..0.30, inside `[0.01, 0.33]`.
-    same("nearclip", "0.1"),
+    same("nearclip", "0.2"),
     // `horizonFarclipScale` (`0x78e400`, "4.0", callback `0x78d7c0`): the horizon's reach as a
     // multiple of the far clip, clamped to [3, 6]; the knob is `ViewDistance::set_horizon_scale`.
     same("horizonFarclipScale", "4.0"),

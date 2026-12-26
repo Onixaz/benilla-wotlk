@@ -62,6 +62,7 @@ pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use water::{LineCrossings, SplashLine};
 pub(crate) use zone::clear_for_new_world;
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;

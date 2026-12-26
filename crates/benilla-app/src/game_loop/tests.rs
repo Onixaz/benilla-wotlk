@@ -608,6 +608,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::death::", "Render/World"),
     ("benilla_app::footprints::", "Render/World"),
     ("benilla_app::footstep_spray::", "Render/World"),
+    ("benilla_app::unit_liquid::", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
     // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
     // time advance (`0x73b140` at `0x73b4f7`), the time advance's key walk (`0x81c9c0` at

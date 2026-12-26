@@ -18,13 +18,13 @@
 //!
 //! The handler's gates, in order; there is no hover, stealth, ghost, CVar or distance gate:
 //!
-//! 1. In liquid more than 2.0 yd over the feet: silent, not the land kit.
+//! 1. In a liquid of any kind more than 2.0 yd over the feet: silent, not the land kit.
 //! 2. Size class outside `0..=4` (unsigned, so a -1 lands here): silent.
 //! 3. No terrain, no lookup row or a kit of 0: silent.
 //!
-//! Deviation: the water column is chosen on liquid above the feet (`depth > 0`, the footstep
-//! splash's test), because the reference's test, the flag saying liquid was found at the unit's
-//! sampled position (`[node+0x90] & 0x20`), has no depth and splashes a body on a lake's shore.
+//! The water column is for a body in any liquid that counts for its unit (`0x7466b0`,
+//! [`crate::unit_liquid`]), magma and slime too, with no depth of its own: in a room a pool close
+//! under the floor is enough.
 //!
 //! The play: bus 0, uncapped, at the unit's feet with no lift, not the capped footstep bus. Its
 //! `1.0` multiplies the kit's `SoundEntries.Volume`, and its `-1` is a file-variation index. Every
@@ -32,12 +32,12 @@
 
 use bevy::prelude::*;
 
-use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::{DeathThudCatalog, FootstepCatalog};
 
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::Creatures;
 use crate::net::NetEntity;
+use crate::unit_liquid::UnitLiquids;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
@@ -110,6 +110,7 @@ fn death_thud_sounds(
     // The terrain catalog; `sound_class_of` is the `TerrainType.SoundID` step.
     footsteps: Option<Res<Footsteps>>,
     creatures: Option<Res<Creatures>>,
+    liquids: UnitLiquids,
     world: WorldPoint,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -141,11 +142,7 @@ fn death_thud_sounds(
         // Gate 1's input, on the unit's own room claim, so a corpse on an indoor floor under an
         // ADT lake is not in water.
         let who = Subject::Unit(ev.entity);
-        let wow = bevy_to_wow(transform.translation());
-        let depth = world
-            .water_surface_at(who, wow)
-            .map(|s| s - wow[2])
-            .filter(|d| *d > 0.0);
+        let depth = liquids.depth(&world, ev.entity);
         let (thuds, steps) = (&thuds.0, &footsteps.0);
         let Some(kit) = thud_kit(&world, thuds, steps, size_class, who, transform, depth) else {
             continue;
@@ -199,6 +196,7 @@ mod tests {
 
         // Wading, up to and including 2.0 yd over the feet, takes the water column.
         assert_eq!(pick(4, 5, Some(0.1)), Some(1269), "a splash, not a thud");
+        assert_eq!(pick(4, 5, Some(-0.5)), Some(1269), "a pool under the floor");
         assert_eq!(
             pick(4, 5, Some(DROWNED_DEPTH)),
             Some(1269),
@@ -281,6 +279,58 @@ mod tests {
             };
             let kit = world.run_system_once(thud).unwrap();
             assert_eq!(kit, answers.then_some(926), "{parts:?}");
+        }
+    }
+
+    /// A body's fall on wood, through the system: the water kit in every kind of liquid, the land
+    /// one over it, and nothing where it sank.
+    #[test]
+    fn a_body_falls_with_the_sound_of_the_liquid_it_lies_in() {
+        use benilla_formats::LiquidKind::*;
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        // Medium on wood: its land and water kits.
+        const LAND: u32 = 916;
+        const WATER: u32 = 1267;
+        for kind in [Still, Slime, Magma] {
+            for (surface, want) in [
+                (1.0, [false, true]),
+                (-1.0, [true, false]),
+                (3.0, [false; 2]),
+            ] {
+                let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+                let thuds = benilla_formats::load_death_thud_catalog(&mut chain).expect("thuds");
+                let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footsteps");
+                let creatures =
+                    benilla_formats::load_creature_catalog(&mut chain).expect("creatures");
+                let (mut world, unit, _) = super::super::footsteps::tests::on_deck(4, 1);
+                benilla_world::world_point::lay_liquid_for_tests(&mut world, kind, surface);
+                super::super::deviceless_rig(&mut world, chain);
+                world.insert_resource(DeathThuds(thuds));
+                world.insert_resource(Footsteps(steps));
+                world.insert_resource(Creatures::from_catalog(creatures));
+                world.init_resource::<Messages<AnimSoundEvent>>();
+                world.entity_mut(unit).insert(NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: Some(49),
+                    scale: 1.0,
+                });
+                world.write_message(AnimSoundEvent {
+                    entity: unit,
+                    ident: *b"$DTH",
+                    data: 0,
+                    anim_id: 1,
+                    pos: None,
+                    effect: None,
+                });
+                world.run_system_once(death_thud_sounds).unwrap();
+                let kits = world.resource::<SoundKits>();
+                assert_eq!(
+                    [LAND, WATER].map(|kit| kits.opened(kit)),
+                    want,
+                    "{kind:?} at {surface}"
+                );
+            }
         }
     }
 
