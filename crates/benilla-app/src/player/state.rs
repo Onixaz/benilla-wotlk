@@ -363,7 +363,7 @@ pub(crate) struct Player {
     /// facing change can carry it as a move.
     pub(super) last_pos: [f32; 3],
     /// A stand state committed locally, sent or from `SMSG_STANDSTATE_UPDATE`, whose echo into
-    /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1d68]`.
+    /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1920]`.
     pub(super) stand_pending: Option<u8>,
     /// Holding the body still, gravity off, after a teleport, summon or login until the
     /// destination's colliders stream in. Released by the terrain streamer on residency or at
@@ -749,9 +749,15 @@ impl Player {
     }
 
     /// The stand state this client has committed: its local prediction until the server's echo
-    /// of `UNIT_FIELD_BYTES_1` lands, then that byte (`[player+0x1d68]`).
+    /// of `UNIT_FIELD_BYTES_1` lands, then that byte (`[player+0x1920]`).
     pub(crate) fn committed_stand_state(&self, echoed: u8) -> u8 {
         self.stand_pending.unwrap_or(echoed)
+    }
+
+    /// Commit `state` ahead of the server's echo.
+    #[cfg(test)]
+    pub(crate) fn commit_stand_for_tests(&mut self, state: u8) {
+        self.stand_pending = Some(state);
     }
 
     /// End the settle hold, called by its one release ([`super::PostSnapRelease`]): `resident` is

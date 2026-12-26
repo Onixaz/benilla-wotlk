@@ -325,7 +325,7 @@ fn set_stand_now(
 
 /// The stand state's local apply, as the reference's, reached from the stand-state setter after its
 /// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
-/// (`[player+0x1d68]`) and owes [`changed_tail`]; any call stows a drawn weapon for a state but 0
+/// (`[player+0x1920]`) and owes [`changed_tail`]; any call stows a drawn weapon for a state but 0
 /// or 2 (`0x73f0ba`). Returns whether the state changed, the compare that gates the tail
 /// (`0x6e2b50`).
 fn apply_locally(
