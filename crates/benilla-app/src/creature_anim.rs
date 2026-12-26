@@ -1705,6 +1705,17 @@ pub(crate) struct LoadSeat {
 }
 
 impl AnimDriver {
+    #[cfg(test)]
+    pub(crate) fn arm_mut(&mut self) -> &mut driver::play::BaseArm {
+        &mut self.arm
+    }
+
+    /// The last ride loop leaves its vehicle's base, where a seat's anim plays that no passenger waits on: it
+    /// goes with it (`0x75789c`, `0x7578ba`).
+    pub(crate) fn let_seat_anim_go(&mut self) {
+        self.arm.let_seat_go();
+    }
+
     /// The torso anim, the key bone's else bone 0's, under half played and dying on a dead unit
     /// (`0x73e484`), and as the falling replay's id (`0x73e513`).
     fn swap_replay(

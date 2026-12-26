@@ -2241,6 +2241,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
             let e = ent.id();
             ent.world_scope(|world| crate::vehicle::vehicle_disabled(world, guid, e));
         }
+        let e = ent.id();
+        ent.world_scope(|world| crate::vehicle::passenger_disabled(world, e));
     }
     ent.remove::<Guid>();
     // The movement disable (`0x6ec390` at `0x735198`) deletes the spline and frees the move queue.
@@ -3033,6 +3035,18 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         merged.keep_type_handlers();
     }
     stamp_repicks(sc, guid, merged.repicks);
+    // A body's or a mount's new model (`0x73e54a`, `0x73d6f3`), in the update's turn among the seats' plays.
+    for mount in [false, true] {
+        if let Some(&e) = sc
+            .index
+            .0
+            .get(&guid)
+            .filter(|_| merged.model_swaps[usize::from(mount)])
+        {
+            sc.commands
+                .queue(move |world: &mut World| crate::vehicle::model_swapped(world, e, mount));
+        }
+    }
     // The entry watch (`0x707960`), the count watch (`0x707720`), the charges watch (`0x707880`), then the enchant watch (`0x708bd0`), each its own handler in field order.
     if let Some(old) = merged.item_entry {
         item_entry_watch(sc, guid, old);
@@ -4249,6 +4263,15 @@ fn merge_into(
             && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
             && (e.old ^ e.new) & UNIT_FLAG_TAXI_FLIGHT != 0
             && e.new & UNIT_FLAG_TAXI_FLIGHT == 0;
+        for (mount, field) in [
+            benilla_protocol::field::FIELD_UNIT_DISPLAYID,
+            benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            merged.model_swaps[mount] |= e.unit_field(field) && e.new != 0;
+        }
         merged.display_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_DISPLAYID);
         merged.level_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL);
         merged.inebriation_moved |= own
@@ -4505,6 +4528,8 @@ struct Merged {
     stun_moved: bool,
     /// Our own `UNIT_FIELD_FLAGS_2` `(old, new)` when it moved (`0x73c5d0`).
     flags2: Option<(u32, u32)>,
+    /// The unit's `UNIT_FIELD_DISPLAYID` moved to a display, and its `UNIT_FIELD_MOUNTDISPLAYID`.
+    model_swaps: [bool; 2],
     /// Our own `UNIT_FIELD_DISPLAYID` moved (`0x716860`).
     display_moved: bool,
     /// Our own `UNIT_FIELD_LEVEL` moved (`0x72e40c` -> `0x6d66e0`).
