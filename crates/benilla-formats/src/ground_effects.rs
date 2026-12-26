@@ -689,6 +689,7 @@ mod tests {
             base_texture: None,
             layer_textures: vec![String::new(); layers.len()],
             layer_effect_ids: layers.to_vec(),
+            layer_flags: Vec::new(),
             env_base: false,
             alpha_map: None,
             shadow: None,

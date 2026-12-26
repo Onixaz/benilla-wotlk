@@ -359,8 +359,12 @@ pub(crate) fn simulate_ribbons(
         let head = owner.and_then(|o| transforms.get(o).ok()).map(|owner_gt| {
             let node = owner_gt.transform_point(*local_offset);
             // The cross-section axis is the live bone's local +Y: the reference captures the basis
-            // each frame, and the strip spans `±heightAbove/Below` along that row alone.
-            let axis = (owner_gt.rotation() * wow_to_bevy([0.0, 1.0, 0.0])).normalize_or(Vec3::Y);
+            // each frame, and the strip spans `±heightAbove/Below` along that row alone, as long as the
+            // scales of the model and its bones make it (`0x97fa98`-`0x97faba`; below
+            // `0x97f777`-`0x97f799`, above `0x97f827`-`0x97f83d`).
+            let axis = owner_gt
+                .affine()
+                .transform_vector3(wow_to_bevy([0.0, 1.0, 0.0]));
             (node, axis)
         });
         if head.is_none() && (owner_loss != Some(&OwnerLoss::Drain) || edges.is_empty()) {
@@ -570,7 +574,9 @@ pub(crate) fn simulate_ribbons(
         // After the animate, so publish directly; trail entities sit at the world root.
         *entity_global = GlobalTransform::from(*entity_tf);
         // Each consecutive pair is one quad `[b₀, b₁, t₁, t₀]`, which the lane's `[0,1,2, 0,2,3]`
-        // splits into the strip's triangles `(t₀, b₀, t₁)` and `(b₀, b₁, t₁)`.
+        // splits into the strip's triangles `(t₀, b₀, t₁)` and `(b₀, b₁, t₁)`. The texture's first row
+        // is at the vertex below the node (`0x97f700` -> `0x97fef0`, `0x980289`), its last at the one
+        // above (`0x9802b2`); the older edges alike (`0x9804c6`, `0x9804db`).
         let mut pairs: Vec<(Vec3, Vec3, f32, [f32; 4])> = Vec::with_capacity(edges.len() + 1);
         pairs.push(match head {
             Some((node, axis)) => (node + axis * h_above, node - axis * h_below, 0.0, rgba),
@@ -598,10 +604,10 @@ pub(crate) fn simulate_ribbons(
             }
             let (ua0, ua1) = (u0 + (u1 - u0) * a0, u0 + (u1 - u0) * a1);
             for (pos, uv, color) in [
-                (b0, [ua0, v1], c0),
-                (b1, [ua1, v1], c1),
-                (t1, [ua1, v0], c1),
-                (t0, [ua0, v0], c0),
+                (b0, [ua0, v0], c0),
+                (b1, [ua1, v0], c1),
+                (t1, [ua1, v1], c1),
+                (t0, [ua0, v1], c0),
             ] {
                 quads.verts.push(EffectVertex {
                     pos: pos.to_array(),
@@ -847,3 +853,7 @@ mod link_tests;
 #[cfg(test)]
 #[path = "ribbons_alpha_tests.rs"]
 mod alpha_tests;
+
+#[cfg(test)]
+#[path = "ribbons_strip_tests.rs"]
+mod strip_tests;
