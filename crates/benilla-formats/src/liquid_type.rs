@@ -28,11 +28,16 @@ const TEXTURES: std::ops::RangeInclusive<usize> = 15..=20;
 const DEPTH_TABLE: usize = 41;
 /// `Texture[1]`: the depth texture the water material binds on stage 0 (`0x8a5590`).
 const DEPTH_TEXTURE: usize = 16;
-/// `Float[0]` and `Float[1]`: the sheet's texture-coordinate scale and rotation (`0x8a5590`).
+/// `Float[0]` and `Float[1]`: a water material's texture-coordinate scale and rotation (`0x8a5590`),
+/// the magma material's slide across and along (`0x8a6090`).
 const SHEET_SCALE: usize = 23;
 const SHEET_ROTATION: usize = 24;
 /// `Float[2]`: the depth texture's V scale (`0x8a5590`).
 const DEPTH_V_SCALE: usize = 25;
+
+/// The `LiquidMaterial` id 12340 draws with its magma material (`0x8a2051`-`0x8a2071`): lava and
+/// slime.
+const MAGMA_MATERIAL: u32 = 2;
 
 /// `LiquidType.Flags` bit: the loop is not played while the player is inside (`0x4d2390`).
 const FLAG_NO_SOUND_INSIDE: u32 = 0x80;
@@ -161,6 +166,10 @@ pub struct LiquidTypeRow {
     /// `Float[2]`, the factor on the depth texture's V (its texture matrix is identity but for
     /// `b1`, `0x8a5590`); 1 for every water type but Orange Slime (181, 8.5).
     pub depth_v_scale: f32,
+    /// `Float[0]` and `Float[1]` under the magma material: how many repeats a second the sheet slides
+    /// across (u) and along (v) (`0x8a620e`-`0x8a6229`). Zero under any other material, whose floats
+    /// mean something else.
+    pub slide_rates: [f32; 2],
 }
 
 /// Every `LiquidType` row, by id.
@@ -286,6 +295,11 @@ pub fn load_liquid_types(chain: &Chain) -> Result<LiquidTypes> {
                 sheet_scale: f32_bits(r, SHEET_SCALE).unwrap_or(1.0),
                 sheet_rotation: f32_bits(r, SHEET_ROTATION).unwrap_or(0.0) * 57.295_78,
                 depth_v_scale: f32_bits(r, DEPTH_V_SCALE).unwrap_or(1.0),
+                slide_rates: if u32_at(r, MATERIAL_ID) == Some(MAGMA_MATERIAL) {
+                    [SHEET_SCALE, SHEET_ROTATION].map(|c| f32_bits(r, c).unwrap_or(0.0))
+                } else {
+                    [0.0; 2]
+                },
             },
         );
     }
@@ -305,6 +319,38 @@ mod tests {
         assert_eq!(DepthRamp::River.v(43), 1.0);
         assert!((DepthRamp::Ocean.v(51) - 0.2).abs() < 1e-6);
         assert_eq!(DepthRamp::Ocean.v(255), 1.0);
+    }
+
+    /// Every shipped lava and slime slides, and no water: most across once in 40 s, a building's
+    /// (19, 20) and two instances' lava (121, 141) along once in 10 s. All of them store texture
+    /// coordinates (vertex format 1), and a building's water does not.
+    #[test]
+    fn lava_and_slime_slide_and_water_does_not() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        let types = load_liquid_types(&chain).expect("load LiquidType");
+        let mut sliding = Vec::new();
+        for (id, row) in types.iter() {
+            let slides = row.slide_rates != [0.0; 2];
+            assert_eq!(slides, types.kind(id).unwrap().is_fullbright(), "{id}");
+            if slides {
+                assert_eq!(row.vertex_format, Some(VertexFormat::HeightUv), "{id}");
+                sliding.push((id, row.slide_rates));
+            }
+        }
+        sliding.sort_unstable_by_key(|&(id, _)| id);
+        let across = |id| (id, [0.025, 0.0]);
+        let along = |id| (id, [0.0, 0.1]);
+        let mut want: Vec<_> = [3, 4, 7, 8, 11, 12, 15].map(across).to_vec();
+        want.extend([along(19), along(20), across(21), along(121), along(141)]);
+        assert_eq!(sliding, want);
+        for id in [13, 14, 17] {
+            assert_eq!(
+                types.get(id).unwrap().vertex_format,
+                Some(VertexFormat::HeightDepth),
+                "{id}"
+            );
+        }
     }
 
     #[test]

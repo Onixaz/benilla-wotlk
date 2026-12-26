@@ -660,7 +660,7 @@ pub struct LiquidExt {
     #[sampler(101, visibility(fragment))]
     pub frames: Handle<Image>,
     /// Which lanes of the shared light this surface reads:
-    /// - `x` = fullbright (magma, slime): the sheet is the opaque body.
+    /// - `x` = fullbright (magma, slime): the sheet times the vertex colour is the opaque body.
     /// - `y` = ocean: rows 15/16 (`Light.dbc` IntBand 14/15), else rows 13/14 (IntBand 16/17).
     /// - `z` = a WMO interior group's liquid, fogged with the interior block (rows 18/19): the
     ///   reference gates its fog on the same as the group's geometry.
@@ -671,7 +671,8 @@ pub struct LiquidExt {
     /// interior.
     #[uniform(102)]
     pub path: Vec4,
-    /// `y` = frame count, `z` = scroll flag, `w` = clock enable.
+    /// `x`, `z` = the seconds a magma or slime sheet takes to slide by one repeat across (u) and
+    /// along (v), 0 to stand still; `y` = frame count; `w` = clock enable.
     #[uniform(102)]
     pub anim: Vec4,
     /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).
@@ -968,6 +969,20 @@ mod tests {
         );
         // The tail and the shortfall are deep-end only.
         assert_eq!(at(0), shallow, "row 0 is the shallow endpoint verbatim");
+    }
+
+    /// 12340's magma material (`0x8a6090`): the sheet times the vertex colour (`psLiquidMagma.bls`),
+    /// slid along both axes, and fogged by the program's own rate (`vsLiquidMagma.bls`) in a building
+    /// too. Water keeps its colours, and the linear fog of its interior arm.
+    #[test]
+    fn magma_multiplies_its_vertex_colour_slides_and_fogs_by_the_rate() {
+        let src = include_str!("shaders/liquid.wgsl");
+        let arm = &src[src.find("if (w.kind.x > 0.5) {").expect("the magma arm")..];
+        let arm = &arm[..arm.find("\n    }").expect("closed")];
+        assert!(arm.contains("let body = in.vcolor.rgb * detail.rgb;"));
+        assert!(arm.contains("apply_fog(body, in.world_position.xyz, in.room_fog), 1.0)"));
+        assert!(src.contains("return uv + vec2<f32>(slide(w.anim.x), slide(w.anim.z));"));
+        assert!(src.contains("if (w.kind.z > 0.5 && w.kind.x < 0.5) {\n        fog_rate = 1.0;"));
     }
 
     /// A unified TRANS batch's two passes keep their own fogs (`0x7a9380`): the lit pass the scene

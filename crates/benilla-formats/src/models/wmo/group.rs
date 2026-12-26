@@ -21,9 +21,13 @@ const MLIQ_CELL_STEP: f32 = f32::from_bits(0x4085_5555);
 /// Yards per water-texture repeat: one per grid cell, as the reference's water kernel writes
 /// `u = (float)i`, `v = (float)j`. Deviation: the UV comes from the model-space position, not each
 /// surface's own `(i, j)`, because the two agree on cell-aligned surfaces and the position never
-/// seams where they are not. Magma and slime use this period too; the reference reads their UV from
-/// the vertex's authored `int16` pair × 1/256, which is not parsed.
+/// seams where they are not. Magma and slime take the vertex's own pair ([`MLIQ_TEXCOORD_SCALE`]).
 const MLIQ_UV_PERIOD: f32 = MLIQ_CELL_STEP;
+
+/// The scale on a magma or slime vertex's stored coordinates (`0xa3fdc8`, applied at `0x7a7bc8`).
+/// 12340 reads them where the drawn type's `LiquidMaterial` has vertex format 1 (`0x793ef4`): every
+/// lava and slime, of which the shipped groups hold 19 and 20, WMO Magma and WMO Slime.
+const MLIQ_TEXCOORD_SCALE: f32 = 1.0 / 256.0;
 
 /// A WMO water vertex's opacity-ramp coordinate, its authored byte 0 normalised: the reference
 /// indexes a linear LUT between the zone's river shallow and deep alphas with it, not the ADT
@@ -468,8 +472,13 @@ fn build_wmo_liquid_mesh(
             } else {
                 0.0
             });
-            // UV from the model-space position, one field for all surfaces (`MLIQ_UV_PERIOD`).
-            uvs.push([mx / MLIQ_UV_PERIOD, my / MLIQ_UV_PERIOD]);
+            uvs.push(if water {
+                // From the model-space position, one field for all surfaces (`MLIQ_UV_PERIOD`).
+                [mx / MLIQ_UV_PERIOD, my / MLIQ_UV_PERIOD]
+            } else {
+                let stored = lq.texcoords.get(n).copied().unwrap_or_default();
+                stored.map(|c| f32::from(c) * MLIQ_TEXCOORD_SCALE)
+            });
         }
     }
     Some(LiquidMesh {
@@ -1393,7 +1402,8 @@ mod tests {
             heights: vec![-3.0; 6],
             // Byte 0 per vertex, the authored opacity index.
             opacity: vec![0, 51, 102, 153, 204, 255],
-            tile_flags: vec![0x44, 0x0f], // wet (type 4 + fishable), hole
+            texcoords: vec![[i16::MAX; 2]; 6], // not water's
+            tile_flags: vec![0x44, 0x0f],      // wet (type 4 + fishable), hole
         };
         let m = build_wmo_liquid_mesh(&lq, LEGACY, 0xf, 0).expect("a wet mesh");
         assert_eq!(m.kind, LiquidKind::Still);
@@ -1426,6 +1436,7 @@ mod tests {
             material_id: 0,
             heights: vec![-3.0; 6],
             opacity: Vec::new(),
+            texcoords: Vec::new(),
             tile_flags: vec![0x44, 0x44], // both tiles wet
         };
         let b = WmoLiquid {
@@ -1437,6 +1448,7 @@ mod tests {
             material_id: 0,
             heights: vec![-3.0; 6],
             opacity: Vec::new(),
+            texcoords: Vec::new(),
             tile_flags: vec![0x44, 0x44],
         };
         let ma = build_wmo_liquid_mesh(&a, LEGACY, 0xf, 0).unwrap();
@@ -1451,6 +1463,37 @@ mod tests {
         assert!((ma.uvs[1][0] - ma.uvs[0][0] - 1.0).abs() < 1e-4);
     }
 
+    /// Magma and slime take the stored pair over 256 (`0x7a7bc8`), signed, wherever the pool lies.
+    /// The values are the first drawn cell of Ironforge's Great Forge (`ironforge_065`).
+    #[test]
+    fn magma_and_slime_take_the_stored_texture_coordinates() {
+        let at = |base, texcoords: [[i16; 2]; 4]| WmoLiquid {
+            xverts: 2,
+            yverts: 2,
+            xtiles: 1,
+            ytiles: 1,
+            base,
+            material_id: 0,
+            heights: vec![0.0; 4],
+            opacity: Vec::new(),
+            texcoords: texcoords.to_vec(),
+            tile_flags: vec![0x40],
+        };
+        let stored = [[1, -1715], [1, -1639], [69, -1715], [69, -1639]];
+        let (left, right) = (1.0 / 256.0, 69.0 / 256.0);
+        let (near, far) = (-1715.0 / 256.0, -1639.0 / 256.0);
+        let want = [[left, near], [left, far], [right, near], [right, far]];
+        for nibble in [2, 3] {
+            for base in [[0.0; 3], [100.0, 200.0, -3.0]] {
+                let m = build_wmo_liquid_mesh(&at(base, stored), LEGACY, nibble, 0).unwrap();
+                assert_eq!(m.uvs, want, "nibble {nibble} at {base:?}");
+            }
+        }
+        // Water reads the first byte as its opacity and never the pair.
+        let water = |tc| build_wmo_liquid_mesh(&at([100.0, 200.0, -3.0], tc), LEGACY, 0, 0);
+        assert_eq!(water(stored).unwrap().uvs, water([[7; 2]; 4]).unwrap().uvs);
+    }
+
     #[test]
     fn wmo_liquid_type_override_and_all_holes() {
         // groupLiquid override = 2 (magma) forces the kind regardless of the wet tile's nibble.
@@ -1463,6 +1506,7 @@ mod tests {
             material_id: 0,
             heights: vec![0.0; 4],
             opacity: Vec::new(),
+            texcoords: Vec::new(),
             tile_flags: vec![0x40], // nibble 0 (would be Still), but the override wins
         };
         let m = build_wmo_liquid_mesh(&lq, LEGACY, 2, 0).expect("magma mesh");
@@ -1596,6 +1640,7 @@ mod tests {
             material_id: 0,
             heights: vec![0.0; 4],
             opacity: Vec::new(),
+            texcoords: Vec::new(),
             tile_flags: vec![0x00],
         };
         let ids = WmoLiquidRule { mohd_ids: true };

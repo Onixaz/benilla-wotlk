@@ -2713,6 +2713,7 @@ fn the_water_sounds_read_inside_at_their_own_step() {
         sheet_scale: 1.0,
         sheet_rotation: 0.0,
         depth_v_scale: 1.0,
+        slide_rates: [0.0; 2],
     };
     rig.app
         .world_mut()
@@ -2818,6 +2819,7 @@ fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
         sheet_scale: 1.0,
         sheet_rotation: 0.0,
         depth_v_scale: 1.0,
+        slide_rates: [0.0; 2],
     };
     benilla_world::liquid::spawn_test_liquid_sound(
         rig.app.world_mut(),
