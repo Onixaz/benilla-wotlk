@@ -165,6 +165,82 @@ pub fn query_facets(
     ok
 }
 
+/// The camera's box query (`0x7a5dd0`): every triangle of the kinds `flags` names that reaches into
+/// `query`, the box about the camera's. Unlike [`query_facets`] it asks the terrain, the liquids,
+/// the map's own doodads and the buildings' faces alone: no doodad or game object inside a building,
+/// no game object on a chunk and no fence (`0x7a5330`, `0x7a4ee0`). What is not loaded adds nothing.
+pub fn camera_facets(map: &dyn MapData, query: &Bounds, flags: u32, facets: &mut Vec<Facet>) {
+    facets.clear();
+    if !map.wmo_only() {
+        let from = |v: f32| f64::from(store(f64::from(MAP_ORIGIN) - f64::from(v)));
+        let cell = |v: f64| fistp(f64::from(store(v * f64::from(CELLS_PER_UNIT))) - 0.5);
+        let cells = [
+            cell(from(query.max.x)),
+            cell(from(query.max.y)),
+            cell(from(query.min.x)),
+            cell(from(query.min.y)),
+        ];
+        let mut visited = Visited::default();
+        let mut ids = Vec::new();
+        for row in (cells[0] >> 3)..=(cells[2] >> 3) {
+            for col in (cells[1] >> 3)..=(cells[3] >> 3) {
+                let tile = map.tile(((row >> 4) & 0x3f) as u32, ((col >> 4) & 0x3f) as u32);
+                let Tile::Loaded(tile) = tile else { continue };
+                let Some(chunk) = tile.chunk((row & 0xf) as u32, (col & 0xf) as u32) else {
+                    continue;
+                };
+                open_facets(map, chunk, [row, col], cells, query, flags, facets);
+                doodad::chunk_doodads(
+                    &chunk.doodads,
+                    query,
+                    flags & DOODADS,
+                    &mut visited,
+                    facets,
+                    &mut ids,
+                );
+            }
+        }
+    }
+    let types = |id| map.liquid_type_flags(id);
+    wmo::camera_facets(map.map_objects(), query, flags, &types, facets);
+}
+
+/// One chunk's cells in `cells` (`[row0, col0, row1, col1]` in map cells) when [`TERRAIN`] is asked,
+/// and its liquids for a liquid kind (`0x7a5c7d`).
+fn open_facets(
+    map: &dyn MapData,
+    chunk: &Chunk,
+    [row, col]: [i32; 2],
+    cells: [i32; 4],
+    query: &Bounds,
+    flags: u32,
+    facets: &mut Vec<Facet>,
+) {
+    let clamp = [
+        (cells[0] - row * 8).max(0),
+        (cells[1] - col * 8).max(0),
+        (cells[2] - row * 8).min(7),
+        (cells[3] - col * 8).min(7),
+    ];
+    let o = terrain::chunk_origin(chunk);
+    let local = Bounds::new(
+        Vec3::new(query.min.x - o.x, query.min.y - o.y, query.min.z - o.z),
+        Vec3::new(query.max.x - o.x, query.max.y - o.y, query.max.z - o.z),
+    );
+    if flags & TERRAIN != 0 {
+        terrain::intersect(chunk, clamp, &local, facets);
+    }
+    // `0x7a5c7d`: the chunk's liquids, those of a type with flag `0x4` alone for kind `0x10000`.
+    if flags & LIQUID != 0 {
+        let kept_only = liquid::kept_only(flags);
+        for l in &chunk.liquids {
+            if !kept_only || map.liquid_type_flags(l.kind) & KEPT_TYPE != 0 {
+                liquid::chunk_liquid_facets(chunk, l, &local, clamp, facets);
+            }
+        }
+    }
+}
+
 /// One chunk's facets (`0x7a5a60`): the fence of an impassable chunk, its cells in `cells`
 /// (`[row0, col0, row1, col1]` in map cells) when [`TERRAIN`] is asked, with id 0, then its
 /// doodads and game objects not in `visited` yet. Beside a tile not loaded yet the unit the client
@@ -194,29 +270,7 @@ fn chunk_facets(
     if chunk.impassable {
         fence(chunk, query, facets);
     }
-    let clamp = [
-        (cells[0] - row * 8).max(0),
-        (cells[1] - col * 8).max(0),
-        (cells[2] - row * 8).min(7),
-        (cells[3] - col * 8).min(7),
-    ];
-    let o = terrain::chunk_origin(chunk);
-    let local = Bounds::new(
-        Vec3::new(query.min.x - o.x, query.min.y - o.y, query.min.z - o.z),
-        Vec3::new(query.max.x - o.x, query.max.y - o.y, query.max.z - o.z),
-    );
-    if flags & TERRAIN != 0 {
-        terrain::intersect(chunk, clamp, &local, facets);
-    }
-    // `0x7a5c7d`: the chunk's liquids, those of a type with flag `0x4` alone for kind `0x10000`.
-    if flags & LIQUID != 0 {
-        let kept_only = liquid::kept_only(flags);
-        for l in &chunk.liquids {
-            if !kept_only || map.liquid_type_flags(l.kind) & KEPT_TYPE != 0 {
-                liquid::chunk_liquid_facets(chunk, l, &local, clamp, facets);
-            }
-        }
-    }
+    open_facets(map, chunk, [row, col], cells, query, flags, facets);
     // `0x7a5d14`: the facets added so far have id 0.
     ids.resize(facets.len(), 0);
     if flags & (DOODADS | ID_DOODADS) != 0 {

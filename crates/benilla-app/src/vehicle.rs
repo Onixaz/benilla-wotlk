@@ -22,6 +22,7 @@ mod control;
 pub(crate) mod facing;
 mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
+pub(crate) use camera::{ClearCentre, VehicleHead};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod place;

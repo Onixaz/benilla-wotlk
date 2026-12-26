@@ -8,7 +8,7 @@ use crate::model_fade::{ModelAlpha, ModelFade, OwnAlpha, ParentModel};
 use bevy::ecs::system::RunSystemOnce;
 
 /// A trail riding a model straight ahead, its alpha read off `source`.
-fn trail_with(
+pub(super) fn trail_with(
     app: &mut App,
     source: Option<Entity>,
     author: impl FnOnce(&mut benilla_formats::RibbonEmitterDef),
@@ -47,7 +47,7 @@ fn trail_with(
 }
 
 /// Run one frame and return the alpha pair of each quad it drew, head first.
-fn frame(app: &mut App) -> Vec<(f32, f32)> {
+pub(super) fn frame(app: &mut App) -> Vec<(f32, f32)> {
     let mut quads = app.world_mut().resource_mut::<EffectQuads>();
     quads.verts.clear();
     quads.draws.clear();
