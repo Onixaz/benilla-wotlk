@@ -100,7 +100,8 @@ enum AppliedLaw {
     /// Indoors on the footprint bake, evaluated from this probe-table slot.
     Bake(u16),
     /// Outdoors with an ambient of the node's own, one still on its way from a room's or one never
-    /// stepped: the sun, and that ambient, from this slot. A slot carries no shade byte; the node's intensity is in its words.
+    /// stepped: the sun, and that ambient, from this slot. A slot carries no shade byte; the node's
+    /// intensity is in its words.
     Sunlit(u16),
 }
 
@@ -274,7 +275,8 @@ impl InteriorLit {
     }
 
     /// The steady material for the current law, which the fade writers settle onto: the bake
-    /// variant on a law with a probe slot, else the exterior one (a matte-kind part has no bake variant).
+    /// variant on a law with a probe slot, else the exterior one (a matte-kind part has no bake
+    /// variant).
     pub(crate) fn steady_material(&self) -> &Handle<WowModelMaterial> {
         match &self.kind {
             InteriorKind::Bake { material } if self.is_bake() => material,
@@ -483,9 +485,10 @@ impl NodeWords {
 }
 
 /// The light under an anchor with a probe slot, which [`fold_node_light`] folds with the node's ramps
-/// without a new ray: its floor's, or the sun's once it is `outside`. The reference turns the axis to the sun each frame (`0x7c18fd`) but blends
-/// the colours again only when the body's place or box changes (`0x780240`); both follow the clock
-/// here, so a body that never stirs does not keep an old hour's light.
+/// without a new ray: its floor's, or the sun's once it is `outside`. The reference turns the axis to
+/// the sun each frame (`0x7c18fd`) but blends the colours again only when the body's place or box
+/// changes (`0x780240`); both follow the clock here, so a body that never stirs does not keep an old
+/// hour's light.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub struct BakeState {
@@ -495,6 +498,9 @@ pub struct BakeState {
     /// Out of the room: the outdoors' share is the whole, and the floor's is kept for a way back in
     /// that finds none.
     outside: bool,
+    /// Back in, over no floor: the node's target stays the sky's it had outside (`0x7a0e3e`), until
+    /// a floor sets another.
+    keeps_target: bool,
     /// The outdoors the floor's light was last blended with.
     out: Outdoors,
     /// The floor's diffuse word, before the node intensity, and its axis.
@@ -534,9 +540,10 @@ fn unit_factor(
 }
 
 /// Gives what an anchor lights from its slot the words its node holds after this frame's step. The
-/// reference reads them at the draw (`0x7c183c`, a parked or culled body's node stepped too), so the
-/// step that lands on the floor's light counts like any other, however long its frame. Written only
-/// when a word moved: by a ramp, by a doorway's outdoors, or by the character ambient.
+/// reference reads them at the draw (`0x7c183c`), so the step that lands on the floor's light counts
+/// like any other, however long its frame. A parked or culled body's node is stepped too, but a parked
+/// one's place is not read again until it wakes. Written only when a word moved: by a ramp, by a
+/// doorway's outdoors, or by the character ambient.
 ///
 /// The parts of a body on the scene's light take its node's words from their tags. Its emitters and
 /// trail have none, so they get them here (one draw callback commits for all, `0x7c19c9`, `0x7c19d8`).
@@ -609,9 +616,10 @@ pub(crate) fn fold_node_light(
 }
 
 /// Lights each entity part by where its anchor stands: outside, the scene light × the ramped
-/// intensity byte, or its own probe while it holds an ambient of its own; in a room,
-/// the footprint bake folded into that probe, or the day/night matte. An anchor rays again only when it moves or a building streams; its parts are
-/// written only when its law changes, or through [`InteriorReauthor`].
+/// intensity byte, or its own probe while it holds an ambient of its own; in a room, the footprint
+/// bake folded into that probe, or the day/night matte. An anchor rays again only when it moves or a
+/// building streams; its parts are written only when its law changes, or through
+/// [`InteriorReauthor`].
 #[allow(clippy::type_complexity)]
 pub fn classify_entity_interior(
     mut commands: Commands,
@@ -745,7 +753,10 @@ pub fn classify_entity_interior(
                             law = AppliedLaw::Exterior;
                             unseat_probe_slot(&mut commands, anchor);
                         } else if bake.outdoor_share() > 0 && bake.out != out {
-                            node.ambient_target = bake.blend(&out);
+                            let floors = bake.blend(&out);
+                            if !bake.keeps_target {
+                                node.ambient_target = floors;
+                            }
                         }
                     }
                 }
@@ -1133,6 +1144,7 @@ fn resolve_anchor_law(
                 (Some(slot), Some(mut bake)) => {
                     if bake.outside {
                         bake.outside = false;
+                        bake.keeps_target = true;
                         bake.blend(&out);
                     }
                     AppliedLaw::Bake(slot)
@@ -1242,6 +1254,7 @@ fn light_from_slot(
             mocv,
             share,
             outside,
+            keeps_target: false,
             out: *out,
             word: light.diffuse,
             to_light: light.to_light,

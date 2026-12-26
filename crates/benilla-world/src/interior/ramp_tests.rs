@@ -634,6 +634,45 @@ fn a_body_over_no_floor_keeps_the_last_ones_light() {
     assert_words(held(&app, body), landed(&app, None, true), "no floor");
 }
 
+/// Out of a room by a doorway and in again over no floor: the ray leaves the target alone
+/// (`0x7a0e3e`), so the ambient goes on to the sky's it was on the way to, wherever the clock goes,
+/// until the body is over a floor again.
+#[test]
+fn a_body_back_in_over_no_floor_keeps_the_skys_target() {
+    let share = Some(128);
+    let mut app = world_with_room(share);
+    let (body, _) = body(&mut app, false, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, LONG);
+    go(&mut app, body, OUTSIDE, SHORT);
+    let mut wmos = app.world_mut().resource_mut::<Assets<WmoModel>>();
+    let id = wmos.ids().next().unwrap();
+    let floor = wmos.get_mut(id).unwrap().group_footprints[0].take();
+    assert!(floor.is_some());
+    go(&mut app, body, Vec3::ZERO, SHORT);
+    let back = held(&app, body);
+    assert!(
+        !back.outside && back.ambient != [0.2, 0.7, 0.2],
+        "on the way"
+    );
+
+    let mut night = app.world_mut().resource_mut::<WowLighting>();
+    night.ambient = [0.1, 0.1, 0.3];
+    night.diffuse = [0.3, 0.3, 0.9];
+    frame(&mut app, LONG);
+    assert_eq!(held(&app, body).ambient, [0.2, 0.7, 0.2], "over no floor");
+
+    let mut wmos = app.world_mut().resource_mut::<Assets<WmoModel>>();
+    wmos.get_mut(id).unwrap().group_footprints[0] = floor;
+    app.world_mut()
+        .resource_mut::<WmoResidency>()
+        .objects_changed();
+    frame(&mut app, LONG);
+    assert_words(held(&app, body), landed(&app, share, false), "a floor");
+    app.world_mut().resource_mut::<WowLighting>().ambient = [0.2, 0.2, 0.4];
+    frame(&mut app, LONG);
+    assert_words(held(&app, body), landed(&app, share, false), "by the door");
+}
+
 /// A body at rest writes nothing: a city holds hundreds.
 #[test]
 fn a_settled_body_writes_no_light() {
