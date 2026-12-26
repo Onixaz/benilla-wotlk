@@ -854,7 +854,7 @@ mod macos {
         // `0x523604`); `CursorOptions.visible` is inert here, so they join the look's hide/unhide
         // pair, keeping AppKit's hide counter balanced.
         let looking = rig.holds_cursor()
-            || cinematic.is_some_and(|c| c.is_playing())
+            || cinematic.is_some_and(|c| c.hides_cursor())
             || movie.is_some_and(|m| m.is_playing());
         let stem = mode.0.stem();
         if super::named_stem(&mode) && !cursors.0.contains_key(&stem) {
