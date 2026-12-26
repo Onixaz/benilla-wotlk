@@ -12,10 +12,11 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::camera::{clamp_pivot, pivot_ceiling};
+use super::camera::{clamp_pivot, pivot_ceiling, CAM_PIVOT_CEIL};
 use super::{head_height, CameraPivot};
 use crate::creature_anim::move_flags::{self, MoveFlags};
 use crate::creature_anim::MovementState;
+use crate::entities::dest_fx::AreaModel;
 use crate::entities::mount::MountChild;
 use crate::net::{
     CreatureSwimming, Embodied, GuidIndex, NetEntity, ObjectStore, RemoteMotion, SelfPlayer,
@@ -24,6 +25,7 @@ use crate::net::{
 use crate::transport::TransportRider;
 use crate::vehicle::{is_vehicle_transport, Passenger, Vehicle, VehicleTables, SEATED};
 use benilla_protocol::EntityKind;
+use benilla_world::scene_list::SceneBounds;
 use benilla_world::world_point::{Subject, WorldPoint};
 
 /// The active camera's own world position (`[cam+0x8]`) and facing (`[cam+0x11c]`), used by
@@ -102,6 +104,9 @@ type UnitBody = (
     Option<&'static MountChild>,
 );
 
+/// A spell effect's own model: its sphere, once it is there, and its scale.
+type AreaBody = (Option<&'static SceneBounds>, &'static Transform);
+
 /// Reads what the camera asks of the unit it follows (`[cam+0x88]`): our body, or another under far
 /// sight or in a vehicle.
 #[derive(SystemParam)]
@@ -115,6 +120,9 @@ pub(super) struct FollowedUnit<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
     bodies: Query<'w, 's, UnitBody>,
     pivots: Query<'w, 's, &'static CameraPivot>,
+    children: Query<'w, 's, &'static Children>,
+    areas: Query<'w, 's, AreaBody, (With<AreaModel>, Without<Camera>)>,
+    places: Query<'w, 's, &'static Transform, Without<Camera>>,
     /// Absent before a world streams, which reads as dry.
     world: Option<WorldPoint<'w, 's>>,
     cinematic: Option<Res<'w, crate::cinematic::Cinematic>>,
@@ -163,7 +171,7 @@ impl FollowedUnit<'_, '_> {
             return Some(head_height(self.pivots.get(followed).ok(), 1.0));
         };
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
-            return Some(head_height(pivot, net.scale));
+            return self.object_pivot(followed, net.scale);
         }
         let pivot = pivot?;
         let swimming = if Some(followed) == driven {
@@ -197,6 +205,8 @@ impl FollowedUnit<'_, '_> {
             };
         if let Some(&MountChild(child)) = mount {
             // The rider sits at the mount's seat, by the mount's own scale (`0x6051b5`).
+            // A flyer's `$CFM` height is left out: 12340 zeroes it on every update but the one that
+            // reads it (`0x600a29`, `0x600b50`), so it raises the camera 0.01 yd for two frames.
             let (mount_net, _, mount_pivot, ..) = self.bodies.get(child).ok()?;
             let mount_pivot = mount_pivot?;
             if let Some(seat) = mount_pivot.seat_local {
@@ -215,18 +225,58 @@ impl FollowedUnit<'_, '_> {
         Some(clamp_pivot(lowered * net.scale, ceiling))
     }
 
-    /// The surface (Bevy Y) the camera goes by, over the point it orbits: the followed unit's, or the
-    /// driven body's `feet` while it follows no other. It is of the liquid that unit is in: every
-    /// object in the world keeps its own in 12340 (`0x77f1e0`), renewed as it moves (`0x7a1bc0`).
-    pub(super) fn surface(&self, view: &ViewSubject, feet: Vec3) -> Option<f32> {
-        let feet = view.remote.map_or(feet, |v| v.feet);
-        let who = match view.remote {
-            Some(v) if self.driven.single().ok() != Some(v.entity) => Subject::Unit(v.entity),
-            _ => Subject::Player,
+    /// The height for what is no unit (`0x6052b0`): 0.99 of its model's sphere's radius for a spell
+    /// effect with a model, `None` until that is there, else 2 yd. The effect's scale counts twice,
+    /// as the object's own has it in too (`0x704eb3`).
+    fn object_pivot(&self, object: Entity, scale: f32) -> Option<f32> {
+        let (radius, scale) = match self.area_model(object) {
+            Some((bounds, at)) => (bounds?.radius, scale * at.scale.x * at.scale.x),
+            None => (0.0, scale),
         };
-        let [x, y, z] = benilla_assets::coords::bevy_to_wow(feet);
+        let height = if radius > 0.01 { 0.99 * radius } else { 2.0 };
+        Some(clamp_pivot(height * scale, CAM_PIVOT_CEIL))
+    }
+
+    /// A spell effect's own model, if it has one.
+    fn area_model(&self, object: Entity) -> Option<(Option<&SceneBounds>, &Transform)> {
+        self.areas.iter_many(self.children.get(object).ok()?).next()
+    }
+
+    /// How high what is no unit is, for the water alone: its model's box, 1 yd without one
+    /// (`0x744230`, `0x745f10`).
+    fn object_height(&self, object: Entity) -> Option<f32> {
+        let (net, ..) = self.bodies.get(object).ok()?;
+        let size = self
+            .area_model(object)
+            .and_then(|(bounds, _)| bounds)
+            .map(|b| b.bbox[1] - b.bbox[0]);
+        let height = match size {
+            Some(size) if size.min_element() > 0.0 => size.y,
+            Some(_) => 0.0,
+            None => 1.0,
+        };
+        Some(height * net.scale)
+    }
+
+    /// The liquid the camera goes by: its surface (Bevy Y), and the height its depth is held against,
+    /// a unit's collision height or an object's own (`0x604a24`-`0x604a38`). It is the liquid the
+    /// followed unit is in, `feet` being the driven body's, wherever a seat's camera point is: every
+    /// object in the world keeps its own in 12340 (`0x77f1e0`), renewed as it moves (`0x7a1bc0`).
+    pub(super) fn water(&self, view: &ViewSubject, feet: Vec3) -> Option<(f32, f32)> {
+        let other = view
+            .remote
+            .map(|v| v.entity)
+            .filter(|&e| self.driven.single().ok() != Some(e));
+        let (who, at) = match other {
+            Some(e) => (Subject::Unit(e), self.places.get(e).ok()?.translation),
+            None => (Subject::Player, feet),
+        };
+        let height = self
+            .collision_height(view)
+            .or_else(|| self.object_height(other?))?;
+        let [x, y, z] = benilla_assets::coords::bevy_to_wow(at);
         let hit = self.world.as_ref()?.liquid_at(who, [x, y, z])?;
-        Some(feet.y + (hit.surface_z - z))
+        Some((at.y + (hit.surface_z - z), height))
     }
 
     /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
@@ -563,31 +613,36 @@ mod tests {
         }
     }
 
-    /// A unit's body height and the water over it are its own, ours and one looked through alike. An
-    /// object that is no unit has none here, where `0x6049c0` takes `[obj+0xac]` at its scale
-    /// (`0x604a2c`).
+    /// The height and the water over it are the followed unit's own, ours and one looked through
+    /// alike, and not those of a seat's camera point. An object that is no unit has its model's height
+    /// at its scale (`0x604a2c`), and no collision height.
     #[test]
     fn a_followed_unit_brings_its_own_height_and_water() {
         use crate::entities::CollisionHeight;
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         benilla_world::world_point::init_world_point_resources(&mut world);
-        let mut body = |kind, height| {
+        // The lake reaches 10 yd round the origin.
+        const DRY: f32 = 20.0;
+        let mut body = |kind, scale, height, x| {
             let net = NetEntity {
                 kind,
                 display_id: Some(1),
-                scale: 1.0,
+                scale,
             };
-            world.spawn((net, CollisionHeight(height))).id()
+            let at = Transform::from_xyz(x, 2.0, 0.0);
+            world.spawn((net, CollisionHeight(height), at)).id()
         };
-        let me = body(EntityKind::Player, 1.2144);
-        let other = body(EntityKind::Unit, 4.0);
-        let thing = body(EntityKind::GameObject, 3.0);
+        let me = body(EntityKind::Player, 1.0, 1.2144, 0.0);
+        let other = body(EntityKind::Unit, 1.0, 4.0, 0.0);
+        let ashore = body(EntityKind::Unit, 1.0, 4.0, DRY);
+        let effect = body(EntityKind::DynamicObject, 1.5, 9.0, 0.0);
         world.entity_mut(me).insert((Embodied, SelfPlayer));
-        let ask = |world: &mut World, entity: Option<Entity>, y: f32| {
+        // `x` is where our own body is, `point` the camera point of a seat.
+        let ask = |world: &mut World, entity: Option<Entity>, x: f32, point: f32| {
             let remote = entity.map(|entity| RemoteView {
                 entity,
-                feet: Vec3::Y * y,
+                feet: Vec3::new(point, 3.0, 0.0),
                 facing: 0.0,
             });
             let view = ViewSubject {
@@ -596,30 +651,42 @@ mod tests {
             };
             world
                 .run_system_once(move |unit: FollowedUnit| {
-                    // Our own body stands 20 yd off, where no lake is.
-                    let over = unit.surface(&view, Vec3::new(20.0, y, 0.0));
-                    (unit.collision_height(&view), over)
+                    unit.water(&view, Vec3::new(x, 2.0, 0.0))
                 })
                 .unwrap()
         };
-        assert_eq!(ask(&mut world, None, 0.0), (Some(1.2144), None), "dry");
-        assert_eq!(ask(&mut world, Some(other), 0.0), (Some(4.0), None), "dry");
+        assert_eq!(ask(&mut world, None, 0.0, 0.0), None, "no lake");
+        assert_eq!(ask(&mut world, Some(other), 0.0, 0.0), None, "no lake");
         let still = benilla_formats::LiquidKind::Still;
         benilla_world::world_point::lay_liquid_for_tests(&mut world, still, 5.0);
-        let (height, over) = ask(&mut world, Some(other), 2.0);
-        assert_eq!(height, Some(4.0));
-        assert!((over.expect("in the lake") - 5.0).abs() < 1e-4);
-        // Our own body away from the lake and in it.
-        assert_eq!(ask(&mut world, None, 2.0), (Some(1.2144), None));
-        let over = world
-            .run_system_once(|unit: FollowedUnit| unit.surface(&default(), Vec3::Y * 2.0))
-            .unwrap();
-        assert!((over.expect("in the lake") - 5.0).abs() < 1e-4);
-        // Our own body at a seat's camera point: the water over that point.
-        let (height, over) = ask(&mut world, Some(me), 3.0);
-        assert_eq!(height, Some(1.2144));
-        assert!((over.expect("in the lake") - 5.0).abs() < 1e-4);
-        assert_eq!(ask(&mut world, Some(thing), 2.0).0, None, "no unit");
+        let near = |got: Option<(f32, f32)>, height: f32| {
+            let (surface, h) = got.expect("in the lake");
+            assert!(
+                (surface - 5.0).abs() < 1e-4 && (h - height).abs() < 1e-4,
+                "{got:?}"
+            );
+        };
+        for point in [0.0, DRY] {
+            near(ask(&mut world, Some(other), DRY, point), 4.0);
+            assert_eq!(ask(&mut world, Some(ashore), 0.0, point), None);
+            // Our own body, at its feet whether a seat's camera point is looked at or not.
+            for followed in [None, Some(me)] {
+                near(ask(&mut world, followed, 0.0, point), 1.2144);
+                assert_eq!(ask(&mut world, followed, DRY, point), None);
+            }
+        }
+        // An effect without a model, before its model is there, with one, and with one of no width.
+        near(ask(&mut world, Some(effect), DRY, 0.0), 1.5);
+        let area = (AreaModel, Transform::default(), ChildOf(effect));
+        let model = world.spawn(area).id();
+        near(ask(&mut world, Some(effect), DRY, 0.0), 1.5);
+        for (max, height) in [(Vec3::new(1.0, 3.0, 1.0), 6.0), (Vec3::Y * 3.0, 0.0)] {
+            world.entity_mut(model).insert(SceneBounds {
+                bbox: [Vec3::new(0.0, -1.0, 0.0), max],
+                radius: 1.0,
+            });
+            near(ask(&mut world, Some(effect), DRY, 0.0), height);
+        }
     }
 
     /// From a seat the vehicle camera says what counts (`0x75a930`), in every state of the
@@ -1101,13 +1168,38 @@ mod tests {
         let high = crate::entities::CollisionHeight(6.0);
         let me = world.spawn((net(EntityKind::Player, 1.0), tall, high)).id();
         let vehicle = world.spawn((net(EntityKind::Unit, 1.0), tall, high)).id();
-        let effect = world
-            .spawn((net(EntityKind::DynamicObject, 1.0), tall))
-            .id();
         let bare = world.spawn(tall).id();
         near(pivot(&mut world, Some(me), false, false), 6.0 - 1.0 / 6.0);
         near(pivot(&mut world, Some(vehicle), false, false), 1.8611);
-        near(pivot(&mut world, Some(effect), false, false), 12.86);
         near(pivot(&mut world, Some(bare), false, false), 12.86);
+    }
+
+    /// What is no unit is seen from 2 yd over it, a spell effect with a model from the top of the
+    /// model's sphere, Far Sight's 4.31 yd up (`0x6052b0`).
+    #[test]
+    fn an_effect_is_seen_from_the_top_of_its_model() {
+        let mut world = World::new();
+        let effect = world.spawn(net(EntityKind::DynamicObject, 1.0)).id();
+        let chest = world.spawn(net(EntityKind::GameObject, 1.5)).id();
+        near(pivot(&mut world, Some(effect), false, false), 2.0);
+        near(pivot(&mut world, Some(chest), false, false), 3.0);
+        let area = (AreaModel, Transform::default(), ChildOf(effect));
+        let model = world.spawn(area).id();
+        assert_eq!(pivot(&mut world, Some(effect), false, false), None);
+        for (radius, scale, want) in [
+            (4.353_712, 1.0, 4.310_175),
+            (1.0, 2.0, 3.96),
+            (0.01, 1.0, 2.0),
+            (0.1, 1.0, 5.0 / 6.0),
+            (30.0, 1.0, 15.0),
+        ] {
+            let bounds = SceneBounds {
+                bbox: [Vec3::ZERO; 2],
+                radius,
+            };
+            let at = Transform::from_scale(Vec3::splat(scale));
+            world.entity_mut(model).insert((bounds, at));
+            near(pivot(&mut world, Some(effect), false, false), want);
+        }
     }
 }

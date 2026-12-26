@@ -73,12 +73,17 @@ pub(super) struct ChaseAngle {
 }
 
 impl ChaseAngle {
+    /// At rest at `value`.
+    pub(super) fn at(value: f32) -> Self {
+        Self { value, vel: 0.0 }
+    }
+
     fn snap(&mut self, to: f32) {
         self.value = to;
         self.vel = 0.0;
     }
 
-    fn chase(&mut self, target: f32, rate: f32, dt: f32) {
+    pub(super) fn chase(&mut self, target: f32, rate: f32, dt: f32) {
         let d = damping(rate * dt);
         let off = self.value - target;
         let step = dt * (off * rate + self.vel);

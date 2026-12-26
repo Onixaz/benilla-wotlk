@@ -541,7 +541,7 @@ fn control_body(
         options: *pointer.2,
         nearclip: pointer.3.nearclip,
         // [`seat`] asks it of the followed unit.
-        surface_y: None,
+        water: None,
         smooth_style: pointer.1.style,
         tracking_style: pointer.1.tracking_style,
         subject: camera_dynamics::SubjectState {
@@ -1356,15 +1356,25 @@ pub(super) fn seat(
     distance: Res<benilla_world::view::ViewDistance>,
     mut rig: ResMut<CameraControl>,
     collide: benilla_world::collision::WorldCollision,
+    facets: Option<Res<benilla_world::terrain_stream::FacetMap>>,
     followed: view_subject::FollowedUnit,
-    mut cameras: Query<(&mut Transform, &mut FlyCam), With<Camera>>,
+    mut cameras: Query<(&mut Transform, &mut FlyCam, &Projection), With<Camera>>,
 ) {
     let Some(s) = pending.0.take() else {
         return;
     };
-    let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
+    let Ok((mut cam_t, mut cam, projection)) = cameras.single_mut() else {
         return;
     };
+    let aspect = match projection {
+        Projection::Perspective(p) => p.aspect_ratio,
+        _ => 1.0,
+    };
+    let lens = benilla_world::collision::CameraLens::new(
+        facets.as_deref().map(|map| map as _),
+        aspect,
+        distance.nearclip,
+    );
     rig.dive_tilt.follow(followed.target(&view, s.moved));
     let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
     camera::seat_on_subject(
@@ -1378,6 +1388,7 @@ pub(super) fn seat(
         &mut cam,
         &mut cam_t,
         &collide,
+        &lens,
         &camera::FollowInput {
             cfg: seat_follow_config(&follow_cfg, &view),
             face_yaw: s.face_yaw,
@@ -1394,7 +1405,7 @@ pub(super) fn seat(
             nearclip: distance.nearclip,
             // Of this frame's place: a teleport renews the unit's liquid (`0x7440f0`) before it makes
             // the camera's state anew (`0x741625`).
-            surface_y: followed.surface(&view, player.pos),
+            water: followed.water(&view, player.pos),
         },
     );
 }
@@ -1510,12 +1521,15 @@ mod tests {
         benilla_world::world_point::init_world_point_resources(world);
         let still = benilla_formats::LiquidKind::Still;
         benilla_world::world_point::lay_liquid_for_tests(world, still, SURFACE);
-        let mut rig = CameraControl::at_distance_for_test(4.0);
-        rig.target_distance = 4.0;
-        world.insert_resource(rig);
+        world.insert_resource(CameraControl::at_distance_for_test(4.0));
         let mut cam = FlyCam::test_default();
         cam.park(0.0, pitch);
-        world.spawn((Camera::default(), Transform::default(), cam));
+        world.spawn((
+            Camera::default(),
+            Projection::default(),
+            Transform::default(),
+            cam,
+        ));
         world.spawn((Window::default(), PrimaryWindow));
         let height = crate::entities::CollisionHeight(2.031);
         let at = benilla_assets::coords::wow_to_bevy([x, 0.0, SURFACE - depth]);
