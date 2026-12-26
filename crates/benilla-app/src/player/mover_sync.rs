@@ -567,6 +567,14 @@ pub(crate) fn queue_leave(world: &mut World, to: Option<(u64, u8)>, time: u32) {
     queue_at(world, MoveEvent::LeaveVehicle { to }, time);
 }
 
+/// A cast's move stop on the mover's queue at `time` (`0x80b4de` -> `0x6ecde0`), behind the
+/// passenger stop's re-pressed start: in the input pass 12340's frame time is past the last update,
+/// which ours can trail, so it is raised with the syncs' (`0x5fbc29`). The held input's bits stay.
+pub(crate) fn queue_stop(world: &mut World, time: u32) {
+    let time = raised(world, time);
+    queue_at(world, MoveEvent::Stop, time);
+}
+
 /// The input's halted bits clear (`0x5f95e0`), the move, strafe, turn and pitch, so the next sync
 /// takes up the keys still held: a spline's done (`0x71f280`) and a teleport's ack (`0x7415bf`).
 pub(crate) fn halted(world: &mut World) {
@@ -1558,5 +1566,22 @@ mod tests {
         key(&mut world, benilla_ui::script::HeldInput::MoveForward, true);
         let queued = world.resource_mut::<Player>().driven.queue.take();
         assert_eq!(queued[0].time, 1000);
+    }
+
+    /// A cast's stop behind a passenger's input stop (`0x80b4d0`, `0x80b4de`): with forward held and
+    /// the frame's time behind the last update, it still runs after the re-pressed start.
+    #[test]
+    fn a_casts_stop_runs_behind_the_re_pressed_start() {
+        let mut world = world_at(900);
+        key(&mut world, benilla_ui::script::HeldInput::MoveForward, true);
+        world.resource_mut::<Player>().driven.queue.take();
+        world.resource_mut::<Player>().driven.last_ms = Some(1000);
+        stop_input(&mut world, 900);
+        queue_stop(&mut world, 900);
+        let queued = world.resource_mut::<Player>().driven.queue.take();
+        assert_eq!(
+            queued.iter().map(|q| q.event).collect::<Vec<_>>(),
+            [MoveEvent::Stop, FWD, MoveEvent::Stop]
+        );
     }
 }

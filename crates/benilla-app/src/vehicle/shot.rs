@@ -696,6 +696,8 @@ fn send_trajectory_casts_body(
                 });
             }
         }
+        // `0x80b4ac`: the stops run in the send, for a held cast at its release.
+        crate::spell::stop_for_cast(&mut ecs, Some(cast.caster), cast.spell_id);
         let _ = net.0.send(ClientCommand::PetCastTrajectory {
             count: cast.count,
             pet_guid: cast.caster,

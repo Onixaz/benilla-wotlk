@@ -1161,6 +1161,7 @@ impl Dispatch<'_, '_> {
                 crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
             }
             debug!("right-click skin: {guid:#x} (spell {spell_id})");
+            crate::spell::stop_for_cast(&mut self.seam.ecs, None, spell_id);
             let _ = self.seam.net.0.send(ClientCommand::CastSpell {
                 count: self.seam.pending.as_mut().map_or(0, |p| p.take_count()),
                 spell_id,

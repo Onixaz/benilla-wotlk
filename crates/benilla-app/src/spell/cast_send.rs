@@ -407,6 +407,7 @@ impl CastLadder<'_, '_> {
         }
         let tail = commit_send(
             send,
+            &mut self.ecs,
             &self.commands,
             self.pending.as_mut(),
             self.queued_melee.as_mut(),
@@ -674,6 +675,7 @@ impl CastLadder<'_, '_> {
             });
         } else {
             debug!("ui_pet: pet cast {spell_id} sent as {pet:#x} at {target:?}");
+            stop_for_cast(&mut self.ecs, Some(pet), spell_id);
             let _ = self.commands.0.send(ClientCommand::PetCastSpell {
                 count,
                 pet_guid: pet,
@@ -1378,7 +1380,7 @@ fn send_spell_cast(
         press.send_commit(send);
         return;
     }
-    if let Some(tail) = commit_send(send, commands, pending, queued_melee, press) {
+    if let Some(tail) = commit_send(send, ecs, commands, pending, queued_melee, press) {
         finish_send(
             tail,
             spells,
@@ -1554,6 +1556,7 @@ impl SendCommit {
 /// [`SendCommit`] in place: the tail it owes now, or `None` when the tail waits at its step.
 fn commit_send(
     send: SendCommit,
+    ecs: &mut Commands,
     commands: &NetCommands,
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
@@ -1563,8 +1566,12 @@ fn commit_send(
         let _ = commands.0.send(ClientCommand::CancelAura { spell_id });
     }
     let SendTail {
-        spell_id, count, ..
+        spell_id,
+        caster,
+        count,
+        ..
     } = send.tail;
+    stop_for_cast(ecs, caster, spell_id);
     if let Some(target) = send.sent {
         press.sent(spell_id, target);
     }
@@ -1589,6 +1596,7 @@ pub(crate) fn run_send_commit(
 ) {
     let tail = commit_send(
         send,
+        &mut ladder.ecs,
         &ladder.commands,
         ladder.pending.as_mut(),
         ladder.queued_melee.as_mut(),
@@ -1911,6 +1919,13 @@ fn attempt_tail(
 
 /// The wand end's cancel reason (`0x806467`).
 const WAND_END_REASON: u8 = 0x1b;
+
+/// Queues the send's stops ([`crate::vehicle::stop_for_cast`]): they run after this system, and
+/// their move reports leave after the cast's packet.
+pub(crate) fn stop_for_cast(ecs: &mut Commands, caster: Option<u64>, spell_id: u32) {
+    ecs.queue(move |world: &mut World| crate::vehicle::stop_for_cast(world, caster, spell_id));
+}
+
 /// The pet's cooldown start at its cast send (`0x80ac90`'s tail, the pet as caster): its GCD into
 /// the pet bar's list, then the armed start's spellbook signals, the usable update when on hold
 /// and the pet bar's (`0x805ec3`-`0x805eda`), fired as `ecs` applies.
@@ -2294,6 +2309,54 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         crate::ui_cast::PressEdges::run_tails(world);
+    }
+
+    /// `0x80b4b4`: each send of an `AttributesEx7` `0x80` cast by the active mover puts its packet
+    /// on the wire at once and leaves the move stop on the mover's queue for the movement update.
+    #[test]
+    fn a_stopping_casts_packet_leaves_ahead_of_the_movers_stop() {
+        use crate::player::move_queue::MoveEvent;
+        use benilla_formats::SpellDisplay;
+        const ME: u64 = 0x1;
+        const CART: u64 = 0xF150_0000_0000_0020;
+        const STOPS: u32 = 100;
+
+        let (mut world, rx) = world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                STOPS,
+                SpellDisplay {
+                    attributes_ex7: 0x80,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(crate::vehicle::MoverGlobal(ME));
+        world.init_resource::<crate::player::Player>();
+        let queued = |world: &mut World| {
+            let mut player = world.resource_mut::<crate::player::Player>();
+            let events = player.driven.queue.take();
+            events.into_iter().map(|q| q.event).collect::<Vec<_>>()
+        };
+
+        send(&mut world, STOPS, CastCommit::Spell);
+        assert!(matches!(rx.try_recv(), Ok(ClientCommand::CastSpell { .. })));
+        assert!(rx.try_recv().is_err(), "the stop is not on the wire yet");
+        assert_eq!(queued(&mut world), [MoveEvent::Stop]);
+
+        // The vehicle we drive: its own cast stops it, ours does not.
+        world.resource_mut::<crate::vehicle::MoverGlobal>().0 = CART;
+        send(&mut world, STOPS, CastCommit::Pet { caster: CART });
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClientCommand::PetCastSpell { .. })
+        ));
+        assert_eq!(queued(&mut world), [MoveEvent::Stop]);
     }
 
     /// The cast attempt's dead rung: a corpse and a ghost (health 1, the `PLAYER_FLAGS` bit) are
