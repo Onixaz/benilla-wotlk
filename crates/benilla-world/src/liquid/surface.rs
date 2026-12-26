@@ -858,6 +858,7 @@ mod tests {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_flags: Vec::new(),
             env_base: false,
             alpha_map: None,
             shadow: None,

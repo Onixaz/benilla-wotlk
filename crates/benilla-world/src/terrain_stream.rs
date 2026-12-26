@@ -74,6 +74,11 @@ const SPAWN_BUDGET: Duration = Duration::from_millis(4);
 /// between 60 Hz VSync intervals while keeping the loading screen responsive (~20 Hz).
 const COVER_SPAWN_BUDGET: Duration = Duration::from_millis(50);
 
+/// On the root of a tile with a sliding ground layer: while one is resident, the shared light blob
+/// carries the slides' offsets ([`crate::lighting`]'s `GroundSlide`).
+#[derive(Component)]
+pub(crate) struct SlidingGround;
+
 /// The streamer's residency state: the loaded tiles and the entity each spawned as.
 /// The Effects page's two terrain switches, read by the shared light blob's row 19 every frame, so
 /// a write shows on the next frame where the reference applies them at the next map load.
@@ -806,12 +811,7 @@ fn stream_terrain(
                 alpha_array: adt.alpha_array.clone(),
                 shadow_array: adt.shadow_array.clone(),
                 env_cubes: adt.env_cubes.clone(),
-                params: Vec4::new(
-                    benilla_formats::TERRAIN_LAYER_TILES,
-                    f32::from(u8::from(adt.big_alpha)),
-                    f32::from(u8::from(adt.has_env_cubes)),
-                    0.0,
-                ),
+                params: tile_params(adt),
                 light_buf: shared_light.0.clone(),
             },
         });
@@ -825,6 +825,9 @@ fn stream_terrain(
         // `furnish_tile_cells` spawns them a few per frame; the root keeps the visibility chain.
         let mut tile_ent = commands.spawn((Transform::IDENTITY, Visibility::default()));
         tile_ent.vis_chain_only();
+        if adt.has_sliding_layers {
+            tile_ent.insert(SlidingGround);
+        }
         if let Some((verts, tris)) = collider_data {
             // Terrain takes the selection ring, clamps the pick (the reference's world trace) and
             // is the body's ground.
@@ -1400,6 +1403,17 @@ fn release_probe_slots(commands: &mut Commands, slots: Vec<u16>) {
     });
 }
 
+/// A tile's `TerrainExtension::params`: its layers' tiling, then its switches.
+fn tile_params(adt: &AdtTile) -> Vec4 {
+    let on = |switch: bool| f32::from(u8::from(switch));
+    Vec4::new(
+        benilla_formats::TERRAIN_LAYER_TILES,
+        on(adt.big_alpha),
+        on(adt.has_env_cubes),
+        on(adt.has_flagged_layers),
+    )
+}
+
 /// The terrain base material, backface-culled so the ground is see-through from below, as in the
 /// reference: its terrain pass never sets render state `0x14` and keeps the device baseline cull
 /// on; only the liquid passes and the WDL mesh clear it. Front faces point up only while the
@@ -1466,6 +1480,20 @@ mod focus_tests {
 #[cfg(test)]
 mod residency_tests {
     use super::*;
+
+    /// `terrain.wgsl` reads each switch of a tile in a lane of its own: `y` the weighted blend, `z`
+    /// the reflection cubes, `w` the flags above the layers' indices.
+    #[test]
+    fn a_tiles_switches_reach_their_params() {
+        let mut adt = AdtTile::from_chunks(Vec::new());
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 0.0, 0.0));
+        adt.has_flagged_layers = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 0.0, 1.0));
+        adt.has_env_cubes = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 1.0, 1.0));
+        adt.big_alpha = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 1.0, 1.0, 1.0));
+    }
 
     /// A frame with no placement spawned or released leaves the residency unwritten, even when
     /// another system wrote `Placements` (the art scope touches its material cache every frame).
