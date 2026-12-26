@@ -805,3 +805,5 @@ pub(super) fn take_back(out: &mut SoundOutput, keeps: impl Fn(&Tag) -> bool) -> 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;

@@ -274,4 +274,53 @@ mod tests {
         pool.start(rig.out(), &kits, owner(2), LAMP, at(500.0), Lane::Doodad);
         assert!(pool.held.contains_key(&owner(2)));
     }
+
+    /// The `$DSL` of a doodad on a kit whose row plays once: the caller's loop mode makes it a loop
+    /// (`0x4c6e4e`), and its `$DSE` fades it out over its own 3 s and takes it off the list
+    /// (`0x7bd5f2`).
+    #[test]
+    fn a_doodads_advanced_loop_fades_out_over_its_own_three_seconds() {
+        let torch = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..test_rig::kit(FIRE, 30.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            usage: 2,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([torch], [row]);
+        let doodad = rig.world.spawn_empty().id();
+        let mut pool = AmbientEmitterPool::default();
+        pool.start(rig.out(), &kits(), doodad, FIRE, at(5.0), Lane::Doodad);
+        rig.world.insert_resource(pool);
+        let frames = |rig: &mut Rig, n| {
+            for _ in 0..n {
+                let pumped = rig.world.run_system_cached(pump_emitters);
+                pumped.expect("the emitters");
+                rig.frame(0.1);
+            }
+            let out = rig.out();
+            (out.channels.len(), out.advanced.sounds().len())
+        };
+        assert_eq!(frames(&mut rig, 50), (1, 1), "it loops, once");
+        let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+        pool.release(rig.out(), doodad);
+        rig.world.insert_resource(pool);
+        assert_eq!(frames(&mut rig, 25), (1, 0), "2.5 s into its fade");
+        assert_eq!(frames(&mut rig, 10), (0, 0));
+    }
+
+    /// A doodad beside the same kit played by something else starts nothing (`0x7bd71c`).
+    #[test]
+    fn a_doodad_beside_anothers_sound_of_its_kit_starts_none() {
+        let (mut rig, kits) = (Rig::with([test_rig::kit(FIRE, 30.0)], []), kits());
+        rig.play(FIRE, Some(at(5.0)), PlayExtras::default());
+        let mut pool = AmbientEmitterPool::default();
+        pool.start(rig.out(), &kits, owner(1), FIRE, at(6.0), Lane::Doodad);
+        pool.start(rig.out(), &kits, owner(2), FIRE, at(9.0), Lane::Doodad);
+        assert!(!pool.held.contains_key(&owner(1)));
+        assert!(pool.held.contains_key(&owner(2)));
+    }
 }

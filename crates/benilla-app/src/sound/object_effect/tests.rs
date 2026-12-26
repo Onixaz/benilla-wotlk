@@ -852,3 +852,127 @@ fn a_modified_loop_takes_its_pitch_from_its_owner_s_speed() {
     // A unit's speed input is -1: the low end, whatever it does.
     assert_eq!(pitch_after_follow(world, unit, -1.0), 0.5);
 }
+
+/// Run `cues` for `unit` as its manager's are run, over [`modifier_catalog`]'s one loop effect.
+fn cue(rig: &mut Rig, unit: Entity, cues: Vec<Cue>) {
+    let played = rig.world.run_system_once(
+        move |mut kits: ResMut<SoundKits>,
+              assets: Res<WorldAssets>,
+              mut out: NonSendMut<SoundOutput>,
+              config: Res<SoundConfig>,
+              listener: Res<AudioListener>,
+              frames: EffectFrames| {
+            let play = Play {
+                assets: &assets,
+                config: &config,
+                listener: listener.pos,
+                traced: false,
+            };
+            let cat = modifier_catalog();
+            play.cues(&cues, unit, &mut kits, &mut out, &frames, &cat);
+        },
+    );
+    played.expect("the cues");
+}
+
+/// A rig over [`KIT`], whose row, if any, has `usage`, and a unit at the origin.
+fn cued(usage: Option<i32>) -> (Rig, Entity) {
+    let row = usage.map(|usage| benilla_formats::SoundAdvancedRow {
+        id: 1,
+        usage,
+        interval: [1000, 1000],
+        duck: [1.0; 3],
+        ..Default::default()
+    });
+    let kit = benilla_formats::SoundKit {
+        advanced_id: u32::from(row.is_some()),
+        ..kit(KIT, 50.0)
+    };
+    let mut rig = Rig::with([kit], row);
+    let unit = rig.world.spawn(Transform::default()).id();
+    (rig, unit)
+}
+
+/// A loop cue takes its loop mode from the row's usage (`0x6f1f64`): usage 1 comes and goes on its
+/// interval, any other, and a kit with no row, sounds without a gap.
+#[test]
+fn a_loop_cue_loops_unless_the_row_repeats() {
+    for (usage, gaps) in [
+        (Some(0), false),
+        (Some(1), true),
+        (Some(2), false),
+        (None, false),
+    ] {
+        let (mut rig, unit) = cued(usage);
+        let (mut silent, mut sounding) = (0, 0);
+        for _ in 0..60 {
+            cue(&mut rig, unit, vec![looped(EFFECT, KIT)]);
+            rig.frame(0.1);
+            let live = rig.out().channels.len();
+            assert!(live <= 1, "{usage:?}");
+            silent += usize::from(live == 0);
+            sounding += live;
+        }
+        assert!(sounding > 20, "{usage:?}: {sounding}");
+        // A loop is silent only before its first update.
+        assert_eq!(silent > 1, gaps, "{usage:?}: {silent}");
+    }
+}
+
+/// An effect's sound starts beside another's of its row, its distance check being 0 (`0x6f1f6c`,
+/// `0x4cb5d2`).
+#[test]
+fn two_owners_loops_of_a_row_sound_side_by_side() {
+    let (mut rig, unit) = cued(Some(0));
+    let other = rig.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0)).id();
+    rig.world
+        .entity_mut(unit)
+        .get_mut::<Transform>()
+        .unwrap()
+        .translation
+        .x = 2.0;
+    for owner in [unit, other] {
+        cue(&mut rig, owner, vec![looped(EFFECT, KIT)]);
+    }
+    rig.frames(2, 0.1);
+    assert_eq!(rig.out().channels.len(), 2);
+}
+
+/// The exit fades an advanced loop out over 0.7 s, not its row's 3 s, and keeps it the effect's
+/// (`0x6f6394`); an enter meanwhile brings the same sound back (`0x6f6420`), and without one it
+/// leaves the list.
+#[test]
+fn an_exit_cue_fades_the_loop_and_an_enter_brings_it_back() {
+    let (mut rig, unit) = cued(Some(0));
+    cue(&mut rig, unit, vec![looped(EFFECT, KIT)]);
+    rig.frames(5, 1.0);
+    cue(&mut rig, unit, vec![released(EFFECT)]);
+    rig.frames(4, 0.1);
+    let low = level(&mut rig);
+    assert!(low > 0.3 && low < 0.6, "{low}");
+    cue(&mut rig, unit, vec![looped(EFFECT, KIT)]);
+    rig.frame(0.3);
+    assert!(
+        near(level(&mut rig), low + 0.1),
+        "over 3 s, from where it was"
+    );
+    rig.frames(3, 1.0);
+    assert_eq!(level(&mut rig), 1.0);
+    cue(&mut rig, unit, vec![released(EFFECT)]);
+    rig.frames(9, 0.1);
+    assert!(rig.out().channels.is_empty() && rig.out().advanced.sounds().is_empty());
+}
+
+/// An advanced loop rides its owner through the list (`0x4c5ba4`), so the update hears it where the
+/// owner is.
+#[test]
+fn an_advanced_loop_rides_its_owner() {
+    let (mut rig, unit) = cued(Some(0));
+    cue(&mut rig, unit, vec![looped(EFFECT, KIT)]);
+    rig.frames(2, 0.1);
+    rig.world.get_mut::<Transform>(unit).unwrap().translation.x = 30.0;
+    pitch_after_follow(&mut rig.world, unit, 15.0);
+    rig.frame(0.1);
+    let (_, mix, _) = rig.out().channels[0].mixed();
+    assert_eq!(mix.pos, Some(Vec3::new(30.0, 0.0, 0.0)));
+}

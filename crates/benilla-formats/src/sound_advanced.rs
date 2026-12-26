@@ -182,4 +182,38 @@ mod tests {
         assert!(hours[0].random_offset > 0);
         assert!(hours[0].times[1] < hours[0].times[0], "past midnight");
     }
+
+    /// Every field of every row holds the dword 12340 takes it from (`0x4cb641`-`0x4cb806`,
+    /// `0x4c5c34`): records of 24 columns and 96 bytes.
+    #[test]
+    fn each_field_is_read_from_its_offset() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let bytes = chain.read_file(FILE).expect("the table");
+        let cat = load_sound_advanced(&mut chain).expect("SoundEntriesAdvanced");
+        let dword = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((dword(8), dword(12)), (24, 96));
+        assert_eq!(cat.len(), dword(4) as usize);
+        for i in 0..cat.len() {
+            let rec = 20 + 96 * i;
+            let int = |at| dword(rec + at) as i32;
+            let float = |at| f32::from_bits(dword(rec + at));
+            let read = SoundAdvancedRow {
+                id: dword(rec),
+                inner_radius_2d: float(0x08),
+                times: [int(0x0c), int(0x10), int(0x14), int(0x18)],
+                random_offset: int(0x1c),
+                usage: int(0x20),
+                interval: [int(0x24), int(0x28)],
+                volume_slider: int(0x2c),
+                duck: [float(0x30), float(0x34), float(0x38)],
+                influence: [float(0x3c), float(0x40)],
+                duck_ms: [int(0x44), int(0x48)],
+                cone_angles: [float(0x4c), float(0x50)],
+                cone_outside_volume: float(0x54),
+                outer_radius_2d: float(0x58),
+            };
+            assert_eq!(cat.get(read.id), Some(&read), "row {}", read.id);
+        }
+    }
 }

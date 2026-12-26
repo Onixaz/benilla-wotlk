@@ -854,4 +854,57 @@ mod tests {
         assert_eq!(bark_kit(&voice, 5), 0);
         assert_eq!(bark_kit(&voice, 255), 0);
     }
+
+    /// A creature whose body kit plays through an advanced row: a neighbour's copy of its loop is
+    /// refused (`0x746871`), and the death ends it over 0.5 s, not the row's 3 s (`0x746340`).
+    #[test]
+    fn a_body_loop_on_an_advanced_row_ends_with_the_death() {
+        use super::super::test_rig::Rig;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let body = |display| Some(voices.for_display(display)?.loop_sound).filter(|&kit| kit != 0);
+        let looped = (1..40_000).find_map(|display| Some((display, body(display)?)));
+        let (display, kit) = looped.expect("a creature with a body loop");
+        let hum = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..super::super::test_rig::kit(kit, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([hum], [row]);
+        rig.world.insert_resource(CreatureVoices(voices));
+        let store = |health| {
+            let health = (benilla_protocol::field::FIELD_UNIT_HEALTH, health);
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[health]))
+        };
+        let mut spawn = |x: f32| {
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(display),
+                scale: 1.0,
+            };
+            let place = Transform::from_xyz(x, 0.0, 0.0);
+            rig.world.spawn((net, store(100), place)).id()
+        };
+        let units = [spawn(3.0), spawn(4.0)];
+        let frames = |rig: &mut Rig, n: usize| {
+            for _ in 0..n {
+                let asked = rig.world.run_system_cached(creature_body_loops);
+                asked.expect("the body loops");
+                rig.frame(0.1);
+            }
+            let out = rig.out();
+            (out.channels.len(), out.advanced.sounds().len())
+        };
+        assert_eq!(frames(&mut rig, 40), (1, 1), "one of the two");
+        for unit in units {
+            rig.world.entity_mut(unit).insert(store(0));
+        }
+        assert_eq!(frames(&mut rig, 3), (1, 0), "it fades");
+        assert_eq!(frames(&mut rig, 4), (0, 0));
+    }
 }

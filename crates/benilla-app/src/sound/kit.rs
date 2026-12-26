@@ -2167,4 +2167,51 @@ mod tests {
         const { assert!(SAME_KIT_MAX > 1) };
         assert_eq!(sound_kit_flags::NO_DUPLICATES, 0x20);
     }
+
+    /// Leaving the world drops the advanced sounds and their ducking with the channels
+    /// (`0x40665a`): nothing comes back at the next frame.
+    #[test]
+    fn leaving_the_world_ends_the_advanced_sounds() {
+        use super::super::test_rig::{kit, Rig};
+        let hum = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0, 0.25, 1.0],
+            influence: [30.0, 30.0],
+            outer_radius_2d: 1.0,
+            ..Default::default()
+        };
+        let mut rig = Rig::with([hum], [row]);
+        rig.play(1, Some(Vec3::X), PlayExtras::default());
+        rig.frames(3, 0.1);
+        let duck = |rig: &mut Rig| rig.out().advanced.duck(SoundCategory::Music, None);
+        assert_eq!((rig.out().channels.len(), duck(&mut rig)), (1, 0.25));
+        bevy::ecs::system::RunSystemOnce::run_system_once(&mut rig.world, stop_all_channels)
+            .expect("the world's exit");
+        assert_eq!(duck(&mut rig), 1.0);
+        rig.frames(3, 0.1);
+        assert!(rig.out().channels.is_empty() && rig.out().advanced.idle());
+    }
+
+    /// The usage a loop effect asks for: the row's own, and a one-shot's for a kit with no row
+    /// (`0x4c5c32`) or no kit at all (`0x4c5c21`).
+    #[test]
+    fn a_kit_without_a_row_reads_as_a_one_shot() {
+        let named = |id, advanced_id| benilla_formats::SoundKit {
+            advanced_id,
+            ..super::super::test_rig::kit(id, 50.0)
+        };
+        let row = |id, usage| benilla_formats::SoundAdvancedRow {
+            id,
+            usage,
+            ..Default::default()
+        };
+        let kits = SoundKitCatalog::from_rows([named(1, 7), named(2, 8), named(3, 0)]);
+        let rows = SoundAdvancedCatalog::from_rows([row(7, 0), row(8, 1)]);
+        let kits = SoundKits::new(kits).with_advanced(rows);
+        assert_eq!([1, 2, 3, 4].map(|kit| kits.usage(kit)), [0, 1, 2, 2]);
+    }
 }

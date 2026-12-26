@@ -418,4 +418,47 @@ mod tests {
         );
         assert_eq!(rig.live(), [(other, HUM, 133)]);
     }
+
+    /// A state kit on an advanced loop: the effect's play lists it, the pump sounds it at the unit,
+    /// and the effect's end stops it and takes it off the list (`0x6f885d`, `0x4c6402`).
+    #[test]
+    fn an_effects_advanced_loop_ends_with_the_effect() {
+        use crate::sound::test_rig::{kit, Rig};
+        use bevy::ecs::system::RunSystemOnce;
+        let hum = benilla_formats::SoundKit {
+            advanced_id: 1,
+            flags: benilla_formats::sound_kit_flags::LOOPING,
+            ..kit(HUM, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([hum], [row]);
+        rig.world.init_resource::<Messages<SpellKitSound>>();
+        rig.world.init_resource::<Messages<UnitEffectClear>>();
+        rig.world.init_resource::<Messages<KitEffectClear>>();
+        let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let route = |rig: &mut Rig, msg: SpellKitSound| {
+            rig.world.write_message(msg);
+            rig.world
+                .run_system_once(route_spell_kit_sounds)
+                .expect("the router");
+            rig.world.resource_mut::<Messages<SpellKitSound>>().clear();
+            rig.frames(40, 0.1);
+        };
+        route(&mut rig, play(unit, 1, LoopHold::State));
+        assert_eq!(rig.out().channels.len(), 1, "it loops past its one second");
+        assert_eq!(rig.out().advanced.sounds().len(), 1);
+        let end = |spell_id| SpellKitSound::EndSpell {
+            entity: unit,
+            spell_id,
+        };
+        route(&mut rig, end(2));
+        assert_eq!(rig.out().channels.len(), 1, "another effect's end");
+        route(&mut rig, end(1));
+        assert!(rig.out().channels.is_empty());
+        assert!(rig.out().advanced.sounds().is_empty());
+    }
 }

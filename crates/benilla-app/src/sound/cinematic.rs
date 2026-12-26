@@ -163,6 +163,37 @@ mod tests {
         assert_eq!(amp(Some(SoundCategory::Ambience)), 0.2);
     }
 
+    /// The ducking of a narration's slider lowers it, and one without a slider stays whole
+    /// (`0x4cb2a9`, `0x4cb2a3`).
+    #[test]
+    fn a_ducking_sound_lowers_a_narration_on_its_slider() {
+        use super::super::test_rig::{kit, Rig};
+        let ducker = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            usage: advanced::USAGE_ONCE,
+            duck: [0.0, 0.0, 0.25],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([ducker], [row]);
+        rig.play(1, None, Default::default());
+        rig.frame(0.1);
+        for (slider, level) in [(None, 1.0), (Some(SoundCategory::Ambience), 0.25)] {
+            let voice = CinematicVoice {
+                level: (1.0, slider),
+                ..default()
+            };
+            let config = SoundConfig {
+                ambience: 1.0,
+                ..default()
+            };
+            assert_eq!(voice.amp(&config, &rig.out().advanced), level);
+        }
+    }
+
     /// A narration's advanced row is a one-shot in 2D that ducks nothing, so the stream is the whole
     /// of it.
     #[test]

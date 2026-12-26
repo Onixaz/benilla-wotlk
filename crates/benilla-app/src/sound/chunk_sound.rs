@@ -192,4 +192,37 @@ mod tests {
         rig.world.resource_mut::<SoundConfig>().world_hold = false;
         assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
     }
+
+    /// A chunk's sound faces the way its entry says (`0x7c610a`): behind it the listener hears the
+    /// row's outside volume, before it the whole.
+    #[test]
+    fn a_tiles_sound_faces_its_entrys_way() {
+        let row = SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            cone_angles: [90.0, 180.0],
+            cone_outside_volume: 0.25,
+            ..Default::default()
+        };
+        let falls = SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let mut rig = Rig::with([falls], [row]);
+        rig.world.init_resource::<AmbientEmitterPool>();
+        let emitter = SoundEmitter {
+            kit: 1,
+            position: [10.0, 0.0, 0.0],
+            direction: [1.0, 0.0, 0.0],
+        };
+        rig.world.spawn(TileSounds(vec![emitter]));
+        let mut heard = |north: f32| {
+            rig.listen_at(wow_to_bevy([north, 0.0, 0.0]));
+            (0..4).for_each(|_| drop(frame(&mut rig, 1.0)));
+            rig.out().channels[0].mixed().2
+        };
+        let (before, behind) = (heard(20.0), heard(0.0));
+        assert!((before - 1.0).abs() < 1e-3, "{before}");
+        assert!((behind - 0.25).abs() < 1e-3, "{behind}");
+    }
 }
