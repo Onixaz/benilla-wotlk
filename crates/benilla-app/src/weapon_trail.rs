@@ -279,8 +279,8 @@ fn draw_weapon_trails(
     white: Res<TrailWhite>,
     lighting: Option<Res<benilla_world::lighting::WowLighting>>,
     world_cam: Query<Entity, With<WorldCamera>>,
-    // The wearer's committed ambient word, present only while its light node is indoors.
-    indoors: Query<&benilla_world::interior::NodeAmbient>,
+    // The wearer's committed ambient word, where it is not the scene's own.
+    nodes: Query<&benilla_world::interior::NodeAmbient>,
     mut trails: Query<(
         Entity,
         &mut WeaponTrail,
@@ -292,8 +292,7 @@ fn draw_weapon_trails(
     let Ok(cam) = world_cam.single() else {
         return;
     };
-    // The exterior ambient, a unit's own outdoors; before the first lighting resolve, the authored
-    // colour.
+    // The scene's ambient; before the first lighting resolve, the authored colour.
     let scene = lighting.as_deref().map_or([1.0; 3], |l| l.ambient);
     let now_ms = time.elapsed().as_millis() as u32;
     for (entity, mut trail, prop, wearer) in &mut trails {
@@ -301,9 +300,9 @@ fn draw_weapon_trails(
         if trail.swing.is_none() {
             continue;
         }
-        // Indoors, the node's own ramped ambient toward `cap96(MOCV)`: the room's light, not the
-        // sky's.
-        let ambient = indoors
+        // The node's own: the room's light rather than the sky's, or the sky's times the character
+        // ambient.
+        let ambient = nodes
             .get(wearer.0)
             .map_or(scene, |a| a.0)
             .map(|c| c.clamp(0.0, 1.0));

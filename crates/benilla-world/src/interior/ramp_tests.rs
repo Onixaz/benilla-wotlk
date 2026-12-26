@@ -320,6 +320,45 @@ fn a_mount_takes_its_riders_words() {
     }
 }
 
+/// The draw commits one light for all a node lights (`0x7c19c9`, `0x7c19d8`): outdoors too a unit's
+/// emitters and weapon trail take the character ambient, and what stands in a shadow gives its
+/// emitters the dimmed sun. Where that is the scene's own light they take the scene's.
+#[test]
+fn emitters_and_trails_take_the_nodes_light_outdoors() {
+    for (unit, shadow) in [(true, false), (false, false), (true, true), (false, true)] {
+        let what = format!("unit {unit}, shadow {shadow}");
+        let mut app = world_with_room(None);
+        app.world_mut().resource_mut::<CharacterAmbient>().factor = 1.25;
+        if shadow {
+            shade_outside(&mut app);
+        }
+        let (body, _) = body(&mut app, unit, GroundShade::default(), OUTSIDE);
+        frame(&mut app, LONG);
+        frame(&mut app, SHORT);
+        let sun = if shadow { 0.5 } else { 1.0 };
+        let k = if unit { 1.25 } else { 1.0 };
+        let world = app.world();
+        let light = world.get::<ParticleLight>(body).map(|l| l.0);
+        let trail = world.get::<NodeAmbient>(body).map(|a| a.0);
+        if !unit && !shadow {
+            assert_eq!((light, trail), (None, None), "{what}");
+            continue;
+        }
+        // The sun stands straight above.
+        for (c, (sky, day)) in [(0.2, 0.8), (0.7, 0.6), (0.2, 0.4)].into_iter().enumerate() {
+            assert_near(trail.unwrap()[c], sky * k, &what);
+            assert_near(light.unwrap()[c], sky * k + day * sun, &what);
+        }
+
+        // Out of the shadow, and with the area's factor gone, the scene's light serves again.
+        app.world_mut().resource_mut::<CharacterAmbient>().factor = 1.0;
+        go(&mut app, body, -OUTSIDE, LONG);
+        frame(&mut app, SHORT);
+        assert!(app.world().get::<ParticleLight>(body).is_none(), "{what}");
+        assert!(app.world().get::<NodeAmbient>(body).is_none(), "{what}");
+    }
+}
+
 /// Nothing steps a corpse's node (`0x4f69ec`), so in a room or out, in a shadow or not, it keeps the
 /// intensity it was made with and the sky's ambient of that moment, whatever the clock does after.
 /// Its class still picks the sun or the floor's light (`0x7c1730`).
