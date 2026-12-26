@@ -54,7 +54,7 @@ pub(super) fn spawn_lights_for(
     root: Option<Entity>,
     out: &mut Vec<Entity>,
 ) {
-    for light in lights {
+    for (index, light) in lights.iter().enumerate() {
         if !light.spawns() {
             continue; // directional lights feed the ambient; a light no sequence shows is dark
         }
@@ -64,9 +64,10 @@ pub(super) fn spawn_lights_for(
         let Some(&e) = out.last() else {
             continue;
         };
-        commands
-            .entity(e)
-            .insert(crate::lighting::LightOwner::placed(owner.clone(), root));
+        commands.entity(e).insert((
+            crate::lighting::LightOwner::placed(owner.clone(), root),
+            crate::lighting::ModelLightIndex(index as u16),
+        ));
         if let Some(anim) = &light.anim {
             commands
                 .entity(e)

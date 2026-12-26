@@ -275,13 +275,20 @@ type ShadedPart = (
     Has<DoodadDefLit>,
 );
 
+/// The parts the shade walk writes: not a card (cards resolve their own root), and not a WMO batch,
+/// whose bits 6..=18 are its lamp slot ([`crate::lighting::WmoLampSlot`]).
+type ShadedPartFilter = (
+    Without<crate::billboard::BillboardCard>,
+    Without<crate::lighting::WmoLampSlot>,
+);
+
 /// Writes a root's byte and unit bit on every part below it, held items on deeper joints included,
 /// on a change.
 fn write_parts(
     root: Entity,
     (byte, is_unit): (u8, bool),
     children: &Query<&Children>,
-    parts: &mut Query<ShadedPart, Without<crate::billboard::BillboardCard>>,
+    parts: &mut Query<ShadedPart, ShadedPartFilter>,
 ) {
     for part in children.iter_descendants(root) {
         let Ok((mut tag, lit, own_probe, own_def)) = parts.get_mut(part) else {
@@ -319,7 +326,7 @@ fn shade_kept_again(
     >,
     scene: crate::scene_draw::SceneShown,
     children: Query<&Children>,
-    mut parts: Query<ShadedPart, Without<crate::billboard::BillboardCard>>,
+    mut parts: Query<ShadedPart, ShadedPartFilter>,
 ) {
     for (root, mut shade, unit) in &mut roots {
         if !shade.sampled || !scene.drawn(root) {
@@ -351,7 +358,7 @@ pub(crate) fn update_ground_shade(
         Has<crate::model_fade::DespawnFade>,
     )>,
     children: Query<&Children>,
-    mut parts: Query<ShadedPart, Without<crate::billboard::BillboardCard>>,
+    mut parts: Query<ShadedPart, ShadedPartFilter>,
     // Cards are world roots the walk cannot reach; each resolves up from its owner instead.
     mut cards: Query<
         (
@@ -625,6 +632,50 @@ mod tests {
         world.entity_mut(unit).insert(body(false));
         sys.run((), &mut world).unwrap();
         assert!(!bit(&world, unit_part) && !bit(&world, card));
+    }
+
+    /// The shade walk passes a WMO batch by: its bits 6..=18 are its group's lamp slot, which no
+    /// shade byte or unit bit may overwrite, while a plain part under the same root takes both.
+    #[test]
+    fn a_wmo_batchs_lamp_slot_is_left_to_it() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<TerrainStreamer>();
+        world.init_resource::<Assets<AdtTile>>();
+        world.init_resource::<ShadeDirtyRoots>();
+        // The batch's slot is the test table's own, not the game's.
+        world.insert_resource(crate::lighting::group_lamps::GroupLamps::for_tests());
+        let root = world
+            .spawn((
+                GlobalTransform::default(),
+                GroundShade {
+                    sampled: true,
+                    ..GroundShade::default()
+                },
+                crate::world_unit::WorldUnit {
+                    wades: true,
+                    character_light: true,
+                    scale: 1.0,
+                    height: 2.0,
+                    bound: None,
+                    link: None,
+                    head_links: false,
+                },
+            ))
+            .id();
+        let lamps = crate::lighting::WmoLampSlot {
+            slot: 4321,
+            sphere: Vec4::new(0.0, 0.0, 0.0, 5.0),
+        };
+        let tag = lamps.tag(crate::mesh_tag::spawn_tag(0, 1.0));
+        let wmo_part = world.spawn((MeshTag(tag), lamps, ChildOf(root))).id();
+        let plain = world.spawn((MeshTag(0), ChildOf(root))).id();
+        let mut sys = IntoSystem::into_system(update_ground_shade);
+        sys.initialize(&mut world);
+        sys.run((), &mut world).unwrap();
+        let ext = exterior_payload(false, false).unwrap();
+        assert!(unit_light_of(world.get::<MeshTag>(plain).unwrap().0, ext));
+        assert_eq!(world.get::<MeshTag>(wmo_part).unwrap().0, tag);
     }
 
     #[test]

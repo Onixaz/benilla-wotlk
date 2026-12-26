@@ -53,6 +53,24 @@ pub struct WmoGroupInfo {
     pub bbox_max: [f32; 3],
 }
 
+impl WmoGroupInfo {
+    /// The group's sphere in model space, `[x, y, z, radius]`: the centre of the MOGI box,
+    /// `(max + min)·0.5`, and the distance from it to the box's max corner, `√((dz² + dy²) + dx²)`
+    /// in 12340's order (`0x7ae670`). Each placement keeps it with the centre carried through its
+    /// matrix and the radius as it is (`0x7bdf5d`-`0x7bdf6e`, `0x4c2300`); the draw gathers the M2
+    /// point lights around it (`0x79670b`-`0x796727`).
+    pub fn light_sphere(&self) -> [f32; 4] {
+        let c = std::array::from_fn::<f32, 3, _>(|i| (self.bbox_max[i] + self.bbox_min[i]) * 0.5);
+        let d = std::array::from_fn::<f32, 3, _>(|i| self.bbox_max[i] - c[i]);
+        [
+            c[0],
+            c[1],
+            c[2],
+            ((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt(),
+        ]
+    }
+}
+
 /// A parsed WMO root, the tables [`super::wmo_group_submeshes`] resolves each group against.
 pub struct WmoRoot {
     /// The raw parse, whose material and texture tables the group batch build reads.
@@ -476,6 +494,24 @@ fn parse_wmo_doodads(bytes: &[u8]) -> (Vec<WmoDoodad>, Vec<WmoDoodadSet>) {
 mod tests {
     use super::super::test_bytes::{chunk, f3};
     use super::*;
+
+    /// A group's light sphere is its MOGI box's centre and half-diagonal, not the box's half-extents
+    /// or a size of 0 as a model's gather has (`0x7ae670`).
+    #[test]
+    fn a_groups_light_sphere_is_its_mogi_box_centre_and_half_diagonal() {
+        let info = WmoGroupInfo {
+            interior: true,
+            show_skybox: false,
+            liquid_queried: true,
+            flags: 0,
+            bbox_min: [-16.0, -12.0, 3.0],
+            bbox_max: [8.0, 20.0, 23.0],
+        };
+        // Half-extents (12, 16, 10): radius √(144 + 256 + 100) = √500.
+        let [x, y, z, r] = info.light_sphere();
+        assert_eq!([x, y, z], [-4.0, 4.0, 13.0]);
+        assert!((r - 500f32.sqrt()).abs() < 1e-5, "{r}");
+    }
 
     /// A NaN distance takes the client's stand-in plane, normal and all; a sound plane is kept.
     #[test]

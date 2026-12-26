@@ -55,7 +55,8 @@ pub(crate) struct GxItemDraw {
     pub sidn: [u8; 3],
     /// The MOHD ambient of a WMO item under the unified law (MOHD `0x2`).
     pub unified: Option<[u8; 3]>,
-    /// The interior prop's probe slot, record column w bits 1..=13; 0 elsewhere.
+    /// Record column w bits 1..=13: an interior prop's probe slot, a WMO item's group-lamp slot
+    /// ([`crate::lighting::group_lamps`]); 0 elsewhere.
     pub slot: u16,
     /// The class the item enters the shadow maps as: a WMO group's only when the group is exterior
     /// (`MOGP & 0x48`, `0x7bc890`), a cell or prop item unless its batch never casts
@@ -135,8 +136,14 @@ use super::pool::GxTexturePool;
 use crate::ext_shadow::Scenery;
 
 /// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`. Bit 0 is the
-/// kill bit and bits 1..=13 the probe slot.
-const RECORD_FOG_BIT: u32 = 1 << 14;
+/// kill bit and bits 1..=13 the probe slot (a WMO item: its group-lamp slot).
+pub(crate) const RECORD_FOG_BIT: u32 = 1 << 14;
+
+/// A record's column w but its fog bit ([`RECORD_FOG_BIT`]): the kill bit, then an interior prop's
+/// probe slot or a WMO item's group-lamp slot in bits 1..=13, which `static_gx.wgsl` reads back.
+pub(crate) fn record_flags(kill: u32, slot: u16) -> u32 {
+    kill | (u32::from(slot) << 1)
+}
 
 /// One coalesced draw run of adjacent live items sharing bind-group slot, pipeline bucket and
 /// selection key; a killed item is never in one.
@@ -674,7 +681,8 @@ fn assemble_region(
     }
     // The per-item record table, indexed by the word's low bits: [layer | batch-order nudge << 16,
     // MOHD ambient | unified << 24, SIDN, flags]. Flags: bit 0 the kill bit, re-synced by revision
-    // (hence COPY_DST); bits 1..=13 the probe slot, 13 bits being `MAX_PROP_PROBES` exactly.
+    // (hence COPY_DST); bits 1..=13 the probe slot, 13 bits being `MAX_PROP_PROBES` exactly, or a
+    // WMO item's group-lamp slot (`MAX_LAMP_SLOTS`, the same 13 bits).
     let records: Vec<[u32; 4]> = draw
         .draws
         .iter()
@@ -688,7 +696,7 @@ fn assemble_region(
                 u32::from(item.sidn[0])
                     | (u32::from(item.sidn[1]) << 8)
                     | (u32::from(item.sidn[2]) << 16),
-                kill_bit(&draw.killed, i) | (u32::from(item.slot) << 1),
+                record_flags(kill_bit(&draw.killed, i), item.slot),
             ]
         })
         .collect();
