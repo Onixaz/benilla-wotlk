@@ -879,12 +879,12 @@ impl Player {
         self.ride.as_ref().map(|r| r.entity)
     }
 
-    /// Board `deck`, for the tests of what reads the ride.
+    /// Board `deck`, for the tests of what reads the ride; its guid is a game object transport's.
     #[cfg(test)]
     pub(crate) fn board_for_tests(&mut self, deck: Entity) {
         self.ride = Some(PlayerRide {
             entity: deck,
-            guid: 1,
+            guid: 0x1fc0_0000_0000_0006,
             local_pos: Vec3::ZERO,
             boat_yaw: 0.0,
         });
