@@ -41,7 +41,7 @@ pub struct RigRider {
 }
 
 /// Writes every rider's frame, with the palette's writers ([`crate::rig_palette::plugin`]): after
-/// propagation and the billboard joint pass, before the publish. A missing host, pose or bone
+/// the animate, before the publish. A missing host, pose or bone
 /// leaves the rows at their last frame; [`RigPalettes::write_rider`] is idempotent, so a standing
 /// unit's riders cost a compare. A rider with its own pose, the ranged weapon the reference
 /// re-arms on the unit's `[+0xd24]` instance (BowPull 160 at `$BWP`, BowRelease 161 or Stand 0 at

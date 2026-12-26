@@ -1,7 +1,8 @@
 //! The doodad props of a WMO-display GameObject: a transport's sail rig, rotor and cabin
-//! furniture. A GameObject has no MODF placement and so no selected extra set: its props are
-//! doodad set 0 (`Set_$DefaultGlobal`), the only set either 1.12 transport authors (the ship
-//! 134 props, the zeppelin 1), and on a destructible building the sets its damage state names.
+//! furniture. A GameObject's def takes no set of its own (`0x711a10` passes none), so its props are
+//! doodad set 0 (`Set_$DefaultGlobal`), and on a destructible building the sets its damage state
+//! names, which override set 0 (the def's `+0x150`). Each is in the doodad list of every group
+//! whose MODR names it (`0x7bf740`), under whose culls it draws, animates and ticks its effects.
 //!
 //! Each prop spawns through the shared placed-model assembler with its doodad-local transform,
 //! parented under the GameObject, so it rides the moving boat, despawns with it and inherits its
@@ -24,17 +25,20 @@ use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
 use benilla_assets::{DoodadBase, M2Model, WmoModel};
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
+use std::sync::Arc;
 
 use crate::net::NetEntity;
 use benilla_assets::m2_url;
 use benilla_world::lighting::{PropProbeSlot, PropProbes};
 use benilla_world::model_render::ShadeSel;
 use benilla_world::particles;
+use benilla_world::scene_list::DoodadOrder;
 use benilla_world::terrain_stream::{
-    build_collider_task, doodad_ground_shade, fold_interior_probe, hex_word, m2_anim_bound,
-    m2_fade, placement_collider_data, point_light, spawn_model_entities, PendingCollider,
-    ShadeResolve, SpawnedModel, TerrainStreamer,
+    build_collider_task, doodad_ground_shade, emitter_fade, fold_interior_probe, hex_word,
+    m2_anim_bound, m2_fade, placement_collider_data, point_light, spawn_model_entities,
+    PendingCollider, ShadeResolve, SpawnedModel, TerrainStreamer,
 };
+use benilla_world::wmo_portal::WmoObject;
 
 use super::{GameObjects, ModelHandle, VisualAttached};
 
@@ -70,6 +74,9 @@ struct WmoProp {
     interior: Option<InteriorLane>,
     /// A destructible building's state set, whose sequence chain the prop plays; `None` for set 0.
     role: Option<super::destructible::SetRole>,
+    /// The groups whose MODR lists name the prop and its place in each, under whose culls it draws;
+    /// `None` for one of the model a building showed before, whose groups the placement lacks.
+    rooms: Option<(Arc<[u16]>, DoodadOrder)>,
 }
 
 /// An interior prop's light inputs.
@@ -101,22 +108,32 @@ pub(super) fn resolve_wmo_gameobject_props(
         (With<VisualAttached>, Without<WmoPropsResolved>),
     >,
 ) {
-    let wmo_of = |display: Option<u32>| {
+    let wmo_handle = |display: Option<u32>| {
         display
             .and_then(|d| gameobjects.as_deref()?.models.get(&d))
             .and_then(|dm| match &dm.handle {
-                ModelHandle::Wmo(h) => wmos.get(h),
+                ModelHandle::Wmo(h) => Some(h.clone()),
                 _ => None,
             })
     };
+    let wmo_of = |display: Option<u32>| wmo_handle(display).and_then(|h| wmos.get(&h));
     for (entity, net, store, guid, transition) in &pending {
         commands.entity(entity).insert(WmoPropsResolved);
         if net.kind != EntityKind::GameObject {
             continue;
         }
         let Some(wmo) = wmo_of(net.display_id) else {
+            commands.entity(entity).remove::<WmoObject>();
             continue; // no display, an M2 display, or the asset gone
         };
+        // The object's WMO joins the map object defs (`0x711a10` -> `0x7bf120`).
+        if let Some(model) = wmo_handle(net.display_id) {
+            commands.entity(entity).insert(WmoObject {
+                model,
+                guid: guid.map_or(0, |g| g.0),
+                state: store.and_then(super::destructible::shown_state),
+            });
+        }
         let mut props = set_props(wmo, 0, None, &asset_server);
         // A building's state sets: the ones its state shows, and on a state change the ones the
         // change plays, the previous model's sets included.
@@ -145,7 +162,12 @@ pub(super) fn resolve_wmo_gameobject_props(
                     None => Some(wmo),
                 };
                 if let Some(source) = source {
-                    props.extend(set_props(source, s.set, Some(s.role), &asset_server));
+                    let mut set = set_props(source, s.set, Some(s.role), &asset_server);
+                    if s.from_display.is_some() {
+                        // Listed by groups the placement no longer has.
+                        set.iter_mut().for_each(|p| p.rooms = None);
+                    }
+                    props.extend(set);
                 }
             }
         }
@@ -231,7 +253,9 @@ pub(super) fn resolve_building_impacts(
 }
 
 /// One doodad set's props, each with its WMO-local placement; `role` marks a destructible
-/// building's state set. A set the WMO lacks has none.
+/// building's state set, which overrides set 0 in the groups' lists (`0x7bf7fd`, the def's
+/// `+0x150`). A set the WMO lacks has none, and a doodad no group names is not made, as only the
+/// groups' own MODR lists make them (`0x7bf76d` -> `0x7bf7e4`).
 fn set_props(
     wmo: &WmoModel,
     set: u16,
@@ -247,20 +271,36 @@ fn set_props(
         .skip(set.start as usize)
         .take(set.count as usize)
         .filter(|(_, d)| !d.model.is_empty()) // the MODN name did not resolve
-        .map(|(di, d)| WmoProp {
-            handle: asset_server.load(m2_url(&d.model)),
-            local: wmo_doodad_local(d.position, d.orientation, d.scale),
-            role,
-            // The indoor classification and MODD colour words.
-            interior: match wmo.doodad_base.get(di) {
-                Some(DoodadBase::Interior(b)) => Some(InteriorLane {
-                    ambient: b.ambient,
-                    diffuse: b.diffuse,
-                }),
-                _ => None,
-            },
+        .filter_map(|(di, d)| {
+            let rooms = prop_rooms(wmo, di, role.is_some())?;
+            Some(WmoProp {
+                handle: asset_server.load(m2_url(&d.model)),
+                local: wmo_doodad_local(d.position, d.orientation, d.scale),
+                role,
+                rooms: Some(rooms),
+                // The indoor classification and MODD colour words.
+                interior: match wmo.doodad_base.get(di) {
+                    Some(DoodadBase::Interior(b)) => Some(InteriorLane {
+                        ambient: b.ambient,
+                        diffuse: b.diffuse,
+                    }),
+                    _ => None,
+                },
+            })
         })
         .collect()
+}
+
+/// The groups naming doodad `di` of `wmo` and its place in each one's list.
+fn prop_rooms(wmo: &WmoModel, di: usize, overrides: bool) -> Option<(Arc<[u16]>, DoodadOrder)> {
+    let groups = wmo.doodad_groups.get(di).filter(|g| !g.is_empty())?;
+    let modr = wmo.doodad_modr.get(di).map_or(&[][..], |m| &m[..]);
+    let order = if overrides {
+        DoodadOrder::overriding(modr)
+    } else {
+        DoodadOrder::listed(modr)
+    };
+    Some((groups.clone(), order))
 }
 
 /// Spawn each pending prop under its GameObject as its M2 lands, with no per-frame budget: a map
@@ -307,15 +347,6 @@ pub(super) fn spawn_wmo_gameobject_props(
             if !ready {
                 return true; // forms still building
             }
-            // A boneless prop's glow card, a world root, follows an anchor child at the prop's
-            // placement, spawned only for a model with billboard batches.
-            let card_owner = m.submeshes.iter().any(|s| s.billboard.is_some()).then(|| {
-                let anchor = commands
-                    .spawn((prop.local, Visibility::default(), WmoDoodadProp))
-                    .id();
-                commands.entity(entity).add_child(anchor);
-                anchor
-            });
             // An exterior prop's sun scale is its own doodad's, not its host's: the reference
             // samples MCSH once at the doodad's footprint as its pending queue drains it and
             // freezes 1.0 lit or 0.5 shadowed. A tile not resident answers lit, as the reference's
@@ -334,8 +365,27 @@ pub(super) fn spawn_wmo_gameobject_props(
                     Some(ShadeResolve::Pending) => return true,
                 }
             };
+            // A boneless prop's glow card, a world root, follows an anchor child at the prop's
+            // placement, spawned only for a model with billboard batches.
+            let card_owner = m.submeshes.iter().any(|s| s.billboard.is_some()).then(|| {
+                let anchor = commands
+                    .spawn((prop.local, Visibility::default(), WmoDoodadProp))
+                    .id();
+                commands.entity(entity).add_child(anchor);
+                anchor
+            });
             let (radius, _, center) = m2_fade(&m.bounds, &prop.local);
             let anim_bound = m2_anim_bound(&m.bounds);
+            // The culls of the groups listing it judge the prop where the object now stands.
+            let fade = prop.rooms.as_ref().map(|(groups, _)| {
+                let world = host_world.mul_transform(prop.local);
+                emitter_fade(
+                    world,
+                    m2_fade(&m.bounds, &world),
+                    Some(entity),
+                    Some(groups),
+                )
+            });
             // Fold an interior prop's light once (module docs).
             let interior_slot = prop.interior.as_ref().and_then(|lane| {
                 let slot = probes.alloc(fold_interior_probe(lane.ambient, lane.diffuse));
@@ -388,9 +438,9 @@ pub(super) fn spawn_wmo_gameobject_props(
                 &object,
                 shade,
                 interior_slot,
-                // No draw-set gate, whose `EmitterFade` measures from a fixed world point; the
-                // assembler builds its sphere from `radius` and `center` instead.
-                None,
+                // Only a prop its groups list has a gate; any other's sphere the assembler builds
+                // from `radius` and `center`.
+                fade.as_ref(),
                 radius,
                 center,
                 anim_bound,
@@ -409,6 +459,15 @@ pub(super) fn spawn_wmo_gameobject_props(
             for &prop_ent in &ents {
                 commands.entity(prop_ent).insert(WmoDoodadProp);
             }
+            if let (Some((_, order)), Some(h)) = (&prop.rooms, host.as_ref()) {
+                commands.entity(h.root()).insert(order.clone());
+            }
+            // The model whose place in the animate list its effects follow: the prop's own under
+            // its groups' culls, else the object's.
+            let link_root = match (&prop.rooms, host.as_ref()) {
+                (Some(_), Some(h)) => h.root(),
+                _ => entity,
+            };
             // A prop that authors a ship sequence (sails, rotors, a paddle wheel) follows the
             // boat's state. All seven pose away from rest in Stand, so the loader arm gave each a
             // player; the request re-arms that one.
@@ -449,7 +508,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 let placement = host_world.mul_transform(prop.local);
                 for em in &m.emitters {
                     // The emitter rides its host bone's anchor when the prop animates, else the
-                    // prop root; either owner's propagated transform carries the hull's motion.
+                    // prop root; either owner's place carries the hull's motion.
                     let owner = host
                         .as_ref()
                         .and_then(|h| h.anchor(em.def.bone))
@@ -471,8 +530,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             light_node: None,
                             alpha: None,
                             sort_group: Some(sort_group),
-                            // The host GameObject's scene animate list membership gates the prop.
-                            link_root: Some(entity),
+                            link_root: Some(link_root),
                         },
                         // A placed prop re-rolls its variation every play window, so the emitter
                         // reads the slot and clip time off the host's live player each frame.
@@ -482,7 +540,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                         },
                     ) {
                         // Parented, so the off-map hide and the despawn reach the flame; the sim
-                        // writes its transform after propagation, so the parent never moves it.
+                        // writes its transform after the animate, so the parent never moves it.
                         commands.entity(entity).add_child(e);
                         emitters += 1;
                     }
@@ -504,7 +562,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                         None,
                         // Entity-owned, no placed doodad.
                         false,
-                        Some(entity),
+                        Some(link_root),
                         Some((
                             sort_group,
                             benilla_world::model_render::SortOrigin::Entity(root),
@@ -517,7 +575,8 @@ pub(super) fn spawn_wmo_gameobject_props(
                 }
                 // M2 point lights, children at the prop-local position, carried with the hull. A
                 // directional light feeds an ambient term, and a light no sequence shows is dark;
-                // an animated one samples slot 0 on its spawn clock, as a placed doodad's does.
+                // an animated one samples slot 0 on its spawn clock, as a placed doodad's does. Each
+                // is in the scene while its model is on the animate list (`0x821bfd`, `0x828b83`).
                 for light in &m.lights {
                     if !light.spawns() {
                         continue;
@@ -530,6 +589,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                                 prop.local.transform_point(wow_to_bevy(l.position)),
                             ),
                             Visibility::default(),
+                            benilla_world::lighting::LightOwner::carried(link_root),
                         ))
                         .id();
                     if let Some(anim) = &light.anim {
@@ -565,5 +625,56 @@ pub(super) fn spawn_wmo_gameobject_props(
         if props.0.is_empty() {
             commands.entity(entity).remove::<WmoProps>();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A def's override set links at the head of its groups' lists (`0x7bf7fd`), set 0 at their
+    /// tails (`0x7bf80a`); a prop no group names is in none.
+    #[test]
+    fn a_state_sets_props_head_their_groups_lists() {
+        let wmo = WmoModel {
+            doodad_groups: vec![Arc::from([0, 2].as_slice()), Arc::from([].as_slice())],
+            doodad_modr: vec![Arc::from([4, 1].as_slice()), Arc::from([].as_slice())],
+            ..Default::default()
+        };
+        let (groups, own) = prop_rooms(&wmo, 0, false).expect("listed");
+        assert_eq!(&groups[..], [0, 2]);
+        assert_eq!(own, DoodadOrder::listed(&[4, 1]));
+        let (_, over) = prop_rooms(&wmo, 0, true).expect("listed");
+        assert_eq!(over, DoodadOrder::overriding(&[4, 1]));
+        assert!(over.places.iter().all(|&p| p < 0));
+        assert!(prop_rooms(&wmo, 1, false).is_none());
+    }
+
+    /// Only the groups' MODR lists make a def's doodads (`0x7bf76d` -> `0x7bf7e4`).
+    #[test]
+    fn a_doodad_no_group_names_is_not_made() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<M2Model>();
+        let doodad = |model: &str| benilla_formats::WmoDoodad {
+            model: model.into(),
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            color: [0; 4],
+        };
+        let wmo = WmoModel {
+            doodads: vec![doodad("sail.m2"), doodad("lost.m2"), doodad("wheel.m2")],
+            doodad_sets: vec![benilla_formats::WmoDoodadSet { start: 0, count: 3 }],
+            doodad_groups: [&[0][..], &[], &[1]].map(Arc::from).to_vec(),
+            doodad_modr: [&[0][..], &[], &[0]].map(Arc::from).to_vec(),
+            ..Default::default()
+        };
+        let props = set_props(&wmo, 0, None, app.world().resource::<AssetServer>());
+        let groups = |p: &WmoProp| p.rooms.as_ref().map(|(groups, _)| groups.to_vec());
+        assert_eq!(
+            props.iter().map(groups).collect::<Vec<_>>(),
+            [Some(vec![0]), Some(vec![1])]
+        );
     }
 }

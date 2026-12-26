@@ -10,44 +10,42 @@ use bevy::prelude::*;
 
 use benilla_ui::script::ScriptValue;
 
-use crate::target::FollowArm;
+use crate::target::FollowGate;
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
 
-/// `FollowUnit(name, exact)`'s arm and its lines and events, in 12340's order, queued in turn for
-/// the caller's step: a miss or the gate's refusal shows its line; the leash's refusal ends an
-/// armed follow first; an arm ends an armed follow, then fires `AUTOFOLLOW_BEGIN`.
+/// `FollowUnit(name, exact)`'s arm and its lines and events, in 12340's order: a miss or the gate's
+/// refusal shows its line; past the gate the arm's cancel runs ([`cancel_for_arm`]), then the
+/// leash's refusal shows its line, or the follow arms and fires `AUTOFOLLOW_BEGIN`. The cancel
+/// raises with the `World` lent; the rest is queued in turn for the caller's step.
 pub(crate) fn follow_unit(world: &mut World, name: String, exact: bool) {
-    let arm = match world.run_system_cached_with(crate::target::arm_follow, (name, exact)) {
-        Ok(arm) => arm,
+    let gate = match world.run_system_cached_with(crate::target::follow_gate, (name, exact)) {
+        Ok(gate) => gate,
         Err(e) => {
             warn!("follow: the arm did not run: {e}");
             return;
         }
     };
-    let mut ui = world.get_resource_or_init::<UiEvents>();
-    match arm {
-        FollowArm::Silent => {}
-        FollowArm::Miss(key) | FollowArm::Refused(key) => {
-            crate::ui_action::show_in_turn(&mut ui, "ui_follow", UiError::key(key));
+    let refused = match gate {
+        FollowGate::Silent => return,
+        FollowGate::Refused(key) => key,
+        FollowGate::TooFar => {
+            cancel_for_arm(world);
+            crate::target::FOLLOW_TOO_FAR
         }
-        FollowArm::TooFar { ended } => {
-            if ended {
-                ui.fire("AUTOFOLLOW_END", Vec::new());
-            }
-            crate::ui_action::show_in_turn(
-                &mut ui,
-                "ui_follow",
-                UiError::key(crate::target::FOLLOW_TOO_FAR),
+        FollowGate::Pass { guid, name } => {
+            cancel_for_arm(world);
+            crate::script_calls::step_ran(
+                world.run_system_cached_with(crate::target::start_follow, guid),
             );
+            world
+                .get_resource_or_init::<UiEvents>()
+                .fire("AUTOFOLLOW_BEGIN", vec![ScriptValue::Str(name)]);
+            return;
         }
-        FollowArm::Started { ended, name } => {
-            if ended {
-                ui.fire("AUTOFOLLOW_END", Vec::new());
-            }
-            ui.fire("AUTOFOLLOW_BEGIN", vec![ScriptValue::Str(name)]);
-        }
-    }
+    };
+    let mut ui = world.get_resource_or_init::<UiEvents>();
+    crate::ui_action::show_in_turn(&mut ui, "ui_follow", UiError::key(refused));
 }
 
 /// The stock `/follow` (`ChatFrame.lua:1507`) calls `FollowUnit(msg)` with no exact flag; the chat
@@ -59,12 +57,37 @@ pub(crate) fn follow_from_chat(commands: &mut Commands, name: String) {
     });
 }
 
-/// An armed follow's stop: `AUTOFOLLOW_END`, no arguments, raised with the `World` lent when the
-/// stopping system's commands apply, before the next system runs.
-pub(crate) fn announce_end(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
+/// The cancel an auto-move's arm opens with (`0x727400`): an armed follow's `AUTOFOLLOW_END` with the
+/// follow still armed (`0x727439`), then the cell idle whatever it held (`0x727448`-`0x727466`). The
+/// arm writes after it, over whatever a listener armed.
+pub(crate) fn cancel_for_arm(world: &mut World) {
+    if !end_follow(world) {
+        clear_auto_move(world);
+    }
+}
+
+/// An armed follow's end at the tracking clear (`0x7272c0`): `AUTOFOLLOW_END`, no arguments, with the
+/// follow still armed (`0x727306`), then the one auto-move cell's clear (`0x7273c7`-`0x7273e5`), which
+/// takes with it a walk a listener armed. Whether a follow was armed.
+pub(crate) fn end_follow(world: &mut World) -> bool {
+    let armed = world
+        .get_resource::<crate::player::FollowState>()
+        .is_some_and(|f| f.guid.is_some());
+    if armed {
         crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
-    });
+        clear_auto_move(world);
+    }
+    armed
+}
+
+/// The auto-move cell idle, whatever it held, with no event.
+fn clear_auto_move(world: &mut World) {
+    if let Some(mut follow) = world.get_resource_mut::<crate::player::FollowState>() {
+        follow.stop();
+    }
+    if let Some(mut approach) = world.get_resource_mut::<crate::player::Approach>() {
+        approach.stop();
+    }
 }
 
 /// The UI shutdown's tracking clear with its stop leg on the active player (`0x528f00` -> `0x7272c0(0, 1)` at `0x528fdf`), ahead of the world leave and `PLAYER_LOGOUT`; it acts only while that player is the mover (`0x7272ce`).
@@ -82,19 +105,15 @@ pub(crate) fn cancel_at_shutdown(world: &mut World) {
 
 /// The active mover's destructor (`0x734b50`): the auto-move state goes idle with no event (`0x734c06`), so a follow armed across a worldport's teardown ends silently.
 pub(crate) fn clear_at_destroy(world: &mut World) {
-    if let Some(mut follow) = world.get_resource_mut::<crate::player::FollowState>() {
-        follow.stop();
-    }
-    if let Some(mut approach) = world.get_resource_mut::<crate::player::Approach>() {
-        approach.stop();
-    }
+    clear_auto_move(world);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The shutdown's clear raises `END` once, with the `World` lent and the follow cleared.
+    /// The shutdown's clear raises `END` once, with the `World` lent and the follow still armed
+    /// (`0x727306` ahead of `0x7273c7`).
     #[test]
     fn a_stop_raises_end_once_with_the_world_lent() {
         let mut world = World::new();
@@ -131,6 +150,7 @@ mod tests {
             .non_send_resource::<benilla_ui::script::UiScript>()
             .eval("return table.concat(SEEN, '|')")
             .unwrap();
-        assert_eq!(seen, "AUTOFOLLOW_END:nil:nil", "once, after the clear");
+        assert_eq!(seen, "AUTOFOLLOW_END:nil:42", "once, ahead of the clear");
+        assert_eq!(world.resource::<crate::player::FollowState>().guid, None);
     }
 }

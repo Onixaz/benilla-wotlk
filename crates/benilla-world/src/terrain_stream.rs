@@ -50,7 +50,8 @@ pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
 pub use spawn::{
-    m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode, SpawnedModel,
+    emitter_fade, m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode,
+    SpawnedModel,
 };
 // The position queries and the area authority.
 pub(crate) use facets::TileChunks;
@@ -178,6 +179,8 @@ pub struct Placements {
     /// Bumped wherever a placement spawns, is handed off or is released: the resident-WMO set's
     /// one input ([`sync_interior_volumes`]). The resource's own change mark moves every frame.
     spawn_epoch: u64,
+    /// Bumped wherever a GameObject's WMO joins or leaves the placements.
+    object_epoch: u64,
     /// Bumped wherever a placement or prop gains its [`spawn::Sleeper`]: with
     /// [`Self::spawn_epoch`], the dormant table's inputs. A prop's spawn moves no spawn epoch.
     sleeper_epoch: u64,
@@ -194,9 +197,21 @@ impl Placements {
             .collect()
     }
 
-    /// The placement spawn/handoff/release epoch: moves wherever a placement spawns or leaves.
-    pub fn spawn_epoch(&self) -> u64 {
-        self.spawn_epoch
+    /// Moves wherever a placement spawns or leaves, a tile's or a GameObject's WMO.
+    pub fn change_epoch(&self) -> u64 {
+        self.spawn_epoch.wrapping_add(self.object_epoch)
+    }
+
+    /// The next place in the map object defs' order, for a def that joins their tail now.
+    pub(crate) fn take_placement_order(&mut self) -> u32 {
+        let order = self.next_placement_order;
+        self.next_placement_order += 1;
+        order
+    }
+
+    /// A GameObject's WMO joined or left the placements.
+    pub(crate) fn note_object_change(&mut self) {
+        self.object_epoch += 1;
     }
 }
 
@@ -471,6 +486,10 @@ impl Plugin for TerrainPlugin {
                     spawn_loaded_placements,
                     flush_hull_welds,
                     flush_static_merge,
+                    // After the transports' tick, which ran ahead of the stage, and the facet map,
+                    // whose defs it names.
+                    crate::wmo_portal::place_wmo_objects,
+                    crate::wmo_portal::pool_wmo_objects,
                     sync_interior_volumes,
                 )
                     .chain()
@@ -1065,8 +1084,7 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
         return;
     }
     let handle: Handle<WmoModel> = asset_server.load(wmo_url(&w.model));
-    let placement_order = placements.next_placement_order;
-    placements.next_placement_order += 1;
+    let placement_order = placements.take_placement_order();
     placements.by_id.insert(
         w.unique_id,
         Placement {
@@ -1250,7 +1268,11 @@ fn sync_interior_volumes(
     placements: Res<Placements>,
     mut vols: ResMut<WmoResidency>,
     mut seen: Local<Option<u64>>,
+    mut seen_objects: Local<u64>,
 ) {
+    if std::mem::replace(&mut *seen_objects, placements.object_epoch) != placements.object_epoch {
+        vols.objects_changed();
+    }
     if seen.replace(placements.spawn_epoch) == Some(placements.spawn_epoch) {
         return;
     }

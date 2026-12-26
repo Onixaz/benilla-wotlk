@@ -7,8 +7,20 @@ use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::AnimParked;
 use benilla_world::scene_list::{AttachedSlot, AttachmentVisibility, SceneAnimLinked};
 
-/// The scene gate, the clip advance and the pose evaluator over a manual 100 ms clock.
+/// [`clip_app`] with the pose evaluator.
 fn chain_app() -> App {
+    let mut app = clip_app();
+    app.add_systems(
+        PostUpdate,
+        benilla_world::rig_anim::evaluate_rig_poses
+            .after(bevy::animation::transition::expire_completed_transitions)
+            .in_set(AnimationSystems),
+    );
+    app
+}
+
+/// The scene gate and the clip advance over a manual 100 ms clock.
+pub(super) fn clip_app() -> App {
     use bevy::animation::graph::AnimationGraph;
     use bevy::animation::AnimationClip;
     use bevy::time::TimeUpdateStrategy;
@@ -30,7 +42,6 @@ fn chain_app() -> App {
             bevy::animation::transition::advance_transitions,
             bevy::animation::advance_animations,
             bevy::animation::transition::expire_completed_transitions,
-            benilla_world::rig_anim::evaluate_rig_poses,
         )
             .chain()
             .in_set(AnimationSystems),
@@ -54,7 +65,7 @@ fn slot0(shown: bool) -> AttachmentVisibility {
 }
 
 /// A model with a looping 8 s clip moving bone 0 along +X at 1 yd/s, under `parent`.
-fn posed_model(app: &mut App, parent: Entity) -> Entity {
+pub(super) fn posed_model(app: &mut App, parent: Entity) -> Entity {
     use bevy::animation::graph::AnimationGraph;
     use bevy::animation::AnimationClip;
 
@@ -186,7 +197,7 @@ fn bone_x(app: &App, e: Entity) -> f32 {
         .x
 }
 
-fn parked(app: &App, e: Entity) -> bool {
+pub(super) fn parked(app: &App, e: Entity) -> bool {
     app.world().entity(e).contains::<AnimParked>()
 }
 

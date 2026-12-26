@@ -1240,7 +1240,7 @@ fn frame_hits(
 
 /// The hit test alone (`0x48f730`): the laid-out rect (`0x48f736`) and the clip, never the mouse
 /// flag.
-fn rect_hits(
+pub(super) fn rect_hits(
     model: &Model,
     sources: &crate::widget::HandleMap<FrameHandle, Rect>,
     fh: FrameHandle,

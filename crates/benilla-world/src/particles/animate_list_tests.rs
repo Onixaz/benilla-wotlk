@@ -633,7 +633,7 @@ fn an_attachment_visibility_track_freezes_the_childs_emitter_until_shown() {
 
 /// The scene gate hides and shows a child root ahead of the frame's draw: the
 /// emitters' visibility check reads this frame's `Visibility` writes, not the previous frame's
-/// propagated flag, so a just-shown child emits on that frame.
+/// flag, so a just-shown child emits on that frame.
 #[test]
 fn a_just_shown_child_root_is_visible_this_frame() {
     use bevy::camera::visibility::Visibility;
@@ -1504,7 +1504,7 @@ fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
 }
 
 /// A recursion model holding only `emitters`, as the loader hands it to [`wire_child_emitters`].
-fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
+pub(crate) fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
     benilla_assets::M2Model {
         submeshes: Vec::new(),
         bounds: None,

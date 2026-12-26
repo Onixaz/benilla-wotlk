@@ -597,7 +597,7 @@ fn map_clusters(
     }
 }
 
-/// Runs the placement pass in `BillboardPlace`, after transform propagation so joints carry this
+/// Runs the placement pass in `BillboardPlace`, after the animate so bones carry this
 /// frame's pose, and after `begin_effect_frame` clears the stream it pushes into.
 pub fn plugin(app: &mut App) {
     app.add_systems(

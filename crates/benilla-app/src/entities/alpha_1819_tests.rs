@@ -174,6 +174,7 @@ fn a_bwr_armed_prop_shows_its_batch_alpha_and_visibility_the_same_update() {
             data: 0,
             anim_id: 49,
             pos: None,
+            effect: None,
         });
     app.update();
 

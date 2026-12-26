@@ -9,6 +9,7 @@
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
+use crate::camera_step::WorldRect;
 use crate::model_render::ModelKind;
 
 mod pick;
@@ -88,18 +89,20 @@ impl WorldPick<'_, '_> {
         )
     }
 
-    /// The identified cast through a screen pixel.
+    /// The identified cast through a point of the window, `None` outside the world's `rect`.
     pub fn at_cursor(
         &self,
         cursor: Vec2,
         camera: &Camera,
         cam_tf: &GlobalTransform,
+        rect: &WorldRect,
         pickable: &HashSet<Entity>,
     ) -> Option<ObjectHit> {
         pick_object_at_cursor(
             cursor,
             camera,
             cam_tf,
+            rect,
             pickable,
             &self.parts,
             &self.objects,

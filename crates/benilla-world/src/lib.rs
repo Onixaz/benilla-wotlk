@@ -139,6 +139,7 @@ pub mod bgwin;
 pub mod billboard;
 pub mod boot;
 pub mod build_id;
+pub mod camera_step;
 pub mod card_store;
 pub mod clouds;
 pub mod clutter;

@@ -1075,44 +1075,23 @@ fn publish_turn_or_action(world: &mut World) {
     crate::ui_script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
 }
 
-/// Where a mouse button message went, which decides whether the world frame's handler runs it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct PressRoute {
-    /// A frame other than the world frame took it: the capture, else the hovered frame
-    /// (`0x495527`-`0x49552e`).
-    pub(crate) other_frame: bool,
-    /// The mouse was in relative mode as it was dispatched: the filter sent it straight to the
-    /// world frame (`0x51fac0`), or the world frame holds the capture.
-    pub(crate) relative: bool,
-}
-
 /// A mouse button message as the world frame takes it, in the input pass as the message is taken
-/// (`0x480410`), after the UI's handlers and before the button's binding: whether the press went to
-/// the world frame (`route`: in relative mode, or past every other frame onto the viewport off the
-/// UI at `pointer`, the pointer in window pixels as this message found it), the world's down
-/// setting its channel's held bit and its up clearing it, so a frame appearing under the locked
-/// cursor cannot steal it, and the right button's release ending a scripted channel too wherever
-/// its press went: in relative mode every button event goes to the world frame, whose TURNORACTION
-/// up runs `TurnOrActionStop`. A right press the world frame takes runs its mouse-down hook first
-/// ([`world_right_press`]); a press another frame took runs nothing of the world frame's handler.
-pub(crate) fn world_button(
-    world: &mut World,
-    button: MouseButton,
-    down: bool,
-    pointer: Option<Vec2>,
-    route: PressRoute,
-) -> bool {
-    let Ok(Some(owned)) = world.run_system_cached_with(world_owns_press, (pointer, route)) else {
-        return false;
-    };
+/// (`0x480410`), after the UI's handlers and before the button's binding. `owned` is the pass's
+/// answer to whose a press is, the one its binding runs on too: the world frame's down sets its
+/// channel's held bit and its up clears it, so a frame appearing under the locked cursor cannot
+/// steal it, and the right button's release ends a scripted channel too wherever its press went:
+/// in relative mode every button event goes to the world frame, whose TURNORACTION up runs
+/// `TurnOrActionStop`. A right press the world frame takes runs its mouse-down hook first
+/// ([`world_right_press`]); a press it did not get runs nothing of its handler.
+pub(crate) fn world_button(world: &mut World, button: MouseButton, down: bool, owned: bool) {
     let b = match button {
         MouseButton::Right => LookButton::Right,
         MouseButton::Left => LookButton::Left,
-        _ => return owned,
+        _ => return,
     };
     let was_mouse = super::mover_sync::mouse_bits(world);
     let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
-        return false;
+        return;
     };
     rig.world_mouse.take(b, down, owned);
     // The right release clearing `MouselookStart`'s bit is that bit's clear, which ends the free
@@ -1126,25 +1105,6 @@ pub(crate) fn world_button(
         world_right_press(world);
     }
     publish_turn_or_action(world);
-    owned
-}
-
-/// Whether a press at `pointer` went to the world frame ([`world_button`]); `None` with no camera.
-fn world_owns_press(
-    In((pointer, route)): In<(Option<Vec2>, PressRoute)>,
-    // A mouse-disabled nameplate lets the world frame keep the mouse focus (`0x4fa091`), so a
-    // drag that starts over a plate is the world frame's drag and turns the camera, and its
-    // button-up default action reads the focused plate (`0x4f78be`).
-    pointer_over_ui: Res<crate::ui_script::PointerOverUi>,
-    cameras: Query<&Camera, With<FlyCam>>,
-    window: Single<&Window, With<PrimaryWindow>>,
-) -> Option<bool> {
-    let camera = cameras.single().ok()?;
-    Some(
-        !route.other_frame
-            && (route.relative
-                || (cursor_in_viewport(&window, camera, pointer) && !pointer_over_ui.0)),
-    )
 }
 
 /// The world frame's right mouse-down hook (`0x51fb00` at `0x4f6c34`), ahead of the button's binding
@@ -1806,6 +1766,15 @@ pub(super) fn seat_on_subject(
     );
 }
 
+/// The arm's direction for an eye the water moved: turned to the pivot `to_pivot` away, which
+/// 12340 does only with `cameraWaterCollision` off (`0x6075ee`-`0x60765a`). `None` keeps the arm's
+/// own: for a unit on a transport or that may fly, under a vehicle's yaw offset, and close to the
+/// pivot. 12340 turns every frame; an eye on its arm looks at the pivot already.
+fn look_back(keeps_view: bool, vehicle_yaw_offset: f32, to_pivot: Vec3) -> Option<Quat> {
+    let keeps = keeps_view || vehicle_yaw_offset != 0.0 || to_pivot.length_squared() <= 0.1;
+    (!keeps).then(|| Transform::default().looking_to(to_pivot, Vec3::Y).rotation)
+}
+
 /// Seat the third-person camera: orient it, sweep the arm from `head` toward the ideal seat
 /// (in at once, out over two seconds), write the transform, and set the self-avatar fade. A keyboard turn
 /// (and the drunk veer on `turn_delta`) carries the camera rigidly; a transport deck's turn is
@@ -1890,6 +1859,19 @@ pub(super) fn seat_camera(
     let arm_length = rig.collision_arm.step(open, boom_len, dt);
     let frac = (arm_length / boom_len).clamp(0.0, 1.0);
     let seated = head + boom * frac;
+    // Clear of a waterline at the eye, unless the arm is in all the way (`0x6061d8`).
+    let (seated, moved) = if rig.distance > 0.0 && arm_length > 0.0 {
+        collide.hold_off_water(head, seated)
+    } else {
+        (seated, false)
+    };
+    // The vehicle's pitch offset and the bias turn the view after this (`0x607696`, `0x6076bd`).
+    let rotation = (moved && !dynamics.options.water_collision)
+        .then_some(pivot - seated)
+        .and_then(|to| look_back(dynamics.subject.keeps_view, rig.vehicle_yaw_offset, to))
+        .map_or(rotation, |look| {
+            look * Quat::from_rotation_x(bias + rig.vehicle_pitch_offset)
+        });
     // The head bob is a world-space translation of the eye, added last into the slot
     // [`crate::camera_shake`] writes, as the reference folds the bob into the shake's accumulator
     // and applies the pair once. Zero when nothing bobs.
@@ -1904,10 +1886,8 @@ pub(super) fn seat_camera(
             cam_t.set_changed();
         }
     }
-    // The eye is never moved for liquid, as in the reference (no liquid-height query): the
-    // submersion probe flips the frame once the lowest near-plane corner crosses the surface, a few
-    // inches at `nearclip`'s 0.1. `WOW_CAM_DUMP`: the realized pose per frame, bit-exact; `open`
-    // beside the eased arm shows a hit/miss alternation in the cast before the camera moves.
+    // `WOW_CAM_DUMP`: the realized pose per frame, bit-exact; `open` beside the eased arm shows a
+    // hit/miss alternation in the cast before the camera moves.
     if cam_dump_enabled() {
         // `follow`: the offset, classified state, input word and `elapsed/dur+delay` (`-1`
         // unarmed); `off` moving while unarmed means something else moved the camera.
@@ -2203,27 +2183,6 @@ fn apply_self_fade_to_descendants(
     }
 }
 
-/// True if the OS pointer is over the world camera's viewport (the whole window when it has none).
-fn cursor_in_viewport(window: &Window, camera: &Camera, pointer: Option<Vec2>) -> bool {
-    // The headless hover probe's aim stands in for a missing cursor, as in the UI's mouse feed.
-    let probe = || crate::target::hover_probe_point().map(|p| p * window.scale_factor());
-    let at = pointer.map(|p| p * window.scale_factor());
-    let Some(cursor) = at
-        .or_else(|| window.physical_cursor_position())
-        .or_else(probe)
-    else {
-        return false;
-    };
-    match &camera.viewport {
-        Some(vp) => {
-            let min = vp.physical_position.as_vec2();
-            let max = min + vp.physical_size.as_vec2();
-            cursor.x >= min.x && cursor.y >= min.y && cursor.x < max.x && cursor.y < max.y
-        }
-        None => true,
-    }
-}
-
 /// Free-fly (pre-connect or detached): WASD in the camera basis, Space/C up and down, Ctrl 5×.
 /// [`super::control`] parks the mover first, so the wire never extrapolates a phantom walk.
 pub(super) fn fly_free(
@@ -2340,6 +2299,103 @@ mod tests {
         assert_eq!(at(4.0), 0.0);
         assert!((at(5.1) - 0.5).abs() < 1e-5);
         assert_eq!(at(6.5), 1.0);
+    }
+
+    /// The seat holds the eye off the water, whatever `cameraWaterCollision` says, and leaves a
+    /// camera with its arm in where it is (`0x6061d8`). A moved eye turns to the pivot with that CVar
+    /// off, but not for a unit that keeps the view, under a vehicle's yaw offset or near the pivot
+    /// (`0x6075ee`), and a vehicle's pitch offset comes on top (`0x607696`).
+    #[test]
+    fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
+        use avian3d::prelude::PhysicsPlugins;
+        use benilla_world::collision::{MoverTraceExclusions, WorldCollision};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.init_resource::<MoverTraceExclusions>().add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ));
+        app.init_asset::<Mesh>();
+        app.world_mut()
+            .spawn(benilla_world::collision::waterline_for_tests());
+        app.finish();
+        app.cleanup();
+        app.update();
+        // The eye's distance and height, from a pivot 0.05 yd over the surface along a level arm, and
+        // whether the view turns back to the pivot. A hair of a yaw offset leaves the eye in place.
+        for (water_collision, keeps_view, (yaw_offset, pitch_offset), distance, want, turns) in [
+            (true, false, (0.0, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (0.0, 0.0), 4.0, 2.0 / 9.0, true),
+            (false, false, (0.0, 0.2), 4.0, 2.0 / 9.0, true),
+            (false, true, (0.0, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (1e-4, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (0.0, 0.0), 0.25, 2.0 / 9.0, false),
+            (true, false, (0.0, 0.0), 0.0, 0.05, false),
+        ] {
+            app.world_mut()
+                .spawn((FlyCam::test_default(), Transform::default()));
+            let seat =
+                move |collide: WorldCollision, mut cams: Query<(&mut FlyCam, &mut Transform)>| {
+                    let (mut cam, mut at) = cams.single_mut().expect("one camera");
+                    let feet = Vec3::new(0.0, -1.45, 0.0);
+                    let mut rig = CameraControl::at_distance_for_test(distance);
+                    rig.vehicle_yaw_offset = yaw_offset;
+                    rig.vehicle_pitch_offset = pitch_offset;
+                    seat_camera(
+                        0.01,
+                        0.0,
+                        feet,
+                        feet + Vec3::Y * 1.5,
+                        1.5,
+                        &mut rig,
+                        &mut cam,
+                        &mut at,
+                        &collide,
+                        &FollowInput {
+                            cfg: FollowConfig::default(),
+                            face_yaw: 0.0,
+                            command: 0,
+                        },
+                        &DynamicsInput {
+                            options: super::super::camera_dynamics::CameraOptions {
+                                water_collision,
+                                ..default()
+                            },
+                            smooth_style: FollowStyle::default(),
+                            tracking_style: FollowStyle::default(),
+                            subject: super::super::camera_dynamics::SubjectState {
+                                keeps_view,
+                                ..default()
+                            },
+                            nearclip: 0.1,
+                            surface_y: None,
+                        },
+                    );
+                    (at.translation, *at.forward())
+                };
+            let (at, view) = app.world_mut().run_system_once(seat).unwrap();
+            assert!(
+                (at - Vec3::new(0.0, want, distance)).length() < 2e-3,
+                "{water_collision}, {distance} yd out: {at}"
+            );
+            let level = Vec3::NEG_Z;
+            let back = (Vec3::new(0.0, 0.05, 0.0) - at).normalize_or(level);
+            let look = if turns { back } else { level };
+            let look = Quat::from_rotation_x(pitch_offset) * look;
+            assert!(
+                (view - look).length() < 2e-3,
+                "{water_collision}, {keeps_view}, {yaw_offset}, {pitch_offset}, {distance} yd out: looks {view}"
+            );
+            let cam = app
+                .world_mut()
+                .query_filtered::<Entity, With<FlyCam>>()
+                .single(app.world())
+                .expect("one camera");
+            app.world_mut().despawn(cam);
+        }
     }
 
     #[test]
@@ -2925,11 +2981,10 @@ mod tests {
     }
 
     /// A right mouse-down in the world ends repair mode inside its message, the world frame's hook
-    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); the same press on a UI frame leaves it
-    /// standing, and so does one a UI frame holding the capture takes with the pointer over the
-    /// world (`0x495527`), which arms no world button either. The hook never tests the cursor: a
-    /// press that reaches it with a payload held (the world frame holding the capture, past the
-    /// game UI's filter) runs it whole.
+    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); a press the world frame did not get
+    /// leaves it standing and arms no world button. The hook never tests the cursor: a press that
+    /// reaches it with a payload held (the world frame holding the capture, past the game UI's
+    /// filter) runs it whole. Whose a press is, the input pass's own tests ask.
     #[test]
     fn a_right_press_in_the_world_ends_repair_mode_and_one_on_the_ui_does_not() {
         use benilla_ui::script::{MerchantState, UiScript};
@@ -2937,10 +2992,9 @@ mod tests {
 
         // One right press with repair mode armed; returns whether repair mode survived it and
         // whether the world took the button down.
-        let press = |over_ui: bool, payload_held: bool, other_frame: bool| {
+        let press = |owned: bool, payload_held: bool| {
             let mut world = World::new();
             world.init_resource::<ButtonInput<MouseButton>>();
-            world.insert_resource(crate::ui_script::PointerOverUi(over_ui));
             world.init_resource::<CameraControl>();
             world.spawn((
                 Camera::default(),
@@ -2967,11 +3021,7 @@ mod tests {
             }
             world.insert_non_send_resource(script);
 
-            let route = PressRoute {
-                other_frame,
-                relative: false,
-            };
-            world_button(&mut world, MouseButton::Right, true, None, route);
+            world_button(&mut world, MouseButton::Right, true, owned);
             (
                 world.non_send_resource::<UiScript>().repair_mode(),
                 world
@@ -2982,22 +3032,17 @@ mod tests {
         };
 
         assert_eq!(
-            press(false, false, false),
+            press(true, false),
             (false, true),
             "a right press in the world ends repair mode"
         );
         assert_eq!(
-            press(true, false, false),
+            press(false, false),
             (true, false),
             "a right press on a UI frame never reaches the world's hook"
         );
         assert_eq!(
-            press(false, false, true),
-            (true, false),
-            "a press a UI frame's capture takes runs nothing of the world frame's, over the world"
-        );
-        assert_eq!(
-            press(false, true, false),
+            press(true, true),
             (false, true),
             "the hook runs whole with a payload held"
         );

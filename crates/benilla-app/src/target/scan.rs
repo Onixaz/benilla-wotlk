@@ -19,6 +19,7 @@ use crate::creature_anim::Engaged;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, Guid, GuidIndex, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_world::camera_step::WorldViewRect;
 
 use super::relations::{can_assist, can_attack};
 use super::ring::reaction_from_player;
@@ -216,6 +217,7 @@ pub(crate) struct TargetScan<'w, 's> {
         (&'static Camera, &'static Transform),
         (With<benilla_world::view::WorldCamera>, Without<SelfPlayer>),
     >,
+    view: Res<'w, WorldViewRect>,
     factions: Option<Res<'w, Factions>>,
     reputations: Res<'w, Reputations>,
     names: Res<'w, NameCache>,
@@ -366,22 +368,8 @@ impl TargetScan<'_, '_> {
         };
         let me = self_guid.map(|g| g.0);
         let cam = self.camera.single().ok();
-        // Off-centerness on the pulled-in screen, 0 at the centre and about 1 at a corner, `None`
-        // outside it. Callers project the root + 1 yd, so feet just below the edge still count.
-        let project = |world: Vec3| -> Option<f32> {
-            let (camera, cam_pose) = cam?;
-            let cam_tf = GlobalTransform::from(*cam_pose);
-            let vp = camera.logical_viewport_size()?;
-            let screen = camera.world_to_viewport(&cam_tf, world).ok()?;
-            let x0 = vp.x * FRUSTUM_PULL_SIDES;
-            let x1 = vp.x * (1.0 - FRUSTUM_PULL_SIDES);
-            let y0 = vp.y * FRUSTUM_PULL_TOP;
-            let y1 = vp.y * (1.0 - FRUSTUM_PULL_BOT);
-            if screen.x < x0 || screen.x > x1 || screen.y < y0 || screen.y > y1 {
-                return None;
-            }
-            Some(screen.distance(vp * 0.5) / (vp.length() * 0.5))
-        };
+        // Callers project the root + 1 yd, so feet just below the edge still count.
+        let project = |world: Vec3| cam.and_then(|(camera, pose)| off_centre(camera, pose, world));
         let trace = tab_trace_on();
         let trace_unit = |guid: u64, tf: &Transform, verdict: &str| {
             if !trace {
@@ -1114,32 +1102,61 @@ const PLAYER_FLAGS_COMMENTATOR: u32 = 1 << 19;
 /// `PLAYER_FLAGS` bit 22, an uber commentator (`0x6de9b9`).
 const PLAYER_FLAGS_COMMENTATOR_UBER: u32 = 1 << 22;
 
-/// Project `world` to 12340's screen coordinates (`0x4f6d20`): `[0, 1]` across the viewport,
-/// y-up, each axis then scaled as the client's NDC-to-DDC step does (`0x47bff0`, scales set at
+/// How far off the centre of the world's pulled-in rect `world` is, 0 at the centre and about 1 at
+/// a corner, `None` outside it: measured in the camera's viewport, the rect's part of its target.
+fn off_centre(camera: &Camera, pose: &Transform, world: Vec3) -> Option<f32> {
+    let view = camera.logical_viewport_rect()?;
+    let vp = view.size();
+    let at = camera.world_to_viewport(&GlobalTransform::from(*pose), world);
+    let screen = at.ok()? - view.min;
+    let x0 = vp.x * FRUSTUM_PULL_SIDES;
+    let x1 = vp.x * (1.0 - FRUSTUM_PULL_SIDES);
+    let y0 = vp.y * FRUSTUM_PULL_TOP;
+    let y1 = vp.y * (1.0 - FRUSTUM_PULL_BOT);
+    if screen.x < x0 || screen.x > x1 || screen.y < y0 || screen.y > y1 {
+        return None;
+    }
+    Some(screen.distance(vp * 0.5) / (vp.length() * 0.5))
+}
+
+/// Project `world` to 12340's screen coordinates (`0x4f6d20`): `[0, 1]` across the window, y-up,
+/// each axis then scaled as the client's NDC-to-DDC step does (`0x47bff0`, scales set at
 /// `0x47bf90`: x by `aspect / sqrt(aspect² + 1)`, y by `1 / sqrt(aspect² + 1)`), with
 /// camera-forward depth. A point behind the near plane (`0x4f6da6`-`0x4f6dc2`) or outside the
-/// viewport (`0x4f6e4a` on) has none. In headless worlds whose camera has no viewport, a direct
+/// world frame's rect (`0x4f6e4a` on) has none, and the rest are from the frame's bottom left
+/// corner (`0x4f6e5a`, `0x4f6e6c`). In headless worlds whose camera has no viewport, a direct
 /// pinhole projection off the camera's basis at aspect 1.
-fn project_direction_screen(camera: &Camera, cam_pose: &Transform, world: Vec3) -> Option<Vec3> {
+fn project_direction_screen(
+    camera: &Camera,
+    cam_pose: &Transform,
+    view: &WorldViewRect,
+    world: Vec3,
+) -> Option<Vec3> {
     let delta = world - cam_pose.translation;
     let depth = delta.dot(cam_pose.forward().as_vec3());
     if depth <= 0.1 {
         return None;
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
-    let viewport = camera.logical_viewport_size();
-    let (x, y) = match viewport.and_then(|_| camera.world_to_ndc(&cam_tf, world)) {
-        Some(ndc) => ((ndc.x + 1.0) * 0.5, (ndc.y + 1.0) * 0.5),
+    let rect = view.on(camera);
+    let (x, y) = match rect {
+        Some(rect) => {
+            let p = crate::ui_pass::project_overlay(camera, &cam_tf, world, &rect)?;
+            let (window, corner) = (rect.window(), rect.corner());
+            let from_corner = Vec2::new(p.x - corner.x, window.y - p.y - corner.y) / window;
+            (from_corner.x, from_corner.y)
+        }
         None => {
             let x = delta.dot(cam_pose.right().as_vec3()) / depth;
             let y = delta.dot(cam_pose.up().as_vec3()) / depth;
-            (0.5 + 0.5 * x, 0.5 + 0.5 * y)
+            let (x, y) = (0.5 + 0.5 * x, 0.5 + 0.5 * y);
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                return None;
+            }
+            (x, y)
         }
     };
-    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-        return None;
-    }
-    let aspect = viewport.map_or(1.0, |v| v.x / v.y.max(1.0));
+    let aspect = rect.map_or(1.0, |r| r.window().x / r.window().y);
     let height_scale = 1.0 / (aspect * aspect + 1.0).sqrt();
     Some(Vec3::new(
         x * aspect * height_scale,
@@ -1207,13 +1224,15 @@ pub(super) fn target_direction(
         }
     };
     let mut origin = selection.target.and_then(lookup_unit).unwrap_or(actor);
-    let origin_screen = match project_direction_screen(camera, cam_pose, origin.2.translation) {
-        Some(screen) => screen,
-        None => {
-            origin = actor;
-            project_direction_screen(camera, cam_pose, actor.2.translation).unwrap_or(Vec3::ZERO)
-        }
-    };
+    let origin_screen =
+        match project_direction_screen(camera, cam_pose, &scan.view, origin.2.translation) {
+            Some(screen) => screen,
+            None => {
+                origin = actor;
+                project_direction_screen(camera, cam_pose, &scan.view, actor.2.translation)
+                    .unwrap_or(Vec3::ZERO)
+            }
+        };
     // Camera facing rotated by `TAU - facing` around WoW Z (`0x5253df`-`0x52542a`).
     let cam_fwd_wow = benilla_assets::coords::bevy_to_wow(cam_pose.forward().as_vec3());
     let (sin_f, cos_f) = facing.sin_cos();
@@ -1273,7 +1292,9 @@ pub(super) fn target_direction(
                 return;
             }
         }
-        let Some(cand_screen) = project_direction_screen(camera, cam_pose, tf.translation) else {
+        let Some(cand_screen) =
+            project_direction_screen(camera, cam_pose, &scan.view, tf.translation)
+        else {
             return;
         };
         let cand_wow_v = benilla_assets::coords::bevy_to_wow(tf.translation);
@@ -1446,6 +1467,80 @@ fn select_round_attacker_step(
 mod tests {
     use super::*;
     use crate::net::NetCommands;
+
+    /// The direction scan's projection is from the world frame's corner, in the window's scale, and
+    /// refused off its rect (`0x4f6d20`).
+    #[test]
+    fn the_direction_scan_projects_into_the_world_rect() {
+        use benilla_world::camera_step::{pick_camera, WorldRect};
+        let info = bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900),
+            scale_factor: 1.0,
+        };
+        let seen = |part: Rect, at: Vec3| {
+            let rect = WorldRect::new(&info, part);
+            let camera = pick_camera(&Camera::default(), &Projection::default(), &rect);
+            let view = WorldViewRect(Some(rect));
+            project_direction_screen(&camera, &Transform::IDENTITY, &view, at)
+        };
+        let (ahead, beside) = (Vec3::new(0.0, 0.0, -10.0), Vec3::new(4.0, 0.0, -10.0));
+        let whole = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let all = seen(whole, ahead).expect("in the window");
+        for part in [
+            Rect::new(0.0, 0.0, 0.5, 0.5),
+            Rect::new(0.25, 0.5, 0.75, 1.0),
+        ] {
+            let half = seen(part, ahead).expect("in the rect");
+            assert!((half.truncate() * 2.0).distance(all.truncate()) < 1e-5);
+            assert_eq!(half.z, all.z);
+        }
+        assert!(seen(whole, beside).is_some());
+        assert_eq!(seen(Rect::new(0.0, 0.0, 0.1, 1.0), beside), None);
+    }
+
+    /// TAB's pulled-in screen is the world's rect, wherever it lies in the camera's target.
+    #[test]
+    fn the_tab_scan_measures_from_the_worlds_rect() {
+        let info = bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900),
+            scale_factor: 1.0,
+        };
+        let seen = |at: Option<(UVec2, UVec2)>, world: Vec3| {
+            let mut camera = Camera {
+                viewport: at.map(|(position, size)| bevy::camera::Viewport {
+                    physical_position: position,
+                    physical_size: size,
+                    ..default()
+                }),
+                ..default()
+            };
+            benilla_world::camera_step::set_camera(
+                &mut camera,
+                &mut Projection::default(),
+                &GlobalTransform::IDENTITY,
+                &mut bevy::camera::primitives::Frustum::default(),
+                Some(info.clone()),
+            );
+            off_centre(&camera, &Transform::IDENTITY, world)
+        };
+        let half = UVec2::new(800, 450);
+        for (world, on) in [
+            (Vec3::new(0.0, 0.0, -10.0), true),
+            (Vec3::new(3.0, 1.0, -10.0), true),
+            (Vec3::new(7.0, 0.0, -10.0), false),
+        ] {
+            let whole = seen(None, world);
+            assert_eq!(whole.is_some(), on, "{world}");
+            for corner in [UVec2::ZERO, half] {
+                let part = seen(Some((corner, half)), world);
+                let same = match (whole, part) {
+                    (Some(a), Some(b)) => (a - b).abs() < 1e-5,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                assert!(same, "{world} at {corner}: {part:?}, not {whole:?}");
+            }
+        }
+    }
 
     /// One `commit` through a one-shot system, returning its outcome.
     fn go(
@@ -2092,6 +2187,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Reputations>();
         world.init_resource::<NameCache>();
+        world.init_resource::<WorldViewRect>();
         // Us: a live player, mid-duel on team 1.
         world.spawn((
             SelfPlayer,
@@ -2219,6 +2315,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Reputations>();
         world.init_resource::<NameCache>();
+        world.init_resource::<WorldViewRect>();
         world.spawn((
             SelfPlayer,
             Transform::default(),
@@ -2283,6 +2380,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Reputations>();
         world.init_resource::<NameCache>();
+        world.init_resource::<WorldViewRect>();
         world.spawn((
             SelfPlayer,
             Transform::default(),

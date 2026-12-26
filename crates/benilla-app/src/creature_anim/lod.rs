@@ -25,8 +25,10 @@ use benilla_world::scene_list::{DetachedModel, SceneAnimLinked};
 use crate::portrait::StageRig;
 use benilla_world::view::WorldCamera;
 
-/// Time unset before a rig takes the marker, so a camera swing moves no entity between tables. Its
-/// pose stops at once, as 12340 unlinks a stopped model (`0x823f10`): [`RigPose::set_unlinked`].
+/// Time unset before a rig takes the marker. Its pose stops at once, as 12340 unlinks a stopped model
+/// (`0x823f10`): [`RigPose::set_unlinked`]. The marker also holds the unit's own steps, its tilt among
+/// them, which 12340 runs for every unit, drawn or not (`0x71fed0` by `0x79358a`): a performance
+/// deviation, so it waits.
 const PARK_AFTER_SECS: f32 = 0.5;
 
 /// Park or wake each rig by the scene's answer, before [`bevy::app::AnimationSystems`] so a wake
@@ -106,7 +108,7 @@ pub(super) fn gate_rig_animation(
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
     // The cull's per-model verdict (`0x823f10` at `0x793551`) chooses the animation LOD, ahead of
-    // the units' pre-animate (`0x71fa90` at `0x73dadc`) and the time advance.
+    // the units' pre-animate (`0x73dab0`) and the time advance.
     app.add_systems(
         PostUpdate,
         gate_rig_animation

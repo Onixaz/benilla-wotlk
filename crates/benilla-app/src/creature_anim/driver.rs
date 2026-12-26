@@ -45,14 +45,14 @@ pub(super) mod mode;
 pub(super) mod play;
 #[cfg(test)]
 mod tests;
-mod wound;
+pub(super) mod wound;
 
 pub(super) use grip::drive_hand_grip;
 use play::{
     apply_direction, base_asked, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished,
     play_clip, roll_loop, roll_oneshot, torso_asked, Bone, KitBase, Playing,
 };
-use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge, WoundTurn};
+use wound::{wound_evict, wound_play, wound_upkeep, WoundEdge, WoundTurn};
 
 /// The masked overlay's weight over the base clip on the SpineLow subtree, where the unmasked base
 /// still blends: the overlay dominates about 8:1, the sheath ceremony overlay's value too.
@@ -1018,6 +1018,7 @@ fn drive_unit(
         ),
     ) = item;
     let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
+    drv.flinch = None;
     let engaged = engaged || attack_sent;
     let repick_cue = repick_cue.copied().unwrap_or_default();
     // A mount fades with its host, so it plays on with it too.
@@ -3297,6 +3298,13 @@ fn drive_unit(
     let base_played = base_played || (changed && (drv.arm.armed || !drv.arm.locked()));
     wound_evict(entity, &mut drv, &mut player, masked_played, base_played);
 
+    let flinch = wound::Flinch {
+        flags: mv.flags,
+        stand_state: mv.stand_state,
+        mounted,
+        refused: no_wound_anim,
+    };
+    drv.flinch = Some(flinch);
     if let Some((_, edge)) = wound {
         use benilla_protocol::messages::hit_info;
         // The id by severity and engagement (`0x7366a3`, `0x736727`).
@@ -3307,36 +3315,17 @@ fn drive_unit(
                 select::wound_anim(crit, engaged)
             }
         };
-        // The reference's entry gates in order: `DO_NOT_PLAY_WOUND_ANIM`, which gates the animation
-        // only (the blood spurt still plays); then any CharProc-11 rate node, by presence, not
-        // rate.
-        let refusal = if no_wound_anim {
-            Some("the template carries DO_NOT_PLAY_WOUND_ANIM")
-        } else if aura_nodes.is_some_and(|n| n.head_anim_rate().is_some()) {
-            Some("a proc-11 rate node is attached")
-        } else {
-            None
-        };
-        if let Some(why) = refusal {
-            if benilla_assets::trace::enabled() {
-                benilla_assets::trace::line(
-                    "fct",
-                    &format!("wound trigger unit={entity} id={id} REFUSED ({why})"),
-                );
-            }
-        } else {
-            wound_trigger(
-                entity,
-                &mut drv,
-                &mut player,
-                anims,
-                catalog,
-                rng,
-                id,
-                &mv,
-                mounted,
-            );
-        }
+        wound_play(
+            entity,
+            &mut drv,
+            &mut player,
+            anims,
+            catalog,
+            rng,
+            id,
+            &flinch,
+            aura_nodes,
+        );
     }
 
     // ── The sheath reconcile (inside every animation play): the played clip's `AnimationData.dbc`
@@ -3417,18 +3406,8 @@ fn drive_unit(
     {
         commands.entity(entity).remove::<super::NockLatch>();
     }
-    // A wound flinch and a retiring key-bone clip play the bone's secondary blend; the attachment
-    // sample reads the bone state's primary sequence only (`0x82b280`).
-    if let Some(mut secondaries) = secondaries {
-        let want = benilla_world::rig_anim::SecondaryAnimNodes {
-            nodes: [
-                drv.wound.map(|wd| wd.node),
-                drv.overlay_fade.and_then(|f| f.out),
-            ],
-        };
-        if *secondaries != want {
-            *secondaries = want;
-        }
+    if let Some(secondaries) = secondaries {
+        wound::note_secondaries(&drv, secondaries);
     }
 }
 

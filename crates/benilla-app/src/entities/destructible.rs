@@ -65,6 +65,12 @@ pub(crate) fn damage_state(flags: u32) -> usize {
     (((flags >> 8) & 0xE) >> 1) as usize
 }
 
+/// The damage state a destructible building shows; `None` for any other object.
+pub(crate) fn shown_state(store: &ObjectStore) -> Option<u8> {
+    (store.0.gameobject_type_id() == GO_TYPE_DESTRUCTIBLE_BUILDING)
+        .then(|| damage_state(store.0.gameobject_flags()) as u8)
+}
+
 /// The four states' displays (`0x710be0`): state 0 is the template's; with a row, each later
 /// state takes the row's WMO when `GameObjectDisplayInfo` has it, else the state before it's.
 /// Without a row the later states have no model.
@@ -452,6 +458,12 @@ pub(super) fn track_building_states(
                     ))
                     .add_children(&shown)
                     .id();
+                // The placement is the new model's now, and its groups list none of the old.
+                for &part in &shown {
+                    commands
+                        .entity(part)
+                        .queue_silenced(benilla_world::doodad_anim::ObjectProp::leave_rooms);
+                }
                 if old_moved {
                     commands.entity(ghost).insert(MovedObject);
                 }
@@ -638,6 +650,7 @@ pub(crate) struct BuildingSwap {
 
 /// A ghost of an old building model, freed with its building.
 #[derive(Component, Clone, Copy, Debug)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(crate) struct BuildingGhostOf(Entity);
 
 /// A render part's rest placement under a rising building.
@@ -681,6 +694,7 @@ pub(super) fn tend_building_swaps(
     mut ghosts: Query<&mut Transform, (With<BuildingGhostOf>, Without<RiseRest>)>,
     orphans: Query<(Entity, &BuildingGhostOf)>,
     alive: Query<(), With<BuildingSwap>>,
+    mut moved: ResMut<benilla_world::rig_anim::MovedModels>,
 ) {
     // A ghost whose building left or settled goes with it.
     for (ghost, of) in &orphans {
@@ -727,6 +741,7 @@ pub(super) fn tend_building_swaps(
         let down =
             |root: &Transform, d: f32| root.rotation.inverse() * Vec3::NEG_Y * d / root.scale;
         let done = p >= 1.0;
+        moved.root(entity);
         let (new_depth, old_depth) = if done { (0.0, None) } else { rise.depths(p) };
         for c in children.into_iter().flatten() {
             if solid.contains(*c) {
@@ -804,6 +819,7 @@ pub(crate) mod tests {
         const ROW: u32 = 31;
         crate::entities::attach::tests::init_build(world);
         world.init_resource::<Assets<benilla_assets::WmoModel>>();
+        world.init_resource::<benilla_world::rig_anim::MovedModels>();
         let row = DestructibleModel {
             wmo: [0, 2, 3, 0],
             heal_effect: 4,

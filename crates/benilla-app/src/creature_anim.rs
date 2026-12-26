@@ -1475,7 +1475,8 @@ mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
-use driver::{drive_animations, drive_hand_grip};
+pub(crate) use driver::wound::KeyWound;
+use driver::{drive_animations, drive_hand_grip, wound::play_key_wounds};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -1484,7 +1485,7 @@ pub(crate) use spline_tier::{
 pub(crate) mod events;
 pub(crate) use events::{
     advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
-    EventFrame, TrackMemory,
+    EffectSound, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.
@@ -1595,6 +1596,8 @@ pub(crate) struct AnimDriver {
     /// The wound flinch, the reference's secondary blend slot (λ 0.75 to 0 over the clip), apart
     /// from `overlay` so a masked swing and a wound coexist.
     wound: Option<Wound>,
+    /// What a wound a model's key raises later in the frame plays from; `None` while dead.
+    flinch: Option<driver::wound::Flinch>,
     /// What started last frame's fall, whose change to a jump is the jump event (`0x73ed7b`).
     fall: Option<select::FallStart>,
     /// Bit `0x1000000` of `[unit+0xa38]`: the fall a seat exit started lands loud (`0x74b9f9`).
@@ -1873,6 +1876,7 @@ impl Default for AnimDriver {
             overlay: None,
             overlay_fade: None,
             wound: None,
+            flinch: None,
             fall: None,
             fall_loud: false,
             fall_picked: false,
@@ -2027,6 +2031,8 @@ impl Plugin for CreatureAnimPlugin {
             (
                 classify_breath.in_set(UnitPreAnimate),
                 (
+                    // A wound off an attached effect's key, posed by the animate that follows.
+                    play_key_wounds.run_if(on_message::<KeyWound>),
                     // The ranged prop's clip off the keys: the bow bends on `$BWP` (`0x756631`), ahead
                     // of the ammo's attach (`0x756675`); `$BWR` relaxes a bow (`0x732ebf`) or plays a
                     // gun's BowRelease (161) blast (`0x732f28`), ahead of the latch and the un-nock.
@@ -2059,6 +2065,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<PrecastAnim>()
             .add_message::<MountFlourish>()
             .add_message::<WoundAnim>()
+            .add_message::<KeyWound>()
             .add_message::<SheathSwapMessage>()
             .add_message::<SheathRequest>()
             .add_message::<CastEvent>()
@@ -2342,6 +2349,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(
@@ -2354,6 +2362,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(
@@ -2367,6 +2376,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(

@@ -30,6 +30,8 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use crate::final_pass::FinalPassTarget;
 use crate::view::WorldCamera;
 
+mod surround;
+
 /// A camera running the FFXGlow pass: the frame's one gamma→linear decode, plus the glow add.
 #[derive(Component, Clone, Copy, ExtractComponent)]
 pub struct FfxGlow {
@@ -350,6 +352,8 @@ struct FfxGlowPipelines {
     downsample: CachedRenderPipelineId,
     gauss_h: CachedRenderPipelineId,
     gauss_v: CachedRenderPipelineId,
+    /// The black about a world in part of its target ([`surround`]).
+    surround: CachedRenderPipelineId,
     combine: FfxCombinePipeline,
 }
 
@@ -492,12 +496,12 @@ fn init_pipelines(
         )
         .create_view(&TextureViewDescriptor::default());
     let pipeline = |label: &'static str,
-                    layout: &BindGroupLayoutDescriptor,
+                    layout: Option<&BindGroupLayoutDescriptor>,
                     entry: &'static str|
      -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some(label.into()),
-            layout: vec![layout.clone()],
+            layout: layout.cloned().into_iter().collect(),
             vertex: fullscreen_shader.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: shader.clone(),
@@ -514,13 +518,21 @@ fn init_pipelines(
     };
     let downsample = pipeline_cache.queue_render_pipeline(pipeline(
         "ffx_glow_downsample",
-        &layout_filter,
+        Some(&layout_filter),
         "fs_downsample",
     ));
-    let gauss_h =
-        pipeline_cache.queue_render_pipeline(pipeline("ffx_glow_h", &layout_filter, "fs_gauss_h"));
-    let gauss_v =
-        pipeline_cache.queue_render_pipeline(pipeline("ffx_glow_v", &layout_filter, "fs_gauss_v"));
+    let gauss_h = pipeline_cache.queue_render_pipeline(pipeline(
+        "ffx_glow_h",
+        Some(&layout_filter),
+        "fs_gauss_h",
+    ));
+    let gauss_v = pipeline_cache.queue_render_pipeline(pipeline(
+        "ffx_glow_v",
+        Some(&layout_filter),
+        "fs_gauss_v",
+    ));
+    let surround =
+        pipeline_cache.queue_render_pipeline(pipeline("world_surround", None, "fs_surround"));
     let combine = FfxCombinePipeline {
         layout: layout_combine.clone(),
         shader,
@@ -535,6 +547,7 @@ fn init_pipelines(
         downsample,
         gauss_h,
         gauss_v,
+        surround,
         combine,
     });
 }
@@ -624,6 +637,14 @@ impl CombineSpecializer<'_> {
     }
 }
 
+/// The effect's quarter-size targets: a fourth of the whole `target` (`0x8c1720`, `0x8c1736`), each
+/// side of which counts as at least 8 (`0x8c169b`-`0x8c16ae`). The effect covers the window, not the
+/// world's viewport, which the render puts back ahead of it (`0x4f9279`, `0x4f9281`), so its targets
+/// are built again only as the window's size changes (`0x8c17dd`-`0x8c17ee`).
+fn quarter(target: UVec2) -> UVec2 {
+    target.max(UVec2::splat(8)) / 4
+}
+
 fn prepare_textures(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
@@ -641,7 +662,7 @@ fn prepare_textures(
     >,
 ) {
     for (entity, camera, target, existing) in &views {
-        let Some(vp) = camera.physical_viewport_size else {
+        let Some(size) = camera.physical_target_size.map(quarter) else {
             continue;
         };
         // Specialised even while claimed: a claim is per frame and drops whenever the UI camera
@@ -649,15 +670,14 @@ fn prepare_textures(
         // compile synchronously on the render thread. Keeping it warm is a cached lookup.
         let own = specializer.pair(FinalPassTarget::format(&camera.output_mode, target));
         let combine = (!claims.0.contains(&entity)).then_some(own);
-        // ¼ of the viewport, each side at least 8, as the reference sizes its targets.
-        let mut tex = |label: &'static str, w: u32, h: u32| {
+        let mut tex = |label: &'static str| {
             texture_cache.get(
                 &render_device,
                 TextureDescriptor {
                     label: Some(label),
                     size: Extent3d {
-                        width: w.max(8),
-                        height: h.max(8),
+                        width: size.x,
+                        height: size.y,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -669,9 +689,9 @@ fn prepare_textures(
                 },
             )
         };
-        let quarter_a = tex("ffx_glow_quarter_a", vp.x / 4, vp.y / 4);
-        let quarter_b = tex("ffx_glow_quarter_b", vp.x / 4, vp.y / 4);
-        // The cache returns the same textures while the viewport holds: rebuild only on a change.
+        let quarter_a = tex("ffx_glow_quarter_a");
+        let quarter_b = tex("ffx_glow_quarter_b");
+        // The cache returns the same textures while the target holds: rebuild only on a change.
         if existing.is_some_and(|t| {
             t.quarter_a.texture.id() == quarter_a.texture.id()
                 && t.quarter_b.texture.id() == quarter_b.texture.id()
@@ -818,6 +838,14 @@ impl ViewNode for FfxGlowNode {
     ) -> Result<(), NodeRunError> {
         let pipelines = world.resource::<FfxGlowPipelines>();
         let pipeline_cache = world.resource::<PipelineCache>();
+        let strips = surround::strips(camera);
+        if let (false, Some(black)) = (
+            strips.is_empty(),
+            pipeline_cache.get_render_pipeline(pipelines.surround),
+        ) {
+            let view = view_target.main_texture_view();
+            surround::draw(render_context, black, view, &strips);
+        }
         let (uniform, wave) = live_combine(world, glow);
         let (Some(downsample), Some(gauss_h), Some(gauss_v)) = (
             pipeline_cache.get_render_pipeline(pipelines.downsample),
@@ -1304,6 +1332,13 @@ mod tests {
     /// The world pair, live: alive, sober and dry.
     fn alive() -> FfxPassState {
         FfxPassState::world(0.0, 0.0)
+    }
+
+    /// The blur is a fourth of the whole target, never under a fourth of 8 pixels.
+    #[test]
+    fn the_blur_is_a_quarter_of_the_target() {
+        assert_eq!(quarter(UVec2::new(1601, 901)), UVec2::new(400, 225));
+        assert_eq!(quarter(UVec2::new(5, 40)), UVec2::new(2, 10));
     }
 
     /// Checked as one table, so a new preset cannot quietly join the wrong side.

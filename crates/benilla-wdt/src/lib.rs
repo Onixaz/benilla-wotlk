@@ -118,6 +118,12 @@ impl WdtFile {
         self.flags & 0x2 != 0
     }
 
+    /// `MPHD` bit 3: each map chunk's MCRF names its doodads by falling fade level, so the scene
+    /// cull ends a chunk's walk at the first one below its class (`0x799b41`).
+    pub fn doodads_by_size(&self) -> bool {
+        self.flags & 0x8 != 0
+    }
+
     /// The map's one building, on a WMO-only map (`MPHD` bit 0).
     pub fn global_wmo(&self) -> Option<&GlobalWmo> {
         self.global_wmo.as_ref()
@@ -313,6 +319,15 @@ mod tests {
         bytes[20] = 0x2 | 0x4; // Northrend's pair
         let wdt = parse(bytes).unwrap();
         assert!(wdt.vertex_colors() && wdt.big_alpha());
+    }
+
+    #[test]
+    fn mphd_bit_3_is_doodads_by_size() {
+        let mut bytes = synth_wdt(&[], false);
+        bytes[20] = 0x2 | 0x4;
+        assert!(!parse(bytes.clone()).unwrap().doodads_by_size());
+        bytes[20] = 0x8;
+        assert!(parse(bytes).unwrap().doodads_by_size());
     }
 
     #[test]

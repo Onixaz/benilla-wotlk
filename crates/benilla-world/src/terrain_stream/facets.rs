@@ -63,6 +63,8 @@ pub struct FacetTile {
     terrain: Vec<Option<ChunkTerrain>>,
     /// Each 4x4 block's bounds, as [`block_bounds`] takes them.
     blocks: [Option<benilla_movement::math::Bounds>; 16],
+    /// Each chunk's doodads' fade levels in MCRF order.
+    levels: Vec<WalkLevels>,
     flight_bounds: Option<[[i16; 9]; 2]>,
     /// The doodads and WMOs this tile holds a reference on, by unique id.
     doodads: Vec<u32>,
@@ -91,14 +93,70 @@ struct HeldDoodad {
     refs: Vec<DoodadChunkRef>,
 }
 
-/// A tile waiting on its models: each chunk's terrain box (`0x7c5220`), its stored terrain box
-/// and sphere, and its geometry.
+/// A tile waiting on its models: each chunk's box (`0x7c5220`), raised by each doodad read so far
+/// ([`FacetMap::raise_pending`]), its stored terrain box and sphere, its geometry and its doodads'
+/// fade levels.
 struct PendingTile {
     boxes: Vec<Option<benilla_movement::math::Bounds>>,
     terrain: Vec<Option<ChunkTerrain>>,
     chunks: Vec<Option<Chunk>>,
     blocks: [Option<benilla_movement::math::Bounds>; 16],
+    levels: Vec<WalkLevels>,
 }
+
+/// One chunk's doodads' fade levels in MCRF order, each with the lowest of those ahead of it, so
+/// where a walk that ends at the first one below its class (`0x799b41`) stops is one compare.
+#[derive(Default)]
+struct WalkLevels {
+    own: Vec<u8>,
+    ahead: Vec<u8>,
+}
+
+impl WalkLevels {
+    fn new(own: Vec<u8>) -> Self {
+        let ahead = own
+            .iter()
+            .scan(u8::MAX, |low, &l| {
+                let before = *low;
+                *low = before.min(l);
+                Some(before)
+            })
+            .collect();
+        Self { own, ahead }
+    }
+
+    /// Sets doodad `i`'s level, and the lowest ahead of each later one as far as that changes.
+    fn set(&mut self, i: usize, level: u8) {
+        let Some(own) = self.own.get_mut(i) else {
+            return;
+        };
+        *own = level;
+        for next in i + 1..self.own.len() {
+            let low = self.ahead[next - 1].min(self.own[next - 1]);
+            if std::mem::replace(&mut self.ahead[next], low) == low {
+                break;
+            }
+        }
+    }
+
+    /// Whether a walk at fade class `level` comes to doodad `i`.
+    fn reaches(&self, i: usize, level: usize) -> bool {
+        self.ahead.get(i).is_none_or(|&l| usize::from(l) >= level)
+    }
+}
+
+/// The fade level of a doodad with the world box `extent` (`def+0x24`, set with its boxes at
+/// `0x7bdb10`).
+fn extent_level(extent: &benilla_movement::math::Bounds) -> u8 {
+    let side = |lo: f32, hi: f32| hi - lo;
+    let size = side(extent.min.x, extent.max.x)
+        .max(side(extent.min.y, extent.max.y))
+        .max(side(extent.min.z, extent.max.z));
+    crate::model_fade::fade_level(size) as u8
+}
+
+/// The fade level of an MCRF reference that names no placement, which no walk ends at.
+const NO_DOODAD_LEVEL: u8 = u8::MAX;
 
 /// The bounds of each 4x4 block of a tile's chunks, by `row / 4 * 4 + col / 4`: around every chunk
 /// box, stored terrain box and liquid layer in it, so a plane that leaves the block outside leaves
@@ -204,8 +262,9 @@ pub struct FacetMap {
     exists: Vec<bool>,
     /// The loaded tiles by `row * 64 + col`.
     tiles: Vec<Option<Box<FacetTile>>>,
-    /// Tiles whose models are still settling: their chunks' terrain boxes (`0x7c5220`, before any
-    /// listed doodad raises the top at `0x7b4fb5`), by tile `(tile_x, tile_y)`, `row * 16 + col`.
+    /// Each chunk names its doodads by falling fade level (`0xcf08d0` bit `0x8`).
+    doodads_by_size: bool,
+    /// Tiles whose models are still settling, by tile `(tile_x, tile_y)`.
     pending: HashMap<(u32, u32), PendingTile>,
     /// One doodad per unique id (`0x7becd0`), with the tiles holding it and its MCRF chunks.
     doodads: HashMap<u32, HeldDoodad>,
@@ -234,6 +293,7 @@ impl Default for FacetMap {
             building_pending: false,
             exists: vec![true; 64 * 64],
             tiles: (0..64 * 64).map(|_| None).collect(),
+            doodads_by_size: false,
             pending: HashMap::new(),
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
@@ -382,6 +442,12 @@ impl FacetMap {
         map
     }
 
+    /// Whether the map's chunks name their doodads by falling fade level (`MPHD` bit 3), so a walk
+    /// ends at the first one below its class ([`Self::doodad_walk_reaches`]).
+    pub fn set_doodads_by_size(&mut self, by_size: bool) {
+        self.doodads_by_size = by_size;
+    }
+
     /// Reads LiquidType flags from `types`.
     pub fn set_liquid_types(&mut self, types: Arc<LiquidTypes>) {
         self.liquid_types = Some(types);
@@ -434,6 +500,7 @@ impl FacetMap {
             boxes: vec![None; 256],
             terrain: vec![None; 256],
             blocks: [None; 16],
+            levels: (0..256).map(|_| WalkLevels::default()).collect(),
             flight_bounds,
             doodads: Vec::new(),
             wmos: Vec::new(),
@@ -457,18 +524,13 @@ impl FacetMap {
             let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
             let order = chunk_add_order(c.index_x, c.index_y);
             let mut list = Vec::with_capacity(c.doodad_refs.len());
+            let mut levels = vec![NO_DOODAD_LEVEL; c.doodad_refs.len()];
             for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
                 let Some(p) = placed.get(uid) else { continue };
                 let entry = self.doodads.entry(*uid).or_insert_with(|| {
-                    let place = Placement {
-                        unique_id: p.unique_id,
-                        position: p.raw_position,
-                        rotation: p.rotation,
-                        scale: p.raw_scale,
-                    };
                     let model = models.m2(&p.model).unwrap_or_default();
                     HeldDoodad {
-                        doodad: Arc::new(Doodad::new(&place, 0, model)),
+                        doodad: Arc::new(Doodad::new(&placement_of(p), 0, model)),
                         tiles: 0,
                         refs: Vec::new(),
                     }
@@ -483,6 +545,7 @@ impl FacetMap {
                     mcrf: mcrf as u32,
                     chunk_order: order,
                 });
+                levels[mcrf] = extent_level(&entry.doodad.extent);
                 list.push(entry.doodad.clone());
             }
             let mut heights = [0f32; 145];
@@ -508,6 +571,7 @@ impl FacetMap {
             tile.chunks[slot_index] = Some(chunk);
             tile.boxes[slot_index] = Some(bounds);
             tile.terrain[slot_index] = Some(terrain);
+            tile.levels[slot_index] = WalkLevels::new(levels);
         }
         tile.blocks = block_bounds(&tile.chunks, &tile.boxes, &tile.terrain);
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
@@ -654,12 +718,14 @@ impl FacetMap {
     }
 
     /// Records the terrain-only chunk boxes of tile `(tile_x, tile_y)` while its models settle;
-    /// the chunk box `[chunk+0x4c]` is built with the chunk (`0x7c5220`) before its doodads load.
+    /// the chunk box `[chunk+0x4c]` is built with the chunk (`0x7c5220`) before its doodads load,
+    /// each at fade level 0 until its own box is set (`0x7bdb10`).
     pub fn set_pending_boxes(&mut self, tile_x: u32, tile_y: u32, chunks: &[ChunkMesh]) {
         self.remove_pending_refs(tile_x, tile_y);
         let mut boxes = vec![None; 256];
         let mut terrain = vec![None; 256];
         let mut geometry: Vec<Option<Chunk>> = (0..256).map(|_| None).collect();
+        let mut levels: Vec<WalkLevels> = (0..256).map(|_| WalkLevels::default()).collect();
         for c in chunks {
             if c.index_x >= 16 || c.index_y >= 16 {
                 continue;
@@ -681,6 +747,7 @@ impl FacetMap {
             boxes[slot_index] = Some(benilla_movement::terrain::chunk_bounds(&chunk));
             terrain[slot_index] = Some(ChunkTerrain::of(&chunk));
             geometry[slot_index] = Some(chunk);
+            levels[slot_index] = WalkLevels::new(vec![0; c.doodad_refs.len()]);
             let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
             let order = chunk_add_order(c.index_x, c.index_y);
             for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
@@ -702,14 +769,66 @@ impl FacetMap {
                 boxes,
                 terrain,
                 chunks: geometry,
+                levels,
             },
         );
     }
 
+    /// A doodad of settling tile `(tile_x, tile_y)` was read: every chunk of the tile listing it is
+    /// raised to its top (`0x7b55e0` over its parents, `0x7b4fb5`), and it takes its fade level.
+    pub fn raise_pending(
+        &mut self,
+        tile_x: u32,
+        tile_y: u32,
+        placed: &Placed,
+        model: Arc<doodad::Model>,
+    ) {
+        let (Some(tile), Some(refs)) = (
+            self.pending.get_mut(&(tile_x, tile_y)),
+            self.pending_refs.get(&placed.unique_id),
+        ) else {
+            return;
+        };
+        let extent = Doodad::new(&placement_of(placed), 0, model).extent;
+        let level = extent_level(&extent);
+        for r in refs
+            .iter()
+            .filter(|r| (r.chunk_x >> 4, r.chunk_y >> 4) == (tile_x, tile_y))
+        {
+            let slot = TileChunks::slot(r.chunk_x, r.chunk_y);
+            tile.levels[slot].set(r.mcrf as usize, level);
+            let Some(b) = tile.boxes[slot].as_mut() else {
+                continue;
+            };
+            if extent.max.z > b.max.z {
+                b.max.z = extent.max.z;
+                let block = &mut tile.blocks[(slot >> 6) * 4 + ((slot & 0xf) >> 2)];
+                *block = Some(block.map_or(*b, |held| held.union(b)));
+            }
+        }
+    }
+
+    /// Whether a chunk's doodad walk at fade class `level` comes to the reference `r`
+    /// (`0x799980`): on a map whose chunks name their doodads by falling fade level it returns at
+    /// the first one below the class (`0x799b41`/`0x799b48`).
+    pub fn doodad_walk_reaches(&self, r: &DoodadChunkRef, level: usize) -> bool {
+        if !self.doodads_by_size {
+            return true;
+        }
+        let (tile_x, tile_y) = (r.chunk_x >> 4, r.chunk_y >> 4);
+        let levels = match &self.tiles[(tile_y * 64 + tile_x) as usize] {
+            Some(tile) => &tile.levels,
+            None => match self.pending.get(&(tile_x, tile_y)) {
+                Some(tile) => &tile.levels,
+                None => return true,
+            },
+        };
+        levels[TileChunks::slot(r.chunk_x, r.chunk_y)].reaches(r.mcrf as usize, level)
+    }
+
     /// The box of map chunk grid `(chunk_x, chunk_y)` (`chunk+0x4c`, `0x7c5220`): its grid square
-    /// from the lowest height to the highest, raised to each listed doodad's top (`0x7b4fb5`);
-    /// while the tile waits on its models, the chunk's terrain box; `None` when the chunk is in
-    /// neither.
+    /// from the lowest height to the highest, raised to the top of each listed doodad read so far
+    /// (`0x7b4fb5`); `None` when the chunk is in no tile, loaded or settling.
     pub fn chunk_box(&self, chunk_x: u32, chunk_y: u32) -> Option<benilla_movement::math::Bounds> {
         self.tile_chunks(chunk_x >> 4, chunk_y >> 4)?
             .chunk_box(chunk_x, chunk_y)
@@ -847,6 +966,16 @@ impl MapData for FacetMap {
             .as_ref()
             .and_then(|t| t.get(id))
             .map_or(0, |r| r.flags)
+    }
+}
+
+/// An MDDF doodad's placement, as `0x7becd0` reads it.
+fn placement_of(p: &Placed) -> Placement {
+    Placement {
+        unique_id: p.unique_id,
+        position: p.raw_position,
+        rotation: p.rotation,
+        scale: p.raw_scale,
     }
 }
 
@@ -993,6 +1122,9 @@ struct Waiting {
     wmo: HashMap<String, Handle<WmoModel>>,
     /// The WMOs' own doodads are asked for.
     props: bool,
+    /// The tile's doodads whose model has not raised its chunks' boxes yet, by their place in the
+    /// ADT's list.
+    unraised: Vec<(usize, Handle<M2Model>)>,
 }
 
 /// The facet map's feed: the map it is for and what each tile still waits on.
@@ -1137,6 +1269,7 @@ pub(super) fn feed_facet_map(
             feed.objects_due = true;
             feed.object_wmos_due = true;
             *map = FacetMap::new(w.global_wmo().is_some(), |x, y| w.has_tile(x, y));
+            map.set_doodads_by_size(w.doodads_by_size());
             if w.global_wmo().is_some() {
                 feed.waiting.insert(GLOBAL_KEY, Waiting::default());
             }
@@ -1197,28 +1330,47 @@ pub(super) fn feed_facet_map(
                 wmo.insert(url.clone(), server.load(url));
             }
         }
+        let unraised = adt
+            .doodads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| Some((i, m2.get(&m2_url(&d.model))?.clone())))
+            .collect();
         feed.waiting.insert(
             key,
             Waiting {
                 m2,
                 wmo,
                 props: false,
+                unraised,
             },
         );
     }
-    // A pending tile's chunk boxes come from its ADT before its models settle (`0x7c5220`).
-    for &key in feed.waiting.keys() {
+    // A pending tile's chunk boxes come from its ADT before its models settle (`0x7c5220`), and
+    // each doodad read since raises its chunks' (`0x7b55e0`).
+    for (&key, waiting) in &mut feed.waiting {
         if key == GLOBAL_KEY || !(0..64).contains(&key.0) || !(0..64).contains(&key.1) {
             continue;
         }
         let (tx, ty) = (key.0 as u32, key.1 as u32);
-        if map.has_tile(tx, ty) || map.pending.contains_key(&(tx, ty)) {
+        if map.has_tile(tx, ty) {
             continue;
         }
         let Some(adt) = streamer.tiles.get(&key).and_then(|t| adts.get(&t.handle)) else {
             continue;
         };
-        map.set_pending_boxes(tx, ty, &adt.chunks);
+        if !map.pending.contains_key(&(tx, ty)) {
+            map.set_pending_boxes(tx, ty, &adt.chunks);
+        }
+        waiting.unraised.retain(|(i, handle)| {
+            let Some(model) = m2s.get(handle) else {
+                return true;
+            };
+            if let Some(placed) = adt.doodads.get(*i) {
+                map.raise_pending(tx, ty, placed, model.hull.clone());
+            }
+            false
+        });
     }
     let due = match objects {
         Some(mut o) => {

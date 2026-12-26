@@ -310,8 +310,6 @@ pub(crate) fn update_ground_shade(
     shadow_quality: Option<Res<crate::ext_shadow::ExtShadowQuality>>,
     mut self_log: Local<f32>,
     scene: crate::scene_draw::SceneShown,
-    // A root spawned this frame, sampled where it stands ([`crate::interior::placed_now`]).
-    placer: bevy::transform::helper::TransformHelper,
 ) {
     let Some(streamer) = streamer else {
         return;
@@ -324,7 +322,6 @@ pub(crate) fn update_ground_shade(
     for (root, gt, mut shade, is_self, unit) in &mut roots {
         // Hidden, or left out by the last scene cull.
         let hidden = !scene.drawn(root);
-        let gt = crate::interior::placed_now(root, &gt, &placer);
         let is_unit = unit.is_some_and(|u| u.character_light);
         if shade.maps_lit != maps_lit {
             shade.maps_lit = maps_lit;
@@ -415,8 +412,8 @@ pub(crate) fn update_ground_shade(
             bytes_moved = true;
             root_shade.insert(root, stamp);
         }
-        // A hidden or culled root skips the walk; its ramps kept stepping, and the cleared `asserted`
-        // makes the wake frame's walk unconditional.
+        // A hidden or culled root skips the walk; its ramps kept stepping, and the cleared
+        // `asserted` makes the wake frame's walk unconditional.
         if hidden {
             shade.asserted = None;
             continue;

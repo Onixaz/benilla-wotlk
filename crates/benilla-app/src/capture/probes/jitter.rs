@@ -111,7 +111,7 @@ impl Plugin for JitterMeterPlugin {
             binds: Vec::new(),
             depth: 0,
         })
-        // `Last`: after the pose, rig finalize, transform propagation and camera seat have run.
+        // `Last`: after the camera's step and the scene's animate have run.
         .add_systems(Last, sample_jitter);
     }
 }
