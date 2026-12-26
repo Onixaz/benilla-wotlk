@@ -202,10 +202,9 @@ pub struct Frame {
     /// `EnableMouseWheel`, or an `<OnMouseWheel>` script at XML load: the mask's wheel bit (3).
     /// A frame with the script but not the bit is transparent to the wheel.
     pub mouse_wheel_enabled: bool,
-    /// `EnableKeyboard`, XML `enableKeyboard` or a key script at XML load: the mask's char and key
-    /// bits, which key delivery walks ([`crate::script::keyboard`]); a script-less frame there
-    /// declines.
-    pub keyboard_enabled: bool,
+    /// The separate char and key bits tested at `0x4a0f98` and `0x4a0f93`.
+    pub char_enabled: bool,
+    pub key_enabled: bool,
     /// `SetClampedToScreen`, geometry flags bit 4: the reference shifts the rect back on screen.
     /// Every GameTooltip is born with it here; the stock tooltips get it from their template,
     /// `GameTooltipTemplate.xml:3`.
@@ -261,6 +260,7 @@ pub struct Frame {
     pub wheel_seq: u64,
     /// The place in its strata's char and key lists, kept as [`Self::mouse_seq`] for
     /// `EnableKeyboard`, which registers both (`0x4a0f2b`, `0x4a0f36`).
+    pub char_seq: u64,
     pub key_seq: u64,
     /// The creation stamp: the order of the client's frame registry, which each frame joins at its
     /// tail when constructed (`0x494f90`) and level compaction walks.
@@ -544,6 +544,7 @@ impl WidgetArena {
             f.insertion_seq = seq;
             f.mouse_seq = mouse;
             f.wheel_seq = mouse;
+            f.char_seq = mouse;
             f.key_seq = mouse;
             self.next_insertion += 1;
             self.next_mouse += 1;
@@ -643,7 +644,8 @@ impl WidgetArena {
             ),
             // The EditBox ctor enables its char and key events (`0x966b70`), so a box is in the
             // key walk from birth and answers there before a keyboard frame below it.
-            keyboard_enabled: kind == FrameKind::EditBox,
+            char_enabled: kind == FrameKind::EditBox,
+            key_enabled: kind == FrameKind::EditBox,
             clamped_to_screen: matches!(kind, FrameKind::GameTooltip),
             ignore_depth: false,
             depth: 0.0,
@@ -663,6 +665,7 @@ impl WidgetArena {
             insertion_seq,
             mouse_seq,
             wheel_seq: mouse_seq,
+            char_seq: mouse_seq,
             key_seq: mouse_seq,
             created_seq,
             kind_state: match kind {
@@ -910,6 +913,15 @@ impl WidgetArena {
         }
         self.regions.remove(h.index, h.generation).is_some()
     }
+}
+
+/// The two walks the reference registers separately.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyboardChannel {
+    /// Kind-0 buckets, vtable `+0xa0` (`0x4942f0`), fires `OnChar` with the literal character.
+    Char,
+    /// Kind-1 buckets, vtable `+0xa4` (`0x494450`), fires `OnKeyDown` with the key name.
+    KeyDown,
 }
 
 mod propagation;

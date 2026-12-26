@@ -677,8 +677,6 @@ pub(crate) struct PreviewBillboard {
     pub(crate) bone: u16,
     /// The card's pivot in that bone's joint frame (Bevy axes).
     pub(crate) offset: Vec3,
-    /// Its model's origin in the same frame ([`super::BoothBillboardSpec::origin`]).
-    pub(crate) origin: Vec3,
     pub(crate) kind: benilla_formats::BillboardKind,
     /// As [`PreviewPart::twins`].
     pub(crate) twins: BoothTwins,
@@ -1112,7 +1110,6 @@ pub(super) fn sync_glue_scene(
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
                     attached: false,
-                    origin: Vec3::ZERO,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
@@ -1321,12 +1318,16 @@ pub(super) fn pillarbox_glue_scene(
         if booth.0 != GLUE_SLOT {
             continue;
         }
-        // The box clamped to the target the camera has, as Bevy's camera pass clamps a viewport:
-        // the size it gave the UI camera that grounds on this scene.
+        // The box clamped to the window, the target of the UI camera that grounds on this scene.
+        let target = benilla_world::camera_step::window_info(w);
         let mut viewport = viewport.clone();
-        if let (Some(v), Some(size)) = (viewport.as_mut(), cam.physical_target_size()) {
-            v.clamp_to_size(size);
+        if let Some(v) = viewport.as_mut() {
+            v.clamp_to_size(target.physical_size);
         }
+        let resized = !benilla_world::camera_step::same_target(
+            Some(&target),
+            cam.computed.target_info.as_ref(),
+        );
         let same = match (&cam.viewport, &viewport) {
             (None, None) => true,
             (Some(a), Some(b)) => {
@@ -1334,11 +1335,11 @@ pub(super) fn pillarbox_glue_scene(
             }
             _ => false,
         };
-        if !same {
+        if !same || resized {
             cam.viewport = viewport;
             // The model frame draws in this paint (`0x4a8720`), after Bevy's passes: the lens fits
             // the new box, and the frustum follows, here.
-            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, None);
+            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, Some(target));
         }
     }
 }
@@ -1520,7 +1521,6 @@ pub(super) fn sync_glue_booth(
                 let twins = relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials);
                 BoothBillboardSpec {
                     sort: b.sort,
-                    origin: b.origin,
                     mesh: b.mesh.clone(),
                     mat_anim: lane(&b.loops, &material, &twins, &mut materials),
                     material,
@@ -1787,7 +1787,6 @@ pub(super) fn sync_glue_pet(
             let twins = relight_twins(&b.twins, &mut scene.variants, &mut materials);
             BoothBillboardSpec {
                 sort: b.sort,
-                origin: b.origin,
                 attached: false,
                 mesh: b.mesh.clone(),
                 mat_anim: lane(&b.loops, &material, &twins, &mut materials),

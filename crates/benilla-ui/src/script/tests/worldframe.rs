@@ -96,6 +96,24 @@ fn a_hit_on_the_world_frame_is_told_apart_from_a_ui_hit() {
     assert!(s.is_world_frame(s.hit_test(600.0, 600.0).unwrap()));
 }
 
+/// The world frame takes a notch no frame above took (`0x4f5c80`), unless its own `OnMouseWheel`
+/// ran (`0x4f5c92`).
+#[test]
+fn a_wheel_notch_reaches_the_world_frame_past_a_scriptless_frame() {
+    let mut s = vm();
+    s.run(
+        r#"over = CreateFrame("Frame", "Over") over:SetAllPoints(WorldFrame)
+           over:EnableMouse(true) over:EnableMouseWheel(true)"#,
+    )
+    .unwrap();
+    s.resolve();
+    assert!(s.mouse_wheel(100.0, 100.0, 1.0));
+    s.run(r#"WorldFrame:SetScript("OnMouseWheel", function(self, delta) took = delta end)"#)
+        .unwrap();
+    assert!(!s.mouse_wheel(100.0, 100.0, -1.0));
+    assert_eq!(s.eval::<i64>("return took").unwrap(), -1);
+}
+
 /// `IgnoreDepth` takes a boolean alone (`0x4a1d80`), as `WorldFrame.lua:28` passes, and
 /// `IsIgnoringDepth` answers 1 or nil (`0x4a1e00`).
 #[test]

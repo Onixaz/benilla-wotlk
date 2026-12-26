@@ -53,10 +53,18 @@ pub struct CreatureVoice {
     pub pet_dismiss: u32,
 }
 
+/// The `CreatureDisplayInfo` columns a display rebuild compares.
+struct DisplayRow {
+    model: u32,
+    sound: u32,
+    extended: u32,
+}
+
 /// Voice rows by display id through `CreatureDisplayInfo.SoundID`, and by model id through
 /// `CreatureModelData.SoundID` for the dismiss sound.
 pub struct CreatureVoiceCatalog {
     display_to_sound: HashMap<u32, u32>,
+    displays: HashMap<u32, DisplayRow>,
     model_to_sound: HashMap<u32, u32>,
     rows: HashMap<u32, CreatureVoice>,
 }
@@ -65,6 +73,21 @@ impl CreatureVoiceCatalog {
     /// The voice set for a creature display id (`UNIT_FIELD_DISPLAYID`).
     pub fn for_display(&self, display_id: u32) -> Option<&CreatureVoice> {
         self.rows.get(self.display_to_sound.get(&display_id)?)
+    }
+
+    /// Whether a unit built with display `built` rebuilds for `new` (`0x72a480`): the extra row
+    /// or the model differs, or `new`'s own sound row is not the one `built` resolved.
+    pub fn rebuilds(&self, built: u32, new: u32) -> bool {
+        let Some(n) = self.displays.get(&new).filter(|_| built != new) else {
+            return false;
+        };
+        let Some(b) = self.displays.get(&built) else {
+            return true;
+        };
+        let row = |sound: &u32| self.rows.contains_key(sound).then_some(*sound);
+        n.extended != b.extended
+            || n.model != b.model
+            || row(&n.sound) != self.display_to_sound.get(&built).and_then(row)
     }
 
     /// The voice set for a `CreatureModelData` id through its own `SoundID` (col 13), with no
@@ -158,11 +181,21 @@ pub fn load_creature_voice_catalog(chain: &mut Chain) -> Result<CreatureVoiceCat
         "CreatureDisplayInfo",
     )?;
     let mut display_to_sound = HashMap::new();
+    let mut displays = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
         let (Some(id), Some(sound), Some(model)) = (u32_at(r, 0), u32_at(r, 2), u32_at(r, 1))
         else {
             continue;
         };
+        let extended = u32_at(r, 3).unwrap_or(0);
+        displays.insert(
+            id,
+            DisplayRow {
+                model,
+                sound,
+                extended,
+            },
+        );
         // The display's own `SoundID` wins; 0 falls back to the model's.
         let sound = if sound != 0 {
             Some(sound)
@@ -175,6 +208,7 @@ pub fn load_creature_voice_catalog(chain: &mut Chain) -> Result<CreatureVoiceCat
     }
     Ok(CreatureVoiceCatalog {
         display_to_sound,
+        displays,
         model_to_sound,
         rows,
     })
@@ -183,6 +217,23 @@ pub fn load_creature_voice_catalog(chain: &mut Chain) -> Result<CreatureVoiceCat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rebuild's gate (`0x72a480`) over the install's rows.
+    #[test]
+    fn a_rebuild_needs_another_extra_row_model_or_sound_row() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_voice_catalog(&mut chain).expect("load creature voices");
+        // One model, `SoundID` 0 on both: the model's row is not the new display's own.
+        assert!(cat.rebuilds(69, 171));
+        // One model, one `SoundID`.
+        assert!(!cat.rebuilds(17191, 18848));
+        // One model, another `SoundID`.
+        assert!(cat.rebuilds(17191, 17674));
+        // Another model.
+        assert!(cat.rebuilds(17191, 69));
+        assert!(!cat.rebuilds(69, 69));
+    }
 
     #[test]
     fn real_creature_voice_resolves() {

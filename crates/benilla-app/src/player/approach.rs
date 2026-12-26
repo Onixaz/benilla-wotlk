@@ -219,13 +219,13 @@ pub(crate) fn can_auto_interact(enabled: bool, me: Option<&ObjectStore>, player:
 #[derive(SystemParam)]
 pub(crate) struct AutoMove<'w, 's> {
     pub(crate) approach: ResMut<'w, Approach>,
-    follow: ResMut<'w, FollowState>,
+    follow: Res<'w, FollowState>,
     player: Res<'w, Player>,
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     stand: MessageWriter<'w, super::StandStateRequest>,
     transports: Query<'w, 's, &'static Transform>,
     clock: crate::async_clock::AsyncClock<'w>,
-    /// The arm's `AUTOFOLLOW_END`, raised at the system's step.
+    /// The arm that ends a follow: its `AUTOFOLLOW_END`, then its goal, at the system's step.
     commands: Commands<'w, 's>,
 }
 
@@ -350,16 +350,8 @@ impl AutoMove<'_, '_> {
             .me
             .single()
             .is_ok_and(|(_, s)| s.0.unit_stand_state() == 0);
-        // The arm's cancel (`0x727400`): an armed follow's `AUTOFOLLOW_END` (`0x727439`).
-        if self.follow.stop() {
-            crate::ui_follow::announce_end(&mut self.commands);
-        }
-        self.approach.stop();
-        if toward.leashed() && self.player.pos.distance_squared(at) >= LEASH_SQ {
-            return Err(Refused::TooFar);
-        }
-        info!("approach: {toward:?}, stopping {stop:.2} yd short");
-        self.approach.goal = Some(Goal {
+        let leashed = toward.leashed() && self.player.pos.distance_squared(at) >= LEASH_SQ;
+        let goal = (!leashed).then(|| Goal {
             toward,
             stop,
             turn_rate: None,
@@ -371,6 +363,21 @@ impl AutoMove<'_, '_> {
             // The arm stores the clock it reads for the walk's first step (`0x7274aa`, `0x7274b4`).
             walked_at: self.clock.now(),
         });
+        if self.follow.guid.is_some() {
+            // The arm's cancel runs its listeners ahead of the write (`0x727439`, `0x7274a4`).
+            self.commands.queue(move |world: &mut World| {
+                crate::ui_follow::cancel_for_arm(world);
+                if let Some(mut approach) = world.get_resource_mut::<Approach>() {
+                    approach.goal = goal;
+                }
+            });
+        } else {
+            self.approach.goal = goal;
+        }
+        if leashed {
+            return Err(Refused::TooFar);
+        }
+        info!("approach: {toward:?}, stopping {stop:.2} yd short");
         if !standing {
             self.stand.write(super::StandStateRequest { state: 0 });
         }
@@ -383,6 +390,8 @@ impl AutoMove<'_, '_> {
 /// (`0x523640` at `0x72eb53`). The caller runs it as a step of its click.
 pub(crate) fn sky_arm_pitch(world: &mut World, pitch: f32) {
     let now = crate::async_clock::now(world);
+    // The set clears a tracking already on (`0x72eb06`), ahead of the arm that follows.
+    super::mover_sync::set_ends_auto_move(world);
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         player.queue_pitch(pitch, now);
     }
@@ -544,7 +553,12 @@ pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut 
 }
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
-pub(super) fn steer_approach(
+pub(super) fn steer_approach(world: &mut World) {
+    crate::script_calls::step_ran(world.run_system_cached(steer_approach_body));
+}
+
+/// [`steer_approach`]'s body: the raises it queues fire as it returns.
+fn steer_approach_body(
     mut commands: Commands,
     clock: crate::async_clock::AsyncClock,
     mut approach: ResMut<Approach>,

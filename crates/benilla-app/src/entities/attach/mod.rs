@@ -38,7 +38,7 @@ pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_previ
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]
-mod base_model_hide_tests;
+pub(super) mod base_model_hide_tests;
 #[cfg(test)]
 mod flags2_body_hide_pins;
 mod redress;
@@ -356,6 +356,7 @@ pub(super) fn attach_entity_visuals(
         // A forced composite's upload.
         ResMut<Assets<Image>>,
         FadeGate,
+        Res<Assets<benilla_assets::WmoModel>>,
     ),
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut collider_epoch: ResMut<benilla_world::collision::ColliderEpoch>,
@@ -373,6 +374,7 @@ pub(super) fn attach_entity_visuals(
         mut anim_table,
         mut images,
         fade_gate,
+        wmos,
     ) = skin_build;
     let now = time.elapsed_secs();
     // Mount children this pass despawned: a child is itself pending, and its build queued after the
@@ -560,6 +562,12 @@ pub(super) fn attach_entity_visuals(
                         .entity(entity)
                         .remove::<benilla_world::scene_list::SceneBounds>();
                 }
+            }
+            // A display of the stalker model carries the map entity flag `0x4000` (`0x781c41`).
+            if dm.is_some_and(|d| is_stalker(&display_label(&d.handle))) {
+                commands.entity(entity).insert(super::StalkerModel);
+            } else {
+                commands.entity(entity).remove::<super::StalkerModel>();
             }
             // The light node's attach mode (`[node+0x90]` bit 13): a GameObject by containment at
             // its bounds centre, a unit by down-ray at its position.
@@ -842,8 +850,15 @@ pub(super) fn attach_entity_visuals(
                 None => std::collections::HashMap::new(),
             };
             let ramps = fade_gate.allows(entity, net.kind, stores.get(entity).ok());
+            let mounted_by = mount_body.map(|mount| mount.host);
+            let rooms = match dm.map(|d| &d.handle) {
+                Some(ModelHandle::Wmo(h)) => wmos.get(h).map(|m| &m.submesh_group[..]),
+                _ => None,
+            };
             let dress = PartDress {
+                rooms,
                 unit: entity,
+                mounted_by,
                 kind,
                 char_mats: &char_mats,
                 object: &object,
@@ -869,7 +884,11 @@ pub(super) fn attach_entity_visuals(
                     .as_ref()
                     .is_none_or(|vis| vis.contains(&part.geoset_id))
             };
-            let groups = merge::guard_groups(merge::group_parts(parts, shows), parts, &char_mats);
+            let mut groups =
+                merge::guard_groups(merge::group_parts(parts, shows), parts, &char_mats);
+            if let Some(rooms) = rooms {
+                groups = merge::split_rooms(groups, rooms);
+            }
             for group in &groups {
                 let forms = merged.forms(parts, group, &mut meshes);
                 let part = merge::group_part(parts, group, forms);
@@ -921,10 +940,6 @@ pub(super) fn attach_entity_visuals(
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
             ));
-            // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
-            commands.entity(entity).insert(super::StandBoxHeight(
-                dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),
-            ));
             // Emitters ride their host bone's anchor, origin rebased into the bone frame
             // (`position − pivot`), as a doodad's do; an unrigged model's follow the entity.
             // The scene animate list's membership gates the tick (`0x821bfd` -> `0x828a00`).
@@ -955,7 +970,8 @@ pub(super) fn attach_entity_visuals(
                             // The entity is the light node, filled whether or not a batch reads
                             // it; a lit emitter consumes it as a lit batch does.
                             light_node: Some(entity),
-                            sort_group: Some(entity.to_bits()),
+                            sort_group: Some(mounted_by.unwrap_or(entity).to_bits()),
+                            sort_host: mounted_by,
                             link_root,
                         },
                         // Rate and enable read the instance's playing sequence.
@@ -1005,8 +1021,10 @@ pub(super) fn attach_entity_visuals(
                         false,
                         link_root,
                         Some((
-                            entity.to_bits(),
-                            benilla_world::model_render::SortOrigin::Entity(entity),
+                            mounted_by.unwrap_or(entity).to_bits(),
+                            benilla_world::model_render::SortOrigin::Entity(
+                                mounted_by.unwrap_or(entity),
+                            ),
                         )),
                     );
                 }
@@ -1138,6 +1156,14 @@ fn union_aabb(
     ))
 }
 
+/// Whether `path`'s file is the model 12340 flags at the entity's create, the name matched without
+/// case (`0x781c41`).
+fn is_stalker(path: &str) -> bool {
+    path.rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("InvisibleStalker.m2"))
+}
+
 /// A display model's asset path as an inspector label, empty without one.
 fn display_label(handle: &ModelHandle) -> String {
     let path = match handle {
@@ -1155,6 +1181,15 @@ pub(super) mod tests {
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use bevy::ecs::world::CommandQueue;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+
+    /// The stalker model is told by its file name alone (`0x781c41`), in any folder and case.
+    #[test]
+    fn the_stalker_is_told_by_its_file_name() {
+        assert!(is_stalker("creature/invisiblestalker/invisiblestalker.m2"));
+        assert!(is_stalker(r"World\InvisibleStalker.M2"));
+        assert!(!is_stalker("creature/invisiblestalker/other.m2"));
+        assert!(!is_stalker("creature/a/notinvisiblestalker.m2"));
+    }
 
     /// The smallest rig `setup_skinned_instance` builds.
     fn one_bone(ibps: &mut Assets<SkinnedMeshInverseBindposes>) -> DisplayModel {
@@ -1249,6 +1284,7 @@ pub(super) mod tests {
         world.init_resource::<Assets<Image>>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>();
+        world.init_resource::<Assets<benilla_assets::WmoModel>>();
         world.init_resource::<benilla_world::model_render::ModelMaterials>();
         world.init_resource::<super::super::corpse::BonesModels>();
         world.init_resource::<SkinComposites>();
@@ -1264,6 +1300,68 @@ pub(super) mod tests {
             player_mat: Handle::default(),
             npc_mat: Handle::default(),
         });
+    }
+
+    /// A mount and its rider are one chain of models (`0x73d793`), so the mount's batches, clouds
+    /// and trails rank among the rider's.
+    #[test]
+    fn a_mount_ranks_in_its_riders_transparent_order() {
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let part = |billboard| super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            ..super::super::display_mirror_tests::part(billboard)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part(None), part(Some(0))]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(Update, attach_entity_visuals);
+        let rider = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((
+            NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(DISPLAY),
+                scale: 1.0,
+            },
+            super::super::mount::MountBody { host: rider },
+            Transform::default(),
+            Visibility::default(),
+        ));
+        app.update();
+
+        let world = app.world_mut();
+        let top = Some(rider.to_bits());
+        let groups: Vec<_> = world
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .iter(world)
+            .map(|s| Some(s.group))
+            .collect();
+        assert_eq!(groups, [top; 2], "the batch and the card");
+        let cloud = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .single(world)
+            .expect("one emitter");
+        assert_eq!((cloud.sort_group(), cloud.sort_host()), (top, Some(rider)));
+        let trail = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .single(world)
+            .expect("one trail");
+        assert_eq!(trail.sort_group(), top);
     }
 
     #[test]

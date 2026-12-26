@@ -89,6 +89,15 @@ pub struct EffectMeta {
 }
 
 impl EffectMeta {
+    /// A frame of `draws` alone.
+    #[cfg(test)]
+    pub(crate) fn of_draws(draws: Vec<EffectDraw>) -> Self {
+        Self {
+            draws,
+            ..Self::default()
+        }
+    }
+
     /// Draw `i`'s key in its model's transparent order and its water-side bias; `None` for one
     /// that sorts on its own anchor.
     pub(crate) fn sort_of(&self, i: u32) -> Option<(&crate::model_render::EffectSort, f32)> {

@@ -805,6 +805,83 @@ mod moved_position_sync {
         );
     }
 
+    /// The world's own wiring, with no engine propagation: the physics step ahead of the frame, the
+    /// places by the insert observer, the movers' step and the scene's animate.
+    #[test]
+    fn colliders_stand_where_the_scene_placed_them() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(bevy::app::PreUpdate),
+        ));
+        app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
+            propagate_before_physics: false,
+            transform_to_position: false,
+            position_to_transform: false,
+            ..Default::default()
+        });
+        add_moved_position_sync(&mut app, bevy::app::PreUpdate);
+        use_change_aware_child_sync(&mut app);
+        use_change_aware_aabb_refit(&mut app);
+        app.init_asset::<Mesh>();
+        crate::rig_anim::scene_plugin(&mut app);
+        app.finish();
+        app.cleanup();
+
+        let hull = || (RigidBody::Static, Collider::sphere(0.5));
+        // A terrain chunk, a building with its hull below a node, and a prop whose hull comes late.
+        let terrain = app
+            .world_mut()
+            .spawn((hull(), Transform::from_xyz(3.0, 0.0, 0.0)))
+            .id();
+        let turn = Quat::from_rotation_y(0.8);
+        let building = app
+            .world_mut()
+            .spawn((
+                crate::rig_anim::SceneMover,
+                Transform::from_xyz(20.0, 0.0, 0.0).with_rotation(turn),
+            ))
+            .id();
+        let node = app
+            .world_mut()
+            .spawn((Transform::from_xyz(0.0, 2.0, 0.0), ChildOf(building)))
+            .id();
+        let wall = app
+            .world_mut()
+            .spawn((hull(), Transform::from_xyz(4.0, 0.0, 0.0), ChildOf(node)))
+            .id();
+        let prop = app
+            .world_mut()
+            .spawn((Transform::from_xyz(0.0, 0.0, 5.0), ChildOf(node)))
+            .id();
+        let stands = |app: &App, e: Entity, want: Vec3, what: &str| {
+            let (p, _) = pose(app, e);
+            let drawn = app.world().get::<GlobalTransform>(e).unwrap().translation();
+            assert!(p.abs_diff_eq(want, 1e-4), "{what}: {p}, not {want}");
+            assert!(drawn.abs_diff_eq(want, 1e-4), "{what} is drawn at {drawn}");
+        };
+        app.update();
+        stands(&app, terrain, Vec3::new(3.0, 0.0, 0.0), "the first step");
+        let at = |base: Vec3, local: Vec3| base + turn * (Vec3::Y * 2.0 + local);
+        let base = Vec3::new(20.0, 0.0, 0.0);
+        stands(&app, wall, at(base, Vec3::X * 4.0), "the wall");
+
+        // A transport under way: the frame moves it, the next one's step takes its hulls along.
+        let base = Vec3::new(26.0, 1.0, 0.0);
+        app.world_mut()
+            .get_mut::<Transform>(building)
+            .unwrap()
+            .translation = base;
+        app.world_mut().entity_mut(prop).insert(hull());
+        app.update();
+        app.update();
+        stands(&app, wall, at(base, Vec3::X * 4.0), "the moved wall");
+        stands(&app, prop, at(base, Vec3::Z * 5.0), "the late hull");
+        stands(&app, terrain, Vec3::new(3.0, 0.0, 0.0), "still ground");
+    }
+
     /// The collider tree's box for a collider: the one the mover's shape casts query.
     fn tree_box(app: &App, e: Entity) -> (Vec3, Vec3) {
         let key = *app

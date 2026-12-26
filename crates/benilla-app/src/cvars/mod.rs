@@ -1428,6 +1428,10 @@ mod tests {
             d["showfootprints"] != 0.0,
             crate::footfall::FootfallSwitches::default().prints
         );
+        assert_eq!(
+            d["showfootprintparticles"] != 0.0,
+            crate::footfall::FootfallSwitches::default().sprays
+        );
         let terrain = benilla_world::terrain_stream::TerrainOptions::default();
         assert_eq!(d["specular"] != 0.0, terrain.specular);
         assert_eq!(d["shadowLevel"] != 0.0, terrain.low_mip);
@@ -1718,6 +1722,9 @@ mod tests {
         apply(&mut app, "showfootprints", "0");
         assert!(!res::<crate::footfall::FootfallSwitches>(&app).prints);
         apply(&mut app, "showfootprints", "1");
+        assert!(res::<crate::footfall::FootfallSwitches>(&app).prints);
+        apply(&mut app, "showfootprintparticles", "0");
+        assert!(!res::<crate::footfall::FootfallSwitches>(&app).sprays);
         assert!(res::<crate::footfall::FootfallSwitches>(&app).prints);
         apply(&mut app, "componentTextureLevel", "9");
         assert_eq!(res::<crate::video::ComponentTextureLevel>(&app).level, 9);

@@ -1,5 +1,5 @@
 //! An M2's authored bounds ([`M2Bounds`]): the header sphere and box, and the Stand-sequence box
-//! reads that size the chat bubble and the camera pivot.
+//! reads that size the camera pivot.
 
 use anyhow::Result;
 use benilla_m2::{M2Model, M2Sequence};
@@ -26,11 +26,6 @@ pub struct M2Bounds {
     /// Model-space Z of attachment 17, the reference's follow-camera pivot height
     /// (`feet + (attach17.z + 0.0972)·scale`); without one the camera uses a fraction of the box.
     pub pivot_z: Option<f32>,
-    /// The Stand box's Z extent, the chat bubble's anchor above the feet (times the scale, plus 0.7
-    /// yd), read by a box query of the MD20 file image with no bone matrix that returns
-    /// `out+0x20 − out+0x14`. The overhead name instead uses the live posed attachment, which bobs.
-    /// The header box's Z for a model with no sequences.
-    pub stand_box_z: f32,
     /// How far the camera pivot drops while swimming: Stand's box `max.z` less Swim's, under zero for
     /// a model that swims higher than it stands (an orc male), and `0.0` without a Swim sequence. The
     /// reference adds the neck height (`attach17.z + 0.0972222`) to three presets,
@@ -69,17 +64,11 @@ fn stand(model: &M2Model) -> Option<&M2Sequence> {
     sequence(model, 0).or(model.sequences.first())
 }
 
-/// The Stand box's Z extent, which the chat bubble anchors on; `None` without sequences.
-fn stand_box_z(model: &M2Model) -> Option<f32> {
-    let s = stand(model)?;
-    Some(s.bounds_max[2] - s.bounds_min[2])
-}
-
 /// `AnimationData` id 42, Swim: the second box queries.
 const SWIM_ANIM_ID: u16 = 42;
 
 /// The camera's swim pivot drop ([`M2Bounds::swim_pivot_drop`]). The reference requires ids 0 and
-/// `0x2a` both present; here Stand resolves through [`stand`], the box the chat bubble reads.
+/// `0x2a` both present; here Stand resolves through [`stand`], record 0 without the lookup.
 fn swim_pivot_drop(model: &M2Model) -> f32 {
     let (Some(stand), Some(swim)) = (stand(model), sequence(model, SWIM_ANIM_ID)) else {
         return 0.0;
@@ -125,8 +114,6 @@ pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
             (p.x * p.x + p.y * p.y + p.z * p.z).sqrt()
         })
         .fold(0.0_f32, f32::max);
-    // The Stand box, or the header box for a model with no sequences (the reference's static path).
-    let stand_z = stand_box_z(model).unwrap_or(h.bounding_box_max[2] - h.bounding_box_min[2]);
     M2Bounds {
         sphere_radius: h.bounding_sphere_radius,
         bbox_min: h.bounding_box_min,
@@ -135,7 +122,6 @@ pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
         collision_box_max: h.collision_box_max,
         vert_max_from_origin,
         pivot_z: model.pivot_attach_z,
-        stand_box_z: stand_z.max(0.0),
         swim_pivot_drop: swim_pivot_drop(model),
         stand_state_pivot_drops: STAND_STATE_ANIMS.map(|ids| pose_drop(model, ids)),
         mount_pivot_drop: pose_drop(model, &[MOUNT_ANIM_ID]),

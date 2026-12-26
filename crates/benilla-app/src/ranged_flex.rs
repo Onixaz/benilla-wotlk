@@ -460,6 +460,7 @@ mod tests {
             data: 0,
             anim_id: key_anim,
             pos: None,
+            effect: None,
         });
         app.update();
         let player = app.world().entity(prop).get::<AnimationPlayer>().unwrap();
@@ -597,6 +598,7 @@ mod tests {
                 data: 0,
                 anim_id: 49,
                 pos: None,
+                effect: None,
             });
             app.update();
             app.world()

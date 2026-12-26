@@ -4,6 +4,7 @@
 
 use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_UNIT_BYTES_1};
 use benilla_protocol::SessionEvent;
+use bevy::prelude::{Entity, With};
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
@@ -163,6 +164,48 @@ fn a_scripts_sit_sends_its_stand_state_inside_the_call() {
     assert_eq!(stands(&rx), 1, "sent inside the call");
     rig.run(1);
     assert_eq!(stands(&rx), 0, "and never again from a frame");
+}
+
+/// The sit key aborts a cast movement interrupts before its setter (`0x5fc128` ahead of
+/// `0x51b223`), so it sits; a cast movement does not interrupt runs on, and the setter refuses
+/// (`0x6dcbcc`).
+#[test]
+fn a_sit_during_a_cast_sits_only_where_it_cancels_the_cast() {
+    // Hearthstone's `InterruptFlags` has the movement bit, Heroic Strike's is 0.
+    for (spell_id, sits) in [(8690, 1), (78, 0)] {
+        let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        rig.run(1);
+        stands(&rx);
+        let world = rig.app.world_mut();
+        let me = world
+            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .single(world)
+            .expect("our body");
+        world.entity_mut(me).insert((
+            crate::creature_anim::Casting {
+                spell_id,
+                cast_count: 1,
+                until: None,
+                listed: true,
+                hidden: false,
+            },
+            crate::creature_anim::CastHold {
+                anim_id: 51,
+                spell_id,
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+            },
+        ));
+        world
+            .resource_mut::<crate::spell::PendingCast>()
+            .arm(spell_id, 1);
+        lua(&mut rig, "SitStandOrDescendStart()");
+        assert_eq!(stands(&rx), sits, "spell {spell_id}");
+    }
 }
 
 /// The toggle picks off the echoed `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local
@@ -1085,7 +1128,7 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
             window: bevy::prelude::Entity::PLACEHOLDER,
         });
     rig.run(1);
-    let over_ui = rig.app.world().resource::<super::PointerOverUiPanel>().0;
+    let over_ui = rig.app.world().resource::<super::PointerOverUi>().0;
     assert!(!over_ui, "the pointer is over the world");
     assert_eq!(
         moves(&rx),
@@ -1094,6 +1137,52 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
             crate::net::MoveKind::Stop
         ]
     );
+}
+
+/// A notch over the stock interface with the pointer on `PlayerFrame`, a button with no
+/// `OnMouseWheel`: 12340's walk passes it (`0x48fdb0`) and the world frame runs the binding
+/// (`0x4f5cce`); over the quest log's list, whose scroll frame has one, no binding runs.
+#[test]
+fn a_wheel_notch_binds_over_a_stock_frame_with_no_wheel_script() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    lua(
+        &mut rig,
+        r#"zooms = 0 hooksecurefunc("CameraZoomIn", function() zooms = zooms + 1 end)
+        ShowUIPanel(QuestLogFrame) QuestLogScrollFrame:Show()"#,
+    );
+    rig.run(2);
+    let mut notch_over = |frame: &str| {
+        let (x, y) = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(f32, f32)>(&format!(
+                "local s = {frame}:GetEffectiveScale() local x, y = {frame}:GetCenter() \
+                 zooms = 0 return x * s, y * s"
+            ))
+        })
+        .expect("a VM")
+        .expect("the frame has a rect");
+        let world = rig.app.world_mut();
+        let mut windows = world.query_filtered::<&mut bevy::window::Window, bevy::prelude::With<bevy::window::PrimaryWindow>>();
+        let mut window = windows.single_mut(world).expect("the window");
+        let (height, seam) = (window.height(), super::seam_scale(window.height()));
+        window.set_cursor_position(Some(bevy::math::Vec2::new(x * seam, height - y * seam)));
+        world.write_message(bevy::input::mouse::MouseWheel {
+            unit: bevy::input::mouse::MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: bevy::prelude::Entity::PLACEHOLDER,
+        });
+        rig.run(1);
+        let over_ui = rig.app.world().resource::<super::PointerOverUi>().0;
+        assert!(over_ui, "the pointer is over {frame}");
+        super::live::with_live_world(rig.app.world_mut(), |s| s.eval::<i64>("return zooms"))
+            .expect("a VM")
+            .expect("the count reads")
+    };
+    assert_eq!(notch_over("PlayerFrame"), 1);
+    assert_eq!(notch_over("QuestLogScrollFrame"), 0);
 }
 
 /// Two starts in one pass each queue inside their own key's dispatch, at the time the pass stamped
@@ -1196,6 +1285,38 @@ fn toggle_sheath_sets_and_sends_inside_its_call() {
         .get::<crate::creature_anim::AnimDriver>(body)
         .and_then(|d| d.sheath_state());
     assert_eq!((sent, state), (vec![1], Some(1)));
+}
+
+/// The toggle's ranged candidate is cleared for a class flagged `0x8` (`0x6e2565`-`0x6e2586`): with
+/// only the ranged slot filled a paladin's press makes no call, a warrior's draws it.
+#[test]
+fn a_relic_class_never_toggles_to_the_ranged_state() {
+    use benilla_protocol::field::FIELD_UNIT_BYTES_0;
+    for (class, want) in [(2u32, vec![]), (1, vec![2])] {
+        let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        rig.run(1);
+        let body = armed(&mut rig);
+        let world = rig.app.world_mut();
+        world
+            .entity_mut(body)
+            .insert(crate::creature_anim::Wielded {
+                ranged: Some((4, 7)),
+                ..Default::default()
+            });
+        world
+            .get_mut::<crate::net::ObjectStore>(body)
+            .expect("our fields")
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_UNIT_BYTES_0,
+                class << 8,
+            )]));
+        rx.try_iter().count();
+        lua(&mut rig, "ToggleSheath()");
+        assert_eq!(sheaths(&rx), want, "class {class}");
+    }
 }
 
 /// `JumpOrAscendStart()` jumps inside its call (`0x5fbf80`): the stand, the AFK clear and the jump
@@ -2276,15 +2397,21 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
         cam_yaw(world),
         world.resource::<crate::player::Player>().facing(),
     );
-    let now = crate::async_clock::now(world);
+    // The wobble reads the running clock itself, so its read lies between these two.
+    let before = crate::async_clock::now(world);
     crate::script_calls::in_call_step(world, crate::player::wobble_mover);
+    let after = crate::async_clock::now(world);
     let p = world.resource::<crate::player::Player>();
     let pitch = p.mover_pitch();
     let [(t0, MoveEvent::Facing(facing)), (t1, MoveEvent::Pitch(set))] = p.driven.queue.timed()[..]
     else {
         panic!("a facing then a pitch: {:?}", p.driven.queue.timed());
     };
-    assert_eq!((t0, t1, set), (now, now, pitch));
+    assert_eq!((t0, set), (t1, pitch), "both sets carry the one read");
+    assert!(
+        (before..=after).contains(&t0),
+        "the read is the wobble's own: {t0} in {before}..={after}"
+    );
     assert_ne!(facing, facing_before, "the wobble veers");
     assert_eq!(
         p.facing(),
@@ -2304,7 +2431,7 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
     let p = rig.app.world().resource::<crate::player::Player>();
     let left: Vec<_> = p.driven.queue.timed();
     assert!(
-        left.iter().all(|(t, _)| *t != now),
+        left.iter().all(|(t, _)| *t != t0),
         "the movement idle ran both: {left:?}"
     );
     assert!(veer.abs() > 1e-6, "the set turned the body");

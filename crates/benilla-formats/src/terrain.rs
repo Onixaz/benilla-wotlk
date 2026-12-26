@@ -66,6 +66,8 @@ pub struct ChunkMesh {
     pub layer_textures: Vec<String>,
     /// Per-layer MCLY `effectId`, a `GroundEffectTexture.dbc` id (`0xFFFFFFFF` for none).
     pub layer_effect_ids: Vec<u32>,
+    /// Per-layer MCLY flag bits 0 to 7 ([`benilla_adt::MclyFlags::motion_and_light`]).
+    pub layer_flags: Vec<u8>,
     /// MCLY layer 0's flag `0x400`: the base layer is a reflection cube, not a planar texture.
     pub env_base: bool,
     /// RGBA alpha map (`ALPHA_MAP_SIZE`²), R/G/B for layers 1/2/3; `None` with a single layer.
@@ -689,8 +691,8 @@ pub fn adt_to_tile_mesh(
             }
         }
 
-        // Name and effect id together, so the two vecs stay aligned when a layer is dropped.
-        let layers: Vec<(String, u32)> = mcnk
+        // Name, effect id and flags together, so the vecs stay aligned when a layer is dropped.
+        let layers: Vec<(String, u32, u8)> = mcnk
             .layers
             .as_ref()
             .map(|mcly| {
@@ -700,13 +702,14 @@ pub fn adt_to_tile_mesh(
                         root.textures
                             .get(layer.texture_id as usize)
                             .cloned()
-                            .map(|t| (t, layer.effect_id))
+                            .map(|t| (t, layer.effect_id, layer.flags.motion_and_light()))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        let layer_textures: Vec<String> = layers.iter().map(|(t, _)| t.clone()).collect();
-        let layer_effect_ids: Vec<u32> = layers.iter().map(|(_, e)| *e).collect();
+        let layer_textures: Vec<String> = layers.iter().map(|(t, ..)| t.clone()).collect();
+        let layer_effect_ids: Vec<u32> = layers.iter().map(|(_, e, _)| *e).collect();
+        let layer_flags: Vec<u8> = layers.iter().map(|(.., f)| *f).collect();
         let base_texture = layer_textures.first().cloned();
         let env_base = mcnk
             .layers
@@ -821,6 +824,7 @@ pub fn adt_to_tile_mesh(
             base_texture,
             layer_textures,
             layer_effect_ids,
+            layer_flags,
             env_base,
             alpha_map,
             shadow,
@@ -1208,6 +1212,7 @@ mod tests {
             base_texture: None,
             layer_textures: Vec::new(),
             layer_effect_ids: Vec::new(),
+            layer_flags: Vec::new(),
             env_base: false,
             alpha_map: None,
             shadow: None,
@@ -1392,6 +1397,57 @@ mod tests {
         assert!(lake.chunks.iter().any(|c| c.env_base));
         let elwynn = load_tile_mesh(&mut chain, "Azeroth", 32, 48).expect("Azeroth_32_48.adt");
         assert!(!elwynn.chunks.iter().any(|c| c.env_base));
+    }
+
+    /// Lava, slime and an energy rift with their MCLY flags as the files have them, one entry a
+    /// layer: `0xc1` slides north-east and `0xee` west, both unlit, `0x80` is unlit alone.
+    #[test]
+    fn flowing_and_glowing_layers_carry_their_flags() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        for (map, (tx, ty), at, layer, texture, flags) in [
+            (
+                "Expansion01",
+                (28, 39),
+                (14, 13),
+                2,
+                "ShadowOutlandLava01",
+                0xc1,
+            ),
+            (
+                "Expansion01",
+                (28, 39),
+                (3, 13),
+                3,
+                "ShadowOutlandLava02",
+                0x80,
+            ),
+            ("Expansion01", (29, 38), (2, 0), 2, "LegionEnergyRift", 0xc2),
+            ("Expansion01", (43, 19), (15, 13), 3, "GreenSlime", 0xe0),
+            (
+                "Azeroth",
+                (34, 45),
+                (4, 0),
+                2,
+                "BurningSteppsLavatest02",
+                0xee,
+            ),
+        ] {
+            let tile = load_tile_mesh(&mut chain, map, tx, ty).expect("the tile");
+            let chunk = tile
+                .chunks
+                .iter()
+                .find(|c| (c.index_x, c.index_y) == at)
+                .expect("the chunk");
+            assert!(chunk.layer_textures[layer].contains(texture), "{texture}");
+            assert_eq!(chunk.layer_flags[layer], flags, "{texture}");
+            assert_eq!(chunk.layer_flags.len(), chunk.layer_textures.len());
+        }
+        let elwynn = load_tile_mesh(&mut chain, "Azeroth", 32, 48).expect("Azeroth_32_48.adt");
+        assert!(elwynn
+            .chunks
+            .iter()
+            .all(|c| c.layer_flags.iter().all(|f| f & 0xc0 == 0)));
     }
 
     /// The reference stops a mover 1.46 yd east of `.go xyz -6601.98 -531.87 335.60 0`: the MCNK

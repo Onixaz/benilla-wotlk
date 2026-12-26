@@ -364,9 +364,10 @@ pub trait LiveState {
     fn console_print(&mut self, _text: String) {}
 
     /// A cursor verb's write of the mode cell, inside its call (`0x616800`, `0x616920`), with
-    /// the device cursor rebuilt in the same call (`0x6162c0`); `false` where no cell is lent.
-    fn cursor_write(&mut self, _write: super::CursorWrite) -> bool {
-        false
+    /// the device cursor rebuilt in the same call (`0x6162c0`): whether the mode moved, `None`
+    /// where no cell is lent.
+    fn cursor_write(&mut self, _write: super::CursorWrite) -> Option<bool> {
+        None
     }
 
     /// The held payload changed inside its call: 12340 rebuilds the device cursor from the mode
@@ -4379,6 +4380,16 @@ impl LiveState for TestView {
             .get(&spell_id)
             .copied()
             .or_else(|| super::spellbook::stand_in_slot(spell_id).and_then(|s| s.cooldown))
+    }
+
+    fn item_spell_cooldown(
+        &self,
+        spell_id: u32,
+        _item_id: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        Some(self.cooldowns.get(&spell_id).copied())
     }
 
     fn spell_selected(&self, spell_id: u32) -> bool {

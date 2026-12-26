@@ -451,7 +451,9 @@ pub use barber_shop_style::{load_barber_shop_styles, BarberShopStyle};
 mod text_filter_lists;
 pub use text_filter_lists::{load_chat_profanity, load_spam_messages, FilterPattern};
 mod race_sound;
-pub use race_sound::{load_exploration_sound_catalog, ExplorationSoundCatalog};
+pub use race_sound::{
+    load_exploration_sound_catalog, load_race_splash_sounds, ExplorationSoundCatalog,
+};
 
 mod race_creature_type;
 pub use race_creature_type::{load_race_creature_types, load_race_res_sickness_spells};

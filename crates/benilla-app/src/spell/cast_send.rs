@@ -373,14 +373,17 @@ impl CastLadder<'_, '_> {
             // The item send joins the shared tail that raises `SENT` for the active player (`0x80b2dc` -> `0x80b348`, `0x80b514`).
             sent: Some(target),
             // The cursor's record goes on the list with the send (`0x80cda4`).
-            record: match commit {
-                CastCommit::Item {
-                    entry, item_guid, ..
-                } => crate::spell::PendingRecord {
-                    item: Some(entry),
-                    ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
-                },
-                _ => crate::spell::PendingRecord::player(spell_id, count, 0),
+            record: crate::spell::PendingRecord {
+                target: target.unwrap_or(0),
+                ..match commit {
+                    CastCommit::Item {
+                        entry, item_guid, ..
+                    } => crate::spell::PendingRecord {
+                        item: Some(entry),
+                        ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
+                    },
+                    _ => crate::spell::PendingRecord::player(spell_id, count, 0),
+                }
             },
             on_next_swing: false,
             tail: SendTail {
@@ -674,6 +677,10 @@ impl CastLadder<'_, '_> {
         // The pet's record, keyed on the pet (`0x80cda8`).
         self.pending.file(crate::spell::PendingRecord {
             pet: true,
+            target: match target {
+                UseItemTarget::Unit(unit) => unit,
+                _ => 0,
+            },
             ..crate::spell::PendingRecord::player(spell_id, count, pet)
         });
         start_sent_cast(&mut self.ecs, Some(pet), spell_id, count, aimed);
@@ -1312,18 +1319,21 @@ fn send_spell_cast(
     // The pending send's stand, dismount and unshift go out ahead of the cast.
     let cancel_auras = prelude.send(commands, ecs, press);
     // Every commit files its record (`0x80cda8`), so a `UNIT_SPELLCAST_SENT` listener reads it: the pet's caster is the pet, an item use's the item (`0x805fc0`), else the player.
-    let record = match commit {
-        CastCommit::Item {
-            entry, item_guid, ..
-        } => crate::spell::PendingRecord {
-            item: Some(entry),
-            ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
-        },
-        CastCommit::Pet { caster } => crate::spell::PendingRecord {
-            pet: true,
-            ..crate::spell::PendingRecord::player(spell_id, count, caster)
-        },
-        _ => crate::spell::PendingRecord::player(spell_id, count, ctx.self_guid.unwrap_or(0)),
+    let record = crate::spell::PendingRecord {
+        target: target.unwrap_or(0),
+        ..match commit {
+            CastCommit::Item {
+                entry, item_guid, ..
+            } => crate::spell::PendingRecord {
+                item: Some(entry),
+                ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
+            },
+            CastCommit::Pet { caster } => crate::spell::PendingRecord {
+                pet: true,
+                ..crate::spell::PendingRecord::player(spell_id, count, caster)
+            },
+            _ => crate::spell::PendingRecord::player(spell_id, count, ctx.self_guid.unwrap_or(0)),
+        }
     };
     let caster = match commit {
         CastCommit::Pet { caster } => Some(caster),
@@ -2082,7 +2092,8 @@ impl CastPrelude {
         press: &mut crate::ui_cast::PressSignals,
     ) -> Vec<u32> {
         if self.stand {
-            ecs.write_message(crate::player::StandStateRequest { state: 0 });
+            // In its turn, before the tail records the cast the setter would refuse on.
+            ecs.queue(crate::player::stand_for_cast);
         }
         if self.dismount {
             debug!("ui_action: the cast dismounts first (CMSG_CANCEL_MOUNT_AURA)");
@@ -2397,7 +2408,7 @@ mod tests {
     /// reads 0x39 with no packet; the `Attributes & 0x01000000` spell casts in the saddle.
     #[test]
     fn a_seated_cast_stands_first_unless_auto_stand_refuses() {
-        use crate::net::ObjectStore;
+        use crate::net::{Embodied, ObjectStore, SelfPlayer};
         use benilla_protocol::ObjectFields;
         const SPELL: u32 = 100;
         let (mut world, rx) = world();
@@ -2408,12 +2419,30 @@ mod tests {
                 .collect(),
         );
         world.insert_resource(spells);
+        let fields = [
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
+        ];
         let seated: &'static ObjectStore =
-            Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
-                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-                (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
-            ]))));
+            Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&fields))));
+        // Our own body, whose cast state the send's tail records after the stand.
+        let me = ctx().self_guid.expect("a self guid");
+        let body = world
+            .spawn((
+                SelfPlayer,
+                Embodied,
+                Transform::default(),
+                ObjectStore(ObjectFields::from_pairs(&fields)),
+            ))
+            .insert(crate::player::LocalControl)
+            .id();
+        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(me, body);
+        world.init_resource::<crate::player::Player>();
         for auto_stand in [true, false] {
             world
                 .run_system_once(move |mut ladder: CastLadder| {
@@ -2432,7 +2461,9 @@ mod tests {
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
-            let cast = rx.try_iter().any(|c| {
+            crate::ui_cast::PressEdges::run_tails(&mut world);
+            let sent: Vec<_> = rx.try_iter().collect();
+            let cast = sent.iter().any(|c| {
                 matches!(
                     c,
                     ClientCommand::CastSpell {
@@ -2441,11 +2472,18 @@ mod tests {
                     }
                 )
             });
-            let stood = world
-                .resource_mut::<Messages<crate::player::StandStateRequest>>()
-                .drain()
-                .any(|r| r.state == 0);
+            let stood = sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::StandStateChange { state: 0 }));
             assert_eq!((cast, stood), (auto_stand, auto_stand));
+            assert_eq!(
+                world.get::<crate::creature_anim::Casting>(body).is_some(),
+                auto_stand,
+                "the cast's record follows the stand"
+            );
+            world
+                .entity_mut(body)
+                .remove::<crate::creature_anim::Casting>();
         }
     }
 
@@ -2927,6 +2965,30 @@ mod tests {
             .drain()
             .map(|e| (e.spell_id, e.kind))
             .collect()
+    }
+
+    /// Each send files the unit it names on its record (`[record+0x30]`), which the death's cast
+    /// walk matches (`0x806408`-`0x806418`): the attempt's, the cursor click's and the pet's.
+    #[test]
+    fn a_sent_cast_records_the_unit_it_names() {
+        const UNIT: u64 = 0x99;
+        let filed = |world: &World| {
+            let records = world.resource::<crate::spell::PendingCast>().records();
+            records.iter().map(|r| r.target).collect::<Vec<_>>()
+        };
+        let (mut world, _rx) = combat_world(true);
+        send_at(&mut world, SERPENT_STING, UNIT);
+        assert_eq!(filed(&world), [UNIT], "the attempt's");
+
+        for commit in [CastCommit::Spell, CastCommit::Pet { caster: 0x2A }] {
+            let (mut world, _rx, _me) = sender_world();
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_targeted(MOUNT, commit, TargetedBind::Unit(UNIT));
+                })
+                .expect("the commit runs as a one-shot system");
+            assert_eq!(filed(&world), [UNIT], "{commit:?}");
+        }
     }
 
     /// The send's cast start (`0x80b573`): a caster with no cast state takes a hidden one of the
