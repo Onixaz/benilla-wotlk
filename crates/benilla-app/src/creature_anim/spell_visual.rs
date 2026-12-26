@@ -291,7 +291,7 @@ pub(crate) enum EffectListClear {
     /// the destroy list, its meshes at once and its particles draining (`0x744b62`, `0x6f87c0`).
     Death,
     /// The object's disable or teardown, a nonzero mode (`0x7355a7`): every effect is released at
-    /// once, but one with no attachment still timing out runs out on its own (`0x744ba7`).
+    /// once (`0x744bae`).
     Release,
 }
 
