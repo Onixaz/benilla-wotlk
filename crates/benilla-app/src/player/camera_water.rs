@@ -12,46 +12,41 @@
 //! Untraced: whether the followed unit's z is swept or pinned entering the submerge band (the
 //! mover's liquid update); ours is pinned.
 
-/// The resting floor, and the pivot's depth under the surface in the submerge band.
+/// The least the pivot stays over the feet, and the least it stays under the surface over a submerged
+/// unit where the first leaves room for it.
 const REST: f32 = 5.0 / 6.0;
-/// The surface band's width, and the pivot's lift above the waterline inside it.
+/// The pivot's lift over the surface while the unit is at it, and how far short of its collision
+/// height the unit's depth ends that (`0x604a38`).
 const SURFACE_BAND: f32 = 2.0 / 9.0;
-/// The submerge band's outer edge, read only by the classifier; arm B's constant is [`REST`], not
-/// this.
-const SUBMERGE_EDGE: f32 = 5.0 / 9.0;
 /// The least head-room the pivot keeps above the corridor floor.
 const MIN_HEADROOM: f32 = 1.0 / 9.0;
 
-/// The camera target's liquid band, the two bits writes into `[cam+0x90]`. Both are cleared before
-/// any test, so every frame re-derives the band: no hysteresis.
+/// The followed unit's place in a liquid, the two bits `0x6049c0` writes into `[cam+0x98]`. Both are
+/// cleared before any test, so every frame derives them anew: no hysteresis.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum WaterBand {
-    /// Neither bit: no liquid, or deeper than [`SUBMERGE_EDGE`] past the pivot target.
+    /// Neither bit: no liquid.
     Clear,
-    /// `0x100000`: at or near the surface; the floor lifts the pivot to `surface + 2/9`.
+    /// `0x100000`: at the surface; the floor lifts the pivot to `surface + 2/9`.
     Surface,
-    /// `0x200000`: a 1/3 yd window below the surface band; the pivot sits at `surface − 5/6`.
-    Submerge,
+    /// `0x200000`: submerged; the pivot sits no higher than `surface − 5/6`.
+    Submerged,
 }
 
-/// The band, and `d = liquidSurfaceZ − z` of the followed unit's own origin (vtable slot `+0x14`),
-/// the origin the pivot base also comes from. The surface is a cached field; with no valid liquid
-/// it returns `+0.0` with both bits clear. The band is judged against the pivot target
-/// (`[cam+0x1c8]`), not the live value (`[cam+0xfc]`) the cap seeds from; banding on the eased live
-/// value would chatter.
-pub(super) fn classify(surface_y: Option<f32>, feet_y: f32, target: f32) -> (WaterBand, f32) {
+/// The band, and `d = liquidSurfaceZ − z` of the followed unit's own origin, or of its seat's camera
+/// point (`0x603090`), the origin the pivot base also comes from. With no liquid it is `+0.0` with
+/// both bits clear. The unit is submerged once deeper than its collision height (`[unit+0x854]`)
+/// less 2/9 yd, whatever the pivot's height is (`0x604a24`-`0x604a59`); that depth itself is still
+/// the surface.
+pub(super) fn classify(surface_y: Option<f32>, feet_y: f32, body: f32) -> (WaterBand, f32) {
     let Some(surface_y) = surface_y else {
         return (WaterBand::Clear, 0.0);
     };
     let d = surface_y - feet_y;
-    let excess = d - target;
-    // A tie at 2/9 lands in Submerge and one at 5/9 in Clear: the reference's own tie-breaks.
-    let band = if excess < SURFACE_BAND {
+    let band = if d <= body - SURFACE_BAND {
         WaterBand::Surface
-    } else if excess < SUBMERGE_EDGE {
-        WaterBand::Submerge
     } else {
-        WaterBand::Clear
+        WaterBand::Submerged
     };
     (band, d)
 }
@@ -71,13 +66,13 @@ pub(super) struct Corridor {
 /// |---|---|---|---|
 /// | gate off | the nibble `0xf0000` clear | `5/6` | `live` |
 /// | A surface | bit `0x100000` set | `d + 2/9` | `max(live, d + 2/9)` |
-/// | B submerge | bit `0x200000` set | `5/6` (untouched) | `max(d − 5/6, 5/6)` |
+/// | B submerged | bit `0x200000` set | `5/6` (untouched) | `max(d − 5/6, 5/6)` |
 /// | C clear | both bits clear | `5/6` | `live` |
 ///
 /// From A to B the pivot drops `2/9 + 5/6 = 19/18` yd in one frame, as in the reference, where
-/// nothing smooths it. Swimming never grazes that edge: `d − target` is piecewise constant while
-/// swimming (a surface-swimming human male sits `0.011238` into band A, `0.211` short of it), so
-/// a dive crosses it once.
+/// nothing smooths it. Swimming at the surface never grazes that edge: the unit floats `0.75·h`
+/// deep, `0.25·h − 2/9` short of it (0.286 yd for a human male), so a dive crosses it once. The cap
+/// of a deep diver is over its pivot and does nothing.
 pub(super) fn corridor(band: WaterBand, d: f32, live: f32) -> Corridor {
     match band {
         WaterBand::Surface => {
@@ -87,7 +82,7 @@ pub(super) fn corridor(band: WaterBand, d: f32, live: f32) -> Corridor {
                 cap: live.max(floor),
             }
         }
-        WaterBand::Submerge => Corridor {
+        WaterBand::Submerged => Corridor {
             floor: REST,
             cap: (d - REST).max(REST),
         },
@@ -113,7 +108,7 @@ pub(super) fn reach(c: &Corridor, target: f32, live: f32) -> f32 {
     (target.max(live) - c.floor).max(MIN_HEADROOM)
 }
 
-/// The least pivot height under a ceiling, as a part of the followed unit's collision height
+/// The least pivot height, as a part of the followed unit's collision height, under a ceiling or not
 /// (`0x605fc4`).
 const LEAST_OF_BODY: f32 = 0.75;
 
@@ -145,13 +140,17 @@ mod tests {
     /// A human male's swim framing pivot (`cam+0x124`, off the model's Stand and Swim sequence
     /// boxes) and surface swim depth (`0.75 · CollisionHeight`, `h = 2.0309999`).
     const SWIM_PIVOT: f32 = 1.512_012;
-    const SURFACE_DEPTH: f32 = 0.75 * 2.031;
+    const SURFACE_DEPTH: f32 = 0.75 * HUMAN;
+
+    /// The human male's collision height, and the depth past which he is submerged.
+    const HUMAN: f32 = 2.031;
+    const DIVE: f32 = HUMAN - SURFACE_BAND;
 
     /// The pivot's height over the water plane, feet at the origin so `d` is the surface.
     fn pivot_over_surface(d: f32, target: f32, live: f32) -> f32 {
-        let (band, dd) = classify(Some(d), 0.0, target);
+        let (band, dd) = classify(Some(d), 0.0, HUMAN);
         let c = corridor(band, dd, live);
-        pivot_height(&c, reach(&c, target, live), None, Some(2.031)) - d
+        pivot_height(&c, reach(&c, target, live), None, Some(HUMAN)) - d
     }
 
     #[test]
@@ -167,84 +166,82 @@ mod tests {
         );
     }
 
+    /// The collision height less 2/9 yd decides, not the pivot's: a human male and a gnome (1.056
+    /// at a model scale of 1.15), on both sides of the limit and on it.
     #[test]
-    fn a_surface_swimmer_sits_far_inside_the_band_and_never_grazes_its_edge() {
-        let excess = SURFACE_DEPTH - SWIM_PIVOT;
-        assert!(
-            (excess - 0.011_238).abs() < 1e-4,
-            "the pinned excess is 0.011238, got {excess}"
-        );
-        assert_eq!(
-            classify(Some(SURFACE_DEPTH), 0.0, SWIM_PIVOT).0,
-            WaterBand::Surface
-        );
-        assert!(
-            SURFACE_BAND - excess > 0.2,
-            "and it clears the edge by 0.211 yd, which is what makes the step below unreachable \
-             while swimming"
-        );
+    fn a_unit_is_submerged_past_its_collision_height_less_two_ninths() {
+        for h in [HUMAN, 1.2144, 1.0, 4.0] {
+            let limit = h - SURFACE_BAND;
+            for (d, want) in [
+                (0.01, WaterBand::Surface),
+                (
+                    0.75 * h,
+                    if h > 8.0 / 9.0 {
+                        WaterBand::Surface
+                    } else {
+                        WaterBand::Submerged
+                    },
+                ),
+                (limit - 1e-3, WaterBand::Surface),
+                (limit, WaterBand::Surface),
+                (limit + 1e-3, WaterBand::Submerged),
+                (limit + 0.4, WaterBand::Submerged),
+                (limit + 10.0, WaterBand::Submerged),
+            ] {
+                assert_eq!(classify(Some(d), 0.0, h), (want, d), "{h}, {d} deep");
+            }
+        }
+        // The gnome of the issue: its feet 1.03 yd deep.
+        assert_eq!(classify(Some(21.23), 20.2, 1.2144).0, WaterBand::Submerged);
     }
 
+    /// A diving human male: 2/9 over the surface down to the limit, then 5/6 under it, and from where
+    /// that is higher over his feet, 3/4 of his collision height. That least holds without a ceiling
+    /// too (`0x605f83`-`0x605fd8`), and he swims with a pivot 0.011 yd lower.
     #[test]
-    fn crossing_into_the_submerge_band_drops_the_pivot_by_nineteen_eighteenths() {
-        let edge = SWIM_PIVOT + SURFACE_BAND;
-        let above = pivot_over_surface(edge - 1e-4, SWIM_PIVOT, SWIM_PIVOT);
-        let below = pivot_over_surface(edge + 1e-4, SWIM_PIVOT, SWIM_PIVOT);
-        assert!(
-            (above - SURFACE_BAND).abs() < 1e-3,
-            "just inside: +2/9, got {above:+}"
-        );
-        assert!(
-            (below + REST).abs() < 1e-3,
-            "just past: −5/6, got {below:+}"
-        );
-        let step = below - above;
-        assert!(
-            (step + 19.0 / 18.0).abs() < 1e-3,
-            "the step is −19/18 = −1.0556, got {step:+}"
-        );
+    fn a_diver_s_pivot_drops_once_and_stays_under() {
+        let least = LEAST_OF_BODY * HUMAN;
+        assert!(least > SWIM_PIVOT);
+        for (d, want) in [
+            (1.734, SURFACE_BAND),
+            (1.78, SURFACE_BAND),
+            (DIVE - 1e-3, SURFACE_BAND),
+            (DIVE + 1e-3, -REST),
+            (2.068, -REST),
+            (2.2, -REST),
+            (SWIM_PIVOT + REST, -REST),
+            (least + REST, -REST),
+            (2.6, least - 2.6),
+            (6.0, least - 6.0),
+        ] {
+            let over = pivot_over_surface(d, SWIM_PIVOT, SWIM_PIVOT);
+            assert!((over - want).abs() < 1e-5, "{d} deep: {over:+}");
+        }
     }
 
-    /// Leaving the submerge band steps `+5/18` here; the reference's catch-up blocks, not built
-    /// here, hold it to `+1/9` at most, negative on a fast ascent.
+    /// A small unit's pivot stays 5/6 over its feet, though that is less than 5/6 under the surface.
     #[test]
-    fn leaving_the_submerge_band_with_the_live_pivot_held_is_the_closed_forms_five_eighteenths() {
-        let edge = SWIM_PIVOT + SUBMERGE_EDGE;
-        let inside = pivot_over_surface(edge - 1e-4, SWIM_PIVOT, SWIM_PIVOT);
-        let outside = pivot_over_surface(edge + 1e-4, SWIM_PIVOT, SWIM_PIVOT);
-        let step = outside - inside;
-        assert!(
-            (step - 5.0 / 18.0).abs() < 1e-3,
-            "the held-live step is +5/18 = +0.2778, got {step:+}"
-        );
-    }
-
-    #[test]
-    fn the_corridor_is_continuous_inside_every_band() {
-        let t = SWIM_PIVOT;
-        // Band A's interior, from dry land to short of the edge.
-        assert_bounded_step((t - 1.5, t + SURFACE_BAND - 0.01), 0.001, 0.002, |d| {
-            pivot_over_surface(d, t, t)
-        });
-        // Band B's interior.
-        assert_bounded_step(
-            (t + SURFACE_BAND + 0.01, t + SUBMERGE_EDGE - 0.01),
-            0.001,
-            0.002,
-            |d| pivot_over_surface(d, t, t),
-        );
-        // Past the outer edge, down to a proper dive.
-        assert_bounded_step((t + SUBMERGE_EDGE + 0.01, t + 4.0), 0.001, 0.002, |d| {
-            pivot_over_surface(d, t, t)
-        });
+    fn a_submerged_pivot_keeps_its_height_over_the_feet() {
+        let (band, d) = classify(Some(1.03), 0.0, 1.2144);
+        let c = corridor(band, d, 0.8768);
+        assert_eq!(c.cap, REST);
+        let h = pivot_height(&c, reach(&c, 0.8768, 0.8768), None, Some(1.2144));
+        assert_eq!(h, REST);
+        // 2.5 yd deep the water leaves it alone, and only the head-room over the floor moves it.
+        let (band, d) = classify(Some(2.5), 0.0, 1.2144);
+        let c = corridor(band, d, 0.8768);
+        assert!((c.cap - 5.0 / 3.0).abs() < 1e-6);
+        let h = pivot_height(&c, reach(&c, 0.8768, 0.8768), None, Some(1.2144));
+        assert!((h - (REST + MIN_HEADROOM)).abs() < 1e-6, "{h}");
     }
 
     #[test]
     fn the_only_jump_in_the_whole_range_is_the_dive() {
         let t = SWIM_PIVOT;
-        assert_bounded_step((t - 1.5, t + 4.0), 0.0005, 19.0 / 18.0 + 1e-3, |d| {
-            pivot_over_surface(d, t, t)
-        });
+        let over = |d| pivot_over_surface(d, t, t);
+        assert_bounded_step((0.01, DIVE - 1e-3), 0.001, 0.002, over);
+        assert_bounded_step((DIVE + 1e-3, t + 4.0), 0.001, 0.002, over);
+        assert_bounded_step((0.01, t + 4.0), 0.0005, 19.0 / 18.0 + 1e-3, over);
     }
 
     #[test]
@@ -276,14 +273,15 @@ mod tests {
         }
     }
 
-    /// No liquid is the band test's null return, `+0.0` with both bits clear.
+    /// No liquid is the band test's null return, `+0.0` with both bits clear; the reference's compare
+    /// takes a NaN depth for submerged.
     #[test]
     fn a_missing_surface_is_clear_and_a_nan_depth_does_not_poison_the_pivot() {
-        assert_eq!(classify(None, 0.0, SWIM_PIVOT), (WaterBand::Clear, 0.0));
-        let (band, d) = classify(Some(f32::NAN), 0.0, SWIM_PIVOT);
-        assert_eq!(band, WaterBand::Clear, "NaN clears both bits");
+        assert_eq!(classify(None, 0.0, HUMAN), (WaterBand::Clear, 0.0));
+        let (band, d) = classify(Some(f32::NAN), 0.0, HUMAN);
+        assert_eq!(band, WaterBand::Submerged);
         let c = corridor(band, d, SWIM_PIVOT);
-        let h = pivot_height(&c, reach(&c, SWIM_PIVOT, SWIM_PIVOT), None, Some(2.031));
+        let h = pivot_height(&c, reach(&c, SWIM_PIVOT, SWIM_PIVOT), None, Some(HUMAN));
         assert!(h.is_finite(), "the pivot stays finite, got {h}");
     }
 }

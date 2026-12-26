@@ -1712,19 +1712,12 @@ pub(super) fn seat_on_subject(
     // The framing height is the channel's, easing to the target over `|Δh| / 1.2` s; a far-sight
     // subject feeds the same channel.
     let live_pivot = rig.pivot.advance(pivot, dt);
-    // `cameraWaterCollision`'s pivot corridor (`super::camera_water`), classified against the
-    // channel's target (`[cam+0x1c8]`), as the reference does.
+    // `cameraWaterCollision`'s pivot corridor (`super::camera_water`), by the followed unit's own
+    // depth and collision height (`0x6072a3`).
     let (_, pivot_target) = rig.pivot.probe();
-    let (band, depth) = super::camera_water::classify(
-        // Our own body's cached surface, only while watching our own body: the reference reads the
-        // camera target's liquid object, and far sight carries none.
-        view.remote
-            .is_none()
-            .then_some(dynamics.surface_y)
-            .flatten(),
-        orbit_pos.y,
-        pivot_target,
-    );
+    let (surface, height) = dynamics.water.unzip();
+    let (band, depth) =
+        super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)
     } else {
@@ -2405,7 +2398,7 @@ mod tests {
                                 ..default()
                             },
                             nearclip: 0.1,
-                            surface_y: None,
+                            water: None,
                         },
                     );
                     (at.translation, *at.forward())
@@ -2468,7 +2461,27 @@ mod tests {
         let ninth = 1.0 / 9.0;
         let (gnome, human, tall) = ((0.8768, 1.2144), (1.8643, 2.031), (2.4, 2.6));
         let deep = -(5.0 / 6.0 + 0.3);
+        // At the surface a gnome's pivot is 2/9 over it and the eye with it; 1.03 yd deep, past its
+        // collision height less 2/9 but not its pivot plus 2/9, it is under.
         for (name, (pivot, body), feet, pitch, distance, height, reach) in [
+            (
+                "a gnome at the surface",
+                (5.0 / 6.0, 1.2144),
+                Vec3::NEG_Y * 0.95,
+                0.0,
+                4.0,
+                2.0 / 9.0,
+                Some(4.0),
+            ),
+            (
+                "a gnome just under",
+                (5.0 / 6.0, 1.2144),
+                Vec3::NEG_Y * 1.03,
+                0.0,
+                4.0,
+                -2.0 / 9.0,
+                Some(4.0),
+            ),
             // 0.3 yd under the surface with the pivot, the arm 10 degrees up.
             (
                 "a gnome dives",
@@ -2594,7 +2607,7 @@ mod tests {
                             tracking_style: FollowStyle::Never,
                             subject,
                             nearclip: 0.1,
-                            surface_y: (feet.y < 0.0).then_some(0.0),
+                            water: (feet.y < 0.0).then_some((0.0, body)),
                         },
                     );
                     (at.translation, rig.clipped)

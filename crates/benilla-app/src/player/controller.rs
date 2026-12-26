@@ -314,7 +314,6 @@ struct Drive {
     stand_now: u8,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
-    surface_y: Option<f32>,
     self_guid: Option<u64>,
 }
 
@@ -540,8 +539,8 @@ fn control_body(
     let dynamics = camera_dynamics::DynamicsInput {
         options: *pointer.2,
         nearclip: pointer.3.nearclip,
-        // Last frame's cached surface, the reference's own lag.
-        surface_y: player.liquid_surface,
+        // [`seat`] asks it of the followed unit.
+        water: None,
         smooth_style: pointer.1.style,
         tracking_style: pointer.1.tracking_style,
         subject: camera_dynamics::SubjectState {
@@ -737,7 +736,6 @@ fn control_body(
                 face_yaw: player.face_yaw,
                 follow_command,
                 subject: dynamics.subject,
-                surface_y: dynamics.surface_y,
             });
             // With no mover nothing is sent (`0x71ef28`), the setter's flush having halted the block
             // (`0x6ed7e0`). Never under a ride, whose FORWARD is deliberate, nor across a hand-over,
@@ -825,7 +823,7 @@ fn control_body(
 
         // Swim or walk, latched with hysteresis at the swim decision's boundary against flicker.
         let surface_y = swim::surface_over_feet(world, player.pos);
-        // For the camera's water corridor, which reads it a frame late, as the reference's does.
+        // For the jump key and the walk's pitch, which ask between two updates.
         player.liquid_surface = surface_y;
         if benilla_assets::trace::enabled() {
             let claim = world.claim(benilla_world::world_point::Subject::Player);
@@ -1031,7 +1029,6 @@ fn control_body(
             stand_now,
             follow_command,
             subject: dynamics.subject,
-            surface_y: dynamics.surface_y,
             self_guid,
         })))
     } else {
@@ -1254,7 +1251,6 @@ fn control_after(
         face_yaw: player.face_yaw,
         follow_command,
         subject: d.subject,
-        surface_y: d.surface_y,
     });
 
     // Stream the movement: the update's sends in their order, the queued events each through
@@ -1309,7 +1305,6 @@ pub(super) struct SeatInput {
     face_yaw: f32,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
-    surface_y: Option<f32>,
 }
 
 /// The follow settings as the camera reads them: far sight turns the auto-follow off, since our
@@ -1398,7 +1393,9 @@ pub(super) fn seat(
                 ..s.subject
             },
             nearclip: distance.nearclip,
-            surface_y: s.surface_y,
+            // Of this frame's place: a teleport renews the unit's liquid (`0x7440f0`) before it makes
+            // the camera's state anew (`0x741625`).
+            water: followed.water(&view, player.pos),
         },
     );
 }
@@ -1436,5 +1433,174 @@ mod tests {
             rig.frame(stops),
             ["VEHICLE_ANGLE_UPDATE 0.5 1", "VEHICLE_ANGLE_UPDATE 0.25 1"]
         );
+    }
+
+    const ME: u64 = 0x45;
+    /// The lake lies 10 yd round the origin, its surface this high; past it the ground is dry.
+    const SURFACE: f32 = 5.0;
+    const LAKE: f32 = 0.0;
+    const LAND: f32 = 100.0;
+
+    /// A human in our hands, `depth` under the height of the lake's surface, at `x`, with the
+    /// camera behind it. Returned with it is what its messages go to.
+    fn world_with_a_lake(
+        x: f32,
+        depth: f32,
+        pitch: f32,
+    ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+        use avian3d::prelude::PhysicsPlugins;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.init_resource::<benilla_world::collision::MoverTraceExclusions>()
+            .add_plugins((
+                MinimalPlugins,
+                bevy::transform::TransformPlugin,
+                bevy::asset::AssetPlugin::default(),
+                bevy::scene::ScenePlugin,
+                PhysicsPlugins::new(PostUpdate),
+            ))
+            .init_asset::<Mesh>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_micros(16_667),
+            ))
+            .insert_resource(NetCommands(tx))
+            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .insert_resource(MoveSpeed {
+                value: 7.0,
+                env_override: false,
+            })
+            .insert_resource(camera::FollowConfig {
+                style: camera::FollowStyle::Never,
+                tracking_style: camera::FollowStyle::Never,
+                ..default()
+            })
+            .insert_resource(camera_dynamics::CameraOptions {
+                water_collision: true,
+                terrain_tilt: false,
+                ..default()
+            })
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<camera_zoom::ZoomLimit>()
+            .init_resource::<camera_zoom::VehicleSeatZoom>()
+            .init_resource::<benilla_world::view::ViewDistance>()
+            .init_resource::<crate::ui_script::UiKeyboardCapture>()
+            .init_resource::<crate::bindings::BindingsState>()
+            .init_resource::<scoped_view::ScopedView>()
+            .init_resource::<view_subject::ViewSubject>()
+            .init_resource::<CameraSeat>()
+            .init_resource::<Player>()
+            .add_message::<crate::net::TeleportMessage>()
+            .add_message::<crate::net::SpeedChangeMessage>()
+            .add_message::<crate::net::MoveModeMessage>()
+            .add_message::<crate::net::KnockBackMessage>()
+            .add_message::<crate::net::SelfMoveMessage>()
+            .add_message::<crate::net::SelfCreateMover>()
+            .add_message::<crate::net::DrivenMove>()
+            .add_message::<crate::net::DrivenCreate>()
+            .add_message::<WorldportMessage>()
+            .add_message::<StandStateRequest>()
+            .add_message::<super::super::ServerStandState>()
+            .add_message::<crate::creature_anim::SheathRequest>()
+            .add_message::<crate::creature_anim::HardLanding>();
+        app.finish();
+        app.cleanup();
+        app.update();
+        let world = app.world_mut();
+        benilla_world::world_point::init_world_point_resources(world);
+        let still = benilla_formats::LiquidKind::Still;
+        benilla_world::world_point::lay_liquid_for_tests(world, still, SURFACE);
+        world.insert_resource(CameraControl::at_distance_for_test(4.0));
+        let mut cam = FlyCam::test_default();
+        cam.park(0.0, pitch);
+        world.spawn((
+            Camera::default(),
+            Projection::default(),
+            Transform::default(),
+            cam,
+        ));
+        world.spawn((Window::default(), PrimaryWindow));
+        let height = crate::entities::CollisionHeight(2.031);
+        let at = benilla_assets::coords::wow_to_bevy([x, 0.0, SURFACE - depth]);
+        world.spawn((
+            Embodied,
+            crate::net::SelfPlayer,
+            crate::net::Guid(ME),
+            Transform::from_translation(at),
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Player,
+                display_id: Some(1),
+                scale: 1.0,
+            },
+            height,
+            CameraPivot {
+                height_local: 1.900_27,
+                swim_drop_local: 0.4449,
+                ..default()
+            },
+        ));
+        let mut player = world.resource_mut::<Player>();
+        player.active = true;
+        player.pos = at;
+        player.collision_height = height;
+        (app, rx)
+    }
+
+    /// `n` frames of the movement and the camera: the pivot's live height over the feet, and the
+    /// camera's pitch.
+    fn frames(app: &mut App, n: usize) -> (f32, f32) {
+        use bevy::ecs::system::RunSystemOnce;
+        for _ in 0..n {
+            app.update();
+            control(app.world_mut());
+            let seated = app.world().resource::<CameraSeat>().0.is_some();
+            assert!(seated, "the movement hands the camera its inputs");
+            app.world_mut().run_system_once(seat).unwrap();
+        }
+        let world = app.world_mut();
+        let mut cams = world.query::<&FlyCam>();
+        let pitch = cams.single(world).expect("one camera").pitch;
+        (world.resource::<CameraControl>().pivot.probe().0, pitch)
+    }
+
+    /// The server's teleport to `x`, `depth` under the height of the lake's surface, at its receipt.
+    fn teleport(app: &mut App, x: f32, depth: f32) {
+        let world = app.world_mut();
+        world.write_message(crate::net::TeleportMessage {
+            guid: ME,
+            counter: 1,
+            position: [x, 0.0, SURFACE - depth],
+            orientation: 0.0,
+            transport: None,
+            arrival: 0,
+        });
+        super::super::receive_server_moves(world);
+        assert!(world.resource::<Player>().teleported, "received");
+    }
+
+    /// The camera goes by the water of the place a teleport leads to from its first frame on
+    /// (`0x7440f0`, ahead of `0x741625`): the water left behind holds no pivot down on dry land, and
+    /// the new one does at once.
+    #[test]
+    fn a_teleport_brings_the_camera_the_water_of_its_place_at_once() {
+        // Out of the lake, to where its surface would be 2 yd over the feet.
+        let (mut app, _rx) = world_with_a_lake(LAKE, 1.65, 0.0);
+        let (swimming, _) = frames(&mut app, 3);
+        assert!((swimming - 1.4554).abs() < 2e-3, "swims: {swimming}");
+        teleport(&mut app, LAND, 2.0);
+        let (first, _) = frames(&mut app, 1);
+        assert!(first >= swimming, "not held down: {first}");
+        let (stood, _) = frames(&mut app, 60);
+        assert!((stood - 1.8643).abs() < 2e-3, "stands: {stood}");
+
+        // Into it, where the water holds the pivot 5/6 yd under the surface.
+        let (mut app, _rx) = world_with_a_lake(LAND, 2.0, 0.0);
+        let (standing, _) = frames(&mut app, 3);
+        assert!((standing - 1.8643).abs() < 2e-3, "stands: {standing}");
+        teleport(&mut app, LAKE, 2.3);
+        let (first, _) = frames(&mut app, 1);
+        let held = 2.3 - 5.0 / 6.0 + 1.0 / 9.0;
+        assert!((first - held).abs() < 2e-3, "held down: {first}");
     }
 }

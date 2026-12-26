@@ -432,9 +432,8 @@ pub(crate) struct Player {
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
     pub(crate) collision_height: crate::entities::CollisionHeight,
-    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera's
-    /// water corridor reads this a frame late, as the reference's camera reads the tick's cache
-    /// through the field accessor; the lag keeps its depth off a band edge.
+    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera
+    /// asks for its own once the body has moved ([`super::view_subject`]).
     pub(crate) liquid_surface: Option<f32>,
     /// The mover pitch (radians, +up), the movement block's `+0x20`, live in every mode: mouse-look
     /// sets it straight to the camera pitch within ±89° (the pitch setter, which stores before any
