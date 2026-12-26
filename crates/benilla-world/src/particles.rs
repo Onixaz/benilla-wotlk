@@ -200,6 +200,8 @@ pub struct ParticleEmitter {
     /// `0x979dc4` and `0x97a77c` multiply into the sampled over-life alpha. A doodad multiplies
     /// its distance fade.
     alpha_src: Option<Entity>,
+    /// What [`Self::alpha_src`] last gave, for the particles that outlive it.
+    kept_alpha: crate::model_fade::KeptAlpha,
     alpha: f32,
     /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x198` at `0x82f26e`,
     /// which `0x830c05` clamps into the emitter's `+0x130`), set per frame by a UI tile or booth
@@ -747,6 +749,7 @@ pub fn spawn_emitter(
             on_owner_loss: frames.on_owner_loss,
             draining: false,
             alpha_src: frames.alpha,
+            kept_alpha: default(),
             alpha: 1.0,
             pane_alpha: 1.0,
             anchor: frames.anchor,
