@@ -6483,6 +6483,130 @@ fn a_model_with_death_alone_is_not_replayed_into_its_end() {
     assert!(death.is_finished() && death.seek_time() >= 1.0);
 }
 
+/// Puts a unit on the server's corpse drop, still high up or landed.
+fn put_on_fall_path(app: &mut App, unit: Entity, landed: bool) {
+    use std::time::{Duration, Instant};
+    let secs = if landed { 0 } else { 3600 };
+    app.world_mut()
+        .entity_mut(unit)
+        .remove::<MovementState>()
+        .insert(crate::net::Spline {
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: Some(9000.0),
+            points: vec![[0.0, 0.0, 9000.0], [0.0, 0.0, 0.0]],
+            start: Instant::now(),
+            duration: Duration::from_secs(secs),
+            id: 1,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            cycle: None,
+        });
+}
+
+/// The server's corpse drop is a path, whose word has no FALLING (`0x98838a`): the fall bit stays
+/// clear, so the impact follows DeathStart in the air, and the landing re-picks the lying pose at
+/// once (`0x73d34d`).
+#[test]
+fn a_flyer_on_a_fall_path_plays_no_fall_loop() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
+    put_on_fall_path(&mut app, unit, false);
+    die(&mut app, unit, 3);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(466, 469), (468, 471), (472, 471)], "in the air");
+
+    let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
+    put_on_fall_path(&mut app, unit, false);
+    die(&mut app, unit, 3);
+    advance(&mut app, 300);
+    assert_eq!(gait_of(&app, unit), Some(466));
+    put_on_fall_path(&mut app, unit, true);
+    let mut seen = Vec::new();
+    watch_death(&mut app, unit, &ids, &mut seen);
+    assert_eq!(seen, [(472, 471)], "a short drop");
+}
+
+/// On that path a flyer without the fly death clips plays Death once and whole: a landing halfway
+/// through leaves it (`0x7241bf`-`0x7241ca`), and a long drop does not start it again.
+#[test]
+fn a_fall_path_leaves_a_plain_death_alone() {
+    for lands in [false, true] {
+        let mut app = app();
+        let (unit, ids) = spawn_dier(&mut app, &[(0, true), (1, false)], 3);
+        put_on_fall_path(&mut app, unit, false);
+        die(&mut app, unit, 3);
+        advance(&mut app, 300);
+        put_on_fall_path(&mut app, unit, lands);
+        advance(&mut app, 100);
+        advance(&mut app, 100);
+        let death = |app: &App| {
+            let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+            let a = player.animation(ids[1].1).unwrap();
+            (a.is_finished(), a.elapsed())
+        };
+        let (done, at) = death(&app);
+        assert!(!done && at < 0.6, "lands {lands}: still dying at {at}");
+        let mut seen = Vec::new();
+        watch_death(&mut app, unit, &ids, &mut seen);
+        assert_eq!(seen, [(466, 1), (468, 1), (472, 1)], "lands {lands}");
+        assert!(death(&app).0, "lands {lands}: played once");
+    }
+}
+
+/// The lying pose keeps the variation of the death it follows (`0x738850`-`0x738884`, `0x73ba18`).
+#[test]
+fn a_lying_pose_keeps_the_variation_of_its_death() {
+    let mut app = app();
+    let mut second = 0;
+    for _ in 0..12 {
+        let clips = [(0, true), (1, false), (1, false), (6, false), (6, false)];
+        let (unit, ids) = spawn_dier(&mut app, &clips, 0);
+        let mut e = app.world_mut().entity_mut(unit);
+        for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
+            c.frequency = 16384;
+        }
+        die(&mut app, unit, 0);
+        advance(&mut app, 100);
+        let main = |app: &App| {
+            let e = app.world().entity(unit);
+            let node = e
+                .get::<AnimationTransitions>()
+                .unwrap()
+                .get_main_animation();
+            ids.iter().position(|c| Some(c.1) == node).unwrap()
+        };
+        let death = main(&app);
+        for _ in 0..25 {
+            advance(&mut app, 100);
+        }
+        assert_eq!(main(&app), death + 2, "Death {death}");
+        second += usize::from(death == 2);
+    }
+    assert!((1..12).contains(&second), "both variations: {second}");
+}
+
+/// A display swap after the dying clip has ended finds a lying pose asked for, so nothing dies
+/// again (`0x73e44c`-`0x73e480`).
+#[test]
+fn a_swap_after_the_death_does_not_replay_it() {
+    let mut app = app();
+    let (unit, ids) = spawn_dier(&mut app, &[(0, true), (1, false)], 0);
+    die(&mut app, unit, 0);
+    watch_death(&mut app, unit, &ids, &mut Vec::new());
+    let e = app.world().entity(unit);
+    let replay = e.get::<AnimDriver>().unwrap().swap_replay(
+        e.get::<AnimationPlayer>().unwrap(),
+        e.get::<AnimationTransitions>().unwrap(),
+        e.get::<ModelAnimations>().unwrap(),
+        Some(&app.world().resource::<AnimData>().0),
+    );
+    assert_eq!(replay.restart, None);
+}
+
 /// A swimmer's Drown ends in Drowned (`0x73b769`-`0x73b79c`).
 #[test]
 fn drown_ends_in_drowned() {

@@ -1022,6 +1022,11 @@ pub(super) fn death_follow(behavior: u16, falls: bool) -> Option<u16> {
     }
 }
 
+/// The death poses that keep the variation of the dead or dying anim they follow (`0x71dbc0`).
+pub(super) fn keeps_death_variation(behavior: u16) -> bool {
+    matches!(behavior, 6 | 132 | 467 | 468 | 472)
+}
+
 /// The fall bit a death play leaves (`[unit+0xa38] & 0x4000000`): set by arming 466-468 or 472 on a
 /// unit at anim tier 3 that falls, swims or flies (`0x738108`-`0x738129`), cleared by any other arm.
 pub(super) fn arms_death_fall(behavior: u16, tier: u8, flags: MoveFlags) -> bool {

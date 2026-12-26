@@ -1418,6 +1418,8 @@ struct DeathRun {
     falls: bool,
     /// Falling on the last pass, for the landing.
     falling: bool,
+    /// That fall was a server path's drop.
+    path: bool,
 }
 
 impl AnimDriver {
@@ -1440,7 +1442,13 @@ impl AnimDriver {
                 1.0
             }
         });
-        let restart = self.dead && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
+        // The requested id decides (`0x73e44c`): a corpse past its dying clip asks for a lying
+        // pose, whatever clip holds it.
+        let lying = self
+            .gait
+            .is_some_and(|g| select::is_dead_or_dying(g, catalog) && !select::is_dying(g, catalog));
+        let restart =
+            self.dead && !lying && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
         SwapReplay {
             restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
             torso: Some(clip.anim_id),
