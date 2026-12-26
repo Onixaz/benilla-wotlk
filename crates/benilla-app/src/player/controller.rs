@@ -72,6 +72,11 @@ pub(super) fn control(world: &mut World) {
     send_owed(world, sends);
 }
 
+/// Whether a free-look sync reaches the body's facing set (`0x5fb260`), changed facing or not.
+fn body_takes_facing(player: &Player, mouse_turns_body: bool) -> bool {
+    mouse_turns_body && !player.control_lost && !player.reseat && !player.path_holds()
+}
+
 /// One free-look sync's two sets (`0x6023d0`), at its clock read: its facing set (`0x5fb260` at
 /// `0x6025c5` -> `0x72ea50` at `0x5fb345`), then its pitch set (`0x5fbe70` at `0x6025f4`), queued
 /// in call order as its caller runs. The body hand-off skips a body that is stunned, dead or
@@ -90,8 +95,7 @@ pub(super) fn apply_look_sync(
     live: &mut crate::vehicle::LiveAim,
     angles: &mut crate::vehicle::Angles,
 ) {
-    let turn_gate =
-        mouse_turns_body && !player.control_lost && !player.reseat && !player.path_holds();
+    let turn_gate = body_takes_facing(player, mouse_turns_body);
     let pitch_gate = player.active
         && !player.detached
         && !player.server_riding
@@ -128,14 +132,33 @@ pub(super) fn apply_look_sync(
 /// call (`0x6047e0` at `0x5fa264`); motion while the cursor is not held, or with no mouse bit set,
 /// moves nothing.
 pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) {
-    let _ = world.run_system_cached_with(relative_move, m);
+    let Ok(Some(turned)) = world.run_system_cached_with(relative_move, m) else {
+        return;
+    };
+    // The sync's sets clear the tracking ahead of their events (`0x72ea86`, `0x72eb06`).
+    let sets = world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.active && !p.detached && body_takes_facing(p, turned.turns_body));
+    if sets {
+        super::mover_sync::set_ends_auto_move(world);
+    }
+    let _ = world.run_system_cached_with(look_sets, turned);
 }
 
-/// [`take_relative_move`]'s system.
+/// A relative move's turn of the look, with the sync it owes the body.
+struct Turned {
+    sync: camera::LookSync,
+    at: u32,
+    vehicle: Option<crate::vehicle::AimFacts>,
+    /// The free look's gate passed (`0x5fa110`).
+    turns_body: bool,
+}
+
+/// [`take_relative_move`]'s turn of the look.
 #[allow(clippy::too_many_arguments)] // one handler's inputs
 fn relative_move(
     In(m): In<crate::async_clock::LookMove>,
-    mut player: ResMut<Player>,
+    player: Res<Player>,
     mut rig: ResMut<CameraControl>,
     mut cam: Query<&mut FlyCam, With<Camera>>,
     look_cfg: Res<camera::LookConfig>,
@@ -145,9 +168,8 @@ fn relative_move(
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
     mut tests: ResMut<camera::WorldClickTests>,
-    mut live: crate::vehicle::LiveAim,
-    mut commands: Commands,
-) {
+    live: crate::vehicle::LiveAim,
+) -> Option<Turned> {
     // The move reaches the handler only in the look's relative mode, which holds the cursor; with
     // any bit of the word set it charges the armed press first (`0x5fba69`, `0x5fbaeb`).
     let held = rig.look.is_some() && camera::look_holds_cursor(&rig, window.focused);
@@ -161,10 +183,10 @@ fn relative_move(
     // `0x5fbb03`).
     let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
     if word == 0 || rig.look.is_none() || !camera::look_holds_cursor(&rig, window.focused) {
-        return;
+        return None;
     }
     let Ok(mut cam) = cam.single_mut() else {
-        return;
+        return None;
     };
     let channel = if word & 0x1 != 0 {
         LookButton::Right
@@ -192,9 +214,7 @@ fn relative_move(
         (&subject, &options),
         hold_pitch,
     );
-    let Some(sync) = turned else {
-        return;
-    };
+    let sync = turned?;
     // The body hand-off's gate, as the movement idle reads it ([`control_body`]).
     let (stunned, dead, stand_byte) = body
         .single()
@@ -217,11 +237,32 @@ fn relative_move(
     };
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
     let turns_body = mover.mouse_may_turn_body(stunned, stand_state);
+    Some(Turned {
+        sync,
+        at: m.at,
+        vehicle,
+        turns_body,
+    })
+}
+
+/// The sets of a relative move's sync.
+fn look_sets(
+    In(turned): In<Turned>,
+    mut player: ResMut<Player>,
+    mut live: crate::vehicle::LiveAim,
+    mut commands: Commands,
+) {
+    let Turned {
+        sync,
+        at,
+        vehicle,
+        turns_body,
+    } = turned;
     let mut angles = crate::vehicle::Angles::new();
     if let Some(facts) = vehicle {
         // `0x5fbb3d`-`0x5fbba2`: the suppressed route's pitch set at the move's own clock, ahead of
         // the sync's sets (`0x6023d0`).
-        live.held_pitch(facts, &mut player, sync.held_pitch_delta, m.at, &mut angles);
+        live.held_pitch(facts, &mut player, sync.held_pitch_delta, at, &mut angles);
     }
     apply_look_sync(
         &mut player,

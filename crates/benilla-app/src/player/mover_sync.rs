@@ -604,13 +604,7 @@ pub(crate) fn server_moves_mover(world: &mut World, guid: u64, what: &str) {
     if mover != Some(guid) {
         return;
     }
-    let tracking = world
-        .get_resource::<FollowState>()
-        .is_some_and(|f| f.guid.is_some())
-        || world
-            .get_resource::<Approach>()
-            .is_some_and(Approach::active);
-    if let (true, Some(player)) = (tracking, world.get_resource::<Player>()) {
+    if let (true, Some(player)) = (tracking(world), world.get_resource::<Player>()) {
         super::move_trace::auto_move(what, player.pos, player.pos);
     }
     end_auto_move(world);
@@ -634,13 +628,7 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
         return;
     };
     let (walk, turn) = (was.0 != now.0, was.1 != now.1);
-    let tracking = world
-        .get_resource::<FollowState>()
-        .is_some_and(|f| f.guid.is_some())
-        || world
-            .get_resource::<Approach>()
-            .is_some_and(Approach::active);
-    if !tracking {
+    if !tracking(world) {
         stop_leg(world, walk && was.0, turn);
         return;
     }
@@ -816,6 +804,25 @@ fn seated(world: &mut World) -> bool {
 /// here. Each raise fires at its step.
 pub(crate) fn end_auto_move(world: &mut World) {
     drop_auto_move(world, false);
+}
+
+/// The clear a facing or pitch set of our mover runs ahead of its event (`0x72ea86`, `0x72eb06`:
+/// `0x7272c0(0, 1)`), with anything tracked (`0x72ea6e`). The walk's own sets hold it off (bit
+/// `0x1` of `0xca1200`: `0x73161a`, `0x72ed5d`), so steering does not call this.
+pub(crate) fn set_ends_auto_move(world: &mut World) {
+    if tracking(world) {
+        end_auto_move(world);
+    }
+}
+
+/// A follow or a Click to Move walk is on (`[0xca11f4]` not `0xd`).
+fn tracking(world: &World) -> bool {
+    world
+        .get_resource::<FollowState>()
+        .is_some_and(|f| f.guid.is_some())
+        || world
+            .get_resource::<Approach>()
+            .is_some_and(Approach::active)
 }
 
 /// The tracking clear (`0x7272c0`) with its stop leg, `face` its first flag: on the active mover
