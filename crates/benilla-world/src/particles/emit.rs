@@ -29,8 +29,9 @@ pub(super) fn rand_s11(state: &mut u32) -> f32 {
 /// - plane: uniform in the ±½·area rectangle, x from `areaLength` (`rt+0x290`) and y from
 ///   `areaWidth` (`rt+0x294`), in a cone about +Z at θ = S11·verticalRange and φ =
 ///   S11·horizontalRange;
-/// - sphere: radius uniform in [areaLength, areaWidth], on the shell at those two angles as
-///   latitude and longitude, direction radial (`sphere_up`: +Z);
+/// - sphere: radius uniform between areaLength and areaWidth, either of them the larger
+///   (`0x98198d`-`0x9819b5`), on the shell at those two angles as latitude and longitude, direction
+///   radial (`sphere_up`: +Z);
 /// - any shape with `zSource ≠ 0`: direction radial from the pivot `(0, 0, zSource)`.
 pub(super) fn emit_local(
     def: &ParticleEmitterDef,
@@ -71,7 +72,7 @@ pub(super) fn emit_local(
     // A sphere's one lat/lon unit vector is both the shell point and the radial direction (the
     // reference reuses the sincos pair), so a zero-radius sphere still sprays.
     let (local, shell) = if def.shape == benilla_formats::ParticleShape::Sphere {
-        let r = now.area_length + rand01(rng) * (now.area_width - now.area_length).max(0.0);
+        let r = now.area_length + rand01(rng) * (now.area_width - now.area_length);
         let lat = rand_s11(rng) * now.vertical_range;
         let lon = rand_s11(rng) * now.horizontal_range;
         let (slat, clat) = lat.sin_cos();
@@ -162,23 +163,36 @@ pub(crate) mod tests {
         );
     }
 
-    /// A sphere's `areaLength` and `areaWidth` are its min and max radius.
+    /// A sphere's `areaLength` and `areaWidth` are its two radii, whichever is the larger; births
+    /// fill the space between them, and equal ones make a single shell.
     #[test]
     fn sphere_kernel_radius_bounds_and_radial_velocity() {
         let d = def(ParticleShape::Sphere);
-        let n = now();
-        let mut rng = 99u32;
-        for _ in 0..256 {
-            let (p, dir) = emit_local(&d, &n, &mut rng);
-            let rel = p - Vec3::new(1.0, 2.0, 3.0);
-            let r = rel.length();
+        for (length, width) in [(2.0, 4.0), (4.0, 2.0), (3.0, 3.0)] {
+            let mut n = now();
+            (n.area_length, n.area_width) = (length, width);
+            let (inner, outer) = (f32::min(length, width), f32::max(length, width));
+            let mut rng = 99u32;
+            let (mut nearest, mut farthest) = (f32::MAX, f32::MIN);
+            for _ in 0..256 {
+                let (p, dir) = emit_local(&d, &n, &mut rng);
+                let rel = p - Vec3::new(1.0, 2.0, 3.0);
+                let r = rel.length();
+                nearest = nearest.min(r);
+                farthest = farthest.max(r);
+                assert!(
+                    rel.normalize().dot(dir) > 0.999,
+                    "velocity radial through the shell point"
+                );
+            }
+            let slack = 0.05 * (outer - inner) + 1e-3;
             assert!(
-                (2.0 - 1e-3..=4.0 + 1e-3).contains(&r),
-                "shell radius {r} within [min, max]"
+                (inner - 1e-3..=inner + slack).contains(&nearest),
+                "{length} to {width}: the nearest birth is at {nearest}"
             );
             assert!(
-                rel.normalize().dot(dir) > 0.999,
-                "velocity radial through the shell point"
+                (outer - slack..=outer + 1e-3).contains(&farthest),
+                "{length} to {width}: the farthest birth is at {farthest}"
             );
         }
     }
