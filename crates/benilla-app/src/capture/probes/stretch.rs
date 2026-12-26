@@ -107,7 +107,7 @@ impl Plugin for StretchPlugin {
         })
         .add_systems(
             Update,
-            (install_verbs, publish, drive)
+            (install_verbs, publish, drive_stretch)
                 .chain()
                 .in_set(crate::game_loop::Probe::Act),
         )
@@ -336,7 +336,7 @@ fn publish(
 
 /// Runs what the verbs asked for: steps, shots, the right-click, the walk and the verdict.
 #[allow(clippy::too_many_arguments)] // a Bevy system's full input set
-fn drive(
+fn drive_stretch(
     mut stretch: ResMut<Stretch>,
     time: ProbeClock,
     mut commands: Commands,
