@@ -144,6 +144,7 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) cooldowns: &'a Cooldowns,
     /// The talent spell-modifier tables leg 12's cost goes through.
     pub(crate) spell_mods: &'a SpellModifiers,
+    pub(crate) predicted: Predicted,
     /// Every carried entry's count for the frame ([`crate::ui_items::carried_counts`]).
     pub(crate) carried: &'a std::collections::HashMap<u32, u32>,
     /// The rune table and costs leg 12 reads for a rune spell; `None` when the caster is not the
@@ -817,7 +818,7 @@ pub(crate) fn spell_usable(
     let affordable = if d.power_type == POWER_RUNE {
         ctx.runes.is_some_and(|r| r.has_runes(d, ctx.spell_mods))
     } else {
-        can_afford(d, ctx.store, ctx.spell_mods)
+        can_afford(d, ctx.store, ctx.spell_mods, ctx.predicted)
     };
     if !affordable {
         return (false, true);
@@ -973,18 +974,46 @@ pub(crate) fn cost_basis(d: &SpellDisplay) -> CostBasis {
     }
 }
 
+/// `predictedHealth` and `predictedPower` as `0x71c2c0` and `0x71c2e0` read them, at every call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Predicted {
+    pub(crate) health: bool,
+    pub(crate) power: bool,
+}
+
+impl Predicted {
+    /// Each CVar's integer; a harness without the table reads the registered "1".
+    pub(crate) fn read(cvars: Option<&crate::cvars::Cvars>) -> Self {
+        let on = |name| {
+            cvars
+                .and_then(|c| c.num(name))
+                .is_none_or(|v| v as i32 != 0)
+        };
+        Self {
+            health: on("predictedHealth"),
+            power: on("predictedPower"),
+        }
+    }
+}
+
 /// Whether the caster can afford `d`, for leg 12 and the press-path gate (`0x8017e0`): health
 /// strictly above the cost for `POWER_HEALTH` (`0x801866`), else the cost at most the pool
 /// (`0x80181d`). Runes go to [`RuneCheck`] before this.
-pub(crate) fn can_afford(d: &SpellDisplay, store: &ObjectStore, mods: &SpellModifiers) -> bool {
+pub(crate) fn can_afford(
+    d: &SpellDisplay,
+    store: &ObjectStore,
+    mods: &SpellModifiers,
+    predicted: Predicted,
+) -> bool {
     let unit = &store.0;
     let cost = power_cost(d, store, mods);
-    let health = || unit.unit_predicted_health().unwrap_or(0);
+    let health = |on| unit.unit_health_read(on).unwrap_or(0);
     match d.power_type as i32 {
-        POWER_HEALTH => cost < health(),
-        // `0x71c2e0` indexes the pools by type, so -1 lands on the health slot before power 0.
-        -1 => cost <= health(),
-        ty => cost <= unit.unit_power(ty as u8).unwrap_or(0),
+        POWER_HEALTH => cost < health(predicted.health),
+        // `0x71c2e0` indexes the pools by type, so -1 lands on the health slot before power 0,
+        // predicted or the field, under `predictedPower`.
+        -1 => cost <= health(predicted.power),
+        ty => cost <= unit.unit_power_read(ty as u8, predicted.power).unwrap_or(0),
     }
 }
 
@@ -992,6 +1021,12 @@ pub(crate) fn can_afford(d: &SpellDisplay, store: &ObjectStore, mods: &SpellModi
 mod tests {
     use super::*;
     use benilla_protocol::ObjectFields;
+
+    /// Both CVars at their default.
+    const ON: Predicted = Predicted {
+        health: true,
+        power: true,
+    };
 
     // Field indices, private in the protocol crate: health 22, power1 23, max health 28, flags
     // 46, aurastate 125, bytes_1 138, player flags 190.
@@ -1268,6 +1303,7 @@ mod tests {
             cooldowns,
             carried,
             spell_mods,
+            predicted: ON,
             runes: None,
             combo_points: 0,
             auto_unshift: false,
@@ -1616,11 +1652,12 @@ mod tests {
             (COST_MULTIPLIER + 2, pct(-0.25)),
         ]);
         assert_eq!(power_cost(&d, &store, &mods), 75);
-        assert!(can_afford(&d, &store, &mods));
+        assert!(can_afford(&d, &store, &mods, ON));
         assert!(!can_afford(
             &d,
             &player(&[(benilla_protocol::field::FIELD_UNIT_POWER1, 80)]),
-            &mods
+            &mods,
+            ON
         ));
     }
 
@@ -1684,8 +1721,8 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_POWER1, mana),
             ]))
         };
-        assert!(!can_afford(&spell, &pet(134), &mods));
-        assert!(can_afford(&spell, &pet(135), &mods));
+        assert!(!can_afford(&spell, &pet(134), &mods, ON));
+        assert!(can_afford(&spell, &pet(135), &mods, ON));
     }
 
     /// `AttributesEx4` bit 10 with the hand `AttributesEx3` bit 24 picks.
@@ -1888,7 +1925,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
         assert_eq!(power_cost(&bloodrage, &with_gear, &mods), 337);
-        assert!(can_afford(&bloodrage, &with_gear, &mods));
+        assert!(can_afford(&bloodrage, &with_gear, &mods, ON));
         assert_eq!(walk(&bloodrage, &with_gear), (true, false));
 
         let below_cost = player(&[
@@ -1896,7 +1933,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 4_000),
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
-        assert!(!can_afford(&bloodrage, &below_cost, &mods));
+        assert!(!can_afford(&bloodrage, &below_cost, &mods, ON));
         assert_eq!(walk(&bloodrage, &below_cost), (false, true));
 
         let equal_cost = player(&[
@@ -1904,7 +1941,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 4_000),
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
-        assert!(!can_afford(&bloodrage, &equal_cost, &mods));
+        assert!(!can_afford(&bloodrage, &equal_cost, &mods, ON));
         assert_eq!(walk(&bloodrage, &equal_cost), (false, true));
 
         let without_gear = player(&[
@@ -1931,19 +1968,20 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 0),
             ])
         };
-        assert!(can_afford(&flat(-2), &health(101), &mods));
-        assert!(!can_afford(&flat(-2), &health(100), &mods));
-        assert!(!can_afford(&flat(-2), &health(99), &mods));
-        assert!(can_afford(&flat(-1), &health(101), &mods));
-        assert!(can_afford(&flat(-1), &health(100), &mods));
-        assert!(!can_afford(&flat(-1), &health(99), &mods));
+        assert!(can_afford(&flat(-2), &health(101), &mods, ON));
+        assert!(!can_afford(&flat(-2), &health(100), &mods, ON));
+        assert!(!can_afford(&flat(-2), &health(99), &mods, ON));
+        assert!(can_afford(&flat(-1), &health(101), &mods, ON));
+        assert!(can_afford(&flat(-1), &health(100), &mods, ON));
+        assert!(!can_afford(&flat(-1), &health(99), &mods, ON));
         assert!(can_afford(
             &flat(0),
             &player(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 100)
             ]),
-            &mods
+            &mods,
+            ON
         ));
         assert!(!can_afford(
             &flat(0),
@@ -1951,7 +1989,8 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 1_000),
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 99)
             ]),
-            &mods
+            &mods,
+            ON
         ));
     }
 
@@ -1965,9 +2004,47 @@ mod tests {
             ..Default::default()
         };
         let mut store = player(&[(benilla_protocol::field::FIELD_UNIT_HEALTH, 100)]);
-        assert!(!can_afford(&spell, &store, &mods));
+        assert!(!can_afford(&spell, &store, &mods, ON));
         assert!(store.0.set_predicted_health(101));
-        assert!(can_afford(&spell, &store, &mods));
+        assert!(can_afford(&spell, &store, &mods, ON));
+    }
+
+    /// With its CVar at 0 the check reads the field: health under `predictedHealth`, power and
+    /// the -1 type's health slot under `predictedPower`.
+    #[test]
+    fn a_cost_reads_the_field_while_its_cvar_is_off() {
+        use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXPOWER1, FIELD_UNIT_POWER1};
+        let mods = SpellModifiers::default();
+        let flat = |power_type: i32| SpellDisplay {
+            power_type: power_type as u32,
+            mana_cost: 100,
+            ..Default::default()
+        };
+        let mut store = player(&[
+            (FIELD_UNIT_HEALTH, 90),
+            (FIELD_UNIT_POWER1, 90),
+            (FIELD_UNIT_MAXPOWER1, 200),
+        ]);
+        assert!(store.0.set_predicted_health(101));
+        assert!(store.0.set_predicted_power(0, 101));
+        let health_off = Predicted {
+            health: false,
+            power: true,
+        };
+        let power_off = Predicted {
+            health: true,
+            power: false,
+        };
+        for (power_type, off, other) in [
+            (-2, health_off, power_off),
+            (-1, power_off, health_off),
+            (0, power_off, health_off),
+        ] {
+            let spell = flat(power_type);
+            assert!(can_afford(&spell, &store, &mods, ON), "{power_type}");
+            assert!(can_afford(&spell, &store, &mods, other), "{power_type}");
+            assert!(!can_afford(&spell, &store, &mods, off), "{power_type}");
+        }
     }
 
     /// The reference's jump table (indexed by the type plus 2): base health for -2, base mana,
@@ -2029,14 +2106,14 @@ mod tests {
             "no packet yet — the flat DBC cost"
         );
         assert!(
-            !can_afford(&d, &store, &mods),
+            !can_afford(&d, &store, &mods, ON),
             "80 mana does not buy a 100 mana spell"
         );
 
         mods.set(false, 5, OP_COST, -30);
         assert_eq!(power_cost(&d, &store, &mods), 70);
         assert!(
-            can_afford(&d, &store, &mods),
+            can_afford(&d, &store, &mods, ON),
             "the talent brings it inside the pool, so the cast attempt must send the cast"
         );
 
@@ -2210,6 +2287,7 @@ mod tests {
                 cooldowns: &cooldowns,
                 carried: &carried,
                 spell_mods: &SpellModifiers::default(),
+                predicted: ON,
                 runes: None,
                 combo_points: 0,
                 auto_unshift: false,

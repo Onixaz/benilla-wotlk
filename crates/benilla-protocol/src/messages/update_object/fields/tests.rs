@@ -342,7 +342,7 @@ fn a_death_knight_s_seven_powers_and_rune_regen_all_read() {
     assert_eq!(f.unit_max_power(0), Some(200));
     assert_eq!((f.unit_power(5), f.unit_max_power(5)), (Some(8), Some(8)));
     assert_eq!(
-        (f.unit_shown_power(6), f.unit_shown_max_power(6)),
+        (f.unit_shown_power(6, true), f.unit_shown_max_power(6)),
         (Some(45), Some(100))
     );
     assert_eq!(f.unit_power(7), None);
@@ -838,18 +838,18 @@ fn feign_death_reads_dead_without_touching_the_raw_health_field() {
     );
 
     // Current values go to 0 and the maxima stay, so the bar shows empty.
-    assert_eq!(alive.unit_shown_health(), Some(1200));
-    assert_eq!(feigning.unit_shown_health(), Some(0));
+    assert_eq!(alive.unit_shown_health(true), Some(1200));
+    assert_eq!(feigning.unit_shown_health(true), Some(0));
     assert_eq!(feigning.unit_max_health(), Some(1500));
-    assert_eq!(alive.unit_shown_power(MANA), Some(300));
-    assert_eq!(feigning.unit_shown_power(MANA), Some(0));
+    assert_eq!(alive.unit_shown_power(MANA, true), Some(300));
+    assert_eq!(feigning.unit_shown_power(MANA, true), Some(0));
     assert_eq!(feigning.unit_max_power(MANA), Some(900));
     // The gate covers all seven types (`0x60ee13`); past them, None, as the ungated reader has it.
-    assert_eq!(feigning.unit_shown_power(6), Some(0));
-    assert_eq!(feigning.unit_shown_power(7), None);
+    assert_eq!(feigning.unit_shown_power(6, true), Some(0));
+    assert_eq!(feigning.unit_shown_power(7, true), None);
     // An empty store has no flag and no health.
     assert!(!ObjectFields::default().unit_reads_dead());
-    assert_eq!(ObjectFields::default().unit_shown_health(), None);
+    assert_eq!(ObjectFields::default().unit_shown_health(true), None);
 }
 
 /// Rage max 1000 and happiness max 1050000 on the wire; the table divides them to the 100 and 1050
@@ -868,7 +868,7 @@ fn rage_and_happiness_divide_for_display_but_not_for_the_raw_readers() {
         Some(350),
         "the wire value, untouched"
     );
-    assert_eq!(warrior.unit_shown_power(RAGE), Some(35));
+    assert_eq!(warrior.unit_shown_power(RAGE, true), Some(35));
     assert_eq!(warrior.unit_shown_max_power(RAGE), Some(100), "not 1000");
 
     let pet = ObjectFields::from_pairs(&[
@@ -880,7 +880,7 @@ fn rage_and_happiness_divide_for_display_but_not_for_the_raw_readers() {
         Some(1_020_000),
         "raw — the happiness bucket thresholds are on this scale"
     );
-    assert_eq!(pet.unit_shown_power(HAPPINESS), Some(1020));
+    assert_eq!(pet.unit_shown_power(HAPPINESS, true), Some(1020));
     assert_eq!(pet.unit_shown_max_power(HAPPINESS), Some(1050));
 
     // Mana, focus and energy divide by 1.
@@ -888,12 +888,12 @@ fn rage_and_happiness_divide_for_display_but_not_for_the_raw_readers() {
         (FIELD_UNIT_POWER1 + u16::from(MANA), 4200),
         (FIELD_UNIT_MAXPOWER1 + u16::from(MANA), 8000),
     ]);
-    assert_eq!(caster.unit_shown_power(MANA), caster.unit_power(MANA));
+    assert_eq!(caster.unit_shown_power(MANA, true), caster.unit_power(MANA));
     assert_eq!(
         caster.unit_shown_max_power(MANA),
         caster.unit_max_power(MANA)
     );
-    assert_eq!(caster.unit_shown_power(RAGE), None);
+    assert_eq!(caster.unit_shown_power(RAGE, true), None);
     assert_eq!(caster.unit_shown_max_power(RAGE), None);
     // The dead gate still wins over the divide, and only for the current value.
     let feigning_warrior = ObjectFields::from_pairs(&[
@@ -901,7 +901,7 @@ fn rage_and_happiness_divide_for_display_but_not_for_the_raw_readers() {
         (FIELD_UNIT_MAXPOWER1 + u16::from(RAGE), 1000),
         (FIELD_UNIT_DYNAMIC_FLAGS, 0x20),
     ]);
-    assert_eq!(feigning_warrior.unit_shown_power(RAGE), Some(0));
+    assert_eq!(feigning_warrior.unit_shown_power(RAGE, true), Some(0));
     assert_eq!(feigning_warrior.unit_shown_max_power(RAGE), Some(100));
 }
 
@@ -955,6 +955,28 @@ fn a_predicted_power_reads_until_its_field_moves() {
     assert!(!f.set_predicted_power(7, 1), "seven slots");
 }
 
+/// The two CVar-gated reads (`0x71c2c0`, `0x71c2e0`): the predicted copy while on, the field
+/// while off, and the copy again when back on.
+#[test]
+fn a_predicted_copy_reads_only_under_its_cvar() {
+    let mut f = ObjectFields::from_pairs(&[
+        (FIELD_UNIT_HEALTH, 100),
+        (FIELD_UNIT_MAXHEALTH, 500),
+        (FIELD_UNIT_POWER1, 40),
+        (FIELD_UNIT_MAXPOWER1, 200),
+    ])
+    .into_created(ObjectType::Unit);
+    assert!(f.set_predicted_health(80));
+    assert!(f.set_predicted_power(0, 25));
+    for (predicted, health, power) in [(true, 80, 25), (false, 100, 40), (true, 80, 25)] {
+        assert_eq!(f.unit_health_read(predicted), Some(health));
+        assert_eq!(f.unit_power_read(0, predicted), Some(power));
+        assert_eq!(f.unit_shown_health(predicted), Some(health));
+        assert_eq!(f.unit_shown_power(0, predicted), Some(power));
+    }
+    assert_eq!(f.unit_power_read(7, false), None, "seven slots");
+}
+
 /// A predicted health reads through `UnitHealth`'s getter until the health field moves
 /// (`0x73f35c`); the raw field and the maximum are left alone.
 #[test]
@@ -962,19 +984,19 @@ fn a_predicted_health_reads_until_the_health_field_moves() {
     let mut f = ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 400), (FIELD_UNIT_MAXHEALTH, 500)])
         .into_created(ObjectType::Unit);
     assert!(f.set_predicted_health(350));
-    assert_eq!(f.unit_shown_health(), Some(350));
+    assert_eq!(f.unit_shown_health(true), Some(350));
     assert_eq!(f.unit_health(), Some(400), "the field itself is untouched");
     assert!(!f.set_predicted_health(350), "the same value moves nothing");
 
     f.merge(ObjectFields::from_pairs(&[(FIELD_UNIT_MAXHEALTH, 600)]));
     assert_eq!(
-        f.unit_shown_health(),
+        f.unit_shown_health(true),
         Some(350),
         "a maximum change keeps it"
     );
     f.merge(ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 420)]));
     assert_eq!(
-        f.unit_shown_health(),
+        f.unit_shown_health(true),
         Some(420),
         "the field moved: it reads again"
     );
