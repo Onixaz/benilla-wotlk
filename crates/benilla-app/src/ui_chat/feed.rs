@@ -1326,6 +1326,8 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 text: text.clone(),
                 // A player line got here named: an unnamed one is held above (`0x509f92`).
                 sender: name.unwrap_or_default(),
+                // The receiver's name, a player's or pet's off its record (`0x509f33`) or the line's own.
+                target: target_name.unwrap_or_default(),
                 // The effective language's record name, empty with no record (`0x4fdbd5`-`0x4fdc00`).
                 language: languages
                     .as_deref()

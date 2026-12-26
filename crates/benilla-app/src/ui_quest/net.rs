@@ -155,13 +155,12 @@ fn on_offer(
 
 fn on_complete(
     In(ev): In<SessionEvent>,
-    mut statuses: ResMut<QuestStatuses>,
     mut turn_ins: ResMut<super::lines::TurnIns>,
     (quest_log, commands): (Res<QuestLog>, Res<NetCommands>),
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     if let SessionEvent::QuestComplete(c) = ev {
-        quest_complete(c, &mut statuses);
+        quest_complete(c);
         // The turn-in runs now with its template cached, else from the template's answer (`0x6d1192`-`0x6d11a6`).
         if quest_log.template(c.quest_id, &commands).is_some() {
             ui.world(move |world| super::lines::turn_in(world, c));
@@ -171,7 +170,7 @@ fn on_complete(
     }
 }
 
-fn on_objective_kill(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuses>) {
+fn on_objective_kill(In(ev): In<SessionEvent>) {
     if let SessionEvent::QuestObjectiveKill {
         quest_id: _,
         entry,
@@ -179,25 +178,25 @@ fn on_objective_kill(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuse
         required,
     } = ev
     {
-        quest_objective_kill(entry, count, required, &mut statuses);
+        quest_objective_kill(entry, count, required);
     }
 }
 
-fn on_objective_item(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuses>) {
+fn on_objective_item(In(ev): In<SessionEvent>) {
     if let SessionEvent::QuestObjectiveItem { item_id, count } = ev {
-        quest_objective_item(item_id, count, &mut statuses);
+        quest_objective_item(item_id, count);
     }
 }
 
-fn on_objectives_complete(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuses>) {
+fn on_objectives_complete(In(ev): In<SessionEvent>) {
     if let SessionEvent::QuestObjectivesComplete { quest_id } = ev {
-        quest_objectives_complete(quest_id, &mut statuses);
+        quest_objectives_complete(quest_id);
     }
 }
 
-fn on_failed(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuses>) {
+fn on_failed(In(ev): In<SessionEvent>) {
     if let SessionEvent::QuestFailed { quest_id, timed } = ev {
-        quest_failed(quest_id, timed, &mut statuses);
+        quest_failed(quest_id, timed);
     }
 }
 
@@ -334,42 +333,34 @@ fn quest_offer(o: QuestOfferReward, quest: &mut QuestGiver) {
     quest.open(o.npc, crate::ui_quest::QuestView::Reward(o));
 }
 
-/// `SMSG_QUESTGIVER_QUEST_COMPLETE` (`0x6d1110`): the XP, money and items arrive by `UPDATE_OBJECT` and `ITEM_PUSH_RESULT`; the turn-in's lines and close are [`super::lines::turn_in`].
-fn quest_complete(c: QuestComplete, quest: &mut QuestStatuses) {
+/// `SMSG_QUESTGIVER_QUEST_COMPLETE` (`0x6d1110`): the XP, money and items arrive by `UPDATE_OBJECT` and `ITEM_PUSH_RESULT`; the turn-in's lines and close are [`super::lines::turn_in`]. The givers are asked again by the quest slot's watch (`0x6df3b4`), never from here.
+fn quest_complete(c: QuestComplete) {
     debug!(
         "net: quest {} complete — +{} XP, +{} copper",
         c.quest_id, c.xp, c.money
     );
-    // A turn-in can move every giver's marker, so the reference re-asks from here.
-    quest.bump_reask();
 }
 
 /// `SMSG_QUESTUPDATE_ADD_KILL`: its line is the quest log's (`crate::ui_quest_log`).
-fn quest_objective_kill(entry: u32, count: u32, required: u32, quest: &mut QuestStatuses) {
+fn quest_objective_kill(entry: u32, count: u32, required: u32) {
     debug!("net: quest kill/use objective {entry:#x} at {count}/{required}");
-    quest.bump_reask();
 }
 
 /// `SMSG_QUESTUPDATE_ADD_ITEM`, which 12340 registers no handler for; its line comes from the
 /// item push.
-fn quest_objective_item(item_id: u32, count: u32, quest: &mut QuestStatuses) {
+fn quest_objective_item(item_id: u32, count: u32) {
     debug!("net: quest item objective {item_id} +{count}");
-    quest.bump_reask();
 }
 
 /// `SMSG_QUESTUPDATE_COMPLETE` (0x198): its line is the quest log's (`crate::ui_quest_log`).
-fn quest_objectives_complete(quest_id: u32, quest: &mut QuestStatuses) {
+fn quest_objectives_complete(quest_id: u32) {
     debug!("net: quest {quest_id} objectives complete");
-    // The turn-in `?` can turn gold with no quest-log change, so the reference re-asks here.
-    quest.bump_reask();
 }
 
 /// `SMSG_QUESTUPDATE_FAILED` (`0x196`) or `_FAILEDTIMER` (`0x197`): its line is the quest log's
 /// (`crate::ui_quest_log`).
-fn quest_failed(quest_id: u32, timed: bool, quest: &mut QuestStatuses) {
+fn quest_failed(quest_id: u32, timed: bool) {
     debug!("net: quest {quest_id} failed (timed: {timed})");
-    // A failure moves what the givers offer, so the reference re-asks here too.
-    quest.bump_reask();
 }
 
 /// `SMSG_QUESTLOG_FULL`: the reference's `0x195` arm only raises msg 153, `ERR_QUEST_LOG_FULL`, a

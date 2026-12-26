@@ -64,7 +64,6 @@ pub(crate) struct QuestGiver {
 pub(crate) struct QuestStatuses {
     /// Per-guid dialog status, the `!`/`?` marker's value.
     statuses: HashMap<u64, u32>,
-    reask: u32,
     /// The dialog statuses dropped at the reference's typemask-8 lookup (GameObject answers, which
     /// vmangos sends), per guid, so a live probe can tell a drop from a query never sent.
     refused: HashMap<u64, u32>,
@@ -169,17 +168,6 @@ impl QuestStatuses {
         self.statuses.remove(&npc);
     }
 
-    /// Re-ask every visible questgiver's status, as the reference does after
-    /// `SMSG_SET_FACTION_STANDING`, `SMSG_GROUP_LIST`, a turn-in and `SMSG_QUESTUPDATE_*`. A
-    /// counter, folded into the marker query's generation, so no bump is lost to ordering.
-    pub(crate) fn bump_reask(&mut self) {
-        self.reask = self.reask.wrapping_add(1);
-    }
-
-    pub(crate) fn reask_epoch(&self) -> u32 {
-        self.reask
-    }
-
     pub(crate) fn refuse_status(&mut self, npc: u64, status: u32) {
         self.refused.insert(npc, status);
         self.refused_count = self.refused_count.saturating_add(1);
@@ -239,6 +227,7 @@ pub(crate) fn questgiver_failed_key(reason: u32) -> &'static str {
     }
 }
 
+pub(crate) mod daily;
 pub(crate) mod lines;
 mod net;
 pub(crate) mod rewards;

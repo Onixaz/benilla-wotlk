@@ -530,12 +530,21 @@ fn on_clock(In(ev): In<SessionEvent>, mut b: Bridge) {
 }
 
 /// `SMSG_SET_FORCED_REACTIONS` (`0x5d15d0`): the list replaced, then every reaction re-read
-/// (`0x71f8f0`), which the reaction readers do off this resource's change. The reputation pane's
-/// handlers are `crate::ui_reputation`'s.
-fn on_reputations(In(ev): In<SessionEvent>, mut b: Bridge) {
+/// (`0x71f8f0`), which the reaction readers do off this resource's change, our own update's
+/// questgiver sweep (`0x71f94b`) with our player held (`0x5d15d0`). The reputation pane's handlers
+/// are `crate::ui_reputation`'s.
+fn on_reputations(
+    In(ev): In<SessionEvent>,
+    mut b: Bridge,
+    me: Query<(), With<crate::net::SelfPlayer>>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
     if let SessionEvent::ForcedReactions { reactions } = ev {
         info!("net: {} forced reactions", reactions.len());
         b.reputations.1 = reactions;
+        if !me.is_empty() {
+            ui.world(crate::quest_markers::sweep);
+        }
     }
 }
 

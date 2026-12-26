@@ -303,6 +303,14 @@ pub(crate) fn skill_value_watch(world: &mut World, slot: u8, old: u16) {
                 None => crate::ui_action::show_line_in_world(world, "skills", line),
             }
         }
+        // A secondary skill's or a profession's move asks the givers again (`0x6da5e4`-`0x6da5ee`).
+        let category = world
+            .get_resource::<crate::ui_spellbook::SkillLines>()
+            .and_then(|lines| lines.catalog.line(skill_id))
+            .map(|line| line.category_id);
+        if matches!(category, Some(9 | 11)) {
+            crate::ui_script::live::in_turn(world, crate::quest_markers::ask_all);
+        }
     }
     crate::ui_script::live::in_turn(world, crate::ui_trainer::refresh);
     crate::ui_script::live::in_turn(world, crate::ui_tradeskill::refresh_in_place);
