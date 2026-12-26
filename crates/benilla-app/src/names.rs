@@ -8,7 +8,7 @@
 //! Creature templates persist, as the reference's `creaturecache.wdb` does; player and pet names
 //! are never written to disk and are cleared at world-session start, as the reference does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 
@@ -86,6 +86,10 @@ pub(crate) struct NameCache {
     creatures: QueryCache<u32, CreatureRecord>,
     /// No negative entry: the server answers for a live pet or says nothing.
     pets: QueryCache<u32, String>,
+    /// A pet record's name timestamp (`+0x58`); none for a name the stable list seeded.
+    pet_stamps: HashMap<u32, u32>,
+    /// The pets whose stale record was dropped and asked again (`0x74f80d`-`0x74f823`).
+    pets_reasked: HashSet<u32>,
     /// Bumped by every landed answer and the pet-rename eviction, never by an ask: the gated
     /// feeds re-run when it moves.
     generation: u64,
@@ -436,6 +440,11 @@ impl NameCache {
         self.players.get(guid).map(String::as_str)
     }
 
+    /// The pet name held under `pet_number`, never asking.
+    pub(crate) fn cached_pet(&self, pet_number: u32) -> Option<&str> {
+        self.pets.get(pet_number).map(String::as_str)
+    }
+
     /// The name record `guid` holds, as the VM mirrors it.
     pub(crate) fn player_record(&self, guid: u64) -> Option<benilla_ui::script::NameRecord> {
         let name = self.players.get(guid)?.clone();
@@ -457,6 +466,8 @@ impl NameCache {
         self.player_traits.clear();
         self.player_realms.clear();
         self.pets.clear();
+        self.pet_stamps.clear();
+        self.pets_reasked.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -473,9 +484,48 @@ impl NameCache {
     /// Record a pet-name answer, keyed by pet number; an empty name is a negative answer, which the
     /// reference's cache denies rather than caching (`0x635365`).
     pub(crate) fn insert_pet(&mut self, pet_number: u32, name: String) {
-        self.pets
-            .insert(pet_number, (!name.is_empty()).then_some(name));
+        self.pet_stamps.remove(&pet_number);
+        // A denied re-ask leaves no record, so the next read asks (`0x635365` -> `0x67a840`).
+        if self.pets_reasked.remove(&pet_number) && name.is_empty() {
+            self.pets.evict(pet_number);
+        } else {
+            self.pets
+                .insert(pet_number, (!name.is_empty()).then_some(name));
+        }
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Files the answer's name timestamp after [`Self::insert_pet`].
+    pub(crate) fn set_pet_stamp(&mut self, pet_number: u32, stamp: u32) {
+        self.pet_stamps.insert(pet_number, stamp);
+    }
+
+    /// Whether a combat-log read may not take the held record: the held pet's name timestamp
+    /// differs, or no unit is held on a first ask (`0x74f7de`-`0x74f7f9`).
+    pub(crate) fn pet_record_stale(
+        &self,
+        pet_number: u32,
+        unit: Option<&ObjectStore>,
+        first_ask: bool,
+    ) -> bool {
+        self.pets.get(pet_number).is_some()
+            && match unit {
+                Some(unit) => {
+                    self.pet_stamps.get(&pet_number).copied().unwrap_or(0)
+                        != unit.0.unit_pet_name_timestamp().unwrap_or(0)
+                }
+                None => first_ask,
+            }
+    }
+
+    /// Drop a stale record and ask again, once however many reads found it (`0x74f80d`, `0x74f823`).
+    pub(crate) fn reask_pet(&mut self, pet_number: u32, guid: u64, commands: &NetCommands) {
+        if self.pets.get(pet_number).is_none() {
+            return;
+        }
+        self.forget_pet(pet_number);
+        self.pets_reasked.insert(pet_number);
+        let _ = self.resolve_pet(pet_number, guid, commands);
     }
 
     /// Forget a pet's name and its in-flight mark so the next resolve asks again: a rename
@@ -514,6 +564,8 @@ impl NameCache {
         self.players.clear_pending();
         self.creatures.clear_pending();
         self.pets.clear();
+        self.pet_stamps.clear();
+        self.pets_reasked.clear();
     }
 }
 
@@ -858,6 +910,7 @@ pub(crate) mod net {
         if let SessionEvent::PetName {
             pet_number,
             name,
+            name_timestamp,
             declensions,
         } = ev
         {
@@ -868,7 +921,7 @@ pub(crate) mod net {
                 declensions,
             );
             let found = !name.is_empty();
-            pet_name(pet_number, name, &mut names);
+            pet_name(pet_number, name, name_timestamp, &mut names);
             // The pet record's list, the chat's and the combat log's callbacks in link order (`0x680d03`-`0x680d2c`).
             let key = super::NameKey::Pet(pet_number);
             ui.world(move |world| super::run_waits(world, key, found));
@@ -945,8 +998,9 @@ pub(crate) mod net {
     }
 
     /// `SMSG_PET_NAME_QUERY_RESPONSE`, keyed by pet number.
-    fn pet_name(pet_number: u32, name: String, names: &mut NameCache) {
+    fn pet_name(pet_number: u32, name: String, stamp: u32, names: &mut NameCache) {
         names.insert_pet(pet_number, name);
+        names.set_pet_stamp(pet_number, stamp);
     }
 
     /// `SMSG_INVALIDATE_PLAYER`, which vmangos sends after a rename (`CharacterHandler.cpp:839`):
