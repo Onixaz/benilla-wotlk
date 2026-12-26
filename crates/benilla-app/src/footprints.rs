@@ -162,11 +162,12 @@ fn print_frame(ink: &FootprintParams, scale: f32, foot: Vec3, yaw: f32) -> Optio
     })
 }
 
-/// The ink's texture coordinates at a point of the frame, for a `left` foot or a right one.
+/// The ink's texture coordinates at a point of the frame, for a `left` foot or a right one, whose
+/// `u` the reference turns round (`0x79f768`).
 fn print_uv(frame: &DecalFrame, left: bool, x: f32, z: f32) -> [f32; 2] {
-    // The frame's u grows to the unit's right.
+    // The frame's u grows to the unit's left.
     let [u, v] = frame.rect_uv(x, z);
-    [if left { 1.0 - u } else { u }, v]
+    [if left { u } else { 1.0 - u }, v]
 }
 
 /// Spawns and caches a print for each gated per-foot plant.

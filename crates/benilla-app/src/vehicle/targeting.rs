@@ -13,8 +13,7 @@
 //! Not built: the preview's unit hit spheres for a missile row flagged `0x3c` (`0x6fcb60`), so the
 //! arc passes through units; the delayed trajectory cast the reference's cast leg reads
 //! (`0x7fe500`), which benilla never holds; and the control test's spline, animation and
-//! combat-mode terms (`0x5fa060`). The decal's yaw sign against the reference's projector
-//! (`0x7e4370`) is untraced, and the models are sized by their authored bounding sphere, not the
+//! combat-mode terms (`0x5fa060`). The models are sized by their authored bounding sphere, not the
 //! animated one.
 
 use bevy::prelude::*;
@@ -1050,6 +1049,64 @@ mod tests {
         world.run_system_once(begin_effect_frame).unwrap();
         world.run_system_once(push_trajectory_targeting).unwrap();
         assert!(!world.resource::<TrajectoryTargeting>().decal.is_empty());
+    }
+
+    /// The impact decal's texture lies mirrored from above, turned by the mover's facing
+    /// (`0x6fe771`): its `u` grows to the mover's left and its `v` to its back (`0x7e2eb0`).
+    #[test]
+    fn the_impact_decals_texture_lies_mirrored_along_the_facing() {
+        use benilla_world::particles::buffer::{begin_effect_frame, EffectQuads};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<EffectQuads>();
+        world.spawn(WorldCamera);
+        let mover = world.spawn_empty().id();
+        world.spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-20.0, 0.0, -20.0),
+                    Vec3::new(20.0, 0.0, -20.0),
+                    Vec3::new(20.0, 0.0, 20.0),
+                    Vec3::new(-20.0, 0.0, 20.0),
+                ],
+                vec![[0, 2, 1], [0, 3, 2]],
+            ),
+        ));
+        let quarter = std::f32::consts::FRAC_PI_2;
+        // Facing north, west and south, with the front and the left of each: north is -z, west -x.
+        for (facing, front, left) in [
+            (0.0, Vec3::NEG_Z, Vec3::NEG_X),
+            (quarter, Vec3::NEG_X, Vec3::Z),
+            (2.0 * quarter, Vec3::Z, Vec3::X),
+        ] {
+            world.insert_resource(TrajectoryTargeting {
+                target: Some((mover, 1)),
+                rec: MissileTargeting {
+                    impact_tex_radius: 2.0,
+                    ..rec()
+                },
+                impact_texture: Some(Handle::default()),
+                alpha: 1.0,
+                points: vec![Vec3::ZERO],
+                facing,
+                ..Default::default()
+            });
+            world.run_system_once(begin_effect_frame).unwrap();
+            world.run_system_once(push_trajectory_targeting).unwrap();
+            let decal = &world.resource::<TrajectoryTargeting>().decal;
+            for (corner, want) in [
+                (front + left, [1.0, 0.0]),
+                (front - left, [0.0, 0.0]),
+                (left - front, [1.0, 1.0]),
+                (-left - front, [0.0, 1.0]),
+            ] {
+                let at = |v: &&EffectVertex| Vec3::from(v.pos).distance(corner * 2.0) < 1e-3;
+                let uv = decal.iter().find(at).expect("a corner").uv;
+                assert_eq!(uv.map(f32::round), want, "facing {facing}, {corner}");
+            }
+        }
     }
 
     /// The impact decal lands on a GameObject's world model (`0x7a6997`), not on a hidden one
