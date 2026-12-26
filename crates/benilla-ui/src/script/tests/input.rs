@@ -1337,3 +1337,35 @@ fn a_disabled_button_keeps_its_highlight_layer_dark() {
     assert_eq!(lit(&mut s), LIT, "and an enable lights it");
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
+
+/// `EnableMouse`, `EnableKeyboard`, `EnableMouseWheel` and `EnableJoystick` read their argument
+/// through `0x815500` with default 1, so no argument enables and `nil`, `0` and `"off"` disable.
+#[test]
+fn the_enable_verbs_read_their_argument_with_default_on() {
+    let s = script();
+    s.run(
+        r#"
+        local f = CreateFrame("Frame")
+        for _, kind in ipairs({ "Mouse", "Keyboard", "MouseWheel", "Joystick" }) do
+            local enable, is = f["Enable" .. kind], f["Is" .. kind .. "Enabled"]
+            local function check(what, want, ...)
+                -- From the opposite state, so a call that does nothing fails.
+                enable(f, not want)
+                enable(f, ...)
+                assert(is(f) == (want and 1 or nil), "Enable" .. kind .. "(" .. what .. ")")
+            end
+            check("", true)
+            check("nil", false, nil)
+            check("0", false, 0)
+            check("1", true, 1)
+            check('"0"', false, "0")
+            check('"off"', false, "off")
+            check('"on"', true, "on")
+            check("true", true, true)
+            check("false", false, false)
+            check("{}", true, {})
+        end
+    "#,
+    )
+    .unwrap();
+}
