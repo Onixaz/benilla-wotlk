@@ -986,6 +986,19 @@ impl AttackPick<'_, '_> {
         Some(guid)
     }
 
+    /// Whether a unit passed to the pet's Attack is held (`0x72c1b7`) and passes the final gate (`0x72c275`).
+    pub(crate) fn takes(&self, guid: u64) -> bool {
+        self.scan.store_of(guid).is_some_and(|store| {
+            attack_target_valid(
+                Some(store),
+                self.scan.factions.as_deref(),
+                &self.scan.reputations,
+                super::party_of(self.scan.group.as_deref()),
+                self.scan.self_store(),
+            )
+        })
+    }
+
     /// The reference's keep test: the actor's reaction to the held unit alone, not the final gate's
     /// attack check, so a neutral mob is kept. A guid that does not resolve is kept as well, for
     /// the second resolve to refuse. Actor → target is [`reaction_from_player`] (the at-war bit),

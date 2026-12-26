@@ -157,6 +157,25 @@ impl ScriptSelect<'_, '_> {
         named.or_else(|| self.by_name.attackable(unit, exact))
     }
 
+    /// `PetAttack`'s unit (`0x5d55e1`-`0x5d561a`): a token's guid, held or not, else the closest attackable name's, else 0.
+    pub(crate) fn pet_attack_guid(&self, unit: &str, exact: bool, vm: &UiScript) -> u64 {
+        let token = self.tokens.token_guid_or_unknown(
+            unit,
+            self.commit.selection.as_ref(),
+            crate::ui_unit::VmUnits::of(vm),
+        );
+        match token {
+            Ok(Some(guid)) => guid,
+            // A token naming nobody keeps a guid of its own: `none` (`0x60afc9`), any other (`0x60b00c`).
+            Ok(None) if unit.eq_ignore_ascii_case("none") => u64::MAX,
+            Ok(None) => u64::MAX - 1,
+            Err(()) => self
+                .by_name
+                .attackable(unit, exact)
+                .map_or(0, |(_, guid)| guid),
+        }
+    }
+
     /// Commit the unit [`Self::attack_unit`] named.
     pub(crate) fn select_for_attack(&mut self, entity: Entity, guid: u64, ui: &mut UiEvents) {
         self.commit.commit(entity, guid, ui);
