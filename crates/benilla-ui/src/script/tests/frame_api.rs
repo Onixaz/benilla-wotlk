@@ -168,3 +168,40 @@ fn a_quest_poi_frame_is_a_frame_with_its_blob_methods() {
         Some("Interface\\WorldMap\\UI-QuestBlob-Outside")
     );
 }
+
+/// Six setters read their argument through `0x815500` with default 1 (`0x4a0830`, `0x4a09b0`,
+/// `0x4a0cd6`, `0x4a0da0`, `0x49fc09`, `0x48e530`), so no argument is on and `nil`, `0` and
+/// `"false"` are off.
+#[test]
+fn the_frame_flag_setters_read_their_argument_with_default_on() {
+    let s = script();
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "FlagArgs")
+        local fs = f:CreateFontString()
+        f:SetResizable(true)  -- SetUserPlaced wants a movable or resizable frame
+        local function sweep(o, set, is)
+            local function check(what, want, ...)
+                -- From the opposite state, so a call that does nothing fails.
+                o[set](o, not want)
+                o[set](o, ...)
+                assert(o[is](o) == (want and 1 or nil), set .. "(" .. what .. ")")
+            end
+            check("", true)
+            check("nil", false, nil)
+            check("0", false, 0)
+            check("1", true, 1)
+            check('"false"', false, "false")
+            check("true", true, true)
+            check("false", false, false)
+        end
+        sweep(f, "SetUserPlaced", "IsUserPlaced")
+        sweep(f, "SetMovable", "IsMovable")
+        sweep(f, "SetResizable", "IsResizable")
+        sweep(f, "SetClampedToScreen", "IsClampedToScreen")
+        sweep(f, "SetToplevel", "IsToplevel")
+        sweep(fs, "SetNonSpaceWrap", "CanNonSpaceWrap")
+    "#,
+    )
+    .unwrap();
+}
