@@ -695,7 +695,7 @@ pub(super) fn spawn_menagerie(
         );
     }
     // Liquid: every material on both grid layouts. An interior WMO pool bakes `MOMT.diffColor`
-    // into `ATTRIBUTE_COLOR`, read behind `#ifdef VERTEX_COLORS` (`liquid.wgsl:275`), a separate
+    // into `ATTRIBUTE_COLOR`, read behind `#ifdef VERTEX_COLORS` in `liquid.wgsl`: a separate
     // pipeline.
     for mat in lane_handles(&mut lanes.liquid) {
         spawn_lane_rig(
@@ -937,8 +937,7 @@ fn warm_pos_uv_mesh() -> Mesh {
 }
 
 /// A tiny quad in the liquid grid's layout: POSITION + NORMAL + UV_0 + UV_1, plus
-/// `ATTRIBUTE_COLOR` when `body_color` is set, as `liquid_bevy_mesh` does for a non-fullbright
-/// interior WMO pool.
+/// `ATTRIBUTE_COLOR` when `body_color` is set, as `liquid_bevy_mesh` does for an interior WMO pool.
 fn warm_liquid_mesh(body_color: bool) -> Mesh {
     let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
