@@ -900,8 +900,8 @@ pub struct TintAnimEntry {
 }
 
 impl TintAnimEntry {
-    /// The tint's delta row, quantized at the display's 1/255 step. An unresolved host reads white,
-    /// the multiplier's identity, so the batch is untinted rather than black.
+    /// The tint's delta row, quantized at the display's 1/255 step. An unresolved host holds the
+    /// seed, the first sequence's opening colour.
     pub(crate) fn delta(&self, now: f32, gseq_now: f64, playing: Option<(usize, f32)>) -> [f32; 4] {
         let rgb = match &self.anim {
             TintLoop::Shared(anim) => anim.sample(now),
@@ -910,7 +910,7 @@ impl TintAnimEntry {
                     seqs.seq(Some(seq))
                         .map(|l| l.sample(l.clock(band_t, gseq_now)))
                 })
-                .unwrap_or([1.0, 1.0, 1.0]),
+                .unwrap_or(self.seed),
         };
         let rgb = benilla_assets::quant255(rgb);
         [
@@ -1294,6 +1294,32 @@ mod delta_tests {
             Some(slot),
             "and keeps the first row"
         );
+    }
+
+    /// A placement's tint follows the sequence its host plays, a constant black one included; with
+    /// no host yet it stays at the seed, so an unseen black glow never flashes white.
+    #[test]
+    fn a_per_placement_tint_reads_the_playing_slot_and_waits_at_its_seed() {
+        let held = |c: [f32; 3]| benilla_formats::RgbAnim {
+            period: 0.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, c)],
+        };
+        let seqs =
+            benilla_formats::SeqLoops::new(vec![Some(held([0.0; 3])), Some(held([1.0, 0.0, 0.0]))]);
+        let entry = TintAnimEntry {
+            anim: TintLoop::PerSeq {
+                seqs: std::sync::Arc::new(seqs.expect("two slots")),
+                host: Entity::PLACEHOLDER,
+            },
+            slot: 1,
+            seed: [0.0; 3],
+        };
+        assert_eq!(entry.delta(0.0, 0.0, None), [0.0; 4]);
+        assert_eq!(entry.delta(0.0, 0.0, Some((0, 0.3))), [0.0; 4]);
+        assert_eq!(entry.delta(0.0, 0.0, Some((1, 0.3))), [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -138,6 +138,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("model_fade::AlphaTwin", "record"),
     ("model_fade::ModelFade", "record"),
     ("model_fade::OwnAlpha", "record"),
+    ("model_fade::OwnLook", "record"),
     ("model_fade::ParentModel", "record"),
     ("model_fade::RenderFade", "record"),
     ("model_fade::UnitRenderAlpha", "wall"),

@@ -9,9 +9,11 @@
 //! benilla carries the flag in bit 31 of the per-instance `MeshTag` (`benilla_world::mesh_tag`),
 //! and `wow_model.wgsl` adds the scene ambient when it is set.
 
+use bevy::ecs::entity::EntityHashSet;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
+use benilla_world::billboard::BillboardCard;
 use benilla_world::mesh_tag::HIGHLIGHT_BIT;
 
 use super::{go_is_nearest, Hovered, HoveredObject, Selection};
@@ -27,9 +29,15 @@ impl Default for UnitHighlights {
 }
 
 /// The bit's only writer: ORs [`HIGHLIGHT_BIT`] onto every part of the hovered and targeted roots
-/// and clears it on roots that left the set, the reason mask collapsed to set membership. Runs in
+/// and clears it on what left their trees, the reason mask collapsed to set membership. Runs in
 /// PostUpdate, after the Update writers that overwrite the whole tag. The mouseover reason covers
 /// any hoverable object, so a GameObject lights like a unit, through the click's nearer-pick.
+///
+/// A model's billboard cards are world roots outside its tree, so one pass over the scene's cards,
+/// only while a root is lit or has just left, lights those that follow an entity of a lit tree and
+/// darkens all others, one whose anchor has left a tree that stays lit among them. A card that
+/// follows nothing, a fixed placement or a quest giver's mark, stays dark. The reference composes
+/// the colour per model and excepts no batch (`0x82e2e1`-`0x82e30c`).
 pub(super) fn apply_highlight(
     hovered: Res<Hovered>,
     hovered_go: Res<HoveredObject>,
@@ -37,10 +45,12 @@ pub(super) fn apply_highlight(
     stores: Query<&crate::net::ObjectStore>,
     templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
     destructibles: Option<Res<crate::entities::destructible::Destructibles>>,
-    doodad_props: Query<(), With<crate::entities::WmoDoodadProp>>,
+    no_glow: Query<(), NoGlow>,
     children: Query<&Children>,
-    mut tags: Query<&mut MeshTag>,
-    mut was_lit: Local<Vec<Entity>>,
+    mut cards: Query<(&BillboardCard, &mut MeshTag)>,
+    mut tags: Query<&mut MeshTag, Without<BillboardCard>>,
+    // The entities of the trees lit in the last frame and of those lit now, kept for their capacity.
+    (mut was_glowing, mut glowing): (Local<EntityHashSet>, Local<EntityHashSet>),
     (world_ui, unit_highlights): (Res<crate::ui_script::WorldUiShown>, Res<UnitHighlights>),
 ) {
     // Both reasons are set while the UI shows or `unitHighlights` is on (`0x51f84a`, `0x524d1b`),
@@ -84,46 +94,67 @@ pub(super) fn apply_highlight(
             want.push(root);
         }
     }
-    for &root in was_lit.iter() {
-        if !want.contains(&root) {
-            set_bit(root, false, &doodad_props, &children, &mut tags);
+    std::mem::swap(&mut *was_glowing, &mut *glowing);
+    glowing.clear();
+    // Every frame, not on change: the Update writers can overwrite the whole tag without the bit.
+    for &root in &want {
+        set_tree(root, &mut glowing, &no_glow, &children, &mut tags);
+    }
+    // What left the lit trees goes dark, a passenger's gear off a vehicle that stays lit too.
+    for &e in was_glowing.iter().filter(|e| !glowing.contains(*e)) {
+        if let Ok(tag) = tags.get_mut(e) {
+            set_bit(tag, false);
         }
     }
-    // Every frame, not on change: the Update writers overwrite the whole tag without the bit.
-    for &root in &want {
-        set_bit(root, true, &doodad_props, &children, &mut tags);
+    if !(was_glowing.is_empty() && glowing.is_empty()) {
+        for (of, tag) in &mut cards {
+            set_bit(tag, of.follows().is_some_and(|a| glowing.contains(&a)));
+        }
     }
-    *was_lit = want;
 }
 
-/// Sets or clears the bit on `root` and every descendant `MeshTag`, attachments included, stopping
-/// at [`WmoDoodadProp`] subtrees so a hovered WMO GameObject brightens only its WMO groups
-/// (`0x7964a0`).
-fn set_bit(
+/// The subtrees the highlight stops at: a WMO GameObject's props, so that it brightens only its
+/// groups (`0x7964a0`), and an attached model with its own look, which adds none of its parent's
+/// glow (`0x82e1d0`).
+type NoGlow = Or<(
+    With<crate::entities::WmoDoodadProp>,
+    With<benilla_world::model_fade::OwnLook>,
+)>;
+
+/// Sets the bit on `root` and every descendant `MeshTag`, attachments included, but for the
+/// [`NoGlow`] subtrees, and notes every entity it passes in `glowing`, for the cards that follow
+/// one.
+fn set_tree(
     root: Entity,
-    on: bool,
-    doodad_props: &Query<(), With<crate::entities::WmoDoodadProp>>,
+    glowing: &mut EntityHashSet,
+    no_glow: &Query<(), NoGlow>,
     children: &Query<&Children>,
-    tags: &mut Query<&mut MeshTag>,
+    tags: &mut Query<&mut MeshTag, Without<BillboardCard>>,
 ) {
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
-        if doodad_props.contains(e) {
+        if no_glow.contains(e) {
             continue;
         }
-        if let Ok(mut tag) = tags.get_mut(e) {
-            let bits = if on {
-                tag.0 | HIGHLIGHT_BIT
-            } else {
-                tag.0 & !HIGHLIGHT_BIT
-            };
-            if tag.0 != bits {
-                tag.0 = bits;
-            }
+        glowing.insert(e);
+        if let Ok(tag) = tags.get_mut(e) {
+            set_bit(tag, true);
         }
         if let Ok(kids) = children.get(e) {
             stack.extend(kids.iter());
         }
+    }
+}
+
+/// Sets or clears the bit on one tag, which counts as changed only if the bit did.
+fn set_bit(mut tag: Mut<MeshTag>, on: bool) {
+    let bits = if on {
+        tag.0 | HIGHLIGHT_BIT
+    } else {
+        tag.0 & !HIGHLIGHT_BIT
+    };
+    if tag.0 != bits {
+        tag.0 = bits;
     }
 }
 
@@ -269,5 +300,202 @@ mod tests {
                 assert_eq!(bit != 0, lit, "UI {shown}, unitHighlights {highlights}");
             }
         }
+    }
+
+    fn app_with_highlight() -> App {
+        let mut app = App::new();
+        app.init_resource::<Hovered>()
+            .init_resource::<HoveredObject>()
+            .init_resource::<Selection>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<UnitHighlights>()
+            .add_systems(Update, apply_highlight);
+        app
+    }
+
+    /// A card that follows `anchor`, a world root as in the scene.
+    fn card_on(world: &mut World, anchor: Entity) -> Entity {
+        let info = benilla_assets::BillboardInfo {
+            pivot: Vec3::ZERO,
+            bone: 0,
+            kind: benilla_formats::BillboardKind::Spherical,
+            scale_anim: None,
+            seq_translations: Vec::new(),
+        };
+        world.spawn(BillboardCard::following(&info, anchor)).id()
+    }
+
+    /// An object with a card on a joint, one on a worn item's root and one on a building's M2 prop.
+    fn object_with_cards(world: &mut World) -> (Entity, [Entity; 3]) {
+        let root = world.spawn(ObjectStore(ObjectFields::from_pairs(&[]))).id();
+        let joint = world.spawn(ChildOf(root)).id();
+        let item = world.spawn(ChildOf(joint)).id();
+        let prop = world.spawn((WmoDoodadProp, ChildOf(root))).id();
+        let cards = [joint, item, prop].map(|anchor| card_on(world, anchor));
+        (root, cards)
+    }
+
+    fn lit(app: &App, card: Entity) -> bool {
+        app.world().get::<MeshTag>(card).unwrap().0 & HIGHLIGHT_BIT != 0
+    }
+
+    /// Billboard cards light and go dark with the unit, corpse or GameObject they belong to, hovered
+    /// or selected, its worn items' too: 12340 composes the colour for the whole model and what hangs
+    /// on it (`0x82e2e1`-`0x82e30c`). A building's props and other models' cards stay dark.
+    #[test]
+    fn billboard_cards_light_with_their_model() {
+        type Reason = fn(&mut World, Entity);
+        let reasons: [(&str, Reason); 5] = [
+            ("a hovered unit", |w, e| {
+                w.resource_mut::<Hovered>().target = Some(e);
+            }),
+            ("a hovered corpse", |w, e| {
+                w.resource_mut::<Hovered>().corpse = Some(e);
+            }),
+            ("a hovered GameObject", |w, e| {
+                w.resource_mut::<HoveredObject>().target = Some(e);
+            }),
+            ("a selected unit", |w, e| {
+                w.resource_mut::<Selection>().target = Some(e);
+            }),
+            ("a unit hovered and selected", |w, e| {
+                w.resource_mut::<Hovered>().target = Some(e);
+                w.resource_mut::<Selection>().target = Some(e);
+            }),
+        ];
+        let mut app = app_with_highlight();
+        let (root, cards) = object_with_cards(app.world_mut());
+        let (_, others) = object_with_cards(app.world_mut());
+        for (what, set) in reasons {
+            set(app.world_mut(), root);
+            app.update();
+            assert_eq!(cards.map(|c| lit(&app, c)), [true, true, false], "{what}");
+            assert_eq!(others.map(|c| lit(&app, c)), [false; 3], "beside {what}");
+            *app.world_mut().resource_mut::<Hovered>() = Hovered::default();
+            *app.world_mut().resource_mut::<HoveredObject>() = HoveredObject::default();
+            *app.world_mut().resource_mut::<Selection>() = Selection::default();
+            app.update();
+            assert_eq!(cards.map(|c| lit(&app, c)), [false; 3], "{what}, over");
+        }
+    }
+
+    /// The cards follow the set from frame to frame: one spawned on a lit unit lights, one that goes
+    /// away is no trouble, a mouseover that ends takes its glow along, and a new target takes it over.
+    #[test]
+    fn billboard_cards_follow_a_change_while_lit() {
+        let mut app = app_with_highlight();
+        let (a, [on_a, item_on_a, _]) = object_with_cards(app.world_mut());
+        let (b, [on_b, ..]) = object_with_cards(app.world_mut());
+        app.world_mut().resource_mut::<Selection>().target = Some(a);
+        app.world_mut().resource_mut::<Hovered>().target = Some(b);
+        app.update();
+        assert_eq!([on_a, on_b].map(|c| lit(&app, c)), [true, true]);
+
+        let late = card_on(app.world_mut(), a);
+        app.world_mut().despawn(item_on_a);
+        app.update();
+        assert_eq!([on_a, late, on_b].map(|c| lit(&app, c)), [true; 3]);
+
+        app.world_mut().resource_mut::<Hovered>().target = None;
+        app.update();
+        assert_eq!(
+            [on_a, late, on_b].map(|c| lit(&app, c)),
+            [true, true, false]
+        );
+
+        app.world_mut().resource_mut::<Selection>().target = Some(b);
+        app.update();
+        assert_eq!(
+            [on_a, late, on_b].map(|c| lit(&app, c)),
+            [false, false, true]
+        );
+    }
+
+    /// Of two nested models the one that stays lit keeps its cards when the outer one goes dark.
+    #[test]
+    fn a_lit_model_inside_one_that_left_keeps_its_cards() {
+        let mut app = app_with_highlight();
+        let world = app.world_mut();
+        let outer = world.spawn_empty().id();
+        let inner = world.spawn(ChildOf(outer)).id();
+        let cards = [outer, inner].map(|anchor| card_on(world, anchor));
+        world.resource_mut::<Selection>().target = Some(inner);
+        world.resource_mut::<Hovered>().target = Some(outer);
+        app.update();
+        assert_eq!(cards.map(|c| lit(&app, c)), [true, true]);
+        app.world_mut().resource_mut::<Hovered>().target = None;
+        app.update();
+        assert_eq!(cards.map(|c| lit(&app, c)), [false, true]);
+    }
+
+    /// A card goes dark with an anchor that leaves a tree which stays lit, and lights with one that
+    /// comes in: a passenger's joints hang in its vehicle's tree while it rides, a rider's in its
+    /// mount's. One moved within the lit tree stays lit. An item's mesh on a joint does the same.
+    #[test]
+    fn a_card_goes_with_its_anchor_while_the_unit_stays_lit() {
+        let mut app = app_with_highlight();
+        let world = app.world_mut();
+        let [vehicle, passenger] = [(); 2].map(|()| world.spawn_empty().id());
+        let [seat, other_seat] = [(); 2].map(|()| world.spawn(ChildOf(vehicle)).id());
+        let joint = world.spawn(ChildOf(seat)).id();
+        let item = world.spawn(ChildOf(joint)).id();
+        let mesh = world.spawn((MeshTag(0), ChildOf(item))).id();
+        let cards = [vehicle, joint, item].map(|anchor| card_on(world, anchor));
+        world.resource_mut::<Selection>().target = Some(vehicle);
+        app.update();
+        assert_eq!(cards.map(|c| lit(&app, c)), [true; 3], "seated");
+        for (what, parent, on) in [
+            ("in another seat", Some(other_seat), true),
+            ("got off", Some(passenger), false),
+            ("got on again", Some(seat), true),
+            ("loose", None, false),
+        ] {
+            let mut joint = app.world_mut().entity_mut(joint);
+            match parent {
+                Some(parent) => joint.insert(ChildOf(parent)),
+                None => joint.remove::<ChildOf>(),
+            };
+            app.update();
+            assert_eq!(cards.map(|c| lit(&app, c)), [true, on, on], "{what}");
+            assert_eq!(lit(&app, mesh), on, "{what}, the item's mesh");
+        }
+    }
+
+    /// The unit is removed, with its tree, while it is lit: no card that is still there stays lit.
+    #[test]
+    fn no_card_stays_lit_after_its_unit_is_removed() {
+        let mut app = app_with_highlight();
+        let (unit, cards) = object_with_cards(app.world_mut());
+        app.world_mut().resource_mut::<Selection>().target = Some(unit);
+        app.update();
+        assert_eq!(cards.map(|c| lit(&app, c)), [true, true, false]);
+        app.world_mut().despawn(unit);
+        app.update();
+        assert_eq!(cards.map(|c| lit(&app, c)), [false; 3]);
+    }
+
+    /// An attached model on a targeted unit glows with it, but for one with its own look, which adds
+    /// none of its parent's highlight (`0x82e1d0`), its cards and what hangs on it included.
+    #[test]
+    fn a_model_with_its_own_look_takes_no_highlight() {
+        let mut app = app_with_highlight();
+        let unit = app.world_mut().spawn_empty().id();
+        let mut attached = |own_look: bool| {
+            let world = app.world_mut();
+            let root = world.spawn(ChildOf(unit)).id();
+            if own_look {
+                world
+                    .entity_mut(root)
+                    .insert(benilla_world::model_fade::OwnLook);
+            }
+            let mesh = world.spawn((MeshTag(0), ChildOf(root))).id();
+            let glow = world.spawn(ChildOf(root)).id();
+            [mesh, card_on(world, root), card_on(world, glow)]
+        };
+        let (plain, own) = (attached(false), attached(true));
+        app.world_mut().resource_mut::<Selection>().target = Some(unit);
+        app.update();
+        assert_eq!(plain.map(|e| lit(&app, e)), [true; 3]);
+        assert_eq!(own.map(|e| lit(&app, e)), [false; 3]);
     }
 }

@@ -112,16 +112,16 @@ impl OwnedMaterials {
 
 /// Give this part materials of its own, registered against its instance's clock, when its file
 /// sequences bake different UV or tint loops: the registries key by material, so a shared one
-/// cannot play two instances' slots. GameObjects only: no unit, player, corpse or held item in
-/// the shipped data authors such a set (`benilla-extract entityuvscan`).
+/// cannot play two instances' slots. A UV set is a GameObject's alone in the shipped data
+/// (`benilla-extract entityuvscan`); a tint set is a unit's too (`YoggSaronBrain.M2`).
 fn own_per_sequence_materials(
     part: &EntityPart,
     dress: &PartDress<'_>,
     own: &mut OwnMats<'_>,
 ) -> Option<OwnedMaterials> {
     let loops = part.uv_loops();
-    let (uv_seq, tint_seq) = (loops.seqs.is_some(), part.rgb_seq.is_some());
-    if dress.kind != ModelKind::GameObject || !(uv_seq || tint_seq) {
+    let uv_seq = dress.kind == ModelKind::GameObject && loops.seqs.is_some();
+    if !uv_seq && part.rgb_seq.is_none() {
         return None;
     }
     let src = part_materials(part, dress.char_mats);
@@ -154,16 +154,15 @@ fn own_per_sequence_materials(
     .flatten()
     .map(Handle::id)
     {
-        if uv_seq {
-            benilla_world::doodad_anim::register_entity_uv(
-                own.uv,
-                own.table,
-                own.store,
-                id,
-                &loops,
-                Some(dress.unit),
-            );
-        }
+        // Whatever loops the shared material had too: the clone left them behind.
+        benilla_world::doodad_anim::register_entity_uv(
+            own.uv,
+            own.table,
+            own.store,
+            id,
+            &loops,
+            Some(dress.unit),
+        );
         if let Some(seqs) = &part.rgb_seq {
             benilla_world::doodad_anim::register_tint(
                 own.tint,
@@ -525,7 +524,7 @@ fn spawn_billboard_part(
 mod tests {
     use super::*;
 
-    /// A standalone [`OwnMats`]; no test here dresses a GameObject, so its lane is never taken.
+    /// A standalone [`OwnMats`].
     #[derive(Default)]
     struct TestOwn {
         store: Assets<WowModelMaterial>,
@@ -675,6 +674,112 @@ mod tests {
         assert_eq!(found.len(), 1, "the record is kept even with no ramp");
         assert_eq!(found[0].0, mat(99), "…and names the part's own blend twin");
         assert!(!found[0].1, "…without arming an appear fade");
+    }
+
+    /// Any kind of object whose tint differs by sequence takes a material of its own, on its own
+    /// host's clock; a UV set gives one to a GameObject alone. A scroll that all sequences share goes
+    /// on on the material of its own, indoors and fading too (`TK_Short_Control_Console.m2`).
+    #[test]
+    fn a_tint_per_sequence_takes_its_own_material_on_a_unit_too() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        let unit = app.world_mut().spawn_empty().id();
+        let object = WorldObject {
+            kind: ModelKind::Creature,
+            label: String::new(),
+            id: 0,
+            detail: String::new(),
+        };
+        let empty: CharSkinMaterials = (None, None, None, (None, None));
+        let mut own = TestOwn::default();
+        // A noop device backs the light buffer, which nothing here draws with.
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let shared = own.store.add(WowModelMaterial {
+            base: StandardMaterial::default(),
+            extension: benilla_assets::materials::WowModelExt {
+                clutter_fade: Vec4::ZERO,
+                model_flags: Vec4::ZERO,
+                sun_scale: Vec4::ZERO,
+                tint: Vec4::ZERO,
+                sidn: Vec4::ZERO,
+                anim_slots: Vec4::ZERO,
+                wmo_unified: Vec4::ZERO,
+                combiner: Vec4::ZERO,
+                stage1: Vec4::ZERO,
+                texture2: None,
+                light_buf: bevy::render::render_resource::Buffer::from(device.create_buffer(
+                    &wgpu::BufferDescriptor {
+                        label: None,
+                        size: 16,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    },
+                )),
+            },
+        });
+        let held = |c: [f32; 3]| benilla_formats::RgbAnim {
+            period: 0.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, c)],
+        };
+        let mut tinted = part(None, false);
+        tinted.material = shared.clone();
+        tinted.rgb_seq =
+            benilla_formats::SeqLoops::new(vec![Some(held([0.0; 3])), Some(held([1.0, 0.0, 0.0]))])
+                .map(std::sync::Arc::new);
+        let mut plain = part(None, false);
+        plain.material = shared.clone();
+        let mut scrolling = part(None, false);
+        scrolling.material = shared.clone();
+        scrolling.fade_blend = Some(shared.clone());
+        scrolling.material_interior_bake = Some(shared.clone());
+        scrolling.rgb_seq = tinted.rgb_seq.clone();
+        scrolling.uv_anim = Some(std::sync::Arc::new(benilla_formats::UvAnim {
+            period: 3.333,
+            step: false,
+            wrap: true,
+            gseq: true,
+            keys: vec![(0.0, [0.0, 0.0]), (3.333, [0.0, 1.0])],
+        }));
+        for kind in [ModelKind::Creature, ModelKind::GameObject] {
+            let dress = PartDress {
+                unit,
+                mounted_by: None,
+                kind,
+                char_mats: &empty,
+                object: &object,
+                inst_slot: 0,
+                rigged: false,
+                anchors: std::collections::HashMap::new(),
+                idle_aabb: None,
+                now: 0.0,
+                fade: JoinedFade::Steady,
+                rooms: None,
+            };
+            let before = own.tint.0.len();
+            let owned = own_per_sequence_materials(&tinted, &dress, &mut own.lane());
+            let steady = owned.expect("its own material").steady;
+            assert_ne!(steady, shared);
+            assert!(own.tint.0.contains_key(&steady.id()));
+            assert_eq!(own.tint.0.len(), before + 1);
+            assert!(own.uv.0.is_empty(), "nothing scrolls");
+            let owned = own_per_sequence_materials(&scrolling, &dress, &mut own.lane())
+                .expect("its own materials");
+            let ids = [
+                Some(&owned.steady),
+                owned.fade_blend.as_ref(),
+                owned.bake.as_ref(),
+            ]
+            .map(|h| h.expect("a clone of each").id());
+            assert!(ids
+                .iter()
+                .all(|id| own.uv.0.contains_key(id) && own.tint.0.contains_key(id)));
+            assert_eq!(own.uv.0.len(), ids.len());
+            own.uv.0.clear();
+            assert!(own_per_sequence_materials(&plain, &dress, &mut own.lane()).is_none());
+        }
     }
 
     /// The reference has one instance alpha per model instance, billboard batches included.

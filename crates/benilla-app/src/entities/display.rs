@@ -74,11 +74,11 @@ pub(super) struct EntityPart {
     pub(super) welded_billboard: bool,
     /// The animated material alpha per sequence, colour alpha × transparency weight.
     pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
-    /// The animated RGB tint (the M2Color track, time-varying only), its first key seeded into the
-    /// materials.
+    /// The RGB tint in file sequence slot 0 (an M2Color track with more than one colour), its first
+    /// key seeded into the materials.
     pub(super) rgb_anim: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
-    /// [`Self::rgb_anim`] per file sequence slot, only where the slots disagree: four of the five
-    /// such batches are empty in slot 0, so a shared material would seed white (Freezing Trap).
+    /// [`Self::rgb_anim`] per file sequence slot, only where the slots disagree: the Freezing
+    /// Trap's glow card is black, so unseen, in every slot but the one it springs in.
     pub(super) rgb_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
     /// The texture-transform translation that scrolls the batch's UVs.
     pub(super) uv_anim: Option<std::sync::Arc<benilla_formats::UvAnim>>,
@@ -160,6 +160,9 @@ pub(crate) struct DisplayModel {
     /// Each attachment's visibility track baked per sequence slot (`0x82e550` -> `0x82e5b8`), the
     /// byte an attached child model's effect gate reads (`0x828f50`).
     pub(super) attachment_visibility: std::sync::Arc<benilla_formats::AttachmentVisibility>,
+    /// The global flag `0x4`: attached, the model takes none of its parent's highlight
+    /// ([`benilla_world::model_fade::OwnLook`]).
+    pub(super) own_look: bool,
     /// The first sequence's authored duration, the spell-effect clock for a model whose sequences
     /// build no clip (the eat/drink tankard: 6.667 s, no bone keys).
     pub(crate) first_seq_span: Option<f32>,
@@ -283,6 +286,12 @@ pub(super) fn new_gameobject_display(
     }
 }
 
+/// Whether a model with these global flags keeps its own alpha, tint and highlight when attached
+/// (`0x82e1d0`).
+fn has_own_look(global_flags: u32) -> bool {
+    global_flags & 0x4 != 0
+}
+
 /// A blank [`DisplayModel`] awaiting [`build_parts`], for constructors to override.
 pub(crate) fn empty_shell() -> DisplayModel {
     DisplayModel {
@@ -306,6 +315,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         inverse_bindposes: None,
         animations: None,
         attachment_visibility: Default::default(),
+        own_look: false,
         first_seq_span: None,
         idle_seq_bounds: None,
         pivot_height_local: 0.0,
@@ -377,6 +387,7 @@ pub(super) fn build_parts(
     let mut link_center_local = Vec3::ZERO;
     let mut bbox_local = [Vec3::ZERO; 2];
     let mut sphere_radius_local = 0.0;
+    let mut own_look = false;
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
             let Some(model) = m2s.get(h) else {
@@ -401,6 +412,7 @@ pub(super) fn build_parts(
             ribbons = model.ribbons.clone();
             lights = model.lights.clone();
             terrain_tilt = (model.global_flags & 3) as u8;
+            own_look = has_own_look(model.global_flags);
             sequence_tilt = model
                 .sequences
                 .iter()
@@ -594,6 +606,7 @@ pub(super) fn build_parts(
     dm.inverse_bindposes = inverse_bindposes;
     dm.animations = animations;
     dm.attachment_visibility = attachment_visibility;
+    dm.own_look = own_look;
     dm.first_seq_span = first_seq_span;
     dm.idle_seq_bounds = idle_seq_bounds;
     dm.pivot_height_local = pivot_height_local;
@@ -698,6 +711,13 @@ fn model_dir(model_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Global flag `0x4`: alone on `HolyDivineShield_State_Base`, `0x17` on `Stave_2H_HordeCovenant_D_01`.
+    #[test]
+    fn the_own_look_is_global_flag_4() {
+        assert!(has_own_look(0x4) && has_own_look(0x17));
+        assert!(!has_own_look(0x13));
+    }
 
     /// A world model's decal faces come in two hulls, the pick's and the blended, and land in one
     /// surface with each hull's own vertices.

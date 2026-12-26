@@ -154,12 +154,12 @@ fn the_bubbling_take_is_half_the_pools_duty_cycle() {
     );
 }
 
-/// Four of the corpus's five animated entity tints key nothing in slot 0, so `rgb_anim` is `None`:
-/// the hunter's freezing trap pulses its glow card only on the `Custom0` clip the server plays.
+/// The hunter's freezing trap keys its glow card's colour only for the `Custom0` clip that the
+/// server plays: in every other sequence, slot 0 included, the additive card is black, so unseen.
 #[test]
-fn a_gameobjects_tint_is_keyed_in_a_later_slot_alone() {
+fn a_gameobjects_tint_is_black_where_it_has_no_keys() {
     let data = benilla_formats::wow_data_or_skip!();
-    let chain = open_chain(&data).expect("open vanilla patch chain");
+    let chain = open_chain(&data).expect("open the patch chain");
     let bytes =
         benilla_formats::read_m2(&chain, "World\\Goober\\G_FreezingTrap.m2").expect("in the chain");
     let subs = parse_m2_render_submeshes(&bytes, "World\\Goober", &[]).expect("parse");
@@ -167,21 +167,38 @@ fn a_gameobjects_tint_is_keyed_in_a_later_slot_alone() {
     let tinted: Vec<_> = subs.iter().filter(|s| s.rgb_seq.is_some()).collect();
     assert!(!tinted.is_empty(), "the glow card's tint is per-sequence");
     for s in &tinted {
-        assert!(
-            s.rgb_anim.is_none(),
-            "slot 0 bakes nothing — the shared lane's seed is white, for ever"
-        );
-        let seqs = s.rgb_seq.as_ref().expect("checked");
-        let slots = seqs.slots();
-        assert!(slots[0].is_none(), "…which is exactly what slot 0 holds");
-        let live = slots
-            .iter()
-            .enumerate()
-            .find_map(|(i, l)| l.as_ref().map(|l| (i, l)));
-        let (slot, l) = live.expect("some later slot keys the pulse");
-        assert!(
-            slot > 0 && l.period > 0.0 && l.keys.len() > 1,
-            "slot {slot}"
+        let first = s
+            .rgb_anim
+            .as_ref()
+            .expect("slot 0's colour seeds the material");
+        assert_eq!(first.sample(0.0), [0.0; 3]);
+        assert!(s.vertex_colors.is_empty(), "the tint is not applied twice");
+        let slots = s.rgb_seq.as_ref().expect("checked").slots();
+        let live: Vec<_> = slots.iter().flatten().filter(|l| l.period > 0.0).collect();
+        assert_eq!(live.len(), 1, "one sequence pulses");
+        assert_eq!(slots.iter().flatten().count(), slots.len());
+        let black = |l: &&benilla_formats::RgbAnim| l.period == 0.0 && l.sample(0.0) == [0.0; 3];
+        assert_eq!(
+            slots.iter().flatten().filter(black).count(),
+            slots.len() - 1
         );
     }
+}
+
+/// The scrying orb's additive glow has a colour that no sequence keys: black throughout, carried
+/// by the vertex colours like any other colour that never changes.
+#[test]
+fn a_colour_that_no_sequence_keys_is_black() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = open_chain(&data).expect("open the patch chain");
+    let path = "World\\Expansion01\\Doodads\\Generic\\BloodElf\\ScryingOrb\\BE_ScryingOrb.m2";
+    let bytes = benilla_formats::read_m2(&chain, path).expect("in the chain");
+    let subs = parse_m2_render_submeshes(&bytes, "", &[]).expect("parse");
+    let black = |s: &&benilla_formats::RenderSubmesh| {
+        !s.vertex_colors.is_empty() && s.vertex_colors.iter().all(|c| c[..3] == [0.0; 3])
+    };
+    assert!(subs.iter().any(|s| black(&s) && s.additive));
+    assert!(subs
+        .iter()
+        .all(|s| s.rgb_anim.is_none() && s.rgb_seq.is_none()));
 }

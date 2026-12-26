@@ -86,7 +86,7 @@ pub struct ModelSubmesh {
     pub uv_rot_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
     /// The scale loop per file sequence slot, likewise.
     pub uv_scale_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
-    /// The time-varying M2Color tint; when `Some`, the material carries it, not the vertex colour.
+    /// The tint of an M2Color with more than one colour, in slot 0; when `Some`, the material carries it, not the vertex colour.
     pub rgb_anim: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
     /// The tint loop per file sequence slot, on [`Self::uv_seq`]'s rule.
     pub rgb_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
