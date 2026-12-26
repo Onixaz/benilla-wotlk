@@ -18,7 +18,7 @@ use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::lighting::GameClock;
 
-use super::kit::{play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory, SoundKits, Volume};
+use super::kit::{play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
 use super::mixer::{self, StreamingSoundHandle};
 use super::zone_slots::{self, DesiredMusic, ZoneSoundSlots};
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -1643,7 +1643,7 @@ fn server_sounds(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
     transforms: Query<&Transform, Without<Camera3d>>,
-    selves: Query<(), With<crate::net::SelfPlayer>>,
+    movers: Query<(), With<crate::net::ActiveMover>>,
 ) {
     if msgs.is_empty() {
         return;
@@ -1664,15 +1664,12 @@ fn server_sounds(
                 slots.push_server_music(m.sound_id as i32);
             }
             ServerSoundKind::Sound2d | ServerSoundKind::ObjectSound => {
-                // At the source entity when it is streamed to us; otherwise flat. Our own
-                // player's, with the listener on the character, plays flat at 0.65
-                // (`0x746a0e`-`0x746a6d`).
-                let own_flat = m.kind == ServerSoundKind::ObjectSound
-                    && config.listener_at_character
-                    && m.source.is_some_and(|e| selves.contains(e));
+                // An object sound of the active mover is our own (`0x746a0e`-`0x746a6d`).
+                let own = m.kind == ServerSoundKind::ObjectSound
+                    && m.source.is_some_and(|e| movers.contains(e));
+                // At the source entity when it is streamed to us; otherwise flat.
                 let pos = m
                     .source
-                    .filter(|_| !own_flat)
                     .and_then(|e| transforms.get(e).ok())
                     .map(|t| t.translation);
                 // A unit's object sound first stops its bark (`[unit+0x908]`, `0x7469d8`).
@@ -1702,7 +1699,7 @@ fn server_sounds(
                     PlayExtras {
                         source,
                         latch,
-                        volume_mult: Volume(if own_flat { 0.65 } else { 1.0 }),
+                        own,
                         ..default()
                     },
                 ) {
@@ -5104,5 +5101,40 @@ mod tests {
         assert!(zone(&app).lua_slot_live(), "the drop's own frame");
         app.update();
         assert!(zone(&app).lua_slot_live(), "and the next");
+    }
+}
+
+#[cfg(test)]
+mod own_unit_tests {
+    use super::*;
+
+    /// An object sound pushed on the active mover is our own unit's (`0x746a0e`); a plain sound at it
+    /// is not.
+    #[test]
+    fn the_active_movers_object_sound_has_no_position() {
+        const SPLASH: u32 = 1096;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, own, _) in super::super::OWN_CASES {
+            for (push, heard) in [
+                (ServerSoundKind::ObjectSound, own),
+                (ServerSoundKind::Sound2d, false),
+            ] {
+                let mut world = World::new();
+                let chain = benilla_formats::open_chain(&data).expect("open chain");
+                super::super::deviceless_rig(&mut world, chain);
+                world.init_resource::<ZoneSoundSlots>();
+                world.init_resource::<Messages<ServerSoundMessage>>();
+                let unit = world.spawn(Transform::default()).id();
+                super::super::stand_off(&mut world, unit, case);
+                world.write_message(ServerSoundMessage {
+                    kind: push,
+                    sound_id: SPLASH,
+                    source: Some(unit),
+                });
+                world.run_system_once(server_sounds).unwrap();
+                let got = world.resource::<SoundKits>().opened(SPLASH);
+                assert_eq!(got, heard, "object {heard}, {kind:?} {case:?}");
+            }
+        }
     }
 }
