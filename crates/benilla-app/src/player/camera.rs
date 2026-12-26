@@ -514,18 +514,23 @@ fn model_pivot_height(pivot: &CameraPivot, scale: f32) -> f32 {
 /// default. The collision height is the native display's, so a morphed player keeps the ceiling of
 /// its own body, and a mounted one's rides the mount.
 pub(super) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
-    const UNIT_CAP: f32 = 2.027_777_7;
-    const MARGIN: f32 = 1.0 / 6.0;
-    let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
-    let ceiling = if player || h <= UNIT_CAP {
-        h - MARGIN
-    } else {
-        UNIT_CAP - MARGIN
-    };
+    let ceiling = max_camera_height(collision_height, player);
     if ceiling <= 0.0 {
         CAM_PIVOT_CEIL
     } else {
         ceiling
+    }
+}
+
+/// The greatest height the camera takes over a unit (`0x718080`).
+pub(crate) fn max_camera_height(collision_height: Option<f32>, player: bool) -> f32 {
+    const UNIT_CAP: f32 = 2.027_777_7;
+    const MARGIN: f32 = 1.0 / 6.0;
+    let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
+    if player || h <= UNIT_CAP {
+        h - MARGIN
+    } else {
+        UNIT_CAP - MARGIN
     }
 }
 
@@ -541,10 +546,7 @@ pub(super) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
 }
 
 /// World head height above a unit's feet: the standing preset, or [`CAM_PIVOT_FALLBACK`] with no
-/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`) and a far-sight subject that is
-/// no unit. A camera pivot passes the raw `OBJECT_FIELD_SCALE_X`, as the
-/// reference reads it, not the 2 s-eased render scale only a selection ring uses; the listener
-/// passes the rendered scale.
+/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`), by the rendered scale.
 pub(crate) fn head_height(pivot: Option<&CameraPivot>, scale: f32) -> f32 {
     pivot.map_or(CAM_PIVOT_FALLBACK, |p| model_pivot_height(p, scale))
 }
@@ -772,6 +774,11 @@ pub(crate) struct CameraControl {
     /// (`0x75a1c0`, read by `0x604490`). This camera's yaw follows the mover, so the view turns by
     /// the facing's lag behind it. Written by the seat camera.
     pub(crate) vehicle_chase: Option<VehicleChase>,
+    /// Where a vehicle seat's centre is looked at from, while a seat's camera is held. Written by the
+    /// seat camera.
+    pub(crate) vehicle_head: Option<crate::vehicle::VehicleHead>,
+    /// How much of the way from there to the centre is open.
+    pub(super) clear_centre: crate::vehicle::ClearCentre,
     /// The vehicle the fade last reached, to hand back opaque.
     pub(super) vehicle_faded: Option<Entity>,
     /// The vehicle zoom is on (`0x600590`): a 50 yd default max, its own saved distance.
@@ -813,6 +820,7 @@ impl CameraControl {
     pub(crate) fn at_distance_for_test(distance: f32) -> Self {
         Self {
             distance,
+            target_distance: distance,
             ..default()
         }
     }
@@ -1682,10 +1690,25 @@ pub(super) fn seat_on_subject(
     cam: &mut FlyCam,
     cam_t: &mut Mut<Transform>,
     collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    lens: &benilla_world::collision::CameraLens<'_>,
     follow: &FollowInput,
     dynamics: &DynamicsInput,
 ) {
-    let orbit_pos = view.remote.map_or(feet, |v| v.feet);
+    let mut orbit_pos = view.remote.map_or(feet, |v| v.feet);
+    // A vehicle seat's centre, unless far sight looks elsewhere.
+    match rig.vehicle_head {
+        Some(head) if view.remote.is_none_or(|v| v.entity == head.centre) => {
+            let (height, _) = rig.pivot.probe();
+            let water = dynamics.options.water_collision;
+            orbit_pos = rig
+                .clear_centre
+                .step(head.at, orbit_pos, height, dt, |from, way| {
+                    collide.camera_ray(from, way, water)
+                });
+        }
+        Some(_) => {}
+        None => rig.clear_centre = default(),
+    }
     // The framing height is the channel's, easing to the target over `|Δh| / 1.2` s; a far-sight
     // subject feeds the same channel.
     let live_pivot = rig.pivot.advance(pivot, dt);
@@ -1766,6 +1789,7 @@ pub(super) fn seat_on_subject(
         cam,
         cam_t,
         collide,
+        lens,
         follow,
         dynamics,
     );
@@ -1795,6 +1819,7 @@ pub(super) fn seat_camera(
     cam: &mut FlyCam,
     cam_t: &mut Mut<Transform>,
     collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    lens: &benilla_world::collision::CameraLens<'_>,
     follow: &FollowInput,
     dynamics: &DynamicsInput,
 ) {
@@ -1846,29 +1871,27 @@ pub(super) fn seat_camera(
     } else {
         Quat::from_rotation_y(rig.vehicle_yaw_offset) * cam_fwd
     };
-    let seat = pivot - arm_fwd * rig.distance;
-    let boom = seat - pivot;
-    let boom_len = boom.length().max(1.0e-3);
-    // The camera collides with the WMO camera/LOS faces (DETAIL kept, NOCAMCOLLIDE dropped),
-    // terrain, doodads and GameObjects. Under `cameraWaterCollision` (default on) it also hits the
-    // waterline: the reference ORs the ADT-liquid nibble `0xf0000` into the camera solver's query
-    // word, reaching a two-sided Möller–Trumbore test over the chunk's MCLQ slots with no near
-    // floor. That leg is a ray (the liquid test has no radius), so `cast_camera` traces water as a
-    // ray and solids as a sphere.
-    // An arm with no length traces nothing.
-    let hit = (boom.length() > 1.0e-4)
-        .then(|| collide.cast_camera(pivot, boom, dynamics.options.water_collision))
-        .flatten();
+    // The arm is traced as long as the zoom or, on the way out, what it heads for (`0x605d76`):
+    // terrain, buildings, doodads, GameObjects and, under `cameraWaterCollision` (default on), the
+    // waterline.
+    let full = rig.distance.max(rig.target_distance);
+    let arm = benilla_world::collision::CameraArm {
+        from: pivot,
+        back: -cam_fwd,
+        to_eye: -arm_fwd,
+        length: full,
+        sway: rig.head_bob.offset(),
+    };
+    let cut = collide.camera_arm(&arm, lens, dynamics.options.water_collision);
     // The solver's clip verdict (the reference solver's `0x30000`, OR'd into `[cam+0x90]` by the
     // driver): [`SmartPivot`]'s sixth conjunct, so an unobstructed camera never pivots.
-    rig.clipped = hit.is_some() || rig.overhead;
-    let open = hit.unwrap_or(boom_len);
-    let arm_length = rig.collision_arm.step(open, boom_len, dt);
-    let frac = (arm_length / boom_len).clamp(0.0, 1.0);
-    let seated = pivot + boom * frac;
+    rig.clipped = cut.is_some() || rig.overhead;
+    let open = cut.unwrap_or(full);
+    let arm_length = rig.collision_arm.step(open, rig.distance, dt);
+    let seated = pivot - arm_fwd * arm_length;
     // Clear of a waterline at the eye, unless the arm is in all the way (`0x6061d8`).
     let (seated, moved) = if rig.distance > 0.0 && arm_length > 0.0 {
-        collide.hold_off_water(pivot, seated)
+        collide.hold_off_water(pivot, seated, lens)
     } else {
         (seated, false)
     };
@@ -1900,7 +1923,7 @@ pub(super) fn seat_camera(
         // unarmed); `off` moving while unarmed means something else moved the camera.
         let (elapsed, delay, dur) = rig.follow.probe().unwrap_or((-1.0, -1.0, -1.0));
         eprintln!(
-            "[cam] yaw {:.6} pitch {:.6} dist {:.6} open {:.6} coll {:.6} frac {:.6} \
+            "[cam] yaw {:.6} pitch {:.6} dist {:.6} open {:.6} coll {:.6} \
              pos [{:.6},{:.6},{:.6}] bits [{:08x},{:08x},{:08x}] \
              follow off {:.6} state {:?} word {:06x} arm {:.3}/{:.3}+{:.3}",
             cam.yaw,
@@ -1908,7 +1931,6 @@ pub(super) fn seat_camera(
             rig.distance,
             open,
             arm_length,
-            frac,
             translation.x,
             translation.y,
             translation.z,
@@ -2315,7 +2337,7 @@ mod tests {
     #[test]
     fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
         use avian3d::prelude::PhysicsPlugins;
-        use benilla_world::collision::{MoverTraceExclusions, WorldCollision};
+        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.init_resource::<MoverTraceExclusions>().add_plugins((
@@ -2360,6 +2382,7 @@ mod tests {
                         &mut cam,
                         &mut at,
                         &collide,
+                        &CameraLens::new(None, 16.0 / 9.0, 0.1),
                         &FollowInput {
                             cfg: FollowConfig::default(),
                             face_yaw: 0.0,
@@ -2410,7 +2433,7 @@ mod tests {
     #[test]
     fn the_arm_starts_at_the_pivot_of_every_body() {
         use avian3d::prelude::{Collider, PhysicsPlugins, RigidBody};
-        use benilla_world::collision::{MoverTraceExclusions, WorldCollision};
+        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.init_resource::<MoverTraceExclusions>().add_plugins((
@@ -2478,7 +2501,7 @@ mod tests {
                 0.0,
                 4.0,
                 0.8768,
-                Some(0.65),
+                Some(0.95 - ninth),
             ),
             (
                 "a human's low wall",
@@ -2496,7 +2519,7 @@ mod tests {
                 0.0,
                 4.0,
                 1.8643,
-                Some(0.65),
+                Some(0.95 - ninth),
             ),
             (
                 "a tall one's wall",
@@ -2567,6 +2590,7 @@ mod tests {
                         &mut cam,
                         &mut at,
                         &collide,
+                        &CameraLens::new(None, 16.0 / 9.0, 0.1),
                         &FollowInput {
                             cfg: FollowConfig {
                                 style: FollowStyle::Never,
@@ -2593,7 +2617,7 @@ mod tests {
             let (at, clipped) = app.world_mut().run_system_once(seat).unwrap();
             assert!((at.y - height).abs() < 2e-3, "{name}: {at}");
             if let Some(reach) = reach {
-                assert!((at.z - reach).abs() < 0.02, "{name}: {at}");
+                assert!((at.z - reach).abs() < 2e-3, "{name}: {at}");
                 // A lowered pivot counts as a clip, but not in flight.
                 let under = feet.y == 0.0 && height < pivot && !flying;
                 assert_eq!(clipped, reach < distance || under, "{name}");
