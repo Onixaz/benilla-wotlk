@@ -1354,3 +1354,39 @@ pub(super) fn seat(
         },
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script_calls::raise_step_tests::RaiseRig;
+
+    /// Each pitch stop the executor ran clears the stored target, then reports the angle before
+    /// the next one's (`0x5fb510`).
+    #[test]
+    fn a_pitch_stop_reports_inside_the_update() {
+        let mut rig = RaiseRig::new(&["VEHICLE_ANGLE_UPDATE"], "(select(2, ...))");
+        let me = rig.me;
+        let world = rig.world();
+        let mut cat = benilla_formats::VehicleCatalog::default();
+        cat.vehicles.insert(36, Default::default());
+        world.insert_resource(crate::vehicle::VehicleTables::of_catalog(cat));
+        world.entity_mut(me).insert(crate::vehicle::Vehicle {
+            id: 36,
+            raw_facing: 0.0,
+        });
+        world.insert_resource(crate::vehicle::MoverGlobal(
+            crate::script_calls::raise_step_tests::ME,
+        ));
+        let stops = |world: &mut World| {
+            let mut asked = driven::Asked {
+                angle_reports: vec![0.5, 0.25],
+                ..Default::default()
+            };
+            report_pitch_stops(world, &mut asked);
+        };
+        assert_eq!(
+            rig.frame(stops),
+            ["VEHICLE_ANGLE_UPDATE 0.5 1", "VEHICLE_ANGLE_UPDATE 0.25 1"]
+        );
+    }
+}

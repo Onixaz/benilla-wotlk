@@ -355,7 +355,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // `FollowUnit`'s arm, its lines and its events inside the call (`0x5224c0`).
     if let ScriptCall::Follow(request) = call {
         return with_world(|world| {
-            in_call_step(world, |w| {
+            own_turn(world, |w| {
                 crate::ui_follow::follow_unit(w, request.name, request.exact)
             })
         })
@@ -1432,6 +1432,9 @@ pub(crate) fn in_call_order(
 
 #[cfg(test)]
 mod frame_tests;
+
+#[cfg(test)]
+pub(crate) mod raise_step_tests;
 
 #[cfg(test)]
 mod tests {

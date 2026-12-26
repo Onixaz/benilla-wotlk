@@ -222,7 +222,7 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "target/by_name.rs",
-        "arm_follow",
+        "follow_gate",
         "reads the focus and the names a token resolves through off the model",
     ),
     (
@@ -795,7 +795,19 @@ fn production_fns() -> Vec<(String, String)> {
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
-            let Some(open) = text[at..].find(['{', ';']).map(|o| at + o) else {
+            // The body's brace, or the bodyless item's end, past the signature's own brackets: an
+            // array type (`[f32; 2]`) holds a `;`.
+            let mut depth = 0i32;
+            let open = text[at..].char_indices().find_map(|(i, c)| {
+                match c {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    '{' | ';' if depth == 0 => return Some(at + i),
+                    _ => {}
+                }
+                None
+            });
+            let Some(open) = open else {
                 continue;
             };
             if name.is_empty() || text[open..].starts_with(';') {
@@ -841,12 +853,48 @@ fn code_only(body: &str) -> String {
     out
 }
 
-/// Whether `body` hands the handler queue's fire, or a queue of its own, to a command.
-fn queues_a_raise(body: &str) -> bool {
+/// Whether `body` hands a command one of `raisers`, a change's own raise (`.raise(`), or a handler
+/// queue.
+fn queues_a_raise(body: &str, raisers: &std::collections::BTreeSet<&str>) -> bool {
     body.match_indices(".queue(").any(|(at, _)| {
         let arg = balanced(body, at + ".queue".len(), '(', ')');
-        arg.contains("fire_handler_events") || arg.contains("UiEvents")
+        // The command is itself a raiser, or a closure that calls one.
+        let bare = arg.trim().trim_end_matches(',').rsplit("::").next();
+        arg.contains("UiEvents")
+            || arg.contains(".raise(")
+            || bare.is_some_and(|name| raisers.contains(name))
+            || raisers.iter().any(|r| calls(arg, r))
     })
+}
+
+/// `seed` and every function of `fns` that calls one of them, directly or through another. A call
+/// resolves by name alone where one function bears it; a shared name (`new`, `step`) carries
+/// nothing to its callers.
+fn with_callers<'a>(
+    fns: &'a [(String, String)],
+    seed: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeSet<&'a str> {
+    let mut defined = std::collections::HashMap::<&str, usize>::new();
+    for (name, _) in fns {
+        *defined.entry(name.as_str()).or_default() += 1;
+    }
+    let mut set: std::collections::BTreeSet<&str> = seed.into_iter().collect();
+    loop {
+        let more: Vec<&str> = fns
+            .iter()
+            .filter(|(name, body)| {
+                !set.contains(name.as_str())
+                    && set
+                        .iter()
+                        .any(|r| defined.get(r) == Some(&1) && calls(body, r))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if more.is_empty() {
+            return set;
+        }
+        set.extend(more);
+    }
 }
 
 /// Whether `body` calls the free function `name` (a path or a bare call, never a method).
@@ -858,42 +906,51 @@ fn calls(body: &str, name: &str) -> bool {
     })
 }
 
-/// No scheduled system raises through a command: one that queues the handler queue's fire, or a
-/// queue of its own, on its `Commands` (directly or through a function that does) fires its raises
+/// Whether `text` imports `safe_world::raise` itself, alone or in a list.
+fn imports_the_raise(text: &str) -> bool {
+    text.match_indices("safe_world::").any(|(at, path)| {
+        let rest = &text[at + path.len()..];
+        match rest.strip_prefix('{') {
+            Some(list) => list
+                .split('}')
+                .next()
+                .is_some_and(|l| l.split(',').any(|item| item.trim() == "raise")),
+            None => rest.starts_with("raise;"),
+        }
+    })
+}
+
+/// No scheduled system raises through a command: one that queues a raise, the handler queue's fire
+/// or a queue of its own on its `Commands` (directly or through a function that does) fires its raises
 /// when the schedule next applies commands, after whatever ran in between, where 12340 runs the
 /// listeners inside the raising code (`0x81b530`). A step that raises is exclusive and fires as it
 /// returns; a one-shot it runs applies its commands as it returns, inside the step. Production code
 /// builds no handler queue of its own either: the only handler queue is the `World`'s.
 #[test]
 fn no_scheduled_system_raises_through_a_command() {
-    let fns = production_fns();
-    let mut defined = std::collections::HashMap::<&str, usize>::new();
-    for (name, _) in &fns {
-        *defined.entry(name.as_str()).or_default() += 1;
-    }
-    let mut raising: std::collections::BTreeSet<&str> = fns
-        .iter()
-        .filter(|(_, body)| queues_a_raise(body))
-        .map(|(name, _)| name.as_str())
+    let bare: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(_, text)| imports_the_raise(text))
+        .map(|(path, _)| path.display().to_string())
         .collect();
-    // A call resolves by name alone where one function bears it; a shared name (`new`, `step`)
-    // carries no raise to its callers.
-    loop {
-        let more: Vec<&str> = fns
-            .iter()
-            .filter(|(name, body)| {
-                !raising.contains(name.as_str())
-                    && raising
-                        .iter()
-                        .any(|r| defined.get(r) == Some(&1) && calls(body, r))
-            })
-            .map(|(name, _)| name.as_str())
-            .collect();
-        if more.is_empty() {
-            break;
-        }
-        raising.extend(more);
-    }
+    assert!(
+        bare.is_empty(),
+        "these files import the raise by its bare name, which this census cannot read at a call: import `safe_world` and call `safe_world::raise`:
+{bare:#?}"
+    );
+    let fns = production_fns();
+    // The raises themselves, and what the queued closure may call to reach one.
+    let direct = fns
+        .iter()
+        .filter(|(_, body)| calls(body, "safe_world::raise") || body.contains(".fire_event("))
+        .map(|(name, _)| name.as_str())
+        .chain(["fire_handler_events"]);
+    let raisers = with_callers(&fns, direct);
+    let queuing = fns
+        .iter()
+        .filter(|(_, body)| queues_a_raise(body, &raisers))
+        .map(|(name, _)| name.as_str());
+    let raising = with_callers(&fns, queuing);
     let detached: Vec<String> = production_sources()
         .into_iter()
         .filter(|(_, text)| text.contains("UiEvents::default()"))
