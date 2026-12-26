@@ -16,9 +16,10 @@ use benilla_formats::{AreaSoundCatalog, Chain};
 
 use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_protocol::EntityKind;
 use benilla_world::lighting::GameClock;
 
-use super::kit::{play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
 use super::mixer::{self, StreamingSoundHandle};
 use super::zone_slots::{self, DesiredMusic, ZoneSoundSlots};
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -1644,6 +1645,7 @@ fn server_sounds(
     listener: Res<AudioListener>,
     transforms: Query<&Transform, Without<Camera3d>>,
     movers: Query<(), With<crate::net::ActiveMover>>,
+    net_objects: Query<&crate::net::NetEntity>,
 ) {
     if msgs.is_empty() {
         return;
@@ -1663,30 +1665,21 @@ fn server_sounds(
                 // The server re-pushes to loop a track: the pick keeps a playing kit (`0x4c9a3e`).
                 slots.push_server_music(m.sound_id as i32);
             }
-            ServerSoundKind::Sound2d | ServerSoundKind::ObjectSound => {
-                // An object sound of the active mover is our own (`0x746a0e`-`0x746a6d`).
-                let own = m.kind == ServerSoundKind::ObjectSound
-                    && m.source.is_some_and(|e| movers.contains(e));
+            ServerSoundKind::Sound2d | ServerSoundKind::ObjectSound { .. } => {
                 // At the source entity when it is streamed to us; otherwise flat.
                 let pos = m
                     .source
                     .and_then(|e| transforms.get(e).ok())
                     .map(|t| t.translation);
+                let mover = m.source.is_some_and(|e| movers.contains(e));
+                let unit = m
+                    .source
+                    .and_then(|e| net_objects.get(e).ok())
+                    .is_some_and(|n| matches!(n.kind, EntityKind::Player | EntityKind::Unit));
                 // A unit's object sound first stops its bark (`[unit+0x908]`, `0x7469d8`).
-                if let (ServerSoundKind::ObjectSound, Some(unit)) = (m.kind, m.source) {
+                if let (ServerSoundKind::ObjectSound { .. }, Some(unit)) = (m.kind, m.source) {
                     super::kit::stop_voice(&mut out, unit);
                 }
-                // An object sound registers on its unit (the reference's `AISOUNDDESC` pool), so
-                // the vocal gates keep the creature's grunts off a scripted voice line.
-                let source = match m.kind {
-                    ServerSoundKind::ObjectSound => m.source,
-                    _ => None,
-                };
-                let latch = if source.is_some() {
-                    Latch::ObjectSound
-                } else {
-                    Latch::None
-                };
                 if let Err(e) = play_kit_ext(
                     &mut kits,
                     &assets,
@@ -1696,17 +1689,38 @@ fn server_sounds(
                     KitRef::Id(m.sound_id),
                     pos,
                     SoundCategory::Sfx,
-                    PlayExtras {
-                        source,
-                        latch,
-                        own,
-                        ..default()
-                    },
+                    server_sound_extras(m, mover, unit),
                 ) {
                     warn!("server sound {}: {e:#}", m.sound_id);
                 }
             }
         }
+    }
+}
+
+/// How a pushed sound plays, from whether its source is the active mover and a unit. An object sound
+/// of the active mover is our own (`0x746a0e`-`0x746a6d`). A unit's pushed one follows it
+/// (`0x746ab3`); another object's stays where it starts (`0x5268d3`).
+fn server_sound_extras(m: &ServerSoundMessage, mover: bool, unit: bool) -> PlayExtras {
+    let object = matches!(m.kind, ServerSoundKind::ObjectSound { .. });
+    // An object sound registers on its unit (the reference's `AISOUNDDESC` pool), so the vocal
+    // gates keep the creature's grunts off a scripted voice line.
+    let source = m.source.filter(|_| object);
+    let follow = match (m.kind, source) {
+        (ServerSoundKind::ObjectSound { pushed: true }, Some(e)) if unit => Follow::Object(e),
+        (ServerSoundKind::ObjectSound { pushed: true }, _) => Follow::Stay,
+        _ => Follow::default(),
+    };
+    PlayExtras {
+        source,
+        latch: if source.is_some() {
+            Latch::ObjectSound
+        } else {
+            Latch::None
+        },
+        own: object && mover,
+        follow,
+        ..default()
     }
 }
 
@@ -2032,13 +2046,15 @@ pub(crate) fn test_end_music(
 mod tests {
     use super::{
         active_screen_effect_id, apply_cinematic_shot, begin_bed_open, first_unplayable, open_bed,
-        poll_bed_open, reap_stopped_bed, screen_effect_sound_ids, slot_holds, start_bed,
-        stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT,
+        poll_bed_open, reap_stopped_bed, screen_effect_sound_ids, server_sound_extras, slot_holds,
+        start_bed, stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT,
         SCREEN_EFFECT_GHOST, SCREEN_EFFECT_INVIS_VISION,
     };
-    use crate::sound::kit::SoundKits;
+    use crate::net::{ServerSoundKind, ServerSoundMessage};
+    use crate::sound::kit::{placement, SoundKits};
     use crate::sound::mixer;
     use crate::sound::zone_slots::{DesiredMusic, ZoneSoundSlots};
+    use bevy::prelude::{Vec3, World};
     use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
     use kira::sound::{FromFileError, PlaybackState};
     use std::sync::{mpsc, Arc, Mutex};
@@ -5102,6 +5118,31 @@ mod tests {
         app.update();
         assert!(zone(&app).lua_slot_live(), "and the next");
     }
+
+    /// A unit's pushed object sound follows it (`0x746ab3`), flat on our own it does not
+    /// (`0x746a30`), and another object's stays where it starts, looping or not (`0x5268d3`).
+    /// The client's own object sounds are not pushed ones.
+    #[test]
+    fn a_pushed_object_sound_follows_only_a_unit() {
+        let source = World::new().spawn_empty().id();
+        let play = |pushed, own, unit, looping| {
+            let m = ServerSoundMessage {
+                kind: ServerSoundKind::ObjectSound { pushed },
+                sound_id: 1,
+                source: Some(source),
+            };
+            let extras = server_sound_extras(&m, own, unit);
+            let (pos, _) = placement(extras.own, true, Some(Vec3::X));
+            let follow = extras.follow;
+            (pos, follow.attach(pos, extras.source, looping, None))
+        };
+        let at = Some(Vec3::X);
+        assert_eq!(play(true, false, true, false), (at, Some(source)));
+        assert_eq!(play(true, true, true, false), (None, None));
+        assert_eq!(play(true, false, false, false), (at, None));
+        assert_eq!(play(true, false, false, true), (at, None));
+        assert_eq!(play(false, false, true, false), (at, None));
+    }
 }
 
 #[cfg(test)]
@@ -5116,7 +5157,7 @@ mod own_unit_tests {
         let data = benilla_formats::wow_data_or_skip!();
         for (kind, case, own, _) in super::super::OWN_CASES {
             for (push, heard) in [
-                (ServerSoundKind::ObjectSound, own),
+                (ServerSoundKind::ObjectSound { pushed: true }, own),
                 (ServerSoundKind::Sound2d, false),
             ] {
                 let mut world = World::new();

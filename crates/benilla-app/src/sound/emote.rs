@@ -16,7 +16,8 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    play_kit_ext, stop_older_emote_voices, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
+    play_kit_ext, stop_older_emote_voices, Follow, KitRef, Latch, PlayExtras, SoundCategory,
+    SoundKits,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -152,6 +153,8 @@ pub(super) struct EmoteVoice {
     pub(super) check_cvars: bool,
     /// The active player or the active mover.
     pub(super) own: bool,
+    /// The unit object the voice is attached to (`0x746fe1`).
+    pub(super) follows: Option<Entity>,
 }
 
 /// A player at health below 1 plays nothing, on both paths (`0x746d80`).
@@ -159,6 +162,19 @@ fn dead_player(store: Option<&ObjectStore>) -> bool {
     store.is_some_and(|s| {
         s.0.object_type() == Some(ObjectType::Player) && s.0.unit_health() == Some(0)
     })
+}
+
+/// How a voice plays: a positioned one follows its unit (`0x746fe1`), your own flat one nothing
+/// (`0x746fd0`).
+fn voice_extras(voice: &EmoteVoice) -> PlayExtras {
+    PlayExtras {
+        variant: usize::try_from(voice.file_index).ok(),
+        source: Some(voice.unit),
+        latch: Latch::EmoteVoice,
+        own: voice.own,
+        follow: voice.follows.map_or_else(Follow::default, Follow::Object),
+        ..PlayExtras::default()
+    }
 }
 
 /// Play a voice, then stop the unit's previous emote voice (`[unit+0x934]`); a play that opens no
@@ -179,9 +195,8 @@ pub(super) fn play_emote_voice(
         kit,
         unit,
         at,
-        file_index,
         check_cvars,
-        own,
+        ..
     } = voice;
     if dead_player(store) {
         return Ok(false);
@@ -191,14 +206,10 @@ pub(super) fn play_emote_voice(
         return Ok(false);
     }
     let extras = PlayExtras {
-        variant: usize::try_from(file_index).ok(),
-        source: Some(unit),
-        latch: Latch::EmoteVoice,
-        own,
         voice_filter: (kit != UNFILTERED_EMOTE_KIT)
             .then(|| super::kit::voice_filter(out, store))
             .flatten(),
-        ..PlayExtras::default()
+        ..voice_extras(&voice)
     };
     let opened = play_kit_ext(
         kits,
@@ -304,6 +315,7 @@ fn emote_sounds(
             file_index,
             check_cvars: false,
             own: owners.contains(unit),
+            follows: Some(unit),
         };
         if let Err(e) = play_emote_voice(
             &mut kits,
@@ -429,6 +441,31 @@ mod tests {
         assert!(!occupies_emote_slot(None, Latch::EmoteVoice, a));
     }
 
+    /// A text or `$CSD` voice follows its unit (`0x746fe1`); your own, flat, follows nothing
+    /// (`0x746fd0`), and positioned (the CVar at 0) follows as any other.
+    #[test]
+    fn an_emote_voice_follows_its_unit_unless_flat() {
+        use super::super::kit::placement;
+        let unit = World::new().spawn_empty().id();
+        let attached = |own, listener_at_character| {
+            let voice = EmoteVoice {
+                kit: 1,
+                unit,
+                at: Vec3::Y,
+                file_index: -1,
+                check_cvars: false,
+                own,
+                follows: Some(unit),
+            };
+            let extras = voice_extras(&voice);
+            let (pos, _) = placement(extras.own, listener_at_character, Some(voice.at));
+            extras.follow.attach(pos, extras.source, false, None)
+        };
+        assert_eq!(attached(false, true), Some(unit));
+        assert_eq!(attached(true, true), None);
+        assert_eq!(attached(true, false), Some(unit));
+    }
+
     /// The voice hands its owner on to the play: your own has no position (`0x746fa2`).
     #[test]
     fn your_own_emote_voice_has_no_position() {
@@ -457,6 +494,7 @@ mod tests {
                     file_index: -1,
                     check_cvars: false,
                     own,
+                    follows: Some(unit),
                 };
                 play_emote_voice(
                     &mut kits,

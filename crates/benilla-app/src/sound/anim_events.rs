@@ -21,8 +21,10 @@ use bevy::prelude::*;
 use crate::creature_anim::{
     held_strike_sound, AnimSoundEvent, CastHold, EffectSound, SpellVisuals,
 };
-use crate::net::{ActiveMover, ObjectStore};
+use crate::entities::mount::MountBody;
+use crate::net::{ActiveMover, NetEntity, ObjectStore};
 use benilla_assets::WorldAssets;
+use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 
 use super::emitter_pool::AmbientEmitterPool;
@@ -50,6 +52,19 @@ type DoodadKeys = Or<(
     With<benilla_world::doodad_anim::DoodadAnimHost>,
     With<crate::transport::Transport>,
 )>;
+
+/// The unit object a `$CSD` voice from `entity` is attached to: a mount model is none, so its
+/// rider's (its own `Transform` is local to the rider); a GameObject's or doodad's model has none.
+fn voice_unit(entity: Entity, bodies: &Bodies) -> Option<Entity> {
+    let (net, mount) = bodies.get(entity).ok()?;
+    if let Some(mount) = mount {
+        return Some(mount.host);
+    }
+    matches!(net.kind, EntityKind::Player | EntityKind::Unit).then_some(entity)
+}
+
+/// What [`voice_unit`] reads of a key's model.
+type Bodies<'w, 's> = Query<'w, 's, (&'static NetEntity, Option<&'static MountBody>)>;
 
 /// How a `$SND`/`$DSO` key's kit plays, `None` where its dispatcher skips the key. A model's own
 /// sits at `pos`, at full volume. An attached effect's `$SND` plays at its target unit (`0x6f7b69`)
@@ -104,7 +119,7 @@ pub(super) fn route_anim_events(
     mut go_lane: super::gameobject::GoDisplayLane,
     // The attachment read `$CSD` needs.
     attach: crate::entities::AttachPoints,
-    owners: VoiceOwners,
+    (owners, bodies): (VoiceOwners, Bodies),
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     emotes: Option<Res<EmoteSounds>>,
@@ -210,6 +225,7 @@ pub(super) fn route_anim_events(
                     file_index: -1,
                     check_cvars: true,
                     own: owners.contains(ev.entity),
+                    follows: voice_unit(ev.entity, &bodies),
                 };
                 if let Err(e) = play_emote_voice(
                     &mut kits, &assets, &mut out, &config, listener, voice, store,
@@ -417,5 +433,30 @@ mod tests {
             assert!(loops(fx.force_loop, fx.once, 0x200));
         }
         assert!(plain(b"$SND", false, true).is_none());
+    }
+
+    /// The object a `$CSD` voice is attached to: the unit, a mount model's rider, and none for a
+    /// model that is no unit.
+    #[test]
+    fn a_csd_voice_follows_the_unit_object() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let model = |kind| NetEntity {
+            kind,
+            display_id: None,
+            scale: 1.0,
+        };
+        let rider = world.spawn(model(EntityKind::Player)).id();
+        let mount = world
+            .spawn((model(EntityKind::Unit), MountBody { host: rider }))
+            .id();
+        let go = world.spawn(model(EntityKind::GameObject)).id();
+        let doodad = world.spawn_empty().id();
+        let followed = world
+            .run_system_once(move |bodies: Bodies| {
+                [rider, mount, go, doodad].map(|e| voice_unit(e, &bodies))
+            })
+            .expect("the read");
+        assert_eq!(followed, [Some(rider), Some(rider), None, None]);
     }
 }

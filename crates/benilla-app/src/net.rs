@@ -3125,7 +3125,10 @@ pub(crate) struct ServerSoundMessage {
 pub(crate) enum ServerSoundKind {
     Sound2d,
     Music,
-    ObjectSound,
+    /// A sound on an object; `pushed` is the server's `SMSG_PLAY_OBJECT_SOUND` itself.
+    ObjectSound {
+        pushed: bool,
+    },
 }
 
 /// `SMSG_TEXT_EMOTE` or `SMSG_EMOTE`; an unstreamed performer is dropped (voice needs its race
