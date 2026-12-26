@@ -99,7 +99,7 @@ fn draw_fishing_lines(
     }
 }
 
-/// Registers the line drawer after transform propagation.
+/// Registers the line drawer after the scene's animate.
 pub(crate) struct FishingLinePlugin;
 
 impl Plugin for FishingLinePlugin {

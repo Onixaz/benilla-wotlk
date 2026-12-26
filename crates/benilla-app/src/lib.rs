@@ -46,6 +46,8 @@ mod auto_combat;
 mod bindings;
 mod blob_shadow;
 mod bowstring;
+#[cfg(test)]
+mod camera_characterization_tests;
 mod camera_shake;
 #[cfg(feature = "dev")]
 mod capture;
@@ -68,12 +70,15 @@ mod debug_panel;
 /// The dev/player seam: the instrument groups and the boundary rule. Always compiled; what it holds
 /// is not.
 mod dev;
+#[cfg(test)]
+mod drawn_frame;
 mod entities;
 mod facet_objects;
 mod far_sight;
 mod fishing_line;
 mod footfall;
 mod footprints;
+mod footstep_spray;
 mod fps_limit;
 mod game_loop;
 mod game_plugins;
@@ -94,7 +99,6 @@ mod names;
 mod net;
 mod npc_text;
 mod occlusion;
-mod pass_now;
 mod pending_item_ops;
 /// Ships in part (the FPS journal and the clocks it reads); the rest is `dev`.
 mod perf;
@@ -344,10 +348,6 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     let mut app = App::new();
     // The panel footer and the build banner read the stamp back.
     app.insert_resource(build);
-    // Static-scene transform tracking pinned on: the default threshold re-decides every frame with
-    // two full scans of the rows the tracking exists to skip, and this scene is static-heavy. It
-    // costs more only when most rows move in one frame (a load burst into a near-empty world).
-    app.insert_resource(bevy::transform::systems::StaticTransformOptimizations::enabled());
     // Update runs single-threaded: most per-frame Update systems are non-Send (mlua's `UiScript`,
     // kira's audio handles) and serialize through the multi-threaded executor anyway, so its
     // dispatch is pure overhead (measured faster, tails flat). `WOW_MT_UPDATE=1` restores it.
@@ -357,7 +357,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         });
     }
     // PostUpdate stays multi-threaded by default: in dense cities (e.g. Dalaran, ~13k entities)
-    // parallel transform/visibility/rig propagation cuts PostUpdate from ~2.75 ms to ~2.25 ms.
+    // its parallel passes cut PostUpdate from ~2.75 ms to ~2.25 ms.
     // `WOW_ST_POSTUPDATE=1` forces single-threaded PostUpdate for diagnostics.
     if std::env::var_os("WOW_ST_POSTUPDATE").is_some() {
         app.edit_schedule(PostUpdate, |s| {

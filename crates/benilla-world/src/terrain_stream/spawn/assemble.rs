@@ -90,8 +90,9 @@ pub fn spawn_model_entities(
     // An interior M2 prop's probe slot, carried in `MeshTag` on every batch, cards included.
     interior_slot: Option<u16>,
     // The placement's draw-set gate, shared with its emitters, ribbons, lights and anim host: a
-    // meshless prop's only verdict. `None` on the entity-hosted lane, as a mover has no baked
-    // world point to measure from; the mesh lane then builds a bare sphere from `radius`.
+    // meshless prop's only verdict. On the entity-hosted lane it names the groups that list the
+    // prop, or is `None`, as a mover has no baked world point to measure from; the mesh lane then
+    // builds a bare sphere from `radius`.
     fade: Option<&crate::particles::EmitterFade>,
     radius: f32,
     local_center: Vec3,
@@ -158,14 +159,21 @@ pub fn spawn_model_entities(
     let rig_root = host.as_ref().map(|h| h.root);
     // The root whose player arms the loader-idle chain, which the sequence-keyed consumers read.
     let arm = host.as_ref().and_then(|h| h.seq.map(|_| h.root));
+    // Under def flag `0x800` nothing but the class of its chunk's cull cuts a doodad (`0x7999bc`),
+    // so all of it rides a root that cull judges: the static lanes and the stored cards cut by
+    // the doodad's own distance.
+    let classed = fade.no_fade && m2.is_some();
     // An emitter-, ribbon- or light-bearing placement with no anim host still gets a root the
     // scene culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects
     // tick and its lights link only while it is on the list.
     let synthetic_root = (host.is_none()
         && !dormant
-        && !entity_hosted
+        && (!entity_hosted || fade.instance.is_some())
         && m2.is_some_and(|(m, _)| {
-            !m.emitters.is_empty() || !m.ribbons.is_empty() || m.lights.iter().any(|l| l.spawns())
+            classed
+                || !m.emitters.is_empty()
+                || !m.ribbons.is_empty()
+                || m.lights.iter().any(|l| l.spawns())
         }))
     .then(|| {
         commands
@@ -179,7 +187,8 @@ pub fn spawn_model_entities(
     if let Some(root) = synthetic_root {
         out.push(root);
     }
-    let mut skinned_meshes: Vec<Entity> = Vec::new();
+    // The batches the host's verdict draws, a not-yet-skinned part's too.
+    let mut judged: Vec<Entity> = Vec::new();
     // The parts with a `SkinnedTwin`, which the lazy rig's wake promotes to skinned.
     let mut lazy_parts: Vec<Entity> = Vec::new();
     // Every `continue` below leaves its batch's `None` in place.
@@ -301,6 +310,7 @@ pub fn spawn_model_entities(
         // One classification for the census tally and the diverts, so the two cannot drift.
         let class = crate::static_merge::BatchClass {
             excluded: animated
+                || classed
                 || sub.billboard.is_some()
                 || sub.alpha_anim.is_some()
                 || seq_owner.is_some()
@@ -383,7 +393,6 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
-                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -429,7 +438,6 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
-                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -625,7 +633,7 @@ pub fn spawn_model_entities(
             }
             let entity = part_entity.id();
             lazy_parts.push(entity);
-            skinned_meshes.push(entity);
+            judged.push(entity);
             (entity, local_center)
         } else if let Some(info) = &sub.billboard {
             // An animated doodad's card follows its billboard bone's anchor; a static one keeps
@@ -642,6 +650,7 @@ pub fn spawn_model_entities(
             let storable = crate::card_store::enabled()
                 && card.follows().is_none()
                 && !entity_hosted
+                && !classed
                 && sub.alpha_anim.is_none()
                 && crate::model_fade::fade_band(fade.size).is_some();
             if storable {
@@ -667,7 +676,7 @@ pub fn spawn_model_entities(
                         size: fade.size,
                         local_center: Vec3::ZERO,
                         sphere: Some((fade.center, fade.radius)),
-                        no_fade: fade.no_fade,
+                        no_fade: false,
                         cutout,
                         blend,
                         always_transparent: sub.geometry.always_transparent,
@@ -749,12 +758,14 @@ pub fn spawn_model_entities(
                 commands
                     .entity(entity)
                     .insert(crate::rig_palette::RigPart(root));
-                // The draw gate's list is about visibility, so a not-yet-skinned part counts.
-                skinned_meshes.push(entity);
+                judged.push(entity);
             }
             (entity, local_center)
         };
         by_batch[batch_idx] = Some(entity);
+        if classed && !judged.contains(&entity) {
+            judged.push(entity);
+        }
         // Says the payload is a probe slot, so the exterior-payload writer passes it by; cards too,
         // as `entity_shade` reaches a card by walking up from its owner.
         if probe_slot.is_some() {
@@ -765,9 +776,12 @@ pub fn spawn_model_entities(
         // On the entity-hosted lane the batch is lit by its own doodad def, not its host; set
         // here as only this site reaches every batch, cards included.
         if entity_hosted {
-            commands
-                .entity(entity)
-                .insert(crate::entity_shade::DoodadDefLit);
+            let mut batch = commands.entity(entity);
+            batch.insert(crate::entity_shade::DoodadDefLit);
+            // Drawn with the groups that list the prop (`0x7bf7e4`).
+            if let Some(room) = fade.room_tag() {
+                batch.insert(room);
+            }
         }
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
@@ -849,7 +863,7 @@ pub fn spawn_model_entities(
             }
         }
         commands.entity(h.root).insert(DoodadAnimHost {
-            meshes: skinned_meshes,
+            meshes: std::mem::take(&mut judged),
             // The caller's gate itself, not a second construction of it.
             fade: fade.clone(),
             clip: h.clip,
@@ -866,17 +880,21 @@ pub fn spawn_model_entities(
             parked_at: now,
             fade_out: None,
         });
-        // On a mover `fade` is host-relative (`transform` is the prop's local placement), so the
-        // gate re-places the model-space sphere through the root each frame. Tested against the
-        // host-relative point, a transport's wheel parks with world rows frozen where the boat was.
+        // A prop its GameObject's groups list is visited by their culls, on a sphere placed through
+        // the root. On any other mover `fade` is host-relative (`transform` is the prop's local
+        // placement), so the gate re-places the model-space sphere through the root each frame.
+        // Tested against the host-relative point, a transport's wheel parks with world rows frozen
+        // where the boat was.
         if entity_hosted {
             let scale = transform.scale.max_element();
-            commands
-                .entity(h.root)
-                .insert(crate::doodad_anim::MoverGate {
-                    center: local_center,
-                    radius: if scale > 0.0 { radius / scale } else { radius },
-                });
+            let center = local_center;
+            let radius = if scale > 0.0 { radius / scale } else { radius };
+            let mut root = commands.entity(h.root);
+            if fade.instance.is_some() {
+                root.insert(crate::doodad_anim::ObjectProp { center, radius });
+            } else {
+                root.insert(crate::doodad_anim::MoverGate { center, radius });
+            }
         }
         // The lazy rig, only with skinnable parts: an emitter-only host never takes a slot.
         if !lazy_parts.is_empty() {
@@ -892,8 +910,17 @@ pub fn spawn_model_entities(
     });
     let placement_host = placement_host.or_else(|| {
         let root = synthetic_root?;
+        if entity_hosted {
+            let scale = transform.scale.max_element();
+            commands
+                .entity(root)
+                .insert(crate::doodad_anim::ObjectProp {
+                    center: local_center,
+                    radius: if scale > 0.0 { radius / scale } else { radius },
+                });
+        }
         commands.entity(root).insert(DoodadAnimHost {
-            meshes: Vec::new(),
+            meshes: judged,
             fade: fade.clone(),
             clip: None,
             armed_at: 0.0,
@@ -1044,5 +1071,125 @@ mod tests {
             shared_geometry(&[None, Some(0), Some(0), None]),
             vec![false, true, true, false]
         );
+    }
+
+    /// Spawns a one-batch map doodad with no animation, under def flag `0x800` or not, and answers
+    /// its batches with what its host judges.
+    fn spawned(no_fade: bool, dormant: bool) -> (SpawnedModel, World) {
+        spawned_in(World::new(), no_fade, dormant, None)
+    }
+
+    /// [`spawned`] in `world`, or as the glow card of an object's prop that `hosted`'s groups list,
+    /// following its anchor.
+    fn spawned_in(
+        mut world: World,
+        no_fade: bool,
+        dormant: bool,
+        hosted: Option<(crate::wmo_portal::WmoGroupVis, Entity)>,
+    ) -> (SpawnedModel, World) {
+        use bevy::ecs::system::RunSystemOnce;
+        world.init_resource::<Assets<WowModelMaterial>>();
+        let mut model = crate::particles::animate_list_tests::recursion_model(Vec::new());
+        model.submeshes = vec![crate::model_forms::tests::sub(3)];
+        if hosted.is_some() {
+            model.submeshes[0].billboard = Some(benilla_assets::BillboardInfo {
+                pivot: Vec3::ZERO,
+                bone: 0,
+                kind: benilla_formats::BillboardKind::Spherical,
+                scale_anim: None,
+                seq_translations: Vec::new(),
+            });
+        }
+        let spawned = world
+            .run_system_once(
+                move |mut commands: Commands, mut materials: ResMut<Assets<WowModelMaterial>>| {
+                    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+                    let light = Buffer::from(device.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: 16,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }));
+                    let mut gx = crate::static_gx::StaticGx::default();
+                    let mut fade = crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO);
+                    fade.no_fade = no_fade;
+                    fade.room = hosted.as_ref().map(|(room, _)| room.clone());
+                    let on_map = hosted.is_none();
+                    spawn_model_entities(
+                        &mut commands,
+                        &mut MaterialCache::default(),
+                        &mut materials,
+                        &light,
+                        &model.submeshes,
+                        crate::model_forms::FormSlices {
+                            stat: &[(Handle::default(), None)],
+                            skin: None,
+                            billboard: None,
+                        },
+                        Transform::IDENTITY,
+                        &crate::static_gx::testkit::object(7),
+                        ShadeSel::Matte,
+                        None,
+                        Some(&fade),
+                        1.0,
+                        Vec3::ZERO,
+                        None,
+                        Some((&model, 0.0)),
+                        &mut Default::default(),
+                        &mut Default::default(),
+                        &mut Default::default(),
+                        !on_map,
+                        hosted.as_ref().map(|&(_, anchor)| anchor),
+                        None,
+                        on_map.then_some((
+                            &mut gx,
+                            crate::static_gx::GxSite::Doodad { owner: (0, 0) },
+                        )),
+                        if dormant {
+                            SpawnMode::DivertOnly
+                        } else {
+                            SpawnMode::Full
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        (spawned, world)
+    }
+
+    /// Def flag `0x800` leaves the cut to the class of the chunk's cull (`0x7999bc`), so the
+    /// doodad's batches ride a host that cull judges, not a lane that cuts by its own distance.
+    #[test]
+    fn an_unanimated_no_feather_doodad_rides_a_host_its_chunks_cull_judges() {
+        let (bare, _) = spawned(false, false);
+        assert!(bare.host.is_none() && bare.by_batch == [None], "baked");
+        let (classed, world) = spawned(true, false);
+        let batch = classed.by_batch[0].expect("an entity");
+        let host = world
+            .get::<DoodadAnimHost>(classed.host.expect("a host").root)
+            .unwrap();
+        assert_eq!(host.batches(), [batch]);
+        assert!(host.fade.no_fade);
+        let (asleep, _) = spawned(true, true);
+        assert!(asleep.host.is_none() && asleep.by_batch == [None]);
+        assert_eq!(asleep.entity_batches, [true], "left for its wake");
+    }
+
+    /// Every batch of an object's prop is drawn with the groups that list it (`0x7bf7e4`), a glow
+    /// card that follows its anchor among them.
+    #[test]
+    fn a_glow_card_is_drawn_with_its_props_groups() {
+        let mut world = World::new();
+        let instance = world.spawn_empty().id();
+        let anchor = world.spawn(Transform::IDENTITY).id();
+        let room = crate::wmo_portal::WmoGroupVis {
+            instance,
+            groups: [3].into(),
+        };
+        let (prop, world) = spawned_in(world, false, false, Some((room, anchor)));
+        let card = prop.by_batch[0].expect("an entity");
+        assert!(world.get::<BillboardCard>(card).is_some());
+        let tag = world.get::<crate::wmo_portal::WmoGroupVis>(card).unwrap();
+        assert_eq!((tag.instance, &*tag.groups), (instance, &[3][..]));
     }
 }

@@ -16,6 +16,7 @@ use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::CameraControl;
 use crate::ui_script::PointerOverUi;
 use benilla_world::billboard::BillboardCard;
+use benilla_world::camera_step::{pick_camera, WorldViewRect};
 use benilla_world::collision::PickOccluder;
 use benilla_world::interact::{
     ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickMesh,
@@ -33,8 +34,9 @@ use super::{Hovered, HoveredObject, PickOcclusion};
 /// traces GameObject hulls ([`super::ObjectGround`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_pick_occlusion(
-    camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
+    camera: Query<(&Camera, &Projection, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
+    view: Res<WorldViewRect>,
     spatial: avian3d::prelude::SpatialQuery,
     occluders: Query<(), With<PickOccluder>>,
     doodads: DoodadOccluders,
@@ -45,14 +47,19 @@ pub(super) fn update_pick_occlusion(
     mut occlusion: ResMut<PickOcclusion>,
 ) {
     *occlusion = PickOcclusion::default();
-    let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
+    let (Ok((camera, lens, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
+    let Some(rect) = view.on(camera) else {
+        return;
+    };
+    // The lens set again for the pick (`0x5fe880` at `0x4f9e76`), to the world frame's rect.
+    let camera = &pick_camera(camera, lens, &rect);
     // The probe's aim for a cursorless window, stepped and published here, where the frame first
     // aims: the object pick reads the same point, so both cast one ray.
     let probe_aim = super::hover_probe::armed()
         .then(|| {
-            super::hover_probe::aim_frame(camera, cam_tf, window, |e| {
+            super::hover_probe::aim_frame((camera, cam_tf, &rect), window, |e| {
                 transforms.get(e).ok().copied()
             })
         })
@@ -60,8 +67,8 @@ pub(super) fn update_pick_occlusion(
     let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;
     };
-    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
-        return;
+    let Some(ray) = rect.ray(camera, cam_tf, cursor) else {
+        return; // off the world's rect (`0x4f9ec8`)
     };
     let wants_location = targeting.is_some_and(|t| {
         t.spell_for(crate::spell::targeting::TargetingWants::Location)
@@ -720,7 +727,7 @@ impl HitUnits<'_, '_> {
                     continue;
                 };
                 let sk = posed_parts(kids, &self.parts, &self.shown, is_self);
-                // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
+                // The skinning matrices of one skeleton's parts, as of last frame's pose.
                 // A model whose every skinned batch is at alpha 0 stays in the list with none: its
                 // billboard batches may still be drawn (a dead ghost's hood, `Ghost.m2`).
                 let palette = match sk.first() {
@@ -1027,8 +1034,9 @@ enum Pick {
 /// Inert while mouse-looking or over the UI.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_hover(
-    camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
+    camera: Query<(&Camera, &Projection, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
+    world_rect: Res<WorldViewRect>,
     // The world frame's relative-mode bit the track tests first (`0x4f8196`).
     relative: Res<super::WorldFrameRelative>,
     pointer_over_ui: Res<PointerOverUi>,
@@ -1137,13 +1145,20 @@ pub(super) fn update_hover(
         *last_pick = None;
         return;
     }
-    let Some(((camera, cam_tf), window)) = view else {
+    let Some(((camera, lens, cam_tf), window)) = view else {
         return;
     };
+    let Some(rect) = world_rect.on(camera) else {
+        return;
+    };
+    // The lens set again for the pick (`0x5fe880` at `0x4f9e76`), to the world frame's rect.
+    let camera = &pick_camera(camera, lens, &rect);
     let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;
     };
-    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
+    let Some(ray) = rect.ray(camera, cam_tf, cursor) else {
+        // Off the world's rect (`0x4f9ec8`): no hit, and none held.
+        *last_pick = None;
         return;
     };
     let (origin, dir) = (ray.origin, *ray.direction);
@@ -1266,7 +1281,7 @@ pub(super) fn update_hover(
                 let part = *parts.first()?;
                 let (_, gt, vis, ..) = objects.parts.get(part).ok()?;
                 let world = gt.translation();
-                let screen = camera.world_to_viewport(cam_tf, world).ok();
+                let screen = rect.project(camera, cam_tf, world);
                 Some(format!(
                     "{net:?}{} → {}",
                     if vis.get() { "" } else { " (unseen)" },
@@ -1782,6 +1797,7 @@ mod tests {
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
         world.insert_resource(crate::net::SelfGuid(Some(1)));
+        world.init_resource::<WorldViewRect>();
         world.init_resource::<crate::spell::PicksSelf>();
         world.init_resource::<crate::spell::CorpsePick>();
         world.init_resource::<crate::spell::targeting::UnitPick>();
@@ -1794,6 +1810,11 @@ mod tests {
         });
         world.spawn((
             camera,
+            Projection::from(PerspectiveProjection {
+                fov: 1.0,
+                ..default()
+            }),
+            Transform::from_xyz(0.0, 0.0, 10.0),
             GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 10.0)),
             WorldCamera,
         ));
@@ -1811,9 +1832,11 @@ mod tests {
 
         let mut app = App::new();
         app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .init_resource::<Time>()
             .init_resource::<Time<bevy::time::Real>>()
             .init_resource::<benilla_world::lighting::PropProbes>();
         benilla_world::rig_palette::plugin(&mut app);
+        benilla_world::rig_anim::plugin(&mut app);
         pick_world_in(app.world_mut());
         let world = app.world_mut();
         world.insert_resource(fx::factions());
@@ -1898,10 +1921,7 @@ mod tests {
 
         // The seat the rig hangs from, apart from the unit's own frame.
         let anchor = world
-            .spawn((
-                Transform::default(),
-                GlobalTransform::from_translation(seat),
-            ))
+            .spawn((Transform::from_translation(seat), Visibility::default()))
             .id();
         let unit = world
             .spawn((
@@ -1919,17 +1939,9 @@ mod tests {
                 benilla_world::rig_anim::RigPose::new(anchor, &skeleton),
             ))
             .id();
-        let joints = {
-            let mut commands = world.commands();
-            benilla_world::rig_palette::spawn_joints(&mut commands, anchor, unit, &skeleton)
-        };
-        world.flush();
-        world
-            .entity_mut(joints[0])
-            .insert(GlobalTransform::from_translation(seat));
-        let skin = benilla_world::rig_palette::RigSkin::allocate(
+        let skin = benilla_world::rig_palette::RigSkin::allocate_bones(
             &mut world.resource_mut::<benilla_world::rig_palette::RigPalettes>(),
-            joints,
+            1,
             ibp,
         )
         .expect("a fresh palette has room");
@@ -1940,7 +1952,7 @@ mod tests {
             benilla_world::rig_palette::RigPart(unit),
             Visibility::Inherited,
         ));
-        // The palette is written from the joints' globals, as each frame's compose leaves them.
+        // The frame's animate writes the palette.
         app.update();
         unit
     }

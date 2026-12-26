@@ -162,9 +162,14 @@ fn dead_player(store: Option<&ObjectStore>) -> bool {
     })
 }
 
-/// Where an emote voice sounds and its volume scale: your own with the listener on the character
-/// plays flat at 0.65 (`0x746f66`, `0x746fa2`-`0x746fc6`), every other at the unit at full scale.
-fn voice_placement(own: bool, listener_at_character: bool, at: Vec3) -> (Option<Vec3>, f32) {
+/// Where a unit's emote voice or attached effect's sound plays and its volume scale: your own with
+/// the listener on the character is flat at 0.65 (`0x746f66`, `0x746fa2`-`0x746fc6`; `0x6f7bba`,
+/// `0x6f7bbc`-`0x6f7be0`), every other at its point at full scale.
+pub(super) fn voice_placement(
+    own: bool,
+    listener_at_character: bool,
+    at: Vec3,
+) -> (Option<Vec3>, f32) {
     if own && listener_at_character {
         (None, 0.65)
     } else {

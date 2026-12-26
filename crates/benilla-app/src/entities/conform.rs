@@ -172,11 +172,17 @@ fn tilt_rotation(mode: u8, blend: f32, n_local: Vec3) -> Quat {
     base.slerp(conform_rotation(3, n_local), blend.min(1.0))
 }
 
-/// Write a node's rotation only when it moves: a written `Transform` re-propagates the node and
-/// refreshes its rig, and every humanoid carries a node that stays level until it dies.
-fn set_rotation(tf: &mut Mut<Transform>, rotation: Quat) {
+/// Write a node's rotation only when it moves, its unit's models then placed again by the animate:
+/// every humanoid carries a node that stays level until it dies.
+fn set_rotation(
+    tf: &mut Mut<Transform>,
+    rotation: Quat,
+    unit: Entity,
+    moved: &mut benilla_world::rig_anim::MovedModels,
+) {
     if tf.rotation != rotation {
         tf.rotation = rotation;
+        moved.root(unit);
     }
 }
 
@@ -293,6 +299,7 @@ pub(super) fn conform_units(
         Without<benilla_world::doodad_anim::DoodadAnimHost>,
     >,
     player: Option<Res<crate::player::Player>>,
+    mut moved: ResMut<benilla_world::rig_anim::MovedModels>,
     mut ups: Local<EntityHashMap<Vec3>>,
     mut disabled: Local<Option<bool>>,
     mut census_at: Local<f32>,
@@ -320,13 +327,13 @@ pub(super) fn conform_units(
         if in_swim_matrix(flags, unit_tf.rotation) {
             seen.insert(node.unit);
             ups.entry(node.unit).or_insert(Vec3::Y);
-            set_rotation(&mut node_tf, Quat::IDENTITY);
+            set_rotation(&mut node_tf, Quat::IDENTITY, node.unit, &mut moved);
             continue;
         }
         let blend = node_blend(&node.spec, clocks.get(node.model).ok());
         // Nothing to tilt: an unflagged header with no sequence blend stays level, untracked.
         if !matches!(node.spec.mode, 1 | 3) && blend <= 0.0 {
-            set_rotation(&mut node_tf, Quat::IDENTITY);
+            set_rotation(&mut node_tf, Quat::IDENTITY, node.unit, &mut moved);
             continue;
         }
         if let Some(bbox) = node.corpse_box {
@@ -362,7 +369,8 @@ pub(super) fn conform_units(
             continue;
         };
         let n_local = unit_tf.rotation.inverse() * s;
-        set_rotation(&mut node_tf, tilt_rotation(node.spec.mode, blend, n_local));
+        let tilt = tilt_rotation(node.spec.mode, blend, n_local);
+        set_rotation(&mut node_tf, tilt, node.unit, &mut moved);
         count += 1;
         let pitch = n_local.z.atan2(n_local.y);
         if max_pitch.is_none_or(|(_, p)| pitch.abs() > p.abs()) {
@@ -663,6 +671,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Time>();
         world.init_resource::<avian3d::collider_tree::ColliderTrees>();
+        world.init_resource::<benilla_world::rig_anim::MovedModels>();
         let rotation = Quat::from_rotation_x(0.5);
         let unit = world.spawn((Transform::from_rotation(rotation), unit)).id();
         let node = world

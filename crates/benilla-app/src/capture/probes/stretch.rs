@@ -107,7 +107,7 @@ impl Plugin for StretchPlugin {
         })
         .add_systems(
             Update,
-            (install_verbs, publish, drive)
+            (install_verbs, publish, drive_stretch)
                 .chain()
                 .in_set(crate::game_loop::Probe::Act),
         )
@@ -336,12 +336,11 @@ fn publish(
 
 /// Runs what the verbs asked for: steps, shots, the right-click, the walk and the verdict.
 #[allow(clippy::too_many_arguments)] // a Bevy system's full input set
-fn drive(
+fn drive_stretch(
     mut stretch: ResMut<Stretch>,
     time: ProbeClock,
     mut commands: Commands,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut out: MessageWriter<crate::target::Interact>,
     mut auto: crate::player::AutoMove,
     objects: Query<
         (Entity, &ObjectStore, &Transform, Option<&crate::net::Guid>),
@@ -407,7 +406,18 @@ fn drive(
         match nearest {
             Some((e, ..)) => {
                 info!("stretch: right-click entry {entry} ({e:?})");
-                out.write(crate::target::Interact(e));
+                // The whole right-click, its select first, as `InteractUnit` runs it (`0x5277b0`).
+                commands.queue(move |world: &mut World| {
+                    crate::script_calls::step_then_fire(
+                        world,
+                        |world| {
+                            crate::target::hold_setter_rest(world, |world| {
+                                crate::target::right_click_entity_in_call(world, e);
+                            })
+                        },
+                        |world, &(_, rest)| crate::target::setter_tail(world, rest),
+                    );
+                });
             }
             None => info!("stretch: no entry {entry} in view"),
         }

@@ -567,7 +567,7 @@ pub(crate) fn simulate_ribbons(
         let out = |p: Vec3| to_world.map_or(p, |a| a.transform_point3(p));
         let anchor = head.map_or_else(|| out((end.top + end.bottom) * 0.5), |(node, _)| node);
         entity_tf.translation = anchor;
-        // After propagation, so publish directly; trail entities sit at the world root.
+        // After the animate, so publish directly; trail entities sit at the world root.
         *entity_global = GlobalTransform::from(*entity_tf);
         // Each consecutive pair is one quad `[b₀, b₁, t₁, t₀]`, which the lane's `[0,1,2, 0,2,3]`
         // splits into the strip's triangles `(t₀, b₀, t₁)` and `(b₀, b₁, t₁)`.
@@ -645,7 +645,7 @@ pub(crate) fn simulate_ribbons(
                     // Both depths are the model's (`0x822712`).
                     let origin = match origin {
                         SortOrigin::Fixed(at) => at,
-                        SortOrigin::Entity(e) => transforms
+                        SortOrigin::Entity(e) | SortOrigin::Host(e) => transforms
                             .get(e)
                             .map_or(anchor, GlobalTransform::translation),
                         SortOrigin::Part => anchor,
@@ -677,14 +677,10 @@ pub struct RibbonPlugin;
 
 impl Plugin for RibbonPlugin {
     fn build(&self, app: &mut App) {
-        // After the billboard joint palette and the rig worlds: a node on a billboarded or
-        // animated bone samples the palette this frame wrote.
+        // After the animate: a node on a billboarded or animated bone stands where it was posed.
         app.init_resource::<RibbonVerdict>().add_systems(
             PostUpdate,
-            simulate_ribbons
-                .in_set(crate::schedule::SceneStep::Effects)
-                .after(crate::billboard::billboard_joint_palette)
-                .after(crate::rig_anim::finalize_rig_worlds),
+            simulate_ribbons.in_set(crate::schedule::SceneStep::Effects),
         );
     }
 }

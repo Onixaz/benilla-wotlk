@@ -141,6 +141,9 @@ pub(super) struct SubjectState {
     pub(super) command: u32,
     /// The aura-76 FOV lock of the spyglass scope (`[cam+0x90] & 0x8`).
     pub(super) scoped: bool,
+    /// It is on a transport or may fly, so the camera keeps its view when the water moves the eye
+    /// ([`super::view_subject::FollowedUnit`]).
+    pub(super) keeps_view: bool,
 }
 
 impl SubjectState {

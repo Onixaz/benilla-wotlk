@@ -2131,10 +2131,12 @@ fn parse_server_body(
             }
         }
         opcode::SMSG_PET_NAME_QUERY_RESPONSE => {
-            let (pet_number, name, declensions) = pet::read_pet_name_query_response(&mut r)?;
+            let (pet_number, name, name_timestamp, declensions) =
+                pet::read_pet_name_query_response(&mut r)?;
             ServerPacket::PetNameQueryResponse {
                 pet_number,
                 name,
+                name_timestamp,
                 declensions,
             }
         }

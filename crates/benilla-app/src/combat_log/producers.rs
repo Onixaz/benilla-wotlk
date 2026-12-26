@@ -292,6 +292,11 @@ impl Log<'_, '_> {
         }
     }
 
+    /// The log's predicted-health update (`0x71c260`), at this step.
+    fn predict_health(&mut self, guid: u64, delta: i32) {
+        super::queue_predicted_health(&mut self.out.chat, guid, delta);
+    }
+
     /// A hit's plate feedback (`0x715d60`): the unit's plate name red for 5 s, if it holds a plate.
     fn plate_feedback(&mut self, guid: u64) {
         self.out
@@ -544,6 +549,8 @@ impl Log<'_, '_> {
             self.plate_feedback(dest);
         }
         if damage != 0 {
+            // `0x750692`: the whole amount, overkill included, ahead of the entry.
+            self.predict_health(dest, (damage as i32).wrapping_neg());
             let event = if periodic {
                 CombatLogEvent::SpellPeriodicDamage
             } else if ranged {
@@ -627,6 +634,8 @@ impl Log<'_, '_> {
             critical: crit,
             ..Damage::default()
         };
+        // `0x752de0` reaches `0x750692` too.
+        self.predict_health(dest, (damage as i32).wrapping_neg());
         self.damage_event(CombatLogEvent::DamageSplit, source, dest, Some(spell), d);
         if self.ctx.is_text_unit(dest) {
             self.out.center("SPLIT_DAMAGE", vec![int(damage as i32)]);
@@ -762,6 +771,8 @@ impl Log<'_, '_> {
                 school: s.school,
                 ..Damage::default()
             };
+            // `0x752d0b`: the struck attacker, under the entry's own spell gates.
+            self.predict_health(s.attacker, (s.damage as i32).wrapping_neg());
             self.queue(
                 CombatLogEvent::DamageShield,
                 s.victim,
@@ -968,6 +979,8 @@ impl Log<'_, '_> {
         if amount == 0 && overheal == 0 && absorbed == 0 {
             return;
         }
+        // `0x751fb9`: the whole amount, ahead of the spell's gates on the entry.
+        self.predict_health(dest, amount as i32);
         let Some(long) = self
             .logged(spell)
             .map(|d| periodic && self.ctx.long_duration(d, source))

@@ -74,29 +74,13 @@ fn end_channel_session(channels: &mut ChannelState, walk: &mut ZoneChannelWalk) 
     channels.pane = Default::default();
 }
 
-/// The session-end edge: a confirmed `/logout` back to the glue screens (`OnExit(InWorld)`).
+/// The session-end edge (`OnExit(InWorld)`): a logout, a final drop and the unattended reconnect's
+/// re-entry. A dead socket alone clears nothing: the records go at the chat shutdown (`0x529172` ->
+/// `0x5072b0`), behind the UI shutdown's save and PLAYER_LEAVING_WORLD (`0x529163`).
 pub(super) fn end_session_channels(
     mut channels: ResMut<ChannelState>,
     mut walk: ResMut<ZoneChannelWalk>,
 ) {
-    end_channel_session(&mut channels, &mut walk);
-}
-
-/// The other session end, a dead socket: a recoverable drop never leaves `InWorld`, but the
-/// reconnect gets a fresh server-side `Player` in no channels, so it clears the same state. A
-/// logout or a final drop leaves `InWorld`, where [`end_session_channels`] clears after the UI
-/// shutdown's PLAYER_LEAVING_WORLD (`0x529163` before `0x529172`).
-pub(super) fn end_session_channels_on_disconnect(
-    mut channels: ResMut<ChannelState>,
-    mut walk: ResMut<ZoneChannelWalk>,
-    mut disconnects: MessageReader<crate::net::DisconnectedMessage>,
-) {
-    let recoverable = |m: &crate::net::DisconnectedMessage| {
-        m.end == benilla_protocol::SessionEnd::Lost && !m.session_over
-    };
-    if !disconnects.read().any(recoverable) {
-        return;
-    }
     end_channel_session(&mut channels, &mut walk);
 }
 

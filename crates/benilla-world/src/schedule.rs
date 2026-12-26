@@ -116,9 +116,9 @@ pub(crate) enum SkyDraw {
 }
 
 /// The scene render's animate after its time advance and key walk (`0x821a20` at `0x79ac13`):
-/// the batch-alpha sample, the composition that consumes it and the visibility authority's
-/// skip below the full-alpha floor (`0x821ea3`-`0x821efd`), ahead of the pose post-passes and the
-/// transform propagation.
+/// the batch-alpha sample and the composition that consumes it, ahead of the pose post-passes, and
+/// behind the posed models (`0x821b4e`) the visibility authority's skip below the full-alpha floor
+/// (`0x821ea3`-`0x821efd`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelAlphaSet;
 
@@ -182,6 +182,13 @@ pub fn order_stages(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         (WorldWork::Update, WorldWork::Scene, WorldWork::Render).chain(),
+    );
+    // The world render's viewport ahead of its scene (`0x681f60` at `0x4f905a`, `0x4f909f`).
+    app.configure_sets(
+        PostUpdate,
+        bevy::camera::CameraUpdateSystems
+            .after(WorldWork::Update)
+            .before(WorldWork::Scene),
     );
 }
 

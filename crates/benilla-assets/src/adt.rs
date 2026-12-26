@@ -54,6 +54,10 @@ pub struct AdtTile {
     pub env_cubes: Handle<Image>,
     /// True when at least one chunk on this tile uses a reflection-cube base layer (`MCLY 0x400`).
     pub has_env_cubes: bool,
+    /// True when a drawn chunk has a layer that slides (MCLY `0x40`).
+    pub has_sliding_layers: bool,
+    /// True when a drawn chunk has a layer that slides or takes no light (MCLY `0x40`, `0x80`).
+    pub has_flagged_layers: bool,
     /// M2 doodad placements (raw WoW coords).
     pub doodads: Vec<Doodad>,
     /// WMO building placements (raw WoW coords).
@@ -81,6 +85,8 @@ impl AdtTile {
             shadow_array: Handle::default(),
             env_cubes: Handle::default(),
             has_env_cubes: false,
+            has_sliding_layers: false,
+            has_flagged_layers: false,
             doodads: Vec::new(),
             wmos: Vec::new(),
             chunks,
@@ -120,7 +126,18 @@ pub struct ChunkShading {
     pub shadow: f32,
     /// The env cube-array index of a reflection base layer, baked as `COLOR.x = -1 - index`.
     pub env: Option<u32>,
+    /// The layers' MCLY flag bits 0 to 7, 0 for an unused slot, baked into `COLOR` with the indices
+    /// ([`Self::color`]).
+    pub flags: [u8; 4],
 }
+
+/// MCLY `0x40`: the layer slides.
+const LAYER_SLIDES: u8 = 0x40;
+/// MCLY `0x80`: the layer takes no light.
+const LAYER_UNLIT: u8 = 0x80;
+/// What a layer's flags are scaled by in `COLOR`, above any array index; `terrain.wgsl` takes them
+/// apart with the same number.
+const LAYER_FLAG_SCALE: f32 = 4096.0;
 
 impl Default for ChunkShading {
     fn default() -> Self {
@@ -129,7 +146,42 @@ impl Default for ChunkShading {
             alpha: 0,
             shadow: -1.0,
             env: None,
+            flags: [0; 4],
         }
+    }
+}
+
+impl ChunkShading {
+    /// Does a layer slide?
+    fn slides(&self) -> bool {
+        self.flags.iter().any(|f| f & LAYER_SLIDES != 0)
+    }
+
+    /// Does a layer slide or take no light?
+    fn flagged(&self) -> bool {
+        self.flags
+            .iter()
+            .any(|f| f & (LAYER_SLIDES | LAYER_UNLIT) != 0)
+    }
+
+    /// The vertex `COLOR`: each layer's array index with its flags above it, both negated for a
+    /// reflection base layer. Exact in an `f32`: the largest is under 2^20. The direction and speed
+    /// bits do nothing without `0x40` (`0x7d2ea5`), so a layer with neither flag keeps its bare
+    /// index, which is all a tile without a flagged layer reads.
+    fn color(&self) -> [f32; 4] {
+        std::array::from_fn(|slot| {
+            let bits = self.flags[slot];
+            let bits = if bits & (LAYER_SLIDES | LAYER_UNLIT) != 0 {
+                bits
+            } else {
+                0
+            };
+            let flags = f32::from(bits) * LAYER_FLAG_SCALE;
+            match self.env {
+                Some(i) if slot == 0 => -1.0 - i as f32 - flags,
+                _ => self.layers[slot] as f32 + flags,
+            }
+        })
     }
 }
 
@@ -172,9 +224,7 @@ pub fn chunks_to_mesh(parts: &[(&ChunkMesh, &ChunkShading)]) -> Option<Mesh> {
         } else {
             normals.extend(computed_normals(&chunk_positions, &chunk.indices));
         }
-        let li = shading.layers;
-        let base_layer = shading.env.map_or(li[0] as f32, |i| -1.0 - i as f32);
-        let col = [base_layer, li[1] as f32, li[2] as f32, li[3] as f32];
+        let col = shading.color();
         let n = chunk_positions.len();
         uv1.extend(std::iter::repeat_n(
             [shading.alpha as f32, shading.shadow],
@@ -370,6 +420,10 @@ impl AssetLoader for AdtLoader {
             for slot in chunk.layer_textures.len().min(4)..4 {
                 li[slot] = li[0];
             }
+            let flags = std::array::from_fn(|slot| {
+                let flags = chunk.layer_flags.get(slot);
+                flags.copied().unwrap_or(0)
+            });
             let mut env = None;
             if let Some(name) = chunk.layer_textures.first().filter(|_| chunk.env_base) {
                 let key = normalize_path(name);
@@ -410,6 +464,7 @@ impl AssetLoader for AdtLoader {
                 alpha: ai,
                 shadow: si,
                 env,
+                flags,
             });
         }
 
@@ -457,6 +512,8 @@ impl AssetLoader for AdtLoader {
         }
 
         Ok(AdtTile {
+            has_sliding_layers: shading.iter().any(ChunkShading::slides),
+            has_flagged_layers: shading.iter().any(ChunkShading::flagged),
             shading,
             layer_array: ctx.add_labeled_asset("layer_array".to_string(), layer_array),
             alpha_array: ctx.add_labeled_asset("alpha_array".to_string(), alpha_array),
@@ -548,4 +605,130 @@ fn computed_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     acc.into_iter()
         .map(|n| n.normalize_or_zero().to_array())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `terrain.wgsl`'s unpacking of one `COLOR` lane: `(array index, flags)`, the index of a
+    /// reflection base layer as `-1 - index`.
+    fn unpack(lane: f32) -> (i32, i32) {
+        let packed = lane.round() as i32;
+        let index = packed.abs() % 4096;
+        (if packed < 0 { -index } else { index }, packed.abs() / 4096)
+    }
+
+    /// Every flag byte leaves the array index whole, for the largest index a tile can have (256
+    /// chunks of four layers and the fallback) and for a reflection base layer, whether the tile
+    /// has a flagged layer elsewhere (unpacked) or not (read bare). The byte itself comes back with
+    /// `0x40` or `0x80` in it, and as 0 without: 12340 tests those two bits alone (`0x7d2ea5`,
+    /// `0x7d2e10`).
+    #[test]
+    fn a_layers_flags_and_index_survive_the_vertex_colour() {
+        for flags in 0..=u8::MAX {
+            let shading = ChunkShading {
+                layers: [0, 1, 7, 1024],
+                flags: [flags; 4],
+                ..default()
+            };
+            let f = if flags < 0x40 { 0 } else { i32::from(flags) };
+            assert_eq!(
+                shading.color().map(unpack),
+                [(0, f), (1, f), (7, f), (1024, f)]
+            );
+            let cube = ChunkShading {
+                env: Some(3),
+                ..shading
+            };
+            assert_eq!(unpack(cube.color()[0]), (-4, f));
+            assert_eq!(unpack(cube.color()[1]), (1, f));
+            if !cube.flagged() {
+                assert_eq!(shading.color(), [0.0, 1.0, 7.0, 1024.0], "{flags:#x}");
+                assert_eq!(cube.color(), [-4.0, 1.0, 7.0, 1024.0], "{flags:#x}");
+            }
+        }
+        let src = include_str!("shaders/terrain.wgsl");
+        assert!(src.contains("const LAYER_FLAG_SCALE: i32 = 4096;"));
+    }
+
+    /// A layer without `0x40` and `0x80` leaves the bare index, which a tile without a flagged layer
+    /// reads without unpacking, whatever its direction and speed bits are.
+    #[test]
+    fn a_layer_without_flags_is_its_index() {
+        let shading = ChunkShading {
+            layers: [2, 5, 2, 2],
+            flags: [0x02, 0x0a, 0x18, 0x3f],
+            ..default()
+        };
+        assert_eq!(shading.color(), [2.0, 5.0, 2.0, 2.0]);
+        assert!(!shading.slides() && !shading.flagged());
+    }
+
+    /// 24 chunks of `Northrend_29_26.adt` have direction bits without `0x40` on their fourth layer
+    /// (MCLY `0x302`, BT_ColdarraRockF), and no layer there slides or is unlit. The loaded tile's
+    /// vertices name layers of its array alone, as its material doesn't unpack them.
+    #[test]
+    fn a_real_tiles_lone_direction_bits_leave_its_indices_bare() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        crate::register_mpq_source(&mut app, &data).expect("register mpq source");
+        app.add_plugins(bevy::asset::AssetPlugin::default());
+        app.init_asset::<Image>();
+        app.init_asset::<Mesh>();
+        crate::register_asset_loaders(&mut app);
+        let handle: Handle<AdtTile> = app
+            .world()
+            .resource::<AssetServer>()
+            .load("mpq://World/Maps/Northrend/Northrend_29_26.adt");
+        // A generous ceiling: a parallel gate run starves the IO pool.
+        for _ in 0..15_000 {
+            app.update();
+            if app.world().resource::<Assets<AdtTile>>().contains(&handle) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let tiles = app.world().resource::<Assets<AdtTile>>();
+        let tile = tiles.get(&handle).expect("Northrend_29_26.adt loads");
+        assert!(!tile.has_flagged_layers && !tile.has_sliding_layers);
+
+        let mut lone = 0;
+        for (chunk, shading) in tile.chunks.iter().zip(&tile.shading) {
+            if chunk.layer_flags.get(3) == Some(&0x02) {
+                assert!(chunk.layer_textures[3].contains("BT_ColdarraRockF"));
+                assert_eq!(shading.color(), shading.layers.map(|i| i as f32));
+                lone += 1;
+            }
+        }
+        assert_eq!(lone, 24);
+
+        let images = app.world().resource::<Assets<Image>>();
+        let array = images.get(&tile.layer_array).expect("the layer array");
+        let depth = array.texture_descriptor.size.depth_or_array_layers as f32;
+        for cell in 0..ADT_CELLS_PER_TILE {
+            let mesh = tile.take_prebuilt_cell(cell).expect("the cell").mesh;
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("cell {cell} has no layer indices");
+            };
+            let in_array = |lane: &f32| (0.0..depth).contains(lane);
+            assert!(colors.iter().flatten().all(in_array), "cell {cell}");
+        }
+    }
+
+    /// `0x40` alone starts a slide and `0x80` alone puts out the light (`0x7d2ea5`, `0x7d2e10`):
+    /// the direction and speed bits by themselves do nothing.
+    #[test]
+    fn a_tile_knows_its_sliding_and_unlit_layers() {
+        let with = |f: u8| ChunkShading {
+            flags: [0, 0, f, 0],
+            ..default()
+        };
+        assert!(!with(0x3f).flagged() && !with(0x3f).slides());
+        assert!(with(0x40).flagged() && with(0x40).slides());
+        assert!(with(0x80).flagged() && !with(0x80).slides());
+    }
 }

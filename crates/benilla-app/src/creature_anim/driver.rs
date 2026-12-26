@@ -31,10 +31,10 @@ use super::select::{
 };
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
-    find_resolved, move_flags, resolved, routed_behavior, AnimData, AnimDriver, AnimPlayFlags,
-    AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DefenseAnim, EmoteAnim, Engaged,
-    MovementState, NockLatch, Overlay, OverlayFade, SheathRequest, SheathSwapMessage, SwingImpact,
-    SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
+    class_flags, find_resolved, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
+    AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DefenseAnim, EmoteAnim,
+    Engaged, MovementState, NockLatch, Overlay, OverlayFade, SheathGate, SheathRequest,
+    SheathSwapMessage, SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -43,14 +43,14 @@ pub(super) mod play;
 mod special_idle;
 #[cfg(test)]
 mod tests;
-mod wound;
+pub(super) mod wound;
 
 pub(super) use grip::drive_hand_grip;
 use play::{
     apply_direction, holds_own_clip, model_loop_end, oneshot_finished, play_clip, roll_loop,
     roll_oneshot,
 };
-use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge};
+use wound::{wound_evict, wound_play, wound_upkeep, WoundEdge};
 
 /// The masked overlay's weight over the base clip on the SpineLow subtree, where the unmasked base
 /// still blends: the overlay dominates about 8:1, the sheath ceremony overlay's value too.
@@ -433,6 +433,8 @@ pub(super) fn drive_animations(
         MessageReader<BaseRearm>,
         // A vehicle's record, for its flag `0x10000`.
         Option<Res<crate::vehicle::VehicleTables>>,
+        // The player classes' sheath flag.
+        Option<Res<crate::chr_classes::ChrClassTable>>,
     ),
     // The session seed each unit's own variation stream is cut from.
     session_rng: Res<benilla_assets::AnimRng>,
@@ -452,6 +454,7 @@ pub(super) fn drive_animations(
         visuals,
         mut rearms,
         vehicle_tables,
+        classes,
     ) = aux;
     let dt = time.delta_secs();
     // This frame's one-shot plays per unit, replayed in the reference's call order (`PlaySeq`
@@ -601,6 +604,7 @@ pub(super) fn drive_animations(
         pending_latch: &pending_latch,
         pending_cast_latch: &pending_cast_latch,
         vehicle_tables: vehicle_tables.as_deref(),
+        classes: classes.as_deref(),
         catalog,
         net: &net,
         emote_sounds: emote_sounds.as_deref(),
@@ -643,6 +647,7 @@ struct UnitCx<'a, 'w, 's> {
     pending_latch: &'a EntityHashMap<u16>,
     pending_cast_latch: &'a EntityHashMap<u16>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
+    classes: Option<&'a crate::chr_classes::ChrClassTable>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
     emote_sounds: Option<&'a EmoteSounds>,
@@ -685,6 +690,7 @@ fn drive_unit(
         pending_latch,
         pending_cast_latch,
         vehicle_tables,
+        classes,
         catalog,
         net,
         emote_sounds,
@@ -733,6 +739,7 @@ fn drive_unit(
         ),
     ) = item;
     let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
+    drv.flinch = None;
     // A mount fades with its host, so it plays on with it too.
     if mount_body.is_some_and(|mb| mount_hosts.get(mb.host).is_ok_and(|host| host.9)) {
         return;
@@ -1022,7 +1029,12 @@ fn drive_unit(
         .zip(names)
         .and_then(|(entry, n)| n.creature_record(entry))
         .map_or(0, |r| r.type_flags);
-    let never_sheathe = type_flags & NEVER_SHEATHE != 0;
+    let gate = SheathGate {
+        catalog,
+        wielded,
+        class_flags: class_flags(store, classes),
+        never_sheathe: !is_self && type_flags & NEVER_SHEATHE != 0,
+    };
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
         // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
@@ -1034,7 +1046,7 @@ fn drive_unit(
             && mv.stand_state != 2
             && drv.sheath_cur.unwrap_or(0) != 0
         {
-            let _ = set_sheath(&mut drv, 0, mounted, is_self, never_sheathe, net);
+            let _ = set_sheath(&mut drv, 0, mounted, is_self, gate, net);
         }
         let tier = anim_tier;
         let torso = drv.gait;
@@ -1236,15 +1248,25 @@ fn drive_unit(
     // A toggle since the last update left from the state it set off.
     let sheath_frame_start = drv.sheath_animate_from.or(drv.sheath_cur);
     let sheath_byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
-    if drv.sheath_cur.is_none() || drv.sheath_byte != Some(sheath_byte) {
+    // The unit is built on the byte (`0x73fa02`); a later change goes through the setter with
+    // no-send 1 (`0x737b05`).
+    if drv.sheath_cur.is_none() {
         drv.commit_sheath(sheath_byte);
-        drv.sheath_byte = Some(sheath_byte);
+    } else if drv.sheath_byte != Some(sheath_byte) {
+        let cur = drv.sheath_cur.unwrap_or(0);
+        if let Some(state) = gate.admit(drv.sheath_anim(), cur, sheath_byte, true) {
+            drv.commit_sheath(state);
+        }
     }
+    drv.sheath_byte = Some(sheath_byte);
     // The setter: a no-op when unchanged (`newState == CUR`), else commit and volunteer
     // `CMSG_SETSHEATHED` for the local player, a snap.
     if let Some(req) = pending_sheath.get(&entity) {
-        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, never_sheathe, net) {
-            debug!("sheath: unit {entity} {cur} -> {} (request)", req.state);
+        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, gate, net) {
+            debug!(
+                "sheath: unit {entity} {cur} -> {:?} (request {})",
+                drv.sheath_cur, req.state
+            );
         }
     }
     // The manual toggle's draw/stow, set in its call: per-arm masked overlays by each item's stow
@@ -1708,7 +1730,7 @@ fn drive_unit(
     if drv.sheath_restore && body_clip_ended(&drv, &player, &tr, anims, catalog) {
         drv.sheath_restore = false;
         let prev = drv.sheath_prev;
-        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, never_sheathe, net) {
+        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, gate, net) {
             if benilla_assets::trace::enabled() {
                 benilla_assets::trace::line(
                     "fct",
@@ -1905,7 +1927,7 @@ fn drive_unit(
             walk,
             model_scale,
             is_self,
-            never_sheathe,
+            gate,
             net,
             traced,
             subject: &subject,
@@ -2109,42 +2131,30 @@ fn drive_unit(
     drv.started_anim = masked_played || base_played;
     wound_evict(entity, &mut drv, &mut player, masked_played, base_played);
 
+    let flinch = wound::Flinch {
+        flags: mv.flags,
+        stand_state: mv.stand_state,
+        mounted,
+        refused: no_wound_anim,
+    };
+    drv.flinch = Some(flinch);
     if let Some(&edge) = pending_wound.get(&entity) {
         // The id by severity and engagement; a spell edge is severity 0.
         let id = match edge {
             WoundEdge::Melee(hit_info) => select::wound_anim(hit_info, engaged),
             WoundEdge::Spell => select::wound_anim(0, engaged),
         };
-        // The reference's entry gates in order: `DO_NOT_PLAY_WOUND_ANIM`, which gates the animation
-        // only (the blood spurt still plays); then any CharProc-11 rate node, by presence, not
-        // rate.
-        let refusal = if no_wound_anim {
-            Some("the template carries DO_NOT_PLAY_WOUND_ANIM")
-        } else if aura_nodes.is_some_and(|n| n.head_anim_rate().is_some()) {
-            Some("a proc-11 rate node is attached")
-        } else {
-            None
-        };
-        if let Some(why) = refusal {
-            if benilla_assets::trace::enabled() {
-                benilla_assets::trace::line(
-                    "fct",
-                    &format!("wound trigger unit={entity} id={id} REFUSED ({why})"),
-                );
-            }
-        } else {
-            wound_trigger(
-                entity,
-                &mut drv,
-                &mut player,
-                anims,
-                catalog,
-                rng,
-                id,
-                &mv,
-                mounted,
-            );
-        }
+        wound_play(
+            entity,
+            &mut drv,
+            &mut player,
+            anims,
+            catalog,
+            rng,
+            id,
+            &flinch,
+            aura_nodes,
+        );
     }
 
     // ── The sheath reconcile (inside every animation play): the played clip's `AnimationData.dbc`
@@ -2192,18 +2202,16 @@ fn drive_unit(
             } else {
                 forced
             };
-            if forced != cur {
-                // The reconcile's setter calls pass no-send 0 (`0x738216`, `0x73827f`,
-                // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
-                // creature refuses the snap (`0x736dd4`-`0x736deb`).
-                if let Some(cur) =
-                    set_sheath(&mut drv, forced, mounted, is_self, never_sheathe, net)
-                {
-                    debug!(
-                        "sheath: unit {entity} {cur} -> {forced} (anim {anim} flags {flags:#x}, \
-                         engaged {engaged})"
-                    );
-                }
+            // The reconcile's setter calls pass no-send 0 (`0x738216`, `0x73827f`,
+            // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
+            // creature refuses the snap (`0x736dd4`-`0x736deb`). The state already held is asked
+            // for too, as the unarmed rewrite may change it.
+            if let Some(cur) = set_sheath(&mut drv, forced, mounted, is_self, gate, net) {
+                debug!(
+                    "sheath: unit {entity} {cur} -> {:?} (anim {anim} flags {flags:#x}, \
+                     engaged {engaged}, asked {forced})",
+                    drv.sheath_cur
+                );
             }
         }
     }
@@ -2225,39 +2233,25 @@ fn drive_unit(
     {
         commands.entity(entity).remove::<super::NockLatch>();
     }
-    // A wound flinch and a retiring key-bone clip play the bone's secondary blend; the attachment
-    // sample reads the bone state's primary sequence only (`0x82b280`).
-    if let Some(mut secondaries) = secondaries {
-        let want = benilla_world::rig_anim::SecondaryAnimNodes {
-            nodes: [
-                drv.wound.map(|wd| wd.node),
-                drv.overlay_fade.and_then(|f| f.out),
-            ],
-        };
-        if *secondaries != want {
-            *secondaries = want;
-        }
+    if let Some(secondaries) = secondaries {
+        wound::note_secondaries(&drv, secondaries);
     }
 }
 
-/// The sheath setter's commit and `CMSG_SETSHEATHED`, returning the state left; no change, `None`.
-/// Every benilla call passes no-send 0, so a creature template flagged `0x10000000` refuses
-/// (`0x736dd4`-`0x736deb`).
+/// The sheath setter's gate ([`SheathGate`]), commit and `CMSG_SETSHEATHED`, returning the state
+/// left; `None` where it changes nothing. Every caller here passes no-send 0.
 fn set_sheath(
     drv: &mut AnimDriver,
-    state: u8,
+    requested: u8,
     mounted: bool,
     is_self: bool,
-    never_sheathe: bool,
+    gate: SheathGate,
     net: &NetCommands,
 ) -> Option<u8> {
     let cur = drv.sheath_cur.unwrap_or(0);
+    let state = gate.admit(drv.sheath_anim(), cur, requested, false)?;
     // Deviation: a mounted draw is refused, as our rider track never replays the force-stow.
-    if state == cur || (mounted && state != 0) {
-        return None;
-    }
-    // `0x736dd4`-`0x736deb`: the template's `0x10000000` bit with no-send 0 refuses the change.
-    if !is_self && never_sheathe {
+    if mounted && state != 0 {
         return None;
     }
     drv.commit_sheath(state);

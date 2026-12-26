@@ -15,14 +15,15 @@ use benilla_protocol::EntityKind;
 
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::mount::{MountBody, MountChild};
+use crate::entities::DisplaySwapped;
 use crate::net::{FieldChanged, NetEntity, ObjectStore, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    bark_chance_pass, object_sound_playing, play_kit, play_kit_ext, stop_source_kit,
-    stop_unit_voice, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
-    STAND_CHANCE, STAND_COOLDOWN,
+    bark_chance_pass, fade_source_kit, object_sound_playing, play_kit, play_kit_ext,
+    stop_source_kit, stop_unit_voice, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory,
+    SoundKits, STAND_CHANCE, STAND_COOLDOWN,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -391,12 +392,26 @@ fn pet_dismiss_sounds(
     }
 }
 
+/// The fade a display rebuild stops the body loop with, 0.5 s (`0x746340`, `0x9e2ec4`).
+const BODY_LOOP_FADE_MS: u64 = 500;
+
+/// A unit's armed body loop.
+#[derive(Clone, Copy)]
+struct ArmedLoop {
+    kit: u32,
+    /// The unit's display at the last ask, 0 for none.
+    seen: u32,
+    /// The display it was last rebuilt with, which the rebuild's gate compares against.
+    built: u32,
+}
+
 /// The body loop (column 23, an elemental's rumble, a shredder's engine) while alive, under the
 /// reference's gate: health > 0, `UNIT_DYNFLAG_DEAD` clear, the column nonzero, not already
 /// playing. A unit is asked when it is created or its display, mount or descriptor changes, as
 /// the reference asks from its create, display, mount, life and flag handlers (`0x7467f0`'s eight
 /// callers); an armed loop is then tended each frame, which restarts it after an out-of-range
-/// cull. It loops whatever the kit's `0x200` flag, which half the column's kits omit: the
+/// cull. A display rebuild (`0x73e410`) fades it out and asks again, on the same kit too. It
+/// loops whatever the kit's `0x200` flag, which half the column's kits omit: the
 /// reference never reads the kit's flags.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn creature_body_loops(
@@ -419,11 +434,12 @@ fn creature_body_loops(
         ),
     >,
     mut dismounted: RemovedComponents<MountChild>,
+    mut swaps: MessageReader<DisplaySwapped>,
     mounts: Query<&NetEntity, With<MountBody>>,
     changed_mounts: Query<&MountBody, Changed<NetEntity>>,
-    // The kit last armed per unit: a mount swap changes it, and the old loop must stop.
+    // The loop last armed per unit: a mount swap changes its kit, and the old loop must stop.
     (mut armed, mut due, mut primed): (
-        Local<EntityHashMap<u32>>,
+        Local<EntityHashMap<ArmedLoop>>,
         Local<EntityHashSet>,
         Local<bool>,
     ),
@@ -434,6 +450,8 @@ fn creature_body_loops(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
 ) {
+    // Read every run, so no swap is left to look like a forced update later.
+    let swapped: EntityHashSet = swaps.read().map(|s| s.entity).collect();
     let (Some(voices), Some(mut kits), Some(assets)) = (voices, kits, assets) else {
         // A change seen here is spent, so the first run with sound asks every unit.
         *primed = false;
@@ -480,18 +498,39 @@ fn creature_body_loops(
         // silent, and `UNIT_DYNFLAG_DEAD`.
         let alive = store.0.unit_health().unwrap_or(0) > 0 && !store.0.unit_reads_dead();
         let desired = if alive { kit } else { 0 };
-        // Stop a superseded loop: death, or a mount swap that changed the row.
-        if let Some(&prev) = armed.get(&entity) {
-            if prev != desired && playing.contains(&(entity, prev)) {
-                stop_source_kit(&mut out, entity, prev);
+        let prev = armed.get(&entity).copied();
+        let display = net.display_id.unwrap_or(0);
+        // A display change the rebuild's gate passes, or a forced update (`0x716d0a`), which
+        // swaps with no change.
+        let rebuilt = prev.is_some_and(|p| {
+            if p.seen == display {
+                swapped.contains(&entity)
+            } else {
+                voices.0.rebuilds(p.built, display)
+            }
+        });
+        // Stop a superseded loop: a rebuild, death, or a mount swap that changed the row.
+        if let Some(prev) = prev.filter(|p| playing.contains(&(entity, p.kit))) {
+            if rebuilt {
+                fade_source_kit(&mut out, entity, prev.kit, BODY_LOOP_FADE_MS);
+            } else if prev.kit != desired {
+                stop_source_kit(&mut out, entity, prev.kit);
             }
         }
         if desired == 0 {
             armed.remove(&entity);
             continue;
         }
-        armed.insert(entity, desired);
-        if !playing.contains(&(entity, desired)) {
+        let built = prev.filter(|_| !rebuilt).map_or(display, |p| p.built);
+        armed.insert(
+            entity,
+            ArmedLoop {
+                kit: desired,
+                seen: display,
+                built,
+            },
+        );
+        if rebuilt || !playing.contains(&(entity, desired)) {
             // Out of range this allocates nothing, and the next frame retries.
             if let Err(e) = play_kit_ext(
                 &mut kits,
@@ -838,5 +877,104 @@ mod tests {
         assert_eq!(bark_kit(&voice, 3), 0);
         assert_eq!(bark_kit(&voice, 5), 0);
         assert_eq!(bark_kit(&voice, 255), 0);
+    }
+
+    /// `UNIT_FIELD_HEALTH`.
+    const HEALTH: u16 = 24;
+
+    /// A live creature of `display` with its body loop armed and playing, over the install's
+    /// files with no device: a later ask shows as a decode of its kit.
+    fn looping_unit(
+        data: &std::path::Path,
+        display: u32,
+    ) -> (World, Schedule, Entity, u32, impl Sized + use<>) {
+        let mut chain = benilla_formats::open_chain(data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let kit = voices.for_display(display).expect("a voice").loop_sound;
+        assert_ne!(kit, 0, "display {display} has a body loop");
+        let mut world = World::new();
+        super::super::deviceless_rig(&mut world, chain);
+        world.insert_resource(CreatureVoices(voices));
+        world.init_resource::<Messages<DisplaySwapped>>();
+        let unit = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: Some(display),
+                    scale: 1.0,
+                },
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(HEALTH, 100)])),
+                Transform::default(),
+            ))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(creature_body_loops);
+        schedule.run(&mut world);
+        // The arming ask decoded the kit: forget it, and seat the channel the device would hold.
+        let chain = world.resource::<WorldAssets>().chain.clone();
+        let catalog = benilla_formats::load_sound_kit_catalog(&mut chain.lock_recover());
+        world.insert_resource(SoundKits::new(catalog.expect("SoundEntries")));
+        let mut device = super::super::mixer::tests::mock_manager();
+        let fade = super::super::kit::ChannelFade::from_silence(1.0, 1.0);
+        let channel = super::super::kit::silent_loop(&mut device, kit, unit, 0, fade);
+        world
+            .non_send_resource_mut::<SoundOutput>()
+            .channels
+            .push(channel);
+        schedule.run(&mut world);
+        assert!(!world.resource::<SoundKits>().opened(kit), "a tended loop");
+        (world, schedule, unit, kit, device)
+    }
+
+    /// `(the old channel still live, the loop asked for again)` after the frame's run.
+    fn after_run(world: &mut World, schedule: &mut Schedule, kit: u32) -> (bool, bool) {
+        schedule.run(world);
+        let live = !world.non_send_resource::<SoundOutput>().channels.is_empty();
+        (live, world.resource::<SoundKits>().opened(kit))
+    }
+
+    fn change_display(world: &mut World, unit: Entity, display: u32) {
+        world.get_mut::<NetEntity>(unit).expect("a unit").display_id = Some(display);
+        world.write_message(DisplaySwapped { entity: unit });
+    }
+
+    /// Displays 69 and 171 are one model with `SoundID` 0, so one loop, and 12340 rebuilds
+    /// between them; 17191 and 18848 are one model on one `SoundID`, which its gate passes over.
+    #[test]
+    fn a_display_rebuild_restarts_the_body_loop_on_the_same_kit() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for (from, to, rebuilds) in [(69, 171, true), (17191, 18848, false)] {
+            let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, from);
+            change_display(&mut world, unit, to);
+            assert_eq!(
+                after_run(&mut world, &mut schedule, kit),
+                (!rebuilds, rebuilds),
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    /// `SMSG_FORCE_DISPLAY_UPDATE` swaps with no display change, and rebuilds all the same.
+    #[test]
+    fn a_forced_display_update_restarts_the_body_loop() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, 17191);
+        world.write_message(DisplaySwapped { entity: unit });
+        assert_eq!(after_run(&mut world, &mut schedule, kit), (false, true));
+    }
+
+    #[test]
+    fn a_display_change_on_a_dead_unit_starts_no_body_loop() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, 69);
+        world
+            .entity_mut(unit)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (HEALTH, 0),
+            ])));
+        change_display(&mut world, unit, 171);
+        assert_eq!(after_run(&mut world, &mut schedule, kit), (false, false));
+        change_display(&mut world, unit, 69);
+        assert_eq!(after_run(&mut world, &mut schedule, kit), (false, false));
     }
 }

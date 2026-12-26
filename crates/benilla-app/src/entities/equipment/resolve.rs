@@ -670,6 +670,7 @@ pub(in crate::entities) fn resolve_equipment(
                 1 => {
                     wielded.off = Some((class, subclass));
                     wielded.off_sheath = item_sheath;
+                    wielded.off_inv = inv_type;
                 }
                 2 => {
                     wielded.ranged = Some((class, subclass));

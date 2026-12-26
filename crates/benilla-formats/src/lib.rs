@@ -436,6 +436,10 @@ mod area_poi;
 pub use area_poi::{load_area_poi_catalog, AreaPoi, AreaPoiCatalog};
 mod world_state_ui;
 pub use world_state_ui::{load_world_state_ui_catalog, WorldStateUiCatalog, WorldStateUiRow};
+mod world_state_zone_sounds;
+pub use world_state_zone_sounds::{
+    load_world_state_zone_sounds, WorldStateZoneSoundRow, WorldStateZoneSoundsCatalog,
+};
 mod area_table;
 pub use area_table::{load_area_table_catalog, AreaTableCatalog, AreaTableRow};
 mod chat_channels;
@@ -451,7 +455,9 @@ pub use barber_shop_style::{load_barber_shop_styles, BarberShopStyle};
 mod text_filter_lists;
 pub use text_filter_lists::{load_chat_profanity, load_spam_messages, FilterPattern};
 mod race_sound;
-pub use race_sound::{load_exploration_sound_catalog, ExplorationSoundCatalog};
+pub use race_sound::{
+    load_exploration_sound_catalog, load_race_splash_sounds, ExplorationSoundCatalog,
+};
 
 mod race_creature_type;
 pub use race_creature_type::{load_race_creature_types, load_race_res_sickness_spells};

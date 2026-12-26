@@ -708,7 +708,7 @@ impl MaterialExtension for LiquidExt {
 }
 
 /// Per-tile terrain splat, one material per ADT tile: each merged-mesh vertex carries its chunk's
-/// four layer indices (`COLOR`) and alpha layer (`UV1.x`), so a tile is one draw.
+/// four layer indices and flags (`COLOR`) and alpha layer (`UV1.x`), so a tile is one draw.
 ///
 /// One repeating sampler (105) serves every array, to stay under Metal's 16 fragment samplers;
 /// `terrain.wgsl` insets the alpha UVs by half a texel so they do not wrap at a chunk edge.
@@ -728,7 +728,8 @@ pub struct TerrainExtension {
 
     // Binding 106's uniforms, in the field order of the WGSL `TerrainParams`.
     /// `x` = texture tiling factor (repeats per chunk); `y` = 1 on a big-alpha map, where the
-    /// layers blend as a weighted sum; other lanes unused.
+    /// layers blend as a weighted sum; `z` = 1 on a tile with a reflection base layer; `w` = 1 on
+    /// one with a layer that slides or takes no light.
     #[uniform(106)]
     pub params: Vec4,
 
@@ -851,6 +852,41 @@ mod tests {
         );
         let terrain = include_str!("shaders/terrain.wgsl");
         assert!(terrain.contains("shadow_lit = wow_shadow::terrain_term("));
+    }
+
+    /// `Terrain1.bls` lights each layer's texture before it blends them, leaves out the light of a
+    /// layer with MCLY `0x80` alone, and takes the shadow, the sheen and the fog after the blend, on
+    /// every layer. A cube's lookup takes no slide.
+    #[test]
+    fn a_ground_layer_is_lit_before_the_blend_and_shadowed_after() {
+        let src = include_str!("shaders/terrain.wgsl").replace('\r', "");
+        let light = "return select(primary, vec3<f32>(1.0), (flags & LAYER_UNLIT) != 0);";
+        assert!(src.contains(light));
+        assert!(src.contains("const LAYER_SLIDES: i32 = 0x40;"));
+        assert!(src.contains("const LAYER_UNLIT: i32 = 0x80;"));
+        assert!(src.contains("texel.rgb * layer_light(flags, primary), texel.a)"));
+        assert!(src.contains("env0.rgb * layer_light(flags.x, primary), env0.a)"));
+        assert!(src.contains("splat_samp, in.env_dir, max(-li.x - 1, 0)"));
+        // Both blends, three layers over the base.
+        let fragment = &src[src.find("fn fragment(").expect("the fragment stage")..];
+        for (index, flags) in [
+            ("li.y", "flags.y"),
+            ("li.z", "flags.z"),
+            ("li.w", "flags.w"),
+        ] {
+            let call = format!("layer_texel({index}, {flags}, tiled, ddx, ddy, primary)");
+            assert_eq!(fragment.matches(&call).count(), 2, "{call}");
+        }
+        let order = [
+            "layer_texel(li.w, flags.w,",
+            "let lit = texel.rgb;",
+            "let diffuse_term = lit * (0.3 * shadow_lit + 0.7);",
+            "clamp(diffuse_term + spec_term,",
+            "fog_curve(",
+        ]
+        .map(|step| fragment.rfind(step).expect(step));
+        assert!(order.is_sorted(), "{order:?}");
+        assert!(!fragment.contains("* primary"), "the light is taken once");
     }
 
     /// The sky depth law for the WMO skybox, the one sky element on the model lane.

@@ -881,7 +881,7 @@ impl LiveState for LiveView<'_, '_> {
         self.notices.console_print(text);
     }
 
-    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> bool {
+    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> Option<bool> {
         let targeting = self.cast.targeting.as_deref().is_some_and(|t| t.active());
         self.cursor.write(write, targeting)
     }
@@ -4428,6 +4428,12 @@ impl UiEvents {
             }
         }
         world.resource_mut::<UiEvents>().put_back(UiEvents(kept));
+    }
+
+    /// The queue entry by entry, for a test that reads the state between two.
+    #[cfg(test)]
+    pub(crate) fn one_by_one(self) -> impl Iterator<Item = Self> {
+        self.0.into_iter().map(|e| Self(vec![e]))
     }
 
     /// The queued events as `NAME arg ...`, any other entry as `<world>`, in order.

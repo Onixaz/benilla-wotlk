@@ -8,7 +8,7 @@
 use mlua::{Lua, Table};
 
 use crate::script::item_verbs::FLAG_UNIQUE_EQUIPPED;
-use crate::script::tooltip::{append_line, duration_text, plural_template};
+use crate::script::tooltip::{append_line, duration_text, plural_template, two_unit_text};
 use crate::script::{ItemTemplateView, ReqFields};
 use crate::strings::{fill, Arg};
 
@@ -238,6 +238,9 @@ pub(super) struct BuilderFlags {
     /// an open vendor passes (`0x6318ec`).
     pub minimum_level: bool,
     pub requester: Requester,
+    /// The remaining cooldown in milliseconds (`[tooltip+0x47c]`), 0 for none or for a source that
+    /// is not a held item (`[tooltip+0x4c0]`).
+    pub cooldown_ms: u32,
 }
 
 /// Render one item into the tooltip's order, then run `OnTooltipSetItem` before the caller's show.
@@ -322,8 +325,8 @@ fn uniqueness_line(v: &ItemTemplateView) -> Option<(&'static str, Vec<Arg<'_>>)>
     ))
 }
 
-/// The lines. Not built: ITEM_COOLDOWN_TIME, ITEM_WRAPPED_BY and the `LOCKED_WITH_*` line under
-/// LOCKED.
+/// The lines. Not built: COOLDOWN_ON_LEAVE_COMBAT (`0x62cecb`), ITEM_WRAPPED_BY and the
+/// `LOCKED_WITH_*` line under LOCKED.
 fn render_lines(
     lua: &Lua,
     this: &Table,
@@ -1075,6 +1078,12 @@ fn render_lines(
                 let args = [Arg::D(threshold.into()), Arg::S(text)];
                 keyed("ITEM_SET_BONUS_GRAY", &args, GRAY, true)?;
             }
+        }
+    }
+    // The remaining cooldown, white and unwrapped, after the set block (`0x62ce24`-`0x62ce82`).
+    if flags.cooldown_ms > 0 && !preview {
+        if let Some(line) = two_unit_text(flags.cooldown_ms, "ITEM_COOLDOWN_TIME", &get) {
+            add((line, WHITE))?;
         }
     }
     // p4's early return: compact falls through, lays out and returns, so nothing from the rest of

@@ -91,10 +91,12 @@ pub(crate) use driven::deck_matrix;
 #[cfg(test)]
 pub(crate) use driven::{idle_update, stand_at};
 pub(crate) use movement_net::{heartbeat_now, transport_changed};
-pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
+pub(crate) use posture::{set_stand, sit_or_stand, stand_for_cast, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
+#[cfg(test)]
+pub(crate) use wire_in::LocalControl;
 pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, flush_for_move, hand_back_control_at_create,
@@ -119,7 +121,7 @@ pub(crate) use state::{
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
-pub(crate) use swim::{may_swim, swim_enter_depth};
+pub(crate) use swim::{may_swim, swim_enter_depth, SKIPS_SWIM_DECISION};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
 #[cfg(test)]
