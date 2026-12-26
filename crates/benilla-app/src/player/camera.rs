@@ -1715,11 +1715,9 @@ pub(super) fn seat_on_subject(
     // `cameraWaterCollision`'s pivot corridor (`super::camera_water`), by the followed unit's own
     // depth and collision height (`0x6072a3`).
     let (_, pivot_target) = rig.pivot.probe();
-    let (band, depth) = super::camera_water::classify(
-        body.and(dynamics.surface_y),
-        orbit_pos.y,
-        body.unwrap_or_default(),
-    );
+    let (surface, height) = dynamics.water.unzip();
+    let (band, depth) =
+        super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)
     } else {
@@ -2400,7 +2398,7 @@ mod tests {
                                 ..default()
                             },
                             nearclip: 0.1,
-                            surface_y: None,
+                            water: None,
                         },
                     );
                     (at.translation, *at.forward())
@@ -2609,7 +2607,7 @@ mod tests {
                             tracking_style: FollowStyle::Never,
                             subject,
                             nearclip: 0.1,
-                            surface_y: (feet.y < 0.0).then_some(0.0),
+                            water: (feet.y < 0.0).then_some((0.0, body)),
                         },
                     );
                     (at.translation, rig.clipped)

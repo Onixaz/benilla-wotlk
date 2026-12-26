@@ -540,7 +540,7 @@ fn control_body(
         options: *pointer.2,
         nearclip: pointer.3.nearclip,
         // [`seat`] asks it of the followed unit.
-        surface_y: None,
+        water: None,
         smooth_style: pointer.1.style,
         tracking_style: pointer.1.tracking_style,
         subject: camera_dynamics::SubjectState {
@@ -1395,7 +1395,7 @@ pub(super) fn seat(
             nearclip: distance.nearclip,
             // Of this frame's place: a teleport renews the unit's liquid (`0x7440f0`) before it makes
             // the camera's state anew (`0x741625`).
-            surface_y: followed.surface(&view, player.pos),
+            water: followed.water(&view, player.pos),
         },
     );
 }
