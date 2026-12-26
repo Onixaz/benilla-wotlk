@@ -756,6 +756,27 @@ fn stop_seat(world: &mut World, at: u32) {
     world.get_resource_or_init::<SeatStop>().at = Some(now);
 }
 
+/// `AttributesEx7` whose cast stops us ahead of its packet (`0x80b4b4`).
+const ATTR_EX7_STOPS_AT_CAST: u32 = 0x80;
+
+/// The cast send's stops ahead of its packet (`0x80b4ac`-`0x80b4de`), for `spell_id` cast by
+/// `caster` (`None` ours) when that is the active mover: our passenger's stop, then the mover's
+/// move stop at the frame's time (`0x6ecde0`), which the movement update sends after the packet.
+pub(crate) fn stop_for_cast(world: &mut World, caster: Option<u64>, spell_id: u32) {
+    let stops = world
+        .get_resource::<crate::ui_action::Spells>()
+        .and_then(|s| s.catalog.get(spell_id))
+        .is_some_and(|d| d.attributes_ex7 & ATTR_EX7_STOPS_AT_CAST != 0);
+    let mover = world.get_resource::<MoverGlobal>().map_or(0, |m| m.0);
+    let caster = caster.or_else(|| world.get_resource::<SelfGuid>().and_then(|g| g.0));
+    if !stops || mover == 0 || caster != Some(mover) {
+        return;
+    }
+    let at = crate::async_clock::frame_now(world);
+    stop_seat(world, at);
+    crate::player::mover_sync::queue_stop(world, at);
+}
+
 /// A request's send. With the player's transport the mover, a request is the controlled
 /// vehicle's own, on the mover's queue once our seat stops ([`stop_seat`]): a seat switch or step
 /// (`0x74ca90`, `0x74c8b0`, `0x74c9a0`), or the dismiss, which the seat must allow (`0x5d46f0`,
@@ -1404,6 +1425,59 @@ mod tests {
         assert_eq!(
             rig.frame(report_vehicle_aim_angle),
             ["VEHICLE_ANGLE_UPDATE 2 1"]
+        );
+    }
+
+    /// `0x80b4ac`-`0x80b4de`: a `0x80` cast by the active mover queues its move stop, a seated
+    /// passenger's seat stopping with it (`0x747fa0`); not the bit or not the mover, neither.
+    #[test]
+    fn a_stopping_cast_stops_the_mover_and_a_seated_passenger() {
+        use crate::player::move_queue::MoveEvent;
+        const STOPS: u32 = 66218;
+        const PLAIN: u32 = 100;
+        let run = |seated: bool, mover: u64, caster: Option<u64>, spell: u32| {
+            let (mut w, me, _) = world();
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(STOPS, 0x80), (PLAIN, 0)]
+                    .map(|(id, attributes_ex7)| {
+                        let display = benilla_formats::SpellDisplay {
+                            attributes_ex7,
+                            ..Default::default()
+                        };
+                        (id, display)
+                    })
+                    .into_iter()
+                    .collect(),
+            );
+            w.insert_resource(spells);
+            w.init_resource::<crate::player::Player>();
+            w.resource_mut::<MoverGlobal>().0 = mover;
+            w.entity_mut(me).insert(crate::net::SelfPlayer);
+            if seated {
+                w.entity_mut(me).insert(Passenger {
+                    vehicle: CART,
+                    seat: 0,
+                    state: SEATED,
+                });
+            }
+            stop_for_cast(&mut w, caster, spell);
+            let player = w.resource::<crate::player::Player>();
+            (
+                player.driven.queue.events().collect::<Vec<_>>(),
+                w.resource::<SeatStop>().at.is_some(),
+            )
+        };
+        let stop = vec![MoveEvent::Stop];
+        assert_eq!(run(true, CART, Some(CART), STOPS), (stop.clone(), true));
+        assert_eq!(run(false, ME, None, STOPS), (stop, false));
+        assert_eq!(run(true, CART, Some(CART), PLAIN), (vec![], false));
+        assert_eq!(run(false, ME, None, PLAIN), (vec![], false));
+        assert_eq!(run(true, CART, None, STOPS), (vec![], false), "our cast");
+        assert_eq!(
+            run(false, ME, Some(CART), STOPS),
+            (vec![], false),
+            "a pet's"
         );
     }
 }

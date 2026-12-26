@@ -33,7 +33,8 @@ pub(crate) mod validator;
 // `send_spell_cast` is private to `cast_send`, so no second send path can exist.
 pub(crate) use cast_send::{
     attack_pick_step, cast_speed, run_ladder_rest, run_send_commit, run_send_tail, start_pet_gcd,
-    CastCommit, CastLadder, HeldCast, HeldForPick, LadderRest, SendCommit, SendTail, TargetedBind,
+    stop_for_cast, CastCommit, CastLadder, HeldCast, HeldForPick, LadderRest, SendCommit, SendTail,
+    TargetedBind,
 };
 pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,
