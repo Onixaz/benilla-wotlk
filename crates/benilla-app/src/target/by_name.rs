@@ -12,7 +12,7 @@
 //! in UTF-8 without case at the query's length (`0x52029d`, `0x52016d`); exact-only compares the
 //! whole name (`0x520293`). A query holding `-` compares a player from another realm as
 //! `name-realm` (`0x5202a8`, `0x52012d`). The strictly nearest match wins (`0x520151`), whole name
-//! or not, and a dead unit counts 10000 yd farther (`0x5200dd`).
+//! or not. Distances are squared (`0x4f61d0`); a dead unit adds 10000 to the square (`0x5200dd`).
 //!
 //! `/target` and `TargetUnit` also take the reference's group legs ([`target_named`]): a group
 //! member by the whole name first, and a party or raid member the object manager does not hold
@@ -67,13 +67,13 @@ fn nearer(dist: f32, best: Option<f32>) -> bool {
     dist < best.unwrap_or(f32::MAX)
 }
 
-/// A candidate's distance for the walk (`0x520050`): 3D from the active player, plus 10000 for a
-/// unit dead, a ghost, feigning or lying dead (`0x5200a8`-`0x5200e3`).
-pub(crate) fn match_distance(dist: f32, store: Option<&ObjectStore>) -> f32 {
+/// A candidate's rank for the walk (`0x520050`): the squared 3D distance from the record unit,
+/// plus 10000 for a unit dead, a ghost, feigning or lying dead (`0x5200a8`-`0x5200e3`).
+pub(crate) fn match_distance(dist_sq: f32, store: Option<&ObjectStore>) -> f32 {
     if store.is_some_and(|s| s.0.is_dead_or_ghost() || s.0.unit_reads_dead()) {
-        DEAD_EXTRA + dist
+        DEAD_EXTRA + dist_sq
     } else {
-        dist
+        dist_sq
     }
 }
 
@@ -344,11 +344,11 @@ impl ByNameScan<'_, '_> {
     }
 }
 
-/// The distance the reference gives a group member out of view and the active player, the float at
-/// `0xa02a3c` (`0x520331`, `0x52006a`).
+/// The squared distance the reference gives a group member out of view and the active player, the
+/// float at `0xa02a3c` (`0x520331`, `0x52006a`).
 pub(crate) const GROUP_DIST: f32 = 2.5e9;
 
-/// What a dead unit adds to its distance, the float at `0xac8a74` (`0x5200dd`).
+/// What a dead unit adds to its squared distance, the float at `0xac8a74` (`0x5200dd`).
 const DEAD_EXTRA: f32 = 10_000.0;
 
 /// `CreatureType.dbc`'s Totem.
@@ -411,7 +411,7 @@ fn scan_units<'a>(
         let dist = if Some(guid) == me {
             GROUP_DIST
         } else {
-            match_distance(pos.distance(origin), store)
+            match_distance(pos.distance_squared(origin), store)
         };
         let full;
         let name = match names.player_realm(guid).filter(|_| realm_form) {
@@ -427,7 +427,7 @@ fn scan_units<'a>(
     }
     match &best {
         Some((_, guid, dist, name)) => info!(
-            "by-name: \"{query}\" ({search:?}) -> \"{name}\" guid {guid:#x} ({dist:.1} yd) \
+            "by-name: \"{query}\" ({search:?}) -> \"{name}\" guid {guid:#x} (squared distance {dist:.1}) \
              over {considered} named candidates ({nameless} unnamed)"
         ),
         None => info!(
@@ -1137,7 +1137,7 @@ fn resolve_interact_unit_step(
         if !name_matches(query, name, mode) {
             continue;
         }
-        let raw_dist = tf.map_or(0.0, |t| origin.distance(t.translation));
+        let raw_dist = tf.map_or(0.0, |t| origin.distance_squared(t.translation));
         let dist = if g == record_guid {
             GROUP_DIST
         } else if is_unit {
@@ -1482,18 +1482,52 @@ mod tests {
         );
     }
 
-    /// A dead unit counts 10000 yd farther (`0x5200dd`): behind any living match, ahead of the
-    /// active player at the group's distance.
+    /// A dead unit's squared distance counts 10000 more (`0x5200dd`): behind a living match within
+    /// 100 yd, ahead of the active player at the group's distance.
     #[test]
     fn a_dead_match_ranks_behind_the_living() {
         let corpse = (1, "Bobby", 1.0, dead());
-        let living = (2, "Bobbins", 900.0, None);
+        let living = (2, "Bobbins", 90.0, None);
         assert_eq!(
             pick("bob", Match::PrefixOk, &[corpse.clone(), living], &[]),
             Some(2)
         );
         let me = (ME, "Bobo", 0.0, None);
         assert_eq!(pick("bob", Match::PrefixOk, &[me, corpse], &[]), Some(1));
+    }
+
+    /// 10000 is added to the squared distance (`0x5200dd`), so a corpse at 10 yd ranks as a living
+    /// match at sqrt(10100), about 100.5 yd: dead, feigning (dynflag `0x20`) or lying dead (stand
+    /// state 7).
+    #[test]
+    fn a_near_corpse_outranks_a_living_namesake_past_the_penalty() {
+        use benilla_protocol::field::{
+            FIELD_UNIT_BYTES_1, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+        };
+        let alive_with = |field: u16, value: u32| {
+            Some(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_MAXHEALTH, 100),
+                (field, value),
+            ])))
+        };
+        for store in [
+            dead(),
+            alive_with(FIELD_UNIT_DYNAMIC_FLAGS, 0x20),
+            alive_with(FIELD_UNIT_BYTES_1, 7),
+        ] {
+            let corpse = (1, "Bob", 10.0, store);
+            for (living_at, winner) in [(100.4, 2), (100.6, 1)] {
+                let living = (2, "Bob", living_at, None);
+                for candidates in [[corpse.clone(), living.clone()], [living, corpse.clone()]] {
+                    assert_eq!(
+                        pick("bob", Match::PrefixOk, &candidates, &[]),
+                        Some(winner),
+                        "living at {living_at}"
+                    );
+                }
+            }
+        }
     }
 
     /// A tie keeps the incumbent, and a NaN never displaces.
