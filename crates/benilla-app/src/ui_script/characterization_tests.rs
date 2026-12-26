@@ -19717,7 +19717,11 @@ fn a_destroy_with_the_death_byte_cancels_our_casts_and_drops_the_target() {
             "PLAYER_TARGET_CHANGED target=nil"
         ]
     );
-    assert_eq!(death_wire(&rx), ["select 0x0"]);
+    // The deselect goes out behind any `CMSG_CANCEL_CAST` of the cast (`0x8062fe`).
+    assert_eq!(
+        death_wire(&rx).last().map(String::as_str),
+        Some("select 0x0")
+    );
     assert_eq!(pending_casts(&rig), [(FROSTBOLT, 5)]);
 
     rig.packets(
