@@ -7,7 +7,9 @@ use crate::net::Embodied;
 use crate::player::{head_height, CameraPivot, Player};
 use benilla_world::view::WorldCamera;
 
+mod advanced;
 mod anim_events;
+mod chunk_sound;
 mod cinematic;
 mod combat;
 mod creature;
@@ -41,6 +43,8 @@ pub(crate) mod probe;
 mod reverb;
 mod sheathe;
 mod spell;
+#[cfg(test)]
+mod test_rig;
 pub(crate) mod ui;
 mod vocal;
 mod water;
@@ -71,7 +75,7 @@ pub(crate) use zone::ExplorationSounds;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SoundPlays;
 
-/// The ambient emitters' pump, which moves its sounds to their sources after the plays.
+/// The pump of the placed models' loops and the map's own sounds, after the plays.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct EmitterPump;
 
@@ -291,6 +295,8 @@ pub(crate) struct SoundOutput {
     pub(crate) mixer: Option<Mixer>,
     /// Live kit channels, pumped by [`kit::pump_channels`].
     pub(crate) channels: Vec<kit::ActiveChannel>,
+    /// The kits playing through an advanced row ([`advanced`]).
+    pub(crate) advanced: advanced::AdvancedSounds,
     /// The `$WOW_SOUND_PROBE` recorder, here so the kit player can stamp every play.
     pub(crate) probe: Option<probe::Probe>,
     /// Live stream voices, rewritten each frame by their owners ([`zone`], [`glue`],
@@ -319,7 +325,7 @@ impl SoundOutput {
     /// loop its kit's louder copies silence is not counted: the reference's engine gives a silent
     /// channel the last place for its voices (`0x8e067e`).
     pub(crate) fn live_voices(&self) -> usize {
-        self.channels.iter().filter(|c| !c.crowded_silent()).count()
+        self.channels.iter().filter(|c| !c.voiceless()).count()
             + self.zone_streams
             + self.glue_streams
             + self.cinematic_streams
@@ -489,6 +495,7 @@ impl Plugin for SoundPlugin {
         app.insert_non_send_resource(SoundOutput {
             mixer,
             channels: Vec::new(),
+            advanced: Default::default(),
             probe,
             zone_streams: 0,
             glue_streams: 0,
@@ -793,11 +800,23 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
 /// Seats the resources a sound system asks for over the install's files, with no device: a play
 /// ends at its decode, which [`SoundKits::opened`] tells.
 #[cfg(test)]
-fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+fn install_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    let advanced = benilla_formats::load_sound_advanced(&mut chain).expect("SoundEntriesAdvanced");
+    deviceless_rig(world, chain, catalog, advanced);
+}
+
+/// [`install_rig`] over tables of the caller's.
+#[cfg(test)]
+fn deviceless_rig(
+    world: &mut World,
+    chain: benilla_formats::Chain,
+    catalog: benilla_formats::SoundKitCatalog,
+    advanced: benilla_formats::SoundAdvancedCatalog,
+) {
     glue::test_rig(world);
     world.init_resource::<AudioListener>();
-    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
-    world.insert_resource(SoundKits::new(catalog));
+    world.insert_resource(SoundKits::new(catalog).with_advanced(advanced));
     let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let light = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

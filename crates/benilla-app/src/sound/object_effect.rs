@@ -16,17 +16,14 @@
 //! distance over its frame, anything else's -1 (`0x6f1790`).
 //!
 //! A loop fades. One whose kit has a `SoundEntriesAdvanced` row, as 74 of the 80 loop effects'
-//! kits do, the engines' among them, plays through the reference's advanced-sound layer
-//! (`0x4c6a40`): it fades in over 3.0 s (`0x4c9dc0`) and out over 0.7 s (`0x6f61d0`), and an enter
-//! during the fade-out takes the same sound back (`0x6f6420`). A loop whose kit has no row fades
-//! in and out over 0.7 s (`0x6f1ef0`), its stop lets go of the sound (`0x879840`), and an enter
-//! starts a second copy beside it.
+//! kits do, the engines' among them, is an advanced sound ([`super::advanced`]): it fades out over
+//! 0.7 s (`0x6f61d0`), and an enter during the fade-out takes the same sound back (`0x6f6420`). A
+//! loop whose kit has no row fades in and out over 0.7 s (`0x6f1ef0`), its stop lets go of the
+//! sound (`0x879840`), and an enter starts a second copy beside it.
 //!
-//! Deviations, each with its reason:
-//! - an enter in the very frame of the exit also starts the loop where the reference's handle is
-//!   gone or its sound not yet begun, and leaves it silent until the next exit: that is a bug;
-//! - a loop always loops: the `SoundEntriesAdvanced` row itself is not read, so its usage, which
-//!   can make the kit play once now and then, and its change of take over time are missing.
+//! Deviation: an enter in the very frame of the exit also starts the loop where the reference's
+//! handle is gone or its sound not yet begun, and leaves it silent until the next exit: that is a
+//! bug.
 
 use crate::creature_anim::move_flags::MoveFlags;
 use bevy::animation::graph::AnimationNodeIndex;
@@ -52,9 +49,10 @@ use benilla_world::rig_anim::RigPose;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_map::CurrentMap;
 
+use super::advanced;
 use super::kit::{
     play_kit_ext, stop_source_kit, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory,
-    SoundKits,
+    SoundKits, Tag,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -214,9 +212,6 @@ impl Gait {
 
 /// A loop's fade-out, and its fade-in where its kit has no advanced row (`0x6f1ef0`, `0x6f61d0`).
 const LOOP_FADE_SECS: f32 = 0.7;
-/// The fade-in of a loop whose kit has an advanced row, which the advanced layer gives it in place
-/// of the 0.7 s the effect asked for (`0x4c9dc0`).
-const ADVANCED_FADE_IN_SECS: f32 = 3.0;
 
 /// What the manager asks of the sound output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,10 +226,7 @@ enum Cue {
         kit: u32,
     },
     /// Fade out the loop of an effect that lost its last hold.
-    Release {
-        effect: u32,
-        kit: u32,
-    },
+    Release(u32),
     /// Fade out the owner's loops and cut them loose, as the manager shuts down.
     Orphan,
     /// Cut the owner's one-shots on a kit.
@@ -372,10 +364,7 @@ impl EffectManager {
                 if l.holds > 0 {
                     return true;
                 }
-                cues.extend(l.kit.map(|kit| Cue::Release {
-                    effect: l.effect,
-                    kit,
-                }));
+                cues.extend(l.kit.map(|_| Cue::Release(l.effect)));
                 false
             });
         }
@@ -1049,6 +1038,14 @@ fn follow_owners(
     cat: &ObjectEffectCatalog,
     traced: bool,
 ) {
+    for s in out.advanced.sounds_mut() {
+        let (Some(owner), Some(effect)) = (s.tag.source, s.tag.effect) else {
+            continue;
+        };
+        if let Some(p) = cat.effect(effect).and_then(|e| frames.point(owner, e)) {
+            s.pos = p;
+        }
+    }
     for c in out.channels.iter_mut() {
         let (Some(owner), Some(id)) = (c.source(), c.effect) else {
             continue;
@@ -1090,18 +1087,23 @@ fn shut_down_gone(
     });
 }
 
-/// The channels looping `owner`'s object effects; its one-shots carry their effect too, and are
-/// cut, not faded.
+/// The channels of `owner`'s loop effects; its one-shots carry their effect too, and are cut, not
+/// faded.
 fn loop_channels(out: &mut SoundOutput, owner: Entity) -> impl Iterator<Item = &mut ActiveChannel> {
     out.channels
         .iter_mut()
-        .filter(move |c| c.effect.is_some() && c.looping() && c.source() == Some(owner))
+        .filter(move |c| c.held() && c.source() == Some(owner))
+}
+
+/// Whether a sound is `owner`'s loop of `effect`.
+fn is_loop(owner: Entity, effect: u32) -> impl Fn(&Tag) -> bool {
+    move |t| t.held && t.source == Some(owner) && t.effect == Some(effect)
 }
 
 /// Fade `owner`'s loop of `effect` back in from wherever its fade stands (`0x6f6420`, `0x6f1fb0`);
-/// `false` when no channel plays it.
+/// `false` when nothing plays it.
 fn fade_loop_in(out: &mut SoundOutput, owner: Entity, effect: u32) -> bool {
-    let mut found = false;
+    let mut found = advanced::take_back(out, is_loop(owner, effect));
     for c in loop_channels(out, owner).filter(|c| c.effect == Some(effect)) {
         if let Some(fade) = c.fade.as_mut() {
             fade.fade_in();
@@ -1111,12 +1113,13 @@ fn fade_loop_in(out: &mut SoundOutput, owner: Entity, effect: u32) -> bool {
     found
 }
 
-/// Fade out `owner`'s loop of `effect` (`0x6f61d0`). `kept` leaves it the effect's own, to take
-/// back; otherwise the stop lets go of it (`0x879840`).
-fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32, kept: bool) {
+/// Fade out `owner`'s loop of `effect` (`0x6f61d0`). An advanced one stays the effect's own, to take
+/// back (`0x6f6394`); the stop of any other lets go of it (`0x879840`).
+fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32) {
+    let kept = advanced::release(out, LOOP_FADE_SECS, is_loop(owner, effect));
     for c in loop_channels(out, owner).filter(|c| c.effect == Some(effect)) {
         if let Some(fade) = c.fade.as_mut() {
-            fade.fade_out();
+            fade.fade_out_over(LOOP_FADE_SECS);
         }
         if !kept {
             c.detach();
@@ -1127,27 +1130,29 @@ fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32, kept: bool) {
 /// Fade out every loop of `owner` and cut it loose, as a manager's shutdown leaves them
 /// (`0x6f70b0`).
 fn orphan_loops(out: &mut SoundOutput, owner: Entity) {
+    out.advanced
+        .remove(|s| s.tag.held && s.tag.source == Some(owner));
     for c in loop_channels(out, owner) {
         if let Some(fade) = c.fade.as_mut() {
-            fade.fade_out();
+            fade.fade_out_over(LOOP_FADE_SECS);
         }
         c.detach();
     }
 }
 
-/// Whether a loop on `kit` goes through the advanced layer.
-fn is_advanced(kits: &SoundKits, kit: u32) -> bool {
-    kits.catalog().get(kit).is_some_and(|k| k.advanced_id != 0)
-}
-
-/// The fade a loop's channel opens with.
-fn loop_fade(advanced: bool) -> ChannelFade {
-    let fade_in = if advanced {
-        ADVANCED_FADE_IN_SECS
-    } else {
-        LOOP_FADE_SECS
-    };
-    ChannelFade::from_silence(fade_in, LOOP_FADE_SECS)
+/// How an effect plays its kit: a loop effect loops it, unless its advanced row comes again on its
+/// own (`0x6f1f64`), and a one-shot plays it once; neither minds a sound of its row nearby.
+fn extras(kits: &SoundKits, owner: Entity, effect: u32, kit: u32, held: bool) -> PlayExtras {
+    PlayExtras {
+        source: Some(owner),
+        force_loop: held && kits.usage(kit) != advanced::USAGE_REPEAT,
+        once: !held,
+        fade: held.then(|| ChannelFade::from_silence(LOOP_FADE_SECS, LOOP_FADE_SECS)),
+        effect: Some(effect),
+        held,
+        stacks: true,
+        ..default()
+    }
 }
 
 /// The play path's fixed inputs for a frame.
@@ -1179,8 +1184,8 @@ impl Play<'_> {
                     stop_source_kit(out, owner, kit);
                     continue;
                 }
-                Cue::Release { effect, kit } => {
-                    release_loop(out, owner, effect, is_advanced(kits, kit));
+                Cue::Release(effect) => {
+                    release_loop(out, owner, effect);
                     continue;
                 }
                 Cue::Orphan => {
@@ -1210,13 +1215,7 @@ impl Play<'_> {
                     ),
                 );
             }
-            let extras = PlayExtras {
-                source: Some(owner),
-                force_loop: looped,
-                fade: looped.then(|| loop_fade(is_advanced(kits, kit))),
-                effect: Some(effect),
-                ..default()
-            };
+            let extras = extras(kits, owner, effect, kit, looped);
             if let Err(e) = play_kit_ext(
                 kits,
                 self.assets,

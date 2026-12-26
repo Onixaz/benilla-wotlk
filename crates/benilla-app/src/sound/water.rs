@@ -133,7 +133,7 @@ mod tests {
             benilla_world::world_point::init_world_point_resources(&mut world);
             benilla_world::liquid::lay_square_for_tests(&mut world, kind, 1.0);
             let chain = benilla_formats::open_chain(&data).expect("open chain");
-            super::super::deviceless_rig(&mut world, chain);
+            super::super::install_rig(&mut world, chain);
             let net = NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,

@@ -97,6 +97,11 @@ impl SoundKitCatalog {
         Self::from_kits(Vec::new())
     }
 
+    /// A catalog of `rows`, for consumers' unit tests.
+    pub fn from_rows(rows: impl IntoIterator<Item = SoundKit>) -> Self {
+        Self::from_kits(rows.into_iter().collect())
+    }
+
     /// A catalog of file-less kits, `(id, name)` in row order, for consumers' unit tests.
     pub fn named_for_tests(rows: &[(u32, &str)]) -> Self {
         Self::from_kits(

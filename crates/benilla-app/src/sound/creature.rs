@@ -20,10 +20,11 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    bark_chance_pass, object_sound_playing, play_kit, play_kit_ext, stop_source_kit,
-    stop_unit_voice, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
+    bark_chance_pass, let_go, object_sound_playing, play_kit, play_kit_ext, stop_unit_voice,
+    too_close, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits, NEAR_SQ,
     STAND_CHANCE, STAND_COOLDOWN,
 };
+use super::math;
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The display→voice catalog (CreatureDisplayInfo.SoundID → CreatureSoundData).
@@ -455,10 +456,10 @@ fn creature_body_loops(
     }
     // What plays now, once: each unit asks about itself alone, and its own stop and play below
     // touch no other unit's answer (a per-unit channel scan was units × channels).
-    let playing: bevy::platform::collections::HashSet<(Entity, u32)> = out
-        .channels
-        .iter()
-        .filter_map(|c| c.source().map(|s| (s, c.kit)))
+    let channels = out.channels.iter().map(|c| c.tag());
+    let playing: bevy::platform::collections::HashSet<(Entity, u32)> = channels
+        .chain(out.advanced.sounds().iter().map(|s| s.tag))
+        .filter_map(|t| t.source.map(|s| (s, t.kit)))
         .collect();
     armed.retain(|&entity, _| units.contains(entity));
     for (entity, net, store, transform, mount_child) in units.iter_many(due.iter()) {
@@ -483,10 +484,24 @@ fn creature_body_loops(
         // Stop a superseded loop: death, or a mount swap that changed the row.
         if let Some(&prev) = armed.get(&entity) {
             if prev != desired && playing.contains(&(entity, prev)) {
-                stop_source_kit(&mut out, entity, prev);
+                // `0x746340`
+                let_go(&mut out, Some(0.5), |t| {
+                    t.source == Some(entity) && t.kit == prev
+                });
             }
         }
-        if desired == 0 {
+        // A new loop beside a copy of its kit does not start (`0x746871`); the unit's next change
+        // asks again.
+        let near = |(&other, &kit): (&Entity, &u32)| {
+            let at = units.get(other).map(|u| u.3.translation);
+            kit == desired && at.is_ok_and(|p| math::dist_sq(p, transform.translation) < NEAR_SQ)
+        };
+        let new = desired != 0 && armed.get(&entity) != Some(&desired);
+        if desired == 0
+            || new
+                && (armed.iter().filter(|(&o, _)| o != entity).any(near)
+                    || too_close(&out, desired, transform.translation))
+        {
             armed.remove(&entity);
             continue;
         }

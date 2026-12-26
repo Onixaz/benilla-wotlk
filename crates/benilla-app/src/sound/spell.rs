@@ -100,6 +100,7 @@ fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, looping: bool) -> Play
             hold,
         }),
         once: owner.is_none(),
+        one_take: owner.is_none(),
         fixed_position: true,
         ..default()
     }
@@ -157,6 +158,8 @@ fn route_kit_events(
                         // A one-shot is no effect's to stop (`0x6f8868`).
                         source: spell_loop.map(|_| entity),
                         once: !looping,
+                        // An advanced loop ends with its effect (`0x4c7440`).
+                        one_take: !looping,
                         spell_loop,
                         ..default()
                     },
@@ -220,6 +223,7 @@ impl LoopRig {
             out: SoundOutput {
                 mixer: None,
                 channels: Vec::new(),
+                advanced: Default::default(),
                 probe: None,
                 zone_streams: 0,
                 glue_streams: 0,

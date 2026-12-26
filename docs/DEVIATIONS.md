@@ -636,6 +636,22 @@ means and records the difference here.
   `test BYTE PTR [esi+0x8],0x80`, a read of address `0x8` through null.
 - **benilla:** drops the candidate when its liquid type has no record.
 
+### Advanced sounds: the random offset leaves the slopes out
+
+- **12340:** A sound whose `SoundEntriesAdvanced` row keeps hours moves them by a random offset
+  drawn once (`0x4cb69e`). The window test adds it (`0x4c9cf0`), but the slopes read the row's
+  hours without it (`0x4caa91`, `0x4caae3`). Moved early, the sound starts before its hour at the
+  clamp's silence and is cut off at the window's end part way down; moved late, it starts part way
+  up.
+- **benilla:** moves the slopes with the window (`volume_at`).
+
+### Creature body loop: a second check stops a playing loop
+
+- **12340:** The body-loop check (`0x7467f0`) runs on a unit's create, display, mount, life and flag
+  changes. Where the loop already plays, the test meant to leave it alone (`0x746845`) jumps to the
+  arm of a dead unit, which stops it (`0x7468ef`), so every other change silences a living one.
+- **benilla:** leaves a playing loop alone.
+
 ### Terrain shadow query: a reduced bitmap's row stride
 
 - **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the

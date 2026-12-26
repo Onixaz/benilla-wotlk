@@ -1,0 +1,195 @@
+//! The sounds the map places in its chunks (`0x7c6060`): each plays from the load of its tile to
+//! the unload (`0x7c3370`), at its place, facing its own way. Its kit says whether it loops; most
+//! name an advanced row ([`super::advanced`]).
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+
+use benilla_assets::coords::wow_to_bevy;
+use benilla_formats::{sound_kit_flags, SoundEmitter};
+use benilla_world::terrain_stream::TileSounds;
+
+use super::kit::{drop_handles, play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory};
+use super::{advanced::Player, SoundOutput};
+
+/// One plain loop of a loaded tile, started again when it comes back in range.
+struct Loop {
+    tile: Entity,
+    index: u32,
+    emitter: SoundEmitter,
+}
+
+/// The tiles' sounds as they come and go.
+#[derive(SystemParam)]
+pub(super) struct ChunkSounds<'w, 's> {
+    tiles: Query<'w, 's, &'static TileSounds>,
+    added: Query<'w, 's, Entity, Added<TileSounds>>,
+    removed: RemovedComponents<'w, 's, TileSounds>,
+    /// The tiles whose sounds wait for the loading screen's end.
+    waiting: Local<'s, Vec<Entity>>,
+    loops: Local<'s, Vec<Loop>>,
+}
+
+impl ChunkSounds<'_, '_> {
+    /// Let go of the unloaded tiles' sounds and take in the new tiles.
+    pub(super) fn collect(&mut self, out: &mut SoundOutput) {
+        for tile in self.removed.read() {
+            self.loops.retain(|l| l.tile != tile);
+            drop_handles(out, |t| {
+                matches!(t.latch, Latch::Chunk(_)) && t.source == Some(tile)
+            });
+        }
+        self.waiting.extend(&self.added);
+    }
+
+    /// Start the new tiles' sounds, once each, and the plain loops that lost their channel.
+    pub(super) fn play(&mut self, out: &mut SoundOutput, player: &mut Player) {
+        for tile in self.waiting.drain(..) {
+            let Ok(sounds) = self.tiles.get(tile) else {
+                continue; // unloaded under the loading screen
+            };
+            for (index, &emitter) in (0..).zip(&sounds.0) {
+                let Some(kit) = player.kits.catalog().get(emitter.kit) else {
+                    continue; // `0x4c6a67`
+                };
+                let new = Loop {
+                    tile,
+                    index,
+                    emitter,
+                };
+                if kit.advanced_id != 0 || kit.flags & sound_kit_flags::LOOPING == 0 {
+                    start(out, player, &new);
+                    continue;
+                }
+                let single = kit.flags & sound_kit_flags::NO_DUPLICATES != 0;
+                if !single || self.loops.iter().all(|l| l.emitter.kit != emitter.kit) {
+                    self.loops.push(new);
+                }
+            }
+        }
+        for l in self.loops.iter() {
+            let own = (Some(l.tile), Latch::Chunk(l.index));
+            let mut live = out.channels.iter().map(|c| c.tag());
+            if !live.any(|t| (t.source, t.latch) == own) {
+                start(out, player, l);
+            }
+        }
+    }
+}
+
+fn start(out: &mut SoundOutput, player: &mut Player, l: &Loop) {
+    let extras = PlayExtras {
+        source: Some(l.tile),
+        latch: Latch::Chunk(l.index),
+        fixed_position: true,
+        facing: wow_to_bevy(l.emitter.direction),
+        ..default()
+    };
+    if let Err(e) = play_kit_ext(
+        player.kits,
+        player.assets,
+        out,
+        player.config,
+        player.listener,
+        KitRef::Id(l.emitter.kit),
+        Some(wow_to_bevy(l.emitter.position)),
+        SoundCategory::Sfx,
+        extras,
+    ) {
+        debug!("chunk sound {}: {e:#}", l.emitter.kit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::emitter_pool::{pump_emitters, AmbientEmitterPool};
+    use super::super::test_rig::{kit, Rig};
+    use super::super::SoundConfig;
+    use super::*;
+    use benilla_formats::{SoundAdvancedRow, SoundKit};
+
+    fn rig() -> Rig {
+        let row = SoundAdvancedRow {
+            id: 1,
+            ..Default::default()
+        };
+        let advanced = SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let looping = SoundKit {
+            flags: sound_kit_flags::LOOPING,
+            ..kit(2, 50.0)
+        };
+        let mut rig = Rig::with([advanced, looping, kit(3, 50.0)], [row]);
+        rig.world.init_resource::<AmbientEmitterPool>();
+        rig
+    }
+
+    /// Kits 1 to 3 at `x` yards north of the origin.
+    fn tile(rig: &mut Rig, x: f32) -> Entity {
+        let emitter = |kit| SoundEmitter {
+            kit,
+            position: [x, 0.0, 0.0],
+            direction: [0.0, 1.0, 0.0],
+        };
+        rig.world
+            .spawn(TileSounds([1, 2, 3].map(emitter).to_vec()))
+            .id()
+    }
+
+    /// A frame of the emitters and the pump; the kits that sound after it.
+    fn frame(rig: &mut Rig, secs: f32) -> Vec<u32> {
+        rig.world
+            .run_system_cached(pump_emitters)
+            .expect("the emitters");
+        rig.frame(secs);
+        let mut kits: Vec<_> = rig.out().channels.iter().map(|c| c.kit).collect();
+        kits.sort_unstable();
+        kits
+    }
+
+    /// A tile's sounds start with it, a one-shot once; its unload fades the loops out.
+    #[test]
+    fn a_tiles_sounds_play_while_it_is_loaded() {
+        let mut rig = rig();
+        let tile = tile(&mut rig, 5.0);
+        assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
+        for _ in 0..4 {
+            frame(&mut rig, 0.5);
+        }
+        assert_eq!(frame(&mut rig, 0.1), [1, 2]);
+        rig.world.despawn(tile);
+        assert_eq!(frame(&mut rig, 0.1), [1, 2], "they fade");
+        for _ in 0..3 {
+            frame(&mut rig, 0.3);
+        }
+        assert!(frame(&mut rig, 0.1).is_empty());
+        assert!(rig.out().advanced.sounds().is_empty());
+    }
+
+    /// Out of range nothing sounds, and the loops come when the listener does.
+    #[test]
+    fn a_tiles_loops_wait_for_the_listener() {
+        let mut rig = rig();
+        tile(&mut rig, 80.0);
+        assert!(frame(&mut rig, 0.1).is_empty());
+        rig.listen_at(wow_to_bevy([60.0, 0.0, 0.0]));
+        assert_eq!(frame(&mut rig, 0.1), [1, 2]);
+        rig.listen_at(Vec3::ZERO);
+        assert!(frame(&mut rig, 0.1).is_empty());
+        rig.listen_at(wow_to_bevy([60.0, 0.0, 0.0]));
+        assert_eq!(frame(&mut rig, 0.1), [1, 2]);
+    }
+
+    /// A tile that loads under the loading screen sounds once it is gone.
+    #[test]
+    fn a_tile_under_the_loading_screen_waits() {
+        let mut rig = rig();
+        rig.world.resource_mut::<SoundConfig>().world_hold = true;
+        tile(&mut rig, 5.0);
+        assert!(frame(&mut rig, 0.1).is_empty());
+        rig.world.resource_mut::<SoundConfig>().world_hold = false;
+        assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
+    }
+}

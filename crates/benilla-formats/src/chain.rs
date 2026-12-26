@@ -183,6 +183,14 @@ fn data_listing(path: &Path) -> Result<(Vec<String>, Vec<String>)> {
 }
 
 impl Chain {
+    /// A chain of no archives, for consumers' unit tests.
+    pub fn empty_for_tests() -> Self {
+        Self {
+            archives: Vec::new(),
+            locale: ClientLocale::lone_archive(),
+        }
+    }
+
     /// Open a `Data` directory's archives in the client's [`mount_order`] for the `locale` CVar, or
     /// a single `.MPQ` file.
     ///

@@ -7,7 +7,7 @@
 //! there is no state-transition sound path.
 //!
 //! The kit's `SoundEntries` flag `0x200` picks the lane: clear is a positioned one-shot, set
-//! registers into the 32-entry ambient emitter pool, one handle per object shared with its `$DSL`.
+//! is the object's one loop ([`super::emitter_pool`]), shared with its `$DSL`.
 //! Only, from the state dispatch and teardown, drops that loop; this dispatcher has no `$DSE` arm.
 //! Slot 5 (Opened) is empty in every 1.12.1 display row.
 
@@ -20,7 +20,7 @@ use crate::go_anim::GoStateDispatch;
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
-use super::emitter_pool::AmbientEmitterPool;
+use super::emitter_pool::{AmbientEmitterPool, Lane};
 use super::kit::{kit_looping, play_kit, KitRef, SoundCategory, SoundKits};
 use super::{SoundConfig, SoundOutput};
 
@@ -87,12 +87,12 @@ impl GoDisplayLane<'_, '_> {
     /// first in the dispatch, before it picks the new substate's animation, and a hidden difficulty
     /// object's sound stops at once (`0x710ba8`); an arm frame fires no key, so this always
     /// precedes the register it precedes in the reference.
-    pub(super) fn release(&mut self, pool: &mut AmbientEmitterPool) {
+    pub(super) fn release(&mut self, pool: &mut AmbientEmitterPool, out: &mut SoundOutput) {
         for e in &self.newly_hidden {
-            super::emitter_pool::release(pool, e);
+            pool.release(out, e);
         }
         for d in self.dispatched.read() {
-            super::emitter_pool::release(pool, d.0);
+            pool.release(out, d.0);
         }
     }
 
@@ -132,13 +132,11 @@ impl GoDisplayLane<'_, '_> {
             return true;
         }
         // Where the key fired, not the object's origin: both lanes take the event's world position
-        // (`[ebp+0x10]`) verbatim, the one-shot play as `(id, pos, -1, 1.0f)` and the emitter
-        // registrar as `(id, pos, 0)`. Many shipped events sit off their origin, up to 63.4 yd.
+        // (`[ebp+0x10]`) verbatim. Many shipped events sit off their origin, up to 63.4 yd.
         let pos = ev.pos.unwrap_or_else(|| transform.translation());
-        // A looping kit registers in the shared emitter pool, not a channel of its own, so a row
-        // of braziers is one hum and a re-fired marker is a no-op, not a restart.
+        // A looping kit is the object's one loop, so a re-fired marker is a no-op, not a restart.
         if kit_looping(kits, kit) {
-            super::emitter_pool::register(pool, ev.entity, kit, pos, listener);
+            pool.start(out, kits, ev.entity, kit, pos, Lane::DisplaySlot);
             return true;
         }
         if let Err(e) = play_kit(

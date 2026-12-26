@@ -22,7 +22,7 @@ use crate::net::ObjectStore;
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
-use super::emitter_pool::AmbientEmitterPool;
+use super::emitter_pool::{AmbientEmitterPool, Lane};
 use super::emote::{play_emote_voice, EmoteSounds, EmoteVoice, VoiceOwners, VOICE_ATTACH};
 use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -75,7 +75,7 @@ pub(super) fn route_anim_events(
     mut complained: Local<std::collections::HashSet<u32>>,
     mut pool: ResMut<AmbientEmitterPool>,
 ) {
-    go_lane.release(&mut pool);
+    go_lane.release(&mut pool, &mut out);
     if events.is_empty() {
         return;
     }
@@ -111,10 +111,8 @@ pub(super) fn route_anim_events(
     };
     for ev in events.read() {
         match &ev.ident {
-            // `$DSL` starts no sound: it registers the doodad as one emitter of its id in the pool.
-            // Re-crossing the marker only repositions the registration, so a wrap never retriggers;
-            // a different id releases the old one and registers the new. The pool always loops,
-            // whatever the kit's flags; the `0x200` bit is a lane select.
+            // `$DSL` starts the model's one loop unless it plays (`0x7bd6fc`): a wrap never
+            // retriggers it, nor does another id's marker take its place.
             b"$DSL" if ev.data != 0 => {
                 // The emitter sits at the marker, not the model: both lanes pass the event's world
                 // point to the pool (via `[ebp+0x10]`, the GameObject arm its `p3`). `$DSL` markers
@@ -123,24 +121,19 @@ pub(super) fn route_anim_events(
                     .pos
                     .or_else(|| transforms.get(ev.entity).ok().map(|t| t.translation()))
                 {
-                    // The placed-M2 arm swaps on a new id; the GameObject arm never compares it and
-                    // only repositions a live handle, so Onyxia's lava trap keeps its Stand
-                    // `$DSL(8681)` over Custom0's `$DSL(8682)`.
-                    if go_lane.animated(ev.entity) {
-                        super::emitter_pool::register_keeping_first(
-                            &mut pool, ev.entity, ev.data, at, listener,
-                        );
+                    let lane = if go_lane.animated(ev.entity) {
+                        Lane::GameObject
                     } else {
-                        super::emitter_pool::register(&mut pool, ev.entity, ev.data, at, listener);
-                    }
+                        Lane::Doodad
+                    };
+                    pool.start(&out, &kits, ev.entity, ev.data, at, lane);
                 }
             }
-            // `$DSE` releases the doodad's registration, ending a lift's or a machine's loop; the
-            // id keeps sounding while another doodad names it. The GameObject dispatcher has no
-            // `$DSE` arm: there the registration drops with the state dispatch
+            // `$DSE` ends the doodad's loop, a lift's or a machine's (`0x7bd5f2`). The GameObject
+            // dispatcher has no `$DSE` arm: there the loop ends with the state dispatch
             // ([`crate::go_anim::GoStateDispatch`]).
             b"$DSE" if !go_lane.animated(ev.entity) => {
-                super::emitter_pool::release(&mut pool, ev.entity);
+                pool.release(&mut out, ev.entity);
             }
             // `$SND`/`$DSO` at the fired key: both lanes pass the event's point unchanged to the
             // positioned kit play, `(id, pos, -1, 1.0f)`.
