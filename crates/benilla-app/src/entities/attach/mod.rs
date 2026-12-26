@@ -341,7 +341,10 @@ pub(super) fn attach_entity_visuals(
     bones: Res<super::corpse::BonesModels>,
     // The geoset tables; absent, every geoset shows.
     characters: Option<Res<Characters>>,
-    stores: Query<&ObjectStore>,
+    (stores, nodes): (
+        Query<&ObjectStore>,
+        Query<&benilla_world::entity_shade::GroundShade>,
+    ),
     // The character-skin build chain, nested for Bevy's 16-param system limit.
     skin_build: (
         Option<Res<SkinSections>>,
@@ -539,12 +542,20 @@ pub(super) fn attach_entity_visuals(
             let bake_center = dm.map(|d| d.bake_center_local).unwrap_or(Vec3::ZERO);
             // One ground-shade state per object (the reference's `[obj+0xe0]`), the same 2.5/0.5
             // MCSH chase for every kind; `insert_if_new` so a rebuild keeps the ramped state.
-            commands.entity(entity).insert_if_new(match net.kind {
-                EntityKind::Unit | EntityKind::Player | EntityKind::GameObject => {
-                    benilla_world::entity_shade::GroundShade::default()
-                }
-                _ => benilla_world::entity_shade::GroundShade::unstepped(),
-            });
+            // A mount and its rider are lit by one node: the later built takes the other's words.
+            let partner = mount_body
+                .map(|m| m.host)
+                .or(mount_child.map(|&super::mount::MountChild(c)| c));
+            let shared = partner.and_then(|p| nodes.get(p).ok());
+            commands
+                .entity(entity)
+                .insert_if_new(match (shared, net.kind) {
+                    (Some(node), _) => node.shared(),
+                    (None, EntityKind::Unit | EntityKind::Player | EntityKind::GameObject) => {
+                        benilla_world::entity_shade::GroundShade::default()
+                    }
+                    (None, _) => benilla_world::entity_shade::GroundShade::unstepped(),
+                });
             // A GameObject's attach point ([`benilla_world::interior::ContainmentAttach`]).
             commands
                 .entity(entity)
@@ -1472,6 +1483,46 @@ pub(super) mod tests {
             app.update();
             assert_eq!(steps(&app, object), Some(want), "{kind:?}");
         }
+    }
+
+    /// A mount hangs from its rider's light node (`0x6e6f80`, `0x782350`): one called up takes the
+    /// words its rider has, and a rider built after its mount takes the mount's. The node set here is
+    /// one no unit is made with.
+    #[test]
+    fn a_mount_and_its_rider_share_a_light_node() {
+        let mut app = node_app();
+        let rider = node_object(&mut app, EntityKind::Player);
+        app.update();
+        app.world_mut()
+            .entity_mut(rider)
+            .insert(GroundShade::unstepped());
+        let mount = node_object(&mut app, EntityKind::Unit);
+        app.world_mut()
+            .entity_mut(mount)
+            .insert(super::super::mount::MountBody { host: rider });
+        app.update();
+        assert_eq!(steps(&app, mount), Some(false), "a mount called up");
+
+        let mount = node_object(&mut app, EntityKind::Unit);
+        let rider = node_object(&mut app, EntityKind::Player);
+        app.world_mut().entity_mut(mount).insert((
+            super::super::mount::MountBody { host: rider },
+            GroundShade::unstepped(),
+            VisualAttached,
+            super::super::equipment::BoneAttach {
+                points: Default::default(),
+                markers: Default::default(),
+            },
+        ));
+        app.world_mut().entity_mut(rider).insert((
+            super::super::mount::MountChild(mount),
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID,
+                NODE_DISPLAY,
+            )])),
+        ));
+        app.update();
+        assert_eq!(steps(&app, rider), Some(false), "a rider after its mount");
     }
 
     /// A GameObject is solid by the display it shows alone: one rebuilt on a display without a hull

@@ -47,7 +47,8 @@ const DAYNIGHT_T: f32 = 0.75;
 /// back down from there; aiming past the cap here would stall the next chase.
 const LIT_T: f32 = 0.75;
 
-/// An entity root's light node, the chase pair the reference steps each frame: intensity (`[+0xa4]`
+/// An entity root's light node (a mount and its rider have one in 12340, and here one each with the
+/// same words, [`GroundShade::shared`]), the chase pair the reference steps each frame: intensity (`[+0xa4]`
 /// → `[+0xf8]`, held as `t`) and the ambient word (`[+0x9c]` → `[+0xf4]`).
 #[derive(Component)]
 #[component(storage = "SparseSet")]
@@ -112,6 +113,15 @@ impl GroundShade {
         Self {
             unstepped: true,
             ..Self::default()
+        }
+    }
+
+    /// This node for another body on it: a mount hangs from its rider's (`0x6e6f80`, `0x782350`).
+    /// Both stand at the unit's place, so the two stay equal.
+    pub fn shared(&self) -> Self {
+        Self {
+            asserted: None,
+            ..*self
         }
     }
 

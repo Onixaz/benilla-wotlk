@@ -294,6 +294,32 @@ fn a_removed_body_fades_out_with_the_light_it_had() {
     assert_words(held(&app, body), had, "fading out");
 }
 
+/// A mount called up while its rider's ambient is on the way is lit as the rider is, in the room and
+/// out of it (`0x6e6f80`, `0x782350`), and stays so.
+#[test]
+fn a_mount_takes_its_riders_words() {
+    for at in [Vec3::ZERO, OUTSIDE] {
+        let mut app = world_with_room(None);
+        let (rider, _) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+        frame(&mut app, if at == OUTSIDE { LONG } else { SHORT });
+        go(&mut app, rider, at, SHORT);
+        let shared = node(&app, rider).shared();
+        let (mount, _) = body(&mut app, true, shared, at);
+        for to in [at, at + Vec3::X, OUTSIDE, OUTSIDE] {
+            for body in [rider, mount] {
+                *app.world_mut().get_mut::<GlobalTransform>(body).unwrap() =
+                    GlobalTransform::from_translation(to);
+            }
+            frame(&mut app, SHORT);
+            assert_words(
+                held(&app, mount),
+                held(&app, rider),
+                &format!("{at} to {to}"),
+            );
+        }
+    }
+}
+
 /// Nothing steps a corpse's node (`0x4f69ec`), so in a room or out, in a shadow or not, it keeps the
 /// intensity it was made with and the sky's ambient of that moment, whatever the clock does after.
 /// Its class still picks the sun or the floor's light (`0x7c1730`).
