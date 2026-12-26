@@ -575,7 +575,7 @@ pub(super) enum Follow {
 
 impl Follow {
     /// The object a channel opened at `pos` is attached to.
-    fn attach(
+    pub(super) fn attach(
         self,
         pos: Option<Vec3>,
         source: Option<Entity>,

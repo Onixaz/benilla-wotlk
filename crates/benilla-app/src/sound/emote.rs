@@ -16,8 +16,8 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    play_kit_ext, stop_older_emote_voices, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
-    Volume,
+    play_kit_ext, stop_older_emote_voices, Follow, KitRef, Latch, PlayExtras, SoundCategory,
+    SoundKits, Volume,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -153,6 +153,8 @@ pub(super) struct EmoteVoice {
     pub(super) check_cvars: bool,
     /// The active player or the active mover.
     pub(super) own: bool,
+    /// The unit object the voice is attached to (`0x746fe1`).
+    pub(super) follows: Option<Entity>,
 }
 
 /// A player at health below 1 plays nothing, on both paths (`0x746d80`).
@@ -177,6 +179,21 @@ pub(super) fn voice_placement(
     }
 }
 
+/// Where a voice plays and how: a positioned one follows its unit (`0x746fe1`), your own flat one
+/// nothing (`0x746fd0`).
+fn voice_play(voice: &EmoteVoice, listener_at_character: bool) -> (Option<Vec3>, PlayExtras) {
+    let (pos, scale) = voice_placement(voice.own, listener_at_character, voice.at);
+    let extras = PlayExtras {
+        variant: usize::try_from(voice.file_index).ok(),
+        source: Some(voice.unit),
+        latch: Latch::EmoteVoice,
+        volume_mult: Volume(scale),
+        follow: voice.follows.map_or_else(Follow::default, Follow::Object),
+        ..PlayExtras::default()
+    };
+    (pos, extras)
+}
+
 /// Play a voice, then stop the unit's previous emote voice (`[unit+0x934]`); a play that opens no
 /// channel stops nothing. Shared by the text-emote voice and the `$CSD` anim event. A Death
 /// Knight's takes its voice chain, except kit 6576 (`0x746f6f`).
@@ -194,10 +211,8 @@ pub(super) fn play_emote_voice(
     let EmoteVoice {
         kit,
         unit,
-        at,
-        file_index,
         check_cvars,
-        own,
+        ..
     } = voice;
     if dead_player(store) {
         return Ok(false);
@@ -206,17 +221,10 @@ pub(super) fn play_emote_voice(
     if check_cvars && (!config.emote_sounds || (!config.pet_sounds && pet)) {
         return Ok(false);
     }
-    let (pos, scale) = voice_placement(own, config.listener_at_character, at);
-    let extras = PlayExtras {
-        variant: usize::try_from(file_index).ok(),
-        source: Some(unit),
-        latch: Latch::EmoteVoice,
-        volume_mult: Volume(scale),
-        voice_filter: (kit != UNFILTERED_EMOTE_KIT)
-            .then(|| super::kit::voice_filter(out, store))
-            .flatten(),
-        ..PlayExtras::default()
-    };
+    let (pos, mut extras) = voice_play(&voice, config.listener_at_character);
+    extras.voice_filter = (kit != UNFILTERED_EMOTE_KIT)
+        .then(|| super::kit::voice_filter(out, store))
+        .flatten();
     let opened = play_kit_ext(
         kits,
         assets,
@@ -321,6 +329,7 @@ fn emote_sounds(
             file_index,
             check_cvars: false,
             own: owners.contains(unit),
+            follows: Some(unit),
         };
         if let Err(e) = play_emote_voice(
             &mut kits,
@@ -454,5 +463,28 @@ mod tests {
         assert!(!occupies_emote_slot(Some(b), Latch::EmoteVoice, a));
         assert!(!occupies_emote_slot(Some(a), Latch::Voice(0), a));
         assert!(!occupies_emote_slot(None, Latch::EmoteVoice, a));
+    }
+
+    /// A text or `$CSD` voice follows its unit (`0x746fe1`); your own, flat, follows nothing
+    /// (`0x746fd0`), and positioned (the CVar at 0) follows as any other.
+    #[test]
+    fn an_emote_voice_follows_its_unit_unless_flat() {
+        let unit = World::new().spawn_empty().id();
+        let attached = |own, listener_at_character| {
+            let voice = EmoteVoice {
+                kit: 1,
+                unit,
+                at: Vec3::Y,
+                file_index: -1,
+                check_cvars: false,
+                own,
+                follows: Some(unit),
+            };
+            let (pos, extras) = voice_play(&voice, listener_at_character);
+            extras.follow.attach(pos, extras.source, false, None)
+        };
+        assert_eq!(attached(false, true), Some(unit));
+        assert_eq!(attached(true, true), None);
+        assert_eq!(attached(true, false), Some(unit));
     }
 }
