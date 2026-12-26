@@ -92,8 +92,11 @@ pub struct UnitState {
     pub tapped_by_player: bool,
     /// `UnitName`'s name; `None` until the name query answers, which reads as [`unknownobject`].
     pub name: Option<String>,
-    /// Current health (`UnitHealth`).
+    /// Current health (`UnitHealth`), the predicted copy's.
     pub health: u32,
+    /// The field's, which `UnitHealth` reads while `predictedHealth` is 0 (`0x71c2d2`); none where
+    /// no predicted copy exists to differ from [`Self::health`].
+    pub field_health: Option<u32>,
     /// Maximum health (`UnitHealthMax`).
     pub max_health: u32,
     /// Level (`UnitLevel`).
@@ -108,6 +111,9 @@ pub struct UnitState {
     /// Current power of each type 0..=6 (mana, rage, focus, energy, happiness, runes, runic
     /// power), shown scale, which `UnitPower(unit, type)` reads for the local player.
     pub shown_powers: [u32; 7],
+    /// The fields' on [`Self::shown_powers`]' scale, which `UnitPower` reads while `predictedPower`
+    /// is 0 (`0x71c2fc`); none as for [`Self::field_health`].
+    pub field_powers: Option<[u32; 7]>,
     /// Maximum power of each type 0..=6, shown scale, which `UnitPowerMax(unit, type)` reads for
     /// any held unit.
     pub shown_max_powers: [u32; 7],

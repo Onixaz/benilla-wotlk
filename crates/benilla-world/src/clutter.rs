@@ -16,8 +16,9 @@ use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::LockRecover;
 use benilla_assets::{AdtTile, AssetSet, WorldAssets};
 use benilla_formats::{
-    load_ground_effect_catalog, load_m2_mesh, scatter_ground_doodads, ChunkMesh,
-    GroundDoodadPlacement, GroundEffectCatalog, ModelBlend, RenderSubmesh, SHADOW_MAP_SIZE,
+    load_detail_model, load_ground_effect_catalog, scatter_ground_doodads, ChunkMesh,
+    DetailModelSize, GroundDoodadPlacement, GroundEffectCatalog, ModelBlend, RenderSubmesh,
+    SHADOW_MAP_SIZE,
 };
 
 /// Loads the ground-effect catalog at startup and runs the per-chunk build and teardown.
@@ -172,11 +173,36 @@ impl Default for ClutterConfig {
     }
 }
 
-/// Decoded clutter-model submeshes by path: each detail M2 is decoded once, then merged per chunk.
+/// Decoded clutter models by path: each detail M2 is decoded once, then merged per chunk.
 #[derive(Resource, Default)]
-pub(crate) struct ClutterGeometry(
-    pub(crate) benilla_assets::SpatialCache<String, Vec<RenderSubmesh>>,
-);
+pub(crate) struct ClutterGeometry(pub(crate) benilla_assets::SpatialCache<String, ClutterModel>);
+
+/// A decoded detail model: its submeshes, and its size, which decides how many tufts a chunk has
+/// room for. A model that does not load has neither, and draws no tufts.
+#[derive(Default)]
+pub(crate) struct ClutterModel {
+    subs: Vec<RenderSubmesh>,
+    size: Option<DetailModelSize>,
+}
+
+impl ClutterGeometry {
+    /// The model at `path`, decoded on its first use. A failure is cached too: such a model warns
+    /// once while its area stays resident.
+    fn model(&mut self, assets: &WorldAssets, path: &str) -> &ClutterModel {
+        self.0.or_insert_with(path.to_string(), || {
+            match load_detail_model(&assets.chain.lock_recover(), path) {
+                Ok((subs, size)) => ClutterModel {
+                    subs,
+                    size: Some(size),
+                },
+                Err(e) => {
+                    warn!("ground clutter model {path} not loaded: {e:#}");
+                    ClutterModel::default()
+                }
+            }
+        })
+    }
+}
 
 /// One MCNK chunk's clutter, scattered on its first build and meshed only while inside the
 /// detail-doodad horizon.
@@ -244,29 +270,32 @@ fn mcsh_tint_at(chunk: &ChunkMesh, world: [f32; 3]) -> f32 {
     }
 }
 
-/// The MCNR normal (WoW space) at the outer-grid vertex nearest a position, the ground under a
-/// tuft; `+Z` when the chunk has no MCNR.
-fn terrain_normal_at(chunk: &ChunkMesh, world: [f32; 3]) -> [f32; 3] {
-    if chunk.normals.len() < 145 || chunk.positions.is_empty() {
-        return [0.0, 0.0, 1.0];
-    }
-    let nw_x = chunk.positions[0][0];
-    let nw_y = chunk.positions[0][1];
-    let south = ((nw_x - world[0]) / benilla_formats::TILE_SIZE * 16.0).clamp(0.0, 1.0);
-    let east = ((nw_y - world[1]) / benilla_formats::TILE_SIZE * 16.0).clamp(0.0, 1.0);
-    let row = (south * 8.0).round() as usize; // outer 9×9 grid in the stride-17 MCVT layout
-    let col = (east * 8.0).round() as usize;
-    chunk.normals[row * 17 + col]
+/// A placed tuft as its mesh takes it, in Bevy space.
+struct ShadedPlacement {
+    origin: Vec3,
+    /// The model's WoW-space axes in Bevy space, times the tuft's scale.
+    axes: Mat3,
+    /// The baked MCSH tint.
+    tint: f32,
+    /// The normal of the terrain triangle under the tuft, on every vertex.
+    ground_normal: [f32; 3],
 }
 
-/// A scattered placement with its baked MCSH tint and ground normal.
-struct ShadedPlacement {
-    placement: GroundDoodadPlacement,
-    tint: f32,
-    /// The ground normal under the tuft, in Bevy space, on every vertex: here the MCNR normal of
-    /// the nearest outer-grid vertex ([`terrain_normal_at`]). The reference uses the plane of the
-    /// cell's centre-fan triangle the tuft lands in.
-    ground_normal: [f32; 3],
+impl ShadedPlacement {
+    fn new(placement: &GroundDoodadPlacement, tint: f32) -> Self {
+        let [x, y, z] = placement.axes().map(wow_to_bevy);
+        Self {
+            origin: wow_to_bevy(placement.position),
+            axes: Mat3::from_cols(x, y, z) * placement.scale,
+            tint,
+            ground_normal: wow_to_bevy(placement.normal).to_array(),
+        }
+    }
+
+    /// Where a model vertex, in the model's WoW space, stands.
+    fn vertex(&self, p: [f32; 3]) -> [f32; 3] {
+        (self.origin + self.axes * Vec3::from_array(p)).to_array()
+    }
 }
 
 /// Register a tile's [`ClutterChunk`]s, one per chunk that can carry tufts. Scattering waits for
@@ -324,28 +353,42 @@ pub(crate) fn scatter_tile_clutter(
     }
 }
 
-/// One chunk's tufts by model path, tint and normal baked.
+/// One chunk's tufts by model path, tint and normal baked. It decodes the models the chunk's cells
+/// name, whose sizes the scatter needs; the build after it draws the same ones.
 fn scatter_chunk(
     chunk: &ChunkMesh,
     catalog: &GroundEffectCatalog,
     source: &ClutterSource,
+    geometry: &mut ClutterGeometry,
+    assets: &WorldAssets,
 ) -> Vec<(String, Vec<ShadedPlacement>)> {
-    let mut by_model: HashMap<String, Vec<ShadedPlacement>> = HashMap::new();
-    let placements =
-        scatter_ground_doodads(chunk, catalog, source.tile_x, source.tile_y, source.density);
-    for placement in placements {
+    // The scatter asks for every tuft, so the cache, which takes an owned key, is asked once.
+    let mut sizes: HashMap<&str, Option<DetailModelSize>> = HashMap::new();
+    let placements = scatter_ground_doodads(
+        chunk,
+        catalog,
+        source.tile_x,
+        source.tile_y,
+        source.density,
+        |path| {
+            sizes
+                .entry(path)
+                .or_insert_with(|| geometry.model(assets, path).size.clone())
+                .clone()
+        },
+    );
+    let mut by_model: HashMap<&str, Vec<ShadedPlacement>> = HashMap::new();
+    for placement in &placements {
         let tint = mcsh_tint_at(chunk, placement.position);
-        let ground_normal = wow_to_bevy(terrain_normal_at(chunk, placement.position)).to_array();
         by_model
-            .entry(placement.model.clone())
+            .entry(placement.model)
             .or_default()
-            .push(ShadedPlacement {
-                placement,
-                tint,
-                ground_normal,
-            });
+            .push(ShadedPlacement::new(placement, tint));
     }
-    by_model.into_iter().collect()
+    by_model
+        .into_iter()
+        .map(|(path, tufts)| (path.to_string(), tufts))
+        .collect()
 }
 
 /// Build one chunk's clutter: each model's instances merged into one mesh per submesh, every tuft's
@@ -364,18 +407,8 @@ fn build_chunk_clutter(
 ) -> Vec<Entity> {
     let mut out = Vec::new();
     for (model_path, placements) in models {
-        let subs = geometry.0.or_insert_with(model_path.clone(), || {
-            // The failure is cached too: a model that does not load warns once while its area stays
-            // resident, and draws no tufts.
-            load_m2_mesh(&mut assets.chain.lock_recover(), model_path).unwrap_or_else(|e| {
-                warn!("ground clutter model {model_path} not loaded: {e:#}");
-                Vec::new()
-            })
-        });
-        if subs.is_empty() {
-            continue;
-        }
-        for sub in subs.iter() {
+        let subs = &geometry.model(assets, model_path).subs;
+        for sub in subs {
             let vcount = sub.positions.len() * placements.len();
             let mut positions = Vec::with_capacity(vcount);
             let mut uvs = Vec::with_capacity(vcount);
@@ -384,19 +417,14 @@ fn build_chunk_clutter(
             let mut colors = Vec::with_capacity(vcount);
             let mut indices = Vec::with_capacity(sub.indices.len() * placements.len());
             for sp in placements {
-                let d = &sp.placement;
                 let base = positions.len() as u32;
-                let origin = wow_to_bevy(d.position);
-                let rot = Quat::from_rotation_y(d.yaw);
-                // The reference's random per-tuft scale, in [0.9, 1.1].
-                let inst_scale = d.scale;
                 // One tint per tuft. The reference makes the grey the lit material (colour material
                 // on ambient and diffuse), `clamp(grey × light) × texture`; the shader multiplies
                 // it outside the clamp, `texture × grey × clamp(light)`, so under light above 1.0 a
                 // shadowed tuft comes out darker than the reference's.
                 let tint = [sp.tint, sp.tint, sp.tint, 1.0];
                 for (i, p) in sub.positions.iter().enumerate() {
-                    positions.push((rot * (wow_to_bevy(*p) * inst_scale) + origin).to_array());
+                    positions.push(sp.vertex(*p));
                     uvs.push(sub.uvs[i]);
                     normals.push(sp.ground_normal);
                     colors.push(tint);
@@ -540,7 +568,7 @@ pub(crate) fn stream_chunk_clutter(
             else {
                 continue;
             };
-            let models = scatter_chunk(chunk, &clutter.catalog, &cc.source);
+            let models = scatter_chunk(chunk, &clutter.catalog, &cc.source, &mut geometry, &assets);
             if models.is_empty() {
                 // Nothing to build, ever: the chunk leaves rather than take a build slot each frame.
                 commands.entity(ent).try_despawn();
@@ -590,6 +618,44 @@ pub(crate) fn stream_chunk_clutter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tuft's vertices stand where the placement's axes put them, through the change to Bevy
+    /// space: upright, a yaw about the up axis; leaning, on the ground's normal and mirrored.
+    #[test]
+    fn a_tufts_vertices_follow_its_axes() {
+        let mut tuft = GroundDoodadPlacement {
+            model: "",
+            position: [100.0, 200.0, 30.0],
+            yaw: std::f32::consts::FRAC_PI_2,
+            scale: 1.25,
+            normal: [0.6, 0.0, 0.8],
+            leans: false,
+        };
+        let at = |t: &GroundDoodadPlacement, p| {
+            let v = Vec3::from_array(ShadedPlacement::new(t, 1.0).vertex(p));
+            benilla_assets::coords::bevy_to_wow(v)
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| {
+            assert!(
+                (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4),
+                "{a:?} is not {b:?}"
+            );
+        };
+        // A quarter turn takes the model's north to the west, and its west to the south.
+        near(at(&tuft, [2.0, 0.0, 0.0]), [100.0, 202.5, 30.0]);
+        near(at(&tuft, [0.0, 2.0, 0.0]), [97.5, 200.0, 30.0]);
+        near(at(&tuft, [0.0, 0.0, 2.0]), [100.0, 200.0, 32.5]);
+        // Leaning on ground that falls to the north: up is the normal, and west is still west.
+        tuft.leans = true;
+        near(at(&tuft, [2.0, 0.0, 0.0]), [100.0, 202.5, 30.0]);
+        near(at(&tuft, [0.0, 2.0, 0.0]), [102.0, 200.0, 28.5]);
+        near(at(&tuft, [0.0, 0.0, 2.0]), [101.5, 200.0, 32.0]);
+        let shaded = ShadedPlacement::new(&tuft, 1.0);
+        near(
+            benilla_assets::coords::bevy_to_wow(Vec3::from_array(shaded.ground_normal)),
+            [0.6, 0.0, 0.8],
+        );
+    }
 
     /// The fade ramp `wow_model.wgsl` evaluates, mirrored as a pin on its constants.
     fn ramp(z: f32, far: f32) -> f32 {

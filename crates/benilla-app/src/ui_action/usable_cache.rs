@@ -225,6 +225,7 @@ pub(crate) struct UsableTables<'w> {
     factions: Option<Res<'w, crate::target::Factions>>,
     reputations: Option<Res<'w, crate::net::Reputations>>,
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    cvars: Option<Res<'w, crate::cvars::Cvars>>,
     runes: Option<Res<'w, crate::ui_rune::Runes>>,
     rune_costs: Option<Res<'w, crate::ui_rune::RuneCosts>>,
     items: Option<Res<'w, Items>>,
@@ -252,6 +253,7 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) factions: Option<&'a crate::target::Factions>,
     pub(crate) reputations: Option<&'a crate::net::Reputations>,
     pub(crate) mods: Option<&'a crate::spell::SpellModifiers>,
+    pub(crate) cvars: Option<&'a crate::cvars::Cvars>,
     pub(crate) runes: Option<&'a crate::ui_rune::Runes>,
     pub(crate) rune_costs: Option<&'a crate::ui_rune::RuneCosts>,
     pub(crate) items: Option<&'a Items>,
@@ -276,6 +278,7 @@ pub(crate) struct Reads<'a, 'w, 's> {
     reputations: &'a crate::net::Reputations,
     group: Option<&'a crate::ui_party::GroupState>,
     mods: &'a crate::spell::SpellModifiers,
+    predicted: usable::Predicted,
     items: &'a Items,
     commands: &'a NetCommands,
     carried: HashMap<u32, u32>,
@@ -366,6 +369,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             reputations,
             group: self.world.group.as_deref(),
             mods,
+            predicted: usable::Predicted::read(self.cvars),
             items,
             commands,
             carried,
@@ -410,6 +414,7 @@ impl UsableInputs<'_, '_> {
             factions: t.factions.as_deref(),
             reputations: t.reputations.as_deref(),
             mods: t.mods.as_deref(),
+            cvars: t.cvars.as_deref(),
             runes: t.runes.as_deref(),
             rune_costs: t.rune_costs.as_deref(),
             items: t.items.as_deref(),
@@ -456,6 +461,7 @@ impl Reads<'_, '_, '_> {
             cooldowns: self.cooldowns,
             carried: &self.carried,
             spell_mods: self.mods,
+            predicted: self.predicted,
             runes: self.rune_check,
             combo_points: self.combo.0,
             auto_unshift: self.auto_unshift,
@@ -496,7 +502,7 @@ impl Reads<'_, '_, '_> {
         if d.power_type == usable::POWER_RUNE {
             self.rune_check.is_some_and(|r| r.has_runes(d, self.mods))
         } else {
-            usable::can_afford(d, store, self.mods)
+            usable::can_afford(d, store, self.mods, self.predicted)
         }
     }
 
@@ -686,6 +692,7 @@ impl Reads<'_, '_, '_> {
             cooldowns: &bar.cooldowns,
             carried: &HashMap::new(),
             spell_mods: self.mods,
+            predicted: self.predicted,
             runes: None,
             place: self.place.1,
             combo_points: self.combo.1,
@@ -719,7 +726,7 @@ impl Reads<'_, '_, '_> {
                             .objects
                             .entity(bar.spells.pet_guid)
                             .and_then(|e| self.stores.get(e).ok())?;
-                        return Some(usable::can_afford(d, pet, self.mods));
+                        return Some(usable::can_afford(d, pet, self.mods, self.predicted));
                     }
                     *s
                 }
@@ -737,7 +744,7 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods));
+                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
                 }
                 entry.action()
             }

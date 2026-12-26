@@ -155,6 +155,8 @@ pub(crate) struct LiveView<'w, 's> {
     /// The rune costs and cost modifiers the cooldown read's rune leg takes (`0x807c37`).
     rune_costs: Option<Res<'w, crate::ui_rune::RuneCosts>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    /// `predictedHealth` and `predictedPower`, the usable walk's power leg's.
+    cvars: Option<Res<'w, crate::cvars::Cvars>>,
     /// The player's book, which the book update builds (`0x53ca70`), and the rank chains.
     book: Option<Res<'w, crate::ui_spellbook::SpellBook>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,

@@ -213,8 +213,9 @@ pub use item_random_properties::{
 };
 mod ground_effects;
 pub use ground_effects::{
-    load_ground_effect_catalog, scatter_ground_doodads, GroundDoodadPlacement, GroundEffect,
-    GroundEffectCatalog, FRILL_DENSITY, FRILL_DENSITY_MAX,
+    load_detail_model, load_ground_effect_catalog, scatter_ground_doodads, DetailDoodad,
+    DetailModelSize, GroundDoodadPlacement, GroundEffect, GroundEffectCatalog, FRILL_DENSITY,
+    FRILL_DENSITY_MAX,
 };
 mod light;
 pub use light::{

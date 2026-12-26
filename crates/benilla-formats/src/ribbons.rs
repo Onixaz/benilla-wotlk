@@ -183,7 +183,8 @@ pub struct RibbonEmitterDef {
     pub color: RibbonTrack<[f32; 3]>,
     /// Trail opacity (alphaTrack, int16 / 32767; constant 1.0 when unkeyed).
     pub alpha: RibbonTrack<f32>,
-    /// Half-widths (yards) above and below the path; each edge keeps the width it was born with.
+    /// Half-widths above and below the path, in the host bone's units, so times its scale; each edge
+    /// keeps the width it was born with.
     pub height_above: RibbonTrack<f32>,
     pub height_below: RibbonTrack<f32>,
     /// Edges per second; with `edge_lifetime`, sizes the ring.
