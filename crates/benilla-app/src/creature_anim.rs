@@ -1162,12 +1162,25 @@ pub(crate) struct AnimKitEffect {
 #[component(storage = "SparseSet")]
 pub(crate) struct AnimKitEffects(pub(crate) Vec<AnimKitEffect>, KitPicks);
 
+/// Where a kit's play re-picks the unit's base (`0x73b34b`) about the add of its effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KitRepick {
+    /// Nowhere: the torso has the kit's anim already (`0x73b328`), or it is no state kit's.
+    #[default]
+    None,
+    /// Behind the add (`0x73b30d`).
+    After,
+    /// Ahead of it, over the anim of the spell's cast kit (`0x73b2bc`, `0x73b3fa`).
+    Before,
+}
+
 /// What of an effect list's changes re-picks the unit's base.
 #[derive(Default, Clone, Copy, Debug)]
 struct KitPicks {
-    /// The override at the last kit play (`0x73b34b`) or spell's clear (`0x73c20b`), which the kit's
-    /// and the list's clears leave as it was.
+    /// The override the last re-pick of a kit's play (`0x73b34b`) or a spell's clear (`0x73c20b`) read.
     asked: Option<AnimKitEffect>,
+    /// This frame's last such re-pick came ahead of its effect's add (`0x73b3fa`).
+    behind: bool,
     /// The spell's clears so far that dropped an effect with an anim and `0x1000` (`0x73c1e1`,
     /// `0x73c1e7`).
     spell_clears: u64,
@@ -1183,10 +1196,15 @@ impl AnimKitEffects {
     }
 
     /// Link a new effect at the head of the list (`0x6f76c0`, `0x6f7fd0`), newest first.
-    pub(crate) fn add(&mut self, effect: AnimKitEffect) {
+    pub(crate) fn add(&mut self, effect: AnimKitEffect, repick: KitRepick) {
+        if repick == KitRepick::Before {
+            self.1.asked = self.override_anim();
+            self.1.behind = true;
+        }
         self.0.insert(0, effect);
-        if self.override_anim() == Some(effect) {
-            self.1.asked = Some(effect);
+        if repick == KitRepick::After {
+            self.1.asked = self.override_anim();
+            self.1.behind = false;
         }
     }
 
@@ -1195,10 +1213,23 @@ impl AnimKitEffects {
         self.1.asked
     }
 
-    /// That override when a kit's or the list's clear has dropped it since, whose anim plays on
-    /// (`0x744cd0`, `0x744b62`).
-    pub(crate) fn lingering(&self) -> Option<AnimKitEffect> {
-        self.1.asked.filter(|k| !self.0.contains(k))
+    /// The override this frame's picks read: ahead of an effect added behind its re-pick (`0x73b3fa`).
+    pub(crate) fn picked(&self) -> Option<AnimKitEffect> {
+        if self.1.behind {
+            self.1.asked
+        } else {
+            self.override_anim()
+        }
+    }
+
+    /// The last frame's picks are over: the next ones read every effect.
+    pub(crate) fn settle(&mut self) {
+        self.1.behind = false;
+    }
+
+    /// Whether [`Self::settle`] has something to do.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.1.behind
     }
 
     /// The spell's clears so far that re-pick the base (`0x73c20b`).
@@ -1260,6 +1291,7 @@ impl AnimKitEffects {
 pub(crate) struct AnimKitEffectAdd {
     pub(crate) entity: Entity,
     pub(crate) effect: AnimKitEffect,
+    pub(crate) repick: KitRepick,
 }
 
 /// What a display swap carries to the rebuilt driver (`0x73e410`): a dying anim under half played
@@ -1627,6 +1659,8 @@ pub(crate) struct AnimDriver {
     repick_cue: RepickCue,
     /// The spell's clears last seen of the effects ([`AnimKitEffects::spell_clears`]).
     kit_clears: u64,
+    /// The base's anim when an anim-kit effect put it there (`0x738db0`), whose going leaves it playing.
+    kit_on_base: Option<u16>,
     /// Read dead by a dying kit's effect alone on the last pass (`0x71f591`).
     kit_lies: bool,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
@@ -1828,6 +1862,7 @@ impl Default for AnimDriver {
             interact_hold: false,
             arm: driver::play::BaseArm::default(),
             pick_key: None,
+            kit_on_base: None,
             moves: Default::default(),
             sheath_cur: None,
             sheath_prev: 0,

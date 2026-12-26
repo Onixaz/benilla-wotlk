@@ -6755,11 +6755,13 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
         .write_message(super::super::AnimKitEffectAdd {
             entity: unit,
             effect: entry(7, 70),
+            repick: Default::default(),
         });
     app.world_mut()
         .write_message(super::super::AnimKitEffectAdd {
             entity: unit,
             effect: entry(8, 80),
+            repick: Default::default(),
         });
     app.update();
     assert_eq!(
@@ -7179,4 +7181,77 @@ fn channel_object_change_stops_the_old_objects_kit_loop() {
             .drain(),
     );
     assert_eq!(rig.live(), [(old, 3, SPELL), (new, 1, SPELL)]);
+}
+
+/// A state kit's play adds its effect whatever the torso plays; it re-picks behind the add when that is
+/// another anim (`0x73b30d`, `0x73b34b`), ahead of it over its spell's cast anim (`0x73b2bc`, `0x73b3fa`),
+/// and not at all over its own (`0x73b328`).
+#[test]
+fn a_state_kits_play_says_where_it_re_picks() {
+    use super::super::KitRepick;
+    use bevy::ecs::system::RunSystemOnce;
+    const SPELL: u32 = 9;
+    const VISUAL: u32 = 90;
+    const CAST_KIT: u32 = 91;
+    const CAST_ANIM: u16 = 53;
+    const ANIM: u16 = 14;
+    for (torso, repick) in [
+        (None, KitRepick::After),
+        (Some(60), KitRepick::After),
+        (Some(CAST_ANIM), KitRepick::Before),
+        (Some(ANIM), KitRepick::None),
+    ] {
+        let mut w = World::new();
+        w.init_resource::<Messages<super::BaseAnimRecompute>>();
+        w.init_resource::<Messages<super::super::AnimKitEffectAdd>>();
+        let entity = w.spawn_empty().id();
+        w.run_system_once(
+            move |mut recomputes: MessageWriter<super::BaseAnimRecompute>,
+                  mut adds: MessageWriter<super::super::AnimKitEffectAdd>| {
+                let cast = VisualStages {
+                    cast: CAST_KIT,
+                    ..Default::default()
+                };
+                let kit = |id, anim| VisualKit {
+                    id,
+                    anim_id: Some(anim),
+                    ..Default::default()
+                };
+                let visuals = SpellVisualCatalog::from_tables(
+                    HashMap::from([(VISUAL, cast)]),
+                    HashMap::from([(CAST_KIT, kit(CAST_KIT, CAST_ANIM))]),
+                );
+                let spells = crate::ui_action::Spells {
+                    catalog: SpellCatalog::from_displays(HashMap::from([(
+                        SPELL,
+                        SpellDisplay {
+                            visual: VISUAL,
+                            ..Default::default()
+                        },
+                    )])),
+                    ..crate::ui_action::Spells::empty_for_tests()
+                };
+                super::play_state_kit_anim(
+                    entity,
+                    SPELL,
+                    &kit(8, ANIM),
+                    torso,
+                    0,
+                    &spells,
+                    &visuals,
+                    &mut recomputes,
+                    &mut adds,
+                );
+            },
+        )
+        .unwrap();
+        let adds: Vec<_> = w
+            .resource_mut::<Messages<super::super::AnimKitEffectAdd>>()
+            .drain()
+            .map(|a| (a.effect.kit_id, a.repick))
+            .collect();
+        assert_eq!(adds, [(8, repick)], "torso {torso:?}");
+        let recomputes = w.resource::<Messages<super::BaseAnimRecompute>>().len();
+        assert_eq!(recomputes, usize::from(repick != KitRepick::None));
+    }
 }

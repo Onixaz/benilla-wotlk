@@ -2,7 +2,7 @@
 //! and leaves.
 
 use super::*;
-use crate::creature_anim::Special;
+use crate::creature_anim::{KitRepick, Special};
 
 /// A looping state kit anim, one of one pass, and another looping one.
 const STUN: u16 = 14;
@@ -474,4 +474,134 @@ fn a_unit_a_dying_kit_laid_down_lies_on_past_a_quiet_clear() {
     rig.clears(|e| e.clear_spell(1));
     rig.app.update();
     assert_eq!(rig.base(), Some(STAND), "the spell's clear");
+}
+
+impl Rig {
+    /// A state kit of `anim` is played whose re-pick, if any, stands at `repick` about its effect's add.
+    fn plays_state(&mut self, anim: u16, repick: KitRepick) {
+        let entity = self.unit;
+        let world = self.app.world_mut();
+        let effect = state_kit(anim, 0).0.remove(0);
+        let mut unit = world.entity_mut(entity);
+        let mut effects = unit.entry::<AnimKitEffects>().or_default();
+        effects.get_mut().add(effect, repick);
+        if repick != KitRepick::None {
+            world.write_message(crate::creature_anim::BaseAnimRecompute {
+                entity,
+                anim_id: anim,
+                play: Default::default(),
+            });
+        }
+        self.app.update();
+        let mut unit = self.app.world_mut().entity_mut(entity);
+        unit.get_mut::<AnimKitEffects>().unwrap().settle();
+    }
+}
+
+/// A state kit whose anim the torso has already adds its effect and re-picks nothing (`0x73b328`): the
+/// base keeps its run, its pose, its way down or its landing until the next event (`0x73ac30`) or its
+/// own end (`0x73ba72`).
+#[test]
+fn a_state_kit_whose_anim_the_torso_has_leaves_the_base_to_its_next_pick() {
+    let runs = || {
+        let mut rig = rig();
+        rig.moves(move_flags::FORWARD);
+        rig.play(STUN);
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(STUN)));
+        rig.plays_state(STUN, KitRepick::None);
+        rig.app.update();
+        assert_eq!(rig.base(), Some(RUN), "no re-pick");
+        rig
+    };
+    let mut rig = runs();
+    rig.packet(ALWAYS, ());
+    rig.app.update();
+    assert_eq!(rig.base(), Some(STUN), "the next event");
+    let mut rig = runs();
+    rig.run(500);
+    assert_eq!(rig.base(), Some(RUN));
+    rig.run(700);
+    assert_eq!(rig.base(), Some(STUN), "the loop's end");
+    // One that re-picks has the base at once.
+    let mut rig = Rig::with_clips(&[(STUN, 1.0, true)]);
+    rig.moves(move_flags::FORWARD);
+    rig.plays_state(STUN, KitRepick::After);
+    assert_eq!(rig.base(), Some(STUN));
+
+    for (stand, held, _) in WAYS_UP {
+        for event in [false, true] {
+            for down in [false, true] {
+                let mut rig = self::rig();
+                goes_down(&mut rig, stand);
+                rig.run(if down { 200 } else { 1300 });
+                let on = rig.base();
+                assert_eq!(on == Some(held), !down);
+                rig.plays_state(STUN, KitRepick::None);
+                rig.run(200);
+                assert_eq!(rig.base(), on, "{stand}, down {down}");
+                if event {
+                    rig.packet(ALWAYS, ());
+                    rig.app.update();
+                } else {
+                    rig.run(900);
+                }
+                stays(&mut rig, STUN, "then the kit's");
+                // The kit's clear leaves it on its clock, as over one that re-picked.
+                let at = base_time(&rig);
+                rig.clears(QUIET[0]);
+                assert_eq!(rig.base(), Some(STUN));
+                assert!(base_time(&rig) >= at);
+                rig.packet(ALWAYS, ());
+                rig.app.update();
+                assert_eq!(rig.base(), Some(held));
+            }
+        }
+    }
+}
+
+/// An arc's start and JumpEnd play out under a state kit, re-picked or not: the fall stage picks none over
+/// an airborne anim (`0x724250`), and the default pick none over JumpEnd (`0x71e36a`).
+#[test]
+fn a_jumps_start_and_landing_play_out_under_a_state_kit() {
+    for repick in [KitRepick::None, KitRepick::After] {
+        let mut rig = rig();
+        rig.insert(jump());
+        assert_eq!(rig.base(), Some(37));
+        rig.plays_state(STUN, repick);
+        advance(&mut rig.app, 200);
+        assert_eq!(rig.base(), Some(37), "{repick:?}");
+        rig.run(600);
+        assert_eq!(rig.base(), Some(STUN), "{repick:?}");
+
+        let mut rig = self::rig();
+        rig.insert(jump());
+        rig.run(1000);
+        rig.moves(MoveFlags::empty());
+        assert_eq!(rig.base(), Some(39));
+        rig.plays_state(STUN, repick);
+        advance(&mut rig.app, 200);
+        assert_eq!(rig.base(), Some(39), "{repick:?}");
+        rig.run(600);
+        assert_eq!(rig.base(), Some(STUN), "{repick:?}");
+    }
+}
+
+/// Over the anim of the spell's own cast kit a state kit re-picks ahead of its effect's add (`0x73b34b`,
+/// `0x73b3fa`): the base takes the pick without it, and its anim at the next one.
+#[test]
+fn a_state_kit_over_its_spells_cast_anim_re_picks_without_its_effect() {
+    let mut rig = rig();
+    goes_down(&mut rig, 1);
+    rig.run(1300);
+    rig.insert(state_kit(OTHER, 0));
+    assert_eq!(rig.base(), Some(OTHER));
+    let quiet = QUIET[0];
+    rig.clears(quiet);
+    assert_eq!(rig.base(), Some(OTHER), "it plays on");
+    rig.plays_state(STUN, KitRepick::Before);
+    assert_eq!(rig.base(), Some(SIT), "the pick without it");
+    rig.run(300);
+    assert_eq!(rig.base(), Some(SIT));
+    rig.run(1000);
+    assert_eq!(rig.base(), Some(STUN), "the loop's end");
 }

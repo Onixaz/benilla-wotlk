@@ -324,6 +324,11 @@ impl KeyBoneAnims {
         }
     }
 
+    /// Whether `rider` claims a bone.
+    pub fn claimed_by(&self, rider: Entity) -> bool {
+        self.rides.iter().any(|r| r.rider == rider)
+    }
+
     /// Look up the slot for `key_bone`.
     pub fn get(&self, key_bone: u8) -> Option<&KeyBoneAnim> {
         self.slots.iter().find(|s| s.key_bone == key_bone)

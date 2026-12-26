@@ -1160,7 +1160,7 @@ fn drive_unit(
         .filter(|&(id, _)| select::is_dead_or_dying(id, catalog));
     let dead = store_dead && !keeps_seat || !dying_kits.is_empty() || dying_recompute.is_some();
     // The first qualifying anim-kit effect overrides the base pick (`0x71e400`): newest first.
-    let kit_override = anim_effects.and_then(|e| e.override_anim());
+    let kit_override = anim_effects.and_then(|e| e.picked());
     // A spell's clear re-picks (`0x73c20b`), ahead of this pass's plays, which read the effect gone; a
     // kit's or the list's leaves the anim playing (`0x744cd0`, `0x744b62`).
     let clears = anim_effects.map_or(0, |e| e.spell_clears());
@@ -1189,13 +1189,9 @@ fn drive_unit(
     // `0x71e400`, `0x71e4e1`).
     let override_id = play::kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
     let override_raw = play::kit_override_raw(kit_override, mounted);
-    let kit_gone = play::kit_override_id(
-        anim_effects.and_then(|e| e.lingering()),
-        mounted,
-        anim_tier,
-        anims,
-        catalog,
-    );
+    let kit_gone = drv
+        .kit_on_base
+        .filter(|&k| override_id != Some(k) && !kit_left);
     // Latched before the death override so an early return still consumes the edge: a unit
     // that mounts and dies in one frame must not arm Mount over Death later.
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
@@ -2888,6 +2884,9 @@ fn drive_unit(
         moved,
     };
     mode::run(frame, &mut drv, &mut tr, &mut player, rng);
+    let on_base = play::base_id(&drv, &tr, anims);
+    let kits = [override_id, kit_gone];
+    drv.kit_on_base = on_base.filter(|&id| kits.contains(&Some(id)));
     // The pass's pick lays the anim-kit effect's anim over a torso it found live (`0x71e52c`); one still
     // owed, parked, claimed or refused plays nothing.
     let owed = drv.mode == Mode::Gait && drv.gait.is_none();

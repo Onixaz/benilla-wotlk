@@ -40,7 +40,7 @@ pub(super) struct Frame<'a> {
     pub(super) mount_attach: bool,
     /// The first qualifying anim-kit effect, which replaces the base pick (`0x71e400`).
     pub(super) kit_override: Option<AnimKitEffect>,
-    /// That effect at the last kit play or spell's clear, the two that re-pick (`0x73b34b`,
+    /// That effect at the last re-pick of a kit's play or a spell's clear (`0x73b34b`,
     /// `0x73c20b`).
     pub(super) kit_asked: Option<AnimKitEffect>,
     /// The anim of an effect gone with no re-pick, which plays on (`0x744cd0`, `0x744b62`).
@@ -152,8 +152,9 @@ pub(crate) struct PickKey {
     /// Written silently (`0x724acf`), but only by an aura whose state kit re-picks as it plays and as
     /// it ends (`0x73b34b`, `0x73c20b`).
     mount_anim: u16,
-    /// The first qualifying anim-kit effect at the last kit play (`0x73b34b`) or spell's clear
-    /// (`0x73c20b`): the kit's (`0x744cd0`) and the list's (`0x744b62`) re-pick nothing (`0x6f87da`).
+    /// The first qualifying anim-kit effect at the last kit play that re-picked (`0x73b34b`), which one
+    /// whose anim the torso has does not (`0x73b328`), or spell's clear (`0x73c20b`): the kit's
+    /// (`0x744cd0`) and the list's (`0x744b62`) re-pick nothing (`0x6f87da`).
     kit: Option<(u32, u16, u32)>,
     /// The passenger's seat state: its set re-picks a live passenger (`0x748e58`).
     seat_pose: Option<u16>,
@@ -723,10 +724,15 @@ pub(super) fn run(
         drv.gait = None;
     }
     // Whether the base's one-shot `id` is over: an anim left by a cleared effect plays to its own end or
-    // the next re-pick (`0x73ba72`).
+    // the next re-pick (`0x73ba72`), as does a pose's way down under an effect added with none (`0x73b328`);
+    // an arc's (`0x724250`) and JumpEnd (`0x71e36a`) play to their end.
+    let down = matches!(drv.mode, Mode::Entering(select::Special::Pose(_)));
     let over = |drv: &AnimDriver, tr: &AnimationTransitions, player: &AnimationPlayer, id: u16| {
         match kit_gone.filter(|&k| base_id(drv, tr, anims) == Some(k)) {
             Some(k) => event || oneshot_finished(player, anims, k, catalog),
+            None if base(id) != id && base_id(drv, tr, anims) == Some(id) => {
+                event && down || oneshot_finished(player, anims, id, catalog)
+            }
             None => oneshot_finished(player, anims, base(id), catalog),
         }
     };

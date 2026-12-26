@@ -9060,7 +9060,8 @@ fn a_raw_flagged_state_kit_keeps_its_id_and_another_resolves_through_the_tier() 
 }
 
 /// The channel hold (`0x73b298`): a state play while the spell's cast kit anim plays on the torso
-/// skips the first add (`0x73b2b9`) and adds the effect in the hold branch (`0x73b3fa`), once.
+/// skips the first add (`0x73b2b9`) and adds the effect in the hold branch (`0x73b3fa`), once, behind
+/// its re-pick (`0x73b34b`).
 #[test]
 fn a_channel_held_state_play_adds_its_effect_once() {
     const STUN: u32 = 7922;
@@ -9087,7 +9088,15 @@ fn a_channel_held_state_play_adds_its_effect_once() {
         vec![CHANNEL, STUN],
         "the held play's effect, once, at the head"
     );
-    assert_eq!(gait_of(&app, unit), Some(40));
+    assert_eq!(gait_of(&app, unit), Some(14), "re-picked ahead of it");
+    let always = super::super::RepickBy {
+        stand: false,
+        always: true,
+        enter: false,
+    };
+    always.stamp_at(app.world_mut(), unit, u64::MAX);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(40), "the next pick reads it");
 }
 
 /// A state play re-picks the base only when the torso plays another anim (`0x73b326`): a kit

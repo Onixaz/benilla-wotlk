@@ -24,8 +24,8 @@ use benilla_assets::{LockRecover, WorldAssets};
 use super::select;
 use super::{
     anim_kit_flag, AnimKitEffect, AnimKitEffectAdd, AnimKitEffects, AnimPlayFlags,
-    BaseAnimRecompute, CastEvent, CastEventKind, CastHold, EmoteAnim, ItemModel, PrecastAnim,
-    PrecastKind, SpellGoTargets, WoundAnim,
+    BaseAnimRecompute, CastEvent, CastEventKind, CastHold, EmoteAnim, ItemModel, KitRepick,
+    PrecastAnim, PrecastKind, SpellGoTargets, WoundAnim,
 };
 
 /// The missile model when none resolves (`0x7339e1`).
@@ -1235,18 +1235,22 @@ fn play_state_kit_anim(
         fade,
         flags,
     };
-    if !hold_channel {
-        anim_effects.write(AnimKitEffectAdd { entity, effect });
-    }
-    if torso != Some(anim.anim_id) {
+    let re_picks = torso != Some(anim.anim_id);
+    anim_effects.write(AnimKitEffectAdd {
+        entity,
+        effect,
+        repick: match (re_picks, hold_channel) {
+            (false, _) => KitRepick::None,
+            (true, false) => KitRepick::After,
+            (true, true) => KitRepick::Before,
+        },
+    });
+    if re_picks {
         recomputes.write(BaseAnimRecompute {
             entity,
             anim_id: anim.anim_id,
             play: kit_anim_play(spells, visuals, spell_id, kit),
         });
-    }
-    if hold_channel {
-        anim_effects.write(AnimKitEffectAdd { entity, effect });
     }
 }
 
@@ -2453,6 +2457,7 @@ fn play_precast_anim(
                 fade: 0,
                 flags,
             },
+            repick: KitRepick::None,
         });
     }
 }
@@ -3642,6 +3647,11 @@ pub(crate) fn apply_anim_kit_effects(
     let spell_clears: Vec<SpellEffectClear> = spell_clears.read().copied().collect();
     let kit_clears: Vec<KitEffectClear> = kit_clears.read().copied().collect();
     let list_clears: Vec<UnitEffectClear> = list_clears.read().copied().collect();
+    for mut effects in &mut effects {
+        if effects.unsettled() {
+            effects.settle();
+        }
+    }
     for clear in spell_clears {
         if let Ok(mut effects) = effects.get_mut(clear.entity) {
             effects.clear_spell(clear.spell_id);
@@ -3660,9 +3670,12 @@ pub(crate) fn apply_anim_kit_effects(
     let mut fresh: EntityHashMap<AnimKitEffects> = EntityHashMap::default();
     for add in adds {
         if let Ok(mut effects) = effects.get_mut(add.entity) {
-            effects.add(add.effect);
+            effects.add(add.effect, add.repick);
         } else {
-            fresh.entry(add.entity).or_default().add(add.effect);
+            fresh
+                .entry(add.entity)
+                .or_default()
+                .add(add.effect, add.repick);
         }
     }
     for (entity, effects) in fresh {
