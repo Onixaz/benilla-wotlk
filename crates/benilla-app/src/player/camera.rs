@@ -514,18 +514,23 @@ fn model_pivot_height(pivot: &CameraPivot, scale: f32) -> f32 {
 /// default. The collision height is the native display's, so a morphed player keeps the ceiling of
 /// its own body, and a mounted one's rides the mount.
 pub(super) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
-    const UNIT_CAP: f32 = 2.027_777_7;
-    const MARGIN: f32 = 1.0 / 6.0;
-    let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
-    let ceiling = if player || h <= UNIT_CAP {
-        h - MARGIN
-    } else {
-        UNIT_CAP - MARGIN
-    };
+    let ceiling = max_camera_height(collision_height, player);
     if ceiling <= 0.0 {
         CAM_PIVOT_CEIL
     } else {
         ceiling
+    }
+}
+
+/// The greatest height the camera takes over a unit (`0x718080`).
+pub(crate) fn max_camera_height(collision_height: Option<f32>, player: bool) -> f32 {
+    const UNIT_CAP: f32 = 2.027_777_7;
+    const MARGIN: f32 = 1.0 / 6.0;
+    let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
+    if player || h <= UNIT_CAP {
+        h - MARGIN
+    } else {
+        UNIT_CAP - MARGIN
     }
 }
 
@@ -769,6 +774,11 @@ pub(crate) struct CameraControl {
     /// (`0x75a1c0`, read by `0x604490`). This camera's yaw follows the mover, so the view turns by
     /// the facing's lag behind it. Written by the seat camera.
     pub(crate) vehicle_chase: Option<VehicleChase>,
+    /// Where a vehicle seat's centre is looked at from, while a seat's camera is held. Written by the
+    /// seat camera.
+    pub(crate) vehicle_head: Option<crate::vehicle::VehicleHead>,
+    /// How much of the way from there to the centre is open.
+    pub(super) clear_centre: crate::vehicle::ClearCentre,
     /// The vehicle the fade last reached, to hand back opaque.
     pub(super) vehicle_faded: Option<Entity>,
     /// The vehicle zoom is on (`0x600590`): a 50 yd default max, its own saved distance.
@@ -1684,7 +1694,21 @@ pub(super) fn seat_on_subject(
     follow: &FollowInput,
     dynamics: &DynamicsInput,
 ) {
-    let orbit_pos = view.remote.map_or(feet, |v| v.feet);
+    let mut orbit_pos = view.remote.map_or(feet, |v| v.feet);
+    // A vehicle seat's centre, unless far sight looks elsewhere.
+    match rig.vehicle_head {
+        Some(head) if view.remote.is_none_or(|v| v.entity == head.centre) => {
+            let (height, _) = rig.pivot.probe();
+            let water = dynamics.options.water_collision;
+            orbit_pos = rig
+                .clear_centre
+                .step(head.at, orbit_pos, height, dt, |from, way| {
+                    collide.camera_ray(from, way, water)
+                });
+        }
+        Some(_) => {}
+        None => rig.clear_centre = default(),
+    }
     // The framing height is the channel's, easing to the target over `|Δh| / 1.2` s; a far-sight
     // subject feeds the same channel.
     let live_pivot = rig.pivot.advance(pivot, dt);
