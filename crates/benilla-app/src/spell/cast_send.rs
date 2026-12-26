@@ -23,6 +23,7 @@ use bevy::prelude::*;
 
 use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
+use crate::unit_auras::UnitAuras;
 
 use super::{cast_target, rank_pick, validator, AutoRepeatActive};
 use crate::ui_action::{reagent_totem_refusal, CastRefusals, Spells};
@@ -173,6 +174,14 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) use_reqs: crate::ui_items::feed::UseReqs<'w, 's>,
     /// The current map's instance type, the item use's arena refusal (`0x708e23`).
     pub(crate) arena: crate::ui_items::ArenaMap<'w>,
+    /// The auto checks and our descriptor and auras, which the cursor's click reads for its send.
+    pub(crate) auto: cast_target::AutoChecks<'w>,
+    pub(crate) own: Query<
+        'w,
+        's,
+        (&'static crate::net::ObjectStore, Option<&'static UnitAuras>),
+        With<SelfPlayer>,
+    >,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
@@ -337,7 +346,8 @@ impl CastLadder<'_, '_> {
     }
 
     /// The targeting cursor's commit: the ladder ran when the cursor went up, so the click owes
-    /// only the cast send's tail (the packet, the pending arm, the GCD), then clears the word.
+    /// only the cast send (`0x80ac90`): its stand, dismount and form as they are now, the packet,
+    /// the pending arm and the GCD.
     pub(crate) fn commit_targeted(
         &mut self,
         spell_id: u32,
@@ -361,12 +371,20 @@ impl CastLadder<'_, '_> {
             TargetedBind::Unit(guid) => Some(guid),
             _ => None,
         };
+        // The send reads the stand (`0x80aea6`), the mount (`0x80aee7`) and the form (`0x80af6c`) itself.
+        let (prelude, refusal) = self.send_prelude(spell_id);
         // The send clears the cursor's pending cast before it goes out (`0x80b4a2`).
-        let prelude = self.ground.prelude().cloned();
         self.ground.clear();
-        let cancel_auras = prelude
-            .map(|p| p.send(&self.commands, &mut self.ecs, &mut self.press))
-            .unwrap_or_default();
+        // The stand is set in its call, ahead of the packet (`0x80aed6`), so the send waits for it.
+        let stands = prelude.stand;
+        let cancel_auras = prelude.send(&self.commands, &mut self.ecs, &mut self.press);
+        // A refusal ends the cursor's cast, then updates the selection (`0x7fee74`, `0x8055b5`).
+        if let Some(reason) = refusal {
+            debug!("spell: {spell_id} refused at the send ({reason:#x})");
+            self.press.push_local(spell_id, reason);
+            self.press.selection();
+            return;
+        }
         let send = SendCommit {
             cancel_auras,
             packet: SendPacket::Cursor { commit, bound },
@@ -399,7 +417,7 @@ impl CastLadder<'_, '_> {
             tail_at_step: true,
         };
         // The form drop's listeners run before the send (`0x80af88` -> `0x721d89`, `0x80b4ee`).
-        if send.waits_for_the_drop() {
+        if send.waits_for_the_drop() || (stands && self.press.raises_at_step()) {
             self.press.send_commit(send);
             return;
         }
@@ -413,6 +431,37 @@ impl CastLadder<'_, '_> {
         if let Some(tail) = tail {
             self.finish_send(tail);
         }
+    }
+
+    /// What the send does ahead of the player's cast (`0x80ac90`), in its order: the steps before a
+    /// refusal still run, and the refusal ends the send.
+    fn send_prelude(&self, spell_id: u32) -> (CastPrelude, Option<u8>) {
+        let mut prelude = CastPrelude::default();
+        let Ok((store, auras)) = self.own.single() else {
+            return (prelude, None);
+        };
+        let spells = self.spells.as_deref();
+        let def = spells.and_then(|s| s.catalog.get(spell_id));
+        let fields = Some(&store.0);
+        match seated_leg(spell_id, def, fields, self.auto.stand()) {
+            Ok(stand) => prelude.stand = stand,
+            Err(reason) => return (prelude, Some(reason)),
+        }
+        let auto_dismount = self.auto.dismount(store.0.unit_flags());
+        match mounted_leg(spell_id, def, fields, auto_dismount) {
+            Ok(dismount) => prelude.dismount = dismount,
+            Err(reason) => return (prelude, Some(reason)),
+        }
+        let form = u32::from(store.0.unit_shapeshift_form());
+        let form_flags = spells
+            .and_then(|s| s.forms.get(&form))
+            .map_or(0, |f| f.flags);
+        let auto_unshift = self.auto.unshift(store, form_flags);
+        match form_leg(spell_id, def, fields, auto_unshift, auras, spells) {
+            Ok(cancel_form) => prelude.cancel_form = cancel_form,
+            Err(reason) => return (prelude, Some(reason)),
+        }
+        (prelude, None)
     }
 
     /// The cast send's tail after its `UNIT_SPELLCAST_SENT` ([`SendTail`]).
@@ -1245,7 +1294,6 @@ fn send_spell_cast(
     if let Some(word) = pending_word {
         debug!("ui_action: cast {spell_id} awaits its click — targeting cursor up ({word:#06x})");
         ground.enter(spell_id, commit, word);
-        ground.prelude_at_commit(prelude);
         ground.count_at_commit(count);
         pending.mark_went(count);
         // The cursor's arm runs the selection update (`0x80d806`), arms a focus repick
@@ -1960,30 +2008,20 @@ fn inhibit_legs(
     spell_mods: &crate::spell::SpellModifiers,
     area_gate: &crate::area::CastAreaGate,
 ) -> Result<CastPrelude, Refusal> {
-    // The mounted block (`0x739e8f`): unless `Attributes & 0x01000000`, a mounted caster the
-    // auto-dismount check refuses reads 0x39 "You are mounted"; any other dismounts at the send.
-    // The range gate runs first, so mounted and out of range reads "Out of range.".
-    let dismount = validator::cast_mounted_refusal(
-        ctx.rel
-            .self_store
-            .is_some_and(|s| s.0.unit_mount_display_id() > 0),
+    let dismount = mounted_leg(
+        spell_id,
         def,
-    );
-    if dismount && !ctx.auto_dismount {
-        debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
-        return Err((0x39, None));
-    }
-    // The seated block (`0x739650`): unless `Attributes & 0x08000000`, a seated caster the
-    // auto-stand check refuses reads 0x3e "You have to be standing"; any other stands at the send.
-    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0)
-        && ctx
-            .rel
-            .self_store
-            .is_some_and(|s| s.0.unit_stand_state() != 0);
-    if stand && !ctx.auto_stand {
-        debug!("ui_action: cast {spell_id} refused locally — seated (0x3e)");
-        return Err((0x3e, None));
-    }
+        ctx.rel.self_store.map(|s| &s.0),
+        ctx.auto_dismount,
+    )
+    .map_err(|reason| (reason, None))?;
+    let stand = seated_leg(
+        spell_id,
+        def,
+        ctx.rel.self_store.map(|s| &s.0),
+        ctx.auto_stand,
+    )
+    .map_err(|reason| (reason, None))?;
     // The water leg: 0x50 "Cannot use while swimming" for mounts, Travel Form and food, 0x58 "Can
     // only use while swimming" for Aquatic Form. Local, because vmangos's CheckCast has no such arm
     // and would grant Aquatic Form on land.
@@ -2005,53 +2043,19 @@ fn inhibit_legs(
             return Err((0x2e, None));
         }
     }
-    // The form leg (`0x72bac0`): needs-a-form always refuses, "Can't do that while shapeshifted"
-    // only when the auto-unshift check does; otherwise the send leaves the form. A mount spell
-    // leaves a form that changes the model too, a stance-flagged one included (`0x721da0`,
-    // `0x726f30`).
-    let mut cancel_form = false;
-    let mut caster_form = 0;
-    if let Some(d) = def {
-        let form = ctx
-            .rel
-            .self_store
-            .map(|s| s.0.unit_shapeshift_form())
-            .unwrap_or(0);
-        let form_flags = spells
-            .and_then(|s| s.forms.get(&u32::from(form)))
-            .map_or(0, |f| f.flags);
-        caster_form = form;
-        if let Some(refusal) = d.form_refusal(form, form_flags) {
-            if matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift) || !ctx.auto_unshift
-            {
-                let reason = refusal.reason();
-                debug!("ui_action: cast {spell_id} refused locally — the form gate ({reason:#x})");
-                return Err((reason, None));
-            }
-            cancel_form = true;
-        }
-        if d.effect_apply_aura
-            .contains(&benilla_formats::SPELL_AURA_MOUNTED)
-            && (validator::is_shapeshifted(form, form_flags)
-                || (form != 0
-                    && ctx
-                        .rel
-                        .self_store
-                        .is_some_and(|s| s.0.unit_displayid() != s.0.unit_native_displayid())))
-            && ctx.auto_unshift
-        {
-            cancel_form = true;
-        }
-    }
+    let cancel_form = form_leg(
+        spell_id,
+        def,
+        ctx.rel.self_store.map(|s| &s.0),
+        ctx.auto_unshift,
+        ctx.self_auras,
+        spells,
+    )
+    .map_err(|reason| (reason, None))?;
     let prelude = CastPrelude {
         stand,
         dismount,
-        cancel_form: match (cancel_form, ctx.self_auras, spells) {
-            (true, Some(auras), Some(spells)) => {
-                crate::ui_shapeshift::form_auras(caster_form, auras, &spells.catalog)
-            }
-            _ => Vec::new(),
-        },
+        cancel_form,
     };
     // The aura-spell legs: the caster's (`0x739650`), then a bound unit's (`0x803500`).
     if let (Some(d), Some(sp)) = (def, spells) {
@@ -2071,6 +2075,87 @@ fn inhibit_legs(
         return Err((reason, area));
     }
     Ok(prelude)
+}
+
+/// The mounted block (`0x739e8f`, the send's `0x80aee7`): whether the send dismounts, or its refusal.
+fn mounted_leg(
+    spell_id: u32,
+    def: Option<&benilla_formats::SpellDisplay>,
+    own: Option<&benilla_protocol::messages::ObjectFields>,
+    auto_dismount: bool,
+) -> Result<bool, u8> {
+    // Unless `Attributes & 0x01000000`, a mounted caster the auto-dismount check refuses reads 0x39
+    // "You are mounted"; any other dismounts at the send. The range gate runs first, so mounted and
+    // out of range reads "Out of range.".
+    let dismount =
+        validator::cast_mounted_refusal(own.is_some_and(|f| f.unit_mount_display_id() > 0), def);
+    if dismount && !auto_dismount {
+        debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
+        return Err(0x39);
+    }
+    Ok(dismount)
+}
+
+/// The seated block (`0x739650`, the send's `0x80ae90`): whether the send stands, or its refusal.
+fn seated_leg(
+    spell_id: u32,
+    def: Option<&benilla_formats::SpellDisplay>,
+    own: Option<&benilla_protocol::messages::ObjectFields>,
+    auto_stand: bool,
+) -> Result<bool, u8> {
+    // Unless `Attributes & 0x08000000`, a seated caster the auto-stand check refuses reads 0x3e
+    // "You have to be standing"; any other stands at the send.
+    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0)
+        && own.is_some_and(|f| f.unit_stand_state() != 0);
+    if stand && !auto_stand {
+        debug!("ui_action: cast {spell_id} refused locally — seated (0x3e)");
+        return Err(0x3e);
+    }
+    Ok(stand)
+}
+
+/// The form leg (`0x72bac0`): the form's auras the send cancels, or its refusal.
+fn form_leg(
+    spell_id: u32,
+    def: Option<&benilla_formats::SpellDisplay>,
+    own: Option<&benilla_protocol::messages::ObjectFields>,
+    auto_unshift: bool,
+    auras: Option<&UnitAuras>,
+    spells: Option<&Spells>,
+) -> Result<Vec<u32>, u8> {
+    // Needs-a-form always refuses, "Can't do that while shapeshifted" only when the auto-unshift
+    // check does; otherwise the send leaves the form. A mount spell leaves a form that changes the
+    // model too, a stance-flagged one included (`0x721da0`, `0x726f30`).
+    let Some(d) = def else {
+        return Ok(Vec::new());
+    };
+    let mut cancel_form = false;
+    let form = own.map_or(0, |f| f.unit_shapeshift_form());
+    let form_flags = spells
+        .and_then(|s| s.forms.get(&u32::from(form)))
+        .map_or(0, |f| f.flags);
+    if let Some(refusal) = d.form_refusal(form, form_flags) {
+        if matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift) || !auto_unshift {
+            let reason = refusal.reason();
+            debug!("ui_action: cast {spell_id} refused locally — the form gate ({reason:#x})");
+            return Err(reason);
+        }
+        cancel_form = true;
+    }
+    if d.effect_apply_aura
+        .contains(&benilla_formats::SPELL_AURA_MOUNTED)
+        && (validator::is_shapeshifted(form, form_flags)
+            || (form != 0 && own.is_some_and(|f| f.unit_displayid() != f.unit_native_displayid())))
+        && auto_unshift
+    {
+        cancel_form = true;
+    }
+    Ok(match (cancel_form, auras, spells) {
+        (true, Some(auras), Some(spells)) => {
+            crate::ui_shapeshift::form_auras(form, auras, &spells.catalog)
+        }
+        _ => Vec::new(),
+    })
 }
 
 /// What the pending send does ahead of the cast (`0x80ac90`), in its order.
@@ -3760,6 +3845,215 @@ mod tests {
             "an item press is never power-gated"
         );
         assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+    }
+
+    /// What a ground spell's click sends and refuses, pressed with our descriptor fields `press` and
+    /// clicked with them `click`; `form_aura` is on us, `setup` sets the CVars.
+    fn click_under_cursor(
+        press: &[(u16, u32)],
+        click: &[(u16, u32)],
+        form_aura: Option<u32>,
+        setup: impl FnOnce(&mut World),
+    ) -> (Vec<ClientCommand>, Vec<CastFail>) {
+        use crate::net::{Embodied, ObjectStore};
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
+        use benilla_protocol::ObjectFields;
+        const GROUND: u32 = 10;
+        let (mut world, rx) = world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    GROUND,
+                    SpellDisplay {
+                        targets: 0x40,
+                        attributes: 0x0001_0000,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    form_aura.unwrap_or(0),
+                    SpellDisplay {
+                        shapeshift_form: Some(15),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        let healthy = [
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+        ];
+        let fields =
+            |extra: &[(u16, u32)]| ObjectFields::from_pairs(&[&healthy[..], extra].concat());
+        let me = ctx().self_guid.expect("a self guid");
+        let body = world
+            .spawn((SelfPlayer, Embodied, Transform::default()))
+            .insert(crate::player::LocalControl)
+            .id();
+        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(me, body);
+        world.init_resource::<crate::player::Player>();
+        setup(&mut world);
+
+        let at_press: &'static ObjectStore = Box::leak(Box::new(ObjectStore(fields(press))));
+        world.entity_mut(body).insert(ObjectStore(fields(press)));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let base = ctx();
+                let ctx = cast_target::CastContext {
+                    rel: cast_target::TargetRelations {
+                        self_store: Some(at_press),
+                        ..base.rel
+                    },
+                    ..base
+                };
+                ladder.send(GROUND, &ctx, CastCommit::Spell);
+            })
+            .expect("one-shot");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        assert!(world.resource::<crate::spell::SpellTargeting>().active());
+        assert!(rx.try_recv().is_err(), "the cursor going up sends nothing");
+
+        world.entity_mut(body).insert(ObjectStore(fields(click)));
+        if let Some(aura) = form_aura {
+            world
+                .entity_mut(body)
+                .insert(crate::unit_auras::UnitAuras::of(
+                    1,
+                    &[(0, aura, AURA_UPDATE_FLAG_CANCELABLE | 1)],
+                ));
+        }
+        world
+            .run_system_once(|mut ladder: CastLadder| {
+                ladder.commit_targeted(
+                    GROUND,
+                    CastCommit::Spell,
+                    TargetedBind::Dest(benilla_protocol::messages::TargetPoint {
+                        transport: 0,
+                        pos: [1.0, 2.0, 3.0],
+                    }),
+                );
+            })
+            .expect("one-shot");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        assert!(
+            !world.resource::<crate::spell::SpellTargeting>().active(),
+            "sent or refused, the click ends the cursor"
+        );
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        let refused = crate::ui_action::take_refusals(&mut world);
+        assert_eq!(
+            world.resource::<crate::spell::PendingCast>().in_flight(),
+            refused.is_empty(),
+            "a refused click leaves nothing pending"
+        );
+        (sent, refused)
+    }
+
+    const SEATED: (u16, u32) = (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1);
+    const MOUNTED: (u16, u32) = (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 2410);
+    const SHIFTED: (u16, u32) = (benilla_protocol::field::FIELD_UNIT_BYTES_2, 15 << 24);
+
+    /// Sitting under the cursor: the click stands us ahead of its cast (`0x80aed6`), or with
+    /// auto-stand off refuses it (`0x80aeae`).
+    #[test]
+    fn a_click_reads_the_stand_state_as_it_is_then() {
+        let (sent, refused) = click_under_cursor(&[], &[SEATED], None, |_| {});
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    ClientCommand::StandStateChange { state: 0 },
+                    ClientCommand::CastSpellAtDest { .. }
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert!(refused.is_empty());
+
+        let (sent, refused) = click_under_cursor(&[], &[SEATED], None, |w| {
+            w.insert_resource(cast_target::AutoPosture {
+                stand: false,
+                unshift: true,
+            })
+        });
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(refused, [CastFail::local(10, 0x3e)]);
+    }
+
+    /// Mounting under the cursor: the click dismounts (`0x80af40`) or refuses (`0x80af18`).
+    #[test]
+    fn a_click_reads_the_mount_as_it_is_then() {
+        let (sent, refused) = click_under_cursor(&[], &[MOUNTED], None, |_| {});
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    ClientCommand::CancelMountAura,
+                    ClientCommand::CastSpellAtDest { .. }
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert!(refused.is_empty());
+
+        let (sent, refused) = click_under_cursor(&[], &[MOUNTED], None, |w| {
+            w.insert_resource(cast_target::AutoDismount {
+                ground: false,
+                flying: false,
+            })
+        });
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(refused, [CastFail::local(10, 0x39)]);
+    }
+
+    /// Shifting under the cursor: the click leaves the form (`0x80af88`) or refuses (`0x80afa7`).
+    #[test]
+    fn a_click_reads_the_form_as_it_is_then() {
+        const AURA: u32 = 27545;
+        let (sent, refused) = click_under_cursor(&[], &[SHIFTED], Some(AURA), |_| {});
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [
+                    ClientCommand::CancelAura { spell_id: AURA },
+                    ClientCommand::CastSpellAtDest { .. }
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert!(refused.is_empty());
+
+        let (sent, refused) = click_under_cursor(&[], &[SHIFTED], Some(AURA), |w| {
+            w.insert_resource(cast_target::AutoPosture {
+                stand: true,
+                unshift: false,
+            })
+        });
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+    }
+
+    /// Seated as the cursor went up and standing at the click: no stand goes out. Unchanged and
+    /// standing: the cast alone.
+    #[test]
+    fn a_click_keeps_nothing_from_the_cursor_going_up() {
+        for press in [&[SEATED][..], &[MOUNTED][..], &[]] {
+            let (sent, refused) = click_under_cursor(press, &[], None, |_| {});
+            assert!(
+                matches!(sent.as_slice(), [ClientCommand::CastSpellAtDest { .. }]),
+                "{press:?}: {sent:?}"
+            );
+            assert!(refused.is_empty());
+        }
     }
 
     /// The targeting commit over its commit × bind grid; every cell arms the guard and clears the

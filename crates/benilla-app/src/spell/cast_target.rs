@@ -270,8 +270,6 @@ pub(crate) struct CastTargeting<'w, 's> {
     /// `Option`: the body exists only in world, and the cast-result handler must fetch this param
     /// anywhere. With no body the moving gate passes and the server decides.
     player: Option<Res<'w, crate::player::Player>>,
-    /// `autoDismount` and `autoDismountFlying`; a harness without them reads the defaults.
-    auto_dismount: Option<Res<'w, AutoDismount>>,
     auto: AutoChecks<'w>,
     /// The caster's and the selection's reach and motion, for the range gate.
     range_units: super::RangeUnits<'w, 's>,
@@ -337,17 +335,9 @@ impl CastTargeting<'_, '_> {
                 .player
                 .as_deref()
                 .map_or(MoveFlags::empty(), |p| p.move_flags()),
-            auto_dismount: {
-                let cvars = self.auto_dismount.as_deref().copied().unwrap_or_default();
-                super::validator::can_auto_dismount(
-                    self_store.map_or(0, |s| s.0.unit_flags()),
-                    self.player
-                        .as_deref()
-                        .map_or(MoveFlags::empty(), |p| p.move_flags()),
-                    cvars.ground,
-                    cvars.flying,
-                )
-            },
+            auto_dismount: self
+                .auto
+                .dismount(self_store.map_or(0, |s| s.0.unit_flags())),
             auto_stand: self.auto.stand(),
             auto_unshift: self_store.is_some_and(|s| {
                 let form = u32::from(s.0.unit_shapeshift_form());
@@ -544,6 +534,19 @@ impl AutoChecks<'_> {
     /// The auto-stand check (`0x71b090`).
     pub(crate) fn stand(&self) -> bool {
         self.posture.as_deref().copied().unwrap_or_default().stand
+    }
+
+    /// The auto-dismount check (`0x71b0c0`) for our unit, carrying `unit_flags`.
+    pub(crate) fn dismount(&self, unit_flags: u32) -> bool {
+        let cvars = self.dismount.as_deref().copied().unwrap_or_default();
+        super::validator::can_auto_dismount(
+            unit_flags,
+            self.player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
+            cvars.ground,
+            cvars.flying,
+        )
     }
 
     /// The auto-unshift check (`0x71b130`) for `own`, in a form whose row carries `form_flags`.

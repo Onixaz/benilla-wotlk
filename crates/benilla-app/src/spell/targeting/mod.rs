@@ -262,8 +262,6 @@ pub(crate) struct CursorRecord {
     commit: super::cast_send::CastCommit,
     /// The standing flag_word; more than one seam can answer yes to it.
     word: u32,
-    /// What the pending send does ahead of the cast (`0x80ac90`), kept for the click's commit.
-    prelude: super::cast_send::CastPrelude,
     /// The pending record's `castCount`, which the click's commit sends (`0x80cda4`).
     count: u8,
 }
@@ -398,7 +396,6 @@ impl SpellTargeting {
             spell_id,
             commit,
             word,
-            prelude: super::cast_send::CastPrelude::default(),
             count: 0,
         });
     }
@@ -413,18 +410,6 @@ impl SpellTargeting {
     /// The standing cast's record `castCount`.
     pub(crate) fn count(&self) -> u8 {
         self.0.as_ref().map_or(0, |t| t.count)
-    }
-
-    /// Hold what the standing cast's commit does first, as the pending send does (`0x80ac90`).
-    pub(crate) fn prelude_at_commit(&mut self, prelude: super::cast_send::CastPrelude) {
-        if let Some(t) = &mut self.0 {
-            t.prelude = prelude;
-        }
-    }
-
-    /// What the standing cast's commit does first.
-    pub(crate) fn prelude(&self) -> Option<&super::cast_send::CastPrelude> {
-        self.0.as_ref().map(|t| &t.prelude)
     }
 
     /// The standing targeting spell and, for an item cast, the cast item's guid (`[0xd3f4e4]`).
