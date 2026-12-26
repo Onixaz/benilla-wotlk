@@ -24,7 +24,6 @@ use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
-use crate::ui_action::signals::{QueuedSignals, SignalSink};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 
@@ -351,19 +350,13 @@ fn rebuild_stationery_on_callback(mut mail: ResMut<MailOpen>, look: MailLookups)
 }
 
 /// The pending mail's per-frame step (`0x56ded0`, from the world frame's update at `0x4fa360`):
-/// each countdown that lands signals `UPDATE_PENDING_MAIL` there.
+/// each countdown that lands signals `UPDATE_PENDING_MAIL` there, before the next one counts.
 fn update_pending_mail(world: &mut World) {
-    crate::script_calls::raising_step(world, update_pending_mail_body);
-}
-
-/// [`update_pending_mail`]'s body: what it raises fires as the step returns.
-fn update_pending_mail_body(
-    time: Res<Time>,
-    mut pending: ResMut<MailPending>,
-    mut signals: QueuedSignals,
-) {
-    for _ in 0..pending.step(time.delta_secs()) {
-        signals.signal("UPDATE_PENDING_MAIL");
+    let delta_secs = world.resource::<Time>().delta_secs();
+    for part in 0..pending::STEP_PARTS {
+        if world.resource_mut::<MailPending>().step(part, delta_secs) {
+            crate::ui_script::safe_world::raise(world, "UPDATE_PENDING_MAIL", Vec::new());
+        }
     }
 }
 

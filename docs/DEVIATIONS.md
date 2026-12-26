@@ -209,6 +209,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 | `SoundSamplePreferences` | 12340 loads it and never reads it |
 | `SoundWaterType` | 12340 loads it and never reads it |
 | `UISoundLookups` | 12340 loads it and never reads it |
+| `WorldChunkSounds` | the per-chunk zone sound override (`0x4cd870` builds it, `0x4c68e0` reads it on each location update) looks up a table that has no rows in 3.3.5a, so it never overrides anything |
 | `WorldSafeLocs` | read only by the admin `worldport` console command (`0x407210`), not planned (#1119); the graveyard branch of `GetMapLandmarkInfo` (`0x545a30`) never runs, since the landmark builder (`0x546310`) never sets its flag |
 
 ## The Mac build
@@ -659,6 +660,36 @@ means and records the difference here.
 - **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
   written. The clear and a held action's drop run as in 12340.
 
+### World pick: a world frame collapsed or turned round
+
+- **12340:** The pick's ray (`0x4f6450`) maps the point into the world frame's rect by dividing by
+  its width and its height, untested (`0x4f646e`, `0x4f6485`), and refuses a result under 0 or over
+  1 (`0x4f6490`, `0x4f649d`, `0x4f64ac`, `0x4f64b9`). With no width or no height, a point on the
+  collapsed edge gives 0/0, which fails none of the four, so the ray is built from a value that is
+  no number. With the right side left of the left one, or the top under the bottom, both
+  differences are negative, so a point between the sides passes and picks through a mirrored view.
+  Neither rect draws a world (`0x4f8f0d`, `0x4f8f1e`).
+- **benilla:** casts no ray through a rect that draws no world.
+
+### Chat bubble: a speaker behind the camera
+
+- **12340:** The bubble's render (`0x56c340`) zeroes its point (`0x56c383`-`0x56c389`), has the
+  speaker's place projected (`0x56c3be`) and seats the bubble unless the word of side flags is zero
+  (`0x56c3c3`). It never sets that word, and the projection returns without writing it for a place
+  behind the camera (`0x4f6db8`). What the stack held then decides: zero leaves the bubble where it
+  was, anything else seats it on the world frame's bottom left corner (`0x56c4bb`).
+- **benilla:** leaves the bubble where it was.
+
+### World text: a world frame with no height
+
+- **12340:** The world's lens takes its aspect as the world frame's width over its height, untested
+  (`0x607d12`), so no height makes it infinite, and the projection built from it scales every place
+  to the middle across (`0x6bf44f`-`0x6bf45c`). The world's floating numbers ask only whether the
+  frame has a rect (`0x7e71c8`, `0x7e71cf`) and whether the place is off its left or right side
+  (`0x7e7208`, `0x7e7210`), so with no world drawn (`0x4f8f1e`) each still shows, all of them in one
+  column down the rect's middle.
+- **benilla:** drops a number whose rect draws no world, as one off its sides.
+
 ### Scene cull: a moved building past the last bucket
 
 - **12340:** Outdoors the render puts each moved building's exterior groups into the distance buckets
@@ -687,3 +718,25 @@ means and records the difference here.
   transport's local place as if that were a world one, near the map's origin.
 - **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
   a monster move.
+
+### Scene cull: the invisible stalker in a building
+
+- **12340:** The object prepare resets each model's draw byte every frame (`0x792ecc`), but the
+  invisible stalker with no model hung on it leaves for the left-out list before that
+  (`0x792e7d`). In a building the room walk still reads the byte (`0x7932c4`), finds the 2 it was
+  made with (`0x7a0bfc`), draws the stalker once and sets the byte to 0 (`0x793362`). It then stays 0:
+  the walk passes the stalker over, and the query that asks whether an object was drawn this frame
+  (`0x77f0b0`), which the tab target, the nameplates and the chat bubbles ask, says yes for as long
+  as it lives.
+- **benilla:** neither draws it nor counts it as drawn, indoors as outdoors.
+
+### Camera: a flying mount's height marker
+
+- **12340:** Over a rider on a mount that may fly, the camera is raised by the height of the mount
+  model's `$CFM` event (`0x600b42`, added at `0x604796`). The camera's update sets that height to
+  zero every time (`0x600a29`) and reads it again only while the bit that says it was read is clear
+  (`0x600b1f`), which it is after the camera's target is set anew (`0x606948`). So it holds for one
+  update each time. The camera's height eases towards it for that long, and rises by about 0.01 yd
+  for two frames, about twice a second while the unit moves.
+- **benilla:** leaves the raise out, so the camera stays at the height it has in 12340 between those
+  frames.

@@ -153,6 +153,29 @@ impl WeatherState {
         }
     }
 
+    /// `0x78d130`: nothing is left in the air, where a smooth type change lets the drops finish.
+    pub fn reset_in_world(world: &mut World) {
+        // An armed override keeps its weather, as `0x78d130` does for its own (`0xcd8528`).
+        if world
+            .get_resource::<DebugState>()
+            .is_some_and(|d| d.weather.force)
+        {
+            return;
+        }
+        // A command sent ahead of the reset goes too: its handler had applied it by then.
+        if let Some(mut pending) = world.get_resource_mut::<Messages<WeatherMessage>>() {
+            pending.clear();
+        }
+        if let Some(mut state) = world.get_resource_mut::<Self>() {
+            *state = Self {
+                weather_density: state.weather_density,
+                cut_seq: state.cut_seq,
+                ..Self::default()
+            };
+        }
+        precip::clear(world);
+    }
+
     /// Resolves the frame's published values, as the reference's update driver does.
     fn resolve(&mut self, now: f64) {
         let a = self.intensity.value(now);
@@ -289,14 +312,11 @@ fn weather_tick(
 /// lighting's, read after [`WeatherTick`].
 pub(crate) struct WeatherPlugin;
 
-/// The zone's weather command: type, grade and `instant` drive the state machine, and `sound_id`
-/// names the sound loop kit. Owned here, so the world runs without a network stack.
+/// The zone's weather command, owned here so the world runs without a network stack.
 #[derive(Message, Clone, Copy)]
 pub struct WeatherMessage {
     pub weather_type: u32,
     pub grade: f32,
-    /// The row's ambience `SoundEntries` kit, 0 = none.
-    pub sound_id: u32,
     pub instant: bool,
 }
 
@@ -313,6 +333,44 @@ impl Plugin for WeatherPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reset (`0x78d130`) clears queued commands and falling drops, but not an armed override.
+    #[test]
+    fn a_new_world_load_resets_the_weather() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Time<Real>>();
+        world.init_resource::<DebugState>();
+        world.init_resource::<Messages<WeatherMessage>>();
+        let mut state = WeatherState {
+            weather_density: 1,
+            ..Default::default()
+        };
+        state.apply(WeatherKind::Rain, 1.0, true, 0.0);
+        world.insert_resource(state);
+        world.insert_resource(precip::Precip::falling_for_test());
+        world.insert_resource(precip::HeightCache::one_cell_for_test());
+        world.write_message(WeatherMessage {
+            weather_type: 2,
+            grade: 0.8,
+            instant: true,
+        });
+        world.resource_mut::<DebugState>().weather.force = true;
+        WeatherState::reset_in_world(&mut world);
+        assert!(world.resource::<WeatherState>().effect_kind == WeatherKind::Rain);
+        assert_eq!(world.resource::<precip::Precip>().in_the_air(), [4, 4, 1]);
+        assert_eq!(world.resource::<precip::HeightCache>().len_for_test(), 1);
+
+        world.resource_mut::<DebugState>().weather.force = false;
+        WeatherState::reset_in_world(&mut world);
+        world.run_system_once(weather_tick).unwrap();
+        let state = world.resource::<WeatherState>();
+        assert!(state.effect_kind == WeatherKind::Fine);
+        assert_eq!((state.intensity_a, state.sky_density), (0.0, 0.0));
+        assert_eq!(state.weather_density, 1);
+        assert_eq!(world.resource::<precip::Precip>().in_the_air(), [0, 0, 0]);
+        assert_eq!(world.resource::<precip::HeightCache>().len_for_test(), 0);
+    }
 
     #[test]
     fn env_script_parses_steps() {

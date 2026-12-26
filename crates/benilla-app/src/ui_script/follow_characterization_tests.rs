@@ -11,6 +11,7 @@ use super::characterization_tests::{pin, Rig, OBJECT_TYPE_PLAYER};
 
 const NEAR: u64 = 0x21;
 const FAR: u64 = 0x22;
+const OTHER: u64 = 0x23;
 
 /// A player in view at `position`.
 fn player(guid: u64, position: [f32; 3]) -> SessionEvent {
@@ -52,15 +53,17 @@ fn name_answer(guid: u64, name: &str) -> SessionEvent {
     }
 }
 
-/// `NEAR` 5 yards off and `FAR` 50, both named.
+/// `NEAR` and `OTHER` 5 yards off and `FAR` 50, all named.
 fn followable() -> Option<Rig> {
     let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)])?;
     rig.packets(
         vec![
             name_answer(NEAR, "Galas"),
             name_answer(FAR, "Erdrin"),
+            name_answer(OTHER, "Borin"),
             player(NEAR, [-8945.0, -132.5, 83.5]),
             player(FAR, [-8900.0, -132.5, 83.5]),
+            player(OTHER, [-8945.0, -130.5, 83.5]),
         ],
         2,
     );
@@ -143,6 +146,104 @@ fn a_followee_gone_ends_the_follow_at_the_tick() {
     assert_eq!(
         pin(&seen, &["AUTOFOLLOW_END", "AUTOFOLLOW_BEGIN"], &[]),
         ["AUTOFOLLOW_END"]
+    );
+}
+
+/// A follow a listener arms while one ends goes with it: the tracking clear (`0x7272c0`) raises
+/// `AUTOFOLLOW_END` with the follow still armed (`0x727306`), so the arm inside it ends that one too
+/// (`0x727439`), and the clear then idles the cell (`0x7273c7`-`0x7273e5`).
+#[test]
+fn a_follow_armed_while_one_ends_goes_with_it() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    call(
+        &mut rig,
+        "FollowUnit('Galas') \
+         local f, again = CreateFrame('Frame'), true \
+         f:RegisterEvent('AUTOFOLLOW_END') \
+         f:SetScript('OnEvent', function() if again then again = false FollowUnit('Galas') end end)",
+    );
+    let world = rig.app.world_mut();
+    super::live::with_live_world(world, |s| s.run("LOG = {}"))
+        .expect("a VM")
+        .expect("the log clears");
+    crate::player::mover_sync::end_auto_move(world);
+    assert_eq!(
+        world.resource::<crate::player::FollowState>().guid,
+        None,
+        "nothing is followed after the clear"
+    );
+    let log =
+        super::live::with_live_world(world, |s| s.eval::<String>("return table.concat(LOG, ',')"))
+            .expect("a VM")
+            .expect("the log");
+    assert_eq!(
+        log,
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas"
+    );
+}
+
+/// Follow `Galas`, with a listener that follows him once more inside the next `AUTOFOLLOW_END`.
+fn follow_with_a_refollowing_listener(rig: &mut Rig) {
+    call(
+        rig,
+        "FollowUnit('Galas') \
+         local f, again = CreateFrame('Frame'), true \
+         f:RegisterEvent('AUTOFOLLOW_END') \
+         f:SetScript('OnEvent', function() if again then again = false FollowUnit('Galas') end end)",
+    );
+}
+
+/// An arm's cancel (`0x727400`) signals with the old follow still armed (`0x727439`) and clears the
+/// cell (`0x727448`-`0x727466`) before the arm writes it: a follow a listener arms inside the
+/// `AUTOFOLLOW_END` gives way to the one the call asked for.
+#[test]
+fn a_follow_armed_in_an_arms_cancel_gives_way_to_the_arm() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    follow_with_a_refollowing_listener(&mut rig);
+    assert_eq!(
+        call(&mut rig, "FollowUnit('Borin')"),
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas,AUTOFOLLOW_BEGIN:Borin"
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::player::FollowState>()
+            .guid,
+        Some(OTHER)
+    );
+}
+
+/// The same for a click-to-move walk, whose arm is the same one (`0x727400`).
+#[test]
+fn a_follow_armed_in_a_walks_cancel_gives_way_to_the_walk() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    follow_with_a_refollowing_listener(&mut rig);
+    let world = rig.app.world_mut();
+    super::live::with_live_world(world, |s| s.run("LOG = {}"))
+        .expect("a VM")
+        .expect("the log clears");
+    world.resource_mut::<crate::player::Approach>().enabled = true;
+    let armed = world
+        .run_system_cached(|mut auto: crate::player::AutoMove| {
+            auto.walk_to_ground(bevy::prelude::Vec3::ZERO)
+        })
+        .expect("the arm runs");
+    assert!(armed);
+    assert_eq!(world.resource::<crate::player::FollowState>().guid, None);
+    assert!(world.resource::<crate::player::Approach>().active());
+    let log =
+        super::live::with_live_world(world, |s| s.eval::<String>("return table.concat(LOG, ',')"))
+            .expect("a VM")
+            .expect("the log");
+    assert_eq!(
+        log,
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas"
     );
 }
 
@@ -564,4 +665,94 @@ fn a_knockback_ends_the_follow_at_its_receipt_ahead_of_the_movement_idle() {
         ),
         (vec!["AUTOFOLLOW_END".to_string()], false)
     );
+}
+
+/// A pitch set of our mover clears the tracking ahead of its event (`0x72eb06`):
+/// `AUTOFOLLOW_END` fires inside the call and the walk stops. `VehicleAimIncrement` makes one on
+/// foot (`0x5fb4b0` -> `0x72ead0`), the sky click's arm another (`0x72f160`). The follow's own
+/// steering holds the clear off and runs on.
+#[test]
+fn a_pitch_set_ends_a_walking_follow_inside_its_call() {
+    for sky in [false, true] {
+        let Some(mut rig) = following_steered() else {
+            return;
+        };
+        rig.run(3);
+        assert!(control_saw_follow(&rig), "its own steering leaves it on");
+        assert!(forward(&rig), "the body runs");
+        call(&mut rig, "");
+        let log = if sky {
+            crate::player::sky_arm_pitch(rig.app.world_mut(), 0.5);
+            super::live::with_live_world(rig.app.world_mut(), |s| {
+                s.eval::<String>("return table.concat(LOG, ',')")
+            })
+            .expect("a VM")
+            .expect("the chunk runs")
+        } else {
+            call(&mut rig, "VehicleAimIncrement(0.1)")
+        };
+        let walks = rig
+            .app
+            .world()
+            .resource::<crate::player::Player>()
+            .auto_forward();
+        assert_eq!(
+            (log.as_str(), walks),
+            ("AUTOFOLLOW_END:nil", false),
+            "{sky}"
+        );
+        rig.run(1);
+        assert!(!forward(&rig), "its stop ran");
+    }
+}
+
+/// Whether our body's movement word runs forward.
+fn forward(rig: &Rig) -> bool {
+    let player = rig.app.world().resource::<crate::player::Player>();
+    player.driven.block.flags & benilla_movement::flags::FORWARD != 0
+}
+
+/// A relative move under the look sets the body's facing whether or not it changes (`0x5fb345`),
+/// so a move and its release in one input pass end the follow inside the move (`0x72ea86`). The
+/// orbit's move reaches no set and leaves it on.
+#[test]
+fn a_look_move_ends_the_follow_and_an_orbit_move_does_not() {
+    use crate::player::CameraControl;
+    for (verb, delta, ends) in [
+        ("TurnOrActionStart", 40.0, true),
+        ("TurnOrActionStart", 0.0, true),
+        ("CameraOrSelectOrMoveStart", 40.0, false),
+    ] {
+        let Some(mut rig) = following() else {
+            return;
+        };
+        // The verbs are protected: run as a key binding, which is secure.
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run_binding(&format!("{verb}()")))
+            .expect("a VM")
+            .expect("the verb runs");
+        let world = rig.app.world_mut();
+        assert!(
+            world.resource::<CameraControl>().is_looking(),
+            "the look engages inside the call"
+        );
+        assert!(
+            world
+                .resource::<crate::player::FollowState>()
+                .guid
+                .is_some(),
+            "a press with no move ends nothing inside its call"
+        );
+        crate::player::take_relative_move(
+            world,
+            crate::async_clock::LookMove {
+                delta: bevy::prelude::Vec2::new(delta, 0.0),
+                at: 0,
+            },
+        );
+        let on = world
+            .resource::<crate::player::FollowState>()
+            .guid
+            .is_some();
+        assert_eq!(!on, ends, "{verb} {delta}");
+    }
 }

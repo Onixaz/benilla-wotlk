@@ -1158,4 +1158,44 @@ mod tests {
         UiEvents::walk_for_test(&mut w);
         assert_eq!(w.resource::<KbMotd>().0.as_deref(), Some(""));
     }
+
+    /// The timer event fires inside the check, before any later system, with the second-long wait
+    /// already begun (`0x548958`).
+    #[test]
+    fn the_timer_event_fires_inside_its_check() {
+        use benilla_formats::{WorldStateUiCatalog, WorldStateUiRow};
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(
+            &["WORLD_STATE_UI_TIMER_UPDATE"],
+            "",
+        );
+        let mut states = crate::world_state::WorldStates::default();
+        states.init_scope(571, 4197, 4197);
+        let w = rig.world();
+        w.resource_mut::<NetStatus>().connected = true;
+        w.insert_resource(states);
+        w.insert_resource(crate::world_state_ui::WorldStateUiRes(
+            WorldStateUiCatalog::from_rows(vec![(
+                212,
+                WorldStateUiRow {
+                    map_id: 571,
+                    area_id: 4197,
+                    phase_shift: 0,
+                    icon: String::new(),
+                    text: "Next Battle: %4354k".into(),
+                    tooltip: String::new(),
+                    state_variable: 3801,
+                    ui_type: 3,
+                    dynamic_icon: String::new(),
+                    dynamic_tooltip: String::new(),
+                    extended_ui: String::new(),
+                    extended_ui_state: [0; 3],
+                },
+            )]),
+        ));
+        assert_eq!(
+            rig.frame(world_state_ui_timers),
+            ["WORLD_STATE_UI_TIMER_UPDATE 1"]
+        );
+        assert!(rig.frame(world_state_ui_timers).is_empty());
+    }
 }

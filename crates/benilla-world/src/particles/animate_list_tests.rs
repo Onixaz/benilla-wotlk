@@ -234,6 +234,48 @@ fn a_burst_fills_its_pool_and_adds_nothing_until_a_slot_is_free() {
     assert_eq!(cloud(&app, e).pool, 172);
 }
 
+/// A burst whose particles are all gone while its track is off fires on the track's next edge: the
+/// off frame arms it (`0x830a47`-`0x830a49`) ahead of the skip of an idle emitter (`0x830c2f`).
+#[test]
+fn a_burst_gone_dark_with_no_particles_left_fires_on_its_next_edge() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    let time = |app: &mut App, on: f32| {
+        let track = benilla_formats::ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, on)],
+        };
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = benilla_formats::EmitTiming::gated_slots(100.0, vec![Some(track)]);
+    };
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.flags |= 0x8000;
+        c.def.params = benilla_formats::EmitParams::constant(ParamsNow {
+            lifespan: 0.3,
+            ..crate::testing::particle_params_now()
+        });
+    }
+    time(&mut app, 1.0);
+    app.update();
+    app.update();
+    let burst = pool(&app, e).0;
+    assert!(burst > 0);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert_eq!(pool(&app, e).0, 0, "one burst, its track still on");
+    time(&mut app, 0.0);
+    app.update();
+    time(&mut app, 1.0);
+    app.update();
+    assert_eq!(pool(&app, e).0, burst);
+}
+
 /// A pour that keeps more than 1024 particles alive.
 #[test]
 fn a_pours_pool_is_as_large_as_its_rate_needs() {
@@ -386,6 +428,42 @@ fn a_child_emitter_bursts_no_more_than_its_pool() {
     assert_eq!(c.children[0].particles.len(), 86);
 }
 
+/// An emitter of 2 a second and its recursion model's of 2 a second for each particle of it: each
+/// starts 250 ms in, half its interval.
+#[test]
+fn a_pour_and_a_childs_pour_start_half_an_interval_in() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    let mut def = crate::testing::plain_particle_def();
+    def.timing = benilla_formats::EmitTiming::constant(2.0);
+    def.params = benilla_formats::EmitParams::constant(ParamsNow {
+        lifespan: 9.0,
+        ..crate::testing::particle_params_now()
+    });
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = def.timing.clone();
+        c.def.params = def.params.clone();
+        c.children = vec![ChildEmitter::bare(def)];
+    }
+    let mut born = None;
+    let mut child_born = None;
+    for _ in 0..12 {
+        app.update();
+        let at = app.world().resource::<Time>().elapsed().as_millis();
+        let c = cloud(&app, e);
+        if c.live() > 0 {
+            born.get_or_insert(at);
+        }
+        if !c.children[0].particles.is_empty() {
+            child_born.get_or_insert(at);
+        }
+    }
+    assert_eq!(born, Some(300), "the step that passes 250 ms");
+    assert_eq!(child_born, Some(500), "250 ms of its parent's particle");
+}
+
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
 fn attachment_track(shown: bool) -> crate::scene_list::AttachmentVisibility {
     let anim = benilla_formats::KeyAnim {
@@ -516,6 +594,49 @@ fn a_hidden_attached_models_emitter_freezes_until_shown() {
     );
 }
 
+/// An attached model's cloud sorts at the depth of the model at the head of its chain
+/// (`0x82e371`), an unattached one's at its own model's. Within that depth both sort by the
+/// emitter's own place on its own model (`0x822c46`-`0x822ca2`).
+#[test]
+fn an_attached_models_cloud_sorts_at_its_hosts_origin() {
+    let at = |x: f32| benilla_assets::coords::wow_to_bevy([x, 0.0, 0.0]);
+    for attached in [false, true] {
+        let mut app = sim_app();
+        let mut spawn = |x| {
+            app.world_mut()
+                .spawn(GlobalTransform::from_translation(at(x)))
+                .id()
+        };
+        let (unit, item) = (spawn(12.0), spawn(10.0));
+        spawn_framed(
+            &mut app,
+            EmitterFrames {
+                owner: Some((item, [0.0; 3])),
+                anchor: Some(item),
+                sort_group: Some(unit.to_bits()),
+                sort_host: attached.then_some(unit),
+                ..default()
+            },
+            at(10.0),
+            None,
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        let quads = app.world().resource::<buffer::EffectQuads>();
+        let sort = quads.draws.last().and_then(|d| d.sort).expect("it draws");
+        assert_eq!(sort.origin, at(if attached { 12.0 } else { 10.0 }));
+        let own =
+            benilla_assets::coords::wow_to_bevy(crate::testing::plain_particle_def().position);
+        assert_ne!(own, Vec3::ZERO, "off its model's origin");
+        assert!(
+            sort.center.distance(at(10.0) + own) < 1e-3,
+            "{:?}",
+            sort.center
+        );
+    }
+}
+
 /// A destroyed owner frees its emitter whatever the animate list says: an unlinked emitter whose
 /// pool is frozen still despawns with its owner (`0x828a00` decides the update, never the free).
 #[test]
@@ -633,7 +754,7 @@ fn an_attachment_visibility_track_freezes_the_childs_emitter_until_shown() {
 
 /// The scene gate hides and shows a child root ahead of the frame's draw: the
 /// emitters' visibility check reads this frame's `Visibility` writes, not the previous frame's
-/// propagated flag, so a just-shown child emits on that frame.
+/// flag, so a just-shown child emits on that frame.
 #[test]
 fn a_just_shown_child_root_is_visible_this_frame() {
     use bevy::camera::visibility::Visibility;
@@ -1504,7 +1625,7 @@ fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
 }
 
 /// A recursion model holding only `emitters`, as the loader hands it to [`wire_child_emitters`].
-fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
+pub(crate) fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
     benilla_assets::M2Model {
         submeshes: Vec::new(),
         bounds: None,
@@ -1790,4 +1911,58 @@ fn a_left_out_doodads_emitter_in_view_is_not_drawn() {
     keep(&mut app, true);
     assert!(cloud(&app, e).drawn(), "kept, it draws that frame");
     assert!(pushed(&app) > 0);
+}
+
+/// An ended effect's particles keep composing onto their parent model (`0x82f25c`-`0x82f279`):
+/// they follow the parent's alpha after their own model is gone, times that model's last factor.
+/// One that took no parent alpha takes none. With the parent gone too they keep the last alpha,
+/// which is Benilla's choice and not a rule of the reference.
+#[test]
+fn an_ended_effects_particles_follow_its_parents_alpha() {
+    use crate::model_fade::{ModelAlpha, OwnAlpha, ParentModel};
+
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    for (own_alpha, [alive, shown]) in [(false, [0.125, 0.5]), (true, [0.5, 0.5])] {
+        let mut app = sim_app();
+        let at = GlobalTransform::from_translation(center);
+        let parent = app.world_mut().spawn((ModelAlpha(0.25), at)).id();
+        let model = app
+            .world_mut()
+            .spawn((ModelAlpha(0.5), ParentModel(parent), at))
+            .id();
+        if own_alpha {
+            app.world_mut().entity_mut(model).insert(OwnAlpha);
+        }
+        let e = spawn_framed(
+            &mut app,
+            EmitterFrames {
+                owner: Some((model, [0.0; 3])),
+                anchor: Some(model),
+                alpha: Some(model),
+                on_owner_loss: OwnerLoss::Drain,
+                ..default()
+            },
+            center,
+            None,
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(cloud(&app, e).alpha, alive, "its model lives");
+        app.world_mut().entity_mut(model).despawn();
+        app.update();
+        assert!(pool(&app, e).0 > 0, "its particles outlive it");
+        assert_eq!(cloud(&app, e).alpha, alive, "its model is gone");
+        app.world_mut().entity_mut(parent).insert(ModelAlpha(1.0));
+        app.update();
+        assert_eq!(cloud(&app, e).alpha, shown, "the parent shows again");
+        app.world_mut().entity_mut(parent).despawn();
+        app.update();
+        assert!(pool(&app, e).0 > 0, "they are still in the air");
+        assert_eq!(
+            cloud(&app, e).alpha,
+            shown,
+            "the parent is gone too: Benilla's choice"
+        );
+    }
 }

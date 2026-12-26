@@ -466,7 +466,7 @@ pub(crate) fn build_markers(
         .collect()
 }
 
-/// A bone's stable [`AnimationTargetId`], shared by the clips' curves and the joint entities.
+/// A bone's stable [`AnimationTargetId`], named by the clips' curves.
 pub fn bone_target_id(bone: u16) -> AnimationTargetId {
     AnimationTargetId::from_name(&Name::new(format!("benilla_bone_{bone}")))
 }

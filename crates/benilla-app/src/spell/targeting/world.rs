@@ -121,18 +121,23 @@ fn object_commit(
         ladder.press.defer(&mut ui);
         return;
     }
-    let held = ladder.ground.pending_for(TargetingWants::GameObject);
-    let Some((spell_id, commit)) = held else {
+    let Some(guid) = hovered_object.guid else {
         return;
     };
-    let Some(guid) = hovered_object.guid else {
+    bind_target_object(&mut ladder, guid);
+    // The commit's cast-bar edges, fired at its step (`0x80b556`).
+    ladder.press.defer(&mut ui);
+}
+
+/// The target bind's GameObject arm: a word in `0x4800` commits ungated, else stays up (`0x80c1a6`).
+pub(super) fn bind_target_object(ladder: &mut crate::spell::CastLadder, guid: u64) {
+    let held = ladder.ground.pending_for(TargetingWants::GameObject);
+    let Some((spell_id, commit)) = held else {
         return;
     };
     debug!("ui_action: cast {spell_id} committed at gameobject {guid:#x}");
     // `CMSG_CAST_SPELL` mask `0x800` and the packed guid, or `CMSG_USE_ITEM` for a key.
     ladder.commit_targeted(spell_id, commit, TargetedBind::Object(guid));
-    // The commit's cast-bar edges, fired at its step (`0x80b556`).
-    ladder.press.defer(&mut ui);
 }
 
 #[cfg(test)]

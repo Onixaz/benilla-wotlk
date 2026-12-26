@@ -427,15 +427,20 @@ fn attach_world_pos_offset(
         let (bone, at) = tags
             .into_iter()
             .find_map(|tag| b.points.get(&tag).copied())?;
-        p.posed_point(&joints.frame(p.joints_root)?, bone, at + offset)
+        p.posed_point(&joints.rig_frame(p)?, bone, at + offset)
     });
     Some(point.unwrap_or_else(|| base.translation() + base.rotation() * offset))
 }
 
-/// Where a position helper reads an entity's world frame: the propagated transforms, or, for a
-/// key handler ahead of the pass, this frame's ([`crate::pass_now::PlacedNow`]).
+/// Where a position helper reads an entity's world frame: where it stands, or, for a key handler
+/// behind the pre-animate, where the last animate had it ([`benilla_world::rig_anim::KeyPlace`]).
 trait Frames {
     fn frame(&self, entity: Entity) -> Option<GlobalTransform>;
+
+    /// The frame a rig's bones hang from.
+    fn rig_frame(&self, rig: &benilla_world::rig_anim::RigPose) -> Option<GlobalTransform> {
+        self.frame(rig.joints_root)
+    }
 }
 
 impl Frames for Query<'_, '_, &GlobalTransform> {
@@ -444,9 +449,13 @@ impl Frames for Query<'_, '_, &GlobalTransform> {
     }
 }
 
-impl Frames for crate::pass_now::PlacedNow<'_, '_> {
+impl Frames for benilla_world::rig_anim::KeyPlace<'_, '_> {
     fn frame(&self, entity: Entity) -> Option<GlobalTransform> {
-        self.global(entity)
+        self.of(entity)
+    }
+
+    fn rig_frame(&self, rig: &benilla_world::rig_anim::RigPose) -> Option<GlobalTransform> {
+        benilla_world::rig_anim::KeyPlace::frame(self, rig)
     }
 }
 
@@ -533,7 +542,7 @@ fn launch_world_pos(
             .into_iter()
             .chain(MARKER_CASCADE)
             .find_map(|ident| b.markers.get(&ident).copied())?;
-        p.posed_point(&joints.frame(p.joints_root)?, bone, offset)
+        p.posed_point(&joints.rig_frame(p)?, bone, offset)
     });
     Some(point.unwrap_or_else(|| base.translation()))
 }
@@ -856,7 +865,7 @@ fn arrival_handoff(
                 Some(MissKind::Stuck) => return AfterArrival::Stick,
                 Some(MissKind::Glance) => return AfterArrival::Glance,
                 Some(MissKind::Reflect) => return AfterArrival::Reflect,
-                Some(MissKind::Resisted) => resist_burst(at, turn, out),
+                Some(MissKind::Resisted) => resist_burst(target, at, turn, out),
                 Some(MissKind::Wide) | None => {}
             }
         }
@@ -1044,8 +1053,9 @@ fn hop(
     Hop::On
 }
 
-/// The resist burst at the landing, at the missile's facing and its row's scale (`0x703191`).
-fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
+/// The resist burst at the landing, at the missile's facing and its row's scale, in the list of the
+/// unit that resisted, of no spell (`0x703191`).
+fn resist_burst(target: Entity, at: Vec3, turn: Quat, out: &mut ArrivalOut) {
     let Some(visuals) = out.visuals.as_deref() else {
         return;
     };
@@ -1062,7 +1072,9 @@ fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
         attach: None,
         scale,
         turn: Quat::from_rotation_y(turn.to_euler(EulerRot::YXZ).0),
-        held_by: None,
+        owner: Some((target, 0)),
+        kit_id: 0,
+        looping: false,
         ride: None,
     });
 }
@@ -1142,16 +1154,31 @@ fn stick(
     let facing = base.rotation().inverse();
     commands
         .entity(entity)
-        .remove::<Missile>()
-        .insert(StuckMissile {
-            target,
-            tag,
-            local: facing * (transform.translation - anchor),
-            turn: facing * transform.rotation,
-            until: now + STUCK_SECS,
-            spell_id: missile.spell_id,
-            targeting: missile.targeting,
-        });
+        // Its map entity goes (`0x6feec1`) and the model hangs on the victim's attachment
+        // (`0x831630` at `0x6fef13`), whose place in the scene it follows.
+        .remove::<(
+            Missile,
+            benilla_world::scene_list::MapModel,
+            benilla_world::scene_list::SceneBounds,
+            benilla_world::scene_list::MapLinkOrder,
+            benilla_world::scene_list::SceneAnimLinked,
+            benilla_world::wmo_portal::UnitWmoRoom,
+        )>()
+        .insert((
+            StuckMissile {
+                target,
+                tag,
+                local: facing * (transform.translation - anchor),
+                turn: facing * transform.rotation,
+                until: now + STUCK_SECS,
+                spell_id: missile.spell_id,
+                targeting: missile.targeting,
+            },
+            benilla_world::scene_list::SceneKept::default(),
+            benilla_world::scene_list::SceneCast::default(),
+            benilla_world::model_fade::ParentModel(target),
+            benilla_world::scene_list::AttachedSlot(tag),
+        ));
     play_missile_sequence(commands, entity, key, STUCK_ANIM);
     true
 }
@@ -2054,8 +2081,9 @@ pub(super) fn latch_release_keys(
     pending: Res<PendingMissiles>,
     mut latches: ResMut<ReleaseLatches>,
     units: AttachPosQuery,
-    // The key walk runs ahead of the propagation: this frame's world matrices (`0x7197d0`).
-    joints: crate::pass_now::PlacedNow,
+    // An attachment asked for in a key's handler stands where the last animate put it (`0x831330`
+    // at `0x732e89`, through `0x8313be`).
+    joints: benilla_world::rig_anim::KeyPlace,
     torsos: crate::ranged_flex::TorsoQuery,
     anim_data: Option<Res<AnimData>>,
     frame: Res<bevy::diagnostic::FrameCount>,
@@ -2236,6 +2264,7 @@ pub(super) fn attach_missile_models(
     ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut glows: Option<ResMut<super::item_glow::ItemGlows>>,
+    mut links: ResMut<super::MapLinks>,
 ) {
     let Some(mut fx) = fx else {
         return;
@@ -2265,8 +2294,11 @@ pub(super) fn attach_missile_models(
                 dm,
                 time.elapsed_secs(),
                 false, // a missile's flat quads are geometry, never ground decals
-                // A free world model: its trail stays world-frozen and its pool finishes in place.
-                EffectHost::default(),
+                // A free world model: its trail stays world-frozen, and trail and pool finish in place.
+                EffectHost {
+                    missile: true,
+                    ..Default::default()
+                },
                 // A missile, not a kit effect: no kit stage and no Birth/Hold/Decay, one sequence.
                 None,
                 &mut materials,
@@ -2277,6 +2309,17 @@ pub(super) fn attach_missile_models(
                 continue;
             }
             missile.parts_spawned = true;
+            // The model's map entity (`0x701d88`), tail-linked, its room link from the model's
+            // origin; it sets itself animating each step (`0x701ed7`), out of view too.
+            commands.entity(entity).insert((
+                super::map_model(
+                    dm,
+                    benilla_world::scene_list::ModelReach::SelfSet,
+                    Vec3::ZERO,
+                    false,
+                ),
+                links.tail(),
+            ));
         }
         let Some(glows) = glows.as_deref_mut() else {
             missile.glow = 0;
@@ -2964,6 +3007,7 @@ mod tests {
         app.init_resource::<ReleaseLatches>();
         app.init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<PlaySeq>();
+        app.init_resource::<benilla_world::rig_anim::MovedModels>();
         app.add_message::<MissileSpawn>()
             .add_message::<crate::creature_anim::UnitEffectClear>()
             .add_message::<MissileRelease>()
@@ -3044,7 +3088,7 @@ mod tests {
         let caster = app
             .world_mut()
             .spawn((
-                // The key walk reads the unit's place off its `Transform`, ahead of propagation.
+                // The key walk reads the unit's place ahead of the animate.
                 Transform::default(),
                 GlobalTransform::default(),
                 BoneAttach {
@@ -3099,6 +3143,114 @@ mod tests {
             .collect()
     }
 
+    /// A keyed missile launched at a point off a caster at the origin, drawn in the scene.
+    fn drawn_missile(at: Vec3) -> (App, Entity) {
+        use super::super::map_model_tests as rig;
+        let mut app = app();
+        rig::add_scene(&mut app);
+        app.add_systems(Update, attach_missile_models.after(release_missiles));
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(ERROR_CUBE.into(), rig::keyed_model(&[*b"$SND"]));
+        let unit = app
+            .world_mut()
+            .spawn((
+                crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::default(),
+            ))
+            .id();
+        step(&mut app, 0.0);
+        let caster = caster(&mut app, Vec3::ZERO);
+        let mut spawn = ground_go(caster, at + Vec3::Y * 24.0);
+        spawn.path = Some(ERROR_CUBE.into());
+        spawn.from = Some(at);
+        app.world_mut().write_message(spawn);
+        step(&mut app, 0.0);
+        step(&mut app, 0.0);
+        let missile = app
+            .world_mut()
+            .query_filtered::<Entity, With<Missile>>()
+            .single(app.world())
+            .expect("one missile flies");
+        assert_eq!(rig::order(&app, unit), 1);
+        assert_eq!(
+            rig::order(&app, missile),
+            2,
+            "after the unit made before it"
+        );
+        (app, missile)
+    }
+
+    /// A missile's map entity tail-links as its model stands (`0x701d88`) and sets itself animating
+    /// each step (`0x701ed7`), so out of view at any distance it animates undrawn; it sets no event
+    /// callback, so its model's keys play nowhere.
+    #[test]
+    fn a_missile_animates_out_of_view_and_plays_no_key() {
+        use super::super::map_model_tests as rig;
+        use benilla_assets::coords::wow_to_bevy;
+        for (x, kept) in [(40.0, true), (-300.0, false), (2500.0, false)] {
+            let (mut app, missile) = drawn_missile(wow_to_bevy([x, 0.0, 0.0]));
+            let keys = rig::cross_keys(&mut app, &[missile]);
+            assert_eq!(rig::scene_of(&app, missile), (true, kept), "{x}");
+            assert_eq!(keys, [], "{x}");
+        }
+    }
+
+    /// A blocked missile's map entity goes and its model hangs on the victim (`0x6feec1`,
+    /// `0x831630` at `0x6fef13`), whose place in the scene it takes.
+    #[test]
+    fn a_stuck_missile_leaves_the_map_entity_list() {
+        use benilla_world::model_fade::ParentModel;
+        use benilla_world::scene_list::{MapLinkOrder, MapModel, SceneAnimLinked};
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, entity) =
+            drawn_missile(benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]));
+        let victim = caster(&mut app, Vec3::ZERO);
+        app.world_mut()
+            .get_mut::<BoneAttach>(victim)
+            .unwrap()
+            .points
+            .insert(DEST_FALLBACKS[0], (0, Vec3::ZERO));
+        app.world_mut()
+            .get_mut::<Missile>(entity)
+            .expect("in flight")
+            .aim = Aim::Unit {
+            target: victim,
+            dest_tag: None,
+            offset: Vec3::ZERO,
+            miss: None,
+        };
+        app.world_mut()
+            .run_system_once(
+                move |missiles: Query<(&Missile, &Transform)>,
+                      units: AttachPosQuery,
+                      joints: Query<&GlobalTransform>,
+                      mut commands: Commands| {
+                    let (missile, at) = missiles.get(entity).unwrap();
+                    assert!(stick(
+                        entity,
+                        missile,
+                        at,
+                        0.0,
+                        &units,
+                        &joints,
+                        &mut commands
+                    ));
+                },
+            )
+            .unwrap();
+        let world = app.world();
+        assert!(world.get::<MapModel>(entity).is_none());
+        assert!(world.get::<MapLinkOrder>(entity).is_none());
+        assert!(world.get::<SceneAnimLinked>(entity).is_none());
+        assert_eq!(world.get::<ParentModel>(entity).map(|p| p.0), Some(victim));
+    }
+
     /// An item whose display makes no model flies the error cube (`0x7339e1`), the ammo model and
     /// a held item alike.
     #[test]
@@ -3131,6 +3283,53 @@ mod tests {
                 .collect();
             assert_eq!(paths, vec![Some(ERROR_CUBE.to_string())], "{item:?}");
         }
+    }
+
+    /// A flying missile's trail is told to run out when the flight ends (`0x7038bc` -> `0x8241d0`).
+    #[test]
+    fn a_missiles_trail_outlives_its_flight() {
+        const PATH: &str = "Spells\\Trail_Missile.mdx";
+        let mut app = app();
+        app.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<super::super::spell_fx::FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<super::super::MapLinks>()
+            .add_systems(Update, attach_missile_models.after(release_missiles));
+        let mut dm = super::super::empty_shell();
+        dm.parts = Some(Vec::new());
+        dm.ribbons = vec![benilla_assets::ModelRibbon {
+            def: benilla_world::testing::plain_ribbon_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+        }];
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(PATH.to_string(), dm);
+        let caster = caster(&mut app, Vec3::ZERO);
+        let target = app
+            .world_mut()
+            .spawn(GlobalTransform::from_xyz(24.0, 0.0, 0.0))
+            .id();
+        app.world_mut().write_message(MissileSpawn {
+            path: Some(PATH.to_string()),
+            ..go(caster, target, false)
+        });
+        for _ in 0..2 {
+            step(&mut app, 0.016);
+        }
+        let mut trails = app
+            .world_mut()
+            .query_filtered::<&benilla_world::particles::OwnerLoss, With<
+                benilla_world::ribbons::RibbonTrail,
+            >>();
+        let losses: Vec<_> = trails.iter(app.world()).copied().collect();
+        assert_eq!(losses, [benilla_world::particles::OwnerLoss::Drain]);
     }
 
     /// An item missile keeps its display's own glow to hang once its model builds (`0x7322de`);
@@ -3273,6 +3472,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.05);
         assert!(missiles(&mut app).is_empty(), "the key only latches");
@@ -3308,6 +3508,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: Some(fired),
+            effect: None,
         });
         step(&mut app, 0.016);
         assert!(
@@ -3340,6 +3541,7 @@ mod tests {
                 data: 0,
                 anim_id: 46,
                 pos: Some(Vec3::new(9.0, 9.0, 9.0)),
+                effect: None,
             });
             step(&mut app, 0.016);
             assert!(
@@ -3394,6 +3596,7 @@ mod tests {
                 data: 0,
                 anim_id: 0,
                 pos: Some(marker),
+                effect: None,
             });
             step(&mut app, 0.016);
             assert_eq!(
@@ -3406,6 +3609,63 @@ mod tests {
             assert_eq!(launched.len(), 1, "anim {anim_id}");
             assert_eq!(launched[0].1, want, "anim {anim_id} leaves from its latch");
         }
+    }
+
+    /// The hand arrow a `$BWR` latches stands where the last animate put it (`0x831330` at
+    /// `0x732e89` asks at `0x8313be`, which returns at `0x830dd2`), not at the place the
+    /// pre-animate set since.
+    #[test]
+    fn a_walking_bowmans_release_latches_where_the_last_animate_had_the_arrow() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = app();
+        benilla_world::rig_anim::plugin(&mut app);
+        let arrow = Vec3::new(0.4, 1.6, 0.2);
+        let caster = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(3.0, 0.0, 0.0),
+                benilla_world::rig_anim::SceneMover,
+                BoneAttach {
+                    points: HashMap::from([(
+                        crate::entities::attach_id::HAND_ARROW,
+                        (1u16, Vec3::ZERO),
+                    )]),
+                    markers: HashMap::new(),
+                },
+                crate::ranged_flex::torso_playing(46),
+            ))
+            .id();
+        let pose = benilla_world::testing::test_rig_pose(caster, &[Vec3::ZERO, arrow]);
+        app.world_mut().entity_mut(caster).insert(pose);
+        let target = app
+            .world_mut()
+            .spawn(GlobalTransform::from_xyz(24.0, 1.5, 0.0))
+            .id();
+        app.world_mut().write_message(go(caster, target, true));
+        step(&mut app, 0.016);
+        let world = app.world_mut();
+        world.get_mut::<Transform>(caster).unwrap().translation.x = 9.0;
+        world
+            .run_system_once(
+                benilla_world::rig_anim::place_movers::<With<benilla_world::rig_anim::SceneMover>>,
+            )
+            .unwrap();
+        let stands = world.get::<GlobalTransform>(caster).unwrap().translation();
+        assert_eq!(stands.x, 9.0, "the pre-animate placed it");
+        world.write_message(AnimSoundEvent {
+            entity: caster,
+            ident: *b"$BWR",
+            data: 0,
+            anim_id: 0,
+            pos: None,
+            effect: None,
+        });
+        world.run_system_once(latch_release_keys).unwrap();
+        let latched = world.resource::<ReleaseLatches>().0[&caster];
+        assert!(
+            (latched - (Vec3::X * 3.0 + arrow)).length() < 1e-4,
+            "{latched}"
+        );
     }
 
     #[test]
@@ -3426,6 +3686,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.016);
         step(&mut app, 0.016);
@@ -3508,6 +3769,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.016);
         step(&mut app, 0.016);
@@ -3681,6 +3943,43 @@ mod tests {
                 "code {code}"
             );
         }
+    }
+
+    /// The resist burst is in the list of the unit that resisted, for one pass, at the row's scale
+    /// from 1: its flags are `0x20`, without the unit's size (`0x703171`).
+    #[test]
+    fn a_resist_burst_belongs_to_the_unit_that_resisted() {
+        let mut app = flying_app();
+        app.insert_resource(SpellVisuals(
+            benilla_formats::SpellVisualCatalog::from_tables_with_paths(
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .with_hardcoded(RESIST_EFFECT, 10, "Spells\\Resist.mdx"),
+        ));
+        let caster = caster(&mut app, Vec3::ZERO);
+        let target = app
+            .world_mut()
+            .spawn(
+                GlobalTransform::from_xyz(2.4, 0.0, 0.0)
+                    .mul_transform(Transform::from_scale(Vec3::splat(3.0))),
+            )
+            .id();
+        let mut spawn = go(caster, target, false);
+        spawn.targets = vec![(target, Some(7))];
+        app.world_mut().write_message(spawn);
+        let mut bursts = Vec::new();
+        for _ in 0..200 {
+            step(&mut app, 0.02);
+            bursts.extend(
+                app.world_mut()
+                    .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
+                    .drain()
+                    .map(|b| (b.owner, b.kit_id, b.looping, b.scale)),
+            );
+        }
+        assert_eq!(bursts, [(Some((target, 0)), 0, false, 1.0)]);
     }
 
     /// A reflect with no outcome of its own flies back and lands on the caster as a hit.
@@ -3926,6 +4225,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.05);
         step(&mut app, 0.05);

@@ -726,28 +726,24 @@ fn follow_subject(
     found.ok_or_else(|| super::script::unit_miss_key(name))
 }
 
-/// What `FollowUnit`'s arm did (`0x5224c0` -> `0x72b4a0`), for its caller to show and fire in
-/// 12340's order.
+/// What `FollowUnit`'s gate answers (`0x5224c0` -> `0x72b4a0`), for its caller to show, cancel and
+/// arm in 12340's order.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FollowArm {
-    /// Nothing named: the miss line (`0x5225ad`, `0x5225c2`).
-    Miss(&'static str),
+pub(crate) enum FollowGate {
     /// Ourselves: refused with nothing shown (`0x72b4b8`).
     Silent,
-    /// The gate's line ahead of the arm's cancel (`0x729bd0`, `0x72b552`, `0x72b576`, `0x72b594`).
+    /// Refused with a line, whatever runs left alone: nothing named (`0x5225ad`, `0x5225c2`), or
+    /// the gate's (`0x729bd0`, `0x72b552`, `0x72b576`, `0x72b594`).
     Refused(&'static str),
-    /// The leash, after the arm's cancel: whether a follow was armed (`0x727439`), then the line
-    /// (`0x715cd0`).
-    TooFar { ended: bool },
-    /// Armed: whether a follow was armed before (its `END` first), then `BEGIN` with the name
-    /// (`0x72b62a`).
-    Started { ended: bool, name: String },
+    /// The leash, whose line follows the arm's cancel (`0x715cd0`).
+    TooFar,
+    /// The followee to arm past the cancel, and the name `AUTOFOLLOW_BEGIN` carries (`0x72b62a`).
+    Pass { guid: u64, name: String },
 }
 
-/// `FollowUnit`'s arm, inside its call: resolve, gate, cancel what runs, arm, stand up. Follow
-/// sends nothing on the wire.
-#[allow(clippy::too_many_arguments)] // one system, the arm's whole read set
-pub(crate) fn arm_follow(
+/// `FollowUnit`'s resolve and gate, inside its call and ahead of the arm's cancel.
+#[allow(clippy::too_many_arguments)] // one system, the gate's whole read set
+pub(crate) fn follow_gate(
     In((name, exact)): In<(String, bool)>,
     scan_params: ByNameScan,
     tokens: crate::ui_unit::UnitTokens,
@@ -758,25 +754,19 @@ pub(crate) fn arm_follow(
     stores: Query<&ObjectStore>,
     places: Query<&Transform>,
     cast: Option<Res<crate::spell::PendingCast>>,
-    mut follow: ResMut<crate::player::FollowState>,
-    mut approach: ResMut<crate::player::Approach>,
-    mut stand: MessageWriter<crate::player::StandStateRequest>,
-    clock: crate::async_clock::AsyncClock,
-) -> FollowArm {
+) -> FollowGate {
     let guid = match follow_subject(&scan_params, &tokens, &selection, vm.view(), &name, exact) {
         Ok(guid) => guid,
         Err(key) => {
-            // A follow in progress is left alone.
             info!("follow: \"{name}\" names no unit — {key}");
-            return FollowArm::Miss(key);
+            return FollowGate::Refused(key);
         }
     };
     // Ourselves: the arm refuses silently (`0x72b4a0`).
     if scan_params.me() == Some(guid) {
         info!("follow: refused — the subject is ourselves");
-        return FollowArm::Silent;
+        return FollowGate::Silent;
     }
-    // The start gate.
     let entity = index.0.get(&guid);
     let followee = entity.and_then(|e| stores.get(*e).ok());
     let at = entity.and_then(|e| places.get(*e).ok().map(|t| t.translation));
@@ -787,28 +777,30 @@ pub(crate) fn arm_follow(
         at,
     ) {
         info!("follow: refused — {key}");
-        if key == FOLLOW_TOO_FAR {
-            approach.stop();
-            return FollowArm::TooFar {
-                ended: follow.stop(),
-            };
-        }
-        return FollowArm::Refused(key);
+        return if key == FOLLOW_TOO_FAR {
+            FollowGate::TooFar
+        } else {
+            FollowGate::Refused(key)
+        };
     }
     let name = scan_params.names.peek(guid).unwrap_or_default().to_string();
-    info!("follow: now following \"{name}\" guid {guid:#x}");
-    // The arm cancels what runs first, one auto-move cell, and stands us up.
-    approach.stop();
-    let ended = follow.stop();
+    FollowGate::Pass { guid, name }
+}
+
+/// `FollowUnit`'s arm past its cancel: the follow set, and us stood up (`0x7274a4`, `0x72759b`).
+/// Follow sends nothing on the wire.
+pub(crate) fn start_follow(
+    In(guid): In<u64>,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
+    mut follow: ResMut<crate::player::FollowState>,
+    mut stand: MessageWriter<crate::player::StandStateRequest>,
+    clock: crate::async_clock::AsyncClock,
+) {
+    info!("follow: now following guid {guid:#x}");
     follow.start(guid, clock.now());
-    let seated = scan_params
-        .self_q
-        .single()
-        .is_ok_and(|(_, _, _, s)| s.is_some_and(|s| s.0.unit_stand_state() != 0));
-    if seated {
+    if me.single().is_ok_and(|s| s.0.unit_stand_state() != 0) {
         stand.write(crate::player::StandStateRequest { state: 0 });
     }
-    FollowArm::Started { ended, name }
 }
 
 /// Everything [`scan::commit`], the one selection-set path, needs.

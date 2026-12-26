@@ -948,7 +948,7 @@ pub(crate) fn channel_arm(
         C::Leave { id, name } => {
             // `LeaveChannelByName` past its name (the binding resolved a number and composed a
             // Shortcut, the guild-recruitment latch's reset with it). Only this path clears the
-            // zone mask and the custom re-join list.
+            // zone mask.
             // The verb's leave sends only for a record in state 0, under the record's own name
             // (`0x5095b0`, `0x5095b8`-`0x5095c4`, `0x509600`).
             let Some(name) = channels
@@ -960,7 +960,6 @@ pub(crate) fn channel_arm(
                 return ArmOutcome::Done;
             };
             channels.note_zone_channel_left(&name);
-            channels.note_custom_channel_left(&name);
             channels.note_leave_asked(&name);
             channels.leave_command(name)
         }

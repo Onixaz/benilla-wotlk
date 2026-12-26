@@ -12,7 +12,7 @@ use crate::sound::EmoteSounds;
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, DEATH, STAND};
 use super::super::{
     anim_kit_flag, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold, MovementState,
-    Wielded,
+    SheathGate, Wielded,
 };
 use super::play::{
     apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id,
@@ -65,9 +65,8 @@ pub(super) struct Frame<'a> {
     pub(super) model_scale: f32,
     /// Whether this unit is the local player, whose posture path owns the stand-state stow.
     pub(super) is_self: bool,
-    /// Whether the creature template's type flags carry `0x10000000`, which the sheath setter
-    /// `0x736d30` refuses a state change for (`0x736dde`-`0x736deb`).
-    pub(super) never_sheathe: bool,
+    /// What the sheath setter `0x736d30` reads of the unit.
+    pub(super) gate: SheathGate<'a>,
     /// The setter's `CMSG_SETSHEATHED` path for the local player.
     pub(super) net: &'a NetCommands,
     /// Whether this body's plays go to the anim trace; `subject` labels them (rider or mount).
@@ -113,7 +112,7 @@ pub(super) fn run(
         walk,
         model_scale,
         is_self,
-        never_sheathe,
+        gate,
         net,
         traced,
         subject,
@@ -139,10 +138,10 @@ pub(super) fn run(
         let old = drv.anim_stand_state;
         let new = mv.stand_state;
         // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
-        // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
+        // setter `0x736d30`, whose refusals [`SheathGate`] carries; the
         // local player's posture path already covers its own.
         if !is_self && new != 0 && new != 2 && drv.sheath_cur.unwrap_or(0) != 0 {
-            let _ = set_sheath(drv, 0, mounted, is_self, never_sheathe, net);
+            let _ = set_sheath(drv, 0, mounted, is_self, gate, net);
         }
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
         // the old state as its previous stand state (`0x71dff0`'s `[unit+0x9f8]`).

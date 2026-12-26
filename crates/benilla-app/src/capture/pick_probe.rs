@@ -4,7 +4,7 @@
 //! bound texture and shading inputs. `WOW_PICK_COUNT=<n>` and `WOW_PICK_EVERY=<secs>` (0 = one
 //! per frame) repeat the cast; the cast honours `Visibility`, so a hit that vanishes between casts
 //! was culled. Pixels are in `benilla-visual`'s space and divided by the window scale factor, since
-//! `viewport_to_world` works in logical units.
+//! the cast works in logical units.
 
 use bevy::mesh::MeshTag;
 use bevy::platform::collections::HashSet;
@@ -144,6 +144,7 @@ fn fire_pick(
     time: ProbeClock,
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
+    view: Res<benilla_world::camera_step::WorldViewRect>,
     // What the ray may hit. Equipped items carry no `WorldObject` (it feeds targeting, and a
     // weapon is not a target), so `ModelPart`, on every drawn batch, is accepted too.
     objects: Query<Entity, Pickable>,
@@ -158,6 +159,9 @@ fn fire_pick(
     let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return; // no world camera or window yet
     };
+    let Some(rect) = view.on(camera) else {
+        return;
+    };
     let cast = probe.taken;
     probe.taken += 1;
     probe.next_at = time.elapsed_secs() + probe.every;
@@ -165,14 +169,14 @@ fn fire_pick(
     let pickable: HashSet<Entity> = objects.iter().collect();
     for &pixel in &probe.pixels {
         let logical = pixel / scale;
-        let Ok(ray) = camera.viewport_to_world(cam_tf, logical) else {
-            warn!("pick ({}, {}): outside the viewport", pixel.x, pixel.y);
+        let Some(ray) = rect.ray(camera, cam_tf, logical) else {
+            warn!("pick ({}, {}): outside the world's rect", pixel.x, pixel.y);
             continue;
         };
         // Every hit, not the nearest. The cast reads each part's resident geometry: render meshes
         // are `RENDER_WORLD`-only, so a `MeshRayCast` would find no static model.
         let hits = pick.cast(ray, &pickable, true);
-        // The camera's global transform, bit-exact: the one `viewport_to_world` built the ray from.
+        // The camera's global transform, bit-exact: the one the cast built the ray from.
         let eye = cam_tf.translation();
         info!(
             "pick#{cast} ({}, {}) [logical {:.1}, {:.1}]: {} hits  eye [{:08x},{:08x},{:08x}] {:.6?}",

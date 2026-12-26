@@ -1456,7 +1456,7 @@ mod tests {
             };
             let (mut app, unit) = blob_scene();
             app.init_resource::<crate::names::NameCache>()
-                .init_resource::<crate::entities::MapLinkQueue>()
+                .init_resource::<crate::entities::MapLinks>()
                 .add_observer(crate::entities::queue_map_link_order)
                 .add_systems(Update, crate::entities::stamp_arrivals.before(sync_shadows));
             if let Some(flags) = before {

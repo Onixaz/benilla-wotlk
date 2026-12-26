@@ -230,6 +230,15 @@ impl Transport {
         }
     }
 
+    /// A lift on its way up, a yard a second.
+    #[cfg(test)]
+    pub(crate) fn rising() -> Self {
+        Self {
+            drive: Drive::Lift(tests::rising_lift()),
+            was_moving: false,
+        }
+    }
+
     /// Which drive is underneath, for the instruments only (`WOW_LIFT_CENSUS`).
     pub(crate) fn drive_label(&self) -> &'static str {
         match &self.drive {
@@ -1157,6 +1166,7 @@ pub(crate) struct DeckRide {
 /// attach row's offset.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[component(storage = "SparseSet")]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(crate) struct DeckEffect {
     pub(crate) ride: DeckRide,
     pub(crate) shift: Vec3,
@@ -1763,6 +1773,20 @@ mod tests {
             yaw: 0.5,
             stops: None,
             state: 0,
+        }
+    }
+
+    /// A path that climbs a yard a second for a day.
+    pub(super) fn rising_lift() -> Lift {
+        let frame = |time_ms: u32| ElevatorKeyframe {
+            time_ms,
+            pos: [0.0, 0.0, time_ms as f32 / 1000.0],
+            sequence: 0,
+        };
+        Lift {
+            frames: Arc::new(vec![frame(0), frame(86_400_000)]),
+            period_ms: 86_400_000,
+            ..parked_lift()
         }
     }
 

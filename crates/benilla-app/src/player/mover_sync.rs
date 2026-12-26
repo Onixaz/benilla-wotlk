@@ -12,7 +12,6 @@ use super::state::MoverInput;
 use super::{Approach, CameraControl, Player};
 use crate::bindings::{BindingsState, Input};
 use crate::net::{Embodied, ObjectStore};
-use crate::ui_script::live::UiEvents;
 
 /// Each channel's started bit as the last sync left it (the input control's word, `0x10000` move,
 /// `0x20000` strafe, `0x40000` turn, `0x80000` pitch, `0x100000` vertical), held as the direction
@@ -605,13 +604,7 @@ pub(crate) fn server_moves_mover(world: &mut World, guid: u64, what: &str) {
     if mover != Some(guid) {
         return;
     }
-    let tracking = world
-        .get_resource::<FollowState>()
-        .is_some_and(|f| f.guid.is_some())
-        || world
-            .get_resource::<Approach>()
-            .is_some_and(Approach::active);
-    if let (true, Some(player)) = (tracking, world.get_resource::<Player>()) {
+    if let (true, Some(player)) = (tracking(world), world.get_resource::<Player>()) {
         super::move_trace::auto_move(what, player.pos, player.pos);
     }
     end_auto_move(world);
@@ -635,13 +628,7 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
         return;
     };
     let (walk, turn) = (was.0 != now.0, was.1 != now.1);
-    let tracking = world
-        .get_resource::<FollowState>()
-        .is_some_and(|f| f.guid.is_some())
-        || world
-            .get_resource::<Approach>()
-            .is_some_and(Approach::active);
-    if !tracking {
+    if !tracking(world) {
         stop_leg(world, walk && was.0, turn);
         return;
     }
@@ -819,22 +806,33 @@ pub(crate) fn end_auto_move(world: &mut World) {
     drop_auto_move(world, false);
 }
 
+/// The clear a facing or pitch set of our mover runs ahead of its event (`0x72ea86`, `0x72eb06`:
+/// `0x7272c0(0, 1)`), with anything tracked (`0x72ea6e`). The walk's own sets hold it off (bit
+/// `0x1` of `0xca1200`: `0x73161a`, `0x72ed5d`), so steering does not call this.
+pub(crate) fn set_ends_auto_move(world: &mut World) {
+    if tracking(world) {
+        end_auto_move(world);
+    }
+}
+
+/// A follow or a Click to Move walk is on (`[0xca11f4]` not `0xd`).
+fn tracking(world: &World) -> bool {
+    world
+        .get_resource::<FollowState>()
+        .is_some_and(|f| f.guid.is_some())
+        || world
+            .get_resource::<Approach>()
+            .is_some_and(Approach::active)
+}
+
 /// The tracking clear (`0x7272c0`) with its stop leg, `face` its first flag: on the active mover
 /// with an auto-move on, a follow's `AUTOFOLLOW_END` (`0x727306`), then with `face` and the tracked
 /// object in view the turn bit's set (`0x5fbe10` at `0x727379`, the sync at `0x5fbe64`; the facing
 /// global it writes at `0x727360` has no state here), then the stop leg ([`stop_leg`]).
 pub(crate) fn drop_auto_move(world: &mut World, face: bool) {
     let faces = face && tracked_in_view(world);
-    let ended = world
-        .get_resource_mut::<FollowState>()
-        .is_some_and(|mut f| f.stop());
-    if ended {
+    if crate::ui_follow::end_follow(world) {
         info!("follow: ended by the tracking clear");
-        crate::script_calls::in_call_step(world, |world| {
-            world
-                .get_resource_or_init::<UiEvents>()
-                .fire("AUTOFOLLOW_END", Vec::new());
-        });
     }
     if let Some(mut approach) = world.get_resource_mut::<Approach>() {
         if approach.active() {

@@ -333,6 +333,30 @@ impl NameSources<'_> {
         }
     }
 
+    /// The pet number whose cached name this read of `key` may not take (`0x74f7b9`-`0x74f7f9`).
+    pub(super) fn stale_pet(
+        &self,
+        key: NameRef,
+        unit: Option<&ObjectStore>,
+        first_ask: bool,
+    ) -> Option<u32> {
+        match key {
+            NameRef::Unit(NameKey::Pet(n)) => {
+                self.names.pet_record_stale(n, unit, first_ask).then_some(n)
+            }
+            _ => None,
+        }
+    }
+
+    /// A callback's read (`0x74fe90`): the name, asking nothing, a pet's included (`0x67ea30`
+    /// with no callback).
+    pub(super) fn landed(&self, key: NameRef, guid: u64) -> Option<String> {
+        match key {
+            NameRef::Unit(NameKey::Pet(n)) => self.names.cached_pet(n).map(str::to_owned),
+            _ => self.answer(key, guid).flatten(),
+        }
+    }
+
     /// `guid` as an entry shows it (`0x74d210`).
     pub(super) fn shown_guid(&self, guid: u64) -> u64 {
         shown_guid(guid, &self.names)

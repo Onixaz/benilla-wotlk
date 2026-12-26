@@ -305,7 +305,7 @@ pub(crate) enum ItemModelKind {
 }
 
 /// A body model's attachment points and event markers, each a bone and a Bevy-space offset from
-/// its bind pivot; the joint entities are `RigPose::anchor_for`'s.
+/// its bind pivot; the entities that stand on a bone are `RigPose::anchor_for`'s.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub(crate) struct BoneAttach {
@@ -320,6 +320,21 @@ pub(crate) struct BoneAttach {
 pub(crate) struct HeldAttached {
     applied: HeldItems,
     spawned: [Option<Entity>; ATTACH_SLOTS],
+}
+
+impl HeldAttached {
+    /// Whether any slot's model hangs on the body.
+    pub(crate) fn any_attached(&self) -> bool {
+        self.spawned.iter().any(Option::is_some)
+    }
+
+    /// One slot filled with `root`, for a test.
+    #[cfg(test)]
+    pub(crate) fn hung(root: Entity) -> Self {
+        let mut held = Self::default();
+        held.spawned[0] = Some(root);
+        held
+    }
 }
 
 /// The nocked ammo's slot in [`HeldAttached`], the `ammo` of [`ATTACH_SLOT_NAMES`].
@@ -351,8 +366,9 @@ fn seat_nocked_ammo(world: &mut DeferredWorld, unit: Entity, seat: Visibility) {
             *vis = seat;
         }
     }
+    // The latch also falls as its unit despawns, which takes the ammo with it.
     if seat == Visibility::Hidden {
-        world.commands().entity(root).insert(SeatHidden);
+        world.commands().entity(root).try_insert(SeatHidden);
     } else {
         world.commands().entity(root).remove::<SeatHidden>();
     }
@@ -864,6 +880,23 @@ mod nock_tests {
         world.entity_mut(unit).insert(NockLatch);
         world.entity_mut(unit).remove::<NockLatch>();
         assert!(world.get::<NockLatch>(unit).is_none());
+    }
+
+    /// A nocked unit's despawn drops the latch and the ammo root under it in one go, seating nothing.
+    #[test]
+    fn a_nocked_unit_despawns_with_its_ammo() {
+        let mut world = World::new();
+        let unit = world.spawn(HeldAttached::default()).id();
+        let arrow = world.spawn((Visibility::Hidden, ChildOf(unit))).id();
+        world
+            .get_mut::<HeldAttached>(unit)
+            .expect("the unit holds items")
+            .spawned[AMMO_SLOT] = Some(arrow);
+        world.entity_mut(unit).insert(NockLatch);
+        world.despawn(unit);
+        world.flush();
+        assert!(world.get_entity(unit).is_err());
+        assert!(world.get_entity(arrow).is_err());
     }
 }
 

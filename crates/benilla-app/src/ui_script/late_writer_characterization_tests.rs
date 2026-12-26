@@ -1,6 +1,7 @@
 //! The render's late writers in a logged-in client, each frame ending in the check that what they
-//! wrote into a Bevy pass input also carries what the pass derives
-//! ([`crate::pass_now::frame_check`]): 12340 draws each layer's writes in that paint (`0x4a8720`).
+//! moved is drawn where they moved it
+//! ([`crate::drawn_frame::frame_check`]): 12340 draws each layer's writes in that paint
+//! (`0x4a8720`).
 
 use benilla_protocol::SessionEvent;
 use bevy::prelude::*;

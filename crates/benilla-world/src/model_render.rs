@@ -18,7 +18,7 @@ pub(crate) mod visibility;
 pub use batch::{
     BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, OffWorldBatch, SkyboxBatch,
 };
-pub use sort::{EffectKind, EffectSort, M2BatchSort, SortOrigin};
+pub use sort::{EffectKind, EffectSort, M2BatchSort, RanksUnder, SortOrigin};
 pub use visibility::is_partial_alpha;
 
 /// Yards of transparent sort bias per authored batch step: a model's coplanar batches tie on one
@@ -1271,34 +1271,36 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<crate::ext_shadow::EntityCasts>();
     // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
     // its pick sees this frame's side, after the fade resolve, and after the batch's sampled
-    // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`).
+    // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`),
+    // a walk over models already posed (`0x821b4e`), so both stand where the animate put the batch.
     // The self feather composes the same marker and can lag one frame as the eye crosses the
     // surface; the liquid verdict is decided in the world update ahead of it.
     app.configure_sets(
         PostUpdate,
         ModelVisSet
             .in_set(crate::schedule::ModelAlphaSet)
-            .after(crate::schedule::ModelAlphaComposeSet),
+            .after(crate::schedule::ModelAlphaComposeSet)
+            .after(bevy::transform::TransformSystems::Propagate)
+            .before(crate::schedule::SceneStep::Pose),
     )
     .configure_sets(
         PostUpdate,
         crate::schedule::ModelAlphaComposeSet
             .in_set(crate::schedule::ModelAlphaSet)
-            .after(crate::doodad_anim::sample_mat_anim),
+            .after(crate::doodad_anim::sample_mat_anim)
+            .before(crate::rig_anim::PosePost),
     );
-    app.init_resource::<FarSideTwins>().add_systems(
-        PostUpdate,
-        classify_water_side
-            .in_set(crate::schedule::ModelAlphaSet)
-            .after(crate::schedule::ModelAlphaComposeSet)
-            .before(ModelVisSet),
-    );
+    app.init_resource::<FarSideTwins>();
     // The model-`Visibility` authority, the one writer, after the batch-alpha writers: it skips
     // a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`); the portal PVS it
     // reads is decided in the world update ahead of the scene.
     app.add_systems(
         PostUpdate,
-        (visibility::apply_model_visibility, take_up_shown)
+        (
+            classify_water_side,
+            visibility::apply_model_visibility,
+            take_up_shown,
+        )
             .chain()
             .in_set(ModelVisSet),
     );

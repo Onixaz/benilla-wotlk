@@ -579,6 +579,7 @@ pub enum ServerPacket {
     PetNameQueryResponse {
         pet_number: u32,
         name: String,
+        name_timestamp: u32,
         /// The name's five declined forms, when the answer carries them.
         declensions: Option<[String; 5]>,
     },

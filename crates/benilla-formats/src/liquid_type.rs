@@ -372,4 +372,67 @@ mod tests {
             assert!(types.sound(id).is_some(), "LiquidType {id} loops a sound");
         }
     }
+
+    /// The flags a unit's liquid record takes of its row (`0x7a1c94`-`0x7a1cce`), bits `0x1`, `0x2`
+    /// and `0x4`, go by kind in every shipped row.
+    #[test]
+    fn a_liquids_flags_go_by_its_kind() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        let types = load_liquid_types(&chain).expect("load LiquidType");
+        assert!(!types.is_empty());
+        for (id, row) in types.iter() {
+            let want = match types.kind(id).unwrap() {
+                LiquidKind::Still | LiquidKind::Rapids | LiquidKind::Ocean => 0x7,
+                LiquidKind::Slime => 0x2,
+                LiquidKind::Magma => 0,
+            };
+            assert_eq!(row.flags & 0x7, want, "LiquidType {id}");
+        }
+    }
+
+    /// An area can name a `LiquidType` of its own for each class, columns 29 to 32, that stands in for
+    /// the liquid's (`0x9905c0`): for ids under `0x15`, by `(id - 1) & 3`. Its one caller (`0x7a1c86`)
+    /// reads the row's flags, and each shipped one has those of every id it replaces.
+    #[test]
+    fn an_areas_own_liquid_has_the_flags_of_the_one_it_replaces() {
+        const OWN_LIQUIDS: usize = 29;
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        let types = load_liquid_types(&chain).expect("load LiquidType");
+        let bytes = chain
+            .read("DBFilesClient\\AreaTable.dbc")
+            .expect("AreaTable");
+        let schema = crate::area_table::area_table_schema(&crate::dbc_layout::LAYOUTS.area_table);
+        let areas = parse(&bytes, schema, "AreaTable").expect("parse AreaTable");
+        let mut named = Vec::new();
+        for r in areas.records() {
+            for class in 0..4 {
+                let own = u32_at(r, OWN_LIQUIDS + class as usize).unwrap();
+                if own == 0 {
+                    continue;
+                }
+                let area = u32_at(r, 0).unwrap();
+                named.push((area, class, own));
+                let flags = types.get(own).expect("a LiquidType row").flags & 0x7;
+                for id in (1..0x15).filter(|id| (id - 1) & 3 == class) {
+                    if let Some(row) = types.get(id) {
+                        assert_eq!(row.flags & 0x7, flags, "area {area}: {own} for {id}");
+                    }
+                }
+            }
+        }
+        // Programmer Isle, Naxxramas, Hyjal Summit, Serpentshrine Cavern and Wintergrasp.
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            [
+                (22, 0, 1),
+                (3456, 3, 21),
+                (3606, 0, 61),
+                (3607, 0, 41),
+                (4197, 0, 81)
+            ]
+        );
+    }
 }

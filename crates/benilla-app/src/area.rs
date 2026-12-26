@@ -12,15 +12,16 @@
 //!   index when nonzero, else the leaf, `0x7a161f`-`0x7a1629`), the WMO id, the WMO path hash and
 //!   the raw group index (`0x78eca3`-`0x78ecca`), and it never sends `CMSG_ZONEUPDATE`. The no-WMO
 //!   step (`0x78eeb0`) keys the zone, leaf-or-0 and map id and sends it when they changed. A claim
-//!   is skipped only for an exterior group (`MOGP` `0x8`) on a placement flagged `0x400`
-//!   (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so its def flags carry no
-//!   `0x400`.
+//!   is skipped only for an exterior group (`MOGP` `0x8`) of a placement that moved, flagged
+//!   `0x400` (`0x7a1923`-`0x7a1942`): on a ship's open deck the no-WMO step runs, and the zone
+//!   follows the ship. The names and the area-id slot skip a moved placement's cabins too
+//!   (`0x7a1430`).
 //! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`) is read every frame from the
 //!   player's link list, cast on a pose move (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the
 //!   list is empty (`0x7a1e90` calls `0x7a1bc0` at `0x7a2057`); an arriving building empties
 //!   the lists of the entities its group's box overlaps (`0x7b6110` calls `0x7c1f20` at
-//!   `0x7b63ae`), so they relink too. benilla re-casts on the placement spawn epoch, which moves
-//!   on every placement spawn, handoff and release, overlapping or not: the claimed group is
+//!   `0x7b63ae`), so they relink too. benilla re-casts on the placements' change epoch, which moves
+//!   on every spawn, handoff and release, a GameObject's WMO included, overlapping or not: the claimed group is
 //!   outdoors when exterior, unless its
 //!   `WMOAreaTable` row's flag `0x4` forces outdoors or `0x2` forces indoors; over terrain the
 //!   leaf row's flags `0x4000000` (outdoors) and `0x2000000` (indoors) decide. The zone event's
@@ -201,60 +202,6 @@ impl ZoneIds {
     pub(crate) fn sound_area(&self) -> Option<u32> {
         (self.area != 0).then_some(self.area)
     }
-}
-
-/// The sound state the zone step resolves: with a WMO at the position (`0x78f0ec` nonzero, or
-/// changed from `0xcd85ec`, `0x78f107`/`0x78f10d`) `0x78ec70` at `0x78f15b` -> `0x78e9a0`, with
-/// the inside verdict of `0x77f090` at `0x78ed43` and the exact group and whole-WMO `WMOAreaTable`
-/// rows of `0x7a1640` at `0x78ed58`; without one `0x78eeb0` at `0x78f11b`/`0x78f12d` forces
-/// inside 0. Each effective id is the group row's nonzero value, else the whole-WMO (`-1`) row's,
-/// outdoors falling to the leaf `AreaTable` row's nonzero value then the zone's
-/// (`0x78e9b7`-`0x78ebe2`, `0x78ef31`-`0x78efb3`). Written at the zone step from the same position
-/// sample as `ZoneIds`; the zone sounds and reverb read it, never a per-frame lookup. The
-/// world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`) and the chunk-location override
-/// `0x4c68e0` (`0x78f168`) are not ported (#244).
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct ZoneSoundState {
-    /// `0x77f090`'s inside verdict at the step (`0x78ed43`).
-    pub(crate) inside: bool,
-    /// `SoundProviderPreferences` ids `[dry, underwater]` (WMO row `+0x10`, `+0x14`).
-    pub(crate) sound_provider: [u32; 2],
-    /// `SoundAmbience.dbc` id (WMO row `+0x18`).
-    pub(crate) ambience: u32,
-    /// `ZoneMusic.dbc` id (WMO row `+0x1c`).
-    pub(crate) zone_music: u32,
-    /// `ZoneIntroMusicTable.dbc` id (WMO row `+0x20`).
-    pub(crate) intro_sound: u32,
-}
-
-/// `0x78e9a0`'s and `0x78eeb0`'s choice of one sound field: the group row's nonzero value, else
-/// the whole-WMO row's, then when outdoors the leaf `AreaTable` row's nonzero value, else the
-/// zone's (`0x78e9b7`-`0x78ebe2`); zero when inside with both WMO rows zero.
-fn zone_sound_field(
-    inside: bool,
-    group: Option<&benilla_formats::WmoArea>,
-    default: Option<&benilla_formats::WmoArea>,
-    pick_wmo: fn(&benilla_formats::WmoArea) -> u32,
-    pick_area: fn(&benilla_formats::AreaEntry) -> u32,
-    area: Option<&benilla_formats::AreaEntry>,
-    zone: Option<&benilla_formats::AreaEntry>,
-) -> u32 {
-    let group_value = group.map_or(0, pick_wmo);
-    if group_value != 0 {
-        return group_value;
-    }
-    let default_value = default.map_or(0, pick_wmo);
-    if default_value != 0 {
-        return default_value;
-    }
-    if inside {
-        return 0;
-    }
-    let area_value = area.map_or(0, pick_area);
-    if area_value != 0 {
-        return area_value;
-    }
-    zone.map_or(0, pick_area)
 }
 
 /// The zone-text cache: the compare targets, the minimap line's cache and the indoor dedup keys.
@@ -452,11 +399,12 @@ fn resolve_zone(
     roster: Option<Res<crate::char_select::Roster>>,
     mut cache: ResMut<ZoneCache>,
     mut ids: ResMut<ZoneIds>,
-    mut sound: ResMut<ZoneSoundState>,
     mut step_keys: ResMut<ZoneStepKeys>,
     current_map: Option<Res<benilla_world::world_map::CurrentMap>>,
     net: Option<Res<crate::net::NetCommands>>,
     sounds: Option<Res<crate::sound::zone::AreaSounds>>,
+    mut sound: ZoneSoundParams,
+    time: Option<Res<Time>>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
     focus: Res<benilla_world::terrain_stream::ViewFocus>,
 ) -> Option<ZoneStep> {
@@ -485,10 +433,8 @@ fn resolve_zone(
     // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
     let select_map = (ids.zone == 0).then_some(zone);
     // `0x78f0ec`-`0x78f10d`: the claim (`0x77f160` -> `0x7a18d0`) is stored at `0xcd85ec` and
-    // compared with the last step's; a group under the probe is claimed, for the skip of an
-    // exterior group (`MOGP` `0x8`) on a def flagged `0x400` (`0x7a1923`-`0x7a1942`) never
-    // applies to benilla's static placements. A claim now or a change since the last step runs
-    // `0x78ec70` at `0x78f15b`, only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
+    // compared with the last step's. A claim now or a change since the last step runs `0x78ec70`
+    // at `0x78f15b`, only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
     let claim = sample.nearest.is_some();
     let changed = claim != step_keys.in_map_obj;
     step_keys.in_map_obj = claim;
@@ -497,7 +443,7 @@ fn resolve_zone(
     let wmo_step = claim || changed;
     let updated = if wmo_step {
         // `0x78f137`-`0x78f14c` then `0x78ec95` -> `0x77f0f0` -> `0x7a15b0` at
-        // `0x7a161f`-`0x7a1629`: the area slot starts as the leaf and the hit group's raw index
+        // `0x7a161f`-`0x7a1629`: the area slot starts as the leaf and the naming group's raw index
         // overwrites it when nonzero. The other keys are the WMO id, its path hash and that raw
         // index (`0x78f0d7`-`0x78f0e9`, `0x78eca3`-`0x78ecca`); a step leaving the WMO passes the
         // `0x78f0d7`-`0x78f0dd` -1 values, which differ from any stored group.
@@ -506,10 +452,7 @@ fn resolve_zone(
             Some(g) => (Some(g.keys.wmo_id), Some(g.hash), Some(g.group_num)),
             None => (None, None, None),
         };
-        let area_slot = Some(match group {
-            Some(g) if g.group_num != 0 => g.group_num,
-            _ => leaf,
-        });
+        let area_slot = Some(area_id_slot(sample.named, leaf));
         let updated = (
             step_keys.area_id,
             step_keys.wmo_id,
@@ -561,28 +504,43 @@ fn resolve_zone(
         .then(|| catalog.and_then(|c| c.area(leaf)))
         .flatten();
     let zone_entry = catalog.and_then(|c| c.area(zone));
-    let field = |pick_wmo: fn(&benilla_formats::WmoArea) -> u32,
-                 pick_area: fn(&benilla_formats::AreaEntry) -> u32|
-     -> u32 {
-        zone_sound_field(
-            inside, group, default, pick_wmo, pick_area, leaf_entry, zone_entry,
-        )
-    };
-    let next_sound = ZoneSoundState {
-        inside,
-        sound_provider: [
-            field(|r| r.sound_provider[0], |r| r.sound_provider),
-            field(|r| r.sound_provider[1], |r| r.sound_provider_underwater),
-        ],
-        ambience: field(|r| r.ambience, |r| r.ambience),
-        zone_music: field(|r| r.zone_music, |r| r.zone_music),
-        intro_sound: field(|r| r.intro_sound, |r| r.intro_sound),
-    };
-    // The step's sound-state write (`0x78f016`, `0x78ed77`), inside the step, so it lands only on a
-    // passed step. The world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`) and the
-    // chunk-location override `0x4c68e0` (`0x78f168`, before the gate) are not ported (#244).
-    if *sound != next_sound {
-        *sound = next_sound;
+    // The sound writes of a passed step (`0x78f016`, `0x78ed77`), from the step's position sample.
+    let cx = crate::sound::zone_slots::music_context(
+        time.as_deref().map_or(0.0, Time::elapsed_secs_f64),
+        sound.config.as_deref(),
+        sound.movie.as_deref(),
+    );
+    // The chunk-location override (`0x4c68e0`, `0x78f168`) is not ported: it has no rows (#244).
+    let overrides = sound
+        .overrides
+        .as_deref()
+        .map_or(&[][..], |o| o.0.as_slice());
+    let world_states = sound.world_states.as_deref();
+    if wmo_step {
+        // `0x78ec70`: with a WMO at the position, `0x78e9a0` runs on its area rows (`0x78ed58`).
+        crate::sound::zone_slots::apply_area_sounds_with_wmo(
+            &mut sound.slots,
+            catalog,
+            overrides,
+            world_states,
+            zone_entry,
+            leaf_entry,
+            default,
+            group,
+            inside,
+            cx,
+        );
+    } else {
+        // `0x78eeb0`: without one the area's own rows play, forced outdoors.
+        crate::sound::zone_slots::apply_area_sounds_without_wmo(
+            &mut sound.slots,
+            catalog,
+            overrides,
+            world_states,
+            zone_entry,
+            leaf_entry,
+            cx,
+        );
     }
     if let Some(zone_id) = zone_update_to_send {
         if let Some(net) = net.as_deref() {
@@ -625,12 +583,7 @@ fn resolve_zone(
         leaf_row.name.clone()
     };
 
-    // The hit group's area-id slot: its raw index when nonzero, else the leaf (`0x7a161f`-
-    // `0x7a1629`).
-    let hit_area_slot = match sample.nearest {
-        Some(g) if g.group_num != 0 => g.group_num,
-        _ => leaf,
-    };
+    let hit_area_slot = area_id_slot(sample.named, leaf);
     if let Some(hit) = sample.nearest {
         let k = hit.keys;
         // The indoor dedup keys the hit group by its WMO id, path hash, raw group index and the
@@ -650,7 +603,7 @@ fn resolve_zone(
         cache.wmo_hash = hit.hash;
         cache.wmo_group = hit.group_num;
         cache.wmo_area = hit_area_slot;
-        let (group, default) = match &sample.wmo_rows {
+        let (group, default) = match &sample.named_rows {
             Some((_, group, default)) => (group.as_ref(), default.as_ref()),
             None => (None, None),
         };
@@ -819,8 +772,8 @@ pub(crate) fn shutdown_zone_state(world: &mut World) {
     if let Some(mut texts) = world.get_resource_mut::<ZoneTextState>() {
         *texts = ZoneTextState::default();
     }
-    if let Some(mut sound) = world.get_resource_mut::<ZoneSoundState>() {
-        *sound = ZoneSoundState::default();
+    if let Some(mut slots) = world.get_resource_mut::<crate::sound::zone_slots::ZoneSoundSlots>() {
+        *slots = Default::default();
     }
     if let Some(mut keys) = world.get_resource_mut::<ZoneStepKeys>() {
         *keys = ZoneStepKeys::default();
@@ -861,6 +814,15 @@ fn flyable_area(areas: &AreaTableCatalog, ids: ZoneIds) -> bool {
         .is_some_and(|r| r.flags & 0x400 != 0 && r.flags & 0x2000_0000 == 0)
 }
 
+/// The WMO step's area-id slot: the raw index of the group `named` when nonzero, else the leaf
+/// (`0x7a161f`-`0x7a1629`).
+fn area_id_slot(named: Option<benilla_world::terrain_stream::WmoGroupAt>, leaf: u32) -> u32 {
+    named
+        .map(|g| g.group_num)
+        .filter(|&num| num != 0)
+        .unwrap_or(leaf)
+}
+
 /// `0x780240`'s pose test: the entity's link list is rebuilt (`0x7a1bc0` at `0x7804e9`) once its
 /// position moves more than 0.000001 squared or its box or sphere delta more than 0.0001.
 const LINK_RELINK_EPS_SQ: f32 = 1.0e-6;
@@ -868,8 +830,9 @@ const LINK_RELINK_EPS_SQ: f32 = 1.0e-6;
 /// The player's link cast between changes: the map entity's link list, which 12340 rebuilds when
 /// its pose moves (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the list is empty (`0x7a1e90`
 /// calls `0x7a1bc0` at `0x7a2057`), and an arriving building empties the lists its group's box
-/// overlaps (`0x7b6110` calls `0x7c1f20` at `0x7b63ae`); benilla re-casts on the placement spawn
-/// epoch, which moves on every placement spawn, handoff and release, overlapping or not.
+/// overlaps (`0x7b6110` calls `0x7c1f20` at `0x7b63ae`); benilla re-casts on the placements'
+/// change epoch, which moves on every spawn, handoff and release, a GameObject's WMO included,
+/// overlapping or not.
 #[derive(Resource, Default)]
 struct PlayerLinkCast {
     last: Option<PlayerLinkSample>,
@@ -879,7 +842,7 @@ struct PlayerLinkCast {
 struct PlayerLinkSample {
     pos: Vec3,
     mid: Vec3,
-    spawn_epoch: u64,
+    change_epoch: u64,
     claimed: Option<benilla_world::terrain_stream::WmoGroupAt>,
     group_flags: u32,
 }
@@ -892,10 +855,10 @@ impl PlayerLinkCast {
         area: &benilla_world::terrain_stream::AreaAtPosition,
         pos: Vec3,
         mid: Vec3,
-        spawn_epoch: u64,
+        change_epoch: u64,
     ) -> (Option<benilla_world::terrain_stream::WmoGroupAt>, u32) {
         let stale = self.last.is_none_or(|last| {
-            last.spawn_epoch != spawn_epoch
+            last.change_epoch != change_epoch
                 || last.pos.distance_squared(pos) > LINK_RELINK_EPS_SQ
                 || last.mid.distance_squared(mid) > LINK_RELINK_EPS_SQ
         });
@@ -904,7 +867,7 @@ impl PlayerLinkCast {
             self.last = Some(PlayerLinkSample {
                 pos,
                 mid,
-                spawn_epoch,
+                change_epoch,
                 claimed,
                 group_flags,
             });
@@ -922,14 +885,14 @@ fn refresh_player_place(
     players: &Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
     areas: &AreaTableCatalog,
     ids: ZoneIds,
-    spawn_epoch: u64,
+    change_epoch: u64,
     cast: &mut PlayerLinkCast,
     place: &mut PlayerPlace,
 ) {
     let outdoors = match players.single() {
         Ok((tf, body)) => {
             let (pos, mid) = unit_pose(tf, body);
-            let (claimed, group_flags) = cast.sample(area, pos, mid, spawn_epoch);
+            let (claimed, group_flags) = cast.sample(area, pos, mid, change_epoch);
             match claimed {
                 Some(group) => group_outdoors(group.exterior, group_flags),
                 None => {
@@ -953,6 +916,124 @@ fn refresh_player_place(
     }
 }
 
+/// The zone step's sound resources, one parameter to stay within Bevy's system parameter limit.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ZoneSoundParams<'w> {
+    slots: ResMut<'w, crate::sound::zone_slots::ZoneSoundSlots>,
+    overrides: Option<Res<'w, crate::sound::zone_slots::ZoneSoundOverrides>>,
+    world_states: Option<Res<'w, crate::world_state::WorldStates>>,
+    config: Option<Res<'w, crate::sound::SoundConfig>>,
+    movie: Option<Res<'w, crate::ui_movie::MoviePlaying>>,
+}
+
+/// `0x4c6710`: the zone sound refresh `SMSG_UPDATE_WORLD_STATE` runs; it sends no zone update.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ForceZoneSounds<'w, 's> {
+    area: benilla_world::terrain_stream::AreaAtPosition<'w, 's>,
+    areas: Option<Res<'w, AreaTableRes>>,
+    sounds: Option<Res<'w, crate::sound::zone::AreaSounds>>,
+    overrides: Option<Res<'w, crate::sound::zone_slots::ZoneSoundOverrides>>,
+    slots: Option<ResMut<'w, crate::sound::zone_slots::ZoneSoundSlots>>,
+    world_states: Option<Res<'w, crate::world_state::WorldStates>>,
+    time: Option<Res<'w, Time>>,
+    config: Option<Res<'w, crate::sound::SoundConfig>>,
+    movie: Option<Res<'w, crate::ui_movie::MoviePlaying>>,
+    movers: Query<
+        'w,
+        's,
+        (
+            &'static Transform,
+            Option<&'static benilla_world::world_unit::WorldUnit>,
+        ),
+        With<crate::net::ActiveMover>,
+    >,
+    players: Query<
+        'w,
+        's,
+        (
+            &'static Transform,
+            Option<&'static benilla_world::world_unit::WorldUnit>,
+        ),
+        With<SelfPlayer>,
+    >,
+}
+
+/// `0x4c6710` as a cached system, run after `UPDATE_WORLD_STATES` is raised (`0x526a1f`).
+pub(crate) fn refresh_zone_sounds(mut force: ForceZoneSounds) {
+    force.run();
+}
+
+impl ForceZoneSounds<'_, '_> {
+    /// Re-run the area sound update at the mover's (else the player's) pose.
+    pub(crate) fn run(&mut self) {
+        let Some(slots) = self.slots.as_deref_mut() else {
+            return;
+        };
+        // The active mover, else the active player, gives the leaf area (`0x782560`).
+        let pose = self
+            .movers
+            .iter()
+            .next()
+            .map(|(tf, body)| unit_pose(tf, body))
+            .or_else(|| {
+                self.players
+                    .iter()
+                    .next()
+                    .map(|(tf, body)| unit_pose(tf, body))
+            });
+        let Some((pos, mid)) = pose else {
+            return;
+        };
+        let sample = self.area.sample_at(pos, mid);
+        let Some(leaf) = sample.area else {
+            return;
+        };
+        let Some(areas) = self.areas.as_deref() else {
+            return;
+        };
+        let Some(leaf_row) = areas.0.get(leaf) else {
+            return;
+        };
+        let catalog = self.sounds.as_deref().map(|s| &s.0);
+        // The leaf's parent zone, or the leaf itself when it has none.
+        let (leaf_entry, zone_entry) = if leaf_row.zone_id != 0 {
+            (
+                catalog.and_then(|c| c.area(leaf)),
+                catalog.and_then(|c| c.area(leaf_row.zone_id)),
+            )
+        } else {
+            (None, catalog.and_then(|c| c.area(leaf)))
+        };
+        // The exact group and whole-WMO `WMOAreaTable` rows (`0x7a1640`).
+        let (group, default) = match &sample.wmo_rows {
+            Some((_, group, default)) => (group.as_ref(), default.as_ref()),
+            None => (None, None),
+        };
+        let cx = crate::sound::zone_slots::music_context(
+            self.time.as_deref().map_or(0.0, Time::elapsed_secs_f64),
+            self.config.as_deref(),
+            self.movie.as_deref(),
+        );
+        let overrides = self
+            .overrides
+            .as_deref()
+            .map_or(&[][..], |o| o.0.as_slice());
+        // `0x78e9a0` writes the slots, with the inside verdict of `0x77f090`.
+        crate::sound::zone_slots::apply_area_sounds_with_wmo(
+            slots,
+            catalog,
+            overrides,
+            self.world_states.as_deref(),
+            zone_entry,
+            leaf_entry,
+            default,
+            group,
+            sample.inside,
+            cx,
+        );
+    }
+}
+
 /// The shared area catalog and the zone-event feed.
 pub(crate) struct AreaPlugin;
 
@@ -961,7 +1042,7 @@ impl Plugin for AreaPlugin {
         app.init_resource::<PlayerPlace>()
             .init_resource::<PlayerLinkCast>()
             .init_resource::<ZoneIds>()
-            .init_resource::<ZoneSoundState>()
+            .init_resource::<crate::sound::zone_slots::ZoneSoundSlots>()
             .init_resource::<ZoneCache>()
             .init_resource::<ZoneTextState>()
             .init_resource::<ZoneStepKeys>()
@@ -1025,7 +1106,7 @@ fn world_area_step(
         &players,
         &areas.0,
         ids.as_deref().copied().unwrap_or_default(),
-        placements.as_deref().map_or(0, |p| p.spawn_epoch()),
+        placements.as_deref().map_or(0, |p| p.change_epoch()),
         &mut cast,
         &mut place,
     );

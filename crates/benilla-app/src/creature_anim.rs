@@ -18,6 +18,7 @@ pub(crate) use select::{
     ease_strafe_yaw, ease_swim_pitch, ease_swim_roll, move_flags, smoothed_swim_rotation,
     strafe_body_offset, swim_body_rotation, FallStart, MovementState,
 };
+pub(crate) use select::{walks, DEFAULT_WALK_SPEED};
 use select::{Mode, Special};
 
 /// The strafe body counter-twist, composed onto SpineLow and Head after animation.
@@ -47,6 +48,8 @@ pub(crate) struct Wielded {
     pub(crate) off_sheath: u8,
     /// The ranged sheath type: it picks the draw clip, but the stow is always Sheath 89.
     pub(crate) ranged_sheath: u8,
+    /// The off-hand `InventoryType` (0 when empty), which the setter's unarmed rewrite reads.
+    pub(crate) off_inv: u32,
     /// The ranged `InventoryType` (0 when empty): `0x1a` and `0x19` draw with the right arm,
     /// anything else (`0x0f`, a bow) with the left.
     pub(crate) ranged_inv: u32,
@@ -1220,10 +1223,11 @@ pub(crate) struct Trajectory {
 
 /// The sheath policy: requests, ceremony overlays, the `AnimationData.dbc` table.
 mod sheath;
-use sheath::{load_anim_data, SheathSwap};
 pub(crate) use sheath::{
-    toggle_sheath_next, AnimData, SheathRequest, SheathSwapMessage, VisualSheath,
+    class_flags, toggle_sheath_next, AnimData, SheathGate, SheathRequest, SheathSwapMessage,
+    VisualSheath, CLASS_FLAG_NO_RANGED_SHEATH,
 };
+use sheath::{load_anim_data, SheathSwap};
 
 /// The `SMSG_EMOTE` to `EmoteAnim` consumer.
 mod emote_anim;
@@ -1242,7 +1246,8 @@ mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
-use driver::{drive_animations, drive_hand_grip};
+pub(crate) use driver::wound::KeyWound;
+use driver::{drive_animations, drive_hand_grip, wound::play_key_wounds};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -1250,8 +1255,8 @@ pub(crate) use spline_tier::{
 /// The model event-keyframe scanner.
 pub(crate) mod events;
 pub(crate) use events::{
-    advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
-    EventFrame, TrackMemory,
+    advance_track, footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound,
+    scan_events, AnimSoundEvent, EffectSound, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.
@@ -1350,6 +1355,8 @@ pub(crate) struct AnimDriver {
     /// The wound flinch, the reference's secondary blend slot (λ 0.75 to 0 over the clip), apart
     /// from `overlay` so a masked swing and a wound coexist.
     wound: Option<Wound>,
+    /// What a wound a model's key raises later in the frame plays from; `None` while dead.
+    flinch: Option<driver::wound::Flinch>,
     /// What started last frame's fall, whose change marks a landing or a new jump inside the
     /// frame.
     fall: Option<select::FallStart>,
@@ -1551,6 +1558,7 @@ impl Default for AnimDriver {
             overlay: None,
             overlay_fade: None,
             wound: None,
+            flinch: None,
             fall: None,
             deferred: None,
             loop_window: None,
@@ -1608,6 +1616,11 @@ impl AnimDriver {
     /// The client-side sheath state (0 stowed, 1 melee, 2 ranged), `None` until driven.
     pub(crate) fn sheath_state(&self) -> Option<u8> {
         self.sheath_cur
+    }
+
+    /// The anim the setter's unarmed test reads (`0x721ed0`): the upper key bone's, else the base's.
+    pub(crate) fn sheath_anim(&self) -> Option<u16> {
+        self.overlay.map(|o| o.id).or_else(|| self.active_anim())
     }
 
     /// The setter's commit (`0x737019`-`0x73702b`): a change keeps the old state as PREV.
@@ -1692,6 +1705,8 @@ impl Plugin for CreatureAnimPlugin {
             (
                 classify_breath.in_set(UnitPreAnimate),
                 (
+                    // A wound off an attached effect's key, posed by the animate that follows.
+                    play_key_wounds.run_if(on_message::<KeyWound>),
                     // The ranged prop's clip off the keys: the bow bends on `$BWP` (`0x756631`), ahead
                     // of the ammo's attach (`0x756675`); `$BWR` relaxes a bow (`0x732ebf`) or plays a
                     // gun's BowRelease (161) blast (`0x732f28`), ahead of the latch and the un-nock.
@@ -1724,6 +1739,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<BaseRearm>()
             .add_message::<MountFlourish>()
             .add_message::<WoundAnim>()
+            .add_message::<KeyWound>()
             .add_message::<SheathSwapMessage>()
             .add_message::<SheathRequest>()
             .add_message::<CastEvent>()
@@ -2007,6 +2023,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(
@@ -2019,6 +2036,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(
@@ -2032,6 +2050,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(

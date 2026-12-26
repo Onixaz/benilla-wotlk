@@ -954,7 +954,6 @@ fn deliver_before(channels: &mut ChannelState, event: &mut ChatEvent) -> (bool, 
             // (`0x5078e5`, `0x5078eb`), then the relist (`0x5078f3`).
             channels.confirm_slot(&event.channel);
             channels.note_zone_channel_joined(&event.channel);
-            channels.note_custom_channel_joined(&event.channel);
             channels.set_slot_join(&event.channel, event.joined_instance, event.joined_flags);
             Some(Relist::Joined)
         }

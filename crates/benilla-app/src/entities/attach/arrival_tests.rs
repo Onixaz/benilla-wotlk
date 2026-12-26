@@ -78,6 +78,7 @@ fn app() -> Option<App> {
         .init_asset::<Image>()
         .init_asset::<Mesh>()
         .init_asset::<benilla_assets::materials::WowModelMaterial>()
+        .init_asset::<benilla_assets::WmoModel>()
         .init_resource::<benilla_world::model_render::ModelMaterials>()
         .init_resource::<super::super::corpse::BonesModels>()
         .init_resource::<SkinComposites>()

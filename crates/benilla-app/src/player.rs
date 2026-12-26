@@ -81,20 +81,21 @@ pub(crate) use controller::take_relative_move;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
 pub(crate) use camera::{
-    clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, FlyCam, VehicleChase,
-    VehicleFade,
+    head_height, CameraControl, CameraPivot, FlyCam, VehicleChase, VehicleFade,
 };
-use camera::{model_pivot_height, run_look_session, CollisionArm, LookButton};
+use camera::{run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
 #[cfg(test)]
 pub(crate) use driven::{idle_update, stand_at};
 pub(crate) use movement_net::{heartbeat_now, transport_changed};
-pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
+pub(crate) use posture::{set_stand, sit_or_stand, stand_for_cast, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
+#[cfg(test)]
+pub(crate) use wire_in::LocalControl;
 pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, flush_for_move, hand_back_control_at_create,
@@ -114,8 +115,8 @@ use state::{
     TURN_RATE, WALK_RATIO,
 };
 pub(crate) use state::{
-    Player, SeatHold, CAPSULE_HEIGHT, CAPSULE_RADIUS, DEFAULT_COLLISION_HEIGHT,
-    FEATHER_TERMINAL_VELOCITY, GRAVITY, MOUSELOOK_PITCH_CLAMP, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
+    Player, SeatHold, DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY,
+    MOUSELOOK_PITCH_CLAMP, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
@@ -191,7 +192,6 @@ pub(super) type BodyQuery<'w, 's> = Query<
         Entity,
         &'static mut Transform,
         Option<&'static mut MovementState>,
-        Option<&'static CameraPivot>,
         Option<&'static crate::creature_anim::AnimDriver>,
         Option<&'static crate::net::ObjectStore>,
         Has<crate::creature_anim::Engaged>,
@@ -200,10 +200,8 @@ pub(super) type BodyQuery<'w, 's> = Query<
         // Both hands and the ranged slot, for the `Z` toggle's cycle (the reference reads each
         // through the weapon getter).
         Option<&'static crate::creature_anim::Wielded>,
-        // The raw `OBJECT_FIELD_SCALE_X` for the pivot height, not the transform's 2 s-eased scale.
+        // The raw `OBJECT_FIELD_SCALE_X`, not the transform's 2 s-eased scale.
         Option<&'static crate::net::NetEntity>,
-        // The pivot's ceiling, from the unit's collision height (`0x718080`).
-        Option<&'static crate::entities::CollisionHeight>,
     ),
     (With<Embodied>, Without<FlyCam>),
 >;

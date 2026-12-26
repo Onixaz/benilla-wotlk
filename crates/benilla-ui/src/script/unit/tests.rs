@@ -3044,3 +3044,45 @@ fn drop_item_on_unit_raises_its_usage_text_or_makes_its_call() {
     s.run("DropItemOnUnit(\"pet\") DropItemOnUnit(7)").unwrap();
     assert_eq!(s.take_drop_item_on_unit(), ["pet", "7"]);
 }
+
+/// `UnitHealth` and `UnitPower` read the CVar at the call (`0x71c2c5`, `0x71c2e8`, its integer):
+/// the field at 0, the predicted copy otherwise.
+#[test]
+fn unit_health_and_power_read_the_field_while_their_cvar_is_zero() {
+    let mut s = UiScript::new().unwrap();
+    s.register_cvars([("predictedHealth", "1"), ("predictedPower", "1")]);
+    s.set_unit_guids(&UnitGuids {
+        player: 1,
+        ..Default::default()
+    });
+    // Rage is the unit's own type, mana the other one a `UnitPower` type argument names.
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            guid: 1,
+            has_object: true,
+            health: 80,
+            field_health: Some(100),
+            power: 25,
+            shown_powers: [50, 25, 0, 0, 0, 0, 0],
+            field_powers: Some([70, 40, 0, 0, 0, 0, 0]),
+            ..player()
+        }),
+    );
+    let read = |health: &str, power: &str| {
+        s.run(&format!("SetCVar('predictedHealth', '{health}')"))
+            .unwrap();
+        s.run(&format!("SetCVar('predictedPower', '{power}')"))
+            .unwrap();
+        s.eval::<String>(
+            "return UnitHealth('player') .. ' ' .. UnitPower('player') .. ' ' \
+             .. UnitMana('player') .. ' ' .. UnitPower('player', 0)",
+        )
+        .unwrap()
+    };
+    assert_eq!(read("1", "1"), "80 25 25 50");
+    assert_eq!(read("0", "1"), "100 25 25 50");
+    assert_eq!(read("1", "0"), "80 40 40 70");
+    assert_eq!(read("2", "2"), "80 25 25 50");
+    assert_eq!(read("1", "1"), "80 25 25 50");
+}

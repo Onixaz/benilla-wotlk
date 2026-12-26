@@ -294,6 +294,7 @@ fn effects_app() -> App {
     app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
     app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
     app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+    app.init_resource::<benilla_world::rig_anim::MovedModels>();
     app.add_message::<AnimSoundEvent>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(200),

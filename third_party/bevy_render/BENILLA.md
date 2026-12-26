@@ -36,14 +36,19 @@ the pipeline warm pass and still timed out. Async, the warm drains and the login
 
 ## Patch — `src/camera.rs`
 
-`camera_system` refreshes a camera targeting a window when the window's physical size or scale
-factor differs from the camera's computed target, not only on `WindowCreated`/`WindowResized`/
-`WindowScaleFactorChanged` messages. A system that writes `Window.resolution` directly (a
-scripted resize, a video option) sends no such message, so every window-target camera — the UI,
-the world and the inline model frames — kept rendering against the old target size until winit's
-OS event arrived frames later. `window_target_stale` in the camera loop closes that lag; a test in
-`benilla-app`'s `pass_now` tests writes the window's resolution with no message and checks the
-camera's target size on the next update.
+`CameraPlugin` schedules `camera_system` nowhere: its `PostStartup` and `PostUpdate` runs are
+deleted, with the imports only they used. The reference sets each camera where it makes or moves
+it: the world camera's lens and view in the world update, right behind the camera's own update
+(`0x5fe880` at `0x4fa812`), its viewport in the world render ahead of the scene (`0x681f60` at
+`0x4f905a`), and in a model frame's draw its lens (`0x95fd9a` through the model's own camera,
+`0x95fdbe` with none), then its viewport (`0x95feef`). One pass over every camera in `PostUpdate`
+runs behind the first of these, whose readers would take last frame's lens, and ahead of the last.
+`benilla-world`'s `camera_step` sets the same values in each camera's own step, and the step that
+sizes the world camera's target, in the place of that viewport, stands in Bevy's
+`CameraUpdateSystems` set, so what is ordered after the set runs after it. A program on this fork
+that adds no such step draws no camera. `camera_system` itself is upstream's, kept for the tests:
+`benilla-app`'s `drawn_frame::camera_check` runs it on copies of the drawing cameras at the end of
+every rig frame and compares.
 
 ## Patch — `src/pipelined_rendering.rs`
 

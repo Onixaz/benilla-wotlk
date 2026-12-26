@@ -219,7 +219,8 @@ pub(crate) struct Guid(pub(crate) u64);
 /// A streamed entity's kind and display id, from which [`crate::entities`] builds its visual.
 #[derive(Component, Clone, Copy)]
 // The swim stamp rides in with the entity, so setting and clearing it moves no archetype.
-#[require(motion::SwimStamp)]
+// Its step moves its `Transform`, and the scene's pre-animate places it.
+#[require(motion::SwimStamp, benilla_world::rig_anim::SceneMover)]
 pub(crate) struct NetEntity {
     pub(crate) kind: EntityKind,
     pub(crate) display_id: Option<u32>,
@@ -3124,7 +3125,10 @@ pub(crate) struct ServerSoundMessage {
 pub(crate) enum ServerSoundKind {
     Sound2d,
     Music,
-    ObjectSound,
+    /// A sound on an object; `pushed` is the server's `SMSG_PLAY_OBJECT_SOUND` itself.
+    ObjectSound {
+        pushed: bool,
+    },
 }
 
 /// `SMSG_TEXT_EMOTE` or `SMSG_EMOTE`; an unstreamed performer is dropped (voice needs its race

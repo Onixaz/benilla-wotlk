@@ -125,6 +125,8 @@ impl PluginGroup for GamePlugins {
             .add(BlobShadowPlugin)
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
+            .add(crate::footstep_spray::plugin)
+            .add(crate::unit_liquid::plugin)
             .add(crate::go_difficulty::plugin)
             .add(crate::occlusion::OcclusionPlugin)
             .add(crate::scene_keys::plugin)

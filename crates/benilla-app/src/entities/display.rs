@@ -166,13 +166,9 @@ pub(crate) struct DisplayModel {
     /// The loader-idle sequence's bounds sphere `(center, radius)` in Bevy model space, kept even
     /// when [`Self::animations`] is `None` (`0x81cff0`).
     pub(super) idle_seq_bounds: Option<(Vec3, f32)>,
-    /// The camera framing pivot's height in model-local yards before scale, stamped on each
-    /// instance as `CameraPivot`; `0.0` without bounds.
-    pub(super) pivot_height_local: f32,
-    /// How far that pivot drops while swimming: the reference's swim preset `cam+0x124` is the
-    /// standing height less `StandSeq.max.z − SwimSeq.max.z`, picked on `MOVEFLAG_SWIMMING`; `0.0`
-    /// without a Swim sequence, the reference's own guard.
-    pub(super) swim_pivot_drop_local: f32,
+    /// The camera framing pivot's heights in model-local yards before scale, stamped on each
+    /// instance; zeros without bounds.
+    pub(super) camera_pivot: crate::player::CameraPivot,
     /// The authored portrait camera the portrait booth frames through.
     pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
     /// The portrait camera is listed but the loader rejected it.
@@ -188,9 +184,6 @@ pub(crate) struct DisplayModel {
     /// The authored bbox z-extent in model-local yards before scale: a model with no PlayerName
     /// attachment anchors overhead text at `feet + scale × this × 1.25`.
     pub(super) bbox_z_local: f32,
-    /// The Stand sequence box's z-extent, the chat bubble's anchor height: a file constant, so the
-    /// bubble never moves with the pose as the overhead name does.
-    pub(super) stand_box_z_local: f32,
     /// The vertex-box centre in Bevy model space, the point a GameObject's light attaches from (the
     /// reference's `[node+0x5c]`) and a portrait looks at.
     pub(super) bake_center_local: Vec3,
@@ -311,13 +304,11 @@ pub(crate) fn empty_shell() -> DisplayModel {
         attachment_visibility: Default::default(),
         first_seq_span: None,
         idle_seq_bounds: None,
-        pivot_height_local: 0.0,
-        swim_pivot_drop_local: 0.0,
+        camera_pivot: Default::default(),
         portrait_camera: None,
         portrait_camera_rejected: false,
         pane_camera: None,
         bbox_z_local: 0.0,
-        stand_box_z_local: 0.0,
         bake_center_local: Vec3::ZERO,
         link_center_local: Vec3::ZERO,
         bbox_local: [Vec3::ZERO; 2],
@@ -371,13 +362,11 @@ pub(super) fn build_parts(
     let mut attachment_visibility = std::sync::Arc::default();
     let mut first_seq_span = None;
     let mut idle_seq_bounds = None;
-    let mut pivot_height_local = 0.0;
-    let mut swim_pivot_drop_local = 0.0;
+    let mut camera_pivot = crate::player::CameraPivot::default();
     let mut portrait_camera = None;
     let mut portrait_camera_rejected = false;
     let mut pane_camera = None;
     let mut bbox_z_local = 0.0;
-    let mut stand_box_z_local = 0.0;
     let mut bake_center_local = Vec3::ZERO;
     let mut link_center_local = Vec3::ZERO;
     let mut bbox_local = [Vec3::ZERO; 2];
@@ -414,16 +403,21 @@ pub(super) fn build_parts(
                 .collect();
             // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
             // the collision box's Z extent (`0x60505d`-`0x60509b` read the header's +0xbc box).
-            pivot_height_local = model.bounds.map_or(0.0, |b| {
-                b.pivot_z.map(|z| z + 0.0972).unwrap_or_else(|| {
-                    0.9 * (b.collision_box_max[2] - b.collision_box_min[2]).max(0.0)
-                })
-            });
-            swim_pivot_drop_local = model.bounds.map_or(0.0, |b| b.swim_pivot_drop);
+            if let Some(b) = model.bounds {
+                camera_pivot = crate::player::CameraPivot {
+                    height_local: b.pivot_z.map(|z| z + 0.0972).unwrap_or_else(|| {
+                        0.9 * (b.collision_box_max[2] - b.collision_box_min[2]).max(0.0)
+                    }),
+                    swim_drop_local: b.swim_pivot_drop,
+                    stand_state_drops_local: b.stand_state_pivot_drops,
+                    mount_drop_local: b.mount_pivot_drop,
+                    seat_local: b.seat_z,
+                    fly_seat_drop_local: b.fly_seat_drop,
+                };
+            }
             bbox_z_local = model
                 .bounds
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
-            stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
             bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
                 let (a, c) = (
                     benilla_assets::coords::wow_to_bevy(b.bbox_min),
@@ -602,13 +596,11 @@ pub(super) fn build_parts(
     dm.attachment_visibility = attachment_visibility;
     dm.first_seq_span = first_seq_span;
     dm.idle_seq_bounds = idle_seq_bounds;
-    dm.pivot_height_local = pivot_height_local;
-    dm.swim_pivot_drop_local = swim_pivot_drop_local;
+    dm.camera_pivot = camera_pivot;
     dm.portrait_camera = portrait_camera;
     dm.portrait_camera_rejected = portrait_camera_rejected;
     dm.pane_camera = pane_camera;
     dm.bbox_z_local = bbox_z_local;
-    dm.stand_box_z_local = stand_box_z_local;
     dm.bake_center_local = bake_center_local;
     dm.link_center_local = link_center_local;
     dm.bbox_local = bbox_local;

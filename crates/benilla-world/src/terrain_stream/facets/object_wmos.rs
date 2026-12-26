@@ -300,4 +300,9 @@ impl FacetMap {
     pub fn wmo_object_box(&self, guid: u64, part: u8) -> Option<Bounds> {
         Some(self.object_wmos.held.get(&(guid, part))?.root.bounds)
     }
+
+    /// The unique id of the def the map holds for the WMO game object `guid`, its `part`'s.
+    pub(crate) fn wmo_object_uid(&self, guid: u64, part: u8) -> Option<u32> {
+        self.object_wmos.held.get(&(guid, part)).map(|h| h.uid)
+    }
 }

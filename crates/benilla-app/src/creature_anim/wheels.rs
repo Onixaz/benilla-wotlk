@@ -155,7 +155,7 @@ pub(super) fn spin_wheels(
     >,
     movers: Query<MoverData>,
     mut rigs: Query<&mut benilla_world::rig_anim::RigPose>,
-    frames: Query<&GlobalTransform>,
+    places: benilla_world::rig_anim::AskedPlace,
 ) {
     let now_ms = time.elapsed().as_millis() as u64;
     for (unit, mut wheels, mount_body) in &mut units {
@@ -186,8 +186,8 @@ pub(super) fn spin_wheels(
             continue;
         };
         // The model's world scale, the length of its frame's first axis.
-        let scale = frames
-            .get(rig.joints_root)
+        let scale = places
+            .of(rig.joints_root)
             .map_or(1.0, |g| g.affine().matrix3.x_axis.length());
         for w in &mut wheels.wheels {
             if !held {
@@ -343,7 +343,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(Time::<()>::default());
         app.add_systems(Update, spin_wheels);
-        let unit = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
+        let unit = app.world_mut().spawn(Transform::IDENTITY).id();
         let joint = |parent: i16, at: [f32; 3]| ModelJoint {
             parent,
             local_translation: wow_to_bevy(at),

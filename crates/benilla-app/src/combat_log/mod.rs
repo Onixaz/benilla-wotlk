@@ -187,8 +187,8 @@ fn on_spell_log_execute(In(ev): In<SessionEvent>, mut log: Log) {
 /// through `0x71c260` before plate feedback (`0x75118e`) and the combat-log entry.
 fn on_environmental_predicted_health(
     In(ev): In<SessionEvent>,
-    index: Res<crate::net::GuidIndex>,
-    mut stores: Query<&mut crate::net::ObjectStore>,
+    index: Res<GuidIndex>,
+    mut stores: Query<&mut ObjectStore>,
 ) {
     let SessionEvent::EnvironmentalDamageLog(e) = ev else {
         return;
@@ -196,15 +196,29 @@ fn on_environmental_predicted_health(
     if e.damage == 0 && e.absorb == 0 && e.resist == 0 {
         return;
     }
+    nudge_predicted_health(
+        e.victim,
+        (e.damage as i32).wrapping_neg(),
+        &index,
+        &mut stores,
+    );
+}
+
+/// A log's predicted-health update (`0x71c260`), for a streamed unit (an object lookup, mask 8).
+fn nudge_predicted_health(
+    guid: u64,
+    delta: i32,
+    index: &GuidIndex,
+    stores: &mut Query<&mut ObjectStore>,
+) {
     let Some(mut store) = index
         .0
-        .get(&e.victim)
+        .get(&guid)
         .and_then(|&ent| stores.get_mut(ent).ok())
         .filter(|s| s.0.is_unit())
     else {
         return;
     };
-    let delta = (e.damage as i32).wrapping_neg();
     if store
         .bypass_change_detection()
         .0
@@ -212,6 +226,19 @@ fn on_environmental_predicted_health(
     {
         store.set_changed();
     }
+}
+
+/// [`nudge_predicted_health`] queued by a producer, at its step among the events around it.
+fn queue_predicted_health(ui: &mut crate::ui_script::live::UiEvents, guid: u64, delta: i32) {
+    ui.world(move |world| run_log(world, predicted_health_step, (guid, delta)));
+}
+
+fn predicted_health_step(
+    In((guid, delta)): In<(u64, i32)>,
+    index: Res<GuidIndex>,
+    mut stores: Query<&mut ObjectStore>,
+) {
+    nudge_predicted_health(guid, delta, &index, &mut stores);
 }
 
 fn on_environmental_damage_log(In(ev): In<SessionEvent>, mut log: Log) {

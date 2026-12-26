@@ -3,7 +3,7 @@
 //! while it is on the movers list (`0x6f13e0`), and drawn where the block puts it.
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_movement::blend::{Status, RELAYED};
+use benilla_movement::blend::{Status, BLENDS, RELAYED};
 use benilla_movement::block::MoveBlock;
 use benilla_movement::flags::{self as mf, KEEPS_LISTED};
 use benilla_movement::gather::Gather;
@@ -390,6 +390,9 @@ pub(crate) fn monster_move(
     target: impl Fn(u64) -> Option<MVec3>,
     world: &mut dyn FacetSource,
 ) {
+    // The head's flush clears the blend bits (`0x73c90b` -> `0x6ed7f3`); a move held for its wait
+    // had them cleared as the wait began (`0x74c08a`).
+    body.block.flags2 &= !BLENDS;
     // `0x73c952`: every move clears the tier-started bit, so a later path's tier fires again.
     body.block.flags2 &= !ANIMATING;
     let v = |p: [f32; 3]| MVec3::new(p[0], p[1], p[2]);
@@ -492,14 +495,16 @@ fn snap(body: &mut UnitBody, id: u32, end: MVec3, flags: u32, world: &mut dyn Fa
     p.snap(&mut body.block, end, id, flags);
 }
 
-/// `SMSG_SPLINE_MOVE_*` on a body (`0x740ba0`): the move queue flushes, halting a body with no
-/// live path (`0x740bb4`), then the mode's verb runs on the block and the movers list.
+/// `SMSG_SPLINE_MOVE_*` on a body (`0x740ba0`): the move queue flushes, clearing the blend bits
+/// (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then the mode's verb runs on
+/// the block and the movers list.
 pub(crate) fn spline_mode(
     body: &mut UnitBody,
     mode: SplineMode,
     apply: bool,
     world: &mut dyn FacetSource,
 ) {
+    body.block.flags2 &= !BLENDS;
     if body.path.as_ref().is_none_or(|p| !p.live()) {
         body.block.halt();
     }
@@ -1297,6 +1302,40 @@ mod tests {
         );
         assert_eq!(far.block.position.x, 8.0, "a rooted path snaps to its end");
         assert!(!far.listed);
+    }
+
+    /// A monster move's flush clears the blend bits, and no other bit of the second word, whether
+    /// it starts a path, stops short or takes none (`0x73c90b` -> `0x6ed7f3`); so does a spline
+    /// mode's (`0x740bb4`), on a path or off one.
+    #[test]
+    fn a_monster_move_and_a_spline_mode_clear_the_blend_bits() {
+        let mut world = floor;
+        let kept = FLAGS2_FLYER | 0x20;
+        for (stop, rooted) in [(false, 0), (true, 0), (false, mf::ROOT)] {
+            let mut body = body_at(0.0, 0);
+            body.block.flags = rooted;
+            body.block.flags2 = BLENDS | kept;
+            monster_move(
+                &mut body,
+                [0.0; 3],
+                1,
+                stop,
+                0,
+                2000,
+                &[[10.0, 0.0, 0.0]],
+                MonsterMoveFacing::None,
+                None,
+                None,
+                0,
+                |_| None,
+                &mut world,
+            );
+            assert_eq!(body.block.flags2, kept, "stop {stop}, rooted {rooted:#x}");
+            // The body is on a path only from the first case.
+            body.block.flags2 = BLENDS | kept;
+            spline_mode(&mut body, SplineMode::FeatherFall, true, &mut world);
+            assert_eq!(body.block.flags2, kept, "stop {stop}, rooted {rooted:#x}");
+        }
     }
 
     /// The spline root ends a running path at its end and takes the body off the list

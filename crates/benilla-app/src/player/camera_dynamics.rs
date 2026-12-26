@@ -58,15 +58,38 @@ pub(crate) struct CameraOptions {
     /// floor and cap block ([`super::camera_water`]). Neither works alone: that block lifts the
     /// sweep origin to `surface + 2/9`, clear of the solid waterline.
     pub(crate) water_collision: bool,
+    /// `cameraHeightIgnoreStandState`: sitting or lying down doesn't lower a first-person camera
+    /// (`0x604f1b`).
+    pub(crate) ignore_stand_state: bool,
+    /// `cameraSurfaceFinalPitch` and `cameraSubmergeFinalPitch`, degrees down: what the camera turns
+    /// to when the followed unit comes up or dives; 0 leaves it alone.
+    pub(crate) surface_final_pitch: f32,
+    pub(crate) submerge_final_pitch: f32,
+    /// `cameraPitchSmoothSpeed`, degrees a second.
+    pub(crate) pitch_smooth_speed: f32,
 }
 
-/// Applies a camera option CVar change. The numeric rows take any value, where the reference's
+/// The final pitches the reference's validator takes, degrees (`0x5fd6d0`); at another the old one
+/// stands.
+const FINAL_PITCH_RANGE: std::ops::RangeInclusive<f32> = -89.0..=89.0;
+
+/// Applies a camera option CVar change. The other numeric rows take any value, where the reference's
 /// validator refuses an out-of-range smooth speed, tilt time or bob frequency.
 pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
     let v = ev.num();
     match ev.key().as_str() {
         "camerapivot" => opts.pivot = v != 0.0,
         "camerawatercollision" => opts.water_collision = v != 0.0,
+        "cameraheightignorestandstate" => opts.ignore_stand_state = v != 0.0,
+        "camerasurfacefinalpitch" if FINAL_PITCH_RANGE.contains(&v) => {
+            opts.surface_final_pitch = v;
+        }
+        "camerasubmergefinalpitch" if FINAL_PITCH_RANGE.contains(&v) => {
+            opts.submerge_final_pitch = v;
+        }
+        "camerapitchsmoothspeed" if super::camera::CAMERA_SPEED_RANGE.contains(&v) => {
+            opts.pitch_smooth_speed = v
+        }
         "camerapivotdxmax" => opts.pivot_dx_max = v,
         "camerapivotdymin" => opts.pivot_dy_min = v,
         "cameratargetsmoothspeed" => opts.target_smooth_speed = v,
@@ -83,11 +106,23 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<Camera
     }
 }
 
+impl CameraOptions {
+    /// Whether the followed unit's stand state lowers the camera's pivot (`0x604f1b`), by whether the
+    /// zoom asked for is a first-person one.
+    pub(super) fn stoops(&self, first_person: bool) -> bool {
+        first_person && !self.ignore_stand_state
+    }
+}
+
 impl Default for CameraOptions {
     fn default() -> Self {
         Self {
             pivot: true,
             water_collision: true,
+            ignore_stand_state: false,
+            surface_final_pitch: 5.0,
+            submerge_final_pitch: 5.0,
+            pitch_smooth_speed: 45.0,
             pivot_dx_max: PIVOT_DX_MAX_DEFAULT,
             pivot_dy_min: PIVOT_DY_MIN_DEFAULT,
             target_smooth_speed: TARGET_SMOOTH_SPEED_DEFAULT,
@@ -114,9 +149,9 @@ pub(super) struct DynamicsInput {
     pub(super) tracking_style: super::camera::FollowStyle,
     pub(super) subject: SubjectState,
     pub(super) nearclip: f32,
-    /// The liquid surface over our own feet (Bevy Y), cached by the last movement tick. Unused
-    /// under far sight: the reference reads the watched unit's liquid, absent here.
-    pub(super) surface_y: Option<f32>,
+    /// The surface (Bevy Y) of the liquid the followed unit is in, and the unit's height, asked at the
+    /// seat ([`super::view_subject::FollowedUnit::water`]).
+    pub(super) water: Option<(f32, f32)>,
 }
 
 /// The followed unit's side of the gates. The movement word is last frame's, as the reference's
@@ -141,6 +176,9 @@ pub(super) struct SubjectState {
     pub(super) command: u32,
     /// The aura-76 FOV lock of the spyglass scope (`[cam+0x90] & 0x8`).
     pub(super) scoped: bool,
+    /// It is on a transport or may fly, so the camera keeps its view when the water moves the eye
+    /// ([`super::view_subject::FollowedUnit`]).
+    pub(super) keeps_view: bool,
 }
 
 impl SubjectState {
@@ -577,6 +615,27 @@ mod tests {
             },
             ..SubjectState::default()
         }
+    }
+
+    /// `cameraHeightIgnoreStandState` keeps a sitting unit's first-person camera up; third person
+    /// knows no stand state.
+    #[test]
+    fn a_stand_state_lowers_only_first_person_and_not_under_its_cvar() {
+        let mut app = App::new();
+        app.init_resource::<CameraOptions>().add_observer(on_cvar);
+        let mut set = |value: &str| {
+            app.world_mut().trigger(crate::cvars::CvarChanged {
+                name: "cameraHeightIgnoreStandState".into(),
+                old: String::new(),
+                new: value.into(),
+                from_vm: false,
+            });
+            let options = app.world().resource::<CameraOptions>();
+            (options.stoops(true), options.stoops(false))
+        };
+        assert_eq!(set("0"), (true, false));
+        assert_eq!(set("1"), (false, false));
+        assert_eq!(set("0"), (true, false));
     }
 
     /// The gate: each conjunct removed alone from a case that pivots.

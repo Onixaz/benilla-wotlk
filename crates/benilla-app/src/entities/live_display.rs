@@ -94,6 +94,7 @@ pub(super) fn refresh_live_display(
             Option<&BoxInputs>,
             &Transform,
             Option<Ref<super::model_scale::ModelScale>>,
+            Has<super::destructible::DestructibleBuilding>,
         ),
         // A torn-down unit is freed, not rebuilt.
         (
@@ -109,7 +110,9 @@ pub(super) fn refresh_live_display(
     let catalog_new = creatures.as_ref().is_some_and(|c| c.is_added());
     // A building's state model waits on its template.
     let templates_new = buildings.templates.as_ref().is_some_and(|t| t.is_changed());
-    for (entity, guid, mut net, store, applied, height, last_box, tf, model) in &mut entities {
+    for (entity, guid, mut net, store, applied, height, last_box, tf, model, building) in
+        &mut entities
+    {
         // Every answer below is a function of these rows and the catalog: with none changed since
         // the last pass, each diff would find what it found then.
         if !catalog_new
@@ -137,6 +140,12 @@ pub(super) fn refresh_live_display(
                 swapped.write(DisplaySwapped { entity });
                 carry.carry(&mut commands, entity);
                 rebuild_visual(&mut commands, entity);
+                // Its WMO leaves the map's defs (`0x70b290`); a building's states keep theirs (`0x710be0`).
+                if !building {
+                    commands
+                        .entity(entity)
+                        .remove::<benilla_world::wmo_portal::WmoObject>();
+                }
             }
         }
 
@@ -478,6 +487,51 @@ mod tests {
             app.world().get_entity(child).is_err(),
             "the old visual's children despawned"
         );
+    }
+
+    /// A GameObject that shows another display leaves the map object defs at once, not when its new
+    /// model stands; a destructible building's state change keeps the def it stands on.
+    #[test]
+    fn a_swapped_object_leaves_the_defs_and_a_building_does_not() {
+        use benilla_protocol::field::FIELD_GAMEOBJECT_DISPLAYID;
+        use benilla_world::wmo_portal::WmoObject;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Messages<DisplaySwapped>>();
+        let mut object = |building: bool| {
+            let mut object = world.spawn((
+                VisualAttached,
+                Guid(0xf110_0000_0000_0007),
+                NetEntity {
+                    kind: EntityKind::GameObject,
+                    display_id: Some(1),
+                    scale: 1.0,
+                },
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    FIELD_GAMEOBJECT_DISPLAYID,
+                    2,
+                )])),
+                AppliedDisplay(Some(1)),
+                Transform::IDENTITY,
+                WmoObject {
+                    model: Handle::default(),
+                    guid: 7,
+                    state: None,
+                },
+            ));
+            if building {
+                object.insert(super::super::destructible::DestructibleBuilding);
+            }
+            object.id()
+        };
+        let (ship, building) = (object(false), object(true));
+        world.run_system_once(refresh_live_display).unwrap();
+        let state = |e: Entity| {
+            let e = world.entity(e);
+            (e.contains::<VisualAttached>(), e.contains::<WmoObject>())
+        };
+        assert_eq!(state(ship), (false, false));
+        assert_eq!(state(building), (false, true));
     }
 
     #[test]

@@ -760,6 +760,7 @@ pub(super) fn update_mouseover(
     mut target: ResMut<MouseoverTarget>,
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
+    view: Res<benilla_world::camera_step::WorldViewRect>,
     objects: Query<(Entity, &WorldObject)>,
     // Everything drawn, entity-owned or not.
     pick: WorldPick,
@@ -782,11 +783,14 @@ pub(super) fn update_mouseover(
     let Ok(window) = window.single() else {
         return;
     };
+    let Some(rect) = view.on(camera) else {
+        return;
+    };
     let Some(cursor) = window.cursor_position() else {
         return; // outside the window, or hidden in mouselook
     };
     let identified: HashSet<Entity> = objects.iter().map(|(e, _)| e).collect();
-    if let Some(hit) = pick.at_cursor(cursor, camera, cam_tf, &identified) {
+    if let Some(hit) = pick.at_cursor(cursor, camera, cam_tf, &rect, &identified) {
         target.object = hit.object;
         target.entity = hit.entity;
         target.point = hit.hit.point;

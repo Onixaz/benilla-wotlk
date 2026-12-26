@@ -17,7 +17,10 @@ use benilla_movement::floor::{self, Floor};
 use crate::terrain_stream::{
     area_id_under, ground_effect_under, terrain_height_under, TerrainStreamer, WorldFacets,
 };
-use crate::wmo_portal::{indoors_at, WmoPortalInstance};
+use crate::wmo_portal::{
+    indoors_at, link_cast, LinkClaim, LinkPlacements, LinkPose, WmoFootprint, WmoPortalInstance,
+    WmoRoom,
+};
 
 /// The MCNK heightfield alone, for a per-step caller the full query param would weigh down.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -39,6 +42,8 @@ impl TerrainHeight<'_> {
 pub(crate) struct SurfaceUnderfoot<'w, 's> {
     wmos: Res<'w, Assets<WmoModel>>,
     instances: Query<'w, 's, &'static WmoPortalInstance>,
+    placements: LinkPlacements<'w, 's>,
+    footprints: Query<'w, 's, &'static WmoFootprint>,
     streamer: Res<'w, TerrainStreamer>,
     adt_tiles: Res<'w, Assets<AdtTile>>,
     /// The map's WMOs, the game objects' among them.
@@ -59,6 +64,21 @@ impl SurfaceUnderfoot<'_, '_> {
             Floor::Ground => ground_effect_under(&self.streamer, &self.adt_tiles, at)
                 .and_then(|e| cat.terrain_of(e)),
         }
+    }
+
+    /// The group a unit linked from `mid`, half its height up, stands in, interior or exterior
+    /// (`0x7a17e0`); `None` on the terrain.
+    pub(crate) fn standing_room(&self, mid: Vec3) -> Option<WmoRoom> {
+        link_cast(
+            &self.wmos,
+            &self.placements,
+            &self.footprints,
+            &self.streamer,
+            &self.adt_tiles,
+            LinkPose::unit(mid),
+        )
+        .standing()
+        .map(LinkClaim::place)
     }
 
     /// The MCNK `areaId` under `pos` (Bevy space), without the WMO claim that the player's own

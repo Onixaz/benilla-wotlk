@@ -636,12 +636,9 @@ impl WidgetArena {
             shown,
             effective_visible: shown && parent_visible,
             mouse_enabled: mouse_enabled_by_ctor(kind),
-            // The WorldFrame ctor takes the wheel; the reference's ScrollFrame and
-            // ScrollingMessageFrame ctors do not, and a stock one takes it from `<OnMouseWheel>`.
-            mouse_wheel_enabled: matches!(
-                kind,
-                FrameKind::ScrollingMessageFrame | FrameKind::ScrollFrame | FrameKind::WorldFrame
-            ),
+            // The WorldFrame ctor alone takes the wheel (`0x4fada3`); any other frame gets it from
+            // `EnableMouseWheel` (`0x4a113b`) or an XML `<OnMouseWheel>` (`0x49020e`).
+            mouse_wheel_enabled: kind == FrameKind::WorldFrame,
             // The EditBox ctor enables its char and key events (`0x966b70`), so a box is in the
             // key walk from birth and answers there before a keyboard frame below it.
             char_enabled: kind == FrameKind::EditBox,

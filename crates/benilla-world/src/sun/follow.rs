@@ -1,7 +1,7 @@
 //! Per-frame placement of the celestial layer: discs, glares and the star dome face the camera at
 //! their world directions, tinted by the celestial diffuse. The glares sit on the reference's near
 //! sphere (`cam + 12·dir`), clipped per pixel by depth (its `[0.995, 1.0]` slice) and dimmed by the
-//! [`FlareGate`] envelope. These run after propagation and write `GlobalTransform`, so they place
+//! [`FlareGate`] envelope. These run after the animate and write `GlobalTransform`, so they place
 //! from this frame's camera: a frame of lag is ~1% of the glare's distance.
 
 use bevy::camera::Projection;
@@ -345,7 +345,7 @@ pub(super) fn follow_sun(
                 );
             }
         }
-        // Propagation already ran, so the direct global write is what renders.
+        // Past the animate, so the direct global write is what renders.
         *gt = GlobalTransform::from(*tf);
     }
 }
@@ -474,7 +474,7 @@ pub(super) fn follow_moons(
                 );
             }
         }
-        // Propagation already ran, so the direct global write is what renders.
+        // Past the animate, so the direct global write is what renders.
         *gt = GlobalTransform::from(*tf);
     }
 }
@@ -515,7 +515,7 @@ pub(super) fn follow_stars(
         if tf.translation != eye || tf.scale != scale {
             tf.translation = eye;
             tf.scale = scale;
-            // Propagation already ran, so the direct global write is what renders.
+            // Past the animate, so the direct global write is what renders.
             *gt = GlobalTransform::from(*tf);
         }
         // The fade × the patch weight, in 1/255 steps, as the reference's vertex alpha is a byte.

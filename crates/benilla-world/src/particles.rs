@@ -10,7 +10,7 @@ use benilla_formats::{ParamsNow, ParticleEmitterDef};
 use bevy::prelude::*;
 
 #[cfg(test)]
-mod animate_list_tests;
+pub(crate) mod animate_list_tests;
 pub mod buffer;
 mod depthdump;
 mod dumps;
@@ -200,6 +200,8 @@ pub struct ParticleEmitter {
     /// `0x979dc4` and `0x97a77c` multiply into the sampled over-life alpha. A doodad multiplies
     /// its distance fade.
     alpha_src: Option<Entity>,
+    /// What [`Self::alpha_src`] last gave, for the particles that outlive it.
+    kept_alpha: crate::model_fade::KeptAlpha,
     alpha: f32,
     /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x198` at `0x82f26e`,
     /// which `0x830c05` clamps into the emitter's `+0x130`), set per frame by a UI tile or booth
@@ -249,6 +251,8 @@ pub struct ParticleEmitter {
     owner_reach: f32,
     /// [`EmitterFrames::sort_group`].
     sort_group: Option<u64>,
+    /// [`EmitterFrames::sort_host`].
+    sort_host: Option<Entity>,
     /// The owner's model-local bound sphere, for the water-plane classification.
     water_bound: (Vec3, f32),
     /// No quads until it is resident, or the engine fallback flashes through the additive blend.
@@ -363,8 +367,9 @@ impl ChildEmitter {
     }
 }
 
-/// What a live pool does when its owner entity goes away, which only the spawn site knows.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+/// What a live pool does when its owner entity goes away, which only the spawn site knows. On a
+/// ribbon trail it is a component, and a trail without one is freed.
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum OwnerLoss {
     /// The owner model was destroyed (an item replaced, a unit streamed out): free the pool with
     /// it, as the reference frees a model's emitters at its dtor.
@@ -393,6 +398,9 @@ pub struct EmitterFrames {
     /// The model instance ([`crate::model_render::M2BatchSort::group`]) among whose transparent
     /// batches the cloud sorts; `None`, for a model whose batches carry no key, draws it after them.
     pub sort_group: Option<u64>,
+    /// The model at the head of an attached model's chain of parents, whose origin is the cloud's
+    /// sort depth ([`crate::model_render::M2BatchSort::hung_from`]); `None` sorts at `anchor`.
+    pub sort_host: Option<Entity>,
     /// The model root whose animate list membership gates this cloud's tick; `None` for an
     /// effect with no scene model.
     pub link_root: Option<Entity>,
@@ -444,6 +452,12 @@ impl ParticleEmitter {
         self.sort_group
     }
 
+    /// [`EmitterFrames::sort_host`], for dependent-crate tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sort_host(&self) -> Option<Entity> {
+        self.sort_host
+    }
+
     /// The authored def, for the particle census probe ([`crate::capture`]).
     pub fn def(&self) -> &ParticleEmitterDef {
         &self.def
@@ -487,6 +501,16 @@ impl ParticleEmitter {
     /// spawns `Free`, since a model dtor frees its emitters at once.
     pub fn drain_on_owner_loss(&mut self) {
         self.on_owner_loss = OwnerLoss::Drain;
+    }
+
+    /// Switch to [`OwnerLoss::Free`]: the effect is released, so its particles go with it.
+    pub fn free_on_owner_loss(&mut self) {
+        self.on_owner_loss = OwnerLoss::Free;
+    }
+
+    /// Whether losing its owner leaves its live particles to finish ([`OwnerLoss::Drain`]).
+    pub fn drains_on_owner_loss(&self) -> bool {
+        self.on_owner_loss == OwnerLoss::Drain
     }
 
     /// The cloud's live world anchor, the census probe's distance subject.
@@ -596,7 +620,7 @@ pub struct EmitterFade {
     /// component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
     /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
-    /// skips the scene add's feather (`0x791d65`/`0x791d6a`) up to its fade level's far edge.
+    /// skips the scene add's feather (`0x791d65`/`0x791d6a`): its chunk's class alone cuts it.
     pub(crate) no_fade: bool,
 }
 
@@ -615,6 +639,11 @@ impl EmitterFade {
         }
     }
 
+    /// The tag that draws the owner's batches with its rooms.
+    pub(crate) fn room_tag(&self) -> Option<crate::wmo_portal::WmoGroupVis> {
+        self.room.clone()
+    }
+
     /// The gate of a placement that is nobody's furniture, for dependent-crate tests.
     #[cfg(feature = "test-support")]
     pub fn test_sphere(radius: f32, size: f32, center: Vec3) -> Self {
@@ -629,15 +658,14 @@ impl EmitterFade {
     }
 
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches;
-    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the alpha
-    /// `0x791d5a` loads at 1.0 up to its fade level's far edge, where the cull cuts it (`0x7999bc`).
+    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the 1.0
+    /// `0x791d5a` loads at any distance: only the class of the cull that visits it cuts it
+    /// (`0x7999bc`).
     pub fn distance_alpha(&self, cam_pos: Vec3) -> f32 {
-        let dist = self.center.distance(cam_pos);
         if self.no_fade {
-            crate::model_fade::doodad_fade_alpha_no_feather(self.size, dist)
-        } else {
-            crate::model_fade::doodad_fade_alpha(self.size, dist)
+            return 1.0;
         }
+        crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos))
     }
 
     /// Whether a prop riding a moving object, which no map cull visits, is in the frame's draw set.
@@ -721,6 +749,7 @@ pub fn spawn_emitter(
             on_owner_loss: frames.on_owner_loss,
             draining: false,
             alpha_src: frames.alpha,
+            kept_alpha: default(),
             alpha: 1.0,
             pane_alpha: 1.0,
             anchor: frames.anchor,
@@ -743,6 +772,7 @@ pub fn spawn_emitter(
             rng,
             owner_reach,
             sort_group: frames.sort_group,
+            sort_host: frames.sort_host,
             water_bound: emitter.water_bound,
             texture,
             link_root: frames.link_root,
@@ -865,8 +895,9 @@ pub enum EmitClock {
     /// The loader-idle slot on the spawn-age clock: a placed doodad, a booth, a lane with no rig.
     #[default]
     Pinned,
-    /// A spell effect's armed slot (`None` is the idle) on the spawn-age clock: the instance is
-    /// fresh per play, so its global-sequence loops open at phase 0 with it.
+    /// The opening slot (`None` is the idle) of a spell effect that arms no player, on the
+    /// spawn-age clock: the instance is fresh per play, so its global-sequence loops open at phase
+    /// 0 with it.
     Effect(Option<usize>),
     /// A live `AnimationPlayer` picks the slot and clip time each frame, as the reference's animate
     /// kernel samples the current sequence.
@@ -875,8 +906,9 @@ pub enum EmitClock {
 
 /// Load `accumulator` with this frame's owed births (the reference's emitter pass and spawn
 /// driver), gated on `emitting && rate > 0`. A continuous emitter (file flag `0x8000` clear) pours
-/// `rate · scale · dt`; a burst loads `ftol(rate · scale)` once on the gate's rising edge and
-/// re-arms when it falls. Returns the burst, for the `fx` trace.
+/// `rate · scale · dt`, and keeps what it owes while the gate is shut (`0x97d9d6`); a burst loads
+/// `ftol(rate · scale)` once on the gate's rising edge and re-arms when it falls. Returns the burst,
+/// for the `fx` trace.
 fn accumulate_emission(
     is_burst: bool,
     rate: f32,
@@ -886,9 +918,6 @@ fn accumulate_emission(
     accumulator: &mut f32,
     gate_prev: &mut bool,
 ) -> f32 {
-    if !emitting {
-        *accumulator = 0.0;
-    }
     let rate = if emitting { rate.max(0.0) } else { 0.0 };
     let gate = rate > 0.0;
     let mut burst = 0.0;
@@ -914,9 +943,21 @@ fn pool_slots(lifespan: f32, lifespan_vary: f32, rate: f32, rate_vary: f32) -> u
 
 /// This frame's births out of `accumulator`, no more than the pool's `free` slots. A burst's
 /// particles past them are lost (`0x97d98c`-`0x97d9be`); a pour goes on owing them
-/// (`0x97db07`-`0x97db5b`).
-fn take_births(is_burst: bool, accumulator: &mut f32, free: usize) -> usize {
-    let births = (accumulator.max(0.0) as usize).min(free);
+/// (`0x97db07`-`0x97db5b`). A pour rounds what it owes (`0x97daf5`, and `0x97da3a` with file flag
+/// `0x800`), so its first birth comes after half an interval and leaves it up to half a particle
+/// ahead.
+/// A shut gate bears nothing.
+fn take_births(is_burst: bool, emitting: bool, accumulator: &mut f32, free: usize) -> usize {
+    if !emitting {
+        return 0;
+    }
+    let owed = if is_burst {
+        *accumulator
+    } else {
+        *accumulator + 0.5
+    };
+    // The cast floors a negative count at 0.
+    let births = (owed as usize).min(free);
     *accumulator = if is_burst {
         0.0
     } else {
@@ -955,10 +996,9 @@ impl Plugin for ParticlePlugin {
         app.add_plugins(render::EffectLanePlugin)
             .init_resource::<ParticleTuning>()
             .init_resource::<buffer::EffectQuads>()
-            // After the billboard joint palette: an emitter on a billboarded bone must read this
-            // frame's replaced pose, which an `Update` read loses (avian's fixed-loop sync
-            // re-propagates from locals). `begin_effect_frame` clears the stream before both
-            // writers, this sim and the ribbon sim, so their order is free.
+            // After the animate: an emitter reads its bone's place of this frame.
+            // `begin_effect_frame` clears the stream before both writers, this sim and the ribbon
+            // sim, so their order is free.
             .add_systems(
                 PostUpdate,
                 (
@@ -971,9 +1011,7 @@ impl Plugin for ParticlePlugin {
                 )
                     .chain()
                     .in_set(crate::schedule::SceneStep::Effects)
-                    .after(crate::billboard::billboard_joint_palette)
-                    .after(crate::rig_anim::finalize_rig_worlds)
-                    // And after card facing: an item's emitter can ride a meshless billboard card.
+                    // After card facing: an item's emitter can ride a meshless billboard card.
                     .after(crate::billboard::face_billboards),
             )
             // Re-arm the write-order tripwire (`buffer::EffectQuads::cleared_this_frame`).
@@ -1270,10 +1308,10 @@ pub(crate) mod tests {
     }
 
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: the owner keeps
-    /// alpha 1.0 (`0x791d5a`) inside its band, and the cull's fade-level skip (`0x7999bc`) cuts it
-    /// past its level's far edge.
+    /// alpha 1.0 (`0x791d5a`) at any distance, and the class of the cull that visits it cuts it
+    /// (`0x7999bc`).
     #[test]
-    fn a_no_fade_owner_draws_at_full_alpha_inside_its_band_and_culls_past_its_far_edge() {
+    fn a_no_fade_owner_keeps_full_alpha_at_any_distance() {
         let mut f = EmitterFade {
             radius: 1.0,
             size: 0.6, // fade level 0: the 25..30 yd band
@@ -1297,10 +1335,9 @@ pub(crate) mod tests {
         f.no_fade = true;
         assert_eq!(
             f.distance_alpha(Vec3::ZERO),
-            0.0,
-            "culled past the 30 yd far edge"
+            1.0,
+            "its own distance cuts nothing past the 30 yd far edge"
         );
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true));
     }
 
     #[test]
@@ -1418,16 +1455,41 @@ pub(crate) mod tests {
     #[test]
     fn a_burst_loses_what_finds_no_slot_and_a_pour_goes_on_owing_it() {
         let mut owed = 250.0;
-        assert_eq!(take_births(true, &mut owed, 86), 86);
+        assert_eq!(take_births(true, true, &mut owed, 86), 86);
         assert_eq!(owed, 0.0, "the rest of the burst is lost");
         owed = 250.0;
-        assert_eq!(take_births(true, &mut owed, 0), 0);
+        assert_eq!(take_births(true, true, &mut owed, 0), 0);
         assert_eq!(owed, 0.0, "all of it in a full pool");
-        owed = 5.5;
-        assert_eq!(take_births(false, &mut owed, 2), 2);
-        assert_eq!(owed, 3.5, "a pour keeps the rest");
-        assert_eq!(take_births(false, &mut owed, 9), 3);
-        assert_eq!(owed, 0.5, "and its fraction");
+        owed = 5.25;
+        assert_eq!(take_births(false, true, &mut owed, 2), 2);
+        assert_eq!(owed, 3.25, "a pour keeps the rest");
+        assert_eq!(take_births(false, true, &mut owed, 9), 3);
+        assert_eq!(owed, 0.25, "and its fraction");
+        owed = 30.75;
+        assert_eq!(take_births(true, true, &mut owed, 86), 30, "never rounded");
+    }
+
+    /// Trample's wave pours 8 a second: its first particle is due after 63 ms, not after 125.
+    #[test]
+    fn a_pour_starts_half_an_interval_in_and_then_keeps_its_rate() {
+        let (mut acc, mut prev) = (0.0, false);
+        let born: Vec<u32> = (1..=1000)
+            .filter(|_| {
+                accumulate_emission(false, 8.0, true, 1.0, 0.001, &mut acc, &mut prev);
+                match take_births(false, true, &mut acc, 9) {
+                    0 => false,
+                    n => {
+                        assert_eq!(n, 1);
+                        true
+                    }
+                }
+            })
+            .collect();
+        assert_eq!(born.len(), 8, "{born:?}");
+        for (i, ms) in born.iter().enumerate() {
+            let due = 62.5 + 125.0 * i as f32;
+            assert!((*ms as f32 - due).abs() <= 1.5, "birth {i} at {ms} ms");
+        }
     }
 
     #[test]
@@ -1444,7 +1506,7 @@ pub(crate) mod tests {
         assert_eq!(child.pool, 0x1000);
     }
 
-    /// A continuous emitter drops its owed fraction while disabled.
+    /// A continuous emitter keeps what it owes while disabled, ahead or behind, and bears none of it.
     #[test]
     fn continuous_emitter_pours_rate_dt() {
         let (mut acc, mut prev) = (0.0, false);
@@ -1452,7 +1514,13 @@ pub(crate) mod tests {
         accumulate_emission(false, 30.0, true, 1.0, 0.1, &mut acc, &mut prev);
         assert!((acc - 6.0).abs() < 1e-4, "30/s × 0.2 s, no burst latch");
         accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
-        assert_eq!(acc, 0.0, "disabled zeroes the owed fraction");
+        assert!((acc - 6.0).abs() < 1e-4, "disabled adds nothing: {acc}");
+        assert_eq!(take_births(false, false, &mut acc, 9), 0);
+        assert!((acc - 6.0).abs() < 1e-4, "and bears nothing: {acc}");
+        acc = 0.75;
+        assert_eq!(take_births(false, true, &mut acc, 9), 1);
+        accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
+        assert_eq!(acc, -0.25, "a particle ahead stays ahead");
     }
 
     /// Emitters attached to a unit all spawn at the identity.

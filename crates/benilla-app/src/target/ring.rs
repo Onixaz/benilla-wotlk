@@ -14,7 +14,7 @@ use benilla_assets::{LockRecover, WorldAssets};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 
-use super::click::{clear, deselect};
+use super::click::clear;
 use super::{CombatFlash, Selection};
 use crate::creature_anim::Engaged;
 use benilla_world::view::WorldCamera;
@@ -183,9 +183,6 @@ fn ring_step(
     // Kept so a straight-down camera holds the last fade angle.
     mut fade_angle: Local<f32>,
     mut logged_guid: Local<Option<u64>>,
-    // Last frame's (guid, dead), tracked every frame: a respawned creature reuses its guid, so
-    // state armed only on a selection change would miss its second death.
-    mut last_vitals: Local<Option<(u64, bool)>>,
     // The clears' seam, and the queue their raises join, fired as the step's one-shot returns.
     (mut seam, mut signals): (
         crate::creature_anim::AttackSeam,
@@ -245,7 +242,6 @@ fn ring_step(
     let state = &mut *state;
     let hide = match selection.target {
         None => {
-            *last_vitals = None;
             *logged_guid = None;
             true
         }
@@ -297,23 +293,6 @@ fn ring_step(
                 });
                 let is_player = net.is_some_and(|n| n.kind == EntityKind::Player);
                 let is_dead = store.is_some_and(|s| s.0.unit_is_dead());
-                // The alive-to-dead edge clears the target, as the reference's health handler does
-                // (which sends `CMSG_SET_SELECTION 0`); a corpse selected afterwards stays
-                // selected, gray.
-                let died = is_dead
-                    && selection
-                        .guid
-                        .is_some_and(|g| *last_vitals == Some((g, false)));
-                *last_vitals = selection.guid.map(|g| (g, is_dead));
-                if died {
-                    // The selection set to nothing, so the dead target becomes the last one.
-                    deselect(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
-                    signals.flush(&mut seam.ecs);
-                    *last_vitals = None;
-                    state.shown = false;
-                    state.verts.clear();
-                    return;
-                }
                 if selection.guid != *logged_guid {
                     *logged_guid = selection.guid;
                     info!(
@@ -343,7 +322,6 @@ fn ring_step(
             Err(_) => {
                 clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
                 signals.flush(&mut seam.ecs);
-                *last_vitals = None;
                 *logged_guid = None;
                 true
             }

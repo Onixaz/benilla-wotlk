@@ -263,7 +263,7 @@ impl Plugin for SkyboxPlugin {
                     .before(crate::liquid::SubmersionVerdict)
                     .in_set(SkyboxResolve),
             )
-            // Camera-anchored placement runs after propagation, off this frame's camera pose.
+            // Camera-anchored placement runs after the animate, off this frame's camera pose.
             .add_systems(
                 PostUpdate,
                 follow_camera.in_set(crate::schedule::SkyDraw::Skybox),
@@ -1036,7 +1036,7 @@ fn follow_camera(
         tf.translation = eye;
         tf.rotation = Quat::IDENTITY;
         tf.scale = Vec3::ONE;
-        // Propagation already ran this frame: the direct global write is what renders.
+        // Past the animate: the direct global write is what renders.
         *gt = GlobalTransform::from(*tf);
     }
 }

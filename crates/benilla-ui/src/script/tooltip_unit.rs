@@ -310,14 +310,15 @@ fn set_subject(lua: &Lua, h: FrameHandle, guid: Option<u64>) {
 }
 
 /// Drive the `<name>StatusBar` child from the unit and show it (`0x621369`): `SetMinMaxValues(0,
-/// MAXHEALTH)` raw (`0x6212fa`), then `SetValue(HEALTH)`, 0 while `UNIT_DYNAMIC_FLAGS` has the
-/// dead bit `0x20` (`0x62132f`-`0x62133d`), both read signed (`fild`).
+/// MAXHEALTH)` raw (`0x6212fa`), then `SetValue(HEALTH)`, the field and never the predicted copy
+/// (`0x621341`), 0 while `UNIT_DYNAMIC_FLAGS` has the dead bit `0x20` (`0x62132f`-`0x62133d`), both
+/// read signed (`fild`).
 fn update_bar(lua: &Lua, h: FrameHandle, unit: Option<&UnitState>) {
     let Some(u) = unit else { return };
     let value = if u.dynamic_flags & 0x20 != 0 {
         0.0
     } else {
-        u.health as i32 as f32
+        u.field_health.unwrap_or(u.health) as i32 as f32
     };
     drive_bar(lua, h, u.max_health as i32 as f32, value, true);
 }

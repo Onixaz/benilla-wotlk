@@ -1342,10 +1342,12 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
         ServerPacket::PetNameQueryResponse {
             pet_number,
             name,
+            name_timestamp,
             declensions,
         } => vec![SessionEvent::PetName {
             pet_number,
             name,
+            name_timestamp,
             declensions,
         }],
         ServerPacket::CreatureQueryResponse { entry, info } => {

@@ -68,9 +68,25 @@ impl ArtKits {
 /// the visual, so a rebuilt body applies the kit again.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
-pub(super) struct AppliedArtKit {
+pub(crate) struct AppliedArtKit {
     kit: i8,
     roots: Vec<Entity>,
+}
+
+impl AppliedArtKit {
+    /// Whether any of the kit's models hangs on the body.
+    pub(crate) fn any_attached(&self) -> bool {
+        !self.roots.is_empty()
+    }
+
+    /// A kit that hung `root`, for a test.
+    #[cfg(test)]
+    pub(crate) fn hung(root: Entity) -> Self {
+        Self {
+            kit: 1,
+            roots: vec![root],
+        }
+    }
 }
 
 /// The kit's models are still loading: revisit until they hang.
