@@ -25,6 +25,8 @@ pub(super) const STAND: u16 = 0;
 pub(super) const DEATH: u16 = 1;
 /// DeathStart, whose presence on the model picks the bracketed dead pose (`0x71dfc0`).
 pub(super) const DEATH_START: u16 = 466;
+/// DeathEnd, the impact, which a landing plays while the fall bit is set (`0x73d300`-`0x73d315`).
+pub(super) const DEATH_END: u16 = 468;
 
 /// ShuffleLeft (11): once armed it plays out its clip, not ending with the turn.
 pub(super) const SHUFFLE_LEFT: u16 = 11;
@@ -1005,6 +1007,32 @@ pub(super) fn death_play(flags: MoveFlags, spline_drowns: bool) -> u16 {
     } else {
         DEATH_START
     }
+}
+
+/// The clip that follows a dead unit's finished one, by its BehaviorID: DeathStart and the fall
+/// loop go to the loop while the unit's fall bit is set, else to the impact (`0x73b9a4`), the
+/// impact to DeathEndHold (`0x73b9f9`), Death to Dead (`0x73b717`), Drown to Drowned (`0x73b769`).
+pub(super) fn death_follow(behavior: u16, falls: bool) -> Option<u16> {
+    match behavior {
+        466 | 467 => Some(if falls { 467 } else { DEATH_END }),
+        DEATH_END => Some(472),
+        1 => Some(6),
+        131 => Some(132),
+        _ => None,
+    }
+}
+
+/// The death poses that keep the variation of the dead or dying anim they follow (`0x71dbc0`).
+pub(super) fn keeps_death_variation(behavior: u16) -> bool {
+    matches!(behavior, 6 | 132 | 467 | 468 | 472)
+}
+
+/// The fall bit a death play leaves (`[unit+0xa38] & 0x4000000`): set by arming 466-468 or 472 on a
+/// unit at anim tier 3 that falls, swims or flies (`0x738108`-`0x738129`), cleared by any other arm.
+pub(super) fn arms_death_fall(behavior: u16, tier: u8, flags: MoveFlags) -> bool {
+    matches!(behavior, 466..=468 | 472)
+        && tier == 3
+        && flags.intersects(move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING)
 }
 
 /// The dead pose the base pick chooses past the raw kit (`0x724060`): a model with DeathStart

@@ -1407,6 +1407,19 @@ pub(crate) struct AnimDriver {
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
     dead: bool,
+    /// A witnessed death's plays, which a finished clip or a landing moves on.
+    death: Option<DeathRun>,
+}
+
+/// What a witnessed death's next play reads.
+#[derive(Clone, Copy)]
+struct DeathRun {
+    /// `[unit+0xa38] & 0x4000000`: the fall loop follows, and a landing plays the impact.
+    falls: bool,
+    /// Falling on the last pass, for the landing.
+    falling: bool,
+    /// That fall was a server path's drop.
+    path: bool,
 }
 
 impl AnimDriver {
@@ -1429,7 +1442,13 @@ impl AnimDriver {
                 1.0
             }
         });
-        let restart = self.dead && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
+        // The requested id decides (`0x73e44c`): a corpse past its dying clip asks for a lying
+        // pose, whatever clip holds it.
+        let lying = self
+            .gait
+            .is_some_and(|g| select::is_dead_or_dying(g, catalog) && !select::is_dying(g, catalog));
+        let restart =
+            self.dead && !lying && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
         SwapReplay {
             restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
             torso: Some(clip.anim_id),
@@ -1577,6 +1596,7 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             seat_end: None,
             dead: false,
+            death: None,
         }
     }
 }

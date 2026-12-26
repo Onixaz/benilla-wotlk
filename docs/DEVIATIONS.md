@@ -532,7 +532,8 @@ means and records the difference here.
   up or down snaps to that old height first, or lands on the spot.
 - **benilla:** starts the drop from the unit's drawn Z when the path arrives (a created unit's
   from its path's first point), and sets the unit falling until it lands, as the fall start means
-  to.
+  to. The death clips still read the word 12340 has there, without FALLING: a corpse on such a
+  path plays its impact at the end of its first clip, in the air, and no fall loop.
 
 ### Stopping transport: a turn back to the stop from the far leg
 
