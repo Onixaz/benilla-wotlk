@@ -32,8 +32,11 @@ const SHADE_RAMP_PER_SEC: f32 = 3.3333 / 2.0;
 /// Squared distance (yd²) a root moves before the MCSH bit is re-sampled, about one MCSH texel.
 const RESAMPLE_DIST_SQ: f32 = 0.25;
 
-/// The ambient word's rate, 2.0 colour units/s (`[+0x9c]` → `[+0xf4]`).
-const AMBIENT_RAMP_PER_SEC: f32 = 2.0;
+/// A frame's step of the ambient word: whole bytes at 2.0 colour units/s, truncated, and one at least
+/// (`0x7a1e96`-`0x7a1eb4`).
+fn ambient_step(dt: f32) -> f32 {
+    ((dt + dt) * 255.0).trunc().max(1.0) / 255.0
+}
 
 /// `t` at the day/night intensity 1.0, an indoor node's target (`[+0xf8]` = 1.0, behind the
 /// `[+0xc] & 2` interior gate). The unregistered fallback's ×1.0 is another law.
@@ -55,7 +58,8 @@ pub struct GroundShade {
     target: f32,
     /// Root position at the last sample (the movement gate).
     last_pos: Vec3,
-    /// Whether the first sample landed; it snaps `t`, so a spawn never ramps in.
+    /// Whether the first sample landed. It moves the target alone: a node starts at intensity 1.0
+    /// (`0x781a79`), so a body first seen in a shadow dims into it.
     sampled: bool,
     /// The interior classifier's verdict; indoors [`DAYNIGHT_T`] overrides the MCSH sample.
     pub(crate) indoor: bool,
@@ -287,6 +291,9 @@ pub(crate) fn update_ground_shade(
         Option<&crate::world_unit::ViewerUnit>,
         // A unit body's parts carry the unit bit, its ambient taking the character ambient.
         Option<&crate::world_unit::WorldUnit>,
+        // A removed object is out of the update that steps its node; the fade-out moves its alpha
+        // alone (`0x743dcc`, `0x782f20`).
+        Has<crate::model_fade::DespawnFade>,
     )>,
     children: Query<&Children>,
     mut parts: Query<ShadedPart, Without<crate::billboard::BillboardCard>>,
@@ -318,10 +325,10 @@ pub(crate) fn update_ground_shade(
     };
     let maps_lit = shadow_quality.is_some_and(|q| q.0 > 1);
     let step = SHADE_RAMP_PER_SEC * time.delta_secs();
-    let ambient_step = AMBIENT_RAMP_PER_SEC * time.delta_secs();
+    let ambient_step = ambient_step(time.delta_secs());
     // A root's byte moved (or first landed) this frame: every card re-resolves.
     let mut bytes_moved = false;
-    for (root, gt, mut shade, is_self, unit) in &mut roots {
+    for (root, gt, mut shade, is_self, unit, removed) in &mut roots {
         // Hidden, or left out by the last scene cull.
         let hidden = !scene.drawn(root);
         let is_unit = unit.is_some_and(|u| u.character_light);
@@ -334,8 +341,7 @@ pub(crate) fn update_ground_shade(
             let s = &*shade;
             if s.sampled
                 && gt.translation().distance_squared(s.last_pos) < RESAMPLE_DIST_SQ
-                && s.t == s.effective_target()
-                && s.ambient == s.ambient_target
+                && (removed || s.t == s.effective_target() && s.ambient == s.ambient_target)
                 && if hidden {
                     s.asserted.is_none()
                 } else {
@@ -370,10 +376,7 @@ pub(crate) fn update_ground_shade(
                 ShadeResolve::Ready(shadowed) => {
                     shade.target = if shadowed { 1.0 } else { LIT_T };
                     shade.last_pos = pos;
-                    if !shade.sampled {
-                        shade.t = shade.effective_target();
-                        shade.sampled = true;
-                    }
+                    shade.sampled = true;
                 }
                 // The tile is still decoding: keep the last state and retry next frame.
                 ShadeResolve::Pending => {}
@@ -394,19 +397,16 @@ pub(crate) fn update_ground_shade(
             );
             shade.logged_target = target;
         }
-        // Linear toward the target, never past it.
-        shade.t = if shade.t < target {
-            (shade.t + step).min(target)
-        } else {
-            (shade.t - step).max(target)
-        };
-        let a = shade.ambient;
-        let at = shade.ambient_target;
-        shade.ambient = Vec3::new(
-            ramp_toward(a.x, at.x, ambient_step),
-            ramp_toward(a.y, at.y, ambient_step),
-            ramp_toward(a.z, at.z, ambient_step),
-        );
+        if !removed {
+            shade.t = ramp_toward(shade.t, target, step);
+            let a = shade.ambient;
+            let at = shade.ambient_target;
+            shade.ambient = Vec3::new(
+                ramp_toward(a.x, at.x, ambient_step),
+                ramp_toward(a.y, at.y, ambient_step),
+                ramp_toward(a.z, at.z, ambient_step),
+            );
+        }
         let byte = shade_byte(shade.t);
         let stamp = (byte, is_unit);
         // Before the hidden skip: a hidden body's card must still find its root here.
@@ -496,6 +496,17 @@ mod tests {
     use super::*;
     use bevy::ecs::entity::EntityHashMap;
     use bevy::ecs::system::SystemState;
+
+    /// `0x7a1e96`-`0x7a1eb4`: 60 frames a second step 8 of 255, not 8.5, and a frame too short for
+    /// one still steps one.
+    #[test]
+    fn the_ambient_steps_whole_bytes_and_one_at_least() {
+        let bytes = |fps: f32| (ambient_step(1.0 / fps) * 255.0).round();
+        assert_eq!(bytes(60.0), 8.0);
+        assert_eq!(bytes(144.0), 3.0);
+        assert_eq!(bytes(1000.0), 1.0);
+        assert_eq!(bytes(1.0), 510.0);
+    }
 
     /// Run the card resolve against a world's live `ChildOf` topology.
     fn resolve(world: &mut World, map: &EntityHashMap<u8>, follows: Option<Entity>) -> Option<u8> {

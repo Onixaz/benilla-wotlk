@@ -127,6 +127,34 @@ fn body(app: &mut App, unit: bool, node: GroundShade, at: Vec3) -> (Entity, Enti
     (body, part)
 }
 
+/// A terrain shadow over the ground around [`OUTSIDE`].
+fn shade_outside(app: &mut App) {
+    let wow = benilla_assets::coords::bevy_to_wow(OUTSIDE);
+    app.world_mut()
+        .resource_scope(|world, mut tiles: Mut<Assets<AdtTile>>| {
+            let mut streamer = world.resource_mut::<TerrainStreamer>();
+            crate::terrain_stream::seed_test_area(&mut streamer, &mut tiles, wow, 1);
+            for (_, tile) in tiles.iter_mut() {
+                for chunk in &mut tile.chunks {
+                    chunk.mcsh = Some(vec![0xff; 512]);
+                }
+            }
+        });
+}
+
+fn node(app: &App, body: Entity) -> &GroundShade {
+    app.world().get::<GroundShade>(body).unwrap()
+}
+
+/// Bytes, as the node's words count.
+fn bytes(n: u32) -> f32 {
+    n as f32 / 255.0
+}
+
+fn assert_near(got: f32, want: f32, what: &str) {
+    assert!((got - want).abs() < 1e-5, "{what}: {got}, not {want}");
+}
+
 fn frame(app: &mut App, dt: Duration) {
     app.world_mut().resource_mut::<Time>().advance_by(dt);
     app.update();
@@ -218,6 +246,51 @@ fn a_body_in_from_a_shadow_ends_on_the_whole_diffuse() {
         let what = format!("{frames} frames of {dt:?}");
         assert_words(held(&app, body), landed(&app, None, false), &what);
     }
+}
+
+/// The ambient goes in whole bytes (`0x7a1e96`-`0x7a1eb4`): 8 in 16 ms, not 8.16, and one in a frame
+/// too short for any.
+#[test]
+fn the_ambient_steps_in_whole_bytes() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, false, GroundShade::default(), Vec3::ZERO);
+    let mut gone = 0;
+    for (dt, step) in [(SHORT, 8), (Duration::from_millis(1), 1), (SHORT, 8)] {
+        frame(&mut app, dt);
+        gone += step;
+        let [r, g, _] = held(&app, body).ambient;
+        assert_near(r, 0.2 + bytes(gone), "red, up");
+        assert_near(g, 0.7 - bytes(gone), "green, down");
+    }
+}
+
+/// A node starts at intensity 1.0 (`0x781a79`) and steps like any other, so a body first seen in a
+/// terrain shadow dims to half (`0x7a1e50`).
+#[test]
+fn a_body_first_seen_in_a_shadow_dims_into_it() {
+    let mut app = world_with_room(None);
+    shade_outside(&mut app);
+    let (body, _) = body(&mut app, true, GroundShade::default(), OUTSIDE);
+    frame(&mut app, SHORT);
+    let now = node(&app, body).intensity();
+    assert_near(now, 1.0 - 3.3333 * 0.016, "one frame");
+    frame(&mut app, LONG);
+    assert_near(node(&app, body).intensity(), 0.5, "the end");
+}
+
+/// A removed object leaves the update that steps its node, and its model fades out with the light it
+/// had (`0x743dcc`, `0x782f20`).
+#[test]
+fn a_removed_body_fades_out_with_the_light_it_had() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, true, GroundShade::shadowed_for_test(), Vec3::ZERO);
+    frame(&mut app, SHORT);
+    let had = held(&app, body);
+    app.world_mut()
+        .entity_mut(body)
+        .insert(crate::model_fade::DespawnFade::default());
+    frame(&mut app, LONG);
+    assert_words(held(&app, body), had, "fading out");
 }
 
 /// The node of a body the culls leave out steps too, so it is right on the frame that draws it
