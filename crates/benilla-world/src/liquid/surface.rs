@@ -245,7 +245,7 @@ impl LiquidAssets {
                 LiquidKey {
                     sheet: 0,
                     path: LiquidPath::WmoExterior,
-                    scroll: false,
+                    slide: [0; 2],
                 },
                 LiquidEntry {
                     material: Handle::default(),
