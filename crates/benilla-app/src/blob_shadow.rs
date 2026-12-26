@@ -1307,6 +1307,46 @@ mod tests {
         assert!(heights(&mut app).is_empty(), "left");
     }
 
+    /// Under a unit that stands still on a destructible building the blob lies on the state drawn: the
+    /// old model's faces until the new one is built, then the new one's, and on the ground alone in a
+    /// state whose model takes no decal.
+    #[test]
+    fn the_blob_follows_a_change_of_a_buildings_state() {
+        use crate::entities::destructible::tests::{
+            building_with_floors, draw_building, flagged, read_destroyed, DAMAGED, DESTROYED,
+        };
+        let (mut app, _) = blob_scene();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default()));
+        let building = building_with_floors(app.world_mut(), Vec3::ZERO);
+        // The heights beside the ground's that the blob lies at.
+        let heights = |app: &mut App| {
+            draw_building(app.world_mut(), building);
+            let mut at: Vec<i32> = blob_verts(app)
+                .iter()
+                .map(|v| (v.pos[1] * 100.0).round() as i32)
+                .filter(|&y| y != 0)
+                .collect();
+            at.dedup();
+            at
+        };
+        let turn = |app: &mut App, flags: u32| {
+            app.world_mut().entity_mut(building).insert(flagged(flags));
+        };
+        assert_eq!(heights(&mut app), [50], "intact");
+        turn(&mut app, DESTROYED);
+        for _ in 0..2 {
+            assert_eq!(heights(&mut app), [50], "destroyed, its model not read yet");
+        }
+        read_destroyed(app.world_mut());
+        assert_eq!(heights(&mut app), [25], "destroyed");
+        turn(&mut app, DAMAGED);
+        assert_eq!(heights(&mut app), [25], "damaged, its model not built yet");
+        assert!(heights(&mut app).is_empty(), "damaged");
+        turn(&mut app, 0);
+        heights(&mut app);
+        assert_eq!(heights(&mut app), [50], "intact again");
+    }
+
     /// A ship that sails elsewhere leaves a settled unit's projection as it is; once it is under the
     /// unit, the blob is projected again.
     #[test]
@@ -1416,7 +1456,7 @@ mod tests {
             };
             let (mut app, unit) = blob_scene();
             app.init_resource::<crate::names::NameCache>()
-                .init_resource::<crate::entities::MapLinkQueue>()
+                .init_resource::<crate::entities::MapLinks>()
                 .add_observer(crate::entities::queue_map_link_order)
                 .add_systems(Update, crate::entities::stamp_arrivals.before(sync_shadows));
             if let Some(flags) = before {

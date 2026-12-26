@@ -88,15 +88,18 @@ use camera::{model_pivot_height, run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
-pub(crate) use movement_net::heartbeat_now;
+#[cfg(test)]
+pub(crate) use driven::{idle_update, stand_at};
+pub(crate) use movement_net::{heartbeat_now, transport_changed};
 pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
 pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
 pub(crate) use wire_in::{
-    clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
-    mover_activated, mover_outgoing, mover_stored, replay_deferred_control,
+    clear_deferred_control, control_update, flush_for_move, hand_back_control_at_create,
+    in_local_control, mover_activated, mover_outgoing, mover_stored, queue_fall,
+    replay_deferred_control,
 };
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
@@ -111,12 +114,12 @@ use state::{
     TURN_RATE, WALK_RATIO,
 };
 pub(crate) use state::{
-    Player, CAPSULE_HEIGHT, CAPSULE_RADIUS, DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY,
-    GRAVITY, MOUSELOOK_PITCH_CLAMP, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
+    Player, SeatHold, CAPSULE_HEIGHT, CAPSULE_RADIUS, DEFAULT_COLLISION_HEIGHT,
+    FEATHER_TERMINAL_VELOCITY, GRAVITY, MOUSELOOK_PITCH_CLAMP, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
-pub(crate) use swim::{may_swim, swim_enter_depth};
+pub(crate) use swim::{may_swim, swim_enter_depth, SKIPS_SWIM_DECISION};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
 #[cfg(test)]

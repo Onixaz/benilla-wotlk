@@ -92,8 +92,8 @@ pub(crate) use scan::{
 };
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
-    arm_follow, emote_name_match, resolve_interact_unit, AssistRequest, FollowArm, InteractResolve,
-    Match as NameMatch, PlayerLookup, TargetByNameRequest, FOLLOW_TOO_FAR,
+    emote_name_match, follow_gate, resolve_interact_unit, start_follow, AssistRequest, FollowGate,
+    InteractResolve, Match as NameMatch, PlayerLookup, TargetByNameRequest, FOLLOW_TOO_FAR,
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
@@ -492,15 +492,6 @@ impl Plugin for TargetPlugin {
             .add_message::<click::DeselectGuid>()
             .add_message::<click::ArrivalAttack>()
             .add_message::<Interact>()
-            .add_message::<stone::MeetingStoneUse>()
-            // At the end of the target chain, which writes the stone's use, so it leaves on the
-            // click's own frame.
-            .add_systems(
-                Update,
-                stone::drain_meeting_stone_uses
-                    .in_set(TargetUpdate)
-                    .after(ring::update_ring),
-            )
             .add_systems(
                 Startup,
                 (

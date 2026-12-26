@@ -25,6 +25,17 @@ pub(crate) struct AnimSoundEvent {
     /// fire as the event kernel does for every dispatcher. Not the object's origin: 149 of 244
     /// shipped `$DSL` keys sit off it, up to 67.6 yd. `None` uses the object's own transform.
     pub(crate) pos: Option<Vec3>,
+    /// The attached kit effect whose callback fired the key at `entity`; `None` for a model's own.
+    pub(crate) effect: Option<EffectSound>,
+}
+
+/// What an attached kit effect's event callback gives its `$SND` (`0x6f7b00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EffectSound {
+    /// The effect's model root, which holds its one sound handle (`0x6f7c05`).
+    pub(crate) root: Entity,
+    /// The sound follows the target unit (`0x6f7c13` clear).
+    pub(crate) follows: bool,
 }
 
 /// The frame a fired key's world point resolves in: a rigged model composes the key's bone-local
@@ -159,15 +170,15 @@ pub(crate) fn fire_unit_keys(
         &GlobalTransform,
         Option<&benilla_world::rig_anim::RigPose>,
     ),
-    placed: &crate::pass_now::PlacedNow,
+    placed: &benilla_world::rig_anim::KeyPlace,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
     out: &mut impl KeyOut,
 ) {
-    // The keys resolve in this frame's world matrix (`0x7197d0` at `0x71fed0`), set ahead of the
-    // time advance, through the bones the last animate posed.
-    let world = placed.global(entity).unwrap_or(*world);
-    let root = pose.and_then(|p| placed.global(p.joints_root));
+    // The keys resolve in the matrices of the last animate (`0x830dc0` returns at `0x830dd2`), not
+    // in the place this frame's pre-animate set.
+    let world = placed.of(entity).unwrap_or(*world);
+    let root = pose.and_then(|p| placed.frame(p));
     let frame = EventFrame {
         world: &world,
         rig: pose.zip(root.as_ref()),
@@ -309,6 +320,7 @@ pub(crate) fn fire_clip_event(
         data: e.data,
         anim_id: clip.anim_id,
         pos: Some(pos),
+        effect: None,
     });
 }
 

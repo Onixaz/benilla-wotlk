@@ -14,14 +14,14 @@ use crate::{
     Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
 };
 
-use bevy_app::{App, Plugin, PostStartup, PostUpdate};
-use bevy_asset::{AssetEvent, AssetEventSystems, AssetId, Assets};
+use bevy_app::{App, Plugin};
+use bevy_asset::{AssetEvent, AssetId, Assets};
 use bevy_camera::{
     primitives::Frustum,
-    visibility::{self, RenderLayers, VisibleEntities},
-    Camera, Camera2d, Camera3d, CameraMainTextureUsages, CameraOutputMode, CameraUpdateSystems,
-    ClearColor, ClearColorConfig, Exposure, ManualTextureViewHandle, MsaaWriteback,
-    NormalizedRenderTarget, Projection, RenderTarget, RenderTargetInfo, Viewport,
+    visibility::{RenderLayers, VisibleEntities},
+    Camera, Camera2d, Camera3d, CameraMainTextureUsages, CameraOutputMode, ClearColor,
+    ClearColorConfig, Exposure, ManualTextureViewHandle, MsaaWriteback, NormalizedRenderTarget,
+    Projection, RenderTarget, RenderTargetInfo, Viewport,
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
@@ -60,15 +60,7 @@ impl Plugin for CameraPlugin {
             .add_plugins((
                 ExtractResourcePlugin::<ClearColor>::default(),
                 ExtractComponentPlugin::<CameraMainTextureUsages>::default(),
-            ))
-            .add_systems(PostStartup, camera_system.in_set(CameraUpdateSystems))
-            .add_systems(
-                PostUpdate,
-                camera_system
-                    .in_set(CameraUpdateSystems)
-                    .before(AssetEventSystems)
-                    .before(visibility::update_frusta),
-            );
+            ));
         app.world_mut()
             .register_component_hooks::<Camera>()
             .on_add(warn_on_no_render_graph);
@@ -339,26 +331,8 @@ pub fn camera_system(
             .as_ref()
             .map(|viewport| viewport.physical_size);
 
-        // A system that writes `Window.resolution` directly (rather than going through the OS
-        // resize event) emits no `WindowResized` message: the window's own size still moves the
-        // camera's target in the same frame.
-        let window_target_stale = match render_target.normalize(primary_window) {
-            Some(NormalizedRenderTarget::Window(window_ref)) => windows
-                .iter()
-                .find(|(entity, _)| *entity == window_ref.entity())
-                .is_some_and(|(_, window)| {
-                    camera.computed.target_info.as_ref().is_some_and(|info| {
-                        info.physical_size
-                            != UVec2::new(window.physical_width(), window.physical_height())
-                            || info.scale_factor != window.resolution.scale_factor()
-                    })
-                }),
-            _ => false,
-        };
-
         if let Some(normalized_target) = render_target.normalize(primary_window)
-            && (window_target_stale
-                || normalized_target.is_changed(&changed_window_ids, &changed_image_handles)
+            && (normalized_target.is_changed(&changed_window_ids, &changed_image_handles)
                 || camera.is_added()
                 || camera_projection.is_changed()
                 || camera.computed.old_viewport_size != viewport_size

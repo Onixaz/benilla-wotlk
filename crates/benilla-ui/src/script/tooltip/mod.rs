@@ -547,6 +547,35 @@ pub(in crate::script) fn duration_text(
     Some(template.replacen("%d", &n.to_string(), 1))
 }
 
+/// The item builder's time text (`0x61abf0`) in the `%s` of `key`: the largest two units that are
+/// not zero, each rounded down, joined by `TIME_UNIT_DELIMITER`. Seconds take whatever is left, so
+/// a tail under a second reads 0.
+pub(in crate::script) fn two_unit_text(
+    ms: u32,
+    key: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    const UNITS: [(&str, u32); 4] = [
+        ("DAYS_ABBR", 86_400_000),
+        ("HOURS_ABBR", 3_600_000),
+        ("MINUTES_ABBR", 60_000),
+        ("SECONDS_ABBR", 1_000),
+    ];
+    let mut left = ms;
+    let mut units = Vec::new();
+    for (unit, unit_ms) in UNITS {
+        if units.len() < 2 && (left >= unit_ms || (unit_ms == 1_000 && left > 0)) {
+            units.push(crate::strings::fill(
+                &get(unit)?,
+                &[(left / unit_ms).into()],
+            ));
+            left %= unit_ms;
+        }
+    }
+    let time = units.join(&get("TIME_UNIT_DELIMITER").unwrap_or_default());
+    Some(crate::strings::fill(&get(key)?, &[(&time).into()]))
+}
+
 /// [`crate::strings::plural`], the `_P1` pick of `GetText(token, gender, n)`. There is no gender:
 /// the formatter passes a literal 0, which the string lookup reads as nil. With neither key present
 /// the lookup yields "", which the line core drops, so no line either way.

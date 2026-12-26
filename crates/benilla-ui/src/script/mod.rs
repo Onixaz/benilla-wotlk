@@ -204,8 +204,10 @@ mod layout_cache;
 mod level_grant;
 mod lfg;
 pub(crate) mod live;
+mod world_frame_rect;
 pub mod world_loan;
 pub use live::{read_live, write_live, GlobalStrings, GuildCheckLive, LiveState, VerbSend};
+pub use world_frame_rect::WorldFrameRect;
 mod loot;
 mod loot_roll;
 mod lua51;
@@ -486,7 +488,7 @@ pub use party::{
 };
 pub use pet::{
     run_pet_menu, PetActionView, PetBarLive, PetLatch, PetMenuCall, PetMenuOutcome, PetMenuVerb,
-    PetStats, PossessView,
+    PetStats, PossessView, PET_DISMISS_MS,
 };
 pub use pvp::{
     HonorState, InspectArenaTeamWords, InspectHonorData, RankTitle, PLAYER_FLAGS_PVP_TIMER,
@@ -505,7 +507,7 @@ pub(crate) use region::{apply_font_parts, implicit_creation_anchor_lua, store_te
 pub use reputation::{
     FactionEntry, FactionFlag, FactionList, FactionTable, ReputationSend, StaticFactions,
 };
-pub use rune::{RuneEvent, RuneRegen, RuneState, MAX_RUNES, RUNE_KINDS};
+pub use rune::{RuneChange, RuneEvent, RuneRegen, RuneState, MAX_RUNES, RUNE_KINDS};
 pub use session::SessionRequest;
 pub use shapeshift::ShapeshiftFormView;
 pub(crate) use simplehtml::{

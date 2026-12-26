@@ -367,8 +367,6 @@ pub(crate) struct Feedback<'w, 's> {
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
     /// The read call's queue, which runs it with the world once the click returns.
     queue: Commands<'w, 's>,
-    // The stone's refusals need the roster, so they run in `super::stone`.
-    stone_uses: MessageWriter<'w, crate::target::stone::MeetingStoneUse>,
     /// The loot close's dead-unit deselect (`0x5237ae`).
     deselect: MessageWriter<'w, DeselectGuid>,
     /// The melee walk's combat enter, which the selection's drain runs.
@@ -954,8 +952,8 @@ impl Dispatch<'_, '_> {
             if in_reach {
                 debug!("right-click meeting stone: {guid:#x}");
                 self.feedback
-                    .stone_uses
-                    .write(crate::target::stone::MeetingStoneUse { go_guid: guid });
+                    .queue
+                    .queue(move |w: &mut World| super::stone::use_stone(w, guid));
             } else {
                 self.walk_to_object(entity, guid, go_type, walk);
             }
@@ -3001,7 +2999,6 @@ mod tests {
         world.init_resource::<crate::ui_mail::MailOpen>();
         world.init_non_send_resource::<crate::ui_guild_bank::GuildBankState>();
         world.init_resource::<crate::ui_item_text::ItemText>();
-        world.init_resource::<Messages<crate::target::stone::MeetingStoneUse>>();
         world.init_resource::<crate::player::Approach>();
         world.init_resource::<crate::player::FollowState>();
         world.init_resource::<Time>();
@@ -3120,49 +3117,102 @@ mod tests {
         }
     }
 
-    /// A meeting stone's use slot reads the roster: the click hands the stone to it and sends
-    /// nothing itself.
+    /// A meeting stone's use runs inside the click (`0x712270`): its refusal shows and sends
+    /// nothing, and a pass sends the shared use.
     #[test]
-    fn a_right_click_on_a_meeting_stone_hands_it_to_the_stone_use() {
-        const STONE: u64 = 0x5701;
-        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
-        let (mut world, _boar) = right_click_world();
-        world.insert_resource(NetCommands(tx));
-        let stone = world
-            .spawn((Guid(STONE), store(&[(GO_TYPE_FIELD, 23 << 8)])))
-            .id();
-        *world.resource_mut::<PressPick>() = PressPick {
-            object: HoveredObject {
-                target: Some(stone),
-                guid: Some(STONE),
-                distance: 5.0,
-            },
-            cursor: WorldCursor {
-                kind: cursor_mode::CursorKind::Interact,
-                unable: false,
-            },
-            ..PressPick::default()
-        };
-        world
-            .resource_mut::<Messages<WorldRightClick>>()
-            .write(WorldRightClick);
-        world.run_system_once(act_on_right_click).unwrap();
+    fn a_right_click_on_a_meeting_stone_runs_its_use_in_the_click() {
+        use benilla_protocol::field::FIELD_UNIT_LEVEL;
+        const STONE: u64 = 0xF110_0000_2700_5701;
+        const MATE: u64 = 0xa11e;
+        for grouped in [false, true] {
+            let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+            let (mut world, boar) = right_click_world();
+            world.insert_resource(NetCommands(tx));
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            world.entity_mut(me).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (FIELD_UNIT_LEVEL, 40),
+            ]));
+            world
+                .entity_mut(boar)
+                .insert((Guid(MATE), store(&[(FIELD_UNIT_LEVEL, 40)])));
+            *world.resource_mut::<Selection>() = Selection {
+                target: Some(boar),
+                guid: Some(MATE),
+                ..Selection::default()
+            };
+            let entry = benilla_protocol::guid::entry(STONE).unwrap();
+            let mut data = [0; 24];
+            (data[0], data[1]) = (15, 60);
+            world
+                .resource_mut::<crate::go_templates::GameObjectTemplates>()
+                .insert(entry, 23, 0, "Meeting Stone".into(), &data);
+            if grouped {
+                world.insert_resource(crate::ui_party::GroupState {
+                    in_group: true,
+                    members: vec![benilla_protocol::messages::GroupMemberEntry {
+                        name: "Mate".into(),
+                        guid: MATE,
+                        status: 1,
+                        flags: 0,
+                        roles: 0,
+                    }],
+                    ..Default::default()
+                });
+            }
+            let stone = world
+                .spawn((Guid(STONE), store(&[(GO_TYPE_FIELD, 23 << 8)])))
+                .id();
+            *world.resource_mut::<PressPick>() = PressPick {
+                object: HoveredObject {
+                    target: Some(stone),
+                    guid: Some(STONE),
+                    distance: 5.0,
+                },
+                cursor: WorldCursor {
+                    kind: cursor_mode::CursorKind::Interact,
+                    unable: false,
+                },
+                ..PressPick::default()
+            };
+            world
+                .resource_mut::<Messages<WorldRightClick>>()
+                .write(WorldRightClick);
+            world.run_system_once(act_on_right_click).unwrap();
 
-        let uses: Vec<_> = world
-            .resource::<Messages<crate::target::stone::MeetingStoneUse>>()
-            .iter_current_update_messages()
-            .copied()
-            .collect();
-        assert_eq!(
-            uses,
-            vec![crate::target::stone::MeetingStoneUse { go_guid: STONE }],
-            "the stone must reach its use"
-        );
-        assert!(
-            !rx.try_iter()
-                .any(|c| matches!(c, ClientCommand::GameObjUse { .. })),
-            "the use sends after its refusals, not the click"
-        );
+            let lines: Vec<&str> = crate::ui_action::take_lines_in_turn()
+                .iter()
+                .map(|e| e.key)
+                .collect();
+            let used = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::GameObjUse { guid } if guid == STONE));
+            assert_eq!(used, grouped, "{lines:?}");
+            let refusal: &[&str] = if grouped {
+                &[]
+            } else {
+                &["ERR_MEETING_STONE_NEED_PARTY"]
+            };
+            assert_eq!(lines, refusal);
+        }
+    }
+
+    /// An arrival's refusal shows inside the arrival's step, before any later system.
+    #[test]
+    fn an_arrivals_refusal_shows_inside_its_step() {
+        let mut rig =
+            crate::script_calls::raise_step_tests::RaiseRig::new(&["UI_ERROR_MESSAGE"], "(...)");
+        rig.lua("ERR_USE_TOO_FAR = 'too far'");
+        let world = rig.world();
+        spawn_chest(world, Vec3::new(0.0, 0.0, -50.0));
+        let mut approach = world.resource_mut::<crate::player::Approach>();
+        approach.enabled = false;
+        approach.arrived = Some((crate::player::ApproachVerb::Use, CHEST));
+        assert_eq!(rig.frame(act_on_arrival), ["UI_ERROR_MESSAGE too far 1"]);
     }
 
     #[test]
@@ -3692,11 +3742,6 @@ mod tests {
             .resource_mut::<Messages<WorldRightClick>>()
             .write(WorldRightClick);
         world.run_system_once(act_on_right_click).unwrap();
-        assert!(world
-            .resource::<Messages<crate::target::stone::MeetingStoneUse>>()
-            .iter_current_update_messages()
-            .next()
-            .is_none());
         assert!(rx.try_iter().next().is_none());
         let keys: Vec<&str> = crate::ui_action::take_lines_in_turn()
             .iter()

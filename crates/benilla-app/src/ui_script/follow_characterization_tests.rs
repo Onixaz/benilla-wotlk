@@ -11,6 +11,7 @@ use super::characterization_tests::{pin, Rig, OBJECT_TYPE_PLAYER};
 
 const NEAR: u64 = 0x21;
 const FAR: u64 = 0x22;
+const OTHER: u64 = 0x23;
 
 /// A player in view at `position`.
 fn player(guid: u64, position: [f32; 3]) -> SessionEvent {
@@ -52,15 +53,17 @@ fn name_answer(guid: u64, name: &str) -> SessionEvent {
     }
 }
 
-/// `NEAR` 5 yards off and `FAR` 50, both named.
+/// `NEAR` and `OTHER` 5 yards off and `FAR` 50, all named.
 fn followable() -> Option<Rig> {
     let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)])?;
     rig.packets(
         vec![
             name_answer(NEAR, "Galas"),
             name_answer(FAR, "Erdrin"),
+            name_answer(OTHER, "Borin"),
             player(NEAR, [-8945.0, -132.5, 83.5]),
             player(FAR, [-8900.0, -132.5, 83.5]),
+            player(OTHER, [-8945.0, -130.5, 83.5]),
         ],
         2,
     );
@@ -143,6 +146,104 @@ fn a_followee_gone_ends_the_follow_at_the_tick() {
     assert_eq!(
         pin(&seen, &["AUTOFOLLOW_END", "AUTOFOLLOW_BEGIN"], &[]),
         ["AUTOFOLLOW_END"]
+    );
+}
+
+/// A follow a listener arms while one ends goes with it: the tracking clear (`0x7272c0`) raises
+/// `AUTOFOLLOW_END` with the follow still armed (`0x727306`), so the arm inside it ends that one too
+/// (`0x727439`), and the clear then idles the cell (`0x7273c7`-`0x7273e5`).
+#[test]
+fn a_follow_armed_while_one_ends_goes_with_it() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    call(
+        &mut rig,
+        "FollowUnit('Galas') \
+         local f, again = CreateFrame('Frame'), true \
+         f:RegisterEvent('AUTOFOLLOW_END') \
+         f:SetScript('OnEvent', function() if again then again = false FollowUnit('Galas') end end)",
+    );
+    let world = rig.app.world_mut();
+    super::live::with_live_world(world, |s| s.run("LOG = {}"))
+        .expect("a VM")
+        .expect("the log clears");
+    crate::player::mover_sync::end_auto_move(world);
+    assert_eq!(
+        world.resource::<crate::player::FollowState>().guid,
+        None,
+        "nothing is followed after the clear"
+    );
+    let log =
+        super::live::with_live_world(world, |s| s.eval::<String>("return table.concat(LOG, ',')"))
+            .expect("a VM")
+            .expect("the log");
+    assert_eq!(
+        log,
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas"
+    );
+}
+
+/// Follow `Galas`, with a listener that follows him once more inside the next `AUTOFOLLOW_END`.
+fn follow_with_a_refollowing_listener(rig: &mut Rig) {
+    call(
+        rig,
+        "FollowUnit('Galas') \
+         local f, again = CreateFrame('Frame'), true \
+         f:RegisterEvent('AUTOFOLLOW_END') \
+         f:SetScript('OnEvent', function() if again then again = false FollowUnit('Galas') end end)",
+    );
+}
+
+/// An arm's cancel (`0x727400`) signals with the old follow still armed (`0x727439`) and clears the
+/// cell (`0x727448`-`0x727466`) before the arm writes it: a follow a listener arms inside the
+/// `AUTOFOLLOW_END` gives way to the one the call asked for.
+#[test]
+fn a_follow_armed_in_an_arms_cancel_gives_way_to_the_arm() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    follow_with_a_refollowing_listener(&mut rig);
+    assert_eq!(
+        call(&mut rig, "FollowUnit('Borin')"),
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas,AUTOFOLLOW_BEGIN:Borin"
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::player::FollowState>()
+            .guid,
+        Some(OTHER)
+    );
+}
+
+/// The same for a click-to-move walk, whose arm is the same one (`0x727400`).
+#[test]
+fn a_follow_armed_in_a_walks_cancel_gives_way_to_the_walk() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    follow_with_a_refollowing_listener(&mut rig);
+    let world = rig.app.world_mut();
+    super::live::with_live_world(world, |s| s.run("LOG = {}"))
+        .expect("a VM")
+        .expect("the log clears");
+    world.resource_mut::<crate::player::Approach>().enabled = true;
+    let armed = world
+        .run_system_cached(|mut auto: crate::player::AutoMove| {
+            auto.walk_to_ground(bevy::prelude::Vec3::ZERO)
+        })
+        .expect("the arm runs");
+    assert!(armed);
+    assert_eq!(world.resource::<crate::player::FollowState>().guid, None);
+    assert!(world.resource::<crate::player::Approach>().active());
+    let log =
+        super::live::with_live_world(world, |s| s.eval::<String>("return table.concat(LOG, ',')"))
+            .expect("a VM")
+            .expect("the log");
+    assert_eq!(
+        log,
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas"
     );
 }
 

@@ -46,7 +46,7 @@ const ON_CAST: u32 = 0x800_0000;
 pub(super) const UNIT_FLAG_STUNNED: u32 = 0x40000;
 /// A seat that lets its rider turn: without it, a seated mover's vehicle prevents turning
 /// (`0x74b900`).
-const SEAT_ALLOWS_TURNING: u32 = 0x400;
+pub(super) const SEAT_ALLOWS_TURNING: u32 = 0x400;
 
 /// The preview's modes, each lingering by its own column.
 const MODE_ALWAYS: u8 = 0;
@@ -110,6 +110,7 @@ const PARK_GRACE_S: f32 = 0.25;
 
 /// An impact model's root, which only the preview moves.
 #[derive(Component)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(super) struct PreviewMarker;
 
 /// One impact model: its effect root and its asset, for the bounding radius.

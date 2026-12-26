@@ -431,6 +431,7 @@ mod tests {
                 data: 0,
                 anim_id: 0,
                 pos: Some(foot),
+                effect: None,
             });
             self.world.run_system_once(spray_footsteps).unwrap();
             self.world
@@ -552,6 +553,7 @@ mod tests {
                 data: 0,
                 anim_id: 0,
                 pos: Some(Vec3::ZERO),
+                effect: None,
             });
         };
         // A frame's keys before the systems and after them, and the bursts it gives.

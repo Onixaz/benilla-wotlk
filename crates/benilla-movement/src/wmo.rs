@@ -25,8 +25,9 @@ const DEG_TO_RAD: f32 = f32::from_bits(0x3c8e_fa35);
 const PI: f32 = f32::from_bits(0x4049_0fdb);
 /// `0.5` (`0x9e2ec4`).
 const HALF: f32 = 0.5;
-/// A def flag: the placement answers no query (`def+0xc`).
-const DEF_HIDDEN: u32 = 0x100;
+/// A def flag: not solid, so the def answers no query (`def+0xc`, set by `0x7801a0`). It is another
+/// flag than hidden ([`crate::floor::DEF_UNDRAWN`]).
+pub const DEF_NOT_SOLID: u32 = 0x100;
 /// A def flag: the root is read and the groups are linked (`0x7b5d00`).
 const DEF_PREPARED: u32 = 0x80;
 /// A group flag (`group+0x30`, the MOGP flags) whose group the face query skips.
@@ -319,7 +320,7 @@ pub fn map_object_facets(
         }
     }
     for def in defs {
-        if def.flags & DEF_HIDDEN != 0 {
+        if def.flags & DEF_NOT_SOLID != 0 {
             continue;
         }
         let Some(model) = &def.model else { continue };

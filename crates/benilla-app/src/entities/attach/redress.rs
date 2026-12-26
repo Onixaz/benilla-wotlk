@@ -259,6 +259,7 @@ pub(in crate::entities) fn redress_player_looks(
             None => std::collections::HashMap::new(),
         };
         let dress = PartDress {
+            rooms: None,
             unit: entity,
             kind: benilla_world::model_render::ModelKind::Creature,
             char_mats: &char_mats,

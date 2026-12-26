@@ -659,6 +659,36 @@ means and records the difference here.
 - **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
   written. The clear and a held action's drop run as in 12340.
 
+### World pick: a world frame collapsed or turned round
+
+- **12340:** The pick's ray (`0x4f6450`) maps the point into the world frame's rect by dividing by
+  its width and its height, untested (`0x4f646e`, `0x4f6485`), and refuses a result under 0 or over
+  1 (`0x4f6490`, `0x4f649d`, `0x4f64ac`, `0x4f64b9`). With no width or no height, a point on the
+  collapsed edge gives 0/0, which fails none of the four, so the ray is built from a value that is
+  no number. With the right side left of the left one, or the top under the bottom, both
+  differences are negative, so a point between the sides passes and picks through a mirrored view.
+  Neither rect draws a world (`0x4f8f0d`, `0x4f8f1e`).
+- **benilla:** casts no ray through a rect that draws no world.
+
+### Chat bubble: a speaker behind the camera
+
+- **12340:** The bubble's render (`0x56c340`) zeroes its point (`0x56c383`-`0x56c389`), has the
+  speaker's place projected (`0x56c3be`) and seats the bubble unless the word of side flags is zero
+  (`0x56c3c3`). It never sets that word, and the projection returns without writing it for a place
+  behind the camera (`0x4f6db8`). What the stack held then decides: zero leaves the bubble where it
+  was, anything else seats it on the world frame's bottom left corner (`0x56c4bb`).
+- **benilla:** leaves the bubble where it was.
+
+### World text: a world frame with no height
+
+- **12340:** The world's lens takes its aspect as the world frame's width over its height, untested
+  (`0x607d12`), so no height makes it infinite, and the projection built from it scales every place
+  to the middle across (`0x6bf44f`-`0x6bf45c`). The world's floating numbers ask only whether the
+  frame has a rect (`0x7e71c8`, `0x7e71cf`) and whether the place is off its left or right side
+  (`0x7e7208`, `0x7e7210`), so with no world drawn (`0x4f8f1e`) each still shows, all of them in one
+  column down the rect's middle.
+- **benilla:** drops a number whose rect draws no world, as one off its sides.
+
 ### Scene cull: a moved building past the last bucket
 
 - **12340:** Outdoors the render puts each moved building's exterior groups into the distance buckets
@@ -666,3 +696,35 @@ means and records the difference here.
   loop (`0x792d0c`) where it means to skip that group, so every moved group after it on the list
   joins no bucket that frame and goes undrawn, however near.
 - **benilla:** leaves out that one group and buckets the rest.
+
+### Vehicle seats: a status relayed while a unit's move waits for its vehicle
+
+- **12340:** While a unit off a path waits with its monster move for its vehicle's seat animation
+  (`0x748073`), a movement status relayed for that unit is not taken. The status update returns at once
+  (`0x6eb75f`-`0x6eb768`), before it writes the skew its callers pass it a slot for, and they queue
+  the status for the receipt time plus that slot (`0x6ed9a8`, `0x6eda3d`-`0x6eda4f`; the same at
+  `0x6ed95a`-`0x6ed97c` and `0x6edb11`-`0x6edb1c`). The slot still holds the pointer to the status,
+  so the status waits for a stack address read as milliseconds. Until then nothing runs it but a
+  flush of the queue, by the unit's next monster move, which first stands the unit where the status
+  has it.
+- **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.
+
+### A flushed status naming a transport not held: a place on the old one read as the world's
+
+- **12340:** A status, any but a teleport, that names a transport with no object takes its unit off
+  the one it has (`0x6ea378`), fails there (`0x6ea415`) and is not written (`0x6ea9d0`). Nothing
+  turns the unit's place back into the world, so until its next status it stands at its old
+  transport's local place as if that were a world one, near the map's origin.
+- **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
+  a monster move.
+
+### Scene cull: the invisible stalker in a building
+
+- **12340:** The object prepare resets each model's draw byte every frame (`0x792ecc`), but the
+  invisible stalker with no model hung on it leaves for the left-out list before that
+  (`0x792e7d`). In a building the room walk still reads the byte (`0x7932c4`), finds the 2 it was
+  made with (`0x7a0bfc`), draws the stalker once and sets the byte to 0 (`0x793362`). It then stays 0:
+  the walk passes the stalker over, and the query that asks whether an object was drawn this frame
+  (`0x77f0b0`), which the tab target, the nameplates and the chat bubbles ask, says yes for as long
+  as it lives.
+- **benilla:** neither draws it nor counts it as drawn, indoors as outdoors.

@@ -1424,6 +1424,10 @@ pub(super) fn writer_loop(
                         time,
                     } => w.send_movement(
                         kind.opcode(),
+                        match kind {
+                            super::MoveKind::ChangeSeats { vehicle, seat } => Some((vehicle, seat)),
+                            _ => None,
+                        },
                         flags,
                         flags2,
                         pos,
@@ -1506,22 +1510,6 @@ pub(super) fn writer_loop(
                         super::VehicleCommand::ByGuid { opcode, guid } => {
                             w.vehicle_guid(opcode, guid)
                         }
-                        super::VehicleCommand::Controlled {
-                            mover,
-                            flags,
-                            flags2,
-                            pos,
-                            pitch,
-                            orientation,
-                            seat,
-                        } => w.controlled_vehicle(
-                            mover,
-                            flags,
-                            flags2,
-                            (pos, orientation),
-                            pitch,
-                            seat,
-                        ),
                         super::VehicleCommand::ProjectileHit {
                             caster,
                             spell,
@@ -1538,6 +1526,8 @@ pub(super) fn writer_loop(
                         orientation,
                         pitch,
                         fall_time,
+                        jump,
+                        transport,
                     } => w.move_not_active_mover(
                         guid,
                         flags,
@@ -1546,6 +1536,8 @@ pub(super) fn writer_loop(
                         orientation,
                         pitch,
                         fall_time,
+                        jump,
+                        transport,
                     ),
                     ClientCommand::FarSight { engage } => w.far_sight(engage),
                     ClientCommand::ZoneReport { zone_id } => w.zone_update(zone_id),

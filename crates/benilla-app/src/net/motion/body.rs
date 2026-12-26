@@ -96,6 +96,14 @@ impl UnitBody {
         body
     }
 
+    /// Stands the body at `pos`, faced `yaw`, as its unit leaves its transport (`0x98c730`); where
+    /// the move then puts it is drawn, not taken back.
+    pub(in crate::net) fn off_transport(&mut self, pos: Vec3, yaw: f32) {
+        self.relocate(pos);
+        self.block.set_facing(yaw, 0.0);
+        self.wrote = None;
+    }
+
     /// Puts the body where something other than the move put it; the anchors move with it.
     fn relocate(&mut self, pos: Vec3) {
         let [x, y, z] = bevy_to_wow(pos);

@@ -388,7 +388,7 @@ fn build_markers(
             }
         }
         // `RigFrame`: the host root is a rig inside the unit's anchor subtree, so re-seating the
-        // overhead anchor must re-finalize the marker rig the same frame (`finalize_rig_worlds`).
+        // overhead anchor must pose the marker rig again the same frame.
         if let Some(h) = host {
             commands
                 .entity(h.root)
@@ -496,16 +496,17 @@ fn show_markers(
 /// Bakes each new seat's `1/L` once, as the reference does at attach, skipped at exactly 1.0 (the
 /// reference's identity guard).
 ///
-/// Deviation: we wait for propagation to settle the joint matrix, so the marker is always constant
-/// size. The reference reads the parent's `model+0xbc` as it stands at attach, and a parent still
-/// at its constructor identity (a body still streaming, or a mount model pending) leaves the marker
+/// Deviation: we wait for the joint to be placed, so the marker is always constant size. The
+/// reference reads the parent's `model+0xbc` as it stands at attach, and a parent still at its
+/// constructor identity (a body still streaming, or a mount model pending) leaves the marker
 /// unscaled and proportional to the NPC for good. We keep the settled read because it is
 /// deterministic and is what the reference shows over a placed NPC.
 fn bake_seat_scale(
-    mut seats: Query<(&mut MarkerSeat, &ChildOf, &mut Transform)>,
+    mut commands: Commands,
+    mut seats: Query<(Entity, &mut MarkerSeat, &ChildOf, &Transform)>,
     joints: Query<&GlobalTransform, Without<MarkerSeat>>,
 ) {
-    for (mut seat, parent, mut tf) in &mut seats {
+    for (entity, mut seat, parent, tf) in &mut seats {
         if seat.scaled {
             continue;
         }
@@ -514,18 +515,20 @@ fn bake_seat_scale(
         };
         let l = joint.affine().matrix3.x_axis.length();
         if l <= 0.0 {
-            continue; // not propagated yet: retry next frame
+            continue; // not placed yet: retry next frame
         }
         #[allow(clippy::float_cmp)] // the reference's exact identity guard (fcomp 1.0)
         if l != 1.0 {
-            tf.scale = Vec3::splat(1.0 / l);
+            commands
+                .entity(entity)
+                .insert(tf.with_scale(Vec3::splat(1.0 / l)));
         }
         seat.scaled = true;
     }
 }
 
-/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation, in
-/// the world update ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
+/// Re-seats every card from its seat's world placement. Runs in PostUpdate after the animate,
+/// ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
 /// rides the same frame's seat.
 fn re_seat_cards(
     seats: Query<&GlobalTransform, With<MarkerSeat>>,
@@ -584,6 +587,7 @@ impl Plugin for QuestMarkersPlugin {
             re_seat_cards
                 .in_set(crate::game_loop::PostPaint::Scene)
                 .after(bevy::transform::TransformSystems::Propagate)
+                .before(benilla_world::model_render::ModelVisSet)
                 .before(benilla_world::schedule::SceneStep::Pose),
         );
     }
