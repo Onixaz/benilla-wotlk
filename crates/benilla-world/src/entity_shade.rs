@@ -70,7 +70,10 @@ pub struct GroundShade {
     /// A shadow-map mode past 1 is set: the reference skips the MCSH query and commits the lit
     /// intensity (`0x7a1e32`), the maps shading the body instead.
     maps_lit: bool,
-    /// The ramped ambient word (0..1 per channel), the bake fold's input; the classifier seeds it.
+    /// The ambient word is the sky's, read where it is needed: from the node's making (`0x781c17`)
+    /// until a room takes it, and again once a ramp back to the sky's has landed (`0x7a1f91`).
+    follows_sky: bool,
+    /// The ramped ambient word (0..1 per channel), unread while the node follows the sky's.
     pub(crate) ambient: Vec3,
     pub(crate) ambient_target: Vec3,
     /// The last target `WOW_INTERIOR_LOG` printed; starts off-scale so the first one prints.
@@ -90,6 +93,7 @@ impl Default for GroundShade {
             indoor: false,
             on_wmo: false,
             maps_lit: false,
+            follows_sky: true,
             ambient: Vec3::ZERO,
             ambient_target: Vec3::ZERO,
             logged_target: -1.0,
@@ -127,11 +131,28 @@ impl GroundShade {
         }
     }
 
-    /// Seed the ambient chase on entering the footprint bake, from the scene ambient toward the
-    /// floor's cap-96 word, as the reference's node carries `[+0x9c]` across the leg flip.
-    pub(crate) fn seed_ambient(&mut self, from: Vec3, target: Vec3) {
-        self.ambient = from;
-        self.ambient_target = target;
+    /// In a room the ambient goes toward the floor's, from the sky's or from where the last ramp
+    /// left it: the node carries the word across a change of room or class (`0x7a1bc0`).
+    pub(crate) fn ambient_to_floor(&mut self, sky: Vec3, floor: Vec3) {
+        if self.follows_sky {
+            self.follows_sky = false;
+            self.ambient = sky;
+        }
+        self.ambient_target = floor;
+    }
+
+    /// Outdoors the ambient goes back to the sky's at the same rate, and follows it from the step
+    /// after the one that lands (`0x7a1f91`-`0x7a1fa8`). `was_outside`: the target so far was the
+    /// sky's too. Returns whether the node still holds an ambient of its own.
+    pub(crate) fn ambient_to_sky(&mut self, sky: Vec3, was_outside: bool) -> bool {
+        let landed = was_outside && self.ambient == self.ambient_target;
+        if self.follows_sky || landed || self.ambient == sky {
+            self.follows_sky = true;
+            self.ambient_target = self.ambient;
+            return false;
+        }
+        self.ambient_target = sky;
+        true
     }
 }
 

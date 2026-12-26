@@ -163,7 +163,7 @@ fn frame(app: &mut App, dt: Duration) {
 /// The words a body's probe, emitters and trail hold, which must be one set.
 fn held(app: &App, body: Entity) -> NodeWords {
     let world = app.world();
-    let slot = world.get::<PropProbeSlot>(body).expect("in the room").0;
+    let slot = world.get::<PropProbeSlot>(body).expect("lit from a slot").0;
     let folded = world.get::<BakeState>(body).unwrap().folded;
     assert_eq!(
         world.resource::<PropProbes>().rows_of(slot),
@@ -201,6 +201,7 @@ fn assert_words(got: NodeWords, want: NodeWords, what: &str) {
     assert_eq!(got.ambient, want.ambient, "{what}: the ambient");
     assert_eq!(got.diffuse, want.diffuse, "{what}: the diffuse");
     assert_eq!(got.to_light, want.to_light, "{what}: the axis");
+    assert_eq!(got.outside, want.outside, "{what}: in or out");
 }
 
 /// 12340 ramps a node from the outdoors to the floor's light and draws with the word each step
@@ -339,33 +340,203 @@ fn a_still_body_follows_what_changes_around_it() {
     }
 }
 
-/// Out of the room a body's parts and emitters leave the probe for the outdoor light, and back in it
-/// ramps to the floor's again.
-#[test]
-fn a_body_that_leaves_and_comes_back_ends_on_the_floors_light() {
-    let mut app = world_with_room(None);
-    let (body, part) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
-    let go = |app: &mut App, at| {
-        *app.world_mut().get_mut::<GlobalTransform>(body).unwrap() =
-            GlobalTransform::from_translation(at);
-        frame(app, LONG);
-    };
-    frame(&mut app, LONG);
-    let baked = |app: &App| app.world().get::<InteriorLit>(part).unwrap().is_bake();
-    assert!(baked(&app));
+fn go(app: &mut App, body: Entity, at: Vec3, dt: Duration) {
+    *app.world_mut().get_mut::<GlobalTransform>(body).unwrap() =
+        GlobalTransform::from_translation(at);
+    frame(app, dt);
+}
 
-    go(&mut app, OUTSIDE);
-    assert!(!baked(&app), "the outdoor law");
+/// The sky's own light on a body, from a slot, its ramps over.
+fn sky(app: &App, unit: bool) -> NodeWords {
+    let out = Outdoors::of(app.world().resource::<WowLighting>());
+    let factor = app.world().resource::<CharacterAmbient>().factor;
+    NodeWords {
+        outside: true,
+        ..NodeWords::of(
+            out.ambient,
+            1.0,
+            out.diffuse,
+            -out.sun_dir,
+            unit.then_some(factor),
+        )
+    }
+}
+
+/// The room's group in its asset, changed under what stands in it.
+fn change_room(app: &mut App, change: impl Fn(&mut WmoModel)) {
+    let mut wmos = app.world_mut().resource_mut::<Assets<WmoModel>>();
+    let id = wmos.ids().next().unwrap();
+    change(wmos.get_mut(id).unwrap());
+    app.world_mut().resource_mut::<WmoResidency>().update([id]);
+}
+
+/// Nothing of a body is lit from the probe table.
+fn assert_on_the_scenes_light(app: &App, body: Entity, part: Entity, what: &str) {
     let world = app.world();
-    assert!(world.get::<PropProbeSlot>(body).is_none());
-    assert!(world.get::<BakeState>(body).is_none());
-    assert!(world.get::<ParticleLight>(body).is_none());
-    assert!(world.get::<NodeAmbient>(body).is_none());
-    assert_eq!(world.resource::<PropProbes>().occupancy().0, 0);
+    assert!(!world.get::<InteriorLit>(part).unwrap().is_bake(), "{what}");
+    assert!(world.get::<PropProbeSlot>(body).is_none(), "{what}");
+    assert!(world.get::<BakeState>(body).is_none(), "{what}");
+    assert!(world.get::<ParticleLight>(body).is_none(), "{what}");
+    assert!(world.get::<NodeAmbient>(body).is_none(), "{what}");
+    assert_eq!(world.resource::<PropProbes>().occupancy().0, 0, "{what}");
+}
 
-    go(&mut app, Vec3::ZERO);
-    assert!(baked(&app));
-    assert_words(held(&app, body), landed(&app, None, true), "back in");
+/// Out of a room the ambient goes back to the sky's at the rate it came (`0x7a1e90`), while the sun
+/// and its direction, the fog and the shadow maps are the outdoors' from the first frame
+/// (`0x7c178b`). The frame after it lands the body is on the scene's light, though it stands still
+/// or is out of view.
+#[test]
+fn a_body_out_of_a_room_ramps_back_to_the_sky() {
+    for (unit, parked) in [(false, false), (true, false), (true, true)] {
+        let what = format!("unit {unit}, parked {parked}");
+        let mut app = world_with_room(None);
+        app.world_mut()
+            .query::<&mut WmoPortalInstance>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .interior_fog[0] = true;
+        let (body, part) = body(&mut app, unit, GroundShade::default(), Vec3::ZERO);
+        let fogged = |app: &App| {
+            app.world().get::<MeshTag>(part).unwrap().0 & crate::mesh_tag::INTERIOR_FOG_BIT != 0
+        };
+        let standing = |app: &App| app.world().get::<InteriorAnchor>(body).unwrap().standing();
+        frame(&mut app, LONG);
+        let inside = held(&app, body);
+        assert!(
+            fogged(&app) && standing(&app) == Standing::Indoors,
+            "{what}"
+        );
+        assert_eq!(inside.rows()[0].w, 0.0, "{what}");
+
+        go(&mut app, body, OUTSIDE, SHORT);
+        let first = held(&app, body);
+        let end = sky(&app, unit);
+        assert_near(first.ambient[0], inside.ambient[0] - bytes(8), &what);
+        assert_near(first.ambient[1], inside.ambient[1] + bytes(8), &what);
+        assert_eq!(first.diffuse, end.diffuse, "{what}: the sun");
+        assert_eq!(first.to_light, end.to_light, "{what}: its direction");
+        assert_eq!(first.rows()[0].w, 1.0, "{what}: the mark for the shader");
+        assert!(!fogged(&app), "{what}: the fog");
+        assert_eq!(standing(&app), Standing::Outdoors, "{what}");
+        assert!(app.world().get::<InteriorLit>(part).unwrap().is_bake());
+
+        // The clock moves on the way: the sun at once, the ambient's end with it.
+        let mut out = app.world_mut().resource_mut::<WowLighting>();
+        out.ambient = [0.1, 0.8, 0.1];
+        out.diffuse = [0.9, 0.5, 0.3];
+        if parked {
+            app.world_mut().entity_mut(body).insert((
+                crate::rig_anim::AnimParked,
+                crate::scene_list::SceneKept(false),
+            ));
+        }
+        frame(&mut app, SHORT);
+        assert_eq!(held(&app, body).diffuse, [0.9, 0.5, 0.3], "{what}");
+        frame(&mut app, LONG);
+        assert_words(held(&app, body), sky(&app, unit), &what);
+        // It landed, wherever the clock has the sky by the next frame.
+        app.world_mut().resource_mut::<WowLighting>().ambient = [0.2, 0.7, 0.2];
+        frame(&mut app, SHORT);
+        assert_on_the_scenes_light(&app, body, part, &what);
+
+        app.world_mut()
+            .entity_mut(body)
+            .remove::<crate::rig_anim::AnimParked>();
+        go(&mut app, body, Vec3::ZERO, SHORT);
+        let [r, ..] = held(&app, body).ambient;
+        assert_near(r, 0.2 + bytes(8), "back in, from the sky's");
+        frame(&mut app, LONG);
+        assert_words(held(&app, body), landed(&app, None, unit), "back in");
+    }
+}
+
+/// A node carries its ambient over a doorstep both ways, so a body in and out again before a ramp
+/// lands goes on from where it was.
+#[test]
+fn a_body_back_in_before_the_ramp_lands_goes_on_from_there() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, false, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, LONG);
+    let [inside, ..] = held(&app, body).ambient;
+    for (at, gone) in [
+        (OUTSIDE, 8),
+        (OUTSIDE + Vec3::X, 16),
+        (Vec3::ZERO, 8),
+        (OUTSIDE, 16),
+    ] {
+        go(&mut app, body, at, SHORT);
+        let [now, ..] = held(&app, body).ambient;
+        assert_near(now, inside - bytes(gone), "on the way");
+    }
+}
+
+/// Onto another floor the ambient goes from where it is to the new floor's, and the diffuse is the new
+/// floor's at once (`0x7a0e4e`).
+#[test]
+fn a_body_onto_another_floor_ramps_from_the_last_ones_light() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, LONG);
+    let [last, ..] = held(&app, body).ambient;
+    change_room(&mut app, |room| {
+        let floor = room.group_footprints[0].as_mut().unwrap();
+        floor.mocv = vec![[30, 30, 30, 0]; 4];
+    });
+    let dark = floor_light(
+        [60; 3],
+        0,
+        &Outdoors::of(app.world().resource::<WowLighting>()),
+    );
+    frame(&mut app, SHORT);
+    let now = held(&app, body);
+    assert_near(now.ambient[0], last - bytes(8), "a step");
+    assert_eq!(now.diffuse, dark.diffuse.to_array(), "at once");
+    frame(&mut app, LONG);
+    assert_eq!(held(&app, body).ambient, dark.ambient.to_array());
+}
+
+/// The intensity is a word of its own: out into a terrain shadow the sun dims at its own rate.
+#[test]
+fn a_body_out_into_a_shadow_dims_as_its_ambient_ramps() {
+    let mut app = world_with_room(None);
+    shade_outside(&mut app);
+    let (body, _) = body(&mut app, false, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, LONG);
+    go(&mut app, body, OUTSIDE, SHORT);
+    assert_near(
+        held(&app, body).diffuse[0],
+        0.8 * (1.0 - 3.3333 * 0.016),
+        "the sun",
+    );
+}
+
+/// A floor of the outdoor class, a porch or a street, is outdoors to a node (`0x7c162b`).
+#[test]
+fn a_body_onto_an_outdoor_floor_ramps_to_the_sky_too() {
+    for flags in [0x8, 0x40] {
+        let mut app = world_with_room(None);
+        let (body, part) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+        frame(&mut app, LONG);
+        let [inside, ..] = held(&app, body).ambient;
+        change_room(&mut app, |room| room.group_nav[0].flags = flags);
+        frame(&mut app, SHORT);
+        assert_near(held(&app, body).ambient[0], inside - bytes(8), "a step");
+        frame(&mut app, LONG);
+        frame(&mut app, SHORT);
+        assert_on_the_scenes_light(&app, body, part, &format!("group flags {flags:#x}"));
+    }
+}
+
+/// A ray that finds no floor in a room leaves the node's words alone (`0x7a0e3e`), so the body keeps
+/// the last floor's light.
+#[test]
+fn a_body_over_no_floor_keeps_the_last_ones_light() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, SHORT);
+    change_room(&mut app, |room| room.group_footprints[0] = None);
+    frame(&mut app, LONG);
+    assert_words(held(&app, body), landed(&app, None, true), "no floor");
 }
 
 /// A body at rest writes nothing: a city holds hundreds.
