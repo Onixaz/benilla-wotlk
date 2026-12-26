@@ -308,6 +308,16 @@ pub struct ModelAlphas<'w, 's> {
 }
 
 impl ModelAlphas<'_, '_> {
+    /// `instance`'s own factor and the parent it is composed onto, or `None` once it is despawned.
+    fn link(&self, instance: Entity) -> Option<(f32, Option<Entity>)> {
+        let (published, declared, parent, own) = self.chain.get(instance).ok()?;
+        let factor = published.map(|a| a.0).or(declared.map(|d| d.0));
+        Some((
+            factor.unwrap_or(1.0),
+            parent.filter(|_| !own).map(|parent| parent.0),
+        ))
+    }
+
     /// `instance`'s composed alpha; a despawned link (its effects freed with it) ends the walk.
     pub fn get(&self, instance: Entity) -> f32 {
         let mut alpha = 1.0;
@@ -326,6 +336,46 @@ impl ModelAlphas<'_, '_> {
             }
         }
         alpha
+    }
+}
+
+/// The composed alpha an emitter takes from its model, which outlives the model. An ended effect
+/// (`0x6f87c0`) keeps its model and its parent link until its last particle is gone
+/// (`0x6fa54e`), so its particles go on with the parent's alpha of the moment times the model's own
+/// (`0x82f25c`-`0x82f279`). Here the model despawns as the effect ends, so its last factor and its
+/// parent are kept. With the parent gone too, keeping the last alpha is Benilla's own choice.
+#[derive(Clone, Copy)]
+pub(crate) struct KeptAlpha {
+    own: f32,
+    parent: Option<Entity>,
+    last: f32,
+}
+
+impl Default for KeptAlpha {
+    fn default() -> Self {
+        Self {
+            own: 1.0,
+            parent: None,
+            last: 1.0,
+        }
+    }
+}
+
+impl KeptAlpha {
+    /// This frame's alpha of `model`, alive or not.
+    pub(crate) fn read(&mut self, alphas: &ModelAlphas, model: Entity) -> f32 {
+        let alive = alphas.link(model);
+        if let Some((own, parent)) = alive {
+            (self.own, self.parent) = (own, parent);
+        }
+        match self.parent {
+            Some(parent) if alphas.chain.contains(parent) => {
+                self.last = self.own * alphas.get(parent);
+            }
+            _ if alive.is_some() => self.last = self.own,
+            _ => {}
+        }
+        self.last
     }
 }
 

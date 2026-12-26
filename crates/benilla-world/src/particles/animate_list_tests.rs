@@ -1870,3 +1870,57 @@ fn a_left_out_doodads_emitter_in_view_is_not_drawn() {
     assert!(cloud(&app, e).drawn(), "kept, it draws that frame");
     assert!(pushed(&app) > 0);
 }
+
+/// An ended effect's particles keep composing onto their parent model (`0x82f25c`-`0x82f279`):
+/// they follow the parent's alpha after their own model is gone, times that model's last factor.
+/// One that took no parent alpha takes none. With the parent gone too they keep the last alpha,
+/// which is Benilla's choice and not a rule of the reference.
+#[test]
+fn an_ended_effects_particles_follow_its_parents_alpha() {
+    use crate::model_fade::{ModelAlpha, OwnAlpha, ParentModel};
+
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    for (own_alpha, [alive, shown]) in [(false, [0.125, 0.5]), (true, [0.5, 0.5])] {
+        let mut app = sim_app();
+        let at = GlobalTransform::from_translation(center);
+        let parent = app.world_mut().spawn((ModelAlpha(0.25), at)).id();
+        let model = app
+            .world_mut()
+            .spawn((ModelAlpha(0.5), ParentModel(parent), at))
+            .id();
+        if own_alpha {
+            app.world_mut().entity_mut(model).insert(OwnAlpha);
+        }
+        let e = spawn_framed(
+            &mut app,
+            EmitterFrames {
+                owner: Some((model, [0.0; 3])),
+                anchor: Some(model),
+                alpha: Some(model),
+                on_owner_loss: OwnerLoss::Drain,
+                ..default()
+            },
+            center,
+            None,
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(cloud(&app, e).alpha, alive, "its model lives");
+        app.world_mut().entity_mut(model).despawn();
+        app.update();
+        assert!(pool(&app, e).0 > 0, "its particles outlive it");
+        assert_eq!(cloud(&app, e).alpha, alive, "its model is gone");
+        app.world_mut().entity_mut(parent).insert(ModelAlpha(1.0));
+        app.update();
+        assert_eq!(cloud(&app, e).alpha, shown, "the parent shows again");
+        app.world_mut().entity_mut(parent).despawn();
+        app.update();
+        assert!(pool(&app, e).0 > 0, "they are still in the air");
+        assert_eq!(
+            cloud(&app, e).alpha,
+            shown,
+            "the parent is gone too: Benilla's choice"
+        );
+    }
+}
