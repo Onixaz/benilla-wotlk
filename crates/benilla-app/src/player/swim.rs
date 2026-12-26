@@ -35,7 +35,7 @@ pub(crate) const SKIPS_SWIM_DECISION: u16 = 0x4;
 
 /// The depth over the feet (yd) past which a unit swims: 0.75 × its own collision height
 /// ([`crate::entities::CollisionHeight`]), about 1.52 yd for a human male and 0.86 for a gnome
-/// female. Also the wade ceiling: wading is being in liquid without swimming.
+/// female.
 pub(crate) fn swim_enter_depth(h: f32) -> f32 {
     SWIM_DEPTH_FRAC * h
 }

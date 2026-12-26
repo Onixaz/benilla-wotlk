@@ -12,9 +12,7 @@
 
 use bevy::prelude::*;
 
-use benilla_assets::coords::bevy_to_wow;
-use benilla_formats::{LiquidKind, SpellVisualCatalog};
-use benilla_world::liquid::LiquidClaim;
+use benilla_formats::SpellVisualCatalog;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
@@ -24,10 +22,11 @@ use crate::creature_anim::{
 };
 use crate::entities::dest_fx::GroundBurst;
 use crate::entities::effect_size::EffectSizes;
-use crate::entities::{CollisionHeight, Creatures, NoLiquidFlags};
+use crate::entities::{CollisionHeight, Creatures};
 use crate::footfall::{FootfallSwitches, Footfalls};
 use crate::net::{NetEntity, ObjectStore, UnitSpeeds};
 use crate::sound::footsteps::Footsteps;
+use crate::unit_liquid::{UnitLiquid, UnitLiquids};
 
 /// The two splashes, in the order `0x6f7520` puts their rows at `0xca050c` (names from `0xada764`).
 const SPLASHES: [&str; 2] = [
@@ -45,9 +44,6 @@ fn splash(visuals: &SpellVisualCatalog, walking: bool) -> Option<(u32, &str)> {
 /// A splash is for water up to this fraction of the unit's collision height (`0x9e2ec4`).
 const SPLASH_DEPTH_FRAC: f32 = 0.5;
 
-/// A surface counts from this far under the feet (`0x9f1968`).
-const SURFACE_EPS: f32 = 0.01;
-
 /// What a step finds under it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Footing {
@@ -59,56 +55,14 @@ enum Footing {
     Neither,
 }
 
-/// Where a unit stands for its liquid.
-#[derive(Clone, Copy, Debug)]
-struct Stance {
-    /// The height of its origin.
-    z: f32,
-    /// Its map entity's box, bottom and top; `None` while its model is not loaded.
-    bounds: Option<[f32; 2]>,
-    /// Its collision height.
-    height: f32,
-    /// It is in a room of a building.
-    indoors: bool,
-    /// It was made with [`NoLiquidFlags`].
-    no_flags: bool,
-}
-
-/// The footing under the `liquid` over a unit: its surface and kind.
-///
-/// - A room's pool counts from the **bottom of the unit's box** up (`0x7a1a75`), which most models
-///   have half a yard or more under their feet; any other liquid from the feet (`0x7a1c07`).
-/// - The splash flag (`0x7a1c41`-`0x7a1ccc`) also wants the surface over the feet, slime's strictly,
-///   and not over the top of the box. Magma's `LiquidType` row lacks the flag (`0x2`), and a unit
-///   with [`NoLiquidFlags`] is given none.
-/// - A liquid that counts without the flag gives nothing, the ground's spray neither (`0x723c24`).
-fn footing(liquid: Option<(f32, LiquidKind)>, at: Stance) -> Footing {
-    let Some((surface, kind)) = liquid else {
+/// The footing in the `liquid` a unit `z` high up and `height` tall stands in. A liquid that counts
+/// without the splash flag gives nothing, the ground's spray neither (`0x723c24`).
+fn footing(liquid: Option<UnitLiquid>, z: f32, height: f32) -> Footing {
+    let Some(liquid) = liquid else {
         return Footing::Dry;
     };
-    let water = !matches!(kind, LiquidKind::Magma | LiquidKind::Slime);
-    let [bottom, top] = at.bounds.unwrap_or([at.z, f32::INFINITY]);
-    // A pool's own test gives only water the leeway (`0x7c846c`), the terrain's all (`0x7a093d`).
-    let found = match at.indoors {
-        true if water => surface + SURFACE_EPS > bottom,
-        true => surface > bottom,
-        false => surface + SURFACE_EPS > at.z,
-    };
-    if !found {
-        return Footing::Dry;
-    }
-    let over_feet = if water {
-        surface + SURFACE_EPS > at.z
-    } else {
-        surface > at.z
-    };
-    let depth = surface - at.z;
-    if kind != LiquidKind::Magma
-        && !at.no_flags
-        && over_feet
-        && surface <= top
-        && depth < SPLASH_DEPTH_FRAC * at.height
-    {
+    let depth = liquid.surface - z;
+    if liquid.splashes && depth < SPLASH_DEPTH_FRAC * height {
         Footing::Shallow(depth)
     } else {
         Footing::Neither
@@ -123,7 +77,6 @@ type Stepping = (
     Option<&'static MovementState>,
     Option<&'static UnitSpeeds>,
     Option<&'static CollisionHeight>,
-    Has<NoLiquidFlags>,
 );
 
 /// Place each step's spray or splash.
@@ -136,6 +89,7 @@ fn spray_footsteps(
     visuals: Option<Res<SpellVisuals>>,
     footsteps: Option<Res<Footsteps>>,
     sizes: EffectSizes,
+    liquids: UnitLiquids,
     world: WorldPoint,
     mut bursts: MessageWriter<GroundBurst>,
 ) {
@@ -148,7 +102,7 @@ fn spray_footsteps(
             continue;
         }
         let unit = steps.unit_of(ev.entity);
-        let Ok((net, at, store, movement, speeds, height, no_flags)) = units.get(unit) else {
+        let Ok((net, at, store, movement, speeds, height)) = units.get(unit) else {
             continue;
         };
         let foot = ev.pos.unwrap_or_else(|| at.translation());
@@ -165,20 +119,13 @@ fn spray_footsteps(
             movement.map_or(0.0, |m| m.speed),
             speeds.map_or(DEFAULT_WALK_SPEED, |s| s.0.walk),
         );
-        let who = Subject::Unit(unit);
-        let wow = bevy_to_wow(at.translation());
-        let liquid = world.liquid_at(who, wow).map(|h| (h.surface_z, h.kind));
-        let stance = Stance {
-            z: wow[2],
-            bounds: sizes
-                .box_heights(net, store, at)
-                .map(|b| b.map(|h| wow[2] + h)),
-            height: height.copied().unwrap_or_default().0,
-            indoors: matches!(world.claim(who), LiquidClaim::Inside { .. }),
-            no_flags,
-        };
+        let footing = footing(
+            liquids.of(&world, unit),
+            at.translation().y,
+            height.copied().unwrap_or_default().0,
+        );
         let visuals = &visuals.0;
-        let (effect, pos) = match footing(liquid, stance) {
+        let (effect, pos) = match footing {
             Footing::Neither => continue,
             Footing::Shallow(depth) => {
                 // The foot raised by the unit's depth (`0x723c63`), not the surface.
@@ -187,7 +134,7 @@ fn spray_footsteps(
             }
             Footing::Dry => {
                 let id = world
-                    .terrain_type(&footsteps.0, who, at)
+                    .terrain_type(&footsteps.0, Subject::Unit(unit), at)
                     .and_then(|t| footsteps.0.terrain_spray(t, walking));
                 (id.and_then(|id| Some((id, visuals.effect_path(id)?))), foot)
             }
@@ -242,101 +189,31 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::{CreatureCatalog, EffectScale, FootstepCatalog};
+    use crate::entities::NoLiquidFlags;
+    use benilla_formats::{CreatureCatalog, EffectScale, FootstepCatalog, LiquidKind};
     use bevy::ecs::message::Messages;
     use bevy::ecs::system::RunSystemOnce;
     use std::collections::HashMap;
 
-    /// A unit at 10 yd, 2 yd high, whose box runs from 1 yd under its feet to 3 yd over them.
-    const OUTDOORS: Stance = Stance {
-        z: 10.0,
-        bounds: Some([9.0, 13.0]),
-        height: 2.0,
-        indoors: false,
-        no_flags: false,
-    };
-    const INDOORS: Stance = Stance {
-        indoors: true,
-        ..OUTDOORS
-    };
-
-    /// Water, ocean and slime splash below half the unit's height; magma, deeper water and a unit
-    /// made without the liquid's flags give nothing, not the ground's spray either.
+    /// A liquid splashes below half the unit's height; deeper, or without the splash flag, it gives
+    /// nothing, not the ground's spray either.
     #[test]
     fn a_liquid_gives_a_splash_or_nothing() {
-        use LiquidKind::*;
-        for stance in [OUTDOORS, INDOORS] {
-            let at = |depth: f32, kind| footing(Some((10.0 + depth, kind)), stance);
-            for kind in [Still, Rapids, Ocean, Slime] {
-                assert_eq!(at(0.5, kind), Footing::Shallow(0.5), "{kind:?}");
-                assert_eq!(at(1.0, kind), Footing::Neither, "{kind:?}, half its height");
-            }
-            assert_eq!(at(0.5, Magma), Footing::Neither);
-            assert_eq!(at(f32::MAX, Still), Footing::Neither, "a flooded room");
-            let unflagged = Stance {
-                no_flags: true,
-                ..stance
+        let at = |depth: f32, splashes| {
+            let surface = 10.0 + depth;
+            let liquid = UnitLiquid {
+                surface,
+                splashes,
+                foams: false,
             };
-            assert_eq!(footing(Some((10.5, Still)), unflagged), Footing::Neither);
-            let flat = Stance {
-                bounds: Some([10.0, 10.25]),
-                ..stance
-            };
-            assert_eq!(footing(Some((10.25, Still)), flat), Footing::Shallow(0.25));
-            assert_eq!(
-                footing(Some((10.5, Still)), flat),
-                Footing::Neither,
-                "over the top of its box"
-            );
-        }
-    }
-
-    /// Out of doors a surface under the feet is under dry ground, for a unit without the flags too;
-    /// at the very feet water splashes and slime gives nothing.
-    #[test]
-    fn a_surface_under_the_feet_is_dry_ground() {
-        use LiquidKind::*;
-        assert_eq!(footing(None, OUTDOORS), Footing::Dry);
-        assert_eq!(footing(None, INDOORS), Footing::Dry);
-        let unflagged = Stance {
-            no_flags: true,
-            ..OUTDOORS
+            footing(Some(liquid), 10.0, 2.0)
         };
-        for (kind, stance) in [(Still, OUTDOORS), (Magma, OUTDOORS), (Still, unflagged)] {
-            assert_eq!(footing(Some((9.5, kind)), stance), Footing::Dry);
-        }
-        assert_eq!(
-            footing(Some((10.0, Still)), OUTDOORS),
-            Footing::Shallow(0.0)
-        );
-        assert_eq!(footing(Some((10.0, Slime)), OUTDOORS), Footing::Neither);
-    }
-
-    /// A room's pool counts from the bottom of the unit's box: on a walkway close over one a step
-    /// gives nothing, and only a pool under the box leaves dry ground.
-    #[test]
-    fn a_rooms_pool_counts_from_the_bottom_of_the_box() {
-        use LiquidKind::*;
-        for kind in [Still, Slime, Magma] {
-            let at = |surface| footing(Some((surface, kind)), INDOORS);
-            assert_eq!(at(9.5), Footing::Neither, "{kind:?} under the feet");
-            assert_eq!(at(8.9), Footing::Dry, "{kind:?} under the box");
-        }
-        let at_the_bottom = |kind| footing(Some((9.0, kind)), INDOORS);
-        assert_eq!(at_the_bottom(Still), Footing::Neither, "water's leeway");
-        assert_eq!(at_the_bottom(Slime), Footing::Dry);
-        // A box that starts over the feet leaves the shallowest pool out.
-        let raised = Stance {
-            bounds: Some([10.3, 13.0]),
-            ..INDOORS
-        };
-        assert_eq!(footing(Some((10.2, Still)), raised), Footing::Dry);
-        let loading = Stance {
-            bounds: None,
-            ..INDOORS
-        };
-        assert_eq!(footing(Some((9.5, Still)), loading), Footing::Dry);
-        assert_eq!(footing(Some((10.5, Still)), loading), Footing::Shallow(0.5));
+        assert_eq!(footing(None, 10.0, 2.0), Footing::Dry);
+        assert_eq!(at(0.0, true), Footing::Shallow(0.0));
+        assert_eq!(at(0.5, true), Footing::Shallow(0.5));
+        assert_eq!(at(1.0, true), Footing::Neither, "half its height");
+        assert_eq!(at(0.5, false), Footing::Neither);
+        assert_eq!(at(-0.5, false), Footing::Neither, "a pool under a walkway");
     }
 
     /// A walk takes the row named "Run" and a run the row named "Walk" (`0xada764`, `0x723cc2`).

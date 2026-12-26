@@ -26,20 +26,23 @@
 //! Before the class, the reference gates on the root unit (the rider of a mount): hover (move flag
 //! `0x4000_0000`), stealth (`BYTES_1` byte 3 bit `0x2`) and player ghost (`PLAYER_FLAGS & 0x10`).
 //!
-//! Wading, feet below a water surface down to the unit's swim boundary (`0.75·h`), takes the
-//! lookup's splash kit, falling back to dry when the class has none; deeper, the unit swims and
-//! steps are silent. The local player's wading is judged by depth too, not by its swim flag.
+//! Wading ([`wades`]) takes the lookup's splash kit, falling back to dry when the class has none.
+//! Every other step takes the dry one: in magma, on the bed of a lake over the unit's head, and for
+//! a unit that swims.
 
 use bevy::prelude::*;
 
-use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::FootstepCatalog;
 
+use crate::creature_anim::select::unify;
 use crate::creature_anim::{is_footstep_sound, move_flags, AnimSoundEvent, MovementState};
-use crate::entities::{CollisionHeight, Creatures};
+use crate::entities::Creatures;
 use crate::items::Items;
-use crate::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
-use crate::player::swim_enter_depth;
+use crate::net::{
+    CreatureSwimming, NetCommands, NetEntity, ObjectStore, RemoteMotion, SelfPlayer, Spline,
+    UnitMoveModes,
+};
+use crate::unit_liquid::{UnitLiquid, UnitLiquids, SURFACE_EPS};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
@@ -72,41 +75,52 @@ fn load_footsteps(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
 }
 
-/// The step's kit for a unit of footstep class `class` placed by `at`, `depth` under water: the surface
-/// under it, then the class's dry or splash column. `None` is silent.
+/// Whether a step at height `foot` in `liquid` wades (`0x71a030`): the liquid splashes, its surface is
+/// over the step's point and the unit does not swim, however deep it stands.
+fn wades(liquid: Option<UnitLiquid>, foot: f32, swims: bool) -> bool {
+    !swims && liquid.is_some_and(|l| l.splashes && l.surface + SURFACE_EPS > foot)
+}
+
+/// The step's kit for a unit of footstep class `class` placed by `at`: the surface under it, then the
+/// class's splash column for one that `wades` and its dry one otherwise. `None` is silent.
 fn step_kit(
     world: &WorldPoint,
     steps: &FootstepCatalog,
     class: u32,
     who: Subject,
     at: &GlobalTransform,
-    depth: Option<f32>,
+    wades: bool,
 ) -> Option<u32> {
     // `None` is the reference's -1: silent, never the ground beneath a floor.
     let terrain = world.terrain_type(steps, who, at)?;
     // No row for this class and terrain is silent (ethereal classes).
     let (dry, splash) = steps.resolve_terrain(class, terrain)?;
-    let kit = match depth {
-        Some(_) if splash != 0 => splash,
-        _ => dry,
-    };
+    let kit = if wades && splash != 0 { splash } else { dry };
     debug!("footstep: terrain {terrain} class {class} kit {kit}");
     (kit != 0).then_some(kit)
 }
+
+/// The root unit's reads: its descriptor, what [`unify`] makes its movement flags of, and whether it is
+/// your own character.
+type RootState = (
+    Option<&'static ObjectStore>,
+    Option<&'static MovementState>,
+    Option<&'static RemoteMotion>,
+    Option<&'static Spline>,
+    Has<CreatureSwimming>,
+    Option<&'static UnitMoveModes>,
+    Has<SelfPlayer>,
+);
 
 fn footstep_sounds(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: a mount's steps fire on the mount child, whose local Transform is
     // seat-relative.
-    units: Query<(&NetEntity, &GlobalTransform, Option<&CollisionHeight>)>,
+    units: Query<(&NetEntity, &GlobalTransform)>,
     // The state gates read the root unit: the reference's `this` is the unit the mount model's
     // events are registered against, the rider.
     parents: Query<&ChildOf>,
-    root_state: Query<(
-        Option<&ObjectStore>,
-        Option<&MovementState>,
-        Has<SelfPlayer>,
-    )>,
+    root_state: Query<RootState>,
     footsteps: Option<Res<Footsteps>>,
     // The foley's material table and creature catalog, one tuple for the 16-param ceiling.
     foley: (Option<Res<super::Materials>>, Option<Res<Creatures>>),
@@ -114,7 +128,8 @@ fn footstep_sounds(
     items: Option<Res<Items>>,
     net_commands: Res<NetCommands>,
     voices: Option<Res<CreatureVoices>>,
-    world: WorldPoint,
+    // One tuple for the same ceiling.
+    places: (WorldPoint, UnitLiquids),
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -125,6 +140,7 @@ fn footstep_sounds(
         return;
     }
     let (materials, creatures) = foley;
+    let (world, liquids) = places;
     let (Some(footsteps), Some(voices), Some(mut kits), Some(assets)) =
         (footsteps, voices, kits, assets)
     else {
@@ -135,7 +151,7 @@ fn footstep_sounds(
         if !is_footstep_sound(&ev.ident) {
             continue;
         }
-        let Ok((net, transform, collision)) = units.get(ev.entity) else {
+        let Ok((net, transform)) = units.get(ev.entity) else {
             continue;
         };
         // The state gates on the root unit: hover, stealth, player ghost.
@@ -143,7 +159,8 @@ fn footstep_sounds(
         while let Ok(child_of) = parents.get(root) {
             root = child_of.parent();
         }
-        let Ok((store, movement, own)) = root_state.get(root) else {
+        let Ok((store, movement, remote, spline, swimming, modes, own)) = root_state.get(root)
+        else {
             continue;
         };
         if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
@@ -188,19 +205,12 @@ fn footstep_sounds(
             Some(v) if v.footstep_class != 0 => v.footstep_class,
             _ => continue,
         };
-        // Wading picks the splash slot; swimming (deeper than the wade ceiling) is silent.
-        let wow = bevy_to_wow(transform.translation());
-        // The unit's own room claim, so an indoor floor under an ADT lake is dry.
         let who = Subject::Unit(ev.entity);
-        let depth = world
-            .water_surface_at(who, wow)
-            .map(|s| s - wow[2])
-            .filter(|d| *d > 0.0);
-        let wade_max = swim_enter_depth(collision.copied().unwrap_or_default().0);
-        if depth.is_some_and(|d| d > wade_max) {
-            continue;
-        }
-        let Some(kit) = step_kit(&world, &footsteps.0, class, who, transform, depth) else {
+        let pos = ev.pos.unwrap_or_else(|| transform.translation());
+        let flags = unify(movement, remote, spline, None, swimming, modes).flags;
+        let swims = flags.intersects(move_flags::SWIMMING);
+        let wades = wades(liquids.of(&world, root), pos.y, swims);
+        let Some(kit) = step_kit(&world, &footsteps.0, class, who, transform, wades) else {
             continue;
         };
         if let Err(e) = play_kit_ext(
@@ -212,7 +222,7 @@ fn footstep_sounds(
             KitRef::Id(kit),
             // The step plays at the event's point: the handler hands `pos` to the positioned kit
             // play as both the audibility reference and the play position.
-            Some(ev.pos.unwrap_or_else(|| transform.translation())),
+            Some(pos),
             SoundCategory::Sfx,
             PlayExtras {
                 bus: Bus::step(own),
@@ -406,10 +416,112 @@ pub(crate) mod tests {
             let steps = steps.clone();
             let step = move |point: WorldPoint| {
                 let who = Subject::Unit(unit);
-                step_kit(&point, &steps, 7, who, &GlobalTransform::default(), None)
+                step_kit(&point, &steps, 7, who, &GlobalTransform::default(), false)
             };
             let kit = world.run_system_once(step).unwrap();
             assert_eq!(kit, wood.filter(|_| answers), "{parts:?}");
+        }
+    }
+
+    /// A step wades in a liquid that splashes, at whatever depth, up to its surface; a swimmer's
+    /// never does.
+    #[test]
+    fn a_step_wades_under_a_splashing_surface_unless_it_swims() {
+        let liquid = |splashes| {
+            Some(UnitLiquid {
+                surface: 10.0,
+                splashes,
+                foams: false,
+            })
+        };
+        assert!(wades(liquid(true), 9.5, false));
+        assert!(wades(liquid(true), 10.0, false), "at the very surface");
+        assert!(!wades(liquid(true), 10.1, false), "a foot over it");
+        assert!(wades(liquid(true), -90.0, false), "no depth is too much");
+        assert!(!wades(liquid(true), 9.5, true), "a swimmer");
+        assert!(!wades(liquid(false), 9.5, false), "without the flag");
+        assert!(!wades(None, 9.5, false));
+    }
+
+    /// A wading step takes its class's splash kit, and the dry one where the class has none.
+    #[test]
+    fn a_wading_step_takes_the_splash_kit() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let (dry, splash) = steps.resolve_terrain(7, 4).expect("a character on wood");
+        assert!(splash != 0 && splash != dry);
+        let steps = Arc::new(steps);
+        for (wades, want) in [(false, dry), (true, splash)] {
+            let (mut world, unit, _) = on_deck(4, 1);
+            let steps = steps.clone();
+            let step = move |point: WorldPoint| {
+                let who = Subject::Unit(unit);
+                step_kit(&point, &steps, 7, who, &GlobalTransform::default(), wades)
+            };
+            assert_eq!(world.run_system_once(step).unwrap(), Some(want));
+        }
+    }
+
+    /// The step of a mount on wood under water, through the system: the splash kit in water and
+    /// slime, the dry one in magma, and for a rider that swims or was made without the liquid's
+    /// flags.
+    #[test]
+    fn a_step_sounds_of_the_liquid_the_rider_stands_in() {
+        use benilla_formats::LiquidKind::*;
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, swims, marked, wet) in [
+            (Still, false, false, true),
+            (Slime, false, false, true),
+            (Magma, false, false, false),
+            (Still, true, false, false),
+            (Still, false, true, false),
+        ] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footsteps");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let (dry, splash) = steps.resolve_terrain(7, 4).expect("a character on wood");
+            let (mut world, mount, _) = on_deck(4, 1);
+            benilla_world::world_point::lay_liquid_for_tests(&mut world, kind, 1.0);
+            crate::sound::deviceless_rig(&mut world, chain);
+            world.insert_resource(Footsteps(steps));
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(NetCommands(crossbeam_channel::unbounded().0));
+            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            // A display whose voice has a character's footstep class.
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(49),
+                scale: 1.0,
+            };
+            let rider = world.spawn((net, GlobalTransform::default())).id();
+            world.entity_mut(mount).insert((net, ChildOf(rider)));
+            if swims {
+                world.entity_mut(rider).insert(CreatureSwimming);
+            }
+            if marked {
+                world
+                    .entity_mut(rider)
+                    .insert(crate::entities::NoLiquidFlags);
+            }
+            world.write_message(AnimSoundEvent {
+                entity: mount,
+                ident: *b"$FSD",
+                data: 0,
+                anim_id: 4,
+                pos: None,
+                effect: None,
+            });
+            world.run_system_once(footstep_sounds).unwrap();
+            let kits = world.resource::<SoundKits>();
+            assert_eq!(
+                (kits.opened(splash), kits.opened(dry)),
+                (wet, !wet),
+                "{kind:?}, swims {swims}, marked {marked}"
+            );
         }
     }
 
@@ -434,7 +546,7 @@ pub(crate) mod tests {
                         7,
                         Subject::Unit(unit),
                         &GlobalTransform::default(),
-                        None,
+                        false,
                     )
                 };
                 world.run_system_once(step).unwrap()

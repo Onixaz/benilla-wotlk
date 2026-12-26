@@ -203,6 +203,8 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("view::Viewer", "wall"),
     ("view::WorldCamera", "record"),
     ("vis_chain::VisChainOnly", "record"),
+    ("water_fx::FoamWater", "wall"),
+    ("water_fx::FoamWaters", "wall"),
     ("weather::WeatherMessage", "record"),
     ("weather::WeatherState", "record"),
     ("wmo_portal::WmoGroupVis", "wall"),

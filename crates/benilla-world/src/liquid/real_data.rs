@@ -4,8 +4,10 @@
 use bevy::prelude::*;
 
 use super::query::{
-    liquid_at, submersion_at, wet_footprint, LiquidClaim, LiquidSource, WaterChunkInfo, WmoPool,
+    liquid_at, submersion_at, wet_footprint, FoamPatch, LiquidClaim, LiquidSource, WaterChunkInfo,
+    WmoPool,
 };
+use crate::water_fx::build_patch;
 use crate::wmo_portal::WmoRoom;
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_formats::{
@@ -343,6 +345,64 @@ fn the_rogues_quarter_is_not_under_tirisfals_lake() {
         liquid_at(scene.surfaces.iter(), feet, LiquidClaim::inside(room)).is_none(),
         "indoors, the ADT lake overhead is not this subject's liquid"
     );
+}
+
+/// Dalaran's large basin at `5650.6 521.2`, 500 yd over Crystalsong's lake: a swimmer under its
+/// surface is in the basin's water, and one who stands over it is in none.
+#[test]
+fn dalarans_basin_answers_before_the_lake_500_yards_below() {
+    let swimmer = [5650.6_f32, 521.2, 645.0];
+    let Some(scene) = liquid_scene("Northrend", swimmer) else {
+        eprintln!("skipping: no WoW client data");
+        return;
+    };
+    let at = |feet| liquid_at(scene.surfaces.iter(), feet, LiquidClaim::Outdoors).unwrap();
+    let hit = at(swimmer);
+    assert!(
+        hit.pool && (hit.surface_z - 647.28).abs() < 0.05,
+        "the basin's own surface (got {hit:?})"
+    );
+    let over = at([swimmer[0], swimmer[1], 648.0]);
+    assert!(
+        !over.pool && (over.surface_z - 147.41).abs() < 0.05,
+        "over the basin only the lake is left, far under the feet (got {over:?})"
+    );
+}
+
+/// Foam at `5685 533` and `5688 538.75` in the same basin, over the lake, and at `5685 525`, beside
+/// it: a unit a yard under the surface is in the basin, and its patch is of the basin alone, not of
+/// the lake 499 yd under its feet.
+#[test]
+fn a_swimmer_in_dalarans_basin_foams_on_the_basin() {
+    let Some(scene) = liquid_scene("Northrend", [5685.0, 533.0, 646.3]) else {
+        eprintln!("skipping: no WoW client data");
+        return;
+    };
+    let surfaces = &scene.surfaces;
+    let chunks: Vec<_> = surfaces
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (Entity::from_raw_u32(i as u32).unwrap(), w, &FoamPatch))
+        .collect();
+    for (at, over_lake) in [
+        ([5685.0_f32, 533.0], true),
+        ([5688.0, 538.75], true),
+        ([5685.0, 525.0], false),
+    ] {
+        let feet = [at[0], at[1], 646.3];
+        let lake = surfaces
+            .iter()
+            .filter_map(|w| w.surface_z_at(at[0], at[1]))
+            .any(|z| (z - 147.41).abs() < 0.05);
+        assert_eq!(lake, over_lake, "the lake under {at:?}");
+        let hit = liquid_at(scene.surfaces.iter(), feet, LiquidClaim::Outdoors).unwrap();
+        assert!((hit.surface_z - 647.28).abs() < 0.05, "{at:?}: {hit:?}");
+        let center = [at[0], at[1], hit.surface_z];
+        let (verts, _) = build_patch(center, 1.5, &chunks).expect("a patch");
+        for z in verts.iter().map(|&v| bevy_to_wow(v)[2]) {
+            assert!((z - 647.28).abs() < 0.05, "{at:?}: a vertex at {z}");
+        }
+    }
 }
 
 /// The Felfire Hill channel's slope, the one `player::swim`'s regression test drives against the
