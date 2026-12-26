@@ -9,7 +9,7 @@ use benilla_assets::coords::wow_to_bevy;
 
 use benilla_assets::{RenderConfig, WorldAssets};
 use benilla_world::terrain_stream::SPAWN_XY;
-use benilla_world::view::{WorldCamera, CAM_FAR, CAM_FOVY, NEARCLIP_DEFAULT};
+use benilla_world::view::{WorldCamera, CAM_FAR, CAM_FOVY, NEAR_CLIP};
 
 use super::{CameraControl, CollisionArm, FlyCam, MoveSpeed, Player, CAM_DIST_DEFAULT};
 
@@ -90,9 +90,8 @@ pub(super) fn setup_player(
         msaa.level(),
         Projection::from(PerspectiveProjection {
             far: cam_far,
-            // Frame zero only: `camera_step::set_world_camera` re-stamps the live `nearclip` every frame,
-            // as the reference's per-frame update overwrites its camera's `[cam+0x38]`.
-            near: NEARCLIP_DEFAULT,
+            // As `camera_step::set_world_camera` stamps it every frame.
+            near: NEAR_CLIP,
             fov: CAM_FOVY,
             ..default()
         }),

@@ -14,7 +14,7 @@ use bevy::camera::{Camera, CameraUpdateSystems, Projection, RenderTarget, Render
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use crate::view::{CameraPoseSet, ViewDistance, WorldCamera};
+use crate::view::{CameraPoseSet, WorldCamera, NEAR_CLIP};
 
 mod world_rect;
 pub use world_rect::{WorldRect, WorldViewRect};
@@ -220,13 +220,12 @@ type CameraNode = (
     Option<&'static Children>,
 );
 
-/// The world camera's lens and view (`0x607cb0`), behind the camera's own update: the live
-/// `nearclip` on it (`0x607b1f`; the far plane is not stamped, ours is [`crate::view::CAM_FAR`]),
-/// the lens fitted to the world's rect ([`WorldViewRect`]), its clip matrix, a root camera's pose
-/// (`0x607dbf`; a parented one stands where its parent's tree puts it) and its frustum. Its
-/// target's size stays the render's to set.
+/// The world camera's lens and view (`0x607cb0`), behind the camera's own update: the near plane
+/// stamped on it ([`NEAR_CLIP`], `0x607b1f`; the far plane is not stamped, ours is
+/// [`crate::view::CAM_FAR`]), the lens fitted to the world's rect ([`WorldViewRect`]), its clip
+/// matrix, a root camera's pose (`0x607dbf`; a parented one stands where its parent's tree puts it)
+/// and its frustum. Its target's size stays the render's to set.
 pub fn set_world_camera(
-    view: Res<ViewDistance>,
     rect: Res<WorldViewRect>,
     windows: Query<&Window, With<PrimaryWindow>>,
     images: Res<Assets<Image>>,
@@ -240,9 +239,9 @@ pub fn set_world_camera(
         if !parented && global.set_if_neq(GlobalTransform::from(*local)) {
             moved.roots_of(children);
         }
-        if matches!(&*lens, Projection::Perspective(p) if p.near != view.nearclip) {
+        if matches!(&*lens, Projection::Perspective(p) if p.near != NEAR_CLIP) {
             if let Projection::Perspective(p) = &mut *lens {
-                p.near = view.nearclip;
+                p.near = NEAR_CLIP;
             }
         }
         let own = match rect.0 {

@@ -1296,15 +1296,10 @@ mod tests {
         assert_eq!(d["useUiScale"], 0.0);
         // `ViewDistance::default()` reads `$WOW_FARCLIP`, so this is the env-less literal.
         assert_eq!(d["farclip"], benilla_world::view::FARCLIP_DEFAULT);
-        assert_eq!(d["nearclip"], benilla_world::view::NEARCLIP_DEFAULT);
+        assert_eq!(d["nearclip"], benilla_world::view::NEAR_CLIP);
         assert_eq!(
             d["horizonFarclipScale"],
             ViewDistance::default().horizon_scale,
-            "the registered default and the resource's own must be one number"
-        );
-        assert_eq!(
-            d["nearclip"],
-            ViewDistance::default().nearclip,
             "the registered default and the resource's own must be one number"
         );
         // `MsaaSetting::default()` reads `$WOW_MSAA`, so this is the env-less literal.
@@ -1547,17 +1542,6 @@ mod tests {
             "the old continents cap at 2375/3 yd"
         );
         assert_eq!(res::<ViewDistance>(&app).setting, 1277.0);
-        // `nearclip` clamps to the callback's `[0.01, 0.33]`.
-        apply(&mut app, "nearclip", "0.001");
-        assert_eq!(
-            res::<ViewDistance>(&app).nearclip,
-            0.01,
-            "the callback's low bound"
-        );
-        apply(&mut app, "nearclip", "9");
-        assert_eq!(res::<ViewDistance>(&app).nearclip, 0.33, "its high bound");
-        apply(&mut app, "nearclip", "0.3");
-        assert_eq!(res::<ViewDistance>(&app).nearclip, 0.3);
         // `horizonFarclipScale` clamps to the callback's `[3, 6]`.
         apply(&mut app, "horizonFarclipScale", "1");
         assert_eq!(res::<ViewDistance>(&app).horizon_scale, 3.0);
@@ -2111,7 +2095,6 @@ mod tests {
             .insert_resource(ViewDistance {
                 farclip: benilla_world::view::FARCLIP_DEFAULT,
                 setting: benilla_world::view::FARCLIP_DEFAULT,
-                nearclip: benilla_world::view::NEARCLIP_DEFAULT,
                 horizon_scale: benilla_world::view::HORIZON_SCALE_DEFAULT,
             })
             .insert_resource(MsaaSetting { samples: 1 })
@@ -2773,7 +2756,8 @@ mod tests {
     }
 
     /// Every registered row has a reader: a string literal naming it in this crate's or
-    /// `benilla-ui`'s code, or a `LUA_ONLY` entry naming its stock reader. Test files do not count.
+    /// `benilla-ui`'s code, a `LUA_ONLY` entry naming its stock reader, or a `NO_EFFECT` entry saying
+    /// why 12340 ignores its value. Test files do not count.
     #[test]
     fn every_registered_row_has_a_reader_in_the_source() {
         /// Rows whose only reader is the stock interface.
@@ -2801,6 +2785,11 @@ mod tests {
                 "SpellBookFrame.lua's SpellBook_GetTabInfo and Show All Spell Ranks box",
             ),
         ];
+        /// Rows whose value 12340 itself ignores.
+        const NO_EFFECT: &[(&str, &str)] = &[(
+            "nearclip",
+            "its callback stores 0.2 whatever it is given (`0x78d7a0` -> `0x77f490`)",
+        )];
         let app_src = crate::test_support::src_dir();
         let crates = app_src
             .parent()
@@ -2831,7 +2820,11 @@ mod tests {
         }
         let mut orphans = Vec::new();
         for row in REGISTERED {
-            if LUA_ONLY.iter().any(|(n, _)| *n == row.name) {
+            if LUA_ONLY
+                .iter()
+                .chain(NO_EFFECT)
+                .any(|(n, _)| *n == row.name)
+            {
                 continue;
             }
             let exact = format!("\"{}\"", row.name);
@@ -2842,13 +2835,14 @@ mod tests {
         }
         assert!(
             orphans.is_empty(),
-            "registered rows nothing in the source reads (an observer arm, a `cvars.get`, or a \
-             `LUA_ONLY` entry with its stock reader): {orphans:?}"
+            "registered rows nothing in the source reads (an observer arm, a `cvars.get`, a \
+             `LUA_ONLY` entry with its stock reader, or a `NO_EFFECT` entry with the reason): \
+             {orphans:?}"
         );
-        for (name, _) in LUA_ONLY {
+        for (name, _) in LUA_ONLY.iter().chain(NO_EFFECT) {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
-                "{name}: named Lua-only but not registered"
+                "{name}: listed as without a reader but not registered"
             );
         }
     }

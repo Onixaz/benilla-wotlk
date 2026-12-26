@@ -426,8 +426,6 @@ fn control_body(
         Res<camera_zoom::ZoomLimit>,
         Res<camera::FollowConfig>,
         Res<camera_dynamics::CameraOptions>,
-        // Only `nearclip` is read here, for the self-avatar fade.
-        Res<benilla_world::view::ViewDistance>,
         Res<camera_zoom::VehicleSeatZoom>,
         // The mount model's still-jump flag; absent without game data.
         Option<Res<crate::entities::Creatures>>,
@@ -516,8 +514,8 @@ fn control_body(
         return None;
     };
     let (mut window, mut cursor_opts) = window.into_inner();
-    let (zoom_bounds, zoom_floor) = (pointer.0.bounds(&pointer.4), pointer.0.barber_floor);
-    let vehicle_zoom = pointer.4.ask;
+    let (zoom_bounds, zoom_floor) = (pointer.0.bounds(&pointer.3), pointer.0.barber_floor);
+    let vehicle_zoom = pointer.3.ask;
     let (move_speed, ui_capture) = (&speed_ui.0, &speed_ui.1);
     let binds = &speed_ui.2;
     let self_guid = speed_ui.3 .0;
@@ -539,7 +537,6 @@ fn control_body(
     // mover lookup.
     let dynamics = camera_dynamics::DynamicsInput {
         options: *pointer.2,
-        nearclip: pointer.3.nearclip,
         // [`seat`] asks it of the followed unit.
         water: None,
         smooth_style: pointer.1.style,
@@ -790,7 +787,7 @@ fn control_body(
             &mut commands,
             moving,
             turned,
-            &pointer.6,
+            &pointer.5,
         );
         // The server's speeds (the LIVING block, then `SMSG_FORCE_*_SPEED_CHANGE`), or before the
         // create and under the `WOW_MOVE_SPEED` override, a set at the 2.5/4.5/7.0 ratios.
@@ -869,7 +866,7 @@ fn control_body(
         let press = vertical::jump_press(vertical::JumpInputs {
             mount_display,
             mount_jumps_when_still: pointer
-                .5
+                .4
                 .as_ref()
                 .is_some_and(|c| c.mount_jumps_when_still(mount_display)),
             can_fly: player.modes.can_fly,
@@ -1298,8 +1295,8 @@ fn control_after(
 }
 
 /// What the movement idle hands the camera update: its own step's clock, turn, swim bit, facing,
-/// input word and subject state. The camera's settings (`cameraSmoothStyle`, its options,
-/// `nearclip`) and the subject's position are read at the camera update itself (`0x607b00`, at
+/// input word and subject state. The camera's settings (`cameraSmoothStyle`, its options), the
+/// world's rect and the subject's position are read at the camera update itself (`0x607b00`, at
 /// `0x4fa7bc`), after the frame's layer update.
 #[derive(Clone, Copy)]
 pub(super) struct SeatInput {
@@ -1342,6 +1339,15 @@ fn seat_follow_config(
 #[derive(Resource, Default)]
 pub(crate) struct CameraSeat(Option<SeatInput>);
 
+/// The aspect of the box that the arm's trace carries (`0x605c34`), from this frame's world rect: the
+/// lens is fitted to that only behind the seat. An empty rect has none, and the lens's last stands.
+fn box_aspect(rect: &benilla_world::camera_step::WorldViewRect, lens: &Projection) -> f32 {
+    rect.0.and_then(|r| r.aspect()).unwrap_or(match lens {
+        Projection::Perspective(p) => p.aspect_ratio,
+        _ => 1.0,
+    })
+}
+
 /// The camera update (`0x607b00`, called from the world update `0x4fa5f0` at `0x4fa7bc`): seat the
 /// camera after the layer update, so a camera call an `OnUpdate` made shows in the same frame.
 #[allow(clippy::too_many_arguments)]
@@ -1352,7 +1358,7 @@ pub(super) fn seat(
     // The settings, live: a `SetCVar` this frame's press or `OnUpdate` made shows now.
     follow_cfg: Res<camera::FollowConfig>,
     options: Res<camera_dynamics::CameraOptions>,
-    distance: Res<benilla_world::view::ViewDistance>,
+    rect: Res<benilla_world::camera_step::WorldViewRect>,
     mut rig: ResMut<CameraControl>,
     collide: benilla_world::collision::WorldCollision,
     facets: Option<Res<benilla_world::terrain_stream::FacetMap>>,
@@ -1365,14 +1371,10 @@ pub(super) fn seat(
     let Ok((mut cam_t, mut cam, projection)) = cameras.single_mut() else {
         return;
     };
-    let aspect = match projection {
-        Projection::Perspective(p) => p.aspect_ratio,
-        _ => 1.0,
-    };
     let lens = benilla_world::collision::CameraLens::new(
         facets.as_deref().map(|map| map as _),
-        aspect,
-        distance.nearclip,
+        box_aspect(&rect, projection),
+        benilla_world::view::NEAR_CLIP,
     );
     rig.dive_tilt.follow(followed.target(&view, s.moved));
     let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
@@ -1401,7 +1403,6 @@ pub(super) fn seat(
                 keeps_view: !options.water_collision && followed.keeps_view(&view, &player),
                 ..s.subject
             },
-            nearclip: distance.nearclip,
             // Of this frame's place: a teleport renews the unit's liquid (`0x7440f0`) before it makes
             // the camera's state anew (`0x741625`).
             water: followed.water(&view, player.pos),
@@ -1442,6 +1443,26 @@ mod tests {
             rig.frame(stops),
             ["VEHICLE_ANGLE_UPDATE 0.5 1", "VEHICLE_ANGLE_UPDATE 0.25 1"]
         );
+    }
+
+    /// In the frame of a resize the box has the new rect's aspect, with the lens still at the last
+    /// one's; an empty rect leaves it the lens's.
+    #[test]
+    fn the_cameras_box_has_the_aspect_of_this_frames_rect() {
+        use benilla_world::camera_step::{WorldRect, WorldViewRect};
+        let rect = |w: u32, h: u32| {
+            WorldViewRect(Some(WorldRect::whole(&bevy::camera::RenderTargetInfo {
+                physical_size: UVec2::new(w, h),
+                scale_factor: 1.0,
+            })))
+        };
+        let last = Projection::from(PerspectiveProjection {
+            aspect_ratio: 1.6,
+            ..default()
+        });
+        assert_eq!(box_aspect(&rect(1000, 400), &last), 2.5);
+        assert_eq!(box_aspect(&rect(1000, 0), &last), 1.6);
+        assert_eq!(box_aspect(&WorldViewRect(None), &last), 1.6);
     }
 
     const ME: u64 = 0x45;
@@ -1493,7 +1514,7 @@ mod tests {
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<camera_zoom::ZoomLimit>()
             .init_resource::<camera_zoom::VehicleSeatZoom>()
-            .init_resource::<benilla_world::view::ViewDistance>()
+            .init_resource::<benilla_world::camera_step::WorldViewRect>()
             .init_resource::<crate::ui_script::UiKeyboardCapture>()
             .init_resource::<crate::bindings::BindingsState>()
             .init_resource::<scoped_view::ScopedView>()

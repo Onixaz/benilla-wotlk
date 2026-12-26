@@ -870,7 +870,6 @@ mod tests {
             app.insert_resource(benilla_world::view::ViewDistance {
                 farclip: 1000.0,
                 setting: 1000.0,
-                nearclip: 0.1,
                 horizon_scale: 3.0,
             });
             app.world_mut()
