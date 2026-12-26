@@ -34,7 +34,8 @@ pub(super) struct FoamParams {
 }
 
 /// The driver's parameters for one emission: `scale` is `OBJECT_FIELD_SCALE_X`, `gate` the
-/// emission depth gate and `depth` the surface minus the feet, in yd.
+/// emission depth gate and `depth` the surface minus the feet, in yd, which the unit's record keeps
+/// from falling under the feet.
 pub(super) fn foam_params(
     state: WadeState,
     oneshot: bool,
@@ -43,7 +44,7 @@ pub(super) fn foam_params(
     depth: f32,
     rng: &mut u32,
 ) -> Option<FoamParams> {
-    if depth <= 0.0 || depth >= gate {
+    if depth >= gate {
         return None;
     }
     let mut uni = |a: f32, b: f32| a + (b - a) * rand01(rng);
@@ -209,7 +210,6 @@ mod tests {
     fn depth_gate_and_attenuation() {
         let mut rng = 7u32;
         assert!(foam_params(WadeState::Standing, false, 1.0, 1.0, 1.05, &mut rng).is_none());
-        assert!(foam_params(WadeState::Standing, false, 1.0, 1.0, -0.1, &mut rng).is_none());
         // Near the gate depth, k → 0.5: a standing ring's peak → 6 × (0.8/6 × ~0.5) ≈ 0.4.
         let deep = foam_params(WadeState::Standing, false, 1.0, 1.0, 0.99, &mut rng).unwrap();
         assert!((deep.peak - 0.8 * 0.505).abs() < 0.02, "peak {}", deep.peak);

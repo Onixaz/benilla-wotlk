@@ -271,22 +271,8 @@ pub struct Sphere {
     pub radius: f32,
 }
 
-/// The map objects' facets (`0x7a55e0`): fails for a query near a pending building, or reaching
-/// a map object not loaded yet unless it is for the unit the client moves. `liquid_flags` gives a
-/// LiquidType's flags.
-#[allow(clippy::too_many_arguments)]
-pub fn map_object_facets(
-    spheres: &[Sphere],
-    defs: &[Arc<PlacedWmo>],
-    layer: Option<&dyn ObjectLayer>,
-    body: &Bounds,
-    query: &Bounds,
-    flags: u32,
-    liquid_flags: &dyn Fn(u32) -> u32,
-    visited: &mut Visited,
-    facets: &mut Vec<Facet>,
-    ids: &mut Vec<u64>,
-) -> bool {
+/// The query box's centre, as `f64` and stored, and the box about it (`0x7a5610`).
+fn centred_box(query: &Bounds) -> ([f64; 3], Vec3, Bounds) {
     let f = f64::from;
     let half = f(HALF);
     let cx = (f(query.max.x) + f(query.min.x)) * half;
@@ -305,6 +291,75 @@ pub fn map_object_facets(
             store(f(query.max.z) + -cz),
         ),
     );
+    ([cx, cy, cz], centre, centred)
+}
+
+/// The query box in the def's model space, from its centre and the box about it.
+fn local_box(def: &PlacedWmo, centre: Vec3, centred: &Bounds) -> Bounds {
+    let f = f64::from;
+    let c = matrix::transform(centre, &def.inverse);
+    let turned = matrix::turned_box_3x3(&def.inverse, centred);
+    Bounds::new(
+        Vec3::new(
+            store(f(turned.min.x) + f(c.x)),
+            store(f(turned.min.y) + f(c.y)),
+            store(f(turned.min.z) + f(c.z)),
+        ),
+        Vec3::new(
+            store(f(c.x) + f(turned.max.x)),
+            store(f(c.y) + f(turned.max.y)),
+            store(f(c.z) + f(turned.max.z)),
+        ),
+    )
+}
+
+/// The map objects' share of the camera's box query (`0x7a4ee0`): the building faces and the
+/// liquid `flags` names. Unlike [`map_object_facets`] it leaves out the groups' doodads and game
+/// objects, and passes a def or a group not loaded yet.
+pub fn camera_facets(
+    defs: &[Arc<PlacedWmo>],
+    query: &Bounds,
+    flags: u32,
+    liquid_flags: &dyn Fn(u32) -> u32,
+    facets: &mut Vec<Facet>,
+) {
+    let (_, centre, centred) = centred_box(query);
+    let mut ids = Vec::new();
+    for def in defs {
+        if def.flags & DEF_NOT_SOLID != 0 || !overlaps(query, &def.bounds) {
+            continue;
+        }
+        let Some(model) = def.model.as_ref().filter(|m| m.loaded) else {
+            continue;
+        };
+        let local = local_box(def, centre, &centred);
+        // `0x7cb180`: the faces for a WMO kind, the liquid for a liquid one.
+        if flags & WMO != 0 {
+            wmo_facets(model, def, &local, flags, liquid_flags, facets, &mut ids);
+        } else if flags & LIQUID != 0 {
+            liquid::map_object_liquid(model, def, &local, flags, liquid_flags, facets, &mut ids);
+        }
+    }
+}
+
+/// The map objects' facets (`0x7a55e0`): fails for a query near a pending building, or reaching
+/// a map object not loaded yet unless it is for the unit the client moves. `liquid_flags` gives a
+/// LiquidType's flags.
+#[allow(clippy::too_many_arguments)]
+pub fn map_object_facets(
+    spheres: &[Sphere],
+    defs: &[Arc<PlacedWmo>],
+    layer: Option<&dyn ObjectLayer>,
+    body: &Bounds,
+    query: &Bounds,
+    flags: u32,
+    liquid_flags: &dyn Fn(u32) -> u32,
+    visited: &mut Visited,
+    facets: &mut Vec<Facet>,
+    ids: &mut Vec<u64>,
+) -> bool {
+    let f = f64::from;
+    let ([cx, cy, cz], centre, centred) = centred_box(query);
     // `0x7a56a6`: the query's sphere must not reach into a pending building's.
     for s in spheres {
         let (dx, dy, dz) = (
@@ -335,20 +390,7 @@ pub fn map_object_facets(
             box_faces(&def.bounds, facets, ids);
             continue;
         }
-        let c = matrix::transform(centre, &def.inverse);
-        let turned = matrix::turned_box_3x3(&def.inverse, &centred);
-        let local = Bounds::new(
-            Vec3::new(
-                store(f(turned.min.x) + f(c.x)),
-                store(f(turned.min.y) + f(c.y)),
-                store(f(turned.min.z) + f(c.z)),
-            ),
-            Vec3::new(
-                store(f(c.x) + f(turned.max.x)),
-                store(f(c.y) + f(turned.max.y)),
-                store(f(c.z) + f(turned.max.z)),
-            ),
-        );
+        let local = local_box(def, centre, &centred);
         // `0x7ae7e0`: the local box must reach the root's.
         if model.loaded && overlaps(&model.bounds, &local) {
             if flags & WMO != 0 {

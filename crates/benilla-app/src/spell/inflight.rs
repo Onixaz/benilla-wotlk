@@ -199,10 +199,10 @@ pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
 
 /// Whether the caster's cast time of `def` is above zero (slot `+0x148`): for us after spell-mod op 10, a ranged-slot spell 500 ms longer (`0x6d696e`, `0x6d69d0`); a pet's ranged-slot spell always (`0x71adf2`).
 fn has_cast_time(
-    world: &World,
     spells: &Spells,
     def: &SpellDisplay,
-    unit: Entity,
+    store: Option<&crate::net::ObjectStore>,
+    mods: Option<&crate::spell::SpellModifiers>,
     pet: bool,
 ) -> bool {
     // A missing row reads 0 ahead of the ranged-slot leg (`0x71ad5e`, `0x6d6912`).
@@ -213,14 +213,8 @@ fn has_cast_time(
     if pet && ranged {
         return true;
     }
-    let level = world
-        .get::<crate::net::ObjectStore>(unit)
-        .and_then(|s| s.0.unit_level())
-        .unwrap_or(0);
-    let mods = world
-        .get_resource::<crate::spell::SpellModifiers>()
-        .filter(|_| !pet);
-    let ms = match mods {
+    let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
+    let ms = match mods.filter(|_| !pet) {
         Some(mods) => spells.cast_time_unclamped_ms(def, level, mods),
         None => spells.cast_time_unclamped_ms(def, level, &Default::default()),
     };
@@ -236,7 +230,10 @@ pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)]
             .and_then(|s| s.catalog.get(record.spell_id).map(|def| (s, def)))
             .is_some_and(|(spells, def)| {
                 def.attributes & 0x404 != 0
-                    || entity.is_some_and(|e| has_cast_time(world, spells, def, e, record.pet))
+                    || entity.is_some_and(|e| {
+                        let mods = world.get_resource::<crate::spell::SpellModifiers>();
+                        has_cast_time(spells, def, world.get(e), mods, record.pet)
+                    })
             });
         if sends {
             if let Some(net) = world.get_resource::<NetCommands>() {
@@ -564,6 +561,8 @@ pub(crate) struct SelfCancel<'w, 's> {
     /// The cancel's bar end, fired by the caller inside the press (`0x806200`).
     pub(crate) press: crate::ui_cast::PressSignals<'w>,
     spells: Option<Res<'w, Spells>>,
+    mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     net: Res<'w, NetCommands>,
     self_guid: Res<'w, SelfGuid>,
     index: Res<'w, GuidIndex>,
@@ -594,7 +593,7 @@ impl SelfCancel<'_, '_> {
     ///
     /// - Esc first stops a running auto-repeat (`SpellStopCasting`), and that spends the press; the
     ///   cast survives to the next one.
-    /// - The cast: `CMSG_CANCEL_CAST`, `Casting` reaped, the cast ended by its caller's reason ([`CastBarEdge::Cancelled`]); only a move tests `InterruptFlags`.
+    /// - The cast: `CMSG_CANCEL_CAST` where it has a cast time or is on-next-swing (`0x8062a8`-`0x8062b6`), `Casting` reaped, the cast ended by its caller's reason ([`CastBarEdge::Cancelled`]); only a move tests `InterruptFlags`.
     /// - The channel, on movement only: `CMSG_CANCEL_CHANNELLING` and nothing local; the bar and
     ///   [`ActiveChannel`] close on `MSG_CHANNEL_UPDATE(0)`. Esc cannot stop a channel: the Esc cancel
     ///   never calls the channel's, and the inflight id is 0 mid-channel.
@@ -608,6 +607,8 @@ impl SelfCancel<'_, '_> {
             channel,
             press,
             spells,
+            mods,
+            stores,
             net,
             self_guid,
             index,
@@ -696,7 +697,17 @@ impl SelfCancel<'_, '_> {
                     Inflight::Strike(_) => None,
                 };
                 press.cast_item_cancelled(item);
-                let _ = net.0.send(ClientCommand::CancelCast { spell_id, count });
+                // An instant ends here alone; an uncataloged spell sends, as above.
+                let sends = spells.as_ref().is_none_or(|spells| {
+                    spells.catalog.get(spell_id).is_none_or(|def| {
+                        let store = self_e.and_then(|e| stores.get(e).ok());
+                        def.attributes & 0x404 != 0
+                            || has_cast_time(spells, def, store, mods.as_deref(), false)
+                    })
+                });
+                if sends {
+                    let _ = net.0.send(ClientCommand::CancelCast { spell_id, count });
+                }
                 match slot {
                     Inflight::Cast(_) => {
                         if let Some(record) = pending.current().copied() {
@@ -1212,6 +1223,11 @@ mod tests {
                 .insert_resource(NetCommands(tx))
                 .insert_resource(crate::ui_action::Spells {
                     catalog: SpellCatalog::from_displays(displays),
+                    // Row 0, a default spell's, is a 2000 ms cast; row 1 is the instant one.
+                    cast_times: benilla_formats::SpellCastTimeCatalog::from_rows([
+                        (0, cast_row(2000)),
+                        (1, cast_row(0)),
+                    ]),
                     ..crate::ui_action::Spells::empty_for_tests()
                 });
             let self_e = app.world_mut().spawn((Guid(10), SelfPlayer)).id();
@@ -1221,6 +1237,48 @@ mod tests {
                 .insert(10, self_e);
             app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
             (app, rx)
+        }
+
+        fn cast_row(base_ms: i32) -> benilla_formats::SpellCastTime {
+            benilla_formats::SpellCastTime {
+                base_ms,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            }
+        }
+
+        /// Esc on an instant not yet answered ends it here and sends nothing (`0x8062a8`-`0x8062b6`); a
+        /// timed, an on-next-swing and an uncataloged spell send.
+        #[test]
+        fn esc_sends_no_cancel_for_an_instant() {
+            let spell = |casting_time_index, attributes| SpellDisplay {
+                casting_time_index,
+                attributes,
+                ..Default::default()
+            };
+            for (def, sends) in [
+                (Some(spell(1, 0)), false),
+                (Some(spell(0, 0)), true),
+                (Some(spell(1, 0x4)), true),
+                (None, true),
+            ] {
+                let known = def.is_some();
+                let (mut app, rx) = harness(def.map(|d| (FIREBALL, d)).into_iter().collect());
+                app.world_mut()
+                    .resource_mut::<PendingCast>()
+                    .arm(FIREBALL, 1);
+                app.world_mut()
+                    .run_system_once(|mut cancel: SelfCancel| {
+                        cancel.stop_casting();
+                        cancel.press.flush(&mut cancel.ecs);
+                    })
+                    .unwrap();
+                let sent = rx
+                    .try_iter()
+                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                assert_eq!(sent, sends, "known {known}");
+                assert!(!app.world().resource::<PendingCast>().in_flight());
+            }
         }
 
         /// The `Casting` an `SMSG_SPELL_START` echo leaves on the self player.

@@ -295,6 +295,30 @@ mod tests {
         assert!(!with(ReticleCell::NotDrawn).0, "far: no decal");
     }
 
+    /// The reticle's texture lies mirrored from above: its `u` grows to the west and its `v` to the
+    /// south (`0x7e2eb0`), with no turn of the caller's (`0x4f8cda`), in range and out of it.
+    #[test]
+    fn the_reticles_texture_lies_mirrored_from_above() {
+        let mut world = scene(0x0040);
+        for cell in [ReticleCell::InRange, ReticleCell::OutOfRange] {
+            *world.resource_mut::<ReticleCell>() = cell;
+            world.run_system_once(update_reticle).unwrap();
+            let verts = &world.resource::<ReticleState>().verts;
+            let r = RETICLE_DEFAULT_RADIUS;
+            // North is -z and west is -x.
+            for (x, z, want, corner) in [
+                (-r, -r, [1.0, 0.0], "north-west"),
+                (r, -r, [0.0, 0.0], "north-east"),
+                (-r, r, [1.0, 1.0], "south-west"),
+                (r, r, [0.0, 1.0], "south-east"),
+            ] {
+                let at = |v: &&EffectVertex| (v.pos[0] - x).hypot(v.pos[2] - z) < 1e-3;
+                let uv = verts.iter().find(at).expect(corner).uv;
+                assert_eq!(uv.map(f32::round), want, "{corner}, {cell:?}");
+            }
+        }
+    }
+
     /// The world frame's exit stores 3 behind the pass that lowered the cell (`0x4f5c67`), and the
     /// draw that follows reads it (`0x4f9122`): nothing is drawn that frame.
     #[test]

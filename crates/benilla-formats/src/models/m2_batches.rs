@@ -506,7 +506,8 @@ pub fn parse_m2_render_submeshes(
             tex_anim::bake_uv_rot_seqs(model, batch.texture_transform_combo_index, &seq_slots);
         let uv_scale_seq =
             tex_anim::bake_uv_scale_seqs(model, batch.texture_transform_combo_index, &seq_slots);
-        // The animated M2Color tint: only a time-varying track bakes, replacing the vertex tint.
+        // The M2Color tint of a track with more than one colour, in time or between sequences: it
+        // bakes slot 0's loop or constant, replacing the vertex tint.
         let rgb_track = model.color_rgb_tracks.get(batch.color_index as usize);
         let rgb_anim =
             rgb_track.and_then(|t| mat_anim::bake_rgb_anim(t, &model.global_sequences, seq0_slot));

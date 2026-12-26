@@ -378,12 +378,12 @@ pub fn msaa_from_env() -> bevy::render::view::Msaa {
     }
 }
 
-/// The `nearclip` CVar's registered default, 0.1; the camera ctor's 1/9 is overwritten from the
-/// record in the first frame, before it renders. The small near keeps the waterline-crossing band
-/// inches tall (`liquid::detect_submersion`), and the self-avatar fade completes over it
-/// ([`crate::model_fade::self_model_fade_alpha`]), as in the reference, where both are
-/// `[cam+0x38]`.
-pub const NEARCLIP_DEFAULT: f32 = 0.1;
+/// The `nearclip` CVar's registered default, 0.2 (`0xa3f6dc`); the camera ctor's 1/9 is overwritten
+/// from the record in the first frame, before it renders. The small near keeps the
+/// waterline-crossing band inches tall (`liquid::detect_submersion`), and the self-avatar fade
+/// completes over it ([`crate::model_fade::self_model_fade_alpha`]), as in the reference, where both
+/// are `[cam+0x38]`.
+pub const NEARCLIP_DEFAULT: f32 = 0.2;
 
 /// The vertical field of view in radians, shared by the projection and every consumer of the near
 /// rectangle: 54° at any aspect, the reference's. Its world projection (`0x607cb0`) takes the game
@@ -391,7 +391,7 @@ pub const NEARCLIP_DEFAULT: f32 = 0.1;
 pub const CAM_FOVY: f32 = REFERENCE_CAMERA_FOV * 0.6;
 
 /// The game camera's fov in radians, π/2 (`0x606b30`); the projection uses 0.6 of it vertically.
-const REFERENCE_CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_2;
+pub(crate) const REFERENCE_CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_2;
 
 /// The world camera's lens and pose made current within `Update`, for every viewer authority there
 /// ([`crate::camera_step::set_world_camera`]): the scene's animate, in

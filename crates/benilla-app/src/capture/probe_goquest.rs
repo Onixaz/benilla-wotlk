@@ -176,7 +176,7 @@ fn goquest_probe(
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     player: Res<Player>,
     objects: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
-    mut quest: ResMut<QuestStatuses>,
+    quest: Res<QuestStatuses>,
     net: Res<NetCommands>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -277,9 +277,8 @@ fn goquest_probe(
         }
         Phase::Level { to, since } => {
             if level == to {
-                // A GameObject guid reaches the wire only from a sweep; the epoch bump forces one
-                // even if the level did not change.
-                quest.bump_reask();
+                // The status is asked again by hand: no level watch asks it.
+                let _ = net.0.send(ClientCommand::QuestgiverStatusMultipleQuery);
                 info!("PROBE_GOQUEST: at level {to}, swept — reading the window");
                 probe.phase = Phase::Read {
                     level: to,

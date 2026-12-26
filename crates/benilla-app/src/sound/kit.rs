@@ -14,6 +14,7 @@ use kira::sound::PlaybackState;
 
 use benilla_formats::{sound_kit_flags, SoundKitCatalog};
 
+use crate::creature_anim::LoopHold;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::dev_state::DebugState;
 
@@ -182,7 +183,7 @@ pub(crate) struct ActiveChannel {
 pub(super) struct SpellLoop {
     pub(super) spell_id: u32,
     pub(super) kit_id: u32,
-    pub(super) hold: crate::creature_anim::LoopHold,
+    pub(super) hold: LoopHold,
 }
 
 /// Which per-unit latch a channel holds. The reference keeps separate handles on a unit,
@@ -543,6 +544,8 @@ pub(super) struct PlayExtras {
     pub(super) latch: Latch,
     /// The voice bus this play competes on; defaults to the uncapped bus 0.
     pub(super) bus: Bus,
+    /// A sound of our own unit ([`placement`]).
+    pub(super) own: bool,
     /// The reference's per-shot multiplier (1.0 at every site but one), applied inside
     /// [`math::variation_volume`] before the 0..1 clamp and distance attenuation.
     pub(super) volume_mult: Volume,
@@ -575,7 +578,7 @@ pub(super) enum Follow {
 
 impl Follow {
     /// The object a channel opened at `pos` is attached to.
-    fn attach(
+    pub(super) fn attach(
         self,
         pos: Option<Vec3>,
         source: Option<Entity>,
@@ -588,6 +591,29 @@ impl Follow {
             Self::Object(object) => Some(object),
             Self::Stay => None,
         }
+    }
+}
+
+/// The volume of our own unit's sounds under [`placement`] (`0x9f2818`).
+const OWN_VOLUME: f32 = 0.65;
+
+/// Where a sound plays and its volume scale. While `Sound_ListenerAtCharacter` is on, a sound of our
+/// own unit has no position and plays at [`OWN_VOLUME`]; any other plays at `pos` in full. Thirteen
+/// plays of the reference ask this, each for itself: the splash (`0x746763`-`0x7467c6`), the step
+/// (`0x4cf200`), the foley (`0x4cfc89`), the barks (`0x7474b0`), the vocals (`0x747310`,
+/// `0x7631a0`), the emote voice (`0x746f66`), a pushed object sound (`0x746a0e`), the dismount
+/// (`0x7470d0`), a spell kit's sound (`0x6f9b7c`) and its model's `$SND` key (`0x6f7b69`) among
+/// them. Which unit is our own differs: the active mover, our character or either, and for a kit's
+/// sound [`crate::far_sight::Viewer::our_unit`].
+pub(super) fn placement(
+    own: bool,
+    listener_at_character: bool,
+    pos: Option<Vec3>,
+) -> (Option<Vec3>, f32) {
+    if own && listener_at_character {
+        (None, OWN_VOLUME)
+    } else {
+        (pos, 1.0)
     }
 }
 
@@ -666,6 +692,7 @@ pub(super) fn play_kit_ext(
         dedupe_exempt,
         latch,
         bus,
+        own,
         volume_mult: Volume(mult),
         voice_filter,
         fade,
@@ -679,6 +706,8 @@ pub(super) fn play_kit_ext(
     if config.world_hold {
         return Ok(false);
     }
+    let (pos, scale) = placement(own, config.listener_at_character, pos);
+    let mult = mult * scale;
     let kit = match kit_ref {
         KitRef::Id(id) => kits.catalog.get(id),
         KitRef::Name(name) => kits.catalog.by_name(name),
@@ -1064,6 +1093,23 @@ pub(super) fn fade_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32
             true
         }
     });
+}
+
+/// The fades of a DynamicObject's loop, 2 s in (`0xa4040c`) and 3 s out (`0x9ebbc4`, `0x704980`).
+pub(super) const AREA_FADE_IN_SECS: f32 = 2.0;
+pub(super) const AREA_FADE_OUT_SECS: f32 = 3.0;
+
+/// Fade out the loop of the DynamicObject `source`, which is gone, where it stands (`0x879840`).
+pub(super) fn release_area_loops(out: &mut SoundOutput, source: Entity) {
+    let area = |c: &&mut ActiveChannel| {
+        c.source == Some(source) && c.spell_loop.is_some_and(|l| l.hold == LoopHold::Area)
+    };
+    for c in out.channels.iter_mut().filter(area) {
+        if let Some(fade) = c.fade.as_mut() {
+            fade.fade_out();
+        }
+        c.detach();
+    }
 }
 
 /// Force-stop `source`'s channels on kit `kit_id`. Kit-scoped so the source's greeting survives.
@@ -1645,6 +1691,17 @@ mod tests {
         assert_eq!(Follow::SourceLoop.attach(at, source, true, Some(3)), None);
     }
 
+    /// Our own unit's sound has no position and plays at 0.65 with the listener on the character. Any
+    /// other unit's, or any with the listener at the camera, plays at its point in full.
+    #[test]
+    fn a_sound_of_our_own_unit_is_flat_and_quieter() {
+        let at = Some(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(placement(true, true, at), (None, 0.65));
+        assert_eq!(placement(true, false, at), (at, 1.0));
+        assert_eq!(placement(false, true, at), (at, 1.0));
+        assert_eq!(placement(false, false, at), (at, 1.0));
+    }
+
     /// Every bus in use has the cap of its dword at `0x9f2268`.
     #[test]
     fn each_bus_has_the_cap_at_0x9f2268() {
@@ -2085,5 +2142,40 @@ mod tests {
     fn the_reference_no_duplicate_flag_still_wins() {
         const { assert!(SAME_KIT_MAX > 1) };
         assert_eq!(sound_kit_flags::NO_DUPLICATES, 0x20);
+    }
+
+    /// A gone DynamicObject's loop fades from where it stands over 3 s and is nobody's meanwhile
+    /// (`0x704980`, `0x879840`); every other loop of the entity stays its own.
+    #[test]
+    fn a_gone_areas_loop_fades_out_over_three_seconds() {
+        let mut world = World::new();
+        super::super::glue::test_rig(&mut world);
+        let object = world.spawn_empty().id();
+        let mut device = mixer::tests::mock_manager();
+        let mut out = world.non_send_resource_mut::<SoundOutput>();
+        for hold in [LoopHold::Area, LoopHold::State] {
+            let fade = ChannelFade::from_silence(AREA_FADE_IN_SECS, AREA_FADE_OUT_SECS);
+            let mut c = silent_loop(&mut device, 7, object, 0, fade);
+            c.spell_loop = Some(SpellLoop {
+                spell_id: 10,
+                kit_id: 5,
+                hold,
+            });
+            out.channels.push(c);
+        }
+        // Halfway in.
+        let step = |c: &mut ActiveChannel, dt| c.fade.as_mut().expect("a fade").step(dt);
+        for c in &mut out.channels {
+            assert!(step(c, 1.0));
+        }
+        release_area_loops(&mut out, object);
+        let [area, state] = &mut out.channels[..] else {
+            panic!("both play on");
+        };
+        assert_eq!((area.source, state.source), (None, Some(object)));
+        assert!(step(area, 1.4) && step(state, 1.4));
+        assert!(area.fade.expect("a fade").level() < 0.05);
+        assert_eq!(state.fade.expect("a fade").level(), 1.0);
+        assert!(!step(area, 0.2), "silent after half of the 3 s");
     }
 }

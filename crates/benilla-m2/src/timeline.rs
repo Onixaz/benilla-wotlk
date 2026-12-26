@@ -112,7 +112,8 @@ const SEQ_ALIAS: u32 = 0x40;
 const NO_GSEQ: u16 = 0xffff;
 
 /// A track's value type, and the value a sequence without keys takes. The defaults follow
-/// 3.3.5a samplers: bone and texture transforms identity, colour and weights 1, lights 0.
+/// 3.3.5a samplers: bone and texture transforms identity, weights and alpha 1,
+/// a batch's colour and a light's 0.
 #[derive(Clone, Copy)]
 enum Channel {
     /// A `C3Vector`.

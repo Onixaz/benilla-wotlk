@@ -452,19 +452,23 @@ fn world_wow(transform: &Transform, local: [f32; 3]) -> [f32; 3] {
 #[derive(Component)]
 pub struct FoamPatch;
 
-/// The liquid a query landed in: its surface height (WoW Z) and kind.
+/// The liquid a query landed in: its surface height (WoW Z), its kind and whether it is a building's
+/// pool, which has a test of its own (`0x7c8360`) indoors and out.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LiquidHit {
     pub surface_z: f32,
     pub kind: LiquidKind,
+    pub pool: bool,
 }
 
 /// The liquid over a WoW-space position under `claim`: the shared query of swimming, submersion,
 /// wading and the enter-water sounds. `Inside` reads only that placement's MLIQ. `Outdoors`
 /// reads the ADT's liquid and the pools of every group the reference's world query searches, which
 /// tries the placed map-objects first, skipping groups flagged `0x2000`, then the terrain
-/// (`0x7a0b00` → `0x7a09d0` → `0x7aeb90`, then `0x7a0820`). Where surfaces stack, the lowest at
-/// this XY wins, the one a subject between them is in.
+/// (`0x7a0b00` → `0x7a09d0` → `0x7aeb90`, then `0x7a0820`). So outdoors a pool over the subject
+/// answers before the terrain's liquid, whichever is higher: Dalaran's basins lie 500 yd over
+/// Crystalsong's lake. Of the other surfaces that stack, the lowest at this XY wins, the one a
+/// subject between them is in.
 pub fn liquid_at<'a>(
     liquids: impl Iterator<Item = &'a WaterChunkInfo>,
     wow: [f32; 3],
@@ -480,17 +484,32 @@ pub fn liquid_at<'a>(
         return Some(LiquidHit {
             surface_z: f32::MAX,
             kind,
+            pool: true,
         });
     }
+    // The pool's own test (`0x7c8360`), strict, with the leeway of water alone.
+    let pool_over = |hit: &LiquidHit| {
+        let leeway = if hit.kind.is_fullbright() {
+            0.0
+        } else {
+            SUBMERSION_EPS
+        };
+        hit.pool && hit.surface_z + leeway > wow[2]
+    };
+    let after = |hit: &LiquidHit| !(claim == LiquidClaim::Outdoors && pool_over(hit));
     liquids
         .filter(|w| w.answers(claim, wow[2]))
         .filter_map(|w| {
             w.surface_z_at(wow[0], wow[1]).map(|surface_z| LiquidHit {
                 surface_z,
                 kind: w.kind,
+                pool: matches!(w.source, LiquidSource::WmoGroup(_)),
             })
         })
-        .min_by(|a, b| a.surface_z.total_cmp(&b.surface_z))
+        .min_by(|a, b| {
+            let first = after(a).cmp(&after(b));
+            first.then(a.surface_z.total_cmp(&b.surface_z))
+        })
 }
 
 /// Every loaded footprint containing this WoW XY, one line each: the `/liquid` chat instrument.
@@ -575,18 +594,6 @@ pub fn surfaces_at<'a>(
         .filter(move |w| w.answers(claim, wow[2]))
         .filter_map(move |w| w.surface_z_at(wow[0], wow[1]))
 }
-
-/// [`liquid_at`] over the water kinds only, for the wade splash, footstep depth and spline depth;
-/// swimming and the submerged atmosphere take every kind.
-pub fn water_surface_at<'a>(
-    water: impl Iterator<Item = &'a WaterChunkInfo>,
-    wow: [f32; 3],
-    claim: LiquidClaim,
-) -> Option<f32> {
-    liquid_at(water.filter(|w| !w.kind.is_fullbright()), wow, claim).map(|h| h.surface_z)
-}
-
-// No wade constant: wading is the complement of swimming (`player::swim_enter_depth`).
 
 /// The eye's accept margin on the water kinds, `z < surface + 0.01` strict (compared against the
 /// f32 `0x3c23d70a`); the WMO magma/slime compare has none.
@@ -1072,16 +1079,51 @@ mod tests {
             let open = canal(owner, true);
             let hit = liquid_at([&lake, &open].into_iter(), feet, LiquidClaim::Outdoors).unwrap();
             assert_eq!(
-                hit.surface_z, 8.0,
+                (hit.surface_z, hit.pool),
+                (8.0, true),
                 "the canal under the lake answers ({owner:?})"
             );
             let closed = canal(owner, false);
             let hit = liquid_at([&lake, &closed].into_iter(), feet, LiquidClaim::Outdoors);
             assert_eq!(
-                hit.unwrap().surface_z,
-                50.0,
+                hit.map(|h| (h.surface_z, h.pool)),
+                Some((50.0, false)),
                 "a 0x2000 group's pool is not searched"
             );
+        }
+    }
+
+    /// Outdoors a pool over the subject answers before terrain liquid under it, or between the two
+    /// (`0x7a0b1b`, then `0x7a0b35`). One the pool's own test refuses does not: water counts from
+    /// 0.01 yd under the subject, slime and magma strictly over it.
+    #[test]
+    fn a_pool_over_an_outdoor_subject_comes_before_the_terrains_liquid() {
+        let lake = flat_info(LiquidSource::AdtChunk, LiquidKind::Still, 5.0);
+        let pool = |kind| {
+            let pool = WmoPool {
+                owner: None,
+                floor: f32::NEG_INFINITY,
+                queried_outdoors: true,
+            };
+            flat_info(LiquidSource::WmoGroup(pool), kind, 8.0)
+        };
+        for (kind, z, want) in [
+            (LiquidKind::Still, 7.0, 8.0),
+            (LiquidKind::Still, 3.0, 8.0),
+            (LiquidKind::Still, 8.005, 8.0),
+            (LiquidKind::Still, 8.5, 5.0),
+            (LiquidKind::Slime, 7.0, 8.0),
+            (LiquidKind::Slime, 8.0, 5.0),
+            (LiquidKind::Magma, 7.995, 8.0),
+            (LiquidKind::Magma, 8.005, 5.0),
+        ] {
+            let pool = pool(kind);
+            for all in [[&lake, &pool], [&pool, &lake]] {
+                let hit = liquid_at(all.into_iter(), [5.0, 5.0, z], LiquidClaim::Outdoors);
+                let hit = hit.unwrap();
+                assert_eq!(hit.surface_z, want, "{kind:?} from {z}");
+                assert_eq!(hit.pool, want == 8.0, "{kind:?} from {z}");
+            }
         }
     }
 
@@ -1263,17 +1305,14 @@ mod tests {
         }
     }
 
-    /// Lava and slime are swimmable but never water to the wade splash and depth consumers.
+    /// Magma and slime answer as water does.
     #[test]
-    fn fullbright_kinds_swim_but_are_not_water() {
-        let lava = wmo_info(1, LiquidKind::Magma, 6.0);
-        let here = [5.0, 5.0, 0.0];
-        let hit = liquid_at([&lava].into_iter(), here, inside(1)).expect("lava is a swim volume");
-        assert_eq!(hit.kind, LiquidKind::Magma);
-        assert!(
-            water_surface_at([&lava].into_iter(), here, inside(1)).is_none(),
-            "magma must not read as water"
-        );
+    fn every_kind_is_a_liquid() {
+        for kind in [LiquidKind::Magma, LiquidKind::Slime] {
+            let pool = wmo_info(1, kind, 6.0);
+            let hit = liquid_at([&pool].into_iter(), [5.0, 5.0, 0.0], inside(1));
+            assert_eq!(hit.map(|h| (h.kind, h.surface_z)), Some((kind, 6.0)));
+        }
     }
 
     /// Containment tests the cells, not the box, which spans dry ground.

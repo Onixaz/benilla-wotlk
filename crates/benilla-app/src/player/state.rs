@@ -35,14 +35,6 @@ pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 
 // ── Character controller ─────────────────────────────────────────────────────────
 
-/// Capsule radius (yd), the movement constructor's placeholder 1/3. The reference overwrites it per
-/// model from `CreatureModelData` (female 0.20835); not built here.
-pub(crate) const CAPSULE_RADIUS: f32 = 1.0 / 3.0;
-/// Capsule total height (yd), one for every body: the swept shape and the head and feet offsets.
-/// Numerically [`DEFAULT_COLLISION_HEIGHT`], but a unit's depth lines use its per-model
-/// [`crate::entities::CollisionHeight`] instead.
-pub(crate) const CAPSULE_HEIGHT: f32 = 2.027_777_7;
-
 /// The movement constructor's collision height, before the reference sets the model's: the depth
 /// lines' fallback for a unit whose display id has no `CreatureModelData` row.
 pub(crate) const DEFAULT_COLLISION_HEIGHT: f32 = 2.027_777_7;
@@ -359,6 +351,10 @@ pub(crate) struct Player {
     /// The last movement packet sent said we fall (`[+0xa30] & 0x80`, `0x71f030`), so the next
     /// landing is reported whatever its drop (`0x73d4b8`).
     pub(super) told_falling: bool,
+    /// The fall the settle hold defers counts as told once it starts: a login's, whose told bit
+    /// 12340 keeps through its own hold (`0x71f01f`), and a same-map teleport's, whose ack says it
+    /// (`0x71f030`). A cinematic's hold sets none.
+    pub(super) tells_fall: bool,
     /// A full-speed pitcher's deferred pitch report (`0x721ac0`).
     pub(super) deferred_pitch: super::movement_net::DeferredStart,
     /// A full-speed turner's deferred turn report (`0x7219f0`).
@@ -371,7 +367,7 @@ pub(crate) struct Player {
     /// facing change can carry it as a move.
     pub(super) last_pos: [f32; 3],
     /// A stand state committed locally, sent or from `SMSG_STANDSTATE_UPDATE`, whose echo into
-    /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1d68]`.
+    /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1920]`.
     pub(super) stand_pending: Option<u8>,
     /// Holding the body still, gravity off, after a teleport, summon or login until the
     /// destination's colliders stream in. Released by the terrain streamer on residency or at
@@ -403,6 +399,9 @@ pub(crate) struct Player {
     /// blocking load returns, and vmangos has no load timeout. A riding crossing never settles and
     /// acks at once.
     pub(crate) owes_worldport_ack: bool,
+    /// Between a worldport and our create, which the server sends once it has the ack: 12340 has no
+    /// body then (`0x403ba7`), so none falls ([`Self::end_settle`], [`Self::teleport_fall`]).
+    pub(super) awaits_create: bool,
     /// `Time::elapsed_secs` when we last sent a heartbeat.
     pub(super) last_heartbeat: f32,
     /// The movement tail this frame's stream built, sent or not, which an off-schedule heartbeat
@@ -440,9 +439,8 @@ pub(crate) struct Player {
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
     pub(crate) collision_height: crate::entities::CollisionHeight,
-    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera's
-    /// water corridor reads this a frame late, as the reference's camera reads the tick's cache
-    /// through the field accessor; the lag keeps its depth off a band edge.
+    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera
+    /// asks for its own once the body has moved ([`super::view_subject`]).
     pub(crate) liquid_surface: Option<f32>,
     /// The mover pitch (radians, +up), the movement block's `+0x20`, live in every mode: mouse-look
     /// sets it straight to the camera pitch within ±89° (the pitch setter, which stores before any
@@ -598,9 +596,10 @@ impl Player {
         self.airborne_since.is_some()
     }
 
-    /// On a transport: `AcceptBattlefieldPort`'s transport refusal (`0x54db82`).
+    /// Whether our mover has a transport guid, a deck's or a vehicle's: the swim decision's test
+    /// (`0x730d7c`).
     pub(crate) fn on_transport(&self) -> bool {
-        self.ride.is_some()
+        self.ride.is_some() || self.seat.is_some()
     }
 
     /// A player whose last streamed movement word is `flags`, for the gates that read it.
@@ -616,6 +615,12 @@ impl Player {
     pub(super) fn take_received_at(&mut self, arrival: u64) -> Option<u32> {
         let i = self.received_at.iter().position(|e| e.0 == arrival)?;
         Some(self.received_at.swap_remove(i).1)
+    }
+
+    /// Whether the driven body is being put somewhere it did not move to: a teleport, the settle hold
+    /// until its place is there (which a cinematic holds too), or the wait for a new mover's pose.
+    pub(super) fn put_elsewhere(&self) -> bool {
+        self.teleported || self.settling || self.reseat
     }
 
     /// Take the queued knockbacks, oldest first, each launched and acked by the executor
@@ -752,19 +757,43 @@ impl Player {
     }
 
     /// The stand state this client has committed: its local prediction until the server's echo
-    /// of `UNIT_FIELD_BYTES_1` lands, then that byte (`[player+0x1d68]`).
+    /// of `UNIT_FIELD_BYTES_1` lands, then that byte (`[player+0x1920]`).
     pub(crate) fn committed_stand_state(&self, echoed: u8) -> u8 {
         self.stand_pending.unwrap_or(echoed)
+    }
+
+    /// Commit `state` ahead of the server's echo.
+    #[cfg(test)]
+    pub(crate) fn commit_stand_for_tests(&mut self, state: u8) {
+        self.stand_pending = Some(state);
     }
 
     /// End the settle hold, called by its one release ([`super::PostSnapRelease`]): `resident` is
     /// false when [`SETTLE_TIMEOUT`] fired first, which the `sett` trace records.
     pub(crate) fn end_settle(&mut self, resident: bool, now: f32) {
         self.settling = false;
-        // The teleport's fall from rest the hold deferred (`0x6ed06c`).
-        self.driven.block.start_falling_unless_free();
+        // The teleport's fall from rest the hold deferred (`0x6ed06c`). After a worldport we have no
+        // body until the server has our ack and sends our create, which starts the fall.
+        if !self.awaits_create {
+            self.driven.block.start_falling_unless_free();
+        }
         let waited = now - self.settle_since;
         super::move_trace::settle(resident, waited, self.pos);
+    }
+
+    /// The fall from rest of a teleport with no settle hold, aboard a deck, and the first heartbeat
+    /// 500 ms past it: 12340 runs the fall (`0x6ed06c`) and the ack that sets the deadline
+    /// (`0x71f1d7`) as one event (`0x6f0682`, `0x6f069f`), so no heartbeat goes ahead of the ack. A
+    /// map change aboard leaves both to our create, as [`Self::end_settle`] does.
+    pub(super) fn teleport_fall(&mut self, now_ms: u32) {
+        if self.settling || self.awaits_create {
+            return;
+        }
+        if self.driven.block.start_falling_unless_free() {
+            // The ack, sent after the fall, says it (`0x71f030`).
+            self.told_falling = true;
+        }
+        self.driven.deadline = now_ms.wrapping_add(super::driven::HEARTBEAT_MS);
     }
 
     /// The movement flags as last streamed; the water foam tests `& 0xf` (translating) and `& 0x30`
@@ -921,8 +950,8 @@ pub(super) fn stand_state_refused(reads_dead: bool, move_flags: MoveFlags, new_s
     if new_state >= 11 {
         return true;
     }
-    // Health <= 0 or `UNIT_DYNAMIC_FLAGS & 0x20`, a feigner, refuses in both directions, so it
-    // comes before the stand-up exit.
+    // Health <= 0 or `UNIT_FIELD_FLAGS_2 & 0x1` (`0x6dcbac`), a feigner, refuses in both
+    // directions, so it comes before the stand-up exit.
     if reads_dead {
         return true;
     }
@@ -1058,6 +1087,21 @@ mod knockback_tests {
         assert!(player.knockback.is_empty());
     }
 
+    /// A teleport, the settle hold and a new mover's wait each put the driven body somewhere else.
+    #[test]
+    fn a_body_is_put_elsewhere_until_it_stands_there() {
+        assert!(!Player::default().put_elsewhere());
+        for mark in 0..3 {
+            let player = Player {
+                teleported: mark == 0,
+                settling: mark == 1,
+                reseat: mark == 2,
+                ..Default::default()
+            };
+            assert!(player.put_elsewhere(), "mark {mark}");
+        }
+    }
+
     /// The teleport's fall from rest waits out the settle hold, so no ack sent during it carries
     /// FALLING, and starts at its end (`0x6ed06c`).
     #[test]
@@ -1071,6 +1115,30 @@ mod knockback_tests {
         player.end_settle(true, 1.0);
         assert!(!player.settling);
         assert_ne!(player.driven.block.flags & mf::FALLING, 0);
+    }
+
+    /// A teleport with no hold falls at once, its first heartbeat 500 ms off (`0x6ed06c`,
+    /// `0x71f1d7`). Under the hold, or ahead of our create, it leaves both alone.
+    #[test]
+    fn a_teleport_with_no_hold_falls_at_once() {
+        use benilla_movement::flags as mf;
+        for (settling, awaits_create, falls) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut p = Player {
+                settling,
+                awaits_create,
+                ..Default::default()
+            };
+            p.driven.deadline = 7;
+            p.teleport_fall(9000);
+            let got = (p.driven.block.flags & mf::FALLING != 0, p.driven.deadline);
+            let want = (falls, if falls { 9500 } else { 7 });
+            assert_eq!(got, want, "settling {settling}, awaits {awaits_create}");
+            assert_eq!(p.told_falling, falls, "told, as the ack says it");
+        }
     }
 }
 

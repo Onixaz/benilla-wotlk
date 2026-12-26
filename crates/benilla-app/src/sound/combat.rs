@@ -20,12 +20,12 @@ use bevy::prelude::*;
 use benilla_formats::{impact_slot, WeaponImpactCatalog};
 
 use crate::creature_anim::{AnimSoundEvent, SwingImpact, SwingMessage, Wielded};
-use crate::net::{Embodied, NetEntity};
+use crate::net::{ActiveMover, Embodied, NetEntity, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 
-use super::creature::CreatureVoices;
+use super::creature::{own_vocal, CreatureVoices};
 use super::kit::{
     bark_chance_pass, object_sound_playing, play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory,
     SoundKits, Volume, EXERTION_CHANCE_CREATURE, EXERTION_CHANCE_PLAYER, INJURY_CHANCE_CREATURE,
@@ -252,6 +252,8 @@ type CombatUnit = (
     &'static NetEntity,
     Has<Embodied>,
     Option<&'static crate::net::ObjectStore>,
+    // Whose vocal it is ([`own_vocal`]).
+    (Has<SelfPlayer>, Has<ActiveMover>),
 );
 
 /// The attachment a whiffed swing's whoosh plays from.
@@ -345,7 +347,7 @@ fn combat_sounds(
     // `force = 0`, so the class roll applies: class 0 is 70 for a creature and 35 for a player,
     // class 1 (a crit) 100.
     for (attacker, crit) in exertions {
-        let Ok((tr, _, net, _, store)) = units.get(attacker) else {
+        let Ok((tr, _, net, _, store, (is_you, moved))) = units.get(attacker) else {
             continue;
         };
         // The `AISOUNDDESC` gate on the attacker: exertion is classes 0/1.
@@ -375,6 +377,7 @@ fn combat_sounds(
             tr.translation,
             PlayExtras {
                 bus: Bus::EXERTION,
+                own: own_vocal(net.kind, is_you, moved),
                 voice_filter,
                 ..default()
             },
@@ -390,7 +393,7 @@ fn combat_sounds(
         let Some(swing) = last.0.get(&ev.entity) else {
             continue; // an attack anim without a tracked swing (e.g. spawned mid-fight)
         };
-        let Ok((attacker_tr, wielded, _, _, _)) = units.get(ev.entity) else {
+        let Ok((attacker_tr, wielded, ..)) = units.get(ev.entity) else {
             continue;
         };
         let offhand = swing.hit_info & HITINFO_LEFTSWING != 0;
@@ -497,7 +500,7 @@ fn combat_sounds(
                 if let Some(row) = row {
                     // A player victim presents its chest armor, self-only.
                     let slot = match (victim, mats) {
-                        (Some((_, _, vnet, _, vstore)), Some(mats))
+                        (Some((_, _, vnet, _, vstore, _)), Some(mats))
                             if vnet.kind == EntityKind::Player =>
                         {
                             items
@@ -601,7 +604,7 @@ fn combat_sounds(
                     || net.kind == EntityKind::Player
                     || !swing.victim.is_some_and(|v| object_sound_playing(&out, v))
             });
-            if let Some((victim_tr, _, net, victim_is_you, store)) = vocal_victim {
+            if let Some((victim_tr, _, net, embodied, store, (is_you, moved))) = vocal_victim {
                 // The class roll, keyed on the victim's type (`[vt+0x88]`): class 2 is 60 for a
                 // creature and 30 for a player; classes 3 and 9 are 100.
                 if !crushing && !crit {
@@ -622,7 +625,7 @@ fn combat_sounds(
                     .map(|v| v.injury[if crushing { 2 } else { usize::from(crit) }])
                     .unwrap_or(0);
                 // Your own wounds take bus 12 (cap 1), everyone else's bus 11 (cap 2).
-                let bus = if victim_is_you {
+                let bus = if embodied {
                     Bus::SELF_INJURY
                 } else {
                     Bus::INJURY
@@ -635,6 +638,7 @@ fn combat_sounds(
                     victim_tr.translation,
                     PlayExtras {
                         bus,
+                        own: own_vocal(net.kind, is_you, moved),
                         voice_filter,
                         ..default()
                     },
@@ -954,5 +958,62 @@ mod tests {
         assert_eq!(hit(8), 143, "leather chest rings as flesh");
         assert_eq!(hit(7), 143, "cloth chest rings as flesh");
         assert_eq!(hit(0), 143, "no chest / unstreamed → flesh");
+    }
+
+    /// The swing and wound vocals are our own unit's for our character and for a creature we move
+    /// (`0x747310`, `0x7631a0`).
+    #[test]
+    fn our_own_combat_vocals_have_no_position() {
+        use bevy::ecs::system::RunSystemOnce;
+        /// A gnoll's display, and its voice's critical swing and wound.
+        const GNOLL: u32 = 123;
+        const EXERTION: u32 = 307;
+        const WOUND: u32 = 310;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, _, own) in super::super::OWN_CASES {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+            let mut world = World::new();
+            super::super::deviceless_rig(&mut world, chain);
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(WeaponImpacts(impacts));
+            world.init_resource::<crate::net::GuidIndex>();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
+            world.init_resource::<Messages<SwingMessage>>();
+            world.init_resource::<Messages<SwingImpact>>();
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            let net = NetEntity {
+                kind,
+                display_id: Some(GNOLL),
+                scale: 1.0,
+            };
+            let unit = world.spawn((net, Transform::default())).id();
+            let other = world.spawn_empty().id();
+            super::super::stand_off(&mut world, unit, case);
+            // Critical, so that neither vocal is rolled.
+            let swing = |attacker, victim| SwingMessage {
+                attacker,
+                victim: Some(victim),
+                hit_info: HITINFO_CRITICAL,
+                victim_state: 1,
+                damage: 1,
+                displayed: true,
+                school: 1,
+                seq: 0,
+            };
+            world.write_message(swing(unit, other));
+            world.write_message(SwingImpact {
+                swing: swing(other, unit),
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+            world.run_system_once(combat_sounds).unwrap();
+            let kits = world.resource::<SoundKits>();
+            let got = [EXERTION, WOUND].map(|kit| kits.opened(kit));
+            assert_eq!(got, [own; 2], "{kind:?} {case:?}");
+        }
     }
 }

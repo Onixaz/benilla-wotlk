@@ -1958,6 +1958,98 @@ fn the_slot_watch_reasks_then_auto_completes_a_finished_quest() {
     assert_eq!(sends(&rx), ["reask"], "a finished quest without the flag");
 }
 
+/// The givers' status is asked again by the watches of our money (`0x6da0b7`), a daily slot each (`0x6d9f67`), a profession's or secondary skill's value (`0x6da5ee`), our reaction (`0x71f94b`), our life (`0x73d5ab`) and the ghost bit, which updates our reaction too (`0x6df76e`), and by the forced reactions (`0x5d15d0`); a level, the resting flag, a weapon skill and the quest packets ask nothing.
+#[test]
+fn each_watch_that_moves_the_offers_asks_the_givers_and_no_other() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_DAILY_QUESTS_1 as DAILY, FIELD_PLAYER_FIELD_COINAGE,
+        FIELD_PLAYER_SKILL_INFO_1_1 as SKILL, FIELD_UNIT_BYTES_0, FIELD_UNIT_FACTIONTEMPLATE,
+    };
+    let rank = |value: u32| value | 450 << 16;
+    // A human warrior with Swords (43), Mining (186) and First Aid (129).
+    let Some(mut rig) = Rig::login(&[
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8 | 1 << 24),
+        (FIELD_UNIT_FACTIONTEMPLATE, 1),
+        (SKILL, 43),
+        (SKILL + 1, rank(100)),
+        (SKILL + 3, 186),
+        (SKILL + 4, rank(100)),
+        (SKILL + 6, 129),
+        (SKILL + 7, rank(100)),
+    ]) else {
+        return;
+    };
+    rig.run(2);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let asks = |rig: &mut Rig, ev: SessionEvent| {
+        rig.packets(vec![ev], 2);
+        rx.try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::QuestgiverStatusMultipleQuery))
+            .count()
+    };
+    for (what, field, value, want) in [
+        ("money", FIELD_PLAYER_FIELD_COINAGE, 900, 1),
+        ("a daily done", DAILY, 11377, 1),
+        ("a weapon skill", SKILL + 1, rank(101), 0),
+        ("a profession", SKILL + 4, rank(101), 1),
+        ("a secondary skill", SKILL + 7, rank(101), 1),
+        ("a level", FIELD_UNIT_LEVEL, 79, 0),
+        ("the resting flag", FIELD_PLAYER_FLAGS, 0x20, 0),
+        ("our faction", FIELD_UNIT_FACTIONTEMPLATE, 2, 1),
+        ("death", FIELD_UNIT_HEALTH, 0, 0),
+        ("the ghost bit", FIELD_PLAYER_FLAGS, 0x30, 2),
+        ("life", FIELD_UNIT_HEALTH, 500, 1),
+        ("the ghost bit's clear", FIELD_PLAYER_FLAGS, 0x20, 2),
+    ] {
+        assert_eq!(
+            asks(&mut rig, self_values(&[(field, value)])),
+            want,
+            "{what}"
+        );
+    }
+    assert_eq!(
+        asks(&mut rig, self_values(&[(DAILY, 0), (DAILY + 1, 11380)])),
+        2,
+        "two daily slots, a watch each"
+    );
+    assert_eq!(
+        asks(
+            &mut rig,
+            SessionEvent::ForcedReactions { reactions: vec![] }
+        ),
+        1
+    );
+    assert_eq!(
+        asks(
+            &mut rig,
+            SessionEvent::QuestObjectivesComplete { quest_id: QUEST }
+        ),
+        0
+    );
+}
+
+/// A moved daily slot tells the dailies left of 25 (`0x6da057`), a day with none done once for all its slots (`0xc9ec6c`).
+#[test]
+fn a_daily_slot_tells_the_dailies_left() {
+    use benilla_protocol::field::FIELD_PLAYER_DAILY_QUESTS_1 as DAILY;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let mut lines = |pairs: &[(u16, u32)]| {
+        let seen = rig.packets(vec![self_values(pairs)], 2);
+        fired(&seen, &["CHAT_MSG_SYSTEM"]).len()
+    };
+    assert_eq!(lines(&[(DAILY, 11377)]), 1, "one done");
+    assert_eq!(lines(&[(DAILY + 1, 11380)]), 1, "two done");
+    assert_eq!(
+        lines(&[(DAILY, 0), (DAILY + 1, 0)]),
+        1,
+        "the reset, told once"
+    );
+}
+
 /// Two POI responses in one frame: each handler writes the store in turn (`0x5e7370`) and queues `QUEST_POI_UPDATE` as a unique signal (`0x5e7628`), which fires once, at the frame's flush (`0x614760`), never per response.
 #[test]
 fn two_poi_responses_in_one_frame_fire_one_poi_update() {
@@ -4808,6 +4900,35 @@ fn companion_events_fire_from_the_spell_and_creature_handlers() {
             "COMPANION_UNLEARNED | mounts=1 critters=0 mount1=Brown Horse",
         ]
     );
+}
+
+/// Another unit's mount aura fires `COMPANION_UPDATE "MOUNT"` as it arrives (`0x7249bd` -> `0x724a6b`); its removal fires nothing, that arm being ours alone (`0x71e964`).
+#[test]
+fn another_units_mount_aura_updates_the_companions_as_it_arrives() {
+    const OTHER: u64 = 0x99;
+    let Some(mut rig) = Rig::login_after(vec![book(&[HORSE])], &[(2, 0x19)]) else {
+        return;
+    };
+    let mut create = self_create(&[]);
+    let mut aura = [own_aura(3, HORSE), own_aura(3, 0)];
+    if let SessionEvent::ObjectCreate { guid, .. } = &mut create {
+        *guid = OTHER;
+    }
+    for ev in &mut aura {
+        if let SessionEvent::AuraUpdate(u) = ev {
+            u.unit = OTHER;
+        }
+    }
+    rig.packets(vec![create], 2);
+    let [on, off] = aura;
+    let events = &["COMPANION_UPDATE"];
+    let seen = rig.packets(vec![on], 2);
+    assert_eq!(
+        pin(&seen, events, &["mounts"]),
+        ["COMPANION_UPDATE MOUNT | mounts=1"]
+    );
+    let seen = rig.packets(vec![off], 2);
+    assert!(fired(&seen, events).is_empty(), "{seen:?}");
 }
 
 /// Our object's re-create, as a far teleport makes it, runs the init again: the lists clear and refill from the buffer the login set, and with the record cached the update fires at once (`0x6e8378` -> `0x6e7fe3`). A spell learned live since never entered the buffer (`0x6e7d60`).

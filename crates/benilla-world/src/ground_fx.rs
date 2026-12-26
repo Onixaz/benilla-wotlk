@@ -16,6 +16,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 
 use crate::decal::{DecalFrame, GroundPatch, ReceiverStamp, Receivers, WorldDecal};
+use crate::doodad_anim::{FxTint, SeqHosts};
 use crate::particles::buffer::{
     EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex, GroundMapDraw, MapVertex,
     MAP_TEXELS,
@@ -37,10 +38,8 @@ pub(crate) struct GroundFxDecal {
     blend: EffectBlend,
     /// The part's fog policy (from the shared material's baked marker bits).
     fog: EffectFog,
-    /// The part's M2Color RGB loop and its attach-time origin, sampled into the tint at push time.
-    rgb_anim: Option<(std::sync::Arc<benilla_formats::RgbAnim>, f32)>,
     /// The static M2Color tint ([`GroundQuad::tint`]) the mesh path bakes into vertex colours;
-    /// white whenever [`Self::rgb_anim`] is `Some`, so the two never double-apply.
+    /// white whenever the decal has a [`FxTint`], so the two never double-apply.
     tint: [f32; 3],
     /// The cached projection (world-space effect triangles, white × the vertical-fade alpha).
     cache: Vec<EffectVertex>,
@@ -54,7 +53,8 @@ pub(crate) struct GroundFxDecal {
     center: Vec3,
 }
 
-/// Spawns one ground-quad decal; the caller inserts the part's `MatAnim`, its push-time alpha.
+/// Spawns one ground-quad decal; the caller inserts the part's `MatAnim`, its push-time alpha, and
+/// its [`FxTint`], its push-time colour.
 pub fn spawn_ground_fx_decal(
     commands: &mut Commands,
     texture: Handle<Image>,
@@ -62,7 +62,6 @@ pub fn spawn_ground_fx_decal(
     blend: benilla_formats::ModelBlend,
     additive: bool,
     fog_policy_bits: u32,
-    rgb_anim: Option<(std::sync::Arc<benilla_formats::RgbAnim>, f32)>,
     quad: &GroundQuad,
     joint: Entity,
     ibp: Mat4,
@@ -90,7 +89,6 @@ pub fn spawn_ground_fx_decal(
             texture,
             blend,
             fog,
-            rgb_anim,
             tint: quad.tint,
             cache: Vec::new(),
             patch: GroundPatch::default(),
@@ -166,7 +164,9 @@ pub(crate) fn update_ground_fx_decals(
         Entity,
         &mut GroundFxDecal,
         Option<&crate::doodad_anim::MatAnim>,
+        Option<&FxTint>,
     )>,
+    hosts: SeqHosts,
 ) {
     let Ok((cam, frustum)) = cam.single() else {
         return;
@@ -174,7 +174,7 @@ pub(crate) fn update_ground_fx_decals(
     let now = time.elapsed_secs();
     let mut receivers = None;
     posed.clear();
-    for (entity, decal, mat_anim) in &decals {
+    for (entity, decal, mat_anim, fx_tint) in &decals {
         let Ok(joint) = joints.get(decal.joint) else {
             commands.entity(entity).despawn();
             continue;
@@ -186,12 +186,7 @@ pub(crate) fn update_ground_fx_decals(
         }
         let pose = joint.affine() * Affine3A::from_mat4(decal.ibp);
         let corners = decal.corners.map(|c| pose.transform_point3(c));
-        // The static tint times the RGB loop; only one is ever non-white.
-        let loop_tint = decal
-            .rgb_anim
-            .as_ref()
-            .map_or([1.0, 1.0, 1.0], |(anim, origin)| anim.sample(now - origin));
-        let [r, g, b] = std::array::from_fn(|i| decal.tint[i] * loop_tint[i]);
+        let [r, g, b] = fx_tint.map_or(decal.tint, |t| t.sample(now, &hosts));
         posed.push(Posed {
             entity,
             corners,
@@ -220,7 +215,7 @@ pub(crate) fn update_ground_fx_decals(
         ..
     } in posed.drain(..).filter(|p| !p.mapped)
     {
-        let Ok((_, mut decal, _)) = decals.get_mut(entity) else {
+        let Ok((_, mut decal, ..)) = decals.get_mut(entity) else {
             continue;
         };
         // Out of view it keeps its stale cache, and the compare below re-projects it on return.
@@ -749,7 +744,6 @@ mod tests {
             benilla_formats::ModelBlend::Blend,
             false,
             0,
-            None,
             &quad,
             joint,
             Mat4::IDENTITY,

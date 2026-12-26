@@ -60,7 +60,7 @@ fn play_object_sound(
         return;
     };
     out.write(ServerSoundMessage {
-        kind: ServerSoundKind::ObjectSound,
+        kind: ServerSoundKind::ObjectSound { pushed: true },
         sound_id,
         source: Some(source),
     });
@@ -94,8 +94,9 @@ mod tests {
             .world_mut()
             .resource_mut::<Messages<ServerSoundMessage>>()
             .drain()
-            .map(|m| (m.sound_id, m.source))
+            .map(|m| (m.sound_id, m.source, m.kind))
             .collect();
-        assert_eq!(sent, vec![(8, Some(held))]);
+        let pushed = ServerSoundKind::ObjectSound { pushed: true };
+        assert!(sent == vec![(8, Some(held), pushed)]);
     }
 }

@@ -233,14 +233,37 @@ impl Viewer<'_, '_> {
             .then_some((entity, guid))
     }
 
+    /// Whether the engaged bit is set (`[player+0x1858] & 1`).
+    fn engaged(&self) -> bool {
+        self.mode
+            .as_deref()
+            .is_some_and(|m| m.0 & MODE_FAR_SIGHT != 0)
+    }
+
+    /// The unit a spell kit's sound takes for our own (`0x7450b0`): `mover`, the active mover while
+    /// it is held, else the active player (`0x7450d8`). If that is the active player itself
+    /// (`0x4f7310`) with the bit set (`0x745106`), it is the object our `PLAYER_FARSIGHT` names, of
+    /// any type, while that is held (`0x74512a`). Unlike [`Self::charm_in_view`] it asks for no
+    /// possession.
+    pub(crate) fn our_unit(&self, mover: Option<Entity>) -> Option<Entity> {
+        let me = self.me().map(|(entity, _)| entity);
+        let unit = mover.or(me);
+        if unit != me || !self.engaged() {
+            return unit;
+        }
+        let viewed = self
+            .stores
+            .get(me?)
+            .ok()
+            .and_then(|store| store.0.player_farsight())
+            .and_then(|guid| self.entity(guid));
+        viewed.or(unit)
+    }
+
     /// The unit the active player views and possesses ([`charm_in_view`], `0x6dd060`).
     pub(crate) fn charm_in_view(&self) -> Option<(Entity, u64)> {
         let (me, guid) = self.me()?;
-        let bit = self
-            .mode
-            .as_deref()
-            .is_some_and(|m| m.0 & MODE_FAR_SIGHT != 0);
-        charm_in_view(bit, Some(guid), self.stores.get(me).ok(), |g| {
+        charm_in_view(self.engaged(), Some(guid), self.stores.get(me).ok(), |g| {
             let e = self.entity(g)?;
             Some((e, self.stores.get(e).ok()?))
         })
@@ -342,6 +365,34 @@ mod tests {
         let (mut w, me3, _) = world(true, 0x99);
         assert_eq!(colour(&mut w), Some(me3), "another charmer");
         let _ = me;
+    }
+
+    /// Our own unit for a kit's sound (`0x7450b0`): the mover, else the player; and from the player,
+    /// with the bit set, the object it views, possessed by us or not, while that is held.
+    #[test]
+    fn our_unit_is_the_mover_else_the_player_or_what_it_views() {
+        fn ours(w: &mut World, mover: Option<Entity>) -> Option<Entity> {
+            let mut state: SystemState<Viewer> = SystemState::new(w);
+            state.get(w).our_unit(mover)
+        }
+        let (mut w, me, mc) = world(false, 0x99);
+        assert_eq!(ours(&mut w, Some(me)), Some(me), "the bit clear");
+        assert_eq!(ours(&mut w, None), Some(me), "control lost");
+        assert_eq!(ours(&mut w, Some(mc)), Some(mc), "another mover");
+        let (mut w, me, mc) = world(true, 0x99);
+        assert_eq!(ours(&mut w, Some(me)), Some(mc), "far sight");
+        assert_eq!(ours(&mut w, None), Some(mc), "far sight, control lost");
+        let third = w.spawn_empty().id();
+        assert_eq!(
+            ours(&mut w, Some(third)),
+            Some(third),
+            "far sight counts for the player alone"
+        );
+        w.resource_mut::<GuidIndex>().0.remove(&MC);
+        assert_eq!(ours(&mut w, Some(me)), Some(me), "the viewed unit gone");
+        w.resource_mut::<GuidIndex>().0.remove(&ME);
+        assert_eq!(ours(&mut w, None), None, "no player");
+        assert_eq!(ours(&mut w, Some(third)), Some(third), "a mover alone");
     }
 
     /// A seat whose row carries `0x100000` makes the held vehicle the viewer (`0x521dfa`-

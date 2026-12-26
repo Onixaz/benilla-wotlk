@@ -54,6 +54,27 @@ pub(crate) struct SeatRide {
     loop_bone: Option<u8>,
 }
 
+impl SeatRide {
+    /// The vehicle whose model the passenger's is attached to, if it is.
+    pub(crate) fn hung_on(&self) -> Option<Entity> {
+        self.attached.then_some(self.vehicle)
+    }
+
+    /// Seated on `vehicle`, attached to its model or not.
+    #[cfg(test)]
+    pub(crate) fn seated_for_tests(vehicle: Entity, attached: bool) -> Self {
+        Self {
+            vehicle,
+            seat: 0,
+            state: SEATED,
+            anchor: Entity::PLACEHOLDER,
+            local: Transform::IDENTITY,
+            attached,
+            loop_bone: None,
+        }
+    }
+}
+
 /// On a seat anchor: the passenger whose rig it carries, so it goes when the passenger does.
 #[derive(Component)]
 pub(crate) struct SeatAnchor(Entity);

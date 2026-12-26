@@ -933,12 +933,9 @@ pub(super) fn attach_entity_visuals(
                     .insert(super::equipment::AppliedEquipment(*e));
             }
             // The camera's framing pivot, model-local, before scale.
-            commands.entity(entity).insert(CameraPivot {
-                height_local: dm.map(|d| d.pivot_height_local).unwrap_or(0.0),
-                // The pivot's drop while swimming, the reference's third preset `cam+0x124`; 0
-                // without a Swim sequence.
-                swim_drop_local: dm.map(|d| d.swim_pivot_drop_local).unwrap_or(0.0),
-            });
+            commands
+                .entity(entity)
+                .insert(dm.map_or_else(CameraPivot::default, |d| d.camera_pivot));
             // The overhead fallback for a model with no PlayerName attachment.
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),

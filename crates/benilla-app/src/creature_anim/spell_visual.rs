@@ -108,8 +108,11 @@ pub(crate) enum SpellKitSound {
 pub(crate) enum LoopHold {
     /// Type 4: a precast kit, until the cast ends (`0x7fec2f`).
     Precast,
-    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit; also a DynamicObject's.
+    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit.
     State,
+    /// A DynamicObject's kit, until the object is gone. It loops whatever its `SoundEntries` flag
+    /// (`0x7050b9`).
+    Area,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
 }
@@ -750,6 +753,21 @@ fn play_point_targeting_kit(
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
+}
+
+/// Whether a kit's one-shot sound may be a sound of our own unit (`0x6f9bad`-`0x6f9bc5`): one of the
+/// kit's effect models plays it, not the unit (`0x73b463`), and the spell's first visual has no flag
+/// 0x10 (`0x7453a3`).
+pub(crate) fn kit_sound_can_be_own(
+    spells: Option<&crate::ui_action::Spells>,
+    visuals: &SpellVisualCatalog,
+    spell_id: u32,
+    kit_id: u32,
+) -> bool {
+    !spells.is_some_and(|s| sound_stays(s, visuals, spell_id))
+        && visuals
+            .kit(kit_id)
+            .is_some_and(|kit| !resolve_kit_effects(visuals, kit).is_empty())
 }
 
 /// A kit's effect models on a unit: its slots, its weapon effects (`0x73a6c0`) and its
