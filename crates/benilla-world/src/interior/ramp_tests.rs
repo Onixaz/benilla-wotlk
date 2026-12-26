@@ -673,6 +673,57 @@ fn a_body_back_in_over_no_floor_keeps_the_skys_target() {
     assert_words(held(&app, body), landed(&app, share, false), "by the door");
 }
 
+/// The shipped shader takes the outdoor shadow maps for a part by the mark in its own probe
+/// (`0x780d6a`, `0x81f2a5`). naga evaluates its fragment's own expressions as constants, over a tag
+/// with every other field set and the row [`NodeWords::rows`] writes.
+#[test]
+fn the_shader_reads_the_mark_from_the_parts_own_probe() {
+    let src = include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl").replace('\r', "");
+    let between = |head: &str, tail: &str| {
+        assert_eq!(src.matches(head).count(), 1, "one `{head}`");
+        let from = src.find(head).unwrap() + head.len();
+        &src[from..from + src[from..].find(tail).expect("closed")]
+    };
+    let marked = between(
+        "var indoors = is_interior;\n#ifndef WOW_MERGED_SLOT\n        if (interior_prop) {\n            \
+         indoors = wow_light.prop_probes[",
+        ";\n        }\n#endif\n",
+    );
+    let (row, read) = marked.split_once(']').expect("one row");
+    let (w, limit) = read.split_once(" < ").expect("a limit");
+    assert_eq!(w, ".w");
+    // The slot the vertex stage lights the part from.
+    let lit = between(
+        "#else\n    let probe_slot = (mesh_functions::get_tag(vertex.instance_index)",
+        ";",
+    );
+    for slot in [0, 1, 4097, 8191] {
+        for outside in [false, true] {
+            let words = NodeWords {
+                outside,
+                ..NodeWords::of(Vec3::ONE, 1.0, Vec3::ONE, Vec3::Y, None)
+            };
+            let tag = crate::mesh_tag::with_interior_fog(
+                crate::mesh_tag::with_interior_probe(u32::MAX, slot),
+                true,
+            ) | (1 << 31);
+            let module = |indoors: bool| {
+                format!(
+                    "const raw_tag = {tag}u;\nconst fade_tag = raw_tag & 0x3fffffffu;\n\
+                     const lit = (raw_tag{lit};\nconst_assert lit == {slot}u;\n\
+                     const row = {row};\nconst_assert row == 3u * lit;\n\
+                     const w = {:?};\nconst indoors = w < {limit};\n\
+                     const_assert indoors == {indoors};\n",
+                    words.rows()[0].w
+                )
+            };
+            let holds = |indoors| wgpu::naga::front::wgsl::parse_str(&module(indoors)).is_ok();
+            assert!(holds(!outside), "{}", module(!outside));
+            assert!(!holds(outside), "{}", module(outside));
+        }
+    }
+}
+
 /// A body at rest writes nothing: a city holds hundreds.
 #[test]
 fn a_settled_body_writes_no_light() {
