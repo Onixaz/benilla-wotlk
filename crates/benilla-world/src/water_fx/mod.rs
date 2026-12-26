@@ -6,8 +6,8 @@
 //! which clips foam at banks. Growth is texgen only: each frame the stencil maps `centre ± size(t)`
 //! to UV [0, 1] at the heading, clamped to its transparent border.
 //!
-//! The driver emits a wake when translating, a ring when turning or standing, and a full ring on
-//! crossing the wade depth.
+//! The driver emits a wake when translating, a ring when turning or standing, and a full ring as the
+//! unit crosses its splash line, which the game decides ([`FoamWater::crossed`]).
 //!
 //! The patch is the liquid mesh's own triangles through the same `clip_from_world`, so the depth
 //! test settles its tie with the water; a lift would overshoot onto dry sand on a beach. The
@@ -44,10 +44,6 @@ const WAKE_TEXTURE: &str = "xtextures/splash/wake.blp";
 const POOL_SIZE: usize = 128;
 const SELF_SLOTS: usize = 32;
 
-/// The step-in and step-out one-shot depth as a fraction of the unit's own collision height
-/// (the movement's `+0xb4`), latched either way: about 0.81 yd for a human.
-const ONESHOT_DEPTH_FRAC: f32 = 0.4;
-
 /// The emission depth gate, `max(2 × collision height, 1.0)`: about 4.06 yd for a human, so a
 /// surface swimmer at its 1.52-yd rest depth still foams. The field, `[unit+0x297]`, is
 /// the movement's `+0xb4`, the collision height, not `UNIT_FIELD_BOUNDINGRADIUS`.
@@ -69,6 +65,9 @@ pub struct FoamWater {
     pub surface: f32,
     /// The unit foams in it: the entity's flag `0x100`, which `0x77f220` answers.
     pub foams: bool,
+    /// The unit's swim decision crossed 0.4 of its height this frame, in or out, and so called the
+    /// driver for a full ring (`0x730e42`).
+    pub crossed: bool,
 }
 
 /// The liquid of every unit that stands in one, which the game states each frame before
@@ -98,14 +97,12 @@ struct FoamRecord {
 }
 
 /// Per-unit emitter state: the cooldown cell both kinds share (`unit+0xc78`), so a ring delays the
-/// next wake and vice versa; the step-in latch; the motion history for the proxies.
+/// next wake and vice versa; the motion history for the proxies.
 struct UnitFoam {
     last_pos: Option<Vec3>,
     last_yaw: Option<f32>,
     /// Absolute time the next emission is allowed.
     ready: f32,
-    /// Step-in latch: currently deeper than the one-shot threshold.
-    wading: bool,
     rng: u32,
     /// Fed this frame; an unfed unit's state retires.
     active: bool,
@@ -117,7 +114,6 @@ impl UnitFoam {
             last_pos: None,
             last_yaw: None,
             ready: 0.0,
-            wading: false,
             rng: seed | 1,
             active: false,
         }
@@ -127,7 +123,6 @@ impl UnitFoam {
     fn dry(&mut self, pos: Vec3) {
         self.last_pos = Some(pos);
         self.last_yaw = None;
-        self.wading = false;
         self.active = true;
     }
 }
@@ -281,7 +276,7 @@ fn drive_unit(
     liquid: FoamWater,
     state: WadeState,
     scale: f32,
-    // The unit's collision height (yd), which both depth lines scale.
+    // The unit's collision height (yd), which scales the depth gate.
     h: f32,
     water: &Query<(Entity, &WaterChunkInfo, &FoamPatch)>,
     index: &WaterIndex,
@@ -292,16 +287,12 @@ fn drive_unit(
     let wow = bevy_to_wow(pos);
     let depth = liquid.surface - wow[2];
 
-    // The one-shot fires on crossing the wade depth either way (latch `[+0x269]`); the driver's
-    // mode-0xC9 call also clears the cooldown.
-    let wading_now = depth > ONESHOT_DEPTH_FRAC * h;
-    let oneshot = wading_now != foam_state.wading;
-    foam_state.wading = wading_now;
-
-    // The latch goes by the depth in any liquid; the driver itself wants the flag (`0x71cbe3`).
+    // A unit may cross in a liquid that doesn't foam; the driver itself wants the flag (`0x71cbe3`).
     if !liquid.foams {
         return;
     }
+    // The splash line's call, mode 0xc9, also clears the cooldown (`0x71cbfc`).
+    let oneshot = liquid.crossed;
     if !oneshot && now < foam_state.ready {
         return;
     }
@@ -337,12 +328,10 @@ fn drive_unit(
             chunk,
         });
     }
-    // The shared cooldown: the one-shot resets it, a ring re-arms in 400 + U[0, 50) ms, and a
-    // wake after about 0.625 yd of travel.
+    // The shared cooldown: a ring, the full one too, re-arms in 400 + U[0, 50) ms (`0x71cf68`), and
+    // a wake after about 0.625 yd of travel.
     let mut uni = |a: f32, b: f32| a + (b - a) * rand01(&mut foam_state.rng);
-    foam_state.ready = if oneshot {
-        now
-    } else if p.ring {
+    foam_state.ready = if p.ring {
         now + uni(RING_INTERVAL.0, RING_INTERVAL.1)
     } else {
         let speed = match state {
@@ -674,9 +663,10 @@ mod tests {
             Some(FoamWater {
                 surface: 5.0,
                 foams,
+                crossed: false,
             })
         };
-        // Feet 1.5 yd under, past the 0.4·h step-in line: the one-shot fires on the first frame.
+        // Feet 1.5 yd under: a standing ring on the first frame.
         wader(&mut app, [2.0, 2.0, 3.5], water(true));
         // In the same water, one its record gives no foam and one with no record.
         wader(&mut app, [4.0, 4.0, 3.5], water(false));
@@ -700,6 +690,7 @@ mod tests {
             let liquid = FoamWater {
                 surface: 5.0,
                 foams,
+                crossed: false,
             };
             let unit = wader(&mut app, me, Some(liquid));
             app.world_mut().entity_mut(unit).insert(ViewerUnit);
@@ -712,26 +703,35 @@ mod tests {
         }
     }
 
-    /// A unit too deep for foam is past the step-in line all the same: it comes up to a standing
-    /// ring, not to another step-in.
+    /// The full ring comes with the crossing the game states, at once, whatever the last ring's
+    /// cooldown, and only where the unit foams. It starts a cooldown of its own. Depth alone makes
+    /// none: a swimmer first seen past the line has a standing ring.
     #[test]
-    fn a_unit_that_does_not_foam_keeps_its_step_in() {
+    fn a_full_ring_comes_with_the_crossing_alone() {
         let mut app = pond();
-        let liquid = |foams| FoamWater {
+        let liquid = |foams, crossed| FoamWater {
             surface: 5.0,
             foams,
+            crossed,
         };
-        let unit = wader(&mut app, [2.0, 2.0, 3.5], Some(liquid(false)));
-        app.update();
-        assert!(live(&app).is_empty());
-        state(&mut app, unit, liquid(true));
-        app.update();
-        let live = live(&app);
-        assert_eq!(live.len(), 1);
-        assert!(
-            (live[0].1 - 0.8).abs() < 1e-3,
-            "a step-in's peak is 1: {live:?}"
-        );
+        let unit = wader(&mut app, [2.0, 2.0, 3.5], None);
+        // The clock stands still, so every ring but the first falls in a cooldown.
+        for (foams, crossed, peaks) in [
+            (false, true, &[][..]),
+            (true, false, &[0.8][..]),
+            (true, false, &[0.8][..]),
+            (true, true, &[0.8, 1.0][..]),
+            (true, false, &[0.8, 1.0][..]),
+        ] {
+            state(&mut app, unit, liquid(foams, crossed));
+            app.update();
+            let live = live(&app);
+            let near = |(ring, want): (&(usize, f32), &f32)| (ring.1 - want).abs() < 1e-3;
+            assert!(
+                live.len() == peaks.len() && live.iter().zip(peaks).all(near),
+                "foams {foams}, crossed {crossed}: {live:?}, wanted {peaks:?}"
+            );
+        }
     }
 
     /// A surface just under the feet foams, as the record gives water that leeway.
@@ -741,6 +741,7 @@ mod tests {
         let liquid = FoamWater {
             surface: 5.0,
             foams: true,
+            crossed: false,
         };
         wader(&mut app, [2.0, 2.0, 5.005], Some(liquid));
         app.update();

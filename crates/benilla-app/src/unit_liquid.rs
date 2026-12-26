@@ -1,8 +1,8 @@
 //! The liquid a unit stands in as its map entity records it (`0x7a1bc0`), for the readers that
 //! ask more than its depth: the step's sound, spray and splash, the death thud and the foam, whose
 //! emitter lives in the world crate and is handed it ([`state_foam_waters`]). The depths that
-//! start a swim and its splash are over the feet, past every rule here, so they read the world's
-//! liquid directly.
+//! start a swim and make its splash and ring are over the feet, past every rule here, so they read
+//! the world's liquid directly.
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::LiquidKind;
@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use crate::entities::effect_size::EffectSizes;
 use crate::entities::NoLiquidFlags;
 use crate::net::{NetEntity, ObjectStore};
+use crate::sound::{LineCrossings, SplashLine};
 
 /// A surface counts from this far under the feet (`0x9f1968`).
 pub(crate) const SURFACE_EPS: f32 = 0.01;
@@ -122,11 +123,13 @@ impl UnitLiquids<'_, '_> {
 }
 
 /// States every unit's liquid for its foam, which goes by this record too (`0x71cbbc`): our own, other
-/// players', creatures' and riders'. A mount has none of its own.
+/// players', creatures' and riders'. A mount has none of its own. With it goes whether the unit's
+/// swim decision crossed the splash line this frame, so the ring comes with the splash.
 fn state_foam_waters(
     units: Query<(Entity, &WorldUnit)>,
     liquids: UnitLiquids,
     world: WorldPoint,
+    crossings: Res<LineCrossings>,
     mut waters: ResMut<FoamWaters>,
 ) {
     waters.0.clear();
@@ -136,7 +139,13 @@ fn state_foam_waters(
             .filter(|(_, body)| body.wades)
             .filter_map(|(unit, _)| {
                 let UnitLiquid { surface, foams, .. } = liquids.of(&world, unit)?;
-                Some((unit, FoamWater { surface, foams }))
+                let crossed = crossings.0.contains(&unit);
+                let water = FoamWater {
+                    surface,
+                    foams,
+                    crossed,
+                };
+                Some((unit, water))
             }),
     );
 }
@@ -146,6 +155,7 @@ pub(crate) fn plugin(app: &mut App) {
         PostUpdate,
         state_foam_waters
             .in_set(WorldStage::Present)
+            .after(SplashLine)
             // The foam's driver runs in the units' update (`0x71cba0` at `0x73dd0d`, from `0x79ab2f`),
             // ahead of the keys that start the models' sounds (`0x79ac08`), so ahead of the pump that
             // moves them. No emitter is a unit, so neither reads what the other writes.
@@ -279,7 +289,8 @@ mod tests {
     }
 
     /// The foam is handed the record of every unit in a liquid: a creature's and a player's, one that
-    /// may not foam too. A chest in the water and a unit over it have none.
+    /// may not foam too. A chest in the water and a unit over it have none. A crossing of the splash
+    /// line goes with the record of the unit that made it, and is lost with one that has left the water.
     #[test]
     fn the_foam_is_handed_each_units_record() {
         use benilla_protocol::EntityKind;
@@ -311,26 +322,29 @@ mod tests {
         let player = spawn(EntityKind::Player, 1.0);
         let marked = spawn(EntityKind::Unit, 0.0);
         spawn(EntityKind::GameObject, 0.0);
-        spawn(EntityKind::Unit, 2.0);
+        let over = spawn(EntityKind::Unit, 2.0);
+        world.insert_resource(LineCrossings([player, over].into_iter().collect()));
         world.entity_mut(marked).insert(NoLiquidFlags);
         // What an earlier frame left is gone.
         let gone = world.spawn_empty().id();
         let stale = FoamWater {
             surface: 9.0,
             foams: true,
+            crossed: true,
         };
         world.resource_mut::<FoamWaters>().0.insert(gone, stale);
 
         world.run_system_once(state_foam_waters).unwrap();
         let waters = &world.resource::<FoamWaters>().0;
-        let water = |foams| FoamWater {
+        let water = |foams, crossed| FoamWater {
             surface: 1.5,
             foams,
+            crossed,
         };
         assert_eq!(waters.len(), 3);
-        assert_eq!(waters.get(&creature), Some(&water(true)));
-        assert_eq!(waters.get(&player), Some(&water(true)));
-        assert_eq!(waters.get(&marked), Some(&water(false)));
+        assert_eq!(waters.get(&creature), Some(&water(true, false)));
+        assert_eq!(waters.get(&player), Some(&water(true, true)));
+        assert_eq!(waters.get(&marked), Some(&water(false, false)));
     }
 
     /// At the very feet and just under them a building's pool outdoors counts for water alone; the
