@@ -2500,6 +2500,39 @@ fn play_precast_kit(
     }
 }
 
+/// The hold a channel kit offers, never Stand (`0x722597`).
+fn channel_hold(spell_id: u32, kit: &VisualKit) -> Option<CastHold> {
+    let anim_id = kit.anim_id.filter(|&a| a != super::select::STAND)?;
+    Some(CastHold {
+        anim_id,
+        spell_id,
+        ranged: false, // no basic shot channels
+        start_anim: None,
+        seq: 0,
+        play: AnimPlayFlags::from_kit(kit.flags),
+    })
+}
+
+/// A cast's hold ends, and the channel the unit's field still names is offered again: every base
+/// pick reads the field (`0x722518`-`0x722594`), which a recast of a running channel leaves as is.
+fn end_cast_hold(
+    commands: &mut Commands,
+    pending: &mut EntityHashMap<Option<u32>>,
+    entity: Entity,
+    store: Option<&ObjectStore>,
+    spells: &crate::ui_action::Spells,
+    visuals: &SpellVisualCatalog,
+) {
+    let channel = store.map_or(0, |s| s.0.unit_channel_spell());
+    let kit = resolve_kit(spells, visuals, channel, |s| s.channel, || None);
+    let hold = kit.and_then(|k| channel_hold(channel, &k));
+    match hold {
+        Some(hold) => commands.entity(entity).try_insert(hold),
+        None => commands.entity(entity).try_remove::<CastHold>(),
+    };
+    pending.insert(entity, hold.map(|h| h.spell_id));
+}
+
 /// A channel's kit: the [`CastHold`], the sound, the beams, the trail, the body procs and the
 /// persistent models; the whole play waits for the spell's beam when its kit says so (`0x72af60`).
 fn play_channel_kit(
@@ -2529,16 +2562,9 @@ fn play_channel_kit(
                 play: kit_anim_play(out.spells, visuals, spell_id, kit),
             });
         }
-    } else if let Some(anim_id) = kit.anim_id {
+    } else if let Some(hold) = channel_hold(spell_id, kit) {
         // Fallible: a unit mid-stream-out is un-indexed but still in this query.
-        commands.entity(entity).try_insert(CastHold {
-            anim_id,
-            spell_id,
-            ranged: false, // no basic shot channels
-            start_anim: None,
-            seq: 0,
-            play: AnimPlayFlags::from_kit(kit.flags),
-        });
+        commands.entity(entity).try_insert(hold);
         pending.insert(entity, Some(spell_id));
     }
     if let Some(kit_sound) = kit.sound {
@@ -2948,8 +2974,15 @@ pub(super) fn route_cast_visuals(
             CastEventKind::Go { ends_cast } => {
                 // Spell-id-keyed (the reap with no force): a proc's GO keeps another spell's hold.
                 if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
-                    commands.entity(ev.entity).try_remove::<CastHold>();
-                    pending.insert(ev.entity, None);
+                    let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                    end_cast_hold(
+                        &mut commands,
+                        &mut pending,
+                        ev.entity,
+                        store,
+                        spells,
+                        &visuals.0,
+                    );
                 }
                 if ends_cast {
                     rearm_base(rearms, spells, &visuals.0, ev);
@@ -3124,8 +3157,15 @@ pub(super) fn route_cast_visuals(
                 ends_cast,
             } => {
                 if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
-                    commands.entity(ev.entity).try_remove::<CastHold>();
-                    pending.insert(ev.entity, None);
+                    let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                    end_cast_hold(
+                        &mut commands,
+                        &mut pending,
+                        ev.entity,
+                        store,
+                        spells,
+                        &visuals.0,
+                    );
                 }
                 if ends_cast {
                     rearm_base(rearms, spells, &visuals.0, ev);

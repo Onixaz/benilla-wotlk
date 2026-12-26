@@ -3474,6 +3474,116 @@ fn a_channel_kit_naming_stand_only_repicks_the_base() {
     }
 }
 
+/// Cast again, a running channel leaves `UNIT_CHANNEL_SPELL` as it was, so no cast edge of it may
+/// end the channel's hold (`0x722518`-`0x722594`); the field clearing does.
+#[test]
+fn a_running_channel_cast_again_keeps_its_hold() {
+    const CHANNEL_ANIM: u16 = 125;
+    let go = CastEventKind::Go { ends_cast: true };
+    let start = CastEventKind::Start { visuals: true };
+    let fail = CastEventKind::Fail {
+        interrupt: true,
+        wire_reason: 0,
+        ends_cast: true,
+    };
+    let channel = |spell| {
+        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
+            spell,
+        )]))
+    };
+    let anim = |app: &App, unit: Entity| {
+        app.world()
+            .entity(unit)
+            .get::<CastHold>()
+            .map(|h| (h.spell_id, h.anim_id))
+    };
+    // Each recast as the edges of the frames it takes, on our own character and a watched unit.
+    let recasts = [
+        vec![vec![go]],
+        vec![vec![start, go]],
+        vec![vec![start], vec![go]],
+        vec![vec![fail, start, go]],
+        vec![vec![fail]],
+    ];
+    for (me, frames) in [true, false]
+        .into_iter()
+        .flat_map(|me| recasts.iter().map(move |f| (me, f)))
+    {
+        let mut app = app();
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    precast: PRECAST_KIT,
+                    channel: 2,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from(
+                [(PRECAST_KIT, HOLD_ANIM), (2, CHANNEL_ANIM)].map(|(id, anim_id)| {
+                    (
+                        id,
+                        VisualKit {
+                            id,
+                            anim_id: Some(anim_id),
+                            ..Default::default()
+                        },
+                    )
+                }),
+            ),
+        );
+        let unit = app.world_mut().spawn(channel(SPELL)).id();
+        if me {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::SelfPlayer);
+        }
+        app.update();
+        assert_eq!(anim(&app, unit), Some((SPELL, CHANNEL_ANIM)));
+
+        for edges in frames {
+            for &kind in edges {
+                app.world_mut().write_message(cast_event(unit, SPELL, kind));
+            }
+            app.update();
+        }
+        assert_eq!(
+            anim(&app, unit),
+            Some((SPELL, CHANNEL_ANIM)),
+            "own: {me}, {} frame(s)",
+            frames.len()
+        );
+
+        app.world_mut().entity_mut(unit).insert(channel(0));
+        app.update();
+        assert_eq!(anim(&app, unit), None, "the cleared field ends it");
+    }
+}
+
+/// A cast end in the frame that clears the field offers no channel.
+#[test]
+fn a_cast_end_after_the_channel_cleared_leaves_no_hold() {
+    let mut app = app();
+    let unit = app
+        .world_mut()
+        .spawn(crate::net::ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
+                0,
+            )]),
+        ))
+        .id();
+    for kind in [
+        CastEventKind::Start { visuals: true },
+        CastEventKind::Go { ends_cast: true },
+    ] {
+        app.world_mut().write_message(cast_event(unit, SPELL, kind));
+    }
+    app.update();
+    assert_eq!(hold(&app, unit), None);
+}
+
 /// A dest-location cast whose row flies a missile launches it from the packet's source at the
 /// dest, landing on our own player, instead of timing the area kit (`0x8022d0`); with no player of
 /// ours the area kit keeps the flight time.
