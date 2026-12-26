@@ -620,12 +620,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // Mouse interaction: `EnableMouse` gates hit-testing.
     m.set(
         "EnableMouse",
-        lua.create_function(|lua, (this, enable): (Table, bool)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
-            crate::script::event::set_mouse_enabled(lua, h, enable);
+            crate::script::event::set_mouse_enabled(lua, h, enable_arg(&args));
             Ok(())
         })?,
     )?;
@@ -641,18 +641,17 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // EnableKeyboard / IsKeyboardEnabled: the flag key delivery gates on (`script::keyboard`),
-    // separate from having a handler.
+    // EnableKeyboard sets both bits (`0x4a0f2b`, `0x4a0f36`), IsKeyboardEnabled accepts either (`0x4a0f93`).
     m.set(
         "EnableKeyboard",
-        lua.create_function(|lua, (this, enable): (Table, bool)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
             crate::script::model_mut_of(lua)
                 .arena
-                .set_keyboard_enabled(h, enable);
+                .set_keyboard_enabled(h, enable_arg(&args));
             Ok(())
         })?,
     )?;
@@ -698,14 +697,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // in the reference, and the one the wheel hit test gates on.
     m.set(
         "EnableMouseWheel",
-        lua.create_function(|lua, (this, enable): (Table, bool)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
             crate::script::model_mut_of(lua)
                 .arena
-                .set_mouse_wheel_enabled(h, enable);
+                .set_mouse_wheel_enabled(h, enable_arg(&args));
             Ok(())
         })?,
     )?;
@@ -725,13 +724,13 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // protected gate; no joystick input reaches a frame here.
     m.set(
         "EnableJoystick",
-        lua.create_function(|lua, (this, enable): (Table, bool)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
             let mut model = crate::script::model_mut_of(lua);
-            if enable {
+            if enable_arg(&args) {
                 model.joystick_enabled.insert(h);
             } else {
                 model.joystick_enabled.remove(&h);
@@ -973,6 +972,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+/// The argument of `EnableMouse`, `EnableKeyboard`, `EnableMouseWheel` and `EnableJoystick`:
+/// `0x815500`, an absent one on (`0x4a1029`, `0x4a0f19`, `0x4a1129`, `0x4a1229`).
+fn enable_arg(args: &MultiValue) -> bool {
+    crate::script::binding_abi::bool_or_default(args.front(), true)
 }
 
 /// Parse a `SetBackdrop` table: exactly the reference's keys, a wrong-typed one read as absent and

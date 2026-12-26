@@ -272,16 +272,17 @@ pub(super) fn read_declensions(r: &mut impl Read) -> io::Result<Option<[String; 
 
 /// Read `SMSG_PET_NAME_QUERY_RESPONSE` as 12340's handler does (`0x6352c0`): `u32 petNumber`,
 /// the name, `u32 nameTimestamp`, then the declension block. An empty name is the negative answer
-/// (the cache's deny, `0x635365`); the timestamp only ages the disk cache.
+/// (the cache's deny, `0x635365`); the timestamp is the record's `+0x58`, which its readers hold
+/// against the pet's `UNIT_FIELD_PET_NAME_TIMESTAMP` (`0x74f7f3`).
 #[allow(clippy::type_complexity)]
 pub(super) fn read_pet_name_query_response(
     r: &mut impl Read,
-) -> io::Result<(u32, String, Option<[String; 5]>)> {
+) -> io::Result<(u32, String, u32, Option<[String; 5]>)> {
     let pet_number = read_u32_le(r)?;
     let name = read_cstring(r)?;
-    let _name_timestamp = read_u32_le(r)?;
+    let name_timestamp = read_u32_le(r)?;
     let declensions = read_declensions(r)?;
-    Ok((pet_number, name, declensions))
+    Ok((pet_number, name, name_timestamp, declensions))
 }
 
 /// The `GlobalStrings.lua` key filling `ERR_TAME_FAILED`'s `%s`: the reference's table
@@ -821,7 +822,10 @@ mod tests {
             n
         };
 
-        assert_eq!(parse(&body(b"Rex", None)), (7, "Rex".into(), None));
+        assert_eq!(
+            parse(&body(b"Rex", None)),
+            (7, "Rex".into(), 0x6500_0000, None)
+        );
         assert_eq!(
             parse(&body(
                 b"Rex",
@@ -830,10 +834,14 @@ mod tests {
             (
                 7,
                 "Rex".into(),
+                0x6500_0000,
                 Some(["Rexa", "Rexu", "Rexe", "Rexom", "Rexy"].map(String::from))
             )
         );
-        assert_eq!(parse(&body(b"", None)), (7, String::new(), None));
+        assert_eq!(
+            parse(&body(b"", None)),
+            (7, String::new(), 0x6500_0000, None)
+        );
 
         // A body without the declension flag is an error rather than a silent success.
         let short = &body(b"Rex", None)[..12];

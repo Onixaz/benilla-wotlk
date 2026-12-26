@@ -3646,6 +3646,38 @@ mod script_args_tests {
         )
         .unwrap();
     }
+
+    /// A scroll frame and a scrolling message frame take the wheel from `<OnMouseWheel>`, their own
+    /// or a template's (`0x49020e`), and not from their constructors.
+    #[test]
+    fn an_on_mouse_wheel_element_gives_the_scrolling_kinds_the_wheel() {
+        let s = UiScript::new().unwrap();
+        let doc = framexml::parse(
+            r#"<Ui>
+                <ScrollFrame name="WheelScrollTpl" virtual="true">
+                    <Scripts><OnMouseWheel></OnMouseWheel></Scripts>
+                </ScrollFrame>
+                <ScrollFrame name="BareScroll"/>
+                <ScrollFrame name="TplScroll" inherits="WheelScrollTpl"/>
+                <ScrollingMessageFrame name="BareMsg"/>
+                <ScrollingMessageFrame name="XmlMsg">
+                    <Scripts><OnMouseWheel>self.wheeled = true</OnMouseWheel></Scripts>
+                </ScrollingMessageFrame>
+            </Ui>"#,
+        )
+        .unwrap();
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        s.run(
+            r#"
+            assert(not BareScroll:IsMouseWheelEnabled(), "BareScroll")
+            assert(not BareMsg:IsMouseWheelEnabled(), "BareMsg")
+            assert(TplScroll:IsMouseWheelEnabled() == 1, "TplScroll")
+            assert(XmlMsg:IsMouseWheelEnabled() == 1, "XmlMsg")
+            "#,
+        )
+        .unwrap();
+    }
 }
 
 /// Addon file varargs (`0x5f8200`, `0x813ee0`, `0x818ed8`): XML `<Script file=>` and `<Include>`

@@ -145,6 +145,24 @@ impl AreaSoundCatalog {
         })
     }
 
+    /// A catalog of `rows` by id, for tests that run without an install.
+    pub fn from_rows(
+        areas: Vec<AreaEntry>,
+        zone_music: Vec<ZoneMusicEntry>,
+        intros: Vec<ZoneIntroEntry>,
+        ambience: Vec<SoundAmbienceEntry>,
+    ) -> Self {
+        fn by_id<T>(rows: impl IntoIterator<Item = (u32, T)>) -> HashMap<u32, T> {
+            rows.into_iter().collect()
+        }
+        Self {
+            areas: by_id(areas.into_iter().map(|r| (r.id, r))),
+            zone_music: by_id(zone_music.into_iter().map(|r| (r.id, r))),
+            intros: by_id(intros.into_iter().map(|r| (r.id, r))),
+            ambience: by_id(ambience.into_iter().map(|r| (r.id, r))),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.areas.len()
     }

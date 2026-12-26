@@ -10,7 +10,6 @@ use bevy::window::PrimaryWindow;
 use benilla_ui::script::UiScript;
 
 use super::{PlayerUiClickConsumed, PlayerUiHover, UiKeyboardCapture};
-use crate::bindings::WheelNotches;
 use crate::textinput::{self, keymap, HostClipboard};
 
 /// The pointer-side state [`UiWalk`] reads and writes. The world pick reads last frame's
@@ -48,29 +47,6 @@ const UI_MOUSE_BUTTONS: [(MouseButton, &str); 5] = [
     (MouseButton::Forward, "Button5"),
 ];
 
-/// One `OnMouseWheel` call per whole notch, `arg1 = ±1`, the fraction carried in `notches`: a
-/// trackpad gesture arrives as a `Pixel` trickle, and the stock handlers act on the sign alone
-/// (`ScrollFrameTemplate_OnMouseWheel` scrolls half a pane per call, `UIPanelTemplates.lua:150`).
-#[cfg(test)]
-fn feed_wheel(
-    script: &mut UiScript,
-    notches: &mut WheelNotches,
-    x: f32,
-    y: f32,
-    scroll: &bevy::input::mouse::AccumulatedMouseScroll,
-) {
-    let whole = notches.feed(crate::bindings::wheel_lines(scroll.unit, scroll.delta.y));
-    wheel_notches(script, whole, x, y);
-}
-
-/// `whole` signed notches as `OnMouseWheel` calls.
-fn wheel_notches(script: &mut UiScript, whole: i32, x: f32, y: f32) {
-    let step = whole.signum() as f32;
-    for _ in 0..whole.unsigned_abs() {
-        script.mouse_wheel(x, y, step);
-    }
-}
-
 /// What the UI half of the input pass reads and writes between its calls into the engine.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct UiInputParams<'w, 's> {
@@ -84,8 +60,6 @@ pub(crate) struct UiInputParams<'w, 's> {
         ),
         With<PrimaryWindow>,
     >,
-    // The wheel's carried notch fraction.
-    notches: ResMut<'w, WheelNotches>,
     pointer: PointerFeed<'w>,
     capture: ResMut<'w, UiKeyboardCapture>,
     // The pasteboard the clipboard chords use.
@@ -95,7 +69,6 @@ pub(crate) struct UiInputParams<'w, 's> {
     // The pointer arbiter's halves: the dev overlay's, then the UI's hover.
     egui: Option<Res<'w, super::EguiPointerOver>>,
     over: ResMut<'w, super::PointerOverUi>,
-    panel: ResMut<'w, super::PointerOverUiPanel>,
 }
 
 /// What the game UI's mouse filter did with a button message ([`UiWalk::filter_mouse`]).
@@ -294,15 +267,8 @@ impl UiWalk {
             }
             lua!(|s| s.pointer_left_window());
         }
-        // The layers hand the world frame only a press no frame above took, so its binding
-        // (`0x563150` at `0x4f6c76`) reads the arbiter's answer as this move left it.
+        // The world's hover and cursor read the arbiter's answer as this move left it.
         arbitrate(&mut p);
-    }
-
-    /// The pointer in window pixels as the pass's last move left it, the world frame's press test
-    /// reads.
-    pub(crate) fn pointer(&self) -> Option<Vec2> {
-        self.pointer
     }
 
     /// Who owns the next key: a focused box takes it whole, except the arrows a box in alt-arrow
@@ -418,7 +384,8 @@ impl UiWalk {
         match *message {
             // A relative move's handler (`0x494730`) only hands it to the game UI's filter
             // (`0x494781`), the world's look, which the world half takes.
-            Taken::Look(_) | Taken::CaptureLost => {}
+            // The wheel's walk runs a notch at a time ([`Self::wheel_notch`]).
+            Taken::Look(_) | Taken::CaptureLost | Taken::Wheel(_) => {}
             Taken::Pointer(at) => {
                 crate::ui_script::safe_world::release(p);
                 self.move_pointer(world, inputs, at);
@@ -441,16 +408,20 @@ impl UiWalk {
                 }
                 return last_lua!(|s| s.mouse_button(x, y, name, down));
             }
-            Taken::Wheel(lines) => {
-                let Some((x, y)) = self.cursor else {
-                    return false;
-                };
-                let whole = p.notches.feed(lines);
-                last_lua!(|s| wheel_notches(s, whole, x, y));
-            }
             Taken::Key(ref ev) => return self.key(world, inputs, ev),
         }
         false
+    }
+
+    /// One wheel notch's UI handler (`0x494890`), `step` ±1: whether the notch is the world frame's,
+    /// whose handler runs the binding (`0x4f5c80`); `None` with no UI pointer to walk from.
+    pub(crate) fn wheel_notch(&mut self, world: &mut World, step: f32) -> Option<bool> {
+        let (x, y) = self.cursor?;
+        Some(crate::ui_script::safe_world::lend_to(
+            world,
+            &mut self.script,
+            |s| s.mouse_wheel(x, y, step),
+        ))
     }
 
     /// A key message's UI handlers: box-event keys go to `key_input` by name, editing keys through
@@ -615,8 +586,7 @@ impl UiWalk {
 /// The resources the input pass's UI half reads, for a harness built without the UI plugin.
 #[cfg(test)]
 pub(crate) fn init_ui_half(app: &mut App) {
-    app.init_resource::<WheelNotches>()
-        .init_resource::<PlayerUiHover>()
+    app.init_resource::<PlayerUiHover>()
         .init_resource::<PlayerUiClickConsumed>()
         .init_resource::<crate::target::Hovered>()
         .init_resource::<crate::target::HoveredObject>()
@@ -626,8 +596,7 @@ pub(crate) fn init_ui_half(app: &mut App) {
         .init_resource::<UiKeyboardCapture>()
         .init_non_send_resource::<HostClipboard>()
         .init_resource::<crate::bindings::LayoutNames>()
-        .init_resource::<super::PointerOverUi>()
-        .init_resource::<super::PointerOverUiPanel>();
+        .init_resource::<super::PointerOverUi>();
 }
 
 /// `PointerOverUi = egui dev overlay ∨ player-UI hover`. No cinematic term: the hit test finds the
@@ -656,9 +625,6 @@ pub(crate) fn mouse_mode_relative(world: &mut World) {
     if let Some(mut over) = world.get_resource_mut::<super::PointerOverUi>() {
         over.0 = over_ui(egui, None);
     }
-    if let Some(mut panel) = world.get_resource_mut::<super::PointerOverUiPanel>() {
-        panel.0 = over_ui(egui, None);
-    }
 }
 
 /// The mouse back in normal mode as a clear lets go of the word's last mouse bit (`0x512dc0` at
@@ -673,10 +639,9 @@ pub(crate) fn mouse_mode_normal(world: &mut World) {
     crate::player::camera::cursor_to_normal_in_call(world);
 }
 
-/// The pointer arbiter's two outputs, the panel bit the same answer; the dev half is optional.
+/// The pointer arbiter's output; the dev half is optional.
 fn arbitrate(p: &mut UiInputParams) {
     p.over.0 = over_ui(p.egui.as_ref().is_some_and(|e| e.0), p.pointer.hover.0);
-    p.panel.0 = p.over.0;
 }
 
 /// The editing keys a keyboard frame gets by name before their chord runs.
@@ -697,7 +662,22 @@ fn frame_key_name(code: KeyCode) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::WheelNotches;
     use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+
+    /// One frame's scroll as the input pass feeds it: a call per whole notch, `arg1 = ±1`.
+    fn feed_wheel(
+        script: &mut UiScript,
+        notches: &mut WheelNotches,
+        x: f32,
+        y: f32,
+        scroll: &AccumulatedMouseScroll,
+    ) {
+        let whole = notches.feed(crate::bindings::wheel_lines(scroll.unit, scroll.delta.y));
+        for _ in 0..whole.unsigned_abs() {
+            script.mouse_wheel(x, y, whole.signum() as f32);
+        }
+    }
 
     fn wheel_pane() -> UiScript {
         let mut s = UiScript::new().unwrap();

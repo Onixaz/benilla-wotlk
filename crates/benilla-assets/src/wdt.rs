@@ -24,6 +24,11 @@ impl WdtIndex {
     pub fn global_wmo(&self) -> Option<&GlobalWmo> {
         self.0.global_wmo()
     }
+
+    /// Whether each map chunk names its doodads by falling fade level (`MPHD` bit 3).
+    pub fn doodads_by_size(&self) -> bool {
+        self.0.doodads_by_size()
+    }
 }
 
 /// Loads a `*.wdt` into a [`WdtIndex`].

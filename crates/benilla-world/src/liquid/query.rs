@@ -247,6 +247,11 @@ impl LiquidGrid {
 }
 
 impl WaterChunkInfo {
+    /// The footprint of a WMO group's surface where its placement stands.
+    pub(crate) fn of_pool(lq: &LiquidMesh, transform: &Transform, pool: WmoPool) -> Self {
+        wet_footprint(lq, transform, LiquidSource::WmoGroup(pool))
+    }
+
     /// The grid's highest wet vertex, which `super::real_data` shows is not the surface.
     #[cfg(test)]
     pub(super) fn chunk_max_z(&self) -> f32 {

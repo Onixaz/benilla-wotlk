@@ -44,8 +44,8 @@ mod spell;
 pub(crate) mod ui;
 mod vocal;
 mod water;
-mod weather;
 pub(crate) mod zone;
+pub(crate) mod zone_slots;
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {
@@ -62,6 +62,7 @@ pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use zone::clear_for_new_world;
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 
@@ -202,19 +203,28 @@ impl Default for SoundConfig {
 }
 
 /// Copy the loading cover into [`SoundConfig::world_hold`] in `PreUpdate`, before every trigger.
-/// The one-frame lag behind the raise is what keeps the enter-world click audible. The falling edge
-/// is the screen's drop, which stops the soundscape (`0x409550`) ahead of the frame's own plays.
+/// The one-frame lag behind the raise is what keeps the enter-world click audible.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
     screen: Res<crate::loading_screen::LoadingScreen>,
-    zone: Option<NonSendMut<zone::ZoneAudio>>,
+    zone: Option<NonSendMut<crate::sound::zone::ZoneAudio>>,
+    slots: Option<ResMut<crate::sound::zone_slots::ZoneSoundSlots>>,
     time: Res<Time>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {
         config.world_hold = hold;
-        if let Some(mut zone) = zone.filter(|_| !hold) {
-            zone::stop_at_screen_drop(&mut zone, time.elapsed_secs_f64());
+        if !hold {
+            // The screen's drop (`0x409550`) stops the old sounds ahead of the frame's own plays.
+            if let (Some(mut zone), Some(mut slots)) = (zone, slots) {
+                let cx = crate::sound::zone_slots::music_context(
+                    time.elapsed_secs_f64(),
+                    Some(&*config),
+                    movie.as_deref(),
+                );
+                crate::sound::zone::on_screen_drop(&mut zone, &mut slots, cx);
+            }
         }
     }
 }
@@ -548,7 +558,6 @@ impl Plugin for SoundPlugin {
         death_thud::plugin(app);
         mount::plugin(app);
         water::plugin(app);
-        weather::plugin(app);
         emote::plugin(app);
         greeting::plugin(app);
         ui::plugin(app);
@@ -779,6 +788,24 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
         MIX_HEALTH_REPORT.as_secs(),
         20.0 * level.reduction.max(1e-6).log10(),
     );
+}
+
+/// Seats the resources a sound system asks for over the install's files, with no device: a play
+/// ends at its decode, which [`SoundKits::opened`] tells.
+#[cfg(test)]
+fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+    glue::test_rig(world);
+    world.init_resource::<AudioListener>();
+    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    world.insert_resource(SoundKits::new(catalog));
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let light = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    world.insert_resource(benilla_assets::WorldAssets::open(chain, light.into()));
 }
 
 #[cfg(test)]

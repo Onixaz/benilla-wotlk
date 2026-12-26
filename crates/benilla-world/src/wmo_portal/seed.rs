@@ -271,22 +271,6 @@ pub(crate) fn area_down_ray(
         .and_then(|c| (!c.outdoor).then_some(c.group))
 }
 
-/// The group owning the nearest face under `eye` whatever its flags, terrain raced, in model space:
-/// the group a standing entity is linked into, whose flags and `WMOAreaTable` row the minimap reads
-/// (`0x7a17e0`). `None` over open ground.
-pub fn standing_group(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -> Option<usize> {
-    down_ray_claim(
-        &model.group_collision_tris,
-        &model.group_collision_bounds,
-        &model.group_collision_grids,
-        &model.group_nav,
-        eye,
-        terrain_z,
-        0,
-    )
-    .map(|c| c.group)
-}
-
 /// [`down_ray_claim`]'s interior winner for linking a world object to a group (the map's object
 /// link, `0x7c25d0`): an interior group takes part only when the object's own point `mid` lies in
 /// its authored box, so a cast through a hole in an exterior floor cannot claim a room beneath it.
@@ -355,11 +339,21 @@ pub(crate) fn link_legs(
     nav: &[WmoGroupNav],
     portals: LinkPortals<'_>,
     eye: [f32; 3],
-    mid: [f32; 3],
+    point: LinkPoint,
     up: bool,
 ) -> LinkLegs {
     let cast = |tris: &[Vec<[[f32; 3]; 3]>], bounds: &[_], grids: &[_]| {
-        ray_claim(tris, bounds, grids, nav, eye, None, EXTERIOR, up, Some(mid))
+        ray_claim(
+            tris,
+            bounds,
+            grids,
+            nav,
+            eye,
+            None,
+            EXTERIOR,
+            up,
+            Some(point),
+        )
     };
     let interior = cast(
         &links.interior,
@@ -367,7 +361,7 @@ pub(crate) fn link_legs(
         &links.interior_grids,
     );
     let face_depth = interior.map_or(f32::INFINITY, |c| c.depth);
-    let face = match link_portal_crossing(nav, portals, eye, mid, up)
+    let face = match link_portal_crossing(nav, portals, eye, point, up)
         .filter(|&(_, depth)| depth - face_depth < LINK_PORTAL_TIE)
     {
         Some((group, depth)) => Some(LinkHit {
@@ -399,8 +393,17 @@ pub(crate) fn link_ray(
     mid: [f32; 3],
     up: bool,
 ) -> Option<LinkHit> {
-    let legs = link_legs(links, nav, portals, eye, mid, up);
+    let point = LinkPoint { mid, moved: false };
+    let legs = link_legs(links, nav, portals, eye, point, up);
     legs.face.or(legs.ground)
+}
+
+/// The point a group's box must hold to take a link, on a placement that is `moved` or not.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkPoint {
+    pub(crate) mid: [f32; 3],
+    /// The placement's def carries `0x400`.
+    pub(crate) moved: bool,
 }
 
 /// A placement's two link-cast classes ([`link_legs`]): the face-interior hit first, the
@@ -414,13 +417,13 @@ pub(crate) struct LinkLegs {
 /// The link cast's portal leg (`0x7af520` per group, `0x7c1dc0`): the nearest crossing of an
 /// admitted interior group's own portals within the cast, and the group on the cast start's side of
 /// that portal, with its depth. A group takes part as in the face legs: its box spans the segment
-/// and, interior, holds `mid`. A cast that starts within 0.1 yd of a portal's plane crosses it at its
+/// and holds the link's point. A cast that starts within 0.1 yd of a portal's plane crosses it at its
 /// start, as in the camera seed ([`crossing`]).
 fn link_portal_crossing(
     nav: &[WmoGroupNav],
     portals: LinkPortals<'_>,
     eye: [f32; 3],
-    mid: [f32; 3],
+    point: LinkPoint,
     up: bool,
 ) -> Option<(usize, f32)> {
     let (lo, hi) = if up {
@@ -437,7 +440,7 @@ fn link_portal_crossing(
             && eye[1] <= g.bbox_max[1]
             && g.bbox_min[2] <= hi
             && g.bbox_max[2] >= lo;
-        if g.flags & (EXTERIOR | LINK_GROUP_SKIP) != 0 || !spans || !admits_link(Some(g), mid) {
+        if g.flags & (EXTERIOR | LINK_GROUP_SKIP) != 0 || !spans || !admits_link(Some(g), point) {
             continue;
         }
         let start = g.ref_start as usize;
@@ -483,12 +486,12 @@ pub(crate) struct LinkHit {
     pub(crate) interior: bool,
 }
 
-/// Whether a group can take a link from an object at `mid`: an exterior one always, an interior
-/// one only when its MOGI box contains the point (`0x7c26a1`, a box containment test, no slack).
-/// A missing row admits.
-fn admits_link(nav: Option<&WmoGroupNav>, mid: [f32; 3]) -> bool {
+/// Whether a group can take a link from an object at `point`: only when its MOGI box contains it
+/// (`0x7c26a1`, a box containment test, no slack), but for an exterior group of a placement that
+/// never moved, always (`0x7c2684`-`0x7c2694`). A missing row admits.
+fn admits_link(nav: Option<&WmoGroupNav>, LinkPoint { mid, moved }: LinkPoint) -> bool {
     nav.is_none_or(|g| {
-        g.flags & EXTERIOR != 0
+        (g.flags & EXTERIOR != 0 && !moved)
             || (0..3).all(|i| mid[i] >= g.bbox_min[i] && mid[i] <= g.bbox_max[i])
     })
 }
@@ -567,7 +570,7 @@ fn ray_claim(
     outdoor_mask: u32,
     up: bool,
     // An object link's own point ([`link_ray`]); `None` for the position casts.
-    link_mid: Option<[f32; 3]>,
+    link: Option<LinkPoint>,
 ) -> Option<DownRayClaim> {
     // Candidates are per face: the client's query has no bbox, portals or camera. The broad phase
     // is the AABB of the faces themselves (`group_collision_bounds`), never a group's authored box,
@@ -588,11 +591,11 @@ fn ray_claim(
     let mut best_z = if up { f32::INFINITY } else { f32::NEG_INFINITY };
     let mut best: Option<usize> = None;
     for (gi, group_tris) in tris.iter().enumerate() {
-        // The object link skips `0x410080` groups (`0x7c2664`) and admits an interior group only
-        // when its box holds the cast's own point (`0x7c26a1`); the position casts do neither.
-        let link_skip = link_mid.is_some_and(|m| {
+        // The object link skips `0x410080` groups (`0x7c2664`) and those whose box must hold its
+        // point and does not ([`admits_link`]); the position casts do neither.
+        let link_skip = link.is_some_and(|point| {
             nav.get(gi).is_some_and(|g| g.flags & LINK_GROUP_SKIP != 0)
-                || !admits_link(nav.get(gi), m)
+                || !admits_link(nav.get(gi), point)
         });
         if !column_owned(gi) || link_skip {
             continue;

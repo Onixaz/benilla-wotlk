@@ -10,6 +10,7 @@ mod blob; // off-world light blobs (portrait booths, body panes, glue scene)
 mod character_ambient; // the area's ambient multiplier on units
 mod daynight; // the sun, moon and day/night curves
 mod global_light; // the shared global-light storage buffer
+mod ground_slide; // the ground layers that slide
 mod overrides; // the server's light overrides
 mod prop_probes; // the light-probe table
 mod resolve; // the per-frame time-of-day resolve and the interior-fog crossfade

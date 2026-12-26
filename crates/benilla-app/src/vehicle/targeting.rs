@@ -110,6 +110,7 @@ const PARK_GRACE_S: f32 = 0.25;
 
 /// An impact model's root, which only the preview moves.
 #[derive(Component)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(super) struct PreviewMarker;
 
 /// One impact model: its effect root and its asset, for the bounding radius.

@@ -1,18 +1,12 @@
 //! A meeting stone's use (`GAMEOBJECT_TYPE_MEETINGSTONE`, 23). 3.3.5a has no meeting-stone queue:
 //! the type's table is the animated GameObject's with only its use slot replaced (`0x712270`),
-//! which summons the selected party member. Its refusals read the roster, so the click hands the
-//! stone here and the shared use, `CMSG_GAMEOBJ_USE`, follows a pass.
+//! which summons the selected party member. Its refusals read the roster, so the click runs the use
+//! here, and the shared use, `CMSG_GAMEOBJ_USE`, follows a pass.
 
 use bevy::prelude::*;
 
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_party::GroupState;
-
-/// A right-click on a meeting stone in reach that passed the shared click gates.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MeetingStoneUse {
-    pub(crate) go_guid: u64,
-}
 
 /// The selected unit as the use reads it: its guid, and its level when its object is in view.
 #[derive(Clone, Copy, Debug, Default)]
@@ -56,15 +50,17 @@ pub(crate) fn meeting_stone_refusal(
     (!in_range(target_level)).then_some("ERR_MEETING_STONE_TARGET_INVALID_LEVEL")
 }
 
-/// The stone's use, run with the click's guid: a refusal line, or `CMSG_GAMEOBJ_USE`. The shared
-/// use's lock arms never apply, as the type has no lock slot.
-pub(crate) fn drain_meeting_stone_uses(world: &mut World) {
-    crate::script_calls::raising_step(world, drain_meeting_stone_uses_body);
+/// The stone's use inside the click that reached it, past the shared click gates (`0x712270`): a
+/// refusal line, shown before the click goes on, or `CMSG_GAMEOBJ_USE`. The shared use's lock arms
+/// never apply, as the type has no lock slot.
+pub(super) fn use_stone(world: &mut World, go_guid: u64) {
+    crate::script_calls::raising_step_out_with(world, use_stone_body, go_guid);
 }
 
-/// [`drain_meeting_stone_uses`]'s body: what it raises fires as the step returns.
-fn drain_meeting_stone_uses_body(
-    mut uses: MessageReader<MeetingStoneUse>,
+/// [`use_stone`]'s body: what it raises fires as the step returns.
+#[allow(clippy::too_many_arguments)] // a Bevy system's full input set
+fn use_stone_body(
+    In(go_guid): In<u64>,
     group: Option<Res<GroupState>>,
     selection: Res<super::Selection>,
     templates: Res<crate::go_templates::GameObjectTemplates>,
@@ -76,8 +72,10 @@ fn drain_meeting_stone_uses_body(
     auras: Query<&crate::unit_auras::UnitAuras, With<SelfPlayer>>,
     mut ecs: Commands,
 ) {
-    let Some(level) = self_q.single().ok().and_then(|s| s.0.unit_level()) else {
-        uses.clear();
+    let Ok(own) = self_q.single() else {
+        return;
+    };
+    let Some(level) = own.0.unit_level() else {
         return;
     };
     let target = StoneTarget {
@@ -87,51 +85,41 @@ fn drain_meeting_stone_uses_body(
             .and_then(|e| stores.get(e).ok())
             .and_then(|s| s.0.unit_level()),
     };
-    for &MeetingStoneUse { go_guid } in uses.read() {
-        let stone = templates.get(go_guid).and_then(|t| t.meeting_stone);
-        match meeting_stone_refusal(group.as_deref(), target, level, stone) {
-            Some(key) => {
-                trace_use(&format!("meeting stone {go_guid:#x} refused: {key}"));
-                crate::ui_action::signals::SignalSink::line(
-                    &mut signals,
-                    crate::ui_action::UiError::key(key),
-                );
-            }
-            None => {
-                // Past its own gates the stone's use is the shared one, dismount first (`0x71190c`).
-                let mut cancels = Vec::new();
-                if let Ok(own) = self_q.single() {
-                    if crate::creature_anim::dismount_first(own, &commands) {
-                        crate::entities::queue_drop_own_mount(&mut ecs);
-                    }
-                    let form = own.0.unit_shapeshift_form();
-                    if let (Some(spells), Ok(auras)) = (spells.as_deref(), auras.single()) {
-                        let flags = spells.forms.get(&u32::from(form)).map_or(0, |f| f.flags);
-                        if crate::spell::validator::form_blocks_interact(form, flags) {
-                            cancels =
-                                crate::ui_shapeshift::form_auras(form, auras, &spells.catalog);
-                        }
-                    }
-                }
-                trace_use(&format!("SEND CMSG_GAMEOBJ_USE guid={go_guid:#x}"));
-                let use_go = ClientCommand::GameObjUse { guid: go_guid };
-                if cancels.is_empty() {
-                    let _ = commands.0.send(use_go);
-                } else {
-                    // Each aura cancel's drop and its listeners, its send, then the use (`0x80324d`, `0x803458`).
-                    ecs.queue(move |w: &mut World| {
-                        for id in cancels {
-                            crate::ui_shapeshift::cancel_aura_step(w, id);
-                        }
-                        crate::ui_shapeshift::send_after_raises(w, use_go);
-                        crate::ui_script::live::fire_handler_events(w);
-                    });
-                }
-            }
+    let stone = templates.get(go_guid).and_then(|t| t.meeting_stone);
+    if let Some(key) = meeting_stone_refusal(group.as_deref(), target, level, stone) {
+        trace_use(&format!("meeting stone {go_guid:#x} refused: {key}"));
+        crate::ui_action::signals::SignalSink::line(
+            &mut signals,
+            crate::ui_action::UiError::key(key),
+        );
+        return;
+    }
+    // Past its own gates the stone's use is the shared one, dismount first (`0x71190c`).
+    if crate::creature_anim::dismount_first(own, &commands) {
+        crate::entities::queue_drop_own_mount(&mut ecs);
+    }
+    let mut cancels = Vec::new();
+    let form = own.0.unit_shapeshift_form();
+    if let (Some(spells), Ok(auras)) = (spells.as_deref(), auras.single()) {
+        let flags = spells.forms.get(&u32::from(form)).map_or(0, |f| f.flags);
+        if crate::spell::validator::form_blocks_interact(form, flags) {
+            cancels = crate::ui_shapeshift::form_auras(form, auras, &spells.catalog);
         }
     }
-    // The refusals' lines in the drain's turn, once its commands apply.
-    signals.flush(&mut ecs);
+    trace_use(&format!("SEND CMSG_GAMEOBJ_USE guid={go_guid:#x}"));
+    let use_go = ClientCommand::GameObjUse { guid: go_guid };
+    if cancels.is_empty() {
+        let _ = commands.0.send(use_go);
+    } else {
+        // Each aura cancel's drop and its listeners, its send, then the use (`0x80324d`, `0x803458`).
+        ecs.queue(move |w: &mut World| {
+            for id in cancels {
+                crate::ui_shapeshift::cancel_aura_step(w, id);
+            }
+            crate::ui_shapeshift::send_after_raises(w, use_go);
+            crate::ui_script::live::fire_handler_events(w);
+        });
+    }
 }
 
 /// A line on the click's own `use` trace tag.

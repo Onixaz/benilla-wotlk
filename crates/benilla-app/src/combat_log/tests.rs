@@ -15,7 +15,10 @@ use bevy::prelude::*;
 use super::entries::CombatLogClock;
 use super::Log;
 use crate::combat_text::{CombatTextSpawn, DamageTextGates};
-use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
+use crate::names::{NameCache, NameKey};
+use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
+
+mod predicted_health;
 
 const ME: u64 = 0x3ee;
 const MOB: u64 = 0xF130_0000_4500_002A;
@@ -948,6 +951,180 @@ fn an_entry_queued_behind_a_waiting_one_is_sanitized() {
         "the kobold's entry waits"
     );
     assert_eq!(held[1].dest.guid, MOB & !0xff_ffff, "sanitized behind it");
+}
+
+/// A hunter pet, its pet number in the guid's entry slot.
+const PET: u64 = 0xF140_0000_0100_0004;
+
+/// A rig with the player named, the pet's record cached as `"Rex"` stamped 100, the pet streamed
+/// under `stamp` when some, and the queries sent.
+fn pet_rig(stamp: Option<u32>) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+    let mut app = rig();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    app.insert_resource(NetCommands(tx));
+    let mut names = app.world_mut().resource_mut::<NameCache>();
+    names.insert_player(ME, "Claude".into(), None);
+    answer_pet(&mut names, "Rex", 100);
+    if let Some(stamp) = stamp {
+        let pet = app
+            .world_mut()
+            .spawn((Guid(PET), pet_store(stamp), Transform::default()))
+            .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(PET, pet);
+    }
+    (app, rx)
+}
+
+fn pet_store(stamp: u32) -> ObjectStore {
+    use benilla_protocol::field;
+    ObjectStore(
+        ObjectFields::from_pairs(&[
+            (field::FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_UNIT_HEALTH, 100),
+            (field::FIELD_UNIT_PETNUMBER, 1),
+            (field::FIELD_UNIT_PET_NAME_TIMESTAMP, stamp),
+        ])
+        .into_created(ObjectType::Unit),
+    )
+}
+
+fn answer_pet(names: &mut NameCache, name: &str, stamp: u32) {
+    names.insert_pet(1, name.into());
+    names.set_pet_stamp(1, stamp);
+}
+
+/// Log a swing and return the newest entry's source and dest names.
+fn pet_swing(app: &mut App, attacker: u64, victim: u64) -> (Option<String>, Option<String>) {
+    run(app, move |log| {
+        log.swing(&AttackerState {
+            attacker,
+            victim,
+            hit_info: hit_info::AFFECTS_VICTIM,
+            damage: 5,
+            overkill: 0,
+            victim_state: 1,
+            absorb: 0,
+            resist: 0,
+            blocked: 0,
+            melee_spell_id: 0,
+            school_mask: 1,
+        });
+    });
+    let last = entries(app).len() - 1;
+    names_of(app, last)
+}
+
+fn names_of(app: &mut App, at: usize) -> (Option<String>, Option<String>) {
+    let entry = entries(app).swap_remove(at);
+    (entry.source.name, entry.dest.name)
+}
+
+fn pet_queries(rx: &crossbeam_channel::Receiver<ClientCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                ClientCommand::PetNameQuery {
+                    pet_number: 1,
+                    guid: PET
+                }
+            )
+        })
+        .count()
+}
+
+/// The answer to the pet's query, its record's callbacks run.
+fn pet_answers(app: &mut App, name: &str, stamp: u32) {
+    answer_pet(
+        &mut app.world_mut().resource_mut::<NameCache>(),
+        name,
+        stamp,
+    );
+    crate::names::run_waits_now(app.world_mut(), NameKey::Pet(1));
+}
+
+fn named(name: &str) -> Option<String> {
+    Some(name.to_string())
+}
+
+/// A held pet whose `UNIT_FIELD_PET_NAME_TIMESTAMP` is the record's is named at once, by a first
+/// ask (`0x74f7f3`).
+#[test]
+fn a_pet_record_of_the_units_timestamp_names_the_entry() {
+    let (mut app, rx) = pet_rig(Some(100));
+    assert_eq!(
+        pet_swing(&mut app, ME, PET),
+        (named("Claude"), named("Rex"))
+    );
+    assert_eq!(pet_queries(&rx), 0);
+}
+
+/// A renamed pet's record is dropped and asked once, however many reads find it stale, and the
+/// entries wait on the answer (`0x74f7fb`-`0x74f823`); one already logged keeps the old name
+/// (`0x74f400`).
+#[test]
+fn a_renamed_pets_entry_waits_for_the_new_name() {
+    let (mut app, rx) = pet_rig(Some(100));
+    pet_swing(&mut app, ME, PET);
+    let pet = app.world().resource::<GuidIndex>().0[&PET];
+    app.world_mut().entity_mut(pet).insert(pet_store(200));
+
+    assert_eq!(pet_swing(&mut app, PET, PET), (None, None));
+    assert_eq!(pet_swing(&mut app, ME, PET).1, None);
+    assert_eq!(pet_queries(&rx), 1);
+
+    pet_answers(&mut app, "Fang", 200);
+    assert_eq!(names_of(&mut app, 0).1, named("Rex"));
+    assert_eq!(names_of(&mut app, 1), (named("Fang"), named("Fang")));
+    assert_eq!(names_of(&mut app, 2).1, named("Fang"));
+    assert_eq!(pet_queries(&rx), 0);
+}
+
+/// With no unit held, a first ask takes no cached name and asks again, and the answer's callback
+/// takes it (`0x74f7de`).
+#[test]
+fn an_unheld_pet_is_asked_again_and_the_callback_names_it() {
+    let (mut app, rx) = pet_rig(None);
+    assert_eq!(pet_swing(&mut app, ME, PET).1, None);
+    assert_eq!(pet_queries(&rx), 1);
+    pet_answers(&mut app, "Rex", 100);
+    assert_eq!(names_of(&mut app, 0).1, named("Rex"));
+    assert_eq!(pet_queries(&rx), 0);
+}
+
+/// A callback's read of an answer older than the held pet's timestamp names nothing, drops the
+/// record and asks nothing (`0x74f7f9`, `0x74f823` with no callback), for each entry waiting.
+#[test]
+fn a_callback_finding_the_record_stale_leaves_the_name_unknown() {
+    let (mut app, rx) = pet_rig(Some(200));
+    pet_swing(&mut app, ME, PET);
+    pet_swing(&mut app, ME, PET);
+    assert_eq!(pet_queries(&rx), 1);
+
+    pet_answers(&mut app, "Rex", 100);
+    assert_eq!(names_of(&mut app, 0).1, None);
+    assert_eq!(names_of(&mut app, 1).1, None);
+    assert_eq!(
+        app.world().resource::<super::CombatLog>().store.pending(),
+        None,
+        "both sent"
+    );
+    assert_eq!(app.world().resource::<NameCache>().cached_pet(1), None);
+    assert_eq!(pet_queries(&rx), 0);
+}
+
+/// A re-ask answered with no name leaves no record, so the next read asks again (`0x635365`).
+#[test]
+fn a_denied_re_ask_is_asked_again_by_the_next_read() {
+    let (mut app, rx) = pet_rig(None);
+    pet_swing(&mut app, ME, PET);
+    pet_answers(&mut app, "", 0);
+    assert_eq!(pet_queries(&rx), 1);
+    assert_eq!(pet_swing(&mut app, ME, PET).1, None);
+    assert_eq!(pet_queries(&rx), 1);
 }
 
 /// Whether `f`'s producers reddened MOB's plate: their VM writes applied to a VM holding it.

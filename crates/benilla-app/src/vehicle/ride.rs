@@ -15,6 +15,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::messages::TransportPose;
 use benilla_world::model_fade::DespawnFade;
+use benilla_world::model_render::RanksUnder;
 use benilla_world::rig_anim::{RigFrame, RigPose};
 
 use crate::entities::mount::{MountBody, MountChild};
@@ -47,6 +48,8 @@ pub(crate) struct SeatRide {
     pub(super) anchor: Entity,
     /// The anchor's local transform as last written.
     local: Transform,
+    /// Whether its model is attached to the one the seat hangs from ([`is_attached`]).
+    attached: bool,
     /// The vehicle's key-bone slot armed by this seat's `0x20000` ride loop (`0x756f80`), if any.
     loop_bone: Option<u8>,
 }
@@ -195,6 +198,26 @@ pub(super) fn held_seat(p: &Passenger, record: Option<&SeatRecord>) -> Option<(u
         SEATED => Some((p.vehicle, p.seat)),
         1 | 4 => record.and_then(SeatRecord::left),
         _ => None,
+    }
+}
+
+/// Whether a passenger's model is attached to the one its seat hangs from (`0x74ad02`): only at an
+/// attachment that model has. Without one it is placed by that model's frame and stays a model of
+/// its own (`0x749392`, skipped at `0x74acf8`). Through a pre-delay the row of the change under way
+/// must name an attachment as well (`0x74abef`).
+fn is_attached(place: &SeatPlace, state: u8, row: &VehicleSeatRec) -> bool {
+    let named = usize::try_from(row.attachment_id).is_ok_and(|id| id < SEAT_ATTACHMENTS.len());
+    place.bone.is_some() && (state == SEATED || named)
+}
+
+/// Ranks an attached passenger's model at its vehicle's sort depth (`0x82e36a`); one that is not
+/// attached keeps its own.
+fn rank(commands: &mut Commands, passenger: Entity, vehicle: Entity, attached: bool) {
+    let mut passenger = commands.entity(passenger);
+    if attached {
+        passenger.insert(RanksUnder(vehicle));
+    } else {
+        passenger.remove::<RanksUnder>();
     }
 }
 
@@ -670,7 +693,9 @@ pub(super) fn ride_seats(
                 "vehicle: passenger {entity} lost its seat anchor with its vehicle's model, \
                  rebuilding its visual"
             );
-            commands.entity(entity).remove::<(SeatRide, SeatPose)>();
+            commands
+                .entity(entity)
+                .remove::<(SeatRide, SeatPose, RanksUnder)>();
             crate::entities::rebuild_visual(&mut commands, entity);
             continue;
         }
@@ -695,6 +720,7 @@ pub(super) fn ride_seats(
                 if let Ok(mut ec) = commands.get_entity(r.anchor) {
                     ec.despawn();
                 }
+                commands.entity(entity).remove::<RanksUnder>();
                 // An exit's motion owns the anims from here: its transit gives the exit's, in
                 // this frame's commands or an earlier one's, and drops them as it lands. Only a
                 // seat left without one drops the ride's here.
@@ -723,22 +749,28 @@ pub(super) fn ride_seats(
         let Some((p, vehicle, slot, seat, place)) = wanted else {
             continue;
         };
-        let SeatPlace { model, bone, local } = place;
         // The anims are the record's row's, a change under way's own (`0x747b20`).
         let row = record.and_then(|r| r.seat(&tables)).unwrap_or(seat);
         let exit_anims = plays_exit_anims(row, flags2.map_or(0, |f| f.0));
         let pose = seat_pose(row, p.state, exit_anims);
+        let attached = is_attached(&place, p.state, row);
+        let SeatPlace { model, bone, local } = place;
         if let Some(r) = ride {
             let state_changed = r.state != p.state;
+            let link_changed = r.attached != attached;
             if r.local != local {
                 commands.entity(r.anchor).insert(local);
             }
-            if r.local != local || state_changed {
+            if r.local != local || state_changed || link_changed {
                 commands.entity(entity).insert(SeatRide {
                     state: p.state,
                     local,
+                    attached,
                     ..*r
                 });
+            }
+            if link_changed {
+                rank(&mut commands, entity, vehicle, attached);
             }
             if state_changed {
                 // Entering the exit's pre-delay (state 4) switches to the exit's anims (`0x747b20`).
@@ -819,8 +851,10 @@ pub(super) fn ride_seats(
             state: p.state,
             anchor,
             local,
+            attached,
             loop_bone,
         });
+        rank(&mut commands, entity, vehicle, attached);
         match pose {
             Some(pose) => commands.entity(entity).insert(pose),
             None => commands.entity(entity).remove::<SeatPose>(),
@@ -854,6 +888,141 @@ mod tests {
             passenger_anims: [-1, -1, 120, 121, -1, -1],
             ..Default::default()
         }
+    }
+
+    const CART: u64 = 0x40d;
+
+    /// A cart, whose model has the first seat attachment alone, with two seats that name the rows
+    /// of the seat attachment table given, and a unit seated in the first; both models are up.
+    fn cart_and_rider(attachments: [i32; 2]) -> (World, Entity, Entity) {
+        let mut w = World::new();
+        let cart = w
+            .spawn((
+                Vehicle {
+                    id: 1,
+                    raw_facing: 0.0,
+                },
+                BoneAttach {
+                    points: [(SEAT_ATTACHMENTS[0], (0, Vec3::Y))].into(),
+                    markers: Default::default(),
+                },
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(CART, cart);
+        w.insert_resource(index);
+        let mut catalog = benilla_formats::VehicleCatalog::default();
+        catalog.vehicles.insert(
+            1,
+            benilla_formats::VehicleRec {
+                id: 1,
+                seat_ids: [7, 8, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+        for (id, attachment_id) in [7, 8].into_iter().zip(attachments) {
+            catalog.seats.insert(
+                id,
+                VehicleSeatRec {
+                    id,
+                    attachment_id,
+                    ..seat()
+                },
+            );
+        }
+        w.insert_resource(VehicleTables {
+            catalog: std::sync::Arc::new(catalog),
+            ..Default::default()
+        });
+        let rider = w
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: Some(55),
+                    scale: 1.0,
+                },
+                Passenger {
+                    vehicle: CART,
+                    seat: 0,
+                    state: SEATED,
+                },
+            ))
+            .id();
+        for e in [cart, rider] {
+            let pose = benilla_world::testing::test_rig_pose(e, &[Vec3::ZERO]);
+            w.entity_mut(e)
+                .insert((pose, VisualAttached, Transform::default()));
+        }
+        (w, cart, rider)
+    }
+
+    /// Taking a seat ranks the passenger in its vehicle's transparent order, and leaving it takes
+    /// it out. Without an attachment, named by the seat and there on the vehicle's model, the
+    /// passenger rides along and keeps its own order (`0x749392`, `0x74acf8`).
+    #[test]
+    fn a_seat_ranks_the_passenger_under_the_vehicle() {
+        use bevy::ecs::system::RunSystemOnce;
+        for (attachment, attached) in [(0, true), (-1, false), (1, false), (22, false)] {
+            let (mut w, cart, rider) = cart_and_rider([attachment, 0]);
+            w.run_system_once(ride_seats).unwrap();
+            assert!(w.get::<SeatRide>(rider).is_some(), "seated");
+            assert_eq!(
+                w.get::<RanksUnder>(rider).copied(),
+                attached.then_some(RanksUnder(cart)),
+                "attachment {attachment}"
+            );
+            w.entity_mut(rider).remove::<Passenger>();
+            w.run_system_once(ride_seats).unwrap();
+            assert!(w.get::<RanksUnder>(rider).is_none());
+        }
+    }
+
+    /// The rank follows a change of seat: through a pre-delay it is that of the seat left while the
+    /// row of the change names an attachment too (`0x74abef`), then the new seat's.
+    #[test]
+    fn a_change_of_seat_changes_the_rank() {
+        use bevy::ecs::system::RunSystemOnce;
+        for attachments in [[0, 0], [0, -1], [-1, 0]] {
+            let (mut w, cart, rider) = cart_and_rider(attachments);
+            let mut ranks = |seat: u8, state: u8| {
+                w.entity_mut(rider).insert((
+                    Passenger {
+                        vehicle: CART,
+                        seat,
+                        state,
+                    },
+                    SeatRecord::for_test((CART, if state == SEATED { seat } else { 0 }), (1, seat)),
+                ));
+                w.run_system_once(ride_seats).unwrap();
+                w.get::<RanksUnder>(rider) == Some(&RanksUnder(cart))
+            };
+            let [from, to] = attachments.map(|a| a == 0);
+            assert_eq!(ranks(0, SEATED), from, "{attachments:?} in the first");
+            assert_eq!(ranks(1, 1), from && to, "{attachments:?} about to change");
+            assert!(!ranks(1, 2), "{attachments:?} on the way");
+            // The frame that leaves the motion seats it.
+            assert_eq!(ranks(1, SEATED), to, "{attachments:?} in the second");
+        }
+    }
+
+    /// A vehicle's new model decides afresh: the passenger seats again once it is up, attached if
+    /// that model has the attachment.
+    #[test]
+    fn a_vehicles_new_model_decides_the_rank_afresh() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut w, cart, rider) = cart_and_rider([1, 0]);
+        w.run_system_once(ride_seats).unwrap();
+        assert!(w.get::<RanksUnder>(rider).is_none());
+        w.entity_mut(cart).remove::<VisualAttached>();
+        w.run_system_once(ride_seats).unwrap();
+        assert!(w.get::<SeatRide>(rider).is_none(), "off while it loads");
+        w.get_mut::<BoneAttach>(cart)
+            .unwrap()
+            .points
+            .insert(SEAT_ATTACHMENTS[1], (0, Vec3::Y));
+        w.entity_mut(cart).insert(VisualAttached);
+        w.run_system_once(ride_seats).unwrap();
+        assert_eq!(w.get::<RanksUnder>(rider), Some(&RanksUnder(cart)));
     }
 
     /// A display swap on a carrying vehicle tears its model down with the seat's anchor and the
@@ -897,6 +1066,7 @@ mod tests {
                     state: SEATED,
                     anchor,
                     local: Transform::default(),
+                    attached: false,
                     loop_bone: None,
                 },
                 GlobalTransform::default(),

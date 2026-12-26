@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use benilla_formats::SpellDisplay;
 use bevy::prelude::*;
 
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
@@ -45,6 +46,8 @@ pub(crate) struct PendingRecord {
     pub(crate) pet: bool,
     /// The entry of the item that started it, which the current-item test (`0x805fc0`) reads.
     pub(crate) item: Option<u32>,
+    /// The unit it was cast at (`[record+0x30]`), 0 for none.
+    pub(crate) target: u64,
 }
 
 impl PendingRecord {
@@ -56,6 +59,7 @@ impl PendingRecord {
             caster,
             pet: false,
             item: None,
+            target: 0,
         }
     }
 }
@@ -159,6 +163,14 @@ impl PendingCast {
         self.release_where(|r| r.spell_id == spell_id)
     }
 
+    /// Release every record cast at `target`, oldest first (`0x8063e0`'s walk); none for 0.
+    pub(crate) fn release_target(&mut self, target: u64) -> Vec<PendingRecord> {
+        if target == 0 {
+            return Vec::new();
+        }
+        self.release_where(|r| r.target == target)
+    }
+
     fn release_where(&mut self, pick: impl Fn(&PendingRecord) -> bool) -> Vec<PendingRecord> {
         let (out, keep) = std::mem::take(&mut self.records)
             .into_iter()
@@ -185,18 +197,48 @@ pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
     pending.clear();
 }
 
-/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit runs it or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop both callers ask (`0x8063c5`, `0x80646b` -> `0x806375`).
+/// Whether the caster's cast time of `def` is above zero (slot `+0x148`): for us after spell-mod op 10, a ranged-slot spell 500 ms longer (`0x6d696e`, `0x6d69d0`); a pet's ranged-slot spell always (`0x71adf2`).
+fn has_cast_time(
+    world: &World,
+    spells: &Spells,
+    def: &SpellDisplay,
+    unit: Entity,
+    pet: bool,
+) -> bool {
+    // A missing row reads 0 ahead of the ranged-slot leg (`0x71ad5e`, `0x6d6912`).
+    if spells.cast_times.get(def.casting_time_index).is_none() {
+        return false;
+    }
+    let ranged = def.attributes & 0x2 != 0;
+    if pet && ranged {
+        return true;
+    }
+    let level = world
+        .get::<crate::net::ObjectStore>(unit)
+        .and_then(|s| s.0.unit_level())
+        .unwrap_or(0);
+    let mods = world
+        .get_resource::<crate::spell::SpellModifiers>()
+        .filter(|_| !pet);
+    let ms = match mods {
+        Some(mods) => spells.cast_time_unclamped_ms(def, level, mods),
+        None => spells.cast_time_unclamped_ms(def, level, &Default::default()),
+    };
+    ms.saturating_add(if ranged { 500 } else { 0 }) > 0
+}
+
+/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop both callers ask (`0x8063c5`, `0x80646b` -> `0x806375`).
 pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)], wire_reason: u8) {
     for &(record, unit) in records {
         let entity = world.resource::<GuidIndex>().0.get(&unit).copied();
-        let running = entity
-            .and_then(|e| world.get::<Casting>(e))
-            .is_some_and(|c| c.ended_by(record.spell_id, record.count) && !c.hidden);
-        let next_swing = world
+        let sends = world
             .get_resource::<Spells>()
-            .and_then(|s| s.catalog.get(record.spell_id))
-            .is_some_and(|d| d.attributes & 0x404 != 0);
-        if running || next_swing {
+            .and_then(|s| s.catalog.get(record.spell_id).map(|def| (s, def)))
+            .is_some_and(|(spells, def)| {
+                def.attributes & 0x404 != 0
+                    || entity.is_some_and(|e| has_cast_time(world, spells, def, e, record.pet))
+            });
+        if sends {
             if let Some(net) = world.get_resource::<NetCommands>() {
                 let _ = net.0.send(ClientCommand::CancelCast {
                     spell_id: record.spell_id,
@@ -225,15 +267,43 @@ pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)]
             });
         }
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            ui.cast_edge(crate::ui_cast::CastBarEdge::Cancelled {
+            // The end names the cancelled record's own spell and count (`0x7fee19`, `0x7fee2c`).
+            ui.cast_edge(crate::ui_cast::CastBarEdge::Failed {
                 caster: unit,
-                reason: wire_reason,
+                spell_id: record.spell_id,
+                cast_count: record.count,
+                reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
             });
             ui.cast_edge(crate::ui_cast::CastBarEdge::Selection);
             ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
         }
     }
 }
+
+/// The death's cast walk (`0x8063e0`): every pending cast aimed at `target`, whoever casts it, ends through `0x806200` with reason `0x6d`.
+pub(crate) fn cancel_casts_at(world: &mut World, target: u64) {
+    let Some(me) = world.get_resource::<SelfGuid>().and_then(|g| g.0) else {
+        return;
+    };
+    let Some(mut pending) = world.get_resource_mut::<PendingCast>() else {
+        return;
+    };
+    let records = pending.release_target(target);
+    if let Some(mut strike) = world.get_resource_mut::<QueuedMeleeSpell>() {
+        for record in &records {
+            strike.clear_record(record.spell_id, record.count);
+        }
+    }
+    // The casting unit (`[record+0x10]`): the pet for its casts, else the player, an item use's too.
+    let records: Vec<_> = records
+        .into_iter()
+        .map(|r| (r, if r.pet { r.caster } else { me }))
+        .collect();
+    cancel_records(world, &records, TARGET_DEAD_REASON);
+}
+
+/// The death's cancel reason (`0x7292e1`), `TARGETS_DEAD`.
+const TARGET_DEAD_REASON: u8 = 0x6d;
 
 /// The pet setter's modal test and cancel (`0x5d6afb`-`0x5d6b24`): a record of the new head, a changed guid or an empty head cancels the handed guid's records (`0x806390`, reason `0x1b` at `0x8063c1`).
 pub(crate) fn pet_setter_cancel(world: &mut World, changed: bool, handed: u64) {
@@ -845,11 +915,42 @@ mod tests {
         const PET: u64 = 0x2A;
         const OTHER: u64 = 0x2B;
         const CLAW: u32 = 16829;
+        const GROWL: u32 = 2649;
+        const HEROIC_STRIKE: u32 = 78;
+        const SHOOT: u32 = 5019;
+        const NO_ROW: u32 = 1;
+
+        /// Claw with a 2000 ms cast here; Growl and the on-next-swing and ranged-slot spells instant.
+        fn spells() -> Spells {
+            use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellCatalog};
+            let def = |casting_time_index, attributes| SpellDisplay {
+                casting_time_index,
+                attributes,
+                ..Default::default()
+            };
+            let row = |base_ms| SpellCastTime {
+                base_ms,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            };
+            Spells {
+                catalog: SpellCatalog::from_displays(std::collections::HashMap::from([
+                    (CLAW, def(5, 0)),
+                    (GROWL, def(1, 0)),
+                    (HEROIC_STRIKE, def(1, 0x4)),
+                    (SHOOT, def(1, 0x2)),
+                    (NO_ROW, def(0, 0x2)),
+                ])),
+                cast_times: SpellCastTimeCatalog::from_rows([(1, row(0)), (5, row(2000))]),
+                ..Spells::empty_for_tests()
+            }
+        }
 
         fn world(head: &[u64]) -> (World, Receiver<ClientCommand>, Entity) {
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut world = World::new();
             world.insert_resource(NetCommands(tx));
+            world.insert_resource(spells());
             world.init_resource::<GuidIndex>();
             world.init_resource::<PendingCast>();
             world.init_resource::<crate::ui_script::live::UiEvents>();
@@ -893,9 +994,11 @@ mod tests {
                     .resource::<crate::ui_script::live::UiEvents>()
                     .cast_edges(),
                 [
-                    crate::ui_cast::CastBarEdge::Cancelled {
+                    crate::ui_cast::CastBarEdge::Failed {
                         caster: PET,
-                        reason: 0x1b
+                        spell_id: CLAW,
+                        cast_count: 4,
+                        reason: benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)
                     },
                     crate::ui_cast::CastBarEdge::Selection,
                     crate::ui_cast::CastBarEdge::RecastStop
@@ -944,6 +1047,96 @@ mod tests {
             pet_setter_cancel(&mut world, true, 0);
             assert!(rx.try_recv().is_err());
             assert_eq!(world.resource::<PendingCast>().records().len(), 2);
+        }
+
+        /// How many `CMSG_CANCEL_CAST` naming `record` its cancel sends.
+        fn cancels(
+            world: &mut World,
+            rx: &Receiver<ClientCommand>,
+            record: PendingRecord,
+        ) -> usize {
+            cancel_records(world, &[(record, PET)], 0x1b);
+            rx.try_iter()
+                .filter(|c| {
+                    matches!(c, ClientCommand::CancelCast { spell_id, count }
+                        if *spell_id == record.spell_id && *count == record.count)
+                })
+                .count()
+        }
+
+        /// The packet goes by the cast time (`0x8062a6`), whether or not the cast has started: the
+        /// send's own hidden state, none at all, and the server's started one.
+        #[test]
+        fn a_cast_with_a_cast_time_is_cancelled_before_and_after_its_start() {
+            for state in [Some(true), None, Some(false)] {
+                let (mut world, rx, unit) = world(&[PET]);
+                match state {
+                    Some(hidden) => world.get_mut::<Casting>(unit).unwrap().hidden = hidden,
+                    None => {
+                        world.entity_mut(unit).remove::<Casting>();
+                    }
+                }
+                let record = PendingRecord::player(CLAW, 4, PET);
+                assert_eq!(cancels(&mut world, &rx, record), 1, "{state:?}");
+            }
+        }
+
+        /// An instant sends none (`0x8062aa`), one a modifier makes instant included
+        /// (`0x6d696e`); a pet takes no modifier (`0x71ad20`).
+        #[test]
+        fn an_instant_sends_no_cancel() {
+            let (mut world, rx, unit) = world(&[PET]);
+            world.entity_mut(unit).insert(Casting {
+                spell_id: GROWL,
+                cast_count: 4,
+                until: None,
+                listed: true,
+                hidden: false,
+            });
+            let growl = PendingRecord::player(GROWL, 4, PET);
+            assert_eq!(cancels(&mut world, &rx, growl), 0);
+            let no_row = PendingRecord::player(NO_ROW, 4, PET);
+            assert_eq!(cancels(&mut world, &rx, no_row), 0);
+
+            let mut mods = crate::spell::SpellModifiers::default();
+            mods.set_class_family(3);
+            mods.set(false, 0, crate::spell::OP_CAST_TIME, -100);
+            world.insert_resource(mods);
+            let mut spells = spells();
+            let mut defs = std::collections::HashMap::new();
+            let claw = SpellDisplay {
+                casting_time_index: 5,
+                spell_family: 3,
+                spell_family_flags: 1,
+                ..Default::default()
+            };
+            defs.insert(CLAW, claw);
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(defs);
+            world.insert_resource(spells);
+            let ours = PendingRecord::player(CLAW, 4, PET);
+            assert_eq!(cancels(&mut world, &rx, ours), 0);
+            let pets = PendingRecord { pet: true, ..ours };
+            assert_eq!(cancels(&mut world, &rx, pets), 1);
+        }
+
+        /// A ranged-slot spell has a cast time: ours by its 500 ms (`0x6d69d0`), a pet's always
+        /// (`0x71adf2`). An on-next-swing spell sends with none (`0x8062ac`), its unit gone too.
+        #[test]
+        fn a_ranged_slot_or_on_next_swing_spell_sends_without_a_cast_time() {
+            let (mut world, rx, unit) = world(&[PET]);
+            for pet in [false, true] {
+                let shoot = PendingRecord {
+                    pet,
+                    ..PendingRecord::player(SHOOT, 4, PET)
+                };
+                assert_eq!(cancels(&mut world, &rx, shoot), 1, "pet: {pet}");
+            }
+            world.despawn(unit);
+            world.resource_mut::<GuidIndex>().0.clear();
+            let strike = PendingRecord::player(HEROIC_STRIKE, 4, PET);
+            assert_eq!(cancels(&mut world, &rx, strike), 1);
+            let claw = PendingRecord::player(CLAW, 4, PET);
+            assert_eq!(cancels(&mut world, &rx, claw), 0, "no unit to ask");
         }
     }
 

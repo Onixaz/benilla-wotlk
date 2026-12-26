@@ -16,29 +16,42 @@ use crate::net::{ClientCommand, NetCommands};
 use crate::ui_spellbook::SkillLines;
 
 /// Re-points each spell slot at the highest known rank of its chain and sends the move, so the
-/// server's stored copy is fixed too, and signals each slot it moves. Runs on `dirty`.
+/// server's stored copy is fixed too; each slot signals before the next is written, as the
+/// supersede's walk does (`0x5aafd0`). Runs on `dirty`.
 pub(super) fn normalize_action_ranks(world: &mut World) {
-    crate::script_calls::raising_step(world, normalize_action_ranks_body);
+    let fixes = crate::script_calls::step_ran(world.run_system_cached(rank_fixes));
+    for fix in fixes.unwrap_or_default() {
+        if move_slot(world, fix) {
+            super::slots::slot_changed(world, fix.slot);
+            crate::ui_script::live::fire_handler_events(world);
+        }
+    }
 }
 
-/// [`normalize_action_ranks`]'s body: what it raises fires as the step returns.
-fn normalize_action_ranks_body(
+/// One slot's move up or down its chain.
+#[derive(Clone, Copy)]
+struct RankFix {
+    slot: u8,
+    was: u32,
+    top: u32,
+}
+
+/// The moves the bar owes in slot order, `dirty` spent. An empty book yields none, so a bar arriving first is
+/// harmless.
+fn rank_fixes(
     mut actions: ResMut<PlayerActions>,
     mut bar: ResMut<ActionSlots>,
     skill_lines: Option<Res<SkillLines>>,
-    commands: Res<NetCommands>,
-    mut ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
-) {
+) -> Vec<RankFix> {
     let Some(skill_lines) = skill_lines else {
-        return;
+        return Vec::new();
     };
     if !actions.dirty && !bar.dirty {
-        return;
+        return Vec::new();
     }
     actions.dirty = false;
     bar.dirty = false;
-    // Resolve, then write. An empty book yields no fixes, so a bar arriving first is harmless.
-    let fixes: Vec<(u8, u32)> = bar
+    let mut fixes: Vec<_> = bar
         .buttons
         .values()
         .filter(|b| b.kind == ACTION_KIND_SPELL)
@@ -46,25 +59,39 @@ fn normalize_action_ranks_body(
             let top = skill_lines
                 .catalog
                 .highest_known_rank(b.action, &actions.spells)?;
-            (top != b.action).then_some((b.slot, top))
+            (top != b.action).then_some(RankFix {
+                slot: b.slot,
+                was: b.action,
+                top,
+            })
         })
         .collect();
-    for (slot, top) in fixes {
-        let Some(button) = bar.buttons.get_mut(&slot) else {
-            continue;
-        };
-        let was = button.action;
-        button.action = top;
-        let packed = top | (u32::from(button.kind) << 24);
-        info!("ui_action: bar slot {slot} rank-normalized {was} -> {top}");
-        let _ = commands.0.send(ClientCommand::SetActionButton {
+    fixes.sort_unstable_by_key(|fix| fix.slot);
+    fixes
+}
+
+/// Write and send one move; false where an earlier slot's listener has since changed the slot,
+/// whose own write asks for another pass.
+fn move_slot(world: &mut World, RankFix { slot, was, top }: RankFix) -> bool {
+    let mut bar = world.resource_mut::<ActionSlots>();
+    let Some(button) = bar
+        .buttons
+        .get_mut(&slot)
+        .filter(|b| b.kind == ACTION_KIND_SPELL && b.action == was)
+    else {
+        return false;
+    };
+    button.action = top;
+    let packed = top | (u32::from(button.kind) << 24);
+    info!("ui_action: bar slot {slot} rank-normalized {was} -> {top}");
+    let _ = world
+        .resource::<NetCommands>()
+        .0
+        .send(ClientCommand::SetActionButton {
             button: slot,
             packed,
         });
-        if let Some(ui) = ui.as_deref_mut() {
-            super::slots::changed_in_turn(ui, slot);
-        }
-    }
+    true
 }
 
 #[cfg(test)]
@@ -202,5 +229,80 @@ mod tests {
         ];
         let (_, sent) = normalize(&data, &buttons, &[11294, super::super::SPELL_ATTACK]);
         assert!(sent.is_empty());
+    }
+
+    use crate::script_calls::raise_step_tests::RaiseRig;
+
+    /// Two chains, 101 to 102 and 201 to 202, whose top ranks alone are known, their first ranks on
+    /// slots 0 and 1; each event's listener reads both slots' spells.
+    fn two_stale_slots() -> (RaiseRig, Receiver<ClientCommand>) {
+        let row = |forward_spell_id| benilla_formats::SlaInfo {
+            skill_id: 1,
+            req_skill_value: 0,
+            forward_spell_id,
+            trivial_low: 0,
+            trivial_high: 0,
+        };
+        let mut rig = RaiseRig::new(
+            &["ACTIONBAR_SLOT_CHANGED"],
+            "(...), (select(4, GetActionInfo(1))), (select(4, GetActionInfo(2)))",
+        );
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let world = rig.world();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(SkillLines {
+            catalog: benilla_formats::SkillLineCatalog::from_abilities([
+                (101, row(102)),
+                (102, row(0)),
+                (201, row(202)),
+                (202, row(0)),
+            ])
+            .into(),
+        });
+        let mut actions = world.resource_mut::<PlayerActions>();
+        actions.spells = [102, 202].into();
+        actions.dirty = true;
+        world.resource_mut::<ActionSlots>().buttons = [(0, 101), (1, 201)]
+            .map(|(slot, spell)| (slot, spell_button(slot, spell)))
+            .into();
+        (rig, rx)
+    }
+
+    fn sent(rx: &Receiver<ClientCommand>) -> Vec<(u8, u32)> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::SetActionButton { button, packed } => Some((button, packed)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Each slot signals before the next is written, in slot order, as the supersede's walk does
+    /// (`0x5aafd0`), and before any later system runs.
+    #[test]
+    fn each_moved_slot_signals_before_the_next_moves() {
+        let (mut rig, rx) = two_stale_slots();
+        assert_eq!(
+            rig.frame(normalize_action_ranks),
+            [
+                "ACTIONBAR_SLOT_CHANGED 1 102 201 1",
+                "ACTIONBAR_SLOT_CHANGED 2 102 202 1"
+            ]
+        );
+        assert_eq!(sent(&rx), [(0, 102), (1, 202)]);
+    }
+
+    /// A slot an earlier slot's listener emptied stays empty: the walk reads it as it reaches it.
+    #[test]
+    fn a_slot_a_listener_emptied_is_not_filled_again() {
+        let (mut rig, rx) = two_stale_slots();
+        rig.lua("function REACT(_, slot) if slot == 1 then PickupAction(2) end end");
+        rig.frame(normalize_action_ranks);
+        assert!(!rig
+            .world()
+            .resource::<ActionSlots>()
+            .buttons
+            .contains_key(&1));
+        assert_eq!(sent(&rx), [(0, 102), (1, 0)]);
     }
 }

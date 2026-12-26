@@ -68,6 +68,7 @@ impl<'w, 's> LiveView<'w, 's> {
             factions: self.factions.as_deref(),
             reputations: self.reputations.as_deref(),
             mods: self.spell_mods.as_deref(),
+            cvars: self.cvars.as_deref(),
             runes: self.runes.as_deref(),
             rune_costs: self.rune_costs.as_deref(),
             items: Some(items),

@@ -2,16 +2,128 @@
 
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
+use benilla_world::rig_anim::SecondaryAnimNodes;
 use bevy::prelude::*;
 
-use super::super::{find_resolved, AnimDriver, MovementState, Wound};
-use super::select::{self, STAND};
+use super::super::Engaged;
+use super::super::{find_resolved, AnimDriver, UnitAnimRng, Wound};
+use super::select::{self, move_flags::MoveFlags, STAND};
+use crate::aura_visual::AuraNodes;
 
 /// A wound trigger: a melee hit, severity its crit bit, or a spell, severity 0.
 #[derive(Clone, Copy)]
 pub(super) enum WoundEdge {
     Melee(u32),
     Spell,
+}
+
+/// What the unit's own pass left for a wound played on it later in the frame: its movement flags
+/// and stand state as the pass read them, and its template's refusal. A dead unit takes none.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Flinch {
+    pub(super) flags: MoveFlags,
+    pub(super) stand_state: u8,
+    pub(super) mounted: bool,
+    /// The template carries `DO_NOT_PLAY_WOUND_ANIM`.
+    pub(super) refused: bool,
+}
+
+/// A model key's wound on its unit (`0x736640` at `0x6f7b5e`), severity 0.
+#[derive(Message, Clone, Copy)]
+pub(crate) struct KeyWound {
+    pub(crate) entity: Entity,
+}
+
+/// Plays the wounds the effects' keys raise, among the units' key handlers: a key fires inside the
+/// time advance (`0x79ac08`), the scene's clock already moved (`0x81c9cd`), so the wound starts at
+/// this frame's clock and its first frame is posed in it (`0x79ac13`).
+#[allow(clippy::type_complexity)] // the wound's unit row
+pub(in super::super) fn play_key_wounds(
+    mut wounds: MessageReader<KeyWound>,
+    anim_data: Option<Res<super::super::AnimData>>,
+    session_rng: Res<benilla_assets::AnimRng>,
+    mut units: Query<(
+        &ModelAnimations,
+        &mut AnimationPlayer,
+        &mut AnimDriver,
+        &mut UnitAnimRng,
+        Option<&AuraNodes>,
+        Has<Engaged>,
+        Option<&mut SecondaryAnimNodes>,
+    )>,
+) {
+    let catalog = anim_data.as_deref().map(|d| &d.0);
+    for wound in wounds.read() {
+        let Ok((anims, mut player, mut drv, mut rng, nodes, engaged, secondaries)) =
+            units.get_mut(wound.entity)
+        else {
+            continue;
+        };
+        let Some(flinch) = drv.flinch else { continue };
+        let rng = rng
+            .bypass_change_detection()
+            .stream(&session_rng, wound.entity);
+        let id = select::wound_anim(0, engaged);
+        wound_play(
+            wound.entity,
+            &mut drv,
+            &mut player,
+            anims,
+            catalog,
+            rng,
+            id,
+            &flinch,
+            nodes,
+        );
+        if let Some(secondaries) = secondaries {
+            note_secondaries(&drv, secondaries);
+        }
+    }
+}
+
+/// A wound flinch and a retiring key-bone clip play the bone's secondary blend; the attachment
+/// sample reads the bone state's primary sequence only (`0x82b280`).
+pub(super) fn note_secondaries(drv: &AnimDriver, mut secondaries: Mut<SecondaryAnimNodes>) {
+    let want = SecondaryAnimNodes {
+        nodes: [
+            drv.wound.map(|wd| wd.node),
+            drv.overlay_fade.and_then(|f| f.out),
+        ],
+    };
+    if *secondaries != want {
+        *secondaries = want;
+    }
+}
+
+/// Plays wound `id` past the reference's entry gates in order: `DO_NOT_PLAY_WOUND_ANIM`
+/// (`0x736672`), which gates the animation only (the blood spurt still plays); then any CharProc-11
+/// rate node (`0x736690`), by presence, not rate.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wound_play(
+    entity: Entity,
+    drv: &mut AnimDriver,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+    id: u16,
+    flinch: &Flinch,
+    nodes: Option<&AuraNodes>,
+) {
+    let refusal = if flinch.refused {
+        "the template carries DO_NOT_PLAY_WOUND_ANIM"
+    } else if nodes.is_some_and(|n| n.head_anim_rate().is_some()) {
+        "a proc-11 rate node is attached"
+    } else {
+        wound_trigger(entity, drv, player, anims, catalog, rng, id, flinch);
+        return;
+    };
+    if benilla_assets::trace::enabled() {
+        benilla_assets::trace::line(
+            "fct",
+            &format!("wound trigger unit={entity} id={id} REFUSED ({refusal})"),
+        );
+    }
 }
 
 /// Decays the wound every frame, above the death override: the kernel advances every armed
@@ -82,7 +194,8 @@ pub(super) fn wound_evict(
 /// run on underneath. It calls op4, not the animation play call, so the sheath reconcile and event
 /// scan never see it; it is the frame's last write, as in the packet order. The caller holds the
 /// entry gates; the reference's attached-spell-effect gate is not built.
-pub(super) fn wound_trigger(
+#[allow(clippy::too_many_arguments)]
+fn wound_trigger(
     entity: Entity,
     drv: &mut AnimDriver,
     player: &mut AnimationPlayer,
@@ -90,13 +203,12 @@ pub(super) fn wound_trigger(
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
     id: u16,
-    mv: &MovementState,
-    mounted: bool,
+    flinch: &Flinch,
 ) {
     // The reference's third dead-test clause, stand state 7; the dead branch took the other two.
-    if mv.stand_state != 7 {
+    if flinch.stand_state != 7 {
         let base = drv.resolved_anim(anims, catalog).unwrap_or(STAND);
-        let full = select::wound_full_body(id, base, mv.flags, mounted);
+        let full = select::wound_full_body(id, base, flinch.flags, flinch.mounted);
         // Rolls its variation (op4's `variationIdx −1`). A zero span expires on arrival
         // (`end = clock`) and no clip at all is the asset-presence abort: both skip.
         let clip = find_resolved(anims, id, catalog)

@@ -2,12 +2,13 @@
 //! to the [`WorldStates`] table the UI's `$<n>w` tokens read.
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_formats::WeatherCatalog;
+use benilla_formats::{WeatherCatalog, WeatherRow};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_world::weather::WeatherMessage;
 use bevy::prelude::*;
 
 use super::NetHandlerApp;
+use crate::sound::zone_slots::ZoneSoundSlots;
 use crate::ui_script::live::UiEvents;
 use crate::world_state::WorldStates;
 
@@ -40,6 +41,7 @@ fn load_weather_table(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
 fn on_weather(
     In(ev): In<SessionEvent>,
     table: Option<Res<WeatherTable>>,
+    slots: Option<ResMut<ZoneSoundSlots>>,
     mut out: MessageWriter<WeatherMessage>,
 ) {
     if let SessionEvent::Weather {
@@ -48,13 +50,13 @@ fn on_weather(
         instant,
     } = ev
     {
-        weather(
-            table.as_deref().map(|t| &t.0),
-            weather_id,
-            grade,
-            instant,
-            &mut out,
-        );
+        let row = table.as_deref().and_then(|t| t.0.get(weather_id));
+        weather(row, weather_id, grade, instant, &mut out);
+        if let Some(mut slots) = slots {
+            // `0x526ad6`-`0x526ade`: the handler itself stores the kit, a non-positive one as `-1`.
+            let kit = row.map_or(0, |r| r.ambience_kit as i32);
+            slots.set_weather_kit(if kit > 0 { kit } else { -1 });
+        }
     }
 }
 
@@ -68,7 +70,14 @@ fn on_world_states(
         states: pairs,
     } = ev
     {
+        // An update then runs the zone sound refresh (`0x526a1f` -> `0x4c6710`); an init does not.
+        let update = scope.is_none();
         world_states(scope, pairs, &mut states, &mut ui);
+        if update {
+            ui.world(|world| {
+                let _ = world.run_system_cached(crate::area::refresh_zone_sounds);
+            });
+        }
     }
 }
 
@@ -94,32 +103,30 @@ fn reset_phase_mask(mut states: ResMut<WorldStates>) {
 /// is a `Weather.dbc` row whose effect type and ambience kit the reference applies (`0x526a77`);
 /// an id the table lacks is type 0 with no kit.
 fn weather(
-    table: Option<&WeatherCatalog>,
+    row: Option<WeatherRow>,
     weather_id: u32,
     grade: f32,
     instant: bool,
     out: &mut MessageWriter<WeatherMessage>,
 ) {
-    let row = table.and_then(|t| t.get(weather_id));
     debug!("weather id {weather_id} grade {grade:.2} instant {instant}: {row:?}");
     out.write(WeatherMessage {
         weather_type: row.map_or(0, |r| r.effect_type),
         grade,
-        sound_id: row.map_or(0, |r| r.ambience_kit),
         instant,
     });
 }
 
-/// `SMSG_INIT_WORLD_STATES` and `SMSG_UPDATE_WORLD_STATE` share one setter, as in the reference.
-/// An init first records `(map, zone, area)` as the UI's display filter, then writes its pairs
-/// (`0x526530`). The setter fires `ARENA_SEASON_WORLD_STATE` as the season moves (`0x5494db`); then an update refreshes the map and fires `UPDATE_WORLD_STATES` whatever it wrote (`0x526a17`), an init only when its filter or any pair moved (`0x5269bd`, `0x5269d1`).
+/// The one setter `SMSG_INIT_WORLD_STATES` and `SMSG_UPDATE_WORLD_STATE` share (`0x526530`).
 fn world_states(
     scope: Option<(u32, u32, u32)>,
     states: Vec<(u32, u32)>,
     world_states: &mut WorldStates,
     ui: &mut UiEvents,
 ) {
+    // An update always fires (`0x526a17`), an init when its filter moved (`0x5269bd`).
     let mut moved = scope.is_none();
+    // An init first records `(map, zone, area)` as the UI's display filter.
     if let Some((map, zone, area)) = scope {
         debug!(
             "world states: map {map} zone {zone} area {area}, {} entries",
@@ -128,9 +135,11 @@ fn world_states(
         moved |= world_states.init_scope(map, zone, area);
     }
     let written = world_states.write(&states);
+    // The setter fires the season's event as it moves (`0x5494db`).
     for _ in 0..written.seasons {
         ui.fire("ARENA_SEASON_WORLD_STATE", Vec::new());
     }
+    // An init fires on a moved pair too (`0x5269d1`).
     if moved || written.moved {
         // The map refresh rebuilds its landmarks and signals first (`0x5269c5`, `0x526a0b`).
         ui.write(|script| script.refresh_world_map());

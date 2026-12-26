@@ -48,6 +48,27 @@ pub(crate) use surface::{
     spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, LiquidSurface,
 };
 
+/// Lay a still 20 yd square of `kind` round the WoW origin at height `z`, outdoors, in a world seeded
+/// by [`crate::world_point::init_world_point_resources`].
+pub fn lay_square_for_tests(
+    world: &mut bevy::prelude::World,
+    kind: benilla_formats::LiquidKind,
+    z: f32,
+) {
+    use bevy::ecs::system::RunSystemOnce;
+    let corners = [[-10.0, -10.0], [10.0, -10.0], [-10.0, 10.0], [10.0, 10.0]];
+    world.spawn(WaterChunkInfo::new(
+        LiquidSource::AdtChunk,
+        kind,
+        [2, 2],
+        corners.map(|[x, y]| [x, y, z]).to_vec(),
+        vec![true],
+    ));
+    world
+        .run_system_once(maintain_water_index)
+        .expect("the index is maintained");
+}
+
 /// Spawn a flat wet 10 yd square centred on raw WoW `wow` with `liquid_type`, an ADT-chunk
 /// surface carrying the sound source the water sounds read: a headless rig's stand-in for a
 /// streamed liquid surface, for dependent-crate tests.
@@ -141,10 +162,9 @@ impl Plugin for LiquidPlugin {
                 surface::cull_liquid_surfaces
                     .in_set(crate::schedule::WorldWork::Scene)
                     .after(crate::schedule::SceneQueries)
-                    // The camera's propagated frame, which the pose's hides come ahead of too.
+                    // The animate's hides come ahead of it; it shows and hides no model.
                     .after(bevy::transform::TransformSystems::Propagate)
-                    // The scene's draws (`0x821a20` at `0x79ac13`) come after its culls.
-                    .before(crate::billboard::BillboardPlace)
+                    .before(crate::model_render::ModelVisSet)
                     .before(surface::hide_liquid_surfaces)
                     .before(crate::scene_draw::ViewFill),
             )
@@ -155,7 +175,7 @@ impl Plugin for LiquidPlugin {
                 surface::hide_liquid_surfaces
                     // A dev override after the scene render's cull (`0x79a790` at `0x79aa56`).
                     .in_set(crate::schedule::WorldWork::Scene)
-                    .after(bevy::transform::TransformSystems::Propagate)
+                    .after(crate::model_render::ModelVisSet)
                     .before(crate::billboard::BillboardPlace)
                     .before(crate::scene_draw::ViewFill)
                     .run_if(|| std::env::var_os("WOW_NO_LIQUID").is_some()),

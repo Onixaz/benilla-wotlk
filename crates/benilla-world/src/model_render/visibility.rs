@@ -316,10 +316,10 @@ pub(super) fn apply_model_visibility(
                     .sphere
                     .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
                 let dist = center.distance(c);
-                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather up to the level's far
-                // edge (`0x791d5a`); the cull's fade-level skip (`0x7999bc`) cuts it beyond.
+                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather (`0x791d5a`), and the
+                // class of the cull that visits the doodad cuts it (`0x7999bc`).
                 if f.no_fade {
-                    crate::model_fade::doodad_fade_alpha_no_feather(f.size, dist)
+                    1.0
                 } else {
                     doodad_fade_alpha(f.size, dist)
                 }
@@ -749,10 +749,10 @@ mod tests {
     }
 
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: alpha stays 1.0
-    /// (`0x791d5a`) inside the band, and the cull's fade-level skip (`0x7999bc`) cuts the doodad
-    /// past its fade level's far edge.
+    /// (`0x791d5a`) at any distance, and only the class its chunk is walked at cuts the doodad
+    /// (`0x7999bc`).
     #[test]
-    fn a_no_fade_doodad_is_opaque_through_its_band_and_hidden_past_its_far_edge() {
+    fn a_no_fade_doodad_is_its_culls_to_cut_and_a_fading_one_hides_past_its_band() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
             .init_resource::<Time>()
@@ -813,8 +813,8 @@ mod tests {
         app.update();
         assert_eq!(
             vis(&app, part),
-            Visibility::Hidden,
-            "past its 30 yd far edge the doodad is cut"
+            Visibility::Inherited,
+            "past its 30 yd far edge its own distance cuts nothing (`0x7999bc`)"
         );
         app.world_mut().get_mut::<DoodadFade>(part).unwrap().no_fade = false;
         app.update();
