@@ -333,8 +333,16 @@ impl Plugin for InteriorPlugin {
                 Update,
                 classify_entity_interior
                     .after(crate::wmo_portal::WmoPvsSet)
-                    // The fold reads the resolved `WowLighting`.
+                    // The floor's light reads the resolved `WowLighting`.
                     .in_set(crate::lighting::LightingConsumeSet),
+            )
+            .add_systems(
+                Update,
+                // An object's update steps its node (`0x7a1e90` in `0x4d4b30` at `0x4faa74`), and
+                // the draw commits the words the step left (`0x7c1730`).
+                fold_node_light
+                    .after(crate::entity_shade::update_ground_shade)
+                    .in_set(crate::schedule::WorldWork::Update),
             )
             .add_observer(enqueue_on_fade_latch);
     }
@@ -387,41 +395,111 @@ fn floor_light(mocv: [u8; 3], share: u8, out: &Outdoors) -> FloorLight {
     }
 }
 
-/// The bake fold's ray products on the anchor, refolded without a new ray while the node's ramps
-/// still move, or the outdoors a doorway's floor blends toward, and the entity does not. The
-/// reference turns the axis to the sun each frame (`0x7c18fd`) but blends the colours again only when
-/// the body's place or box changes (`0x780240`); both follow the clock here, so a body that never
-/// stirs does not keep an old hour's light.
+/// The words a node commits indoors, as the parts' probe, the emitters and the trail take them.
+#[derive(Clone, Copy, PartialEq)]
+struct NodeWords {
+    ambient: [f32; 3],
+    diffuse: [f32; 3],
+    to_light: Vec3,
+}
+
+impl NodeWords {
+    /// A floor's diffuse `word` at the node's `intensity`, and the node's `ambient`, times the
+    /// character ambient on a unit (`0x7c1968`).
+    fn of(
+        ambient: Vec3,
+        intensity: f32,
+        word: Vec3,
+        to_light: Vec3,
+        unit_factor: Option<f32>,
+    ) -> Self {
+        let ambient = ambient.to_array();
+        Self {
+            ambient: match unit_factor {
+                Some(k) => crate::lighting::unit_ambient(ambient, k),
+                None => ambient,
+            },
+            diffuse: (word * intensity).to_array(),
+            to_light,
+        }
+    }
+
+    fn rows(&self) -> [Vec4; crate::lighting::PROBE_ROWS] {
+        prop_probe_rows(self.ambient, self.diffuse, self.to_light)
+    }
+
+    /// The constant a particle draw takes, its only normal being up.
+    fn particle(&self) -> ParticleLight {
+        ParticleLight(interior_light_up(self.ambient, self.diffuse, self.to_light))
+    }
+
+    /// The ambient word alone, for normal-less draws.
+    fn trail(&self) -> NodeAmbient {
+        NodeAmbient(self.ambient)
+    }
+}
+
+/// The floor's light under an anchor on the Bake law, which [`fold_node_light`] folds with the node's
+/// ramps without a new ray. The reference turns the axis to the sun each frame (`0x7c18fd`) but blends
+/// the colours again only when the body's place or box changes (`0x780240`); both follow the clock
+/// here, so a body that never stirs does not keep an old hour's light.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub struct BakeState {
     /// The floor's sample and its outdoor share ([`floor_light`]).
     mocv: [u8; 3],
     share: u8,
-    /// The outdoors at the last fold.
+    /// The outdoors the floor's light was last blended with.
     out: Outdoors,
     /// The floor's diffuse word, before the node intensity, and its axis.
     word: Vec3,
     to_light: Vec3,
+    /// What the probe, the emitters and the trail hold.
+    folded: NodeWords,
 }
 
-/// The character ambient on `anchor`, `None` unless it is a unit body.
+/// The character ambient on an anchor, `None` unless it is a unit body.
 fn unit_factor(
-    units: &Query<&crate::world_unit::WorldUnit>,
-    anchor: Entity,
+    unit: Option<&crate::world_unit::WorldUnit>,
     character_ambient: &crate::lighting::CharacterAmbient,
 ) -> Option<f32> {
-    units
-        .get(anchor)
-        .is_ok_and(|u| u.character_light)
+    unit.is_some_and(|u| u.character_light)
         .then_some(character_ambient.factor)
 }
 
-/// The bake fold's ambient word: the node's, times the character ambient on a unit (`0x7c1968`).
-fn bake_ambient(ambient: Vec3, unit_factor: Option<f32>) -> [f32; 3] {
-    match unit_factor {
-        Some(k) => crate::lighting::unit_ambient(ambient.to_array(), k),
-        None => ambient.to_array(),
+/// Gives what an anchor lights indoors the words its node holds after this frame's step. The
+/// reference reads them at the draw (`0x7c183c`, a parked or culled body's node stepped too), so the
+/// step that lands on the floor's light counts like any other, however long its frame. Written only
+/// when a word moved: by a ramp, by a doorway's outdoors, or by the character ambient.
+#[allow(clippy::type_complexity)]
+pub(crate) fn fold_node_light(
+    character_ambient: Option<Res<crate::lighting::CharacterAmbient>>,
+    mut probes: ResMut<PropProbes>,
+    mut anchors: Query<(
+        &crate::entity_shade::GroundShade,
+        &PropProbeSlot,
+        &mut BakeState,
+        &mut ParticleLight,
+        &mut NodeAmbient,
+        Option<&crate::world_unit::WorldUnit>,
+    )>,
+) {
+    let character_ambient = character_ambient.as_deref().copied().unwrap_or_default();
+    for (node, slot, mut bake, mut particle, mut trail, unit) in &mut anchors {
+        let words = NodeWords::of(
+            node.ambient,
+            node.intensity(),
+            bake.word,
+            bake.to_light,
+            unit_factor(unit, &character_ambient),
+        );
+        if words == bake.folded {
+            continue;
+        }
+        bake.folded = words;
+        probes.update_owned(slot.0, words.rows());
+        *particle = words.particle();
+        *trail = words.trail();
     }
 }
 
@@ -457,8 +535,6 @@ pub fn classify_entity_interior(
             Has<ContainmentAttach>,
             Option<&BodyBakeCenter>,
             Option<&LitEmitters>,
-            Option<&mut ParticleLight>,
-            Option<&mut NodeAmbient>,
             // A parked rig is out of view: its light is not re-resolved until it wakes.
             Has<crate::rig_anim::AnimParked>,
         ),
@@ -477,7 +553,6 @@ pub fn classify_entity_interior(
 ) {
     let _t0 = std::time::Instant::now();
     let out = Outdoors::of(&lighting);
-    let factor_changed = character_ambient.as_ref().is_some_and(|c| c.is_changed());
     let character_ambient = character_ambient.as_deref().copied().unwrap_or_default();
     let (mut n_anchors, mut n_resolved, mut n_written) = (0usize, 0usize, 0usize);
     // Anchors with no part to ask, the tripwire for a fade lockout creeping back.
@@ -541,65 +616,30 @@ pub fn classify_entity_interior(
             }
         }
     }
-    for (
-        anchor,
-        anchor_t,
-        lit_parts,
-        mut state,
-        containment,
-        bake_center,
-        lit_emitters,
-        particle_light,
-        node_ambient,
-        parked,
-    ) in &mut anchors
+    for (anchor, anchor_t, lit_parts, mut state, containment, bake_center, lit_emitters, parked) in
+        &mut anchors
     {
         n_anchors += 1;
         let pos = anchor_t.translation();
         let had_state = state.is_some();
-        // A settled anchor skips the ray. On the Bake law it refolds from the cached products while
-        // its ramps chase, so a unit that stops in a warm room does not freeze mid-ramp.
+        // A settled anchor skips the ray. By a doorway its floor's light still follows the outdoors;
+        // [`fold_node_light`] folds it with the node's ramps.
         // Read through `&`: a settled anchor's record is rewritten only when its fog flips.
         if let Some(settled_state) = state.as_deref() {
             let settled = settled_state.generation == residency.generation
                 && pos.distance_squared(settled_state.last_pos) < RESAMPLE_DIST_SQ;
             if settled {
-                if let AppliedLaw::Bake(slot) = settled_state.law {
+                if matches!(settled_state.law, AppliedLaw::Bake(_)) {
                     if let (Ok(mut node), Some(mut bake)) = (
                         nodes.get_mut(anchor),
                         held.get_mut(anchor).ok().and_then(|(b, _)| b),
                     ) {
-                        let out_moved = bake.share > 0 && bake.out != out;
-                        if out_moved {
+                        if bake.share > 0 && bake.out != out {
                             let floor = floor_light(bake.mocv, bake.share, &out);
                             node.ambient_target = floor.ambient;
                             bake.out = out;
                             bake.word = floor.diffuse;
                             bake.to_light = floor.to_light;
-                        }
-                        let unit_factor = unit_factor(&units, anchor, &character_ambient);
-                        let factor_moved = unit_factor.is_some() && factor_changed;
-                        if !node.ramps_settled() || factor_moved || out_moved {
-                            let words = (
-                                bake_ambient(node.ambient, unit_factor),
-                                (bake.word * node.intensity()).to_array(),
-                            );
-                            probes.update_owned(
-                                slot,
-                                prop_probe_rows(words.0, words.1, bake.to_light),
-                            );
-                            // The emitters' constant, from the same words through its own curve.
-                            if let Some(mut light) = particle_light {
-                                light.set_if_neq(ParticleLight(interior_light_up(
-                                    words.0,
-                                    words.1,
-                                    bake.to_light,
-                                )));
-                            }
-                            // The ambient word alone, for normal-less draws ([`NodeAmbient`]).
-                            if let Some(mut amb) = node_ambient {
-                                amb.set_if_neq(NodeAmbient(words.0));
-                            }
                         }
                     }
                 }
@@ -653,7 +693,7 @@ pub fn classify_entity_interior(
             &mut probes,
             verdict,
             &lighting,
-            unit_factor(&units, anchor, &character_ambient),
+            unit_factor(units.get(anchor).ok(), &character_ambient),
             &mut nodes,
             anchor,
             kind_bake,
@@ -975,12 +1015,14 @@ fn resolve_anchor_law(
                     // No `GroundShade` yet: the settled words.
                     Err(_) => (floor.ambient, 1.0),
                 };
-                let words = (
-                    bake_ambient(ambient, character_factor),
-                    (floor.diffuse * intensity).to_array(),
+                let words = NodeWords::of(
+                    ambient,
+                    intensity,
+                    floor.diffuse,
+                    floor.to_light,
+                    character_factor,
                 );
-                let coeffs = prop_probe_rows(words.0, words.1, floor.to_light);
-                let emitter_light = interior_light_up(words.0, words.1, floor.to_light);
+                let coeffs = words.rows();
                 let slot = match seated {
                     // Staying in Bake: the owned slot is rewritten in place.
                     Some(slot) => {
@@ -999,10 +1041,10 @@ fn resolve_anchor_law(
                                 out,
                                 word: floor.diffuse,
                                 to_light: floor.to_light,
+                                folded: words,
                             },
-                            // The constant a particle draw takes, its only normal being up.
-                            ParticleLight(emitter_light),
-                            NodeAmbient(words.0),
+                            words.particle(),
+                            words.trail(),
                         ));
                         AppliedLaw::Bake(slot)
                     }
@@ -1070,6 +1112,9 @@ fn seat_probe_slot(commands: &mut Commands, anchor: Entity, new: u16) {
         },
     );
 }
+
+#[cfg(test)]
+mod ramp_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1188,8 +1233,16 @@ mod tests {
                         out,
                         word: floor.diffuse,
                         to_light: floor.to_light,
+                        folded: NodeWords::of(
+                            floor.ambient,
+                            1.0,
+                            floor.diffuse,
+                            floor.to_light,
+                            None,
+                        ),
                     },
                     ParticleLight([0.0; 3]),
+                    NodeAmbient([0.0; 3]),
                 ))
                 .id();
             world.spawn(EmitterLitBy(unit));
@@ -1197,6 +1250,7 @@ mod tests {
             sky.diffuse = [0.9, 0.1, 0.2];
             sky.sun_dir = Vec3::NEG_Y;
             world.run_system_once(classify_entity_interior).unwrap();
+            world.run_system_once(fold_node_light).unwrap();
             let light = world.get::<ParticleLight>(unit).unwrap().0;
             assert_eq!(light != [0.0; 3], moves, "share {share}: {light:?}");
             let word = world.get::<BakeState>(unit).unwrap().word;

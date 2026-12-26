@@ -44,9 +44,6 @@ const DAYNIGHT_T: f32 = 0.75;
 /// back down from there; aiming past the cap here would stall the next chase.
 const LIT_T: f32 = 0.75;
 
-/// The settled-ramp epsilon on `t` and each ambient channel, under half a byte.
-const RAMP_EPS: f32 = 1.0 / 640.0;
-
 /// An entity root's light node, the chase pair the reference steps each frame: intensity (`[+0xa4]`
 /// → `[+0xf8]`, held as `t`) and the ambient word (`[+0x9c]` → `[+0xf4]`).
 #[derive(Component)]
@@ -115,10 +112,15 @@ impl GroundShade {
         }
     }
 
-    /// Whether both chases sit on their effective targets, the classifier's refold gate.
-    pub(crate) fn ramps_settled(&self) -> bool {
-        (self.t - self.effective_target()).abs() < RAMP_EPS
-            && (self.ambient - self.ambient_target).abs().max_element() < RAMP_EPS
+    /// Test-only: a node settled in a terrain shadow at the origin.
+    #[cfg(test)]
+    pub(crate) fn shadowed_for_test() -> Self {
+        Self {
+            t: 1.0,
+            target: 1.0,
+            sampled: true,
+            ..Self::default()
+        }
     }
 
     /// Seed the ambient chase on entering the footprint bake, from the scene ambient toward the
