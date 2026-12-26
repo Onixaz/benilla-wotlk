@@ -68,8 +68,9 @@ pub struct LiquidMesh {
     pub shared: Vec<bool>,
     /// Vertex positions in WoW yards, `cols·rows` of them.
     pub positions: Vec<[f32; 3]>,
-    /// Texture UVs: generated at ¼ per cell, world-continuous (WMO liquid in model space, same
-    /// period); authored per vertex under vertex format 1 (`u = s · 3/256`, `0x7ce390`).
+    /// Texture UVs. Terrain: generated at ¼ per cell, world-continuous, or authored per vertex under
+    /// vertex format 1 (`u = s · 3/256`, `0x7ce390`). WMO: one per cell in model space, or authored
+    /// for magma and slime (`u = s / 256`, `0x7a7bc8`).
     pub uvs: Vec<[f32; 2]>,
     /// Per-vertex swatch coord V (0..1) from the depth byte through the type's depth table. The
     /// reference indexes the depth swatch with this one V for both the body colour and the opacity
@@ -81,7 +82,7 @@ pub struct LiquidMesh {
     /// WMO group's as `0x7d7310` resolves it. Its row picks the ambient loop (`0x4d2390`).
     pub liquid_type: u32,
     /// WMO only: the MLIQ header's `materialId`, an index into the root's MOMT, whose `diffColor`
-    /// is the reference's interior water body colour. `None` on the ADT path.
+    /// is an interior pool's body colour. `None` on the ADT path.
     pub material_id: Option<u16>,
     /// An ADT layer's stored height range (`+0x28`, `+0x2c`): the MCLQ header's (`0x7c5857`) or
     /// the MH2O instance's (`0x7c5a0f`), the cull box z (`0x7cde80`) and sphere (`0x7ce520`);
@@ -408,6 +409,7 @@ mod tests {
             sheet_scale: 1.0,
             sheet_rotation: 0.0,
             depth_v_scale: 1.0,
+            slide_rates: [0.0; 2],
         }
     }
 

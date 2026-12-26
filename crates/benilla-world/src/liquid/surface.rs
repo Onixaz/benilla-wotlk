@@ -1,8 +1,9 @@
-//! The animated liquid surfaces: one shared material per (frame sheet, [`LiquidPath`], scroll) over
-//! a `texture_2d_array` of the sheet's frames, the sheet the surface's `LiquidType` row names, the two spawn paths (an ADT chunk's MCLQ, a WMO
-//! group's MLIQ) and the flat mesh. The 24 fps frame flip and the lava scroll run in the shader
-//! off the wall clock, so no CPU mutates a material; a deterministic run bakes the clock off
-//! (frame 0, scroll 0). Day and night follow server time.
+//! The animated liquid surfaces: one shared material per (frame sheet, [`LiquidPath`], slide) over
+//! a `texture_2d_array` of the sheet's frames, the sheet and the slide the surface's `LiquidType` row
+//! names, the two spawn paths (an ADT chunk's MCLQ, a WMO group's MLIQ) and the flat mesh. The 24 fps
+//! frame flip and the slide of lava and slime run in the shader off the wall clock, so no CPU mutates
+//! a material; a deterministic run bakes the clock off (frame 0, no slide). Day and night follow
+//! server time.
 
 use std::collections::HashMap;
 
@@ -28,13 +29,51 @@ use benilla_formats::{
 #[derive(Resource, Default)]
 pub(crate) struct LiquidAssets {
     materials: HashMap<LiquidKey, LiquidEntry>,
-    /// Each `LiquidType` id's own sheet, with the kind it was built for: the reference binds the
-    /// row's `Texture[0]` (`0x8a28f0`), so Outland's magma (15) is green, not the base lava.
-    type_sheets: HashMap<u32, (LiquidKind, usize)>,
-    /// Each kind's base sheet ([`FRAME_SETS`]), for a type with no row or no sheet of its own.
+    /// Each `LiquidType` id's own sheet and slide: the reference binds the row's `Texture[0]`
+    /// (`0x8a28f0`), so Outland's magma (15) is green, not the base lava. A row whose sheet did not
+    /// load has its kind's base sheet here.
+    type_sheets: HashMap<u32, TypeSheet>,
+    /// Each kind's base sheet ([`FRAME_SETS`]), which stands still, for a type with no row.
     kind_sheets: HashMap<LiquidKind, usize>,
     /// The `LiquidType` rows, which decide how a liquid draws ([`TypeSettings`]).
     types: LiquidTypes,
+}
+
+/// The sheet a `LiquidType` draws and how it slides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TypeSheet {
+    /// The kind the sheet was built for.
+    kind: LiquidKind,
+    /// The frame sheet ([`LiquidKey::sheet`]).
+    sheet: usize,
+    slide: Slide,
+}
+
+/// The milliseconds a sheet takes to slide by one repeat across (u) and along (v), 0 to stand still.
+type Slide = [u32; 2];
+
+/// A type's [`Slide`]: `trunc(1000 / rate)`, and an axis with a rate of 0 is skipped (`0x8a34b0`).
+/// Only lava and slime have rates ([`LiquidTypeRow::slide_rates`]): 40 s across, or 10 s along for a
+/// building's and two instances'. The reference's phase is the machine's uptime (`0x86ae20`), so it
+/// can't be matched.
+fn slide(row: &LiquidTypeRow) -> Slide {
+    row.slide_rates.map(|rate| {
+        if rate > 0.0 {
+            (1000.0 / rate) as u32
+        } else {
+            0
+        }
+    })
+}
+
+/// The shader's animation lane (`LiquidExt::anim`); without a `clock` it stays on frame 0, unmoved.
+fn anim_lane([across, along]: Slide, frame_count: u32, clock: bool) -> Vec4 {
+    Vec4::new(
+        across as f32 / 1000.0,
+        frame_count as f32,
+        along as f32 / 1000.0,
+        if clock { 1.0 } else { 0.0 },
+    )
 }
 
 /// What a liquid's `LiquidType` row decides about how it draws: a WMO pool's environment
@@ -137,24 +176,16 @@ impl LiquidPath {
     }
 }
 
-/// Which shared material a surface takes. The scroll is per type and per path, which
-/// [`LiquidKind`] collapses (2 and 6 are both `Magma`), so it keys the material too.
+/// Which shared material a surface takes. The slide is the type's, which [`LiquidKind`] collapses
+/// (lava is 3 on terrain and 19 in a building), so it keys the material too.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct LiquidKey {
     /// The frame sheet, built for one kind ([`LiquidAssets::sheet`]).
     sheet: usize,
     path: LiquidPath,
-    /// This surface takes the animated stage-0 texture matrix ([`scrolls`]).
-    scroll: bool,
+    slide: Slide,
 }
 
-/// Does a WMO MLIQ surface of this type nibble take the reference's animated stage-0 texture
-/// matrix, the lava/slime scroll? Only 6 and 7: the WMO magma/slime kernel gates on
-/// `and esi,0xc; cmp esi,4` over the nibble and builds an identity but for element 13, the
-/// v-translate. Nibbles 2 and 3 reach the same kernel and stay still (the Great Forge is 2,
-/// Blackrock 6). ADT liquid never scrolls, though open-world lava is nibble 6: its kernel zeroes
-/// element 13, so the caller gates the path. The phase runs off the reference's uptime clock; only
-/// its rate and period are reproducible. Keyed by `LiquidType` id, the nibble + 1.
 /// The `LiquidType` a WMO pool draws as: an interior pool of a water type (1, 5, 9, 13, 17: ids
 /// below 21 with `(id − 1) & 3 == 0`) takes WMO Water - Interior's row, 17, for its material
 /// (`0x793d20`); every other pool, and every pool's sound and swim, keep the authored type.
@@ -169,40 +200,31 @@ fn drawn_type(path: LiquidPath, liquid_type: u32) -> u32 {
     }
 }
 
-fn scrolls(liquid_type: u32) -> bool {
-    matches!(liquid_type, 7 | 8)
-}
-
 struct LiquidEntry {
     material: Handle<LiquidMaterial>,
 }
 
 impl LiquidAssets {
-    /// The sheet a surface of `liquid_type` and `kind` draws: the type's own where it was built for
-    /// that kind, else the kind's base sheet.
-    fn sheet(&self, liquid_type: u32, kind: LiquidKind) -> Option<usize> {
+    /// The sheet a surface of `liquid_type` and `kind` draws and its slide: the type's own where it
+    /// was built for that kind, else the kind's base sheet, standing still.
+    fn sheet(&self, liquid_type: u32, kind: LiquidKind) -> Option<(usize, Slide)> {
         match self.type_sheets.get(&liquid_type) {
-            Some(&(built_for, sheet)) if built_for == kind => Some(sheet),
-            _ => self.kind_sheets.get(&kind).copied(),
+            Some(own) if own.kind == kind => Some((own.sheet, own.slide)),
+            _ => self.kind_sheets.get(&kind).map(|&sheet| (sheet, [0; 2])),
         }
     }
 
-    /// The shared material for a surface's type and kind, renderer and scroll, if one was built and
-    /// its frames loaded.
+    /// The shared material for a surface's type, kind and renderer, if one was built and its frames
+    /// loaded.
     pub(crate) fn material(
         &self,
         liquid_type: u32,
         kind: LiquidKind,
         path: LiquidPath,
-        scroll: bool,
     ) -> Option<Handle<LiquidMaterial>> {
-        let sheet = self.sheet(liquid_type, kind)?;
+        let (sheet, slide) = self.sheet(liquid_type, kind)?;
         self.materials
-            .get(&LiquidKey {
-                sheet,
-                path,
-                scroll,
-            })
+            .get(&LiquidKey { sheet, path, slide })
             .map(|e| e.material.clone())
     }
 
@@ -348,10 +370,8 @@ pub(crate) fn spawn_liquids<'a>(
         return;
     };
     for (lq, square, (chunk_x, chunk_y)) in liquids {
-        // The scene fog (the ADT passes submit none and draw under the scene submit), and never a
-        // scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
-        let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt, false)
-        else {
+        // The scene fog: the ADT passes submit none and draw under the scene submit.
+        let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt) else {
             continue; // this kind's frames failed to load (warned at setup)
         };
         let Some(height_range) = lq.height_range else {
@@ -428,6 +448,21 @@ fn liquid_collider(lq: &LiquidMesh) -> Option<Collider> {
     liquid_collider_data(lq).map(|(verts, tris)| Collider::trimesh(verts, tris))
 }
 
+/// The colour a pool takes from its own MOMT `diffColor`, by its MLIQ `materialId`: any interior one,
+/// lava and slime as well as water (`0x793f15`). An exterior pool's vertices are white (`0x793f0c`).
+fn body_color(
+    path: LiquidPath,
+    lq: &LiquidMesh,
+    material_diff_color: &[[f32; 3]],
+) -> Option<[f32; 3]> {
+    if !path.takes_material_body_color() {
+        return None;
+    }
+    material_diff_color
+        .get(usize::from(lq.material_id?))
+        .copied()
+}
+
 /// The render mesh for one [`LiquidMesh`] in its own space (absolute for MCLQ, model-local for WMO
 /// liquid): a flat up normal, the tiling UVs (through a water type's `sheet` matrix), and the
 /// per-vertex depth `V` in UV1.x, times `depth_v` (the water program's depth-texture matrix).
@@ -490,25 +525,9 @@ pub(crate) fn spawn_wmo_liquids<'a>(
         // The type the pool draws as: an interior water pool takes 17's row (`0x793d20`).
         let draw_type = drawn_type(path, lq.liquid_type);
         let type_settings = liquid.type_settings(draw_type);
-        // The one path that can scroll, decided by the type, not the kind (`scrolls`).
-        let scroll = scrolls(draw_type);
-        // The interior arm's body colour via the pool's MLIQ `materialId`; none when fullbright.
-        let body_color = (path.takes_material_body_color() && !lq.kind.is_fullbright())
-            .then(|| {
-                lq.material_id
-                    .and_then(|id| material_diff_color.get(usize::from(id)))
-                    .copied()
-            })
-            .flatten();
-        let Some(material) = liquid.material(draw_type, lq.kind, path, scroll) else {
+        let Some(material) = liquid.material(draw_type, lq.kind, path) else {
             continue; // this kind's frames failed to load (warned at setup)
         };
-        if scroll {
-            debug!(
-                "liquid: {:?} LiquidType {} takes the scroll lane",
-                lq.kind, lq.liquid_type
-            );
-        }
         let surface = commands
             .spawn((
                 // The sheet matrix is the water material's; magma and slime keep their own UVs.
@@ -516,7 +535,7 @@ pub(crate) fn spawn_wmo_liquids<'a>(
                 // the depth as their alpha ramp, untransformed.
                 Mesh3d(meshes.add(liquid_bevy_mesh(
                     lq,
-                    body_color,
+                    body_color(path, lq, material_diff_color),
                     (!lq.kind.is_fullbright()).then_some(&type_settings),
                     if path == LiquidPath::Adt {
                         type_settings.depth_v
@@ -591,12 +610,14 @@ pub(super) fn setup_liquid(
         images: &mut images,
         materials: &mut materials,
         built: HashMap::new(),
+        sheets: Vec::new(),
         frames: HashMap::new(),
     };
     for &(kind, template) in FRAME_SETS {
-        match builder.sheet(&mut assets, template, kind) {
+        match builder.sheet(template, kind) {
             Some(sheet) => {
                 assets.kind_sheets.insert(kind, sheet);
+                builder.add_materials(&mut assets, sheet, kind, [0; 2]);
             }
             None => warn!("liquid: no frames for {template} — {kind:?} water will not render"),
         }
@@ -605,35 +626,44 @@ pub(super) fn setup_liquid(
     if let Some(tables) = tables {
         let types = &tables.0.types;
         for (id, row) in types.iter() {
-            let (Some(template), Some(kind)) = (row.sheet.as_deref(), types.kind(id)) else {
+            let Some(kind) = types.kind(id) else {
                 continue;
             };
-            match builder.sheet(&mut assets, template, kind) {
-                Some(sheet) => {
-                    assets.type_sheets.insert(id, (kind, sheet));
+            let own = row.sheet.as_deref().and_then(|template| {
+                let sheet = builder.sheet(template, kind);
+                if sheet.is_none() {
+                    warn!("liquid: no frames for {template} — LiquidType {id} takes {kind:?}'s");
                 }
-                None => {
-                    warn!("liquid: no frames for {template} — LiquidType {id} takes {kind:?}'s")
-                }
-            }
+                sheet
+            });
+            let Some(sheet) = own.or_else(|| assets.kind_sheets.get(&kind).copied()) else {
+                continue;
+            };
+            let slide = slide(row);
+            assets
+                .type_sheets
+                .insert(id, TypeSheet { kind, sheet, slide });
+            builder.add_materials(&mut assets, sheet, kind, slide);
         }
     }
     info!(
         "liquid: loaded {} frame sheet(s) for {} liquid type(s)",
-        builder.built.values().flatten().count(),
+        builder.sheets.len(),
         assets.type_sheets.len()
     );
     commands.insert_resource(assets);
 }
 
-/// Builds each distinct (sheet, kind) once: its frame array and its materials, one per renderer
-/// and scroll lane the kind can take.
+/// Builds each distinct (sheet, kind) once, and its materials: one per renderer for each slide its
+/// types ask for.
 struct SheetBuilder<'a> {
     world_assets: &'a mut WorldAssets,
     images: &'a mut Assets<Image>,
     materials: &'a mut Assets<LiquidMaterial>,
     /// By lowercased template and kind; `None` where the frames failed to load.
     built: HashMap<(String, LiquidKind), Option<usize>>,
+    /// The frame array of each built sheet, by [`LiquidKey::sheet`].
+    sheets: Vec<FrameArray>,
     /// The frame arrays by lowercased template and DC flattening, shared across kinds.
     frames: HashMap<(String, bool), Option<FrameArray>>,
 }
@@ -642,12 +672,7 @@ struct SheetBuilder<'a> {
 type FrameArray = (Handle<Image>, u32);
 
 impl SheetBuilder<'_> {
-    fn sheet(
-        &mut self,
-        assets: &mut LiquidAssets,
-        template: &str,
-        kind: LiquidKind,
-    ) -> Option<usize> {
+    fn sheet(&mut self, template: &str, kind: LiquidKind) -> Option<usize> {
         let name = template.to_ascii_lowercase();
         if let Some(&built) = self.built.get(&(name.clone(), kind)) {
             return built;
@@ -663,10 +688,9 @@ impl SheetBuilder<'_> {
                 load_frame_array(self.world_assets, self.images, template, normalize_dc)
             })
             .clone();
-        let sheet = frames.map(|(frames, frame_count)| {
-            let sheet = self.built.values().flatten().count();
-            self.add_materials(assets, sheet, kind, &frames, frame_count);
-            sheet
+        let sheet = frames.map(|frames| {
+            self.sheets.push(frames);
+            self.sheets.len() - 1
         });
         self.built.insert((name, kind), sheet);
         sheet
@@ -677,9 +701,9 @@ impl SheetBuilder<'_> {
         assets: &mut LiquidAssets,
         sheet: usize,
         kind: LiquidKind,
-        frames: &Handle<Image>,
-        frame_count: u32,
+        slide: Slide,
     ) {
+        let (frames, frame_count) = self.sheets[sheet].clone();
         // Blend per kind, over the device defaults every reference setter pushes and pops against.
         // Water and ocean: blend mode 2 (`SRC_ALPHA / INV_SRC_ALPHA`), depth write off (which is
         // not modelled). Magma and slime: blend stays 0 (disabled) with depth test and write on
@@ -691,21 +715,16 @@ impl SheetBuilder<'_> {
         } else {
             AlphaMode::Blend
         };
-        // One material per renderer and scroll the kind can take, all on one frame array; only
-        // magma and slime (nibbles 6 and 7) can scroll.
-        let scroll_lanes: &[bool] = if kind.is_fullbright() {
-            &[false, true]
-        } else {
-            &[false]
-        };
-        for (path, &scroll) in [
+        // One material per renderer, all on one frame array.
+        for path in [
             LiquidPath::Adt,
             LiquidPath::WmoExterior,
             LiquidPath::WmoInterior,
-        ]
-        .into_iter()
-        .flat_map(|p| scroll_lanes.iter().map(move |s| (p, s)))
-        {
+        ] {
+            let key = LiquidKey { sheet, path, slide };
+            if assets.materials.contains_key(&key) {
+                continue; // another type of the same sheet and slide
+            }
             let material = self.materials.add(ExtendedMaterial {
                 base: StandardMaterial {
                     // The shader does the WoW lighting.
@@ -724,8 +743,8 @@ impl SheetBuilder<'_> {
                 },
                 extension: LiquidExt {
                     frames: frames.clone(),
-                    // x = fullbright (the sheet as body, still fogged); y = the ocean swatch;
-                    // z = the interior fog block; w = water's sun-sheen exponent.
+                    // x = fullbright (the sheet times the vertex colour, still fogged); y = the ocean
+                    // swatch; z = the interior fog block; w = water's sun-sheen exponent.
                     kind: Vec4::new(
                         if kind.is_fullbright() { 1.0 } else { 0.0 },
                         if kind == LiquidKind::Ocean { 1.0 } else { 0.0 },
@@ -734,29 +753,11 @@ impl SheetBuilder<'_> {
                     ),
                     // Which of the reference's three liquid renderers `liquid.wgsl` runs.
                     path: Vec4::new(path.shader_id(), 0.0, 0.0, 0.0),
-                    // x reserved; y = frame count; z = scroll; w = clock enable (0 on a
-                    // deterministic run: frame 0, scroll 0).
-                    anim: Vec4::new(
-                        0.0,
-                        frame_count as f32,
-                        if scroll { 1.0 } else { 0.0 },
-                        if crate::dev_state::deterministic_run() {
-                            0.0
-                        } else {
-                            1.0
-                        },
-                    ),
+                    anim: anim_lane(slide, frame_count, !crate::dev_state::deterministic_run()),
                     light_buf: self.world_assets.shared_light.clone(),
                 },
             });
-            assets.materials.insert(
-                LiquidKey {
-                    sheet,
-                    path,
-                    scroll,
-                },
-                LiquidEntry { material },
-            );
+            assets.materials.insert(key, LiquidEntry { material });
         }
     }
 }
@@ -799,37 +800,63 @@ fn load_frame_array(
 mod tests {
     use super::*;
 
+    /// 12340's periods (`0x8a34b0`) over the shipped rates: most terrain's lava slides across once in
+    /// 40 s, a building's along once in 10 s; an axis without a rate stands still.
     #[test]
-    fn only_nibbles_six_and_seven_scroll() {
-        // The ids are the nibble + 1. Blackrock's lava and Stratholme's slime.
-        assert!(scrolls(7), "magma variant 6 takes the animated matrix");
-        assert!(scrolls(8), "slime variant 7 takes the animated matrix");
-
-        // Same kernel, same sheet, still static: the Great Forge (2) and Undercity's slime (3).
-        assert!(!scrolls(3), "the Great Forge's lava is static");
-        assert!(!scrolls(4), "nibble-3 slime is static");
-
-        // 4 passes a bare `nibble & 0xc == 4` test but is a river variant, never the kernel's.
-        assert!(!scrolls(5), "nibble 4 is lake_a, not a hazard liquid");
-
-        // Everything else in the table, including the hole nibble.
-        for n in [0u32, 1, 5, 8, 0xf] {
-            assert!(!scrolls(n + 1), "nibble {n} must not scroll");
-        }
+    fn a_slides_period_is_a_thousand_over_its_rate() {
+        let of = |slide_rates| {
+            slide(&LiquidTypeRow {
+                flags: 0,
+                class: 2,
+                sound_id: 0,
+                vertex_format: None,
+                depth_ramp: None,
+                sheet: None,
+                depth_texture: None,
+                sheet_scale: 1.0,
+                sheet_rotation: 0.0,
+                depth_v_scale: 1.0,
+                slide_rates,
+            })
+        };
+        assert_eq!(of([0.025, 0.0]), [40_000, 0]);
+        assert_eq!(of([0.0, 0.1]), [0, 10_000]);
+        assert_eq!(of([0.0, 0.0]), [0, 0]);
     }
 
-    /// Only the fullbright kinds have nibbles that scroll, so only they get a scroll lane.
+    /// The shader gets the periods in seconds, across in x and along in z.
     #[test]
-    fn only_fullbright_kinds_can_take_a_scroll_lane() {
-        for &(kind, ..) in FRAME_SETS {
-            let wants_lane = kind.is_fullbright();
-            assert_eq!(
-                wants_lane,
-                [2u8, 3, 6, 7]
-                    .iter()
-                    .any(|&n| scrolls(u32::from(n) + 1) && LiquidKind::from_nibble(n) == Some(kind)),
-                "{kind:?}: scroll lane and the nibbles that can ask for one must agree"
-            );
+    fn the_animation_lane_carries_the_slide_in_seconds() {
+        assert_eq!(
+            anim_lane([40_000, 0], 30, true),
+            Vec4::new(40.0, 30.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            anim_lane([0, 10_000], 30, false),
+            Vec4::new(0.0, 30.0, 10.0, 0.0)
+        );
+    }
+
+    /// An interior pool of any kind carries its MOMT colour on its vertices (`0x793f15`); an exterior
+    /// pool and terrain have none, which the shader reads as white (`0x793f0c`, `0x7ce448`).
+    #[test]
+    fn an_interior_pool_of_any_kind_takes_its_materials_colour() {
+        let table = [[0.0; 3], [0.5, 0.25, 0.125]];
+        for kind in [LiquidKind::Still, LiquidKind::Magma, LiquidKind::Slime] {
+            let mut lq = one_sheet([0.0; 3]);
+            lq.kind = kind;
+            lq.material_id = Some(1);
+            let color = body_color(LiquidPath::WmoInterior, &lq, &table);
+            assert_eq!(color, Some(table[1]), "{kind:?}");
+            assert_eq!(body_color(LiquidPath::WmoExterior, &lq, &table), None);
+            assert_eq!(body_color(LiquidPath::Adt, &lq, &table), None);
+            let mesh = liquid_bevy_mesh(&lq, color, None, 1.0);
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("{kind:?}: no vertex colour");
+            };
+            assert_eq!(colors[..], [[0.5, 0.25, 0.125, 1.0]; 4], "{kind:?}");
         }
     }
 
@@ -1500,7 +1527,7 @@ mod tests {
                 LiquidKey {
                     sheet: 0,
                     path: LiquidPath::Adt,
-                    scroll: false,
+                    slide: [0; 2],
                 },
                 LiquidEntry {
                     material: Handle::default(),
@@ -1570,6 +1597,7 @@ mod tests {
             sheet_scale: 0.5,
             sheet_rotation: std::f32::consts::FRAC_PI_2,
             depth_v_scale: 1.0,
+            slide_rates: [0.0; 2],
         };
         let pool = TypeSettings::from_row(&row);
         let close =
@@ -1588,16 +1616,27 @@ mod tests {
         const BASE_WATER: usize = 2;
         let assets = LiquidAssets {
             materials: HashMap::new(),
-            type_sheets: HashMap::from([(15, (LiquidKind::Magma, GREEN_LAVA))]),
+            type_sheets: HashMap::from([(
+                15,
+                TypeSheet {
+                    kind: LiquidKind::Magma,
+                    sheet: GREEN_LAVA,
+                    slide: [40_000, 0],
+                },
+            )]),
             kind_sheets: HashMap::from([
                 (LiquidKind::Magma, BASE_LAVA),
                 (LiquidKind::Still, BASE_WATER),
             ]),
             types: LiquidTypes::default(),
         };
-        assert_eq!(assets.sheet(15, LiquidKind::Magma), Some(GREEN_LAVA));
-        assert_eq!(assets.sheet(3, LiquidKind::Magma), Some(BASE_LAVA));
-        assert_eq!(assets.sheet(15, LiquidKind::Still), Some(BASE_WATER));
+        let still = |sheet| Some((sheet, [0; 2]));
+        assert_eq!(
+            assets.sheet(15, LiquidKind::Magma),
+            Some((GREEN_LAVA, [40_000, 0]))
+        );
+        assert_eq!(assets.sheet(3, LiquidKind::Magma), still(BASE_LAVA));
+        assert_eq!(assets.sheet(15, LiquidKind::Still), still(BASE_WATER));
         assert_eq!(
             assets.sheet(15, LiquidKind::Slime),
             None,
@@ -1653,12 +1692,11 @@ mod tests {
     }
 }
 
-/// The scroll and fog-block rules against the real client files.
+/// The slide, colour and fog-block rules against the real client files.
 #[cfg(test)]
 mod real_data {
-    use super::{LiquidKind, LiquidPath, TypeSettings};
+    use super::{body_color, slide, LiquidKind, LiquidPath, TypeSettings};
     use benilla_formats::{parse_wmo_root, wmo_group_liquid_mesh, WmoLiquidRule};
-    use std::collections::HashMap;
 
     /// Daggercap Bay's cave pool is the one interior-group pool of type 14 (WMO Ocean) in the
     /// install, so it draws exterior on the ocean swatch; Drak'Tharon's interior water (13) stays interior.
@@ -1699,87 +1737,91 @@ mod real_data {
         );
     }
 
-    /// The scroll gate over the shipped pools, where both behaviours share buildings: Ironforge has
-    /// 9 static nibble-2 and 2 scrolling nibble-6 magma groups, Blackrock is nibble 6 throughout,
-    /// Undercity's 38 slime canals are nibble 3 and still, and Stratholme's are nibble 7 and flow.
+    /// Every lava and slime pool of four shipped buildings: its type, how it slides, its colour and
+    /// the size of its pattern. All of them slide along once in 10 s and take a grey from their
+    /// material but for Undercity's one exterior pool (7), which is white.
     #[test]
-    #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-    fn only_the_nibble_six_and_seven_pools_scroll_in_the_shipped_data() {
+    fn a_buildings_lava_and_slime_slide_and_take_their_materials_colour() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        // Every liquid-bearing group of a WMO, as `(LiquidType, kind)` → count.
-        let mut census = |root_path: &str| -> HashMap<(u32, LiquidKind), usize> {
-            let bytes = chain.read_file(root_path).expect("root readable");
+        let types = benilla_formats::load_liquid_types(&chain).expect("LiquidType loads");
+        for (stem, kind, liquid_type, pools, white) in [
+            (
+                "world\\wmo\\khazmodan\\cities\\ironforge\\ironforge",
+                LiquidKind::Magma,
+                19,
+                11,
+                None,
+            ),
+            (
+                "world\\wmo\\dungeon\\az_blackrock\\blackrock",
+                LiquidKind::Magma,
+                19,
+                2,
+                None,
+            ),
+            (
+                "world\\wmo\\lorderon\\undercity\\undercity",
+                LiquidKind::Slime,
+                20,
+                38,
+                Some(7),
+            ),
+            (
+                "world\\wmo\\dungeon\\ld_stratholme\\stratholme_raid",
+                LiquidKind::Slime,
+                20,
+                51,
+                None,
+            ),
+        ] {
+            let bytes = chain.read_file(&format!("{stem}.wmo")).expect("the root");
             let root = parse_wmo_root(&bytes).expect("parse root");
-            let rule = WmoLiquidRule::for_root(&root);
-            let stem = root_path
-                .strip_suffix(".wmo")
-                .unwrap_or(root_path)
-                .to_string();
-            let mut tally = HashMap::new();
-            for gi in 0..root.group_count() as usize {
+            let (rule, table) = (WmoLiquidRule::for_root(&root), root.material_diff_colors());
+            let mut found = 0;
+            for (gi, group) in root.group_infos().iter().enumerate() {
                 let Ok(gb) = chain.read_file(&format!("{stem}_{gi:03}.wmo")) else {
                     continue;
                 };
-                if let Some(m) = wmo_group_liquid_mesh(&gb, rule) {
-                    *tally.entry((m.liquid_type, m.kind)).or_default() += 1;
+                let Some(lq) = wmo_group_liquid_mesh(&gb, rule) else {
+                    continue;
+                };
+                if !lq.kind.is_fullbright() {
+                    continue; // Ironforge's water
                 }
+                found += 1;
+                assert_eq!(
+                    (lq.kind, lq.liquid_type),
+                    (kind, liquid_type),
+                    "{stem} {gi}"
+                );
+                let row = types.get(lq.liquid_type).expect("a LiquidType row");
+                assert_eq!(slide(row), [0, 10_000], "{stem} {gi}");
+                let path = LiquidPath::wmo(group.interior, TypeSettings::from_row(row));
+                let color = body_color(path, &lq, &table);
+                if white == Some(gi) {
+                    assert_eq!(color, None, "{stem} {gi}");
+                } else {
+                    let [r, g, b] = color.expect("a material colour").map(|c| c * 255.0);
+                    assert!((126.5..150.5).contains(&r), "{stem} {gi}: {r}");
+                    assert_eq!([r, r], [g, b], "{stem} {gi}: grey");
+                }
+                // The repeats one cell of the Great Forge and of Undercity's largest pool span.
+                let cell = match (liquid_type, gi) {
+                    (19, 65) if pools == 11 => [0.265_625, 0.296_875],
+                    (20, 0) if pools == 38 => [0.441_406_25; 2],
+                    _ => continue,
+                };
+                // The first drawn cell's corners: `[tl, bl, br, tl, br, tr]`.
+                let uv = |n: usize| lq.uvs[lq.indices[n] as usize];
+                let size = |n: usize| {
+                    let (a, b) = (uv(0), uv(n));
+                    (a[0] - b[0]).hypot(a[1] - b[1])
+                };
+                assert_eq!([size(1), size(5)], cell, "{stem} {gi}");
             }
-            tally
-        };
-
-        let ironforge = census("world\\wmo\\khazmodan\\cities\\ironforge\\ironforge.wmo");
-        assert_eq!(
-            ironforge,
-            HashMap::from([
-                ((2, LiquidKind::Magma), 9),
-                ((4, LiquidKind::Still), 2),
-                ((6, LiquidKind::Magma), 2),
-            ]),
-            "Ironforge's liquid census moved",
-        );
-
-        let blackrock = census("world\\wmo\\dungeon\\az_blackrock\\blackrock.wmo");
-        assert_eq!(
-            blackrock,
-            HashMap::from([((6, LiquidKind::Magma), 2)]),
-            "Blackrock Mountain's lava — the `.go xyz -7531.21 -1123.64 172.58` pin — is all nibble 6",
-        );
-
-        let undercity = census("world\\wmo\\lorderon\\undercity\\undercity.wmo");
-        assert_eq!(
-            undercity,
-            HashMap::from([((3, LiquidKind::Slime), 38)]),
-            "Undercity's slime is nibble 3 throughout",
-        );
-
-        let stratholme = census("world\\wmo\\dungeon\\ld_stratholme\\stratholme.wmo");
-        assert_eq!(
-            stratholme,
-            HashMap::from([((7, LiquidKind::Slime), 3)]),
-            "Stratholme's slime is nibble 7 throughout",
-        );
-
-        // The gate's verdict over all of it.
-        assert_eq!(
-            ironforge
-                .iter()
-                .filter(|((n, _), _)| super::scrolls(*n))
-                .map(|(_, c)| c)
-                .sum::<usize>(),
-            2,
-            "exactly 2 of Ironforge's 11 magma pools scroll",
-        );
-        for (label, tally) in [("blackrock", &blackrock), ("stratholme", &stratholme)] {
-            assert!(
-                tally.keys().all(|(n, _)| super::scrolls(*n)),
-                "{label}: every pool scrolls",
-            );
+            assert_eq!(found, pools, "{stem}");
         }
-        assert!(
-            undercity.keys().all(|(n, _)| !super::scrolls(*n)),
-            "Undercity's slime stands still",
-        );
     }
 
     /// A WMO pool's fog block follows its group's `MOGI & 0x48 == 0` class: Undercity's 38 liquid

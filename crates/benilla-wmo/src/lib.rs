@@ -51,8 +51,8 @@ pub struct Material {
     /// MOMT+0x1C `diffColor` (BGRA on disk, RGB here), read only as an interior liquid's body
     /// colour: the reference's interior water kernel runs unlit with no pixel shader, its RGB this
     /// dword raw, `Cf = MOMT[MLIQ.materialId].diffColor`, combined with the animated sheet as
-    /// `clamp(Cf + Ct)`. Its alpha at `+0x1f` is discarded; opacity comes per vertex. Stride 0x40,
-    /// base `[wmo+0x1d8]`.
+    /// `clamp(Cf + Ct)`; magma and slime multiply their sheet by it (`0x793f15`). Its alpha at
+    /// `+0x1f` is discarded; opacity comes per vertex. Stride 0x40, base `[wmo+0x1d8]`.
     pub diff_color: [u8; 3],
     /// MOMT+0x20: the surface's `TerrainType.dbc` id, what a footstep on it sounds like. The
     /// client's down-ray takes the nearer of the terrain and WMO probes, so a building's floor
@@ -138,8 +138,11 @@ pub struct WmoLiquid {
     /// liquid has no depth, so this byte is the authored opacity: the reference indexes a 256-entry
     /// alpha ramp with it (rebuilt per frame from the zone's river shallow and deep alphas) and
     /// binds no depth-ramp texture (no reference to the ADT ramp globals). On magma and slime the
-    /// four bytes are an `int16` `(s, t)` UV pair instead; the consumer picks by liquid type.
+    /// four bytes are [`Self::texcoords`] instead; the consumer picks by liquid type.
     pub opacity: Vec<u8>,
+    /// Per-vertex texture coordinates of magma and slime, signed, in 1/256 of a repeat (`0x7a7bc8`):
+    /// the same four leading bytes as [`Self::opacity`], read as an `(s, t)` pair.
+    pub texcoords: Vec<[i16; 2]>,
     /// Per-tile flags, row-major `j·xtiles + i`: the low nibble the liquid type (`0xf` a hole),
     /// `0x80` shared (the strip-builder gate). `0x40` (fishable) is unread: the reference's reader
     /// is reachable only from the uncalled, and the server decides fishing.
@@ -481,6 +484,16 @@ fn parse_mliq(s: &[u8]) -> Result<Option<WmoLiquid>> {
         .collect();
     // Byte 0 of each vertex, in bounds by the `tbase` check above.
     let opacity: Vec<u8> = (0..nverts).map(|k| s[vbase + k * 8]).collect();
+    // The same bytes as a magma or slime vertex reads them.
+    let texcoords = (0..nverts)
+        .map(|k| vbase + k * 8)
+        .map(|v| {
+            [
+                i16::from_le_bytes([s[v], s[v + 1]]),
+                i16::from_le_bytes([s[v + 2], s[v + 3]]),
+            ]
+        })
+        .collect();
     let tile_flags = s[tbase..tbase + ntiles].to_vec();
     Ok(Some(WmoLiquid {
         xverts,
@@ -491,6 +504,7 @@ fn parse_mliq(s: &[u8]) -> Result<Option<WmoLiquid>> {
         material_id,
         heights,
         opacity,
+        texcoords,
         tile_flags,
     }))
 }
@@ -672,9 +686,16 @@ mod tests {
         mliq.extend(1u32.to_le_bytes()); // ytiles
         mliq.extend([10.0f32, 20.0, -5.0].map(f32::to_le_bytes).concat()); // base xyz
         mliq.extend(115u16.to_le_bytes()); // materialId
-        for h in [-5.0f32, -5.0, -5.0, -5.0] {
-            mliq.extend([0u8, 0, 0, 0]); // leading bytes, opacity first
-            mliq.extend(h.to_le_bytes()); // height
+
+        // Leading bytes: the opacity is the first, the texture coordinates are all four.
+        for lead in [
+            [0x7f, 0, 0, 0],
+            [0, 1, 0, 0],
+            [0, 0, 0xff, 0xff],
+            [0, 0x80, 2, 0],
+        ] {
+            mliq.extend(lead);
+            mliq.extend((-5.0f32).to_le_bytes()); // height
         }
         mliq.push(0x44); // tile flag: type 4 (lake_a), fishable (0x40)
 
@@ -692,6 +713,9 @@ mod tests {
         assert_eq!(lq.base, [10.0, 20.0, -5.0]);
         assert_eq!(lq.material_id, 115);
         assert_eq!(lq.heights, vec![-5.0, -5.0, -5.0, -5.0]);
+        assert_eq!(lq.opacity, vec![0x7f, 0, 0, 0]);
+        // Signed (`movsx`, `0x7a7bcf`): 0xffff is -1 and 0x8000 is -32768.
+        assert_eq!(lq.texcoords, [[127, 0], [256, 0], [0, -1], [-32768, 2]]);
         assert_eq!(lq.tile_flags, vec![0x44]);
         assert_eq!(lq.tile_flags[0] & 0xf, 4); // wet tile, type 4 (lake_a)
     }
