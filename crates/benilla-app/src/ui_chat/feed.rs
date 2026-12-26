@@ -977,17 +977,20 @@ struct AfterLine {
 /// [`deliver`]'s reads just before the line: the record the handler drops after it, then the stamp.
 fn deliver_mid(channels: &mut ChannelState, event: &mut ChatEvent) -> AfterLine {
     use channel_notice as n;
-    let notice = event
-        .notice_byte()
-        .filter(|_| event.kind == Some(ChatEventKind::ChannelNotice));
     // The handler's drop flag (`[ebp-0x14]`): a held leave not suspended (`0x50e358`), a wrong
-    // password (`0x50e3a3`), a ban (`0x50e6df`), a wrong faction (`0x50e85e`) and the two area
-    // refusals (`0x50e931`, `0x50e958`). The wire name is kept before the stamp decorates arg4.
-    let drops = match notice {
+    // password (`0x50e3a3`), a ban (`0x50e6df`), a wrong faction (`0x50e85e`), an invalid name
+    // and the two area refusals (`0x50e931`, `0x50e958`), whichever of the two notice events the
+    // case fires. The wire name is kept before the stamp decorates arg4.
+    let drops = match event.notice_byte() {
         Some(n::YOU_LEFT) => channels.number_of(&event.channel).is_some() && !event.suspended,
-        Some(n::WRONG_PASSWORD | n::BANNED | n::WRONG_FACTION | n::NOT_IN_AREA | n::NOT_IN_LFG) => {
-            true
-        }
+        Some(
+            n::WRONG_PASSWORD
+            | n::BANNED
+            | n::WRONG_FACTION
+            | n::INVALID_NAME
+            | n::NOT_IN_AREA
+            | n::NOT_IN_LFG,
+        ) => true,
         _ => false,
     };
     let dropped = drops.then(|| event.channel.clone());

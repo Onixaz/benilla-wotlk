@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use benilla_protocol::messages::{channel_notice as n, ChannelNoticeTail};
+use benilla_protocol::messages::{channel_notice as n, opcode, parse_server, ChannelNoticeTail};
 use benilla_ui::script::UiScript;
 
 use super::tests::{chat_vm, lines_in_window, SPY};
@@ -452,6 +452,61 @@ fn a_notice_without_a_stock_string_prints_nothing_and_does_not_raise() {
     f.drain();
     assert_eq!(f.lines(), before + 1);
     assert_eq!(raised(&f), 1, "{:?}", f.script().errors());
+}
+
+/// `INVALID_NAME` and `WRONG_FACTION`, which fire `CHANNEL_NOTICE_USER`, drop the record after
+/// their line, a claimed join's or a joined channel's, so the number is free and the name claims it
+/// anew (`0x50e958`, `0x50e85e` -> `0x507a30`). Fed as `SMSG_CHANNEL_NOTIFY` bytes through the net
+/// handler.
+#[test]
+fn an_invalid_name_and_a_wrong_faction_drop_the_record_after_their_line() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut f = Feed::new();
+    f.world.init_resource::<crate::ui_social::SocialState>();
+    let claim = |f: &mut Feed| {
+        f.world
+            .resource_mut::<super::edit::ChannelState>()
+            .claim_for_join("1abc", 0, 0)
+    };
+    assert_eq!(claim(&mut f), super::edit::JoinRecord::Claimed(4));
+    f.script()
+        .run(r#"ChatFrame_AddChannel(ChatFrame1, "1abc")"#)
+        .unwrap();
+
+    for (byte, token, name, number) in [
+        (n::INVALID_NAME, "INVALID_NAME", "1abc", 4),
+        (n::WRONG_FACTION, "WRONG_FACTION", "Mychan", 3),
+    ] {
+        let before = f.lines();
+        let body = [&[byte], name.as_bytes(), &[0]].concat();
+        let packet = parse_server(opcode::SMSG_CHANNEL_NOTIFY, &body).unwrap();
+        for event in benilla_protocol::decode(packet) {
+            f.world
+                .run_system_cached_with(super::net::on_channel_notify, event)
+                .unwrap();
+        }
+        f.drain();
+        assert_eq!(
+            f.spy(),
+            (
+                "CHAT_MSG_CHANNEL_NOTICE_USER".to_string(),
+                format!("{token}|||{number}. {name}|||0|{number}|{name}|0")
+            )
+        );
+        assert_eq!(f.lines(), before + 1, "the line still finds the record");
+        assert_eq!(
+            f.world
+                .resource::<super::edit::ChannelState>()
+                .number_of(name),
+            None
+        );
+    }
+    // The lowest free number is Mychan's, then the refused name claims the next.
+    f.world
+        .resource_mut::<super::edit::ChannelState>()
+        .claim_slot("Good");
+    assert_eq!(claim(&mut f), super::edit::JoinRecord::Claimed(4));
+    assert!(f.script().errors().is_empty(), "{:?}", f.script().errors());
 }
 
 /// A join's trailing text queues a second notice line; the voice flag's set queues nothing.

@@ -253,7 +253,7 @@ fn on_played_time(
     }
 }
 
-fn on_channel_notify(
+pub(super) fn on_channel_notify(
     In(ev): In<SessionEvent>,
     mut chat_log: ResMut<crate::ui_script::live::UiEvents>,
     social: Res<SocialState>,
