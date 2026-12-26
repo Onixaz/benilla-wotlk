@@ -1085,7 +1085,7 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
             window: bevy::prelude::Entity::PLACEHOLDER,
         });
     rig.run(1);
-    let over_ui = rig.app.world().resource::<super::PointerOverUiPanel>().0;
+    let over_ui = rig.app.world().resource::<super::PointerOverUi>().0;
     assert!(!over_ui, "the pointer is over the world");
     assert_eq!(
         moves(&rx),
@@ -1094,6 +1094,52 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
             crate::net::MoveKind::Stop
         ]
     );
+}
+
+/// A notch over the stock interface with the pointer on `PlayerFrame`, a button with no
+/// `OnMouseWheel`: 12340's walk passes it (`0x48fdb0`) and the world frame runs the binding
+/// (`0x4f5cce`); over the quest log's list, whose scroll frame has one, no binding runs.
+#[test]
+fn a_wheel_notch_binds_over_a_stock_frame_with_no_wheel_script() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    lua(
+        &mut rig,
+        r#"zooms = 0 hooksecurefunc("CameraZoomIn", function() zooms = zooms + 1 end)
+        ShowUIPanel(QuestLogFrame) QuestLogScrollFrame:Show()"#,
+    );
+    rig.run(2);
+    let mut notch_over = |frame: &str| {
+        let (x, y) = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<(f32, f32)>(&format!(
+                "local s = {frame}:GetEffectiveScale() local x, y = {frame}:GetCenter() \
+                 zooms = 0 return x * s, y * s"
+            ))
+        })
+        .expect("a VM")
+        .expect("the frame has a rect");
+        let world = rig.app.world_mut();
+        let mut windows = world.query_filtered::<&mut bevy::window::Window, bevy::prelude::With<bevy::window::PrimaryWindow>>();
+        let mut window = windows.single_mut(world).expect("the window");
+        let (height, seam) = (window.height(), super::seam_scale(window.height()));
+        window.set_cursor_position(Some(bevy::math::Vec2::new(x * seam, height - y * seam)));
+        world.write_message(bevy::input::mouse::MouseWheel {
+            unit: bevy::input::mouse::MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: bevy::prelude::Entity::PLACEHOLDER,
+        });
+        rig.run(1);
+        let over_ui = rig.app.world().resource::<super::PointerOverUi>().0;
+        assert!(over_ui, "the pointer is over {frame}");
+        super::live::with_live_world(rig.app.world_mut(), |s| s.eval::<i64>("return zooms"))
+            .expect("a VM")
+            .expect("the count reads")
+    };
+    assert_eq!(notch_over("PlayerFrame"), 1);
+    assert_eq!(notch_over("QuestLogScrollFrame"), 0);
 }
 
 /// Two starts in one pass each queue inside their own key's dispatch, at the time the pass stamped
