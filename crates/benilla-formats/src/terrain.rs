@@ -9,6 +9,7 @@ use std::io::Cursor;
 
 use crate::Chain;
 use anyhow::{Context, Result};
+pub use benilla_adt::SoundEmitter;
 use benilla_adt::{parse_adt, CombinedAlphaMap, ParsedAdt};
 use benilla_wdt::{version::WowVersion, WdtFile, WdtReader};
 
@@ -535,6 +536,8 @@ pub struct TileMesh {
     /// MFBO: nine ceiling heights, then nine floor heights, which the movement query's flight
     /// bounds read (`tile+0xb0`); `None` without the chunk.
     pub flight_bounds: Option<[[i16; 9]; 2]>,
+    /// The chunks' MCSE sounds, chunk by chunk (`0x7c6060`).
+    pub sound_emitters: Vec<SoundEmitter>,
 }
 
 impl TileMesh {
@@ -884,10 +887,13 @@ pub fn adt_to_tile_mesh(
 
     let wmos = static_wmos(&root.wmos, &root.wmo_placements);
 
+    let sound_emitters = root.mcnk_chunks.iter().flat_map(|c| &c.emitters);
+
     Ok(TileMesh {
         chunks,
         doodads,
         wmos,
+        sound_emitters: sound_emitters.copied().collect(),
         flight_bounds: root.flight_bounds,
     })
 }
