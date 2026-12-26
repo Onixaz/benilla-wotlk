@@ -530,6 +530,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             light_node: None,
                             alpha: None,
                             sort_group: Some(sort_group),
+                            sort_host: None,
                             link_root: Some(link_root),
                         },
                         // A placed prop re-rolls its variation every play window, so the emitter

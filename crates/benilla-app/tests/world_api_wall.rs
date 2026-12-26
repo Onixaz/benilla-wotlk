@@ -152,6 +152,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("model_render::M2BatchSort", "record"),
     ("model_render::ModelKind", "record"),
     ("model_render::ModelPart", "record"),
+    ("model_render::RanksUnder", "record"),
     ("model_render::SortOrigin", "record"),
     ("model_render::lazy::realize", "record"),
     ("modkeys::SyntheticHold", "wall"),

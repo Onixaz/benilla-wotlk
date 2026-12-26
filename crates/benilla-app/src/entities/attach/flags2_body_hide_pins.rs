@@ -116,6 +116,7 @@ fn body_batch(app: &mut App, root: Entity) -> Entity {
     let dress = PartDress {
         rooms: None,
         unit: root,
+        mounted_by: None,
         kind: ModelKind::Creature,
         char_mats: &skin,
         object: &object,

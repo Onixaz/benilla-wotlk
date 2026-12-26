@@ -366,6 +366,18 @@ pub(crate) struct SeatRecord {
 }
 
 impl SeatRecord {
+    /// A record of a change that leaves the vehicle and slot `old`, on the seat row `row`.
+    #[cfg(test)]
+    pub(super) fn for_test(old: (u64, u8), row: (u32, u8)) -> Self {
+        Self {
+            vehicle: old.0,
+            old: Some(old),
+            row: Some(row),
+            posted: 0,
+            due: false,
+        }
+    }
+
     /// The kept seat row.
     pub(super) fn seat<'t>(&self, tables: &'t VehicleTables) -> Option<&'t VehicleSeatRec> {
         let (vehicle, slot) = self.row?;

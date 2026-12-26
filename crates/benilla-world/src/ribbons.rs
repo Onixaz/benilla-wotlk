@@ -601,7 +601,7 @@ pub(crate) fn simulate_ribbons(
                     // Both depths are the model's (`0x822712`).
                     let origin = match origin {
                         SortOrigin::Fixed(at) => at,
-                        SortOrigin::Entity(e) => transforms
+                        SortOrigin::Entity(e) | SortOrigin::Host(e) => transforms
                             .get(e)
                             .map_or(anchor, GlobalTransform::translation),
                         SortOrigin::Part => anchor,

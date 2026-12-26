@@ -564,6 +564,7 @@ pub(super) fn simulate_particles(
                     rng,
                     owner_reach,
                     sort_group,
+                    sort_host,
                     size_scale,
                     water_bound,
                     texture,
@@ -1158,10 +1159,12 @@ pub(super) fn simulate_particles(
                 }
                 // The place among the model's batches, by the emitter's own plane; a child pool takes
                 // its own plane at the parent's depth (`0x822ce3`).
+                // An attached model's sort depth is its top model's (`0x82e371`).
+                let sort_origin = sort_host.and_then(|h| owners.at(h)).unwrap_or(*anchor_pos);
                 let sort = |plane: i16| {
                     sort_group.map(|group| crate::model_render::EffectSort {
                         group,
-                        origin: *anchor_pos,
+                        origin: sort_origin,
                         center: ride.to_world(emitter_world),
                         plane,
                         kind: crate::model_render::EffectKind::Particles,

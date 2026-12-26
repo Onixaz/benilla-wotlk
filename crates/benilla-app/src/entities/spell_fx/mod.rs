@@ -158,6 +158,9 @@ fn fx_part_material(
 pub(crate) struct EffectHost {
     /// The model this instance is chained to ([`benilla_world::model_fade::ParentModel`]), if any.
     pub parent: Option<Entity>,
+    /// The model at the head of the chain, where `parent` hangs from another itself: the wearer of
+    /// a glow's item.
+    pub top: Option<Entity>,
     /// The attachment id on `parent` the instance hangs from (`0x8316b0` stores the resolved slot);
     /// its visibility track (`0x82e550` -> `0x82e5b8`) gates the instance's effects.
     pub slot: Option<u16>,
@@ -222,6 +225,11 @@ pub(crate) fn attach_effect_visuals(
     // parent's `0x828a00` child walk reaches its emitters and ribbons (`0x828f5e`); the plant's
     // attachment id -1 takes no attached link (`0x6f8c59`).
     let link_root = host.parent.filter(|_| !host.detached);
+    // An attached effect ranks among the batches of the chain's top model (`0x82e371`).
+    let top = link_root.map(|parent| host.top.unwrap_or(parent));
+    let ranked = |sort: benilla_world::model_render::M2BatchSort| {
+        top.map_or(sort, |top| sort.hung_from(top))
+    };
     let is_ground_decal = |part: &EntityPart| ground_anchor && part.ground_quad.is_some();
     let part_materials: Vec<Handle<WowModelMaterial>> = parts
         .iter()
@@ -309,7 +317,7 @@ pub(crate) fn attach_effect_visuals(
             if let Some(sort) =
                 benilla_world::model_render::M2BatchSort::of(&part.geometry, root.to_bits())
             {
-                child.insert(sort);
+                child.insert(ranked(sort));
             }
             if let (true, Some(_)) = (rigged, &part.skinned_mesh) {
                 child.insert((
@@ -372,7 +380,7 @@ pub(crate) fn attach_effect_visuals(
             root.to_bits(),
             benilla_world::model_render::SortOrigin::Entity(root),
         ) {
-            spawned.insert(sort);
+            spawned.insert(ranked(sort));
         }
         // The card's build-time bound: `calculate_bounds` cannot read the `RENDER_WORLD`-only mesh.
         if let Some(aabb) = part.aabb {
@@ -461,7 +469,8 @@ pub(crate) fn attach_effect_visuals(
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
                 light_node: None,
-                sort_group: Some(root.to_bits()),
+                sort_group: Some(top.unwrap_or(root).to_bits()),
+                sort_host: top,
                 link_root,
             },
             // Rate and enable windows follow the current sequence, as the animate kernel samples
@@ -492,8 +501,8 @@ pub(crate) fn attach_effect_visuals(
             false,
             link_root,
             Some((
-                root.to_bits(),
-                benilla_world::model_render::SortOrigin::Entity(root),
+                top.unwrap_or(root).to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(top.unwrap_or(root)),
             )),
         );
     }
@@ -1468,6 +1477,9 @@ pub(super) fn attach_spell_fx(
                 // Chained to the unit: it fades and is freed with the body.
                 EffectHost {
                     parent: Some(unit),
+                    // The unit heads its own chain: its mount ranks under it, and what it rides is
+                    // [`benilla_world::model_render::RanksUnder`]'s.
+                    top: None,
                     slot,
                     detached: planted,
                     shadowless: false,
@@ -3773,6 +3785,37 @@ mod tests {
         assert_eq!(node, AnimationNodeIndex::new(1));
     }
 }
+
+/// A plain emitter and trail, for a model's effects.
+#[cfg(test)]
+pub(super) fn plain_effects() -> (benilla_assets::ModelEmitter, benilla_assets::ModelRibbon) {
+    let texture = Some(Handle::default());
+    let water_bound = (Vec3::ZERO, 0.0);
+    (
+        benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: texture.clone(),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound,
+            idle_seq: 0,
+        },
+        benilla_assets::ModelRibbon {
+            def: benilla_world::testing::plain_ribbon_def(),
+            texture,
+            bone_pivot: [0.0; 3],
+            owner_reach: 0.0,
+            water_bound,
+        },
+    )
+}
+
+#[cfg(test)]
+#[path = "host_sort_tests.rs"]
+mod host_sort_tests;
 
 #[cfg(test)]
 #[path = "link_1800_tests.rs"]

@@ -233,6 +233,8 @@ impl<'a> PartMaterials<'a> {
 pub(super) struct PartDress<'a> {
     /// The parent, the interior classifier's anchor and the clock every `MatAnim` follows.
     pub(super) unit: Entity,
+    /// On a mount, the unit it carries: the two are one chain of models and rank as one.
+    pub(super) mounted_by: Option<Entity>,
     pub(super) kind: ModelKind,
     pub(super) char_mats: &'a CharSkinMaterials,
     /// Identity for the mouseover inspector, cloned onto every part and card.
@@ -253,6 +255,17 @@ pub(super) struct PartDress<'a> {
     pub(super) fade: JoinedFade,
     /// Each part's group in a GameObject's WMO, whose culls judge the batch.
     pub(super) rooms: Option<&'a [u16]>,
+}
+
+impl PartDress<'_> {
+    /// The sort key of one of the model's batches: a mount's ranks among its rider's, at one depth.
+    /// The mount is the chain's head in 12340 (`0x73d793`); the two share an origin.
+    fn ranked(
+        &self,
+        sort: benilla_world::model_render::M2BatchSort,
+    ) -> benilla_world::model_render::M2BatchSort {
+        self.mounted_by.map_or(sort, |rider| sort.hung_from(rider))
+    }
 }
 
 /// [`spawn_part`] for a merged group: the group part, its first member's index, and for more than
@@ -334,7 +347,7 @@ pub(super) fn spawn_part(
     if let Some(sort) =
         benilla_world::model_render::M2BatchSort::of(&part.geometry, dress.unit.to_bits())
     {
-        child.insert(sort);
+        child.insert(dress.ranked(sort));
     }
     if let Some(group) = group {
         child.insert(group);
@@ -469,7 +482,7 @@ fn spawn_billboard_part(
         dress.unit.to_bits(),
         benilla_world::model_render::SortOrigin::Entity(dress.unit),
     ) {
-        card.insert(sort);
+        card.insert(dress.ranked(sort));
     }
     insert_pick_marker(&mut card, dress.kind, part.geometry.hit_skip);
     if matches!(dress.kind, ModelKind::Creature) {
@@ -632,6 +645,7 @@ mod tests {
         let dress = PartDress {
             rooms: None,
             unit,
+            mounted_by: None,
             kind: ModelKind::Creature,
             char_mats: &empty,
             object: &object,
@@ -692,6 +706,7 @@ mod tests {
         let dress = PartDress {
             rooms: None,
             unit,
+            mounted_by: None,
             kind: ModelKind::Creature,
             char_mats: &empty,
             object: &object,
@@ -769,6 +784,7 @@ mod tests {
             let dress = PartDress {
                 rooms: None,
                 unit,
+                mounted_by: None,
                 kind,
                 char_mats: &empty,
                 object: &object,
@@ -847,6 +863,7 @@ mod tests {
             let dress = PartDress {
                 rooms: None,
                 unit,
+                mounted_by: None,
                 kind,
                 char_mats: &empty,
                 object: &object,
