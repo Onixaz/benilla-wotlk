@@ -234,6 +234,48 @@ fn a_burst_fills_its_pool_and_adds_nothing_until_a_slot_is_free() {
     assert_eq!(cloud(&app, e).pool, 172);
 }
 
+/// A burst whose particles are all gone while its track is off fires on the track's next edge: the
+/// off frame arms it (`0x830a47`-`0x830a49`) ahead of the skip of an idle emitter (`0x830c2f`).
+#[test]
+fn a_burst_gone_dark_with_no_particles_left_fires_on_its_next_edge() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    let time = |app: &mut App, on: f32| {
+        let track = benilla_formats::ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, on)],
+        };
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = benilla_formats::EmitTiming::gated_slots(100.0, vec![Some(track)]);
+    };
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.flags |= 0x8000;
+        c.def.params = benilla_formats::EmitParams::constant(ParamsNow {
+            lifespan: 0.3,
+            ..crate::testing::particle_params_now()
+        });
+    }
+    time(&mut app, 1.0);
+    app.update();
+    app.update();
+    let burst = pool(&app, e).0;
+    assert!(burst > 0);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert_eq!(pool(&app, e).0, 0, "one burst, its track still on");
+    time(&mut app, 0.0);
+    app.update();
+    time(&mut app, 1.0);
+    app.update();
+    assert_eq!(pool(&app, e).0, burst);
+}
+
 /// A pour that keeps more than 1024 particles alive.
 #[test]
 fn a_pours_pool_is_as_large_as_its_rate_needs() {

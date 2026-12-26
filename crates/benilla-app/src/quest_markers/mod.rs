@@ -89,7 +89,7 @@ struct MarkerInst {
 
 /// The marker root, at the world origin because its billboard cards write absolute transforms.
 #[derive(Component)]
-struct QuestMarkerRoot {
+pub(crate) struct QuestMarkerRoot {
     npc: u64,
     handle: Handle<M2Model>,
     /// The seat under the unit's overhead joint, once built; outside this root's hierarchy.
@@ -103,6 +103,27 @@ struct QuestMarkerRoot {
     raised: Option<bool>,
     /// Whether the marker and its seat are drawn; they spawn so.
     drawn: bool,
+}
+
+impl QuestMarkerRoot {
+    /// The unit whose model the marker's is attached to, once it is.
+    pub(crate) fn hung_on(&self) -> Option<u64> {
+        self.seat.map(|_| self.npc)
+    }
+
+    /// Attached over `npc`.
+    #[cfg(test)]
+    pub(crate) fn hung_for_tests(npc: u64) -> Self {
+        Self {
+            npc,
+            handle: Handle::default(),
+            seat: Some(Entity::PLACEHOLDER),
+            slot: None,
+            no_anchor: false,
+            raised: None,
+            drawn: true,
+        }
+    }
 }
 
 /// The attach seat under the unit's overhead joint, at the attachment offset. It carries the

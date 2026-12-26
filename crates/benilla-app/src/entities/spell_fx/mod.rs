@@ -601,8 +601,8 @@ struct FxInstance {
     root: Option<Entity>,
     /// The self-termination deadline on `time.elapsed_secs()`, or a reaped instance's `Decay` end.
     expires: Option<f32>,
-    /// Reaped and playing its `Decay` out. A reap or replace cannot reach it, as the reference has
-    /// moved it to its pending-destroy list.
+    /// Reaped or run out, and playing its `Decay` out. It stays in the unit's effect list until that
+    /// ends (`0x743250`, `0x744870`), so a replace still finds it; a second reap leaves it be.
     decaying: bool,
     /// The held missile model's key, on a [`FxClass::Precast`] instance alone.
     precast: Option<PrecastKey>,
@@ -775,12 +775,12 @@ pub(super) fn release_root(
 }
 
 impl FxAttached {
-    /// The anims of the kits whose models still live on the unit, decaying ones gone to the
-    /// destroy list (`0x744870`); a state kit's are [`crate::creature_anim::AnimKitEffects`].
+    /// The anims of the kits whose models are in the unit's effect list, one playing its `Decay` out
+    /// among them: the walks read no state (`0x71f591`, `0x724060`). A state kit's are [`crate::creature_anim::AnimKitEffects`].
     pub(crate) fn kit_anims(&self) -> impl Iterator<Item = crate::creature_anim::KitAnim> + '_ {
         self.instances
             .iter()
-            .filter(|i| !i.decaying && i.class != FxClass::AuraState)
+            .filter(|i| i.class != FxClass::AuraState)
             .filter_map(|i| i.kit_anim)
     }
 }
@@ -1029,7 +1029,13 @@ pub(super) fn resolve_spell_fx(
                         // Per slot, as the reference's effect add opens with the same-slot replace.
                         replace_same_slot(
                             &mut instances,
-                            (*effect, *tag, attach.map(|a| a.id)),
+                            SlotKey {
+                                effect: *effect,
+                                tag: *tag,
+                                spell_id: *spell_id,
+                                kit_id: *kit_id,
+                                attach_row: attach.map(|a| a.id),
+                            },
                             &mut commands,
                             &mut emitters,
                         );
@@ -1152,13 +1158,30 @@ fn drain_instance_emitters(
     }
 }
 
-/// The same-slot replace: destroy each live node with the same `SpellVisualEffectName` record at
-/// the same tag, without a decay, which keeps the effect count flat in the number of attackers. The
-/// world-plant tag (-1) is exempt; a reaped instance is out of reach. A node placed by a
-/// `SpellVisualKitModelAttach` row matches only that row (`0x6f8a60`).
+/// What a new effect replaces by ([`replace_same_slot`]); 0 for no spell or no kit.
+#[derive(Clone, Copy)]
+struct SlotKey {
+    effect: u32,
+    tag: u16,
+    spell_id: u32,
+    kit_id: u32,
+    attach_row: Option<u32>,
+}
+
+/// The same-slot replace (`0x6f8a60`): destroy each node with the same `SpellVisualEffectName` record
+/// at the same tag, without a decay, which keeps the effect count flat in the number of hits. It
+/// must be the new effect's spell, where that has one; a node of a kit matches only that kit, and
+/// one placed by a `SpellVisualKitModelAttach` row only that row. The walk reads no state, so a
+/// node in its `Decay` goes too. The world-plant tag (-1) is exempt.
 fn replace_same_slot(
     instances: &mut Vec<FxInstance>,
-    (effect, tag, attach_row): (u32, u16, Option<u32>),
+    SlotKey {
+        effect,
+        tag,
+        spell_id,
+        kit_id,
+        attach_row,
+    }: SlotKey,
     commands: &mut Commands,
     emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
 ) {
@@ -1167,8 +1190,9 @@ fn replace_same_slot(
     }
     instances.retain(|i| {
         let row_matches = i.attach.is_none_or(|a| Some(a.id) == attach_row);
-        let reaped = i.persistent && i.decaying;
-        if reaped || i.effect != effect || i.tag != tag || !row_matches {
+        let spell_matches = spell_id == 0 || i.spell_id == spell_id;
+        let kit_matches = i.kit_id == 0 || i.kit_id == kit_id;
+        if i.effect != effect || i.tag != tag || !row_matches || !spell_matches || !kit_matches {
             return true;
         }
         if let Some(root) = i.root {
@@ -2130,8 +2154,8 @@ mod tests {
         }
     }
 
-    /// A kit model carries its kit's anim in the unit's effect list until it decays to the destroy
-    /// list (`0x744870`); a state kit's anim is the aura table's, read apart.
+    /// A kit model carries its kit's anim for as long as it is in the unit's effect list, its `Decay`
+    /// included (`0x71f591`, `0x744870`); a state kit's anim is the aura table's, read apart.
     #[test]
     fn a_live_kit_model_carries_its_kits_anim() {
         use crate::creature_anim::{AnimPlayFlags, KitAnim};
@@ -2154,7 +2178,7 @@ mod tests {
                 instance(root, false),
             ],
         };
-        assert_eq!(att.kit_anims().collect::<Vec<_>>(), vec![anim]);
+        assert_eq!(att.kit_anims().collect::<Vec<_>>(), vec![anim, anim]);
     }
 
     /// An app running `attach_spell_fx`, and a unit with one spawned instance per `persistent`.
@@ -2996,6 +3020,49 @@ mod tests {
             .decaying = true;
         send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
         assert_eq!(slots_of(&app, unit), vec![(SPURT, FRONT)]);
+    }
+
+    /// A reaped model in its `Decay` gives way as well.
+    #[test]
+    fn a_replay_replaces_a_reaped_model_in_its_decay() {
+        let (mut app, unit) = resolving();
+        send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
+        let mut att = app.world_mut().get_mut::<FxAttached>(unit).unwrap();
+        att.instances[0].persistent = true;
+        att.instances[0].decaying = true;
+        send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
+        assert_eq!(slots_of(&app, unit), vec![(SPURT, FRONT)]);
+    }
+
+    /// One model at one tag stacks across two spells and across two kits (`0x6f8aa0`, `0x6f8ab6`);
+    /// a play with no spell takes any spell's, and a node of no kit gives way to any kit.
+    #[test]
+    fn a_replay_replaces_only_its_own_spells_and_kits_model() {
+        let of = |unit, spell, kit| {
+            let mut play = begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx");
+            let SpellKitFx::Begin {
+                spell_id, effects, ..
+            } = &mut play
+            else {
+                unreachable!()
+            };
+            *spell_id = spell;
+            effects[0].kit_id = kit;
+            play
+        };
+        for (first, second, left) in [
+            ((1, 7), (1, 7), 1),
+            ((1, 7), (2, 7), 2),
+            ((1, 7), (1, 8), 2),
+            ((1, 7), (0, 7), 1),
+            ((1, 0), (1, 8), 1),
+            ((0, 7), (1, 7), 2),
+        ] {
+            let (mut app, unit) = resolving();
+            send(&mut app, of(unit, first.0, first.1));
+            send(&mut app, of(unit, second.0, second.1));
+            assert_eq!(slots_of(&app, unit).len(), left, "{first:?} {second:?}");
+        }
     }
 
     /// The walk skips tag -1: a second Thunder Clap ring does not eat the first.

@@ -2611,8 +2611,8 @@ fn a_midair_park_is_not_consumed_before_landing() {
     );
 }
 
-/// A landed swing snaps its attacker to melee; the reconcile alone never leaves the ranged stance,
-/// its melee force being gated on `CUR != 2`.
+/// A swing's clip carries `& 0x20`, which draws melee over the ranged weapon too (`0x7382c7`,
+/// `0x7382d7`), so it leaves the ranged stance with no packet's snap.
 #[test]
 fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
     let mut app = app();
@@ -2674,20 +2674,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
     assert_eq!(sheath(&app), Some(2), "the shot draws the bow");
 
     swing(&mut app);
-    swing(&mut app);
-    assert_eq!(
-        sheath(&app),
-        Some(2),
-        "the reconcile alone never leaves the ranged stance — this is the bug's shape"
-    );
-
-    // The packet arm's snap, which `creature_anim::net::attacker_state` writes beside the swing.
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 1,
-    });
-    swing(&mut app);
-    assert_eq!(sheath(&app), Some(1), "the landed swing draws melee");
+    assert_eq!(sheath(&app), Some(1), "the swing draws melee");
 
     swing(&mut app);
     assert_eq!(sheath(&app), Some(1), "melee holds across the volley");
@@ -8580,6 +8567,60 @@ fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
         Some(1),
         "the flagged creature keeps its weapon when it sits"
     );
+}
+
+/// A change of our own sheath byte applies only over the state it changed from (`0x737ae9`), so the
+/// server's echo of an older ask does not undo a newer one; another unit takes every change.
+#[test]
+fn an_echo_of_an_older_sheath_ask_leaves_our_newer_one_alone() {
+    let store = |sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+        ]))
+    };
+    let row = AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior: 0,
+        tier: 0,
+    };
+    // Ours holds its newer state through the echo of the first ask; another unit takes the byte.
+    for (ours, want) in [(true, 2), (false, 1)] {
+        let mut app = app();
+        let catalog = AnimData(AnimDataCatalog::from_rows([(0, row)]));
+        let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true)]);
+        app.world_mut().entity_mut(unit).insert(store(0));
+        if ours {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::SelfPlayer);
+        }
+        app.update();
+        let ask = |app: &mut App, state| {
+            app.world_mut().write_message(SheathRequest {
+                entity: unit,
+                state,
+            });
+            app.update();
+        };
+        let sheath = |app: &App| app.world().get::<AnimDriver>(unit).unwrap().sheath_state();
+        if ours {
+            ask(&mut app, 1);
+            ask(&mut app, 2);
+            assert_eq!(sheath(&app), Some(2));
+        }
+        app.world_mut().entity_mut(unit).insert(store(1));
+        app.update();
+        assert_eq!(sheath(&app), Some(want), "ours {ours}");
+        // The last ask's echo, then a change of the server's own, which holds nothing back.
+        for byte in [2, 0] {
+            app.world_mut().entity_mut(unit).insert(store(byte));
+            app.update();
+            assert_eq!(sheath(&app), Some(byte as u8), "ours {ours}");
+        }
+    }
 }
 
 /// The setter `0x736d30`'s `0x10000000` refusal (`0x736dd4`-`0x736deb`) is the setter's own, so

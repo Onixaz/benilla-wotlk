@@ -95,6 +95,7 @@ fn render(
     custom: &[super::edit::SavedChannel],
     zone_mask: u32,
     guild_recruitment_auto: bool,
+    held: impl Fn(&str) -> bool,
 ) -> String {
     let mut out = String::new();
     // The latch the mode setter (`0x508260`) moves; this is where it persists.
@@ -156,8 +157,9 @@ fn render(
             out.push('\n');
         }
         out.push_str("END\n\nCHANNELS\n");
-        // The window's two lists: its names (`+0xb8`), then its zone ids (`+0xc8`) as bits.
-        for name in &l.named {
+        // The window's two lists: its names (`+0xb8`), each only while a channel record we have not
+        // asked to leave holds it (`0x4fda7d`-`0x4fda94`), then its zone ids (`+0xc8`) as bits.
+        for name in l.named.iter().filter(|name| held(name)) {
             out.push_str(name);
             out.push('\n');
         }
@@ -555,6 +557,7 @@ pub(crate) fn save_to_account_data(world: &mut World) {
                         zone_mask,
                         // AUTO is the latch at 1 alone (`0x4fd392`).
                         script.guild_recruitment_mode() == 1,
+                        |name| channels.saves_window_name(name),
                     )
                 })
             }
@@ -656,7 +659,7 @@ mod tests {
             voice: true,
             number: 5,
         }];
-        let text = render(&looks, &colors, &custom, 0b11, true);
+        let text = render(&looks, &colors, &custom, 0b11, true, |_| true);
         assert!(
             text.contains("\nCHANNELS\nMyChan 1 5\nEND\n\nZONECHANNELS 3\n"),
             "{text}"
@@ -721,7 +724,14 @@ POSITION "
         );
 
         // The next save keeps the names the window listed and the bit it carried.
-        let out = render(&[parsed.looks[0].1.clone()], &[], &[], 0x0020_0003, false);
+        let out = render(
+            &[parsed.looks[0].1.clone()],
+            &[],
+            &[],
+            0x0020_0003,
+            false,
+            |_| true,
+        );
         let window = out.split("WINDOW 1").nth(1).unwrap();
         assert!(
             window.contains("CHANNELS\nGeneral\nMyChan\nLocalDefense\nEND"),
@@ -734,7 +744,7 @@ POSITION "
     fn a_windows_zone_bits_are_masked_by_the_joined_set() {
         let w = joined(look(1, 0, 0, 0, 0, 0), vec![("General", 1), ("Trade", 2)]);
         // The mask holds General alone: Trade was left, so its window bit is ANDed away.
-        let text = render(&[w], &[], &[], 1, true);
+        let text = render(&[w], &[], &[], 1, true, |_| true);
         let windows: Vec<&str> = text.split("WINDOW 1").collect();
         assert!(windows[1].contains("ZONECHANNELS 1\n"), "{text}");
     }
@@ -744,7 +754,7 @@ POSITION "
     fn an_empty_roster_does_not_erase_a_windows_zone_channels() {
         let w = joined(look(1, 0, 0, 0, 0, 0), vec![("General", 1), ("Trade", 2)]);
         // In both channels by the mask, with the live roster empty, as at a session-end save.
-        let text = render(&[w], &[], &[], 0b11, true);
+        let text = render(&[w], &[], &[], 0b11, true, |_| true);
         assert!(
             text.contains("\nZONECHANNELS 3\n"),
             "the header carries the durable mask, not the roster's shadow: {text}"
@@ -887,7 +897,7 @@ POSITION "
             locked: false,
             ..look(1, 0, 0, 0, 64, 14)
         };
-        let text = render(std::slice::from_ref(&unlocked), &[], &[], 0, true);
+        let text = render(std::slice::from_ref(&unlocked), &[], &[], 0, true, |_| true);
         assert!(text.contains("LOCKED 0"));
         assert_eq!(parse(&text, &rows()).looks, vec![(0, unlocked.clone())]);
         assert_eq!(
@@ -903,7 +913,7 @@ POSITION "
             docked: Some(3),
             ..look(1, 0, 0, 0, 0, 0)
         };
-        let text = render(std::slice::from_ref(&moved), &[], &[], 0, true);
+        let text = render(std::slice::from_ref(&moved), &[], &[], 0, true, |_| true);
         assert!(text.contains("DOCKED 3"));
         assert_eq!(parse(&text, &rows()).looks, vec![(0, moved.clone())]);
         // The boot init: window 1 shown at dock index 1 with forty groups, window 2 at 2 with
@@ -1077,8 +1087,8 @@ POSITION "
         // The channels the file re-joins at login, at their saved numbers.
         let file = "VERSION 5\n\nCHANNELS\nMyChan 1 1\nBanned 0 3\nGone 0 4\nKicked 0 6\n\
              Silent 0 7\nEND\n\nZONECHANNELS 3\n\n\
-             COLORS\nEND\n\nWINDOW 1\nSIZE 0\nMESSAGES\nSAY\nEND\n\nCHANNELS\nEND\n\n\
-             ZONECHANNELS 3\n\nEND\n";
+             COLORS\nEND\n\nWINDOW 1\nSIZE 0\nMESSAGES\nSAY\nEND\n\nCHANNELS\nMyChan\nBanned\nGone\n\
+             Kicked\nSilent\nEND\n\nZONECHANNELS 3\n\nEND\n";
         std::fs::write(&path, file).expect("seed the file");
 
         world.init_resource::<crate::ui_script::AddOnIdentity>();
@@ -1129,6 +1139,12 @@ POSITION "
         assert!(
             on_disk.contains("\nCHANNELS\nMyChan 1 1\nKicked 0 6\nEND\n\nZONECHANNELS"),
             "the header's re-join list; file was:\n{on_disk}"
+        );
+        // A window's list keeps a name while a record holds it, in any state (`0x4fda7d`).
+        let window = on_disk.split("\nWINDOW 1\n").nth(1).expect("window 1");
+        assert!(
+            window.contains("\nCHANNELS\nMyChan\nKicked\nSilent\nEND\n"),
+            "window 1's list; file was:\n{on_disk}"
         );
 
         drop(world);
@@ -1192,6 +1208,7 @@ POSITION "
                 &parsed.joined,
                 parsed.zone_mask.unwrap_or(0),
                 parsed.guild_recruitment_auto,
+                |_| true,
             );
             assert_eq!(back, text, "{} writes back as read", path.display());
         }

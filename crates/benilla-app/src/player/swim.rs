@@ -188,6 +188,26 @@ mod tests {
         assert!(!update_swimming(&mut rider, deep, 0.0, PLAYER));
         rider.swimming = true;
         assert!(!update_swimming(&mut rider, deep, 0.0, PLAYER), "and stops");
+        // A vehicle's seat is a transport as well.
+        let mut seated = player_at(0.0);
+        seated.seat = Some(super::super::state::SeatHold {
+            pose: benilla_protocol::messages::TransportPose {
+                guid: 0x20,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                orientation: 0.0,
+                seat: 1,
+            },
+            yaw: 0.0,
+            fixed: false,
+        });
+        for swimming in [false, true] {
+            seated.swimming = swimming;
+            assert!(!update_swimming(&mut seated, deep, 0.0, PLAYER));
+        }
     }
 
     /// A flying swimmer keeps swimming out of the water (`0x730e83`).

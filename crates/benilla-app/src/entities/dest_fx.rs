@@ -454,16 +454,24 @@ pub(super) fn spawn_ground_bursts(
     }
 }
 
+/// Neither an emitter nor one of its shards.
+type NotOfTheArea = (Without<ShardEmitter>, Without<Shard>);
+
 /// Emit `rate` shards per second (`0x7fc220`): a random direction at a uniform fraction of the
 /// radius, so they crowd the centre, set on the ground and started up to 510 ms late. On a transport
-/// the shards stand in its deck's frame (`0x7fc488`-`0x7fc499`) and turn with it. An emitter whose
+/// the shards stand in its deck's frame (`0x7fc488`-`0x7fc499`), which carries their places alone:
+/// their models keep the world's axes (`0x7fb3e5`, `0x7fb405`-`0x7fb46e`). An emitter whose
 /// object is gone emits no more and goes with its last shard (`0x7fc563`-`0x7fc581`).
 pub(super) fn tick_shard_emitters(
     mut commands: Commands,
     time: Res<Time>,
-    mut emitters: Query<(Entity, &mut ShardEmitter, &mut Transform, Option<&Children>)>,
+    mut emitters: Query<
+        (Entity, &mut ShardEmitter, &mut Transform, Option<&Children>),
+        Without<Shard>,
+    >,
+    mut stood: Query<&mut Transform, With<Shard>>,
     // The object's place of this frame, as its step left it: it is a map entity of its own.
-    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), Without<ShardEmitter>>,
+    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), NotOfTheArea>,
     ground: benilla_world::surface::TerrainHeight,
 ) {
     let now = time.elapsed_secs();
@@ -483,6 +491,11 @@ pub(super) fn tick_shard_emitters(
         });
         if place.rotation != deck {
             place.rotation = deck;
+            for &shard in shards.into_iter().flatten() {
+                if let Ok(mut shard) = stood.get_mut(shard) {
+                    shard.rotation = deck.inverse();
+                }
+            }
         }
         em.accum += em.rate * time.delta_secs().min(SHARD_STEP_CAP);
         if em.accum < 1.0 {
@@ -515,7 +528,8 @@ pub(super) fn tick_shard_emitters(
             commands.spawn((
                 fx,
                 Shard,
-                Transform::from_translation(deck.inverse() * (at - center)),
+                Transform::from_translation(deck.inverse() * (at - center))
+                    .with_rotation(deck.inverse()),
                 GlobalTransform::from_translation(at),
                 Visibility::default(),
                 ChildOf(entity),
@@ -1586,7 +1600,8 @@ mod tests {
         assert!(app.world().get_entity(emitter).is_err());
     }
 
-    /// On a ship the shards keep their places on its deck as it turns (`0x7fc488`-`0x7fc499`).
+    /// On a ship the shards keep their places on its deck as it turns (`0x7fc488`-`0x7fc499`), and
+    /// the world's axes (`0x7fb405`-`0x7fb46e`).
     #[test]
     fn a_shard_emitter_turns_with_its_objects_deck() {
         let (mut app, anchor, emitter) = shard_app([40.0, 0.0, 0.0]);
@@ -1609,12 +1624,18 @@ mod tests {
             let place = |e| *app.world().get::<Transform>(e).unwrap();
             place(emitter).transform_point(place(shard).translation) - at
         };
+        let axes = |app: &App| {
+            let turn = |e| app.world().get::<Transform>(e).unwrap().rotation;
+            (turn(emitter) * turn(shard)).angle_between(Quat::IDENTITY)
+        };
+        assert!(axes(&app) < 1e-3, "{}", axes(&app));
         let first = world(&app);
         assert!(first.length() > 0.01, "off its centre: {first}");
         app.world_mut().entity_mut(anchor).insert(deck(1.5));
         app.update();
         let turned = Quat::from_rotation_y(0.5) * first;
         assert!(world(&app).distance(turned) < 1e-4, "{}", world(&app));
+        assert!(axes(&app) < 1e-3, "{}", axes(&app));
     }
 
     /// The area model is its object's own map entity: it takes the object's link, is stopped out of

@@ -1249,11 +1249,12 @@ fn drive_unit(
     let sheath_frame_start = drv.sheath_animate_from.or(drv.sheath_cur);
     let sheath_byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
     // The unit is built on the byte (`0x73fa02`); a later change goes through the setter with
-    // no-send 1 (`0x737b05`).
+    // no-send 1 (`0x737b05`), for our own unit only while it holds the byte's old state
+    // (`0x737ae9`): the echo of an older ask leaves a newer one alone.
+    let cur = drv.sheath_cur.unwrap_or(0);
     if drv.sheath_cur.is_none() {
         drv.commit_sheath(sheath_byte);
-    } else if drv.sheath_byte != Some(sheath_byte) {
-        let cur = drv.sheath_cur.unwrap_or(0);
+    } else if drv.sheath_byte != Some(sheath_byte) && (!is_self || drv.sheath_byte == Some(cur)) {
         if let Some(state) = gate.admit(drv.sheath_anim(), cur, sheath_byte, true) {
             drv.commit_sheath(state);
         }
@@ -2194,9 +2195,7 @@ fn drive_unit(
             select::reconcile_sheath(cur, anim, flags, engaged, is_self, sheath_byte, mounted)
         {
             // The reference brackets every ranged kit play with ranged snaps, before and after, so
-            // ReadyThrown 108's stow never renders; a live ranged hold resolves a stow to 2. That
-            // call order implies a remote thrower's wind-up reads 0 until its GO, which is
-            // untraced; every caster here stays at 2.
+            // a live ranged hold resolves a stow or a melee draw to 2.
             let forced = if forced != 2 && cast_hold.is_some_and(|h| h.ranged) {
                 2
             } else {

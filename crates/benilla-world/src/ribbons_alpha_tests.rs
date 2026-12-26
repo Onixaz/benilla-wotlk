@@ -140,6 +140,37 @@ fn a_trail_takes_the_alpha_of_the_model_its_own_hangs_on() {
     assert_eq!(colours(&app, trail).last().unwrap()[3], 0.5);
 }
 
+/// First person clears our own model's draw bits, so its trails and those of what it holds go at
+/// once, older edges too, and age on unseen (`0x6e0886`, `0x828eda`); another unit's stay.
+#[test]
+fn first_person_hides_our_own_trails_whole() {
+    use crate::view::Viewer;
+    use crate::world_unit::ViewerUnit;
+    for (ours, held) in [(true, false), (true, true), (false, true)] {
+        let mut app = sim_app();
+        app.init_resource::<Viewer>();
+        let unit = app.world_mut().spawn(ModelAlpha(1.0)).id();
+        if ours {
+            app.world_mut().entity_mut(unit).insert(ViewerUnit);
+        }
+        let model = if held {
+            app.world_mut().spawn(ParentModel(unit)).id()
+        } else {
+            unit
+        };
+        let (_, trail) = trail_with(&mut app, Some(model), |_| ());
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(!frame(&mut app).is_empty());
+        app.world_mut().resource_mut::<Viewer>().self_fade = 0.0;
+        assert_eq!(frame(&mut app).is_empty(), ours, "ours {ours} held {held}");
+        assert!(colours(&app, trail).len() >= 2, "the edges are still there");
+        app.world_mut().resource_mut::<Viewer>().self_fade = 0.5;
+        assert!(!frame(&mut app).is_empty(), "back out");
+    }
+}
+
 /// A keyed colour and alpha stay with the edge they made, where the whole strip once took this
 /// frame's.
 #[test]

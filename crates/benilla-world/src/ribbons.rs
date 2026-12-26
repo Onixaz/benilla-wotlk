@@ -271,6 +271,40 @@ pub fn spawn_ribbon_linked(
     )
 }
 
+/// Whether first person hides a model: our own unit's body, and what hangs on it. At a zoom fade of
+/// 0 the player's draw bits clear (`0x4f8691`, `0x6e0886`-`0x6e08a5`, `0x4f8e35`-`0x4f8e8c`), and with
+/// them the whole of its trails, older edges too (`0x828eda`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct FirstPersonBody<'w, 's> {
+    viewer: Option<Res<'w, crate::view::Viewer>>,
+    #[allow(clippy::type_complexity)] // one query, a model's place in the chain
+    chain: Query<
+        'w,
+        's,
+        (
+            Has<crate::world_unit::ViewerUnit>,
+            Option<&'static crate::model_fade::ParentModel>,
+        ),
+    >,
+}
+
+impl FirstPersonBody<'_, '_> {
+    fn hides(&self, model: Entity) -> bool {
+        if self.viewer.as_ref().is_none_or(|v| v.self_fade > 0.0) {
+            return false;
+        }
+        let mut at = Some(model);
+        for _ in 0..crate::model_fade::MAX_MODEL_CHAIN {
+            match at.and_then(|m| self.chain.get(m).ok()) {
+                Some((true, _)) => return true,
+                Some((false, parent)) => at = parent.map(|p| p.0),
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
 /// Per frame: places nodes, commits and expires edges, applies gravity and writes the strips.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn simulate_ribbons(
@@ -289,6 +323,7 @@ pub(crate) fn simulate_ribbons(
     view: Res<crate::view::ViewDistance>,
     // The model roots' scene animate list membership written by the frame's culls.
     links: crate::scene_list::ModelLinks,
+    first_person: FirstPersonBody,
     rides: crate::ride_frame::RideFrames,
     mut verdict: ResMut<RibbonVerdict>,
     // A booth-layered trail draws to its own booth's camera, matched by layer, as an emitter does.
@@ -443,7 +478,7 @@ pub(crate) fn simulate_ribbons(
                     // moving owner out.
                     || (owner.is_none_or(|o| links.scene.drawn(o))
                         && crate::view::within_farclip(view.farclip, cam_pos, cam_fwd, node, 0.0)))
-        });
+        }) && !alpha_src.or(*owner).is_some_and(|m| first_person.hides(m));
 
         // The ribbon's tracks sample its own bone state (`0x830785`-`0x83078f`): the host bone's
         // slot and clip time for a Host trail, the fixed slot on the trail's age (wrapped by the

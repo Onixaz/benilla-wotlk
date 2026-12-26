@@ -14,13 +14,14 @@ use bevy::prelude::*;
 use benilla_assets::coords::bevy_to_wow;
 
 use crate::entities::CollisionHeight;
-use crate::net::{NetEntity, ObjectStore};
+use crate::net::{ActiveMover, NetEntity, ObjectStore};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
-use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::emote::voice_placement;
+use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits, Volume};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The splash's SoundEntries id by race (`ChrRaces.dbc` `SplashSoundID`); absent when the client data
@@ -43,6 +44,7 @@ type SplashQuery = (
     &'static Transform,
     Option<&'static CollisionHeight>,
     Option<&'static ObjectStore>,
+    Has<ActiveMover>,
 );
 
 /// Only units whose depth can have changed: depth is a function of pose and collision height,
@@ -72,6 +74,23 @@ fn splashes_full(out: &SoundOutput, splashes: &RaceSplashes) -> bool {
     out.channels.iter().filter(|c| is_splash(c.kit)).count() >= SPLASHES_AT_ONCE
 }
 
+/// Where a unit's splash plays, and how: the active mover's own is flat at 0.65 with the listener on
+/// the character (`0x74675a`-`0x7467a5`, `0x7467b7`-`0x7467c6`).
+fn splash_play(
+    unit: Entity,
+    at: Vec3,
+    own: bool,
+    config: &SoundConfig,
+) -> (Option<Vec3>, PlayExtras) {
+    let (pos, scale) = voice_placement(own, config.listener_at_character, at);
+    let extras = PlayExtras {
+        source: Some(unit),
+        volume_mult: Volume(scale),
+        ..default()
+    };
+    (pos, extras)
+}
+
 /// Play the water splash on a unit's `0.4·h` depth-line crossing, in either direction.
 fn water_splashes(
     units: Query<SplashQuery, (With<NetEntity>, SplashGate)>,
@@ -88,7 +107,7 @@ fn water_splashes(
         return;
     };
     let listener = listener.pos;
-    for (entity, net, transform, collision, store) in &units {
+    for (entity, net, transform, collision, store, own) in &units {
         // Only a unit has the race byte: a corpse keeps an item there.
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
@@ -118,6 +137,7 @@ fn water_splashes(
         // The unit's own last splash holds nothing back (`0x746720` asks for no handle), so a jump's
         // quick double crossing splashes twice.
         if !splashes_full(&out, splashes) {
+            let (pos, extras) = splash_play(entity, transform.translation, own, &config);
             if let Err(e) = play_kit_ext(
                 &mut kits,
                 &assets,
@@ -125,12 +145,9 @@ fn water_splashes(
                 &config,
                 listener,
                 KitRef::Id(kit),
-                Some(transform.translation),
+                pos,
                 SoundCategory::Sfx,
-                PlayExtras {
-                    source: Some(entity),
-                    ..default()
-                },
+                extras,
             ) {
                 warn!("water splash: {e:#}");
             }
@@ -167,6 +184,26 @@ mod tests {
             benilla_protocol::field::FIELD_UNIT_BYTES_0,
             0x100 | u32::from(race),
         )]))
+    }
+
+    /// Our own splash is flat at 0.65 while the listener is at the character; without that, or for
+    /// another unit, it plays in full where the unit is.
+    #[test]
+    fn our_own_splash_is_flat_and_quieter_with_the_listener_at_the_character() {
+        let (unit, at) = (Entity::PLACEHOLDER, Vec3::X);
+        for (own, listener_at_character, pos, scale) in [
+            (true, true, None, 0.65),
+            (true, false, Some(at), 1.0),
+            (false, true, Some(at), 1.0),
+        ] {
+            let config = SoundConfig {
+                listener_at_character,
+                ..default()
+            };
+            let (got, extras) = splash_play(unit, at, own, &config);
+            assert_eq!((got, extras.volume_mult.0), (pos, scale));
+            assert_eq!(extras.source, Some(unit));
+        }
     }
 
     /// The splash line is the same in every kind of liquid.
