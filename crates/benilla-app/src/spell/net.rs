@@ -2479,11 +2479,22 @@ fn spell_go(
     finish(ui, pending, queued_melee);
     // The end clears the held state of this spell and count alone (`0x7fed81`).
     if let Some(&e) = index.0.get(&caster) {
-        let ends_cast = casting
-            .get(e)
-            .is_ok_and(|c| c.ended_by(spell_id, cast_count));
+        // A hidden go (`castFlags & 1`) passes the end by (`0x80e741`-`0x80e747`).
+        let hidden = cast_flags & 0x1 != 0;
+        let ends_cast = !hidden
+            && casting
+                .get(e)
+                .is_ok_and(|c| c.ended_by(spell_id, cast_count));
         if ends_cast {
             commands.entity(e).remove::<Casting>();
+        } else if !hidden {
+            cast_events.write(CastEvent {
+                entity: e,
+                spell_id,
+                kind: CastEventKind::OtherEnd,
+                cast_count,
+                seq,
+            });
         }
         // The GO's one target list: hits then misses, swapped by flag 0x400 (`0x80ec10`,
         // `0x8001ee`), a hit with outcome 0, a reflect with the outcome it sends back.
@@ -3935,7 +3946,7 @@ mod tests {
         app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
 
         // One `spell_go` call, parameterized by the completing spell id.
-        let fire_go = |app: &mut App, go_spell: u32, here: bool| {
+        let fire_go = |app: &mut App, go_spell: u32, here: bool, flags: u32| {
             let (tx, _rx) = crossbeam_channel::unbounded();
             app.world_mut()
                 .run_system_once(
@@ -3956,9 +3967,9 @@ mod tests {
                         let net_commands = crate::net::NetCommands(tx.clone());
                         spell_go(
                             10,
-                           0,
+                            0,
                             go_spell,
-                           0,
+                            flags,
                             0,
                             vec![],
                             vec![],
@@ -4002,19 +4013,37 @@ mod tests {
 
         // Every GO reaches the feed, a proc's (6136) too; the feed ends only the running cast,
         // keyed by spell and castCount (`0x7fee38`).
-        fire_go(&mut app, 6136, true);
-        fire_go(&mut app, 133, true);
-        let go = |spell_id| CastBarEdge::Go {
+        fire_go(&mut app, 6136, true, 0);
+        let kinds = |app: &mut App| -> Vec<CastEventKind> {
+            app.world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .map(|e| e.kind)
+                .collect()
+        };
+        let foreign = [
+            CastEventKind::OtherEnd,
+            CastEventKind::Go { ends_cast: false },
+        ];
+        assert_eq!(kinds(&mut app), foreign, "another cast's end leaves ours");
+        // A hidden go passes the end by, our own spell's too (`0x80e741`-`0x80e747`).
+        fire_go(&mut app, 133, true, 1);
+        assert_eq!(kinds(&mut app), [CastEventKind::Go { ends_cast: false }]);
+        assert!(app.world().get::<Casting>(self_e).is_some());
+        fire_go(&mut app, 133, true, 0);
+        assert_eq!(kinds(&mut app), [CastEventKind::Go { ends_cast: true }]);
+        assert!(app.world().get::<Casting>(self_e).is_none());
+        let go = |spell_id, cast_flags| CastBarEdge::Go {
             caster: 10,
             spell_id,
             cast_count: 0,
-            cast_flags: 0,
+            cast_flags,
         };
         assert_eq!(
             app.world()
                 .resource::<crate::ui_script::live::UiEvents>()
                 .cast_edges(),
-            vec![go(6136), go(133)]
+            vec![go(6136, 0), go(133, 1), go(133, 0)]
         );
 
         // A dest on a transport not here (`0x80e647`): the finish releases the pending cast (`0x80e666`), the cast state stays, and no feed edge.
@@ -4026,13 +4055,13 @@ mod tests {
             hidden: false,
         });
         app.world_mut().resource_mut::<PendingCast>().arm(10, 0);
-        fire_go(&mut app, 10, false);
+        fire_go(&mut app, 10, false, 0);
         assert_eq!(
             app.world()
                 .resource::<crate::ui_script::live::UiEvents>()
                 .cast_edges()
                 .len(),
-            2
+            3
         );
         assert_eq!(app.world().resource::<PendingCast>().committed(), Some(10));
         crate::ui_script::live::fire_handler_events(app.world_mut());
@@ -4096,7 +4125,7 @@ mod tests {
         start(&mut app, 2, 133, 2500, 0);
         assert_eq!(held(&app), Some((133, 1, true)));
         // The end of another count leaves it; its own count clears it (`0x7fed81`).
-        fire_go(&mut app, 133, true);
+        fire_go(&mut app, 133, true, 0);
         assert_eq!(held(&app), Some((133, 1, true)));
         app.world_mut().entity_mut(self_e).insert(Casting {
             spell_id: 133,
@@ -4105,7 +4134,7 @@ mod tests {
             listed: true,
             hidden: false,
         });
-        fire_go(&mut app, 133, true);
+        fire_go(&mut app, 133, true, 0);
         assert_eq!(held(&app), None);
         // With none held, an instant sets it.
         start(&mut app, 3, 6136, 0, 0);
@@ -4348,10 +4377,17 @@ mod tests {
         hold(&mut app, 133, 0, true);
         fail(&mut app, 9, 133);
         assert_eq!(held(&app), None);
-        // A started state wants its own count.
+        // A started state wants its own count: a refused re-press ends nothing (`0x7fed91`).
         hold(&mut app, 133, 1, false);
+        edges(&mut app);
         fail(&mut app, 9, 133);
         assert_eq!(held(&app), Some((133, 1, false)));
+        let refused = CastEventKind::Fail {
+            interrupt: false,
+            wire_reason: 0x1e,
+            ends_cast: false,
+        };
+        assert_eq!(edges(&mut app), [refused]);
         fail(&mut app, 1, 133);
         assert_eq!(held(&app), None);
     }

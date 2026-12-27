@@ -346,14 +346,12 @@ struct PetCastEnd<'w, 's> {
     player: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
     index: Res<'w, GuidIndex>,
     casting: Query<'w, 's, &'static crate::creature_anim::Casting>,
-    spells: Option<Res<'w, Spells>>,
     cast_events: MessageWriter<'w, crate::creature_anim::CastEvent>,
-    releases: MessageWriter<'w, crate::creature_anim::MissileRelease>,
     play_seq: ResMut<'w, crate::creature_anim::PlaySeq>,
 }
 
 impl PetCastEnd<'_, '_> {
-    /// The caster's running cast of this spell and count ends (`0x7fed81`); any other cast's end still drops a held model of its count (`0x7feeb0`). The caster's guid, when it is streamed.
+    /// The caster's running cast of this spell and count ends (`0x7fed81`); any other cast's end leaves it. The caster's guid, when it is streamed.
     fn end(&mut self, spell_id: u32, cast_count: u8, wire_reason: u8) -> Option<u64> {
         // The display's tail ends the record's own caster (`0x80581f`-`0x805833`); with no record the handler's stand-in carries the pet (`0x80521e`).
         let recorded = self
@@ -374,26 +372,18 @@ impl PetCastEnd<'_, '_> {
             self.commands
                 .entity(entity)
                 .remove::<crate::creature_anim::Casting>();
-            self.cast_events.write(crate::creature_anim::CastEvent {
-                entity,
-                spell_id,
-                kind: crate::creature_anim::CastEventKind::Fail {
-                    interrupt: false,
-                    wire_reason,
-                    ends_cast: true,
-                },
-                cast_count,
-                seq,
-            });
-        } else if self.spells.as_deref().is_some_and(|s| {
-            crate::creature_anim::end_cast_clears_hold(s, spell_id, cast_count, wire_reason)
-        }) {
-            self.releases.write(crate::creature_anim::MissileRelease {
-                caster: entity,
-                seq,
-                kind: crate::creature_anim::ReleaseKind::Clear(cast_count),
-            });
         }
+        self.cast_events.write(crate::creature_anim::CastEvent {
+            entity,
+            spell_id,
+            kind: crate::creature_anim::CastEventKind::Fail {
+                interrupt: false,
+                wire_reason,
+                ends_cast: running,
+            },
+            cast_count,
+            seq,
+        });
         Some(pet)
     }
 }
@@ -1158,28 +1148,12 @@ mod tests {
     /// The pet's running cast of this spell and count ends through the cast edge; any other drops
     /// only a numbered flag-1 missile's held model of its count (`0x7fed81`, `0x7feeb0`).
     #[test]
-    fn the_pet_s_cast_failure_ends_its_cast_or_drops_its_hold() {
-        use crate::creature_anim::{
-            CastEvent, CastEventKind, Casting, MissileRelease, ReleaseKind,
-        };
-        use benilla_formats::{SpellCatalog, SpellDisplay};
+    fn the_pet_s_cast_failure_ends_its_running_cast_alone() {
+        use crate::creature_anim::{CastEvent, CastEventKind, Casting};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.add_message::<CastEvent>()
-            .add_message::<MissileRelease>()
             .init_resource::<crate::creature_anim::PlaySeq>();
-        let aim = SpellDisplay {
-            flies_aim: true,
-            ..Default::default()
-        };
-        app.insert_resource(Spells {
-            catalog: SpellCatalog::from_displays(
-                [(7, aim), (8, SpellDisplay::default())]
-                    .into_iter()
-                    .collect(),
-            ),
-            ..Spells::empty_for_tests()
-        });
         let pet = app
             .world_mut()
             .spawn(Casting {
@@ -1204,55 +1178,33 @@ mod tests {
                     ends.end(spell_id, cast_count, wire_reason);
                 })
                 .expect("run_system_once");
-            let casts: Vec<(u32, u8)> = app
+            let casts: Vec<(u32, u8, u8, bool)> = app
                 .world_mut()
                 .resource_mut::<Messages<CastEvent>>()
                 .drain()
                 .map(|e| {
-                    assert!(matches!(
-                        e.kind,
-                        CastEventKind::Fail {
-                            interrupt: false,
-                            ..
-                        }
-                    ));
-                    (e.spell_id, e.cast_count)
+                    let CastEventKind::Fail {
+                        interrupt: false,
+                        wire_reason,
+                        ends_cast,
+                    } = e.kind
+                    else {
+                        panic!("{:?}", e.kind);
+                    };
+                    (e.spell_id, e.cast_count, wire_reason, ends_cast)
                 })
                 .collect();
-            let releases: Vec<ReleaseKind> = app
-                .world_mut()
-                .resource_mut::<Messages<MissileRelease>>()
-                .drain()
-                .map(|r| r.kind)
-                .collect();
-            (casts, releases)
+            casts
         };
-        assert_eq!(
-            end(&mut app, 7, 4, 0x0c),
-            (vec![], vec![ReleaseKind::Clear(4)])
-        );
-        assert_eq!(
-            end(&mut app, 7, 0, 0x0c),
-            (vec![], vec![]),
-            "an unnumbered cast"
-        );
-        assert_eq!(
-            end(&mut app, 7, 4, 187),
-            (vec![], vec![]),
-            "the launch result"
-        );
-        assert_eq!(
-            end(&mut app, 7, 4, 188),
-            (vec![], vec![ReleaseKind::Clear(4)]),
-            "a reason past it, shared 0x91 with it"
-        );
-        assert_eq!(
-            end(&mut app, 8, 4, 0x0c),
-            (vec![], vec![]),
-            "no flag-1 missile"
-        );
+        // Another count or spell is not the running cast (`0x7fed91`, `0x7fed9c`).
+        for (spell, count, reason) in [(7, 4, 0x0c), (7, 0, 0x0c), (7, 4, 187), (8, 3, 0x0c)] {
+            assert_eq!(
+                end(&mut app, spell, count, reason),
+                [(spell, count, reason, false)]
+            );
+        }
         assert!(app.world().get::<Casting>(pet).is_some());
-        assert_eq!(end(&mut app, 7, 3, 0x0c), (vec![(7, 3)], vec![]));
+        assert_eq!(end(&mut app, 7, 3, 0x0c), [(7, 3, 0x0c, true)]);
         assert!(
             app.world().get::<Casting>(pet).is_none(),
             "the running cast ends"
