@@ -3,9 +3,10 @@
 //!
 //! Rows are deltas from the material's build-time seed (`sun_scale.zw = sample(0.0)`, the `tint`
 //! first key), and row 0 is pinned to zero, so a static material (`anim_slots = 0`), a zeroed
-//! studio buffer, a skipped tick and an exhausted table all read the seed. The region sits between
-//! the rig-origin table and the straddle clip table, the palette last; `wow_model.wgsl`'s struct
-//! mirrors this order.
+//! studio buffer, a skipped tick and an exhausted table all read the seed. Spell effects' tints and
+//! model particles' colours ride it too, and write their materials when it has no row to spare
+//! ([`MatAnimTable::alloc_spare`]). The region sits between the rig-origin table and the straddle
+//! clip table, the palette last; `wow_model.wgsl`'s struct mirrors this order.
 
 use std::sync::Arc;
 
@@ -18,6 +19,9 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 /// placement (about 145 within half a second of entering Upper Blackrock Spire), and exhaustion
 /// is silent: the batch freezes at its seed. 2048 costs 32 KB per `wow_light`-layout buffer.
 pub(crate) const MAX_MAT_ANIM_SLOTS: usize = 2048;
+
+/// Slots [`MatAnimTable::alloc_spare`] leaves to the lanes that freeze without one.
+const SPARE_FLOOR: usize = MAX_MAT_ANIM_SLOTS / 4;
 
 /// Byte offset of the region in a `wow_light`-layout buffer, in `wow_model.wgsl`'s struct order.
 pub(crate) fn region_offset() -> u64 {
@@ -76,6 +80,19 @@ impl MatAnimTable {
         }
     }
 
+    /// [`Self::alloc`] for a lane that writes its material without a slot (a spell effect's tint, a
+    /// model particle's colour): `None` once only [`SPARE_FLOOR`] slots are left, so a fight never
+    /// takes the ones a doodad's or a model pane's batch would freeze without.
+    pub fn alloc_spare(&mut self) -> Option<u16> {
+        (self.spare() > 0).then(|| self.alloc()).flatten()
+    }
+
+    /// The slots [`Self::alloc_spare`] can still hand out.
+    pub fn spare(&self) -> usize {
+        let left = MAX_MAT_ANIM_SLOTS - usize::from(self.next) + self.free.len();
+        left.saturating_sub(SPARE_FLOOR)
+    }
+
     /// Slot `slot`'s row as last written, identity when out of range.
     pub fn row(&self, slot: u16) -> [f32; 4] {
         self.rows.get(slot as usize).copied().unwrap_or([0.0; 4])
@@ -109,6 +126,11 @@ impl MatAnimTable {
     pub(crate) fn free_remaining(&self) -> usize {
         (MAX_MAT_ANIM_SLOTS - 1) - ((self.next as usize - 1) + self.free.len())
     }
+}
+
+/// A tint as the delta row from the colour its material was built with.
+pub fn tint_row(rgb: [f32; 3], seed: [f32; 3]) -> [f32; 4] {
+    [rgb[0] - seed[0], rgb[1] - seed[1], rgb[2] - seed[2], 0.0]
 }
 
 /// A texture transform's rotation and scale as deltas from identity, `[cos − 1, sin, sx − 1,
@@ -193,6 +215,18 @@ mod tests {
         t.free(a);
         assert_eq!(t.get(a), [0.0; 4], "freed row is identity");
         assert_eq!(t.alloc().unwrap(), a, "freed slot recycles first");
+    }
+
+    #[test]
+    fn a_spare_slot_is_refused_while_the_other_lanes_still_get_one() {
+        let mut t = MatAnimTable::default();
+        let mut spare: Vec<u16> = std::iter::from_fn(|| t.alloc_spare()).collect();
+        assert_eq!(spare.len(), MAX_MAT_ANIM_SLOTS - 1 - SPARE_FLOOR);
+        let own = t.alloc().expect("a lane with no fallback still allocates");
+        t.free(own);
+        assert_eq!(t.alloc_spare(), None);
+        t.free(spare.pop().expect("one was handed out"));
+        assert!(t.alloc_spare().is_some(), "a freed one is handed out again");
     }
 
     #[test]
