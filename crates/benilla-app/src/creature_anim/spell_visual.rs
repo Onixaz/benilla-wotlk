@@ -99,6 +99,8 @@ pub(crate) enum SpellKitSound {
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
+        /// Whether one of the kit's effect models plays it, as [`kit_sound_by_model`].
+        by_model: bool,
         hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
@@ -167,8 +169,8 @@ pub(crate) enum FxStage {
 }
 
 /// One effect model a play hangs on a unit. Record id and tag are the reference's same-slot replace
-/// key: the effect add first destroys the owner's nodes with the same record at the same tag, while
-/// two rows naming one `.mdx` coexist.
+/// key: the effect add (`0x6f94c0`) first destroys the owner's nodes with the same record at the
+/// same tag (`0x6f8a60`), while two rows naming one `.mdx` coexist.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FxSlot {
     /// The M2 attachment, or [`benilla_formats::WORLD_EFFECT_TAG`] for the field-12 world plant,
@@ -734,7 +736,9 @@ fn play_point_targeting_kit(
     sounds: &mut MessageWriter<SpellKitSound>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
+    let mut by_model = false;
     for (path, attach, scale) in area_kit_models(visuals, kit) {
+        by_model = true;
         bursts.write(crate::entities::dest_fx::GroundBurst {
             path: path.to_string(),
             pos: at,
@@ -751,14 +755,22 @@ fn play_point_targeting_kit(
         sounds.write(SpellKitSound::PlayAt {
             pos: at,
             kit_sound,
+            by_model,
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
 }
 
+/// Whether one of a kit's effect models plays its sound on a unit, as it loads (`0x6f9840`), and
+/// not the unit itself (`0x73b463`).
+pub(crate) fn kit_sound_by_model(visuals: &SpellVisualCatalog, kit_id: u32) -> bool {
+    visuals
+        .kit(kit_id)
+        .is_some_and(|kit| !resolve_kit_effects(visuals, kit).is_empty())
+}
+
 /// Whether a kit's one-shot sound may be a sound of our own unit (`0x6f9bad`-`0x6f9bc5`): one of the
-/// kit's effect models plays it, not the unit (`0x73b463`), and the spell's first visual has no flag
-/// 0x10 (`0x7453a3`).
+/// kit's effect models plays it, and the spell's first visual has no flag 0x10 (`0x7453a3`).
 pub(crate) fn kit_sound_can_be_own(
     spells: Option<&crate::ui_action::Spells>,
     visuals: &SpellVisualCatalog,
@@ -766,9 +778,7 @@ pub(crate) fn kit_sound_can_be_own(
     kit_id: u32,
 ) -> bool {
     !spells.is_some_and(|s| sound_stays(s, visuals, spell_id))
-        && visuals
-            .kit(kit_id)
-            .is_some_and(|kit| !resolve_kit_effects(visuals, kit).is_empty())
+        && kit_sound_by_model(visuals, kit_id)
 }
 
 /// A kit's effect models on a unit: its slots, its weapon effects (`0x73a6c0`) and its
@@ -1711,8 +1721,10 @@ fn play_models_at(
         .model_attachments(kit.id)
         .iter()
         .map(|a| (a.effect, Some(*a)));
+    let mut by_model = false;
     for (effect, attach) in slots.map(|e| (e, None)).chain(rows) {
         if let Some(path) = visuals.effect_path(effect) {
+            by_model = true;
             bursts.write(crate::entities::dest_fx::GroundBurst {
                 path: path.to_string(),
                 pos,
@@ -1731,6 +1743,7 @@ fn play_models_at(
         sounds.write(SpellKitSound::PlayAt {
             pos,
             kit_sound,
+            by_model,
             hold: None,
         });
     }

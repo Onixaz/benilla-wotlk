@@ -1424,9 +1424,13 @@ fn arm_point_targeting_kit(
         }
     }
     if let Some(kit_sound) = kit.sound {
+        let by_model = crate::creature_anim::area_kit_models(&visuals.0, kit)
+            .next()
+            .is_some();
         out.kit.sounds.write(SpellKitSound::PlayAt {
             pos: at,
             kit_sound,
+            by_model,
             hold: Some((
                 caster,
                 spell_id,

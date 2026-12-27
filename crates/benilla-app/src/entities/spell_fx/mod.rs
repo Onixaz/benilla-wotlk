@@ -899,7 +899,7 @@ fn spell_has_root_aura(spells: Option<&crate::ui_action::Spells>, spell_id: u32)
 const SPELL_ATTR_EX5_FORCE_PROJECTION: u32 = 0x4000_0000;
 
 /// Whether `spell_id`'s effects draw their projected batches whatever `projectedTextures` says
-/// (attribute ExE `0x40000000`, [`benilla_world::model_render::ForcedProjection`]).
+/// (attribute ExE `0x40000000`, `0x6f9acf`, [`benilla_world::model_render::ForcedProjection`]).
 pub(super) fn spell_forces_projection(
     spells: Option<&crate::ui_action::Spells>,
     spell_id: u32,
