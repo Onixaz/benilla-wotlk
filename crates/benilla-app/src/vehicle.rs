@@ -44,8 +44,8 @@ pub(crate) use control::{
 pub(crate) use passenger::Transit;
 pub(crate) use passenger::{
     begin_removals, end_removals, flush_transit_wait, hold_move, is_vehicle_transport, leave_seat,
-    party_seat_events, set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait,
-    SEATED,
+    party_seat_events, reload_done, set_exit_voluntary, set_ride, vehicle_disabled, Passenger,
+    TransitWait, SEATED,
 };
 pub(crate) use place::UnitPlaces;
 pub(crate) use ride::{
