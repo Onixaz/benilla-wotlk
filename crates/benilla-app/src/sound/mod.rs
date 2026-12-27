@@ -518,9 +518,6 @@ impl Plugin for SoundPlugin {
         .add_systems(
             Update,
             engine::restart_on_lost_device
-                .run_if(|out: NonSend<SoundOutput>| {
-                    out.mixer.as_ref().is_some_and(Mixer::fell_back)
-                })
                 .after(crate::char_select::publish_world_live)
                 .in_set(crate::game_loop::NetStep::Runtime),
         )

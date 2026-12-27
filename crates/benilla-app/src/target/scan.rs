@@ -730,8 +730,8 @@ impl SetterInputs<'_, '_> {
         let (Some(me), Some(target)) = (me, target) else {
             return TargetMemory::None;
         };
-        // `0x524d6c`: non-unit objects never stamp target memory (absent mask in minimal unit tests
-        // is treated as a unit, matching `ui_action::drop_item`).
+        // `0x524d45`-`0x524d47`: a non-unit never stamps target memory (an absent mask in minimal
+        // unit tests is treated as a unit, matching `ui_action::drop_item`).
         let mask = target.0.type_mask();
         if mask != 0 && mask & 0x8 == 0 {
             return TargetMemory::None;
@@ -841,7 +841,8 @@ pub(super) fn commit_at(
         return CommitOutcome::default(); // the setter's dedup
     }
     // Stamp last-enemy (`0x524de5` -> `[0xbd07c0]`) or last-friend (`0x524e03` -> `[0xbd07c8]`)
-    // before tearing down the outgoing target and firing `PLAYER_TARGET_CHANGED` (`0x524f3c`).
+    // before tearing down the outgoing target (`0x524f2b`) and firing `PLAYER_TARGET_CHANGED`
+    // (`0x524f54`).
     match head.memory {
         TargetMemory::Enemy => {
             if let Some(last) = seam.last_enemy.as_deref_mut() {
