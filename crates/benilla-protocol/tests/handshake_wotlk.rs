@@ -367,8 +367,8 @@ fn a_rejoined_session_goes_on_on_the_same_connection() {
             opcode::SMSG_AUTH_RESPONSE,
             &ok,
         );
-        // One record: state 2, no key, no URL; then one ban.
-        let mut reply = vec![2, 1, 0, 0, 0, 0, 0, 0];
+        // A record per addon sent: state 2, no key, no URL; then one ban.
+        let mut reply = [2, 1, 0, 0, 0, 0, 0, 0].repeat(messages::STOCK_SECURE_ADDONS_WOTLK.len());
         reply.extend_from_slice(&1u32.to_le_bytes());
         reply.extend_from_slice(&9u32.to_le_bytes());
         reply.extend_from_slice(&[0x11; 16]);
