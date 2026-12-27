@@ -655,6 +655,42 @@ fn a_pointer_crossing_a_link_span_fires_enter_then_leave() {
     );
 }
 
+/// While one of an HTML frame's hyperlink scripts runs, its `SetText` does nothing and the page
+/// stands (`0x96d905`); after it, `SetText` replaces the page.
+#[test]
+fn an_html_frames_link_script_cannot_replace_its_page() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        ran = {}
+        F = CreateFrame("SimpleHTML", "Page", UIParent)
+        F:SetPoint("BOTTOMLEFT", 0, 0); F:SetWidth(100); F:SetHeight(100); F:EnableMouse(true)
+        F:SetText("first")
+        for _, n in ipairs({ "Enter", "Click", "Leave" }) do
+            F:SetScript("OnHyperlink" .. n, function(self) ran[#ran + 1] = n; self:SetText(n) end)
+        end
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let h = s.model_ref().arena.lookup("Page").unwrap();
+    let rect = crate::layout::Rect::new(10.0, 10.0, 20.0, 20.0);
+    s.set_link_spans(vec![(h, rect, "item:1".into(), "[One]".into())]);
+    s.mouse_move(15.0, 15.0);
+    s.mouse_button(15.0, 15.0, "LeftButton", true);
+    s.mouse_button(15.0, 15.0, "LeftButton", false);
+    s.mouse_move(50.0, 50.0);
+    let page = "return (F:GetRegions()):GetText()";
+    assert_eq!(
+        s.eval::<String>("return table.concat(ran, ',')").unwrap(),
+        "Enter,Click,Leave"
+    );
+    assert_eq!(s.eval::<String>(page).unwrap(), "first");
+    s.run(r#"F:SetText("second")"#).unwrap();
+    assert_eq!(s.eval::<String>(page).unwrap(), "second");
+}
+
 /// Script names nothing fires still raise, each on the type that carries it; a name leaves this
 /// list only when something fires it.
 #[test]

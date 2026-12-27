@@ -552,16 +552,14 @@ impl Loader<'_> {
         }
     }
 
-    /// `<SimpleHTML>`: `font=` for all four element fonts, the `<FontString>` and
-    /// `<FontStringHeader1..3>` children one each, `hyperlinkFormat`, and `file=`, a document whose
-    /// whole text is set as the frame's (the attribute verbatim). A file that does not open leaves
-    /// the frame empty.
+    /// `<SimpleHTML>` (`0x96da40`): `font=` for all four element fonts, the `<FontString>` and
+    /// `<FontStringHeader1..3>` children one each, `file=`, a document whose whole text is set as
+    /// the frame's (the attribute verbatim), and last `hyperlinkFormat`, which the document's own
+    /// links therefore do not take (`0x96dbcf`, `0x96dbdd`). A file that does not open leaves the
+    /// frame empty.
     pub(super) fn apply_simplehtml(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
         if !el.tag.eq_ignore_ascii_case("SimpleHTML") {
             return;
-        }
-        if let Some(fmt) = el.attr("hyperlinkFormat") {
-            self.call(wrapper, "SetHyperlinkFormat", fmt.to_string(), dbg);
         }
         // Read before the children, which may override it.
         if let Some(name) = el.attr("font").filter(|n| !n.is_empty()) {
@@ -593,6 +591,9 @@ impl Loader<'_> {
                 let text = crate::source::decode(&bytes).into_owned();
                 self.call(wrapper, "SetText", text, dbg);
             }
+        }
+        if let Some(fmt) = el.attr("hyperlinkFormat") {
+            self.call(wrapper, "SetHyperlinkFormat", fmt.to_string(), dbg);
         }
     }
 

@@ -75,8 +75,11 @@ pub(crate) struct SimpleHtmlState {
     /// `+0x2f4`, on from the constructor: off, the content's links take no pointer, as the
     /// reference deletes their buttons (`0x96d500`).
     pub(crate) hyperlinks_enabled: bool,
+    /// `+0x29c`, set while one of the frame's hyperlink scripts runs.
+    pub(crate) link_script_running: bool,
 }
 
+/// The constructor's defaults (`0x96c820`).
 impl Default for SimpleHtmlState {
     fn default() -> Self {
         SimpleHtmlState {
@@ -84,6 +87,7 @@ impl Default for SimpleHtmlState {
             hyperlink_format: parse::DEFAULT_HYPERLINK_FORMAT.to_string(),
             blocks: Vec::new(),
             hyperlinks_enabled: true,
+            link_script_running: false,
         }
     }
 }
@@ -156,9 +160,17 @@ fn resolve_font(model: &Model, ef: &ElementFont) -> BlockPaint {
 
 // ── SetText, the rebuild ─────────────────────────────────────────────────────────────────────
 
-/// The widget's text set: free the old blocks, parse, build. Returns whether markup was used, which
-/// the Lua shim drops.
+/// The widget's text set (`0x96d890`): free the old blocks, parse, build. While one of the frame's
+/// hyperlink scripts runs it does nothing and the page stands (`0x96d905`). Returns whether markup
+/// was used, which the Lua shim drops.
 pub(crate) fn set_text(model: &mut Model, fh: FrameHandle, raw: &str) -> bool {
+    if model
+        .simple_html
+        .get(&fh)
+        .is_some_and(|s| s.link_script_running)
+    {
+        return false;
+    }
     // Free the previous parse's regions first, as the reference does, or a book's next page
     // draws over the last.
     let old = model
@@ -194,8 +206,8 @@ pub(crate) fn set_text(model: &mut Model, fh: FrameHandle, raw: &str) -> bool {
     parsed.used_markup
 }
 
-/// The block loop of the text-block add and the `<IMG>` handler: anchors, fonts and the running
-/// vertical offset.
+/// The block loop of the text-block add (`0x96cc90`) and the `<IMG>` handler (`0x96c9e0`): anchors,
+/// fonts and the running vertical offset.
 fn build(model: &mut Model, fh: FrameHandle, blocks: &[Block]) {
     let frame_id = model.frame_id(fh);
     // The frame's declared width, not its resolved rect; a later resize does not re-wrap, as each
@@ -341,6 +353,7 @@ fn anchor_for(prev_block: Option<u32>, frame_id: u32, point: Point, next_y: f32)
     }
 }
 
+/// Free one region of the last page (`0x96d090`).
 fn free_block(model: &mut Model, rh: RegionHandle) {
     crate::script::region::free_region(model, rh);
 }
@@ -732,7 +745,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // SetHyperlinkFormat(s) raises its usage line on a non-string; it applies from the next parse.
+    // SetHyperlinkFormat(s) raises its usage line on a non-string; it applies from the next parse
+    // (`0x96c770`).
     m.set(
         "SetHyperlinkFormat",
         lua.create_function(|lua, (this, fmt): (Table, Value)| {
