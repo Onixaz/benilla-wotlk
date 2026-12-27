@@ -561,12 +561,12 @@ pub(crate) fn fold_node_light(
         &mut NodeAmbient,
         Option<&crate::world_unit::WorldUnit>,
     )>,
-    on_scenes_light: Query<
+    mut on_scenes_light: Query<
         (
             Entity,
             &crate::entity_shade::GroundShade,
-            Option<&ParticleLight>,
-            Option<&NodeAmbient>,
+            Option<&mut ParticleLight>,
+            Option<&mut NodeAmbient>,
             Option<&crate::world_unit::WorldUnit>,
         ),
         (With<InteriorAnchor>, Without<BakeState>),
@@ -574,24 +574,31 @@ pub(crate) fn fold_node_light(
 ) {
     let character_ambient = character_ambient.as_deref().copied().unwrap_or_default();
     let out = Outdoors::of(&lighting);
-    for (anchor, node, particle, trail, unit) in &on_scenes_light {
+    for (anchor, node, particle, trail, unit) in &mut on_scenes_light {
         let words = NodeWords::scene(
             &out,
             node.intensity(),
             unit_factor(unit, &character_ambient),
         );
-        match words.map(|w| (w.particle(), w.trail())) {
-            Some((p, t)) if particle != Some(&p) || trail != Some(&t) => {
-                // `try_insert`: a same-frame despawn may already be queued.
-                commands.entity(anchor).try_insert((p, t));
+        match (words, particle, trail) {
+            // In place: the sun turns every frame, for every unit under a character ambient.
+            (Some(w), Some(mut particle), Some(mut trail)) => {
+                particle.set_if_neq(w.particle());
+                trail.set_if_neq(w.trail());
             }
-            None if particle.is_some() || trail.is_some() => {
+            // `try_insert`: a same-frame despawn may already be queued.
+            (Some(w), ..) => {
+                commands
+                    .entity(anchor)
+                    .try_insert((w.particle(), w.trail()));
+            }
+            (None, None, None) => {}
+            (None, ..) => {
                 commands
                     .entity(anchor)
                     .try_remove::<ParticleLight>()
                     .try_remove::<NodeAmbient>();
             }
-            _ => {}
         }
     }
     for (node, slot, mut bake, mut particle, mut trail, unit) in &mut anchors {
