@@ -114,59 +114,23 @@ pub(super) fn read(req: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// A bare file name off the install's own folders, read-only: the install directory, `Data\` and
-/// the locale's `Data\<locale>\`, before the archives; the login screen's agreements
-/// (`<SimpleHTML file="eula.html">`) are found loose in the locale's folder. The lookup ignores
-/// case, as the reference's file system does, so `credits.html` finds
-/// `Data/Credits.html` on a case-sensitive one. Only a bare name looks on disk; every chain path
-/// keeps reading the archives alone.
+/// A bare file name off the install's loose files ([`crate::loose_files`]), before the archives:
+/// the login screen's agreements (`<SimpleHTML file="eula.html">`) are found loose in the locale's
+/// folder. Only a bare name looks on disk here; every chain path keeps reading the archives alone.
+/// A bare name never fails the open on disk: the only absolute one, `X:name`, holds a `:` in every
+/// probe, which finds nothing.
 fn read_loose(req: &str) -> Option<Vec<u8>> {
-    if req.is_empty() || req.contains(['\\', '/']) || req.contains("..") {
+    if req.contains(['\\', '/']) {
         return None;
     }
-    static INDEX: OnceLock<std::collections::HashMap<String, std::path::PathBuf>> = OnceLock::new();
-    let index = INDEX.get_or_init(|| {
-        benilla_formats::wow_data()
-            .map(|data| {
-                let install = data.parent().map(std::path::Path::to_path_buf);
-                // `Data\` and its locale alternate, `Data\<locale>\`, where the login screen's
-                // agreements are.
-                let locale = benilla_formats::data_locale(&data)
-                    .ok()
-                    .map(|l| data.join(l));
-                let dirs: Vec<std::path::PathBuf> = install
-                    .into_iter()
-                    .chain(std::iter::once(data))
-                    .chain(locale)
-                    .collect();
-                loose_index(&dirs)
-            })
-            .unwrap_or_default()
-    });
-    std::fs::read(index.get(&req.to_ascii_lowercase())?).ok()
+    crate::loose_files::read(req)
 }
 
-/// The files directly in `dirs` by lowercased name, read once; an earlier directory wins a name
-/// two share.
-fn loose_index(
-    dirs: &[std::path::PathBuf],
-) -> std::collections::HashMap<String, std::path::PathBuf> {
-    let mut index = std::collections::HashMap::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                index.entry(name.to_ascii_lowercase()).or_insert(path);
-            }
-        }
-    }
-    index
+/// [`read`] for a file whose open takes a copy on disk at any path, as the default key set's does
+/// (`0x5643c9`, flag 1): the install's loose files ([`crate::loose_files`]) first, then the chain,
+/// unless the loose files fail the open.
+pub(super) fn read_loose_first(req: &str) -> Option<Vec<u8>> {
+    crate::loose_files::read_or_archives(req, || read(req))
 }
 
 /// The player's patch chain, opened once per process and shared by every VM. Process-local, not
@@ -279,23 +243,6 @@ fn is_word(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use benilla_ui::script::UiScript;
-
-    /// A bare name finds its loose file whatever the case on disk, the install root ahead of
-    /// `Data`.
-    #[test]
-    fn the_loose_index_ignores_case_and_prefers_the_install_root() {
-        let tmp = std::env::temp_dir().join(format!("benilla-loose-{}", std::process::id()));
-        let data = tmp.join("Data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("Credits.html"), b"data").unwrap();
-        std::fs::write(data.join("eula.html"), b"data").unwrap();
-        std::fs::write(tmp.join("EULA.html"), b"root").unwrap();
-        let index = super::loose_index(&[tmp.clone(), data.clone()]);
-        let read = |name: &str| std::fs::read(&index[name]).unwrap();
-        assert_eq!(read("credits.html"), b"data");
-        assert_eq!(read("eula.html"), b"root");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
 
     /// A loaded VM answers `GetInventorySlotInfo` from the install's `PaperDollItemFrame.dbc`:
     /// each name its first row's number and texture verbatim, the third return 1 for slot 18 alone.

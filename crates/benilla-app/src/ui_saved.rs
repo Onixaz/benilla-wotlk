@@ -95,6 +95,7 @@ pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
         script.saved_variable_names(),
         script.saved_variable_names_per_character(),
     ];
+    let mut created = false;
     for (path, names) in files(identity).into_iter().zip(lists) {
         if script.saved_file_held(&path) {
             warn!(
@@ -104,6 +105,7 @@ pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
             continue;
         }
         let body = script.saved_variables_bytes_for(&names);
+        created |= !path.exists();
         match crate::local_state::write_saved_file(&path, &body) {
             Ok(()) => info!(
                 "saved variables: wrote {} ({} names)",
@@ -112,6 +114,11 @@ pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
             ),
             Err(e) => warn!("saved variables: cannot write {}: {e}", path.display()),
         }
+    }
+    // A file the save creates drops the loose-file index; one it rewrites does not (`0x5271da`,
+    // `0x52722c`, `0x527350`).
+    if created {
+        crate::loose_files::drop_index();
     }
 }
 
@@ -179,6 +186,33 @@ mod tests {
             "KEPT = = 3\n",
             "a file that did not load is not replaced by the defaults the session ran on"
         );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A save that creates either file drops the loose-file index; one that rewrites both keeps it
+    /// (`0x52722c`, `0x527350`).
+    #[test]
+    fn a_created_file_drops_the_loose_file_index() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = std::env::temp_dir().join(format!("benilla-svdrop-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let _c = EnvGuard::unset("WOW_CAPTURE");
+        let _h = EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
+        let _g = crate::loose_files::lay(Vec::new());
+        let built = || {
+            let _ = crate::loose_files::read("x");
+            crate::loose_files::is_built()
+        };
+
+        let mut s = script("7");
+        assert!(built());
+        save(&mut s, Some(&id()));
+        assert!(!crate::loose_files::is_built(), "both files are new");
+        assert!(built());
+        save(&mut s, Some(&id()));
+        assert!(crate::loose_files::is_built(), "both files rewritten");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

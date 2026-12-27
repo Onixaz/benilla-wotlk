@@ -300,6 +300,8 @@ mod tests {
     #[test]
     fn the_credits_window_switches_between_its_three_files() {
         let _ = benilla_formats::wow_data_or_skip!();
+        // The credits files lie loose in the install's locale folder.
+        let _loose = crate::loose_files::lay_install();
         let mut s = UiScript::new_glue().unwrap();
         s.set_screen_size(1024.0, 768.0);
         s.seed_cvars(crate::cvars::Cvars::default().vm_seed());
