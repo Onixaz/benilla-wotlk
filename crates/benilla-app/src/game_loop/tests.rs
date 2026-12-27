@@ -522,6 +522,8 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::ground_fx::", "Post/Scene"),
     ("benilla_world::particles::", "Post/Scene"),
     ("benilla_world::ribbons::", "Post/Scene"),
+    // The portal lists ahead of the sky (`0x796c10` at `0x79ac78`).
+    ("benilla_world::portal_paint::", "Post/Scene"),
     ("benilla_world::sky::", "Post/Scene"),
     ("benilla_world::skybox::", "Post/Scene"),
     ("benilla_world::sun::", "Post/Scene"),
@@ -1237,6 +1239,34 @@ fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_read
         }),
         "the batch side is classified in the scene's animate"
     );
+}
+
+/// The scene render draws the sky, and clears to the scene's fog, by the world rect the viewer's
+/// walk left in the same render (`0x79ac3f`-`0x79ac4c`).
+#[test]
+fn the_skys_gates_read_this_frames_portal_walk() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let walk = at("benilla_world::wmo_portal::compute_wmo_pvs");
+    for reader in [
+        "benilla_world::lighting::resolve::apply_sky_backdrop",
+        "benilla_world::skybox::animate_skyboxes",
+        "benilla_world::sky::apply_sky_visibility",
+        "benilla_world::clouds::layer::apply_cloud_visibility",
+        "benilla_world::sun::apply_celestial_visibility",
+    ] {
+        assert!(at(reader) > walk, "{reader} reads this frame's views");
+    }
 }
 
 /// A game object's state field lands in the values update's handler (`0x711050`), which runs the
@@ -1959,6 +1989,15 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::particles::model::update_model_particles",
+            "::sun::follow::follow_stars",
+        ),
+        // The portal lists (`0x79ac78`), off the frame's group culls, ahead of the sky (`0x79acbc`).
+        (
+            "::scene_keys::cull_scene_anim_list",
+            "::portal_paint::paint_portal_views",
+        ),
+        (
+            "::portal_paint::paint_portal_views",
             "::sun::follow::follow_stars",
         ),
         ("::sun::follow::follow_stars", "::sun::follow::follow_sun"),

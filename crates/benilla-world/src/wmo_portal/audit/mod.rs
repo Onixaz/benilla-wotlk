@@ -976,3 +976,53 @@ fn utgarde_forge_fires_link_into_the_furnace_room() {
         );
     }
 }
+
+/// Counts the install's props that an exterior or callback group (`0x10008`) and an interior one
+/// both name, the ones the room walk can set where the sort table leaves them.
+#[test]
+#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::shared_doodad_census -- --ignored --nocapture"]
+fn shared_doodad_census() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = open_chain(&data).expect("open the patch chain");
+    let (mut buildings, mut with, mut props, mut shared) = (0u32, 0u32, 0u32, 0u32);
+    for entry in chain.list().expect("list the chain") {
+        let Some(stem) = entry
+            .name
+            .to_ascii_lowercase()
+            .strip_suffix(".wmo")
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(root) = chain
+            .read(&entry.name)
+            .ok()
+            .and_then(|bytes| parse_wmo_root(&bytes).ok())
+        else {
+            continue; // a group file
+        };
+        let mut sides = std::collections::HashMap::<u16, u8>::new();
+        for gi in 0..root.group_count() {
+            let Ok(group) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
+                continue;
+            };
+            let Some(header) = wmo_group_header(&group) else {
+                continue;
+            };
+            let side = if header.flags & 0x10008 != 0 { 1 } else { 2 };
+            for prop in benilla_formats::wmo_group_doodad_refs(&group) {
+                *sides.entry(prop).or_default() |= side;
+            }
+        }
+        let here = sides.values().filter(|&&s| s == 3).count() as u32;
+        buildings += 1;
+        with += u32::from(here > 0);
+        props += sides.len() as u32;
+        shared += here;
+    }
+    println!(
+        "{shared} of {props} named props are named by both kinds of group, in {with} of \
+         {buildings} buildings"
+    );
+    assert!(props > 0, "no prop named over {buildings} buildings");
+}

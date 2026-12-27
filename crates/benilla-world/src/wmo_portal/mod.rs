@@ -47,13 +47,16 @@ pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, DownRaySeeds};
 use seed::{viewer_hit, ViewerHit};
 
+use crate::occlusion::{OcclusionFrame, OcclusionQueries, OcclusionVolumes};
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
-use crate::view::WorldCamera;
+use crate::view::{ViewDistance, WorldCamera};
+use crate::world_map::CurrentMap;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoGroupNav, WmoModel, WmoPortalInfo};
 use benilla_movement::portal::holds as outline_holds;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::Projection;
+use bevy::ecs::system::SystemParam;
 use bevy::math::{Affine3A, Vec4};
 use bevy::prelude::*;
 
@@ -95,6 +98,16 @@ const CALLBACK_PASS: u32 = 0x10000;
 const EXTERIOR_VIEW: u32 = 0x50148;
 /// Destination flags that merge the portal view and end the recursion: exterior `0x8` or callback-pass `0x10000` (`0x7ac3ce`, `0x7ac3ea`).
 const NO_RECURSE: u32 = 0x10008;
+/// A viewer's group with any of these sees the outdoors itself: the locate opens a full-screen
+/// view for it (`0x795d40`).
+const OPEN_VIEW: u32 = 0x40140;
+/// Destination flags an exterior walk records no doorway view for: an outdoor-lit group (`0x40`,
+/// `0x100`), which draws under the sky itself (`0x7ac416`).
+const OPEN_LIT: u32 = 0x140;
+/// The most vertices of a portal the occlusion test and its views read (`0x7a85e0`).
+const PORTAL_VERTS: usize = 12;
+/// How far past its plane, away from the eye, a portal's view is taken (`0x7a8f20`, `0x7a9200`).
+const VIEW_OFFSET: f32 = 0.01;
 /// The client's deferred-window worklist holds a fixed 16 records with no bound check. Shipped data
 /// never nears it, so a flood past it is flagged as our bug.
 const WORKLIST_CAP: usize = 16;
@@ -107,6 +120,13 @@ const MAX_ITERS: u32 = 1 << 16;
 /// An NDC rectangle `[min_x, min_y, max_x, max_y]`, the screen frustum the flood carries.
 pub(crate) type Rect = [f32; 4];
 const FULL_SCREEN: Rect = [-1.0, -1.0, 1.0, 1.0];
+/// [`FULL_SCREEN`] in the render's `[0, 1]` coordinates.
+pub(crate) const FULL_VIEW: Rect = [0.0, 0.0, 1.0, 1.0];
+
+/// An NDC rect in the render's `[0, 1]` coordinates.
+fn view_of(rect: Rect) -> Rect {
+    rect.map(|v| (v + 1.0) * 0.5)
+}
 
 /// The deferred exterior-window worklist: the doorways the outdoor world may draw through this
 /// frame, as NDC rects. The client's list, which the scene driver copies and walks once per window,
@@ -160,6 +180,67 @@ impl SortPortalView {
     }
 }
 
+/// The scene render's exterior portal views and its world rect (`0xadf570`), left by the viewer's
+/// walk: what the sky is drawn through.
+///
+/// The render draws the portal lists and the sky only with a world rect (`0x79ac3f`-`0x79ac4c`),
+/// so a sealed room has neither. The world rect also scissors the sky (`0x7f09b0`), which needs no
+/// scissor here: what lies outside it lies outside every exterior view and is covered.
+#[derive(Resource, Clone, PartialEq, Debug)]
+pub struct ScenePortalViews {
+    /// The union of the exterior portal views in `[0, 1]` screen coordinates; `None` with none
+    /// (the negative depth of `0x79ac3f`). Outdoors the full screen (`0x79aae3`-`0x79ab17`).
+    pub world: Option<Rect>,
+    /// The exterior portal views (`0x795d00`), in `[0, 1]`: the render covers what lies outside
+    /// them all with the room's fog.
+    pub exterior: Vec<Rect>,
+}
+
+impl Default for ScenePortalViews {
+    fn default() -> Self {
+        Self {
+            world: Some(FULL_VIEW),
+            exterior: Vec::new(),
+        }
+    }
+}
+
+impl ScenePortalViews {
+    /// Whether the frame draws the sky and the portal lists.
+    pub fn sky(&self) -> bool {
+        self.world.is_some()
+    }
+
+    /// The viewer's walk's views: with none the world rect stays unset.
+    fn inside(views: impl IntoIterator<Item = Rect>) -> Self {
+        let exterior: Vec<Rect> = views.into_iter().collect();
+        // `0x790ab0`, once a view.
+        let world = exterior.iter().copied().reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+        Self { world, exterior }
+    }
+}
+
+/// The doorways a placement's exterior walks look in through (`0x795d20`), each covered with the
+/// scene's fog so the sky never shows through the building.
+#[derive(Component, Clone, PartialEq, Debug, Default)]
+pub struct ExteriorDoorways(pub Vec<Doorway>);
+
+/// One doorway seen from outside.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Doorway {
+    /// The exterior group whose walk saw it, a walk only when that group is culled in.
+    pub root: u16,
+    /// Its polygon clipped to the screen, convex, in NDC.
+    pub verts: Vec<[f32; 2]>,
+}
+
 /// Tag on every portal-culled WMO piece (a group submesh, a group's MLIQ surface, a MODD prop): its
 /// placement instance and the absolute groups that can draw it. Geometry and liquid belong to one
 /// group; a prop can be named by many, as the reference admits a prop from any visited group whose
@@ -190,6 +271,7 @@ impl WmoGroupVis {
 /// One placed WMO's portal-cull state, spawned with its geometry and despawned with the placement;
 /// a GameObject's is on its own entity ([`WmoObject`]).
 #[derive(Component)]
+#[require(ExteriorDoorways)]
 pub struct WmoPortalInstance {
     /// The building asset (portal graph and per-group nav).
     pub handle: Handle<WmoModel>,
@@ -314,6 +396,8 @@ impl Plugin for WmoPortalPlugin {
         .init_resource::<interior::RoomLinkCursor>()
         .init_resource::<ExteriorWindows>()
         .init_resource::<SortPortalView>()
+        .init_resource::<ScenePortalViews>()
+        .init_resource::<OcclusionQueries>()
         .init_resource::<WmoCullProbe>()
         // In `First`: a building spawned mid-frame casts through its untransformed bounds until
         // the next frame stamps it.
@@ -432,6 +516,55 @@ enum ExteriorRoots {
     Rect(Rect),
 }
 
+/// What the portal walks last read: the camera, the placements and moved ones, and the volumes'
+/// map and far wall.
+type PvsKey = (bevy::math::Affine3A, Mat4, usize, usize, (u32, u32));
+
+/// The occlusion volumes' inputs for the portal walks, which run ahead of the frame's own build.
+#[derive(SystemParam)]
+pub(crate) struct WalkOccluders<'w> {
+    queries: Res<'w, OcclusionQueries>,
+    map: Option<Res<'w, CurrentMap>>,
+    distance: Option<Res<'w, ViewDistance>>,
+}
+
+impl WalkOccluders<'_> {
+    fn farclip(&self) -> f32 {
+        self.distance
+            .as_deref()
+            .map_or_else(|| ViewDistance::default().farclip, |view| view.farclip)
+    }
+
+    fn map_id(&self) -> u32 {
+        self.map.as_deref().map_or(0, |map| map.0)
+    }
+
+    fn key(&self) -> (u32, u32) {
+        (self.map_id(), self.farclip().to_bits())
+    }
+
+    /// Builds the volumes the exterior walks ask (`0x7cd850`), or none for a room with no exterior
+    /// portal view, which clears the sort table instead (`0x79aa67`).
+    fn build(
+        &self,
+        camera: &GlobalTransform,
+        projection: &Projection,
+        sort: Option<SortPortalView>,
+        out: &mut OcclusionVolumes,
+    ) {
+        let sort = sort.unwrap_or_default();
+        out.clear();
+        if !sort.cull_runs() {
+            return;
+        }
+        let frame = OcclusionFrame::new(camera, projection, self.farclip(), self.map_id());
+        if let Some(mut frame) = frame {
+            frame.set_sort_portal(&sort);
+            self.queries.volumes_into(&frame, out);
+        }
+    }
+}
+
 /// Recompute each resident WMO's per-group visible set from the camera; a model the
 /// flood cannot narrow ([`floods`]) stays all-visible.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -443,17 +576,21 @@ pub(crate) fn compute_wmo_pvs(
         &mut WmoPortalInstance,
         Option<&WmoPlacementOrder>,
         Option<Ref<WmoMovedPlacement>>,
+        &mut ExteriorDoorways,
     )>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
+    occluders: WalkOccluders,
     mut probe: ResMut<WmoCullProbe>,
     mut camera_fog: ResMut<CameraWmoFog>,
     mut camera_claim: ResMut<CameraInteriorClaim>,
     mut camera_windows: ResMut<ExteriorWindows>,
     mut sort_portal: ResMut<SortPortalView>,
+    mut portal_views: ResMut<ScenePortalViews>,
     mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
-    mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize, usize)>>,
+    mut last_pvs: Local<Option<PvsKey>>,
     mut locate: Local<Locate>,
+    mut volumes: Local<OcclusionVolumes>,
 ) {
     // No world camera yet: keep last frame's sets, all visible.
     let Some((cam_t, proj)) = cam.iter().next() else {
@@ -466,7 +603,7 @@ pub(crate) fn compute_wmo_pvs(
     let mut any_added = false;
     let mut stirred = bevy::ecs::entity::EntityHashSet::default();
     let mut moved_placements = 0;
-    for (entity, inst, _, moved) in &mut instances {
+    for (entity, inst, _, moved, _) in &mut instances {
         // This system wrote its own fields before this read, so a change is a placement that
         // landed or moved.
         if inst.is_changed() || moved.as_ref().is_some_and(|m| m.is_changed()) {
@@ -480,6 +617,7 @@ pub(crate) fn compute_wmo_pvs(
         proj.get_clip_from_view(),
         instances.iter().len(),
         moved_placements,
+        occluders.key(),
     );
     // Nothing every walk reads moved, so a walk comes out as the last one did unless its own
     // placement or the viewer's moved. Performance deviation: 12340 walks them all each frame.
@@ -517,7 +655,7 @@ pub(crate) fn compute_wmo_pvs(
     } = &mut *locate;
     placements.clear();
     hits.clear();
-    placements.extend(instances.iter().map(|(entity, inst, order, moved)| {
+    placements.extend(instances.iter().map(|(entity, inst, order, moved, _)| {
         let local_from_world = inst.world_from_local.inverse();
         Located {
             entity,
@@ -552,6 +690,9 @@ pub(crate) fn compute_wmo_pvs(
     // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
     // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
+    let mut scene_views = ScenePortalViews::default();
+    // The volumes stand cleared for the viewer's own walk and are built on the first walk after it.
+    let mut built = false;
     for at in placements.iter() {
         let entity = at.entity;
         // The viewer's walk came first and published what the others are run under.
@@ -562,7 +703,7 @@ pub(crate) fn compute_wmo_pvs(
         {
             continue;
         }
-        let Ok((_, mut inst, ..)) = instances.get_mut(entity) else {
+        let Ok((_, mut inst, _, _, mut doorways)) = instances.get_mut(entity) else {
             continue;
         };
         let Some(model) = wmos.get(&inst.handle) else {
@@ -587,6 +728,7 @@ pub(crate) fn compute_wmo_pvs(
             if changed {
                 inst.set_changed();
             }
+            doorways.set_if_neq(ExteriorDoorways::default());
             continue;
         }
         let world_from_local = inst.world_from_local;
@@ -606,16 +748,48 @@ pub(crate) fn compute_wmo_pvs(
         let mut log = dump_text
             .is_some()
             .then(|| TraceLog::new(model, eye_local, terrain_local));
+        let mut flood = Flood::new(model, eye_local, &clip_from_world, &world_from_local);
+        flood.walk_viewer(seeds, &mut log);
+        // The claim rejects on `0x8` alone: a `0x40`-only porch still claims the camera.
+        let claimed = (Some(entity) == viewer)
+            .then_some(seeds.in_group)
+            .flatten()
+            .filter(|&gi| {
+                model
+                    .group_nav
+                    .get(gi)
+                    .is_some_and(|n| n.flags & EXTERIOR == 0)
+            });
+        if claimed.is_some() {
+            let view = sort_portal_view(
+                model,
+                &world_from_local,
+                &flood.sort_views,
+                cam_vec,
+                cam_plane_d,
+            );
+            sort_view = Some(view);
+            // A group open to the sky opens the whole screen in the locate, which the reset after a
+            // moved placement's walk drops (`0x79a9a3`-`0x79aa1c`).
+            let open = within.moved.is_none()
+                && [seeds.in_group, seeds.across]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|g| model.group_nav.get(g))
+                    .any(|n| n.flags & OPEN_VIEW != 0);
+            scene_views = ScenePortalViews::inside(
+                open.then_some(FULL_VIEW)
+                    .into_iter()
+                    .chain(flood.exterior_views.iter().map(|&rect| view_of(rect))),
+            );
+        }
+        if !std::mem::replace(&mut built, true) {
+            occluders.build(cam_t, proj, sort_view, &mut volumes);
+        }
+        flood.walk_outside(roots, Some(&*volumes), &mut log);
         // Compare, then write: a blind write would mark every instance changed.
-        let mut fresh = flood_from(
-            model,
-            eye_local,
-            seeds,
-            roots,
-            &clip_from_world,
-            &world_from_local,
-            &mut log,
-        );
+        let mut fresh = flood.finish();
+        doorways.set_if_neq(ExteriorDoorways(std::mem::take(&mut fresh.doorways)));
         if inst.bypass_change_detection().visible != fresh.visible {
             inst.bypass_change_detection().visible = fresh.visible;
             inst.set_changed();
@@ -653,81 +827,37 @@ pub(crate) fn compute_wmo_pvs(
             text.push_str(&log.text);
             text.push_str(&format!("visible: {:?}\n\n", inst.visible));
         }
-        // The claim rejects on `0x8` alone: a `0x40`-only porch still claims the camera.
-        if Some(entity) == viewer {
-            if let Some(gi) = seeds.in_group {
-                if model
+        if let Some(gi) = claimed {
+            // The MFOG target exists only when one of the camera's containing groups (the
+            // in-group and across-group) is a true interior, with no `0x48`. Its candidates
+            // come from the first such group's fog indices.
+            fog_target = [Some(gi), seeds.across]
+                .into_iter()
+                .flatten()
+                .find_map(|g| {
+                    model
+                        .group_nav
+                        .get(g)
+                        .filter(|n| n.flags & (EXTERIOR | EXTERIOR_LIT) == 0)
+                })
+                .and_then(|n| select_wmo_fog(&model.fogs, n.fog_indices, eye_local));
+            claim = Some(InteriorClaim {
+                room: WmoRoom {
+                    instance: entity,
+                    group: gi as u16,
+                },
+                exterior_visible: model
                     .group_nav
-                    .get(gi)
-                    .is_some_and(|n| n.flags & EXTERIOR == 0)
-                {
-                    // The MFOG target exists only when one of the camera's containing groups (the
-                    // in-group and across-group) is a true interior, with no `0x48`. Its candidates
-                    // come from the first such group's fog indices.
-                    fog_target = [Some(gi), seeds.across]
-                        .into_iter()
-                        .flatten()
-                        .find_map(|g| {
-                            model
-                                .group_nav
-                                .get(g)
-                                .filter(|n| n.flags & (EXTERIOR | EXTERIOR_LIT) == 0)
-                        })
-                        .and_then(|n| select_wmo_fog(&model.fogs, n.fog_indices, eye_local));
-                    claim = Some(InteriorClaim {
-                        room: WmoRoom {
-                            instance: entity,
-                            group: gi as u16,
-                        },
-                        exterior_visible: model
-                            .group_nav
-                            .iter()
-                            .zip(&inst.visible)
-                            .any(|(n, v)| *v && n.flags & 0x148 != 0),
-                        moved: within.moved.map(|(entity, _)| entity),
-                    });
-                    // The exterior windows are the claiming placement's alone: the reference floods
-                    // the containing map object and defers that flood's windows, the list Pass 2
-                    // already used. Its push test is `0x10008` (`opens_a_window`), not the `0x148`
-                    // of `exterior_visible` above.
-                    windows = Some(std::mem::take(&mut fresh.windows));
-                    // The sort-table cull's portal view: no exterior portal view leaves the depth
-                    // negative, so the render clears the sort table (`0x79aa42`, `0x79aa67`).
-                    let mut view = SortPortalView {
-                        inside: true,
-                        view_depth: -1.0,
-                        rect: [0.0, 0.0, 0.0, 0.0],
-                    };
-                    if !fresh.sort_views.is_empty() {
-                        let mut depth = 0.0f32;
-                        let (mut min_x, mut min_y, mut max_x, mut max_y) =
-                            (f32::MAX, f32::MAX, -f32::MAX, -f32::MAX);
-                        for &(portal, rect) in &fresh.sort_views {
-                            let [x0, y0, x1, y1] = rect;
-                            min_x = min_x.min((x0 + 1.0) * 0.5);
-                            min_y = min_y.min((y0 + 1.0) * 0.5);
-                            max_x = max_x.max((x1 + 1.0) * 0.5);
-                            max_y = max_y.max((y1 + 1.0) * 0.5);
-                            if let Some(info) = model.portal_infos.get(portal as usize) {
-                                if let Some(verts) = portal_poly(&model.portal_vertices, info) {
-                                    for v in verts {
-                                        let w = Vec3::from(bevy_to_wow(
-                                            world_from_local.transform_point3(wow_to_bevy(*v)),
-                                        ));
-                                        let d = cam_vec.dot(w) + cam_plane_d;
-                                        if d > depth {
-                                            depth = d;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        view.view_depth = depth;
-                        view.rect = [min_x, min_y, max_x, max_y];
-                    }
-                    sort_view = Some(view);
-                }
-            }
+                    .iter()
+                    .zip(&inst.visible)
+                    .any(|(n, v)| *v && n.flags & 0x148 != 0),
+                moved: within.moved.map(|(entity, _)| entity),
+            });
+            // The exterior windows are the claiming placement's alone: the reference floods
+            // the containing map object and defers that flood's windows, the list Pass 2
+            // already used. Its push test is `0x10008` (`opens_a_window`), not the `0x148`
+            // of `exterior_visible` above.
+            windows = Some(std::mem::take(&mut fresh.windows));
         }
         // The `liquid_visited` latch, through the change gate: only a slot that flips marks the
         // instance changed.
@@ -765,10 +895,12 @@ pub(crate) fn compute_wmo_pvs(
     if *sort_portal != want_sort {
         *sort_portal = want_sort;
     }
+    portal_views.set_if_neq(scene_views);
     if let Some((mut text, path)) = dump_text.zip(dump_to) {
         // The frame's published verdict, after every placement: the claim and the windows.
         text.push_str(&format!("CAMERA CLAIM: {:?}\n", camera_claim.0));
         text.push_str(&format!("EXTERIOR WINDOWS: {:?}\n", *camera_windows));
+        text.push_str(&format!("PORTAL VIEWS: {:?}\n", *portal_views));
         // The folder is made only when there is a trace to put in it.
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -882,13 +1014,12 @@ pub(crate) struct GroupPvs {
     pub(crate) interior_fog: Vec<bool>,
     /// The deferred exterior-window worklist: one clipped NDC rect per `0x10008` doorway reached, read by Pass 2 and [`ExteriorWindows`].
     pub(crate) windows: Vec<Rect>,
-    /// Each `0x10008` exterior view the interior pass pushed, first push per portal (`0x7a8f20`):
-    /// the portal index and the doorway's clipped NDC rect, the same rect as its window.
-    pub(crate) sort_views: Vec<(u16, Rect)>,
     /// Each visit's group and the screen rect it carried in, in visit order.
     pub(crate) views: Vec<(u16, Rect)>,
     /// Per visit, the exterior group whose walk it is ([`RoomView::root`]).
     pub(crate) roots: Vec<Option<u16>>,
+    /// The doorways the exterior walks pushed (`0x795d20` at `0x7ac650`).
+    pub(crate) doorways: Vec<Doorway>,
     /// Stack steps across every run of the walk this frame, Pass 1 and each Pass-2 replay; the dump
     /// prints it.
     pub(crate) iters: u32,
@@ -901,6 +1032,29 @@ struct Step {
     rect: Rect,
     depth: u32,
     chain: bool,
+}
+
+/// What a building's walks have made of one portal this frame, reset when the reference's walks
+/// change buildings (`0x7ad350`, `0x7ad1f0`).
+#[derive(Clone, Copy, Default)]
+struct PortalState {
+    /// The portal's screen rect, `None` when nothing of it is on screen; taken on the first ref
+    /// that reaches it.
+    rect: Option<Option<Rect>>,
+    /// The eye is in the portal, which then takes the full screen.
+    on_plane: bool,
+    /// Its exterior view was taken (bit `0x4`: `0x7a8f2e` tests, `0x7a8f3b` sets).
+    exterior_viewed: bool,
+    /// Its doorway view was taken (bit `0x8`, `0x7a9200`).
+    doorway_viewed: bool,
+}
+
+/// Which way a walk looks: out from the viewer's groups (`0x7ad1f0`) or in from an exterior group
+/// (`0x7ad350`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pass {
+    Interior,
+    Exterior,
 }
 
 /// The portal walk and the per-frame state its runs share. The inside leg runs it from the camera's
@@ -919,8 +1073,19 @@ struct Flood<'a> {
     windows: Vec<Rect>,
     /// The first-pushed exterior destination portal views (`0x7a8f20`), for `SortPortalView`.
     sort_views: Vec<(u16, Rect)>,
-    /// The client's per-frame portal-word bit `0x4` (`0x7a8f2e` tests, `0x7a8f3b` sets): one exterior view per portal per frame, first push wins.
-    portal_pushed: Vec<bool>,
+    /// Per portal, what the walks have made of it: one exterior view and one doorway view each a
+    /// frame, the first wins.
+    portals: Vec<PortalState>,
+    /// The occlusion volumes, once built: the render clears them ahead of the viewer's own walk and
+    /// builds them at the head of the sort-table cull (`0x7cd850` at `0x79a7a5`), which every
+    /// exterior walk runs in or after.
+    volumes: Option<&'a OcclusionVolumes>,
+    /// The exterior portal views the viewer's walk pushed (`0x795d00`).
+    exterior_views: Vec<Rect>,
+    /// The doorways the exterior walks pushed (`0x795d20`).
+    doorways: Vec<Doorway>,
+    /// The doorways the exterior walk under way recorded, pushed at its end.
+    pending: Vec<Doorway>,
     /// Each visit's group and the rect it carried in.
     views: Vec<(u16, Rect)>,
     /// Per visit, the exterior group whose walk it is.
@@ -932,8 +1097,120 @@ struct Flood<'a> {
 }
 
 impl Flood<'_> {
-    /// Enter a group: callback (`0x7ac0ea`), then refs in table order (`0x7ac4a1`-`0x7ac4ad`); Pass 1 records each exterior view before its recursion (`0x7ac3d8`, `0x7ac48d`).
-    fn enter<T: FloodTrace>(&mut self, step: Step, record_windows: bool, trace: &mut T) {
+    /// The portal's vertices in WoW world axes, moved `offset` along its plane's normal, as
+    /// `0x7a85e0` reads them.
+    fn world_verts(&self, info: &WmoPortalInfo, offset: f32) -> ([Vec3; PORTAL_VERTS], usize) {
+        let mut out = [Vec3::ZERO; PORTAL_VERTS];
+        let verts = portal_poly(&self.model.portal_vertices, info).unwrap_or(&[]);
+        let count = verts.len().min(PORTAL_VERTS);
+        let [nx, ny, nz, _] = info.plane;
+        for (dst, v) in out.iter_mut().zip(verts) {
+            let v = [v[0] + nx * offset, v[1] + ny * offset, v[2] + nz * offset];
+            let world = self.world_from_local.transform_point3(wow_to_bevy(v));
+            *dst = Vec3::from(bevy_to_wow(world));
+        }
+        (out, count)
+    }
+
+    /// Whether an occlusion volume hides the portal (`0x7ccfa0` at `0x7a86b2`). A portal between
+    /// two groups that are both no exterior shell (`0x8`) is never asked.
+    fn hidden(&self, info: &WmoPortalInfo, flags: u32, offset: f32) -> bool {
+        let Some(volumes) = self.volumes.filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        if flags & EXTERIOR == 0 {
+            return false;
+        }
+        let (verts, count) = self.world_verts(info, offset);
+        volumes.query_polygon(&verts[..count])
+    }
+
+    /// The portal's screen rect and whether the eye is in it, worked out once a frame.
+    fn portal_rect(
+        &mut self,
+        portal: u16,
+        info: &WmoPortalInfo,
+        flags: u32,
+    ) -> (Option<Rect>, bool) {
+        let state = self.portals[portal as usize];
+        if let Some(rect) = state.rect {
+            return (rect, state.on_plane);
+        }
+        // An eye in the portal gets the full screen, or a camera crossing a doorway would clip the
+        // room ahead to nothing for a frame.
+        let on_plane = eye_on_portal(&self.model.portal_vertices, info, self.eye_local);
+        let rect = if on_plane {
+            Some(FULL_SCREEN)
+        } else if self.hidden(info, flags, 0.0) {
+            None
+        } else {
+            portal_screen_rect(
+                self.model,
+                info,
+                self.clip_from_world,
+                self.world_from_local,
+            )
+        };
+        let state = &mut self.portals[portal as usize];
+        state.rect = Some(rect);
+        state.on_plane = on_plane;
+        (rect, on_plane)
+    }
+
+    /// The view through a portal (`0x7a8f20`, `0x7a9200`): its whole polygon, a hundredth of a yard
+    /// past its plane from the eye, against the camera's own frustum and the volumes, whatever rect
+    /// the walk carries. `None` when no more than two vertices are left.
+    fn portal_view(&self, info: &WmoPortalInfo, side: i16, flags: u32) -> Option<ScreenPoly> {
+        let offset = if side > 0 { -VIEW_OFFSET } else { VIEW_OFFSET };
+        if self.hidden(info, flags, offset) {
+            return None;
+        }
+        let (verts, count) = self.world_verts(info, offset);
+        let mut clip = [Vec4::ZERO; PORTAL_VERTS];
+        for (dst, v) in clip.iter_mut().zip(&verts[..count]) {
+            *dst = *self.clip_from_world * wow_to_bevy(v.to_array()).extend(1.0);
+        }
+        ScreenPoly::clipped(&clip[..count])
+    }
+
+    /// Walk from an exterior group (`0x7ad350`), then push the doorways it looks in through. A ref
+    /// of the group facing away covers the whole screen (`0x7ac261`-`0x7ac291`), which touches
+    /// every view, so the walk then pushes none (`0x7ac650`).
+    fn enter_exterior<T: FloodTrace>(&mut self, group: usize, rect: Rect, trace: &mut T) {
+        self.root = Some(group as u16);
+        self.pending.clear();
+        self.enter(
+            Step {
+                group,
+                came: usize::MAX,
+                rect,
+                depth: 0,
+                chain: false,
+            },
+            Pass::Exterior,
+            trace,
+        );
+        if self.pending.is_empty() {
+            return;
+        }
+        let model = self.model;
+        let covered = model.group_nav.get(group).is_some_and(|nav| {
+            refs_of(model, nav).iter().any(|r| {
+                r.group != u16::MAX
+                    && model
+                        .portal_infos
+                        .get(r.portal as usize)
+                        .is_some_and(|info| side_of(info, r.side, self.eye_local) < 0.0)
+            })
+        });
+        if !covered {
+            self.doorways.append(&mut self.pending);
+        }
+    }
+
+    /// Enter a group: callback (`0x7ac0ea`), then refs in table order (`0x7ac4a1`-`0x7ac4ad`); the
+    /// interior pass records each exterior view before its recursion (`0x7ac3d8`, `0x7ac48d`).
+    fn enter<T: FloodTrace>(&mut self, step: Step, pass: Pass, trace: &mut T) {
         let Step {
             group: g,
             came,
@@ -964,10 +1241,7 @@ impl Flood<'_> {
         self.interior_fog[g] |= chain && nav_g.flags & (EXTERIOR | EXTERIOR_LIT) == 0;
         // The chain breaks past an exterior or exterior-lit group, where the anchor clears.
         let chain_on = chain && nav_g.flags & (EXTERIOR | EXTERIOR_LIT) == 0;
-        let start = nav_g.ref_start as usize;
-        let end = (start + nav_g.ref_count as usize).min(model.portal_refs.len());
-        // A start past the table (a portal-less group's) reads no refs, not a panic.
-        for r in model.portal_refs.get(start..end).unwrap_or(&[]) {
+        for r in refs_of(model, nav_g) {
             let neighbour = r.group as usize;
             // Never re-cross the entry portal, and skip the "no group" sentinel.
             if r.group == u16::MAX || neighbour == came {
@@ -978,52 +1252,37 @@ impl Flood<'_> {
             };
             // Front-side test on the `side`-oriented half-space: skip only on `d < 0`, enter on
             // exactly 0 (0.0); it always runs, as the on-plane skip flag is dead code.
-            let mut d = info.plane[0] * eye_local[0]
-                + info.plane[1] * eye_local[1]
-                + info.plane[2] * eye_local[2]
-                + info.plane[3];
-            if r.side < 0 {
-                d = -d;
-            }
+            let d = side_of(info, r.side, eye_local);
             if d < 0.0 {
                 trace.side_fail(g, r.portal, neighbour, d);
                 continue;
             }
-            // An eye in the portal gets the full screen, or a camera crossing a doorway would
-            // clip the room ahead to nothing for a frame.
-            let on_plane = eye_on_portal(&model.portal_vertices, info, eye_local);
+            let dest_flags = nav.get(neighbour).map(|n| n.flags).unwrap_or(0);
             // The portal's screen rect, intersected with the carried one; a collapse kills the
             // branch.
-            let prect = if on_plane {
-                FULL_SCREEN
-            } else {
-                match portal_screen_rect(model, info, self.clip_from_world, self.world_from_local) {
-                    Some(p) => p,
-                    None => {
-                        trace.rect_none(g, r.portal, neighbour);
-                        continue;
-                    }
-                }
+            let (prect, on_plane) = self.portal_rect(r.portal, info, dest_flags | nav_g.flags);
+            let Some(prect) = prect else {
+                trace.rect_none(g, r.portal, neighbour);
+                continue;
             };
             let Some(inter) = intersect_rect(rect, prect) else {
                 trace.rect_collapse(g, r.portal, neighbour);
                 continue;
             };
             trace.entered(g, r.portal, neighbour, inter, on_plane);
-            let dest_flags = nav.get(neighbour).map(|n| n.flags).unwrap_or(0);
-            if record_windows {
-                // The interior pass calls the exterior portal view for any `0x50148` destination,
-                // which stamps the portal record (`0x7a8f3b`) before it clips; only a `0x10008`
-                // destination merges its rect into the frustum window and ends the recursion
-                // (`0x7ac3bd`-`0x7ac3df`, `0x7a9069`-`0x7a9072`).
-                if dest_flags & EXTERIOR_VIEW != 0 {
-                    if let Some(stamp) = self.portal_pushed.get_mut(r.portal as usize) {
-                        if !*stamp {
-                            *stamp = true;
-                            // `0x7a8f20` bounds one rect from the clipped portal vertices and hands
-                            // it to the window (`0x795d00`), the world rect (`0x790ab0`) and the
-                            // sort-table frustum rect (`0x790ad0`); the push stays gated on
-                            // `0x10008` (open #1955).
+            match pass {
+                Pass::Interior => {
+                    // Any `0x50148` destination takes an exterior portal view, once a portal
+                    // (`0x7a8f3b`); only a `0x10008` one also merges into the sort-table cull's
+                    // rect and ends the recursion (`0x7ac3bd`-`0x7ac3df`, `0x7a9069`-`0x7a9072`).
+                    if dest_flags & EXTERIOR_VIEW != 0 {
+                        let state = &mut self.portals[r.portal as usize];
+                        if !std::mem::replace(&mut state.exterior_viewed, true) {
+                            if let Some(view) =
+                                self.portal_view(info, r.side, dest_flags | nav_g.flags)
+                            {
+                                self.exterior_views.push(view.bounds());
+                            }
                             if opens_a_window(nav, neighbour) {
                                 self.windows.push(inter);
                                 self.sort_views.push((r.portal, inter));
@@ -1034,10 +1293,30 @@ impl Flood<'_> {
                         continue;
                     }
                 }
-            } else if dest_flags & NO_RECURSE != 0 {
-                // The exterior pass does not recurse through a `0x10008` destination
-                // (`0x7ac3e7`-`0x7ac3ef`).
-                continue;
+                Pass::Exterior => {
+                    // The exterior pass does not recurse through a `0x10008` destination
+                    // (`0x7ac3e7`-`0x7ac3ef`).
+                    if dest_flags & NO_RECURSE != 0 {
+                        continue;
+                    }
+                    // A doorway of the exterior group itself onto a room takes a doorway view, once
+                    // a portal and never one an exterior view took (`0x7a9200` at `0x7ac416`).
+                    let state = &mut self.portals[r.portal as usize];
+                    if depth == 0
+                        && self.root.is_some()
+                        && dest_flags & OPEN_LIT == 0
+                        && !state.exterior_viewed
+                        && !std::mem::replace(&mut state.doorway_viewed, true)
+                    {
+                        if let Some(view) = self.portal_view(info, r.side, dest_flags | nav_g.flags)
+                        {
+                            self.pending.push(Doorway {
+                                root: g as u16,
+                                verts: view.verts().to_vec(),
+                            });
+                        }
+                    }
+                }
             }
             self.enter(
                 Step {
@@ -1047,10 +1326,28 @@ impl Flood<'_> {
                     depth: depth + 1,
                     chain: chain_on,
                 },
-                record_windows,
+                pass,
                 trace,
             );
         }
+    }
+}
+
+/// A group's portal refs; a start past the table (a portal-less group's) reads none.
+fn refs_of<'a>(model: &'a WmoModel, nav: &WmoGroupNav) -> &'a [benilla_assets::WmoPortalRef] {
+    let start = nav.ref_start as usize;
+    let end = (start + nav.ref_count as usize).min(model.portal_refs.len());
+    model.portal_refs.get(start..end).unwrap_or(&[])
+}
+
+/// The eye's distance from a portal's plane on a ref's side of it, negative from behind.
+fn side_of(info: &WmoPortalInfo, side: i16, eye: [f32; 3]) -> f32 {
+    let d =
+        info.plane[0] * eye[0] + info.plane[1] * eye[1] + info.plane[2] * eye[2] + info.plane[3];
+    if side < 0 {
+        -d
+    } else {
+        d
     }
 }
 
@@ -1082,7 +1379,9 @@ fn compute_pvs_traced<T: FloodTrace>(
 }
 
 /// The portal flood with a [`FloodTrace`] tap on every decision: the walk from `seeds`, the
-/// viewer's own groups, then the walks from the exterior groups `exterior` lets in.
+/// viewer's own groups, then the walks from the exterior groups `exterior` lets in, with no
+/// occlusion volumes.
+#[cfg(test)]
 fn flood_from<T: FloodTrace>(
     model: &WmoModel,
     eye_local: [f32; 3],
@@ -1092,141 +1391,210 @@ fn flood_from<T: FloodTrace>(
     world_from_local: &Affine3A,
     trace: &mut T,
 ) -> GroupPvs {
-    let nav = &model.group_nav;
-    let mut flood = Flood {
-        model,
-        eye_local,
-        clip_from_world,
-        world_from_local,
-        visible: vec![false; nav.len()],
-        interior_fog: vec![false; nav.len()],
-        windows: Vec::new(),
-        sort_views: Vec::new(),
-        portal_pushed: vec![false; model.portal_infos.len()],
-        views: Vec::new(),
-        roots: Vec::new(),
-        root: None,
-        iters: 0,
-    };
+    let mut flood = Flood::new(model, eye_local, clip_from_world, world_from_local);
+    flood.walk_viewer(seeds, trace);
+    flood.walk_outside(exterior, None, trace);
+    flood.finish()
+}
 
-    // Seed: the down-ray's set, each an independent full-screen root (the client appends both to
-    // the containing-group set and visits each).
-    trace.seed(seeds);
-    // The inside-leg flag: Pass 1 of the flood alone records windows, and the flood runs only with
-    // a containing map object, whose writer rejects an `0x8` group. An eye over a building's own
-    // `0x8` porch is the driver's outside leg: no worklist, no Pass 2.
-    let inside_leg = seeds
-        .in_group
-        .and_then(|gi| nav.get(gi))
-        .is_some_and(|n| n.flags & EXTERIOR == 0);
-    // The containing-group set, the seed group then the across group, is the set `0x795d40`
-    // builds, walked in order at `0x7ad261`-`0x7ad2b5`.
-    if let Some(c) = seeds.in_group {
-        for group in std::iter::once(c).chain(seeds.across) {
-            flood.enter(
-                Step {
-                    group,
-                    came: usize::MAX,
-                    rect: FULL_SCREEN,
-                    depth: 0,
-                    chain: true,
-                },
-                inside_leg,
-                trace,
-            );
+impl<'a> Flood<'a> {
+    fn new(
+        model: &'a WmoModel,
+        eye_local: [f32; 3],
+        clip_from_world: &'a Mat4,
+        world_from_local: &'a Affine3A,
+    ) -> Self {
+        let groups = model.group_nav.len();
+        Self {
+            model,
+            eye_local,
+            clip_from_world,
+            world_from_local,
+            visible: vec![false; groups],
+            interior_fog: vec![false; groups],
+            windows: Vec::new(),
+            sort_views: Vec::new(),
+            portals: vec![PortalState::default(); model.portal_infos.len()],
+            volumes: None,
+            exterior_views: Vec::new(),
+            doorways: Vec::new(),
+            pending: Vec::new(),
+            views: Vec::new(),
+            roots: Vec::new(),
+            root: None,
+            iters: 0,
         }
     }
-    // The outside leg: every EXTERIOR group, no interior fog; its roots flood in ascending group
-    // order, and the frame's walk takes those its exterior-group cull keeps ([`RoomView::root`]).
-    if let ExteriorRoots::Rect(rect) = exterior {
-        for (gi, g) in nav.iter().enumerate() {
-            if g.flags & EXTERIOR != 0 {
-                flood.root = Some(gi as u16);
-                flood.enter(
+
+    /// The walk from the viewer's own groups, the down-ray's set, each an independent full-screen
+    /// root (the client appends both to the containing-group set and visits each).
+    fn walk_viewer<T: FloodTrace>(&mut self, seeds: DownRaySeeds, trace: &mut T) {
+        trace.seed(seeds);
+        // The inside-leg flag: Pass 1 of the flood alone records windows, and the flood runs only
+        // with a containing map object, whose writer rejects an `0x8` group. An eye over a
+        // building's own `0x8` porch is the driver's outside leg: no worklist, no Pass 2.
+        let inside_leg = seeds
+            .in_group
+            .and_then(|gi| self.model.group_nav.get(gi))
+            .is_some_and(|n| n.flags & EXTERIOR == 0);
+        let pass = if inside_leg {
+            Pass::Interior
+        } else {
+            Pass::Exterior
+        };
+        // The containing-group set, the seed group then the across group, is the set `0x795d40`
+        // builds, walked in order at `0x7ad261`-`0x7ad2b5`.
+        if let Some(c) = seeds.in_group {
+            for group in std::iter::once(c).chain(seeds.across) {
+                self.enter(
                     Step {
-                        group: gi,
+                        group,
                         came: usize::MAX,
-                        rect,
+                        rect: FULL_SCREEN,
                         depth: 0,
-                        chain: false,
+                        chain: true,
                     },
-                    false,
+                    pass,
                     trace,
                 );
             }
         }
     }
 
-    // Pass 2, the deferred-window replay: skipped with an empty worklist, so a sealed room draws no
-    // exterior shell. Per window, each `0x8` group inside a frustum clipped to that window is
-    // flooded from, not merely marked, the walk carrying the window's rect on. The sub-frustum is
-    // `crate::exterior_cull::window_frustum`.
-    if flood.windows.len() > WORKLIST_CAP {
-        trace.worklist_over_cap(flood.windows.len());
-    }
-    // The worklist is fixed once Pass 1 ends, so it is replayed by value.
-    let worklist = std::mem::take(&mut flood.windows);
-    let replayed = if exterior == ExteriorRoots::Windows {
-        &worklist[..]
-    } else {
-        &[]
-    };
-    for (wi, rect) in replayed.iter().enumerate() {
-        let frustum = crate::exterior_cull::window_frustum(*rect, clip_from_world);
-        // Every group is a candidate against every window: the reference has no already-drawn
-        // skip, and skipping a visible group would also skip the walk through it.
+    /// The walks from the exterior groups `exterior` lets in, against the frame's occlusion
+    /// volumes, then the callback groups.
+    fn walk_outside<T: FloodTrace>(
+        &mut self,
+        exterior: ExteriorRoots,
+        volumes: Option<&'a OcclusionVolumes>,
+        trace: &mut T,
+    ) {
+        self.volumes = volumes;
+        let model = self.model;
+        let nav = &model.group_nav;
+        // The outside leg: every EXTERIOR group, no interior fog; its roots flood in ascending
+        // group order, and the frame's walk takes those its exterior-group cull keeps
+        // ([`RoomView::root`]).
+        if let ExteriorRoots::Rect(rect) = exterior {
+            for (gi, g) in nav.iter().enumerate() {
+                if g.flags & EXTERIOR != 0 {
+                    self.enter_exterior(gi, rect, trace);
+                }
+            }
+        }
+
+        // Pass 2, the deferred-window replay: skipped with an empty worklist, so a sealed room
+        // draws no exterior shell. Per window, each `0x8` group inside a frustum clipped to that
+        // window is flooded from, not merely marked, the walk carrying the window's rect on. The
+        // sub-frustum is `crate::exterior_cull::window_frustum`.
+        if self.windows.len() > WORKLIST_CAP {
+            trace.worklist_over_cap(self.windows.len());
+        }
+        // The worklist is fixed once Pass 1 ends, so it is replayed by value.
+        let worklist = std::mem::take(&mut self.windows);
+        let replayed = if exterior == ExteriorRoots::Windows {
+            &worklist[..]
+        } else {
+            &[]
+        };
+        for (wi, rect) in replayed.iter().enumerate() {
+            let frustum = crate::exterior_cull::window_frustum(*rect, self.clip_from_world);
+            // Every group is a candidate against every window: the reference has no already-drawn
+            // skip, and skipping a visible group would also skip the walk through it.
+            for (gi, g) in nav.iter().enumerate() {
+                // `¬0x10000 ∧ 0x8`: a callback-pass group is Pass 3's alone.
+                if g.flags & (EXTERIOR | CALLBACK_PASS) != EXTERIOR {
+                    continue;
+                }
+                let admitted =
+                    frustum.intersects_obb(&group_aabb(g), self.world_from_local, true, true);
+                trace.pass2(gi, g.flags, wi, admitted);
+                if admitted {
+                    self.enter_exterior(gi, *rect, trace);
+                }
+            }
+        }
+        self.windows = worklist;
+
+        // Pass 3, the callback pass: each `0x10000` group against the full camera frustum, and the
+        // `jbe` fall-through, so it runs with an empty worklist too and a callback group draws even
+        // from a sealed room (the flood's per-group callback without the recursion). Both legs run
+        // it: the camera-outside seed forks on the same bit. Every arm frustum-tests the MOGI AABB
+        // first.
+        let base = Frustum::from_clip_from_world(self.clip_from_world);
         for (gi, g) in nav.iter().enumerate() {
-            // `¬0x10000 ∧ 0x8`: a callback-pass group is Pass 3's alone.
-            if g.flags & (EXTERIOR | CALLBACK_PASS) != EXTERIOR {
+            if self.visible[gi] || g.flags & CALLBACK_PASS == 0 {
                 continue;
             }
-            let admitted = frustum.intersects_obb(&group_aabb(g), world_from_local, true, true);
-            trace.pass2(gi, g.flags, wi, admitted);
+            let aabb = group_aabb(g);
+            let admitted = base.intersects_obb(&aabb, self.world_from_local, true, true);
+            trace.pass3(gi, g.flags, admitted);
+            self.visible[gi] |= admitted;
             if admitted {
-                flood.root = Some(gi as u16);
-                flood.enter(
-                    Step {
-                        group: gi,
-                        came: usize::MAX,
-                        rect: *rect,
-                        depth: 0,
-                        chain: false,
-                    },
-                    false,
-                    trace,
-                );
+                self.views.push((gi as u16, FULL_SCREEN));
+                self.roots.push(Some(gi as u16));
             }
         }
     }
-    flood.windows = worklist;
 
-    // Pass 3, the callback pass: each `0x10000` group against the full camera frustum, and the
-    // `jbe` fall-through, so it runs with an empty worklist too and a callback group draws even
-    // from a sealed room (the flood's per-group callback without the recursion). Both legs run it:
-    // the camera-outside seed forks on the same bit. Every arm frustum-tests the MOGI AABB first.
-    let base = Frustum::from_clip_from_world(clip_from_world);
-    for (gi, g) in nav.iter().enumerate() {
-        if flood.visible[gi] || g.flags & CALLBACK_PASS == 0 {
-            continue;
-        }
-        let aabb = group_aabb(g);
-        let admitted = base.intersects_obb(&aabb, world_from_local, true, true);
-        trace.pass3(gi, g.flags, admitted);
-        flood.visible[gi] |= admitted;
-        if admitted {
-            flood.views.push((gi as u16, FULL_SCREEN));
-            flood.roots.push(Some(gi as u16));
+    fn finish(self) -> GroupPvs {
+        GroupPvs {
+            visible: self.visible,
+            interior_fog: self.interior_fog,
+            windows: self.windows,
+            views: self.views,
+            roots: self.roots,
+            doorways: self.doorways,
+            iters: self.iters,
         }
     }
-    GroupPvs {
-        visible: flood.visible,
-        interior_fog: flood.interior_fog,
-        windows: flood.windows,
-        sort_views: flood.sort_views,
-        views: flood.views,
-        roots: flood.roots,
-        iters: flood.iters,
+}
+
+/// The sort-table cull's portal view over the viewer's walk's exterior portal views; none leaves
+/// the depth negative, so the render clears the sort table (`0x79aa42`, `0x79aa67`). `cam_vec` and
+/// `cam_plane_d` are the camera's plane in WoW world axes.
+fn sort_portal_view(
+    model: &WmoModel,
+    world_from_local: &Affine3A,
+    sort_views: &[(u16, Rect)],
+    cam_vec: Vec3,
+    cam_plane_d: f32,
+) -> SortPortalView {
+    let mut view = SortPortalView {
+        inside: true,
+        view_depth: -1.0,
+        rect: [0.0, 0.0, 0.0, 0.0],
+    };
+    if sort_views.is_empty() {
+        return view;
     }
+    let mut depth = 0.0f32;
+    let mut rect = [f32::MAX, f32::MAX, -f32::MAX, -f32::MAX];
+    for &(portal, window) in sort_views {
+        let [x0, y0, x1, y1] = view_of(window);
+        rect = [
+            rect[0].min(x0),
+            rect[1].min(y0),
+            rect[2].max(x1),
+            rect[3].max(y1),
+        ];
+        let verts = model
+            .portal_infos
+            .get(portal as usize)
+            .and_then(|info| portal_poly(&model.portal_vertices, info));
+        for v in verts.unwrap_or(&[]) {
+            let w = Vec3::from(bevy_to_wow(
+                world_from_local.transform_point3(wow_to_bevy(*v)),
+            ));
+            let d = cam_vec.dot(w) + cam_plane_d;
+            if d > depth {
+                depth = d;
+            }
+        }
+    }
+    view.view_depth = depth;
+    view.rect = rect;
+    view
 }
 
 /// A group's MOGI bounding box as a Bevy-space [`Aabb`] in the placement's local frame, the bound
@@ -1274,57 +1642,13 @@ fn portal_screen_rect(
 ) -> Option<Rect> {
     let verts = portal_poly(&model.portal_vertices, info)?;
     // WoW model vertex → world → clip, the path the rendered geometry takes.
-    // Stack buffer for the common case (portals are 4-gons; 4 planes add at most 4 vertices).
-    const STACK_CAP: usize = 24;
     if verts.len() <= 16 {
-        let mut buf_a = [Vec4::ZERO; STACK_CAP];
-        let mut buf_b = [Vec4::ZERO; STACK_CAP];
-        let mut len = verts.len();
-        for (i, v) in verts.iter().enumerate() {
+        let mut clip = [Vec4::ZERO; 16];
+        for (dst, v) in clip.iter_mut().zip(verts) {
             let world = world_from_local.transform_point3(wow_to_bevy(*v));
-            buf_a[i] = *clip_from_world * world.extend(1.0);
+            *dst = *clip_from_world * world.extend(1.0);
         }
-        const PLANES: [fn(&Vec4) -> f32; 4] =
-            [|v| v.w + v.x, |v| v.w - v.x, |v| v.w + v.y, |v| v.w - v.y];
-        let (mut src, mut dst) = (&mut buf_a, &mut buf_b);
-        for f in PLANES {
-            let mut out_len = 0usize;
-            for i in 0..len {
-                let a = src[i];
-                let b = src[(i + 1) % len];
-                let (fa, fb) = (f(&a), f(&b));
-                if fa >= 0.0 && out_len < STACK_CAP {
-                    dst[out_len] = a;
-                    out_len += 1;
-                }
-                if (fa >= 0.0) != (fb >= 0.0) && out_len < STACK_CAP {
-                    let t = fa / (fa - fb);
-                    dst[out_len] = a + (b - a) * t;
-                    out_len += 1;
-                }
-            }
-            len = out_len;
-            if len < 3 {
-                return None;
-            }
-            std::mem::swap(&mut src, &mut dst);
-        }
-        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
-        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for c in &src[..len] {
-            let w = if c.w.abs() < W_CLAMP_BAND {
-                W_CLAMP_SUB
-            } else {
-                c.w
-            };
-            let inv = 1.0 / w;
-            let (x, y) = (c.x * inv, c.y * inv);
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_y = min_y.min(y);
-            max_y = max_y.max(y);
-        }
-        return Some([min_x, min_y, max_x, max_y]);
+        return ScreenPoly::clipped(&clip[..verts.len()]).map(|poly| poly.bounds());
     }
     let clip: Vec<Vec4> = verts
         .iter()
@@ -1350,6 +1674,84 @@ fn portal_screen_rect(
         max_y = max_y.max(y);
     }
     Some([min_x, min_y, max_x, max_y])
+}
+
+/// A portal polygon clipped to the screen, in NDC: a stack buffer, since the four planes add at
+/// most four vertices to a portal's own.
+struct ScreenPoly {
+    verts: [[f32; 2]; Self::CAP],
+    len: usize,
+}
+
+impl ScreenPoly {
+    const CAP: usize = 24;
+
+    /// A clip-space polygon of at most 16 vertices clipped as [`clip_side_planes`] clips it, then
+    /// divided; `None` under 3 vertices.
+    fn clipped(clip: &[Vec4]) -> Option<Self> {
+        let mut buf_a = [Vec4::ZERO; Self::CAP];
+        let mut buf_b = [Vec4::ZERO; Self::CAP];
+        let mut len = clip.len().min(16);
+        buf_a[..len].copy_from_slice(&clip[..len]);
+        const PLANES: [fn(&Vec4) -> f32; 4] =
+            [|v| v.w + v.x, |v| v.w - v.x, |v| v.w + v.y, |v| v.w - v.y];
+        let (mut src, mut dst) = (&mut buf_a, &mut buf_b);
+        for f in PLANES {
+            let mut out_len = 0usize;
+            for i in 0..len {
+                let a = src[i];
+                let b = src[(i + 1) % len];
+                let (fa, fb) = (f(&a), f(&b));
+                if fa >= 0.0 && out_len < Self::CAP {
+                    dst[out_len] = a;
+                    out_len += 1;
+                }
+                if (fa >= 0.0) != (fb >= 0.0) && out_len < Self::CAP {
+                    let t = fa / (fa - fb);
+                    dst[out_len] = a + (b - a) * t;
+                    out_len += 1;
+                }
+            }
+            len = out_len;
+            if len < 3 {
+                return None;
+            }
+            std::mem::swap(&mut src, &mut dst);
+        }
+        let mut verts = [[0.0; 2]; Self::CAP];
+        for (dst, c) in verts.iter_mut().zip(&src[..len]) {
+            let w = if c.w.abs() < W_CLAMP_BAND {
+                W_CLAMP_SUB
+            } else {
+                c.w
+            };
+            let inv = 1.0 / w;
+            *dst = [c.x * inv, c.y * inv];
+        }
+        Some(Self { verts, len })
+    }
+
+    fn verts(&self) -> &[[f32; 2]] {
+        &self.verts[..self.len]
+    }
+
+    fn bounds(&self) -> Rect {
+        let mut rect = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for &[x, y] in self.verts() {
+            rect = [
+                rect[0].min(x),
+                rect[1].min(y),
+                rect[2].max(x),
+                rect[3].max(y),
+            ];
+        }
+        rect
+    }
 }
 
 /// Sutherland–Hodgman clip of a clip-space polygon against the four side planes (`x ≥ −w`, `x ≤ w`,
@@ -2583,6 +2985,8 @@ mod tests {
         world.init_resource::<CameraInteriorClaim>();
         world.init_resource::<ExteriorWindows>();
         world.init_resource::<SortPortalView>();
+        world.init_resource::<ScenePortalViews>();
+        world.init_resource::<OcclusionQueries>();
         world.init_resource::<Messages<AssetEvent<WmoModel>>>();
         let handle = world
             .resource_mut::<Assets<WmoModel>>()
@@ -2859,6 +3263,16 @@ mod tests {
     /// Runs the frame's flood (`compute_wmo_pvs`) over `model` at the origin from the camera at
     /// `eye` looking along WoW +X, returning the published sort-portal view (`0xadf58c`).
     fn sort_portal_of(model: WmoModel, eye: [f32; 3]) -> SortPortalView {
+        *walked(model, eye, &[]).0.resource::<SortPortalView>()
+    }
+
+    /// The world after the frame's flood over `model` at the origin from the camera at `eye` looking
+    /// along WoW +X, under the occlusion volumes `table`, and the placement.
+    fn walked(
+        model: WmoModel,
+        eye: [f32; 3],
+        table: &'static [crate::occlusion::VolumeDef],
+    ) -> (World, Entity) {
         use bevy::camera::PerspectiveProjection;
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
@@ -2870,6 +3284,11 @@ mod tests {
         world.init_resource::<CameraInteriorClaim>();
         world.init_resource::<ExteriorWindows>();
         world.init_resource::<SortPortalView>();
+        world.init_resource::<ScenePortalViews>();
+        world.init_resource::<OcclusionQueries>();
+        world
+            .resource_mut::<OcclusionQueries>()
+            .set_tables(table, &[]);
         world.init_resource::<Messages<AssetEvent<WmoModel>>>();
         let groups = model.group_nav.len();
         let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
@@ -2887,20 +3306,199 @@ mod tests {
             GlobalTransform::from(camera),
             Projection::Perspective(projection),
         ));
-        world.spawn(WmoPortalInstance {
-            handle,
-            world_from_local: Affine3A::IDENTITY,
-            name_set: 0,
-            visible: vec![true; groups],
-            interior_fog: vec![false; groups],
-            liquid_visited: vec![false; groups],
-            views: Vec::new(),
-            flooded: vec![None; groups],
-        });
+        let placed = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true; groups],
+                interior_fog: vec![false; groups],
+                liquid_visited: vec![false; groups],
+                views: Vec::new(),
+                flooded: vec![None; groups],
+            })
+            .id();
         world
             .run_system_once(compute_wmo_pvs)
             .expect("the flood runs");
-        *world.resource::<SortPortalView>()
+        (world, placed)
+    }
+
+    /// An exterior shell (g0) at x 0 to 5 with a doorway in its x = 0 face onto a room (g1), whose
+    /// own doorway at x = 4 leads to a second room (g2), and `more` refs of the shell's after it.
+    fn shell_model(room_flags: u32, more: &[WmoPortalRef]) -> WmoModel {
+        let nav = |flags: u32, lo: f32, hi: f32, ref_start: u16, ref_count: u16| WmoGroupNav {
+            flags,
+            bbox_min: [lo, -4.0, 0.0],
+            bbox_max: [hi, 4.0, 4.0],
+            ref_start,
+            ref_count,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        };
+        let door = |x: f32| [[x, -1.0, 0.0], [x, 1.0, 0.0], [x, 1.0, 2.0], [x, -1.0, 2.0]];
+        let info = |start_vertex: u16, d: f32| WmoPortalInfo {
+            start_vertex,
+            count: 4,
+            plane: [1.0, 0.0, 0.0, d],
+        };
+        let onto = |portal: u16, group: u16| WmoPortalRef {
+            portal,
+            group,
+            side: -1,
+        };
+        let mut portal_refs = vec![onto(0, 1)];
+        portal_refs.extend_from_slice(more);
+        portal_refs.push(onto(1, 2));
+        let shell_refs = 1 + more.len() as u16;
+        WmoModel {
+            portal_vertices: [door(0.0), door(4.0)].concat(),
+            portal_infos: vec![info(0, 0.0), info(4, -4.0)],
+            portal_refs,
+            group_nav: vec![
+                nav(EXTERIOR, 0.0, 5.0, 0, shell_refs),
+                nav(room_flags, 0.0, 4.0, shell_refs, 1),
+                nav(0x2000, 4.0, 8.0, 0, 0),
+            ],
+            group_collision_tris: vec![Vec::new(); 3],
+            ..portal_model()
+        }
+    }
+
+    /// A doorway an exterior group looks in through is recorded with its own clipped polygon
+    /// (`0x7a9200` at `0x7ac416`, `0x795d20` at `0x7ac650`), the doorway behind it is not, and
+    /// outdoors the sky is drawn.
+    #[test]
+    fn a_doorway_seen_from_outside_records_its_view() {
+        let (world, placed) = walked(shell_model(0x2000, &[]), [-3.0, 0.0, 1.0], &[]);
+        let doorways = &world.get::<ExteriorDoorways>(placed).unwrap().0;
+        assert_eq!(doorways.len(), 1, "the shell's own doorway: {doorways:?}");
+        assert_eq!(doorways[0].root, 0);
+        // 2 yd wide and tall, 3.01 yd ahead of a square 90 degree view.
+        let edge = 1.0 / (3.0 + VIEW_OFFSET);
+        assert_eq!(doorways[0].verts.len(), 4);
+        for [x, y] in &doorways[0].verts {
+            assert!((x.abs() - edge).abs() < 1e-4 && (y.abs() - edge).abs() < 1e-4);
+        }
+        assert_eq!(
+            *world.resource::<ScenePortalViews>(),
+            ScenePortalViews::default(),
+            "outdoors: the whole screen, and no exterior view"
+        );
+    }
+
+    /// A ref of the exterior group facing away covers the whole screen (`0x7ac261`-`0x7ac291`), so
+    /// none of the walk's doorways is pushed; nor is one onto an outdoor-lit group (`0x140`).
+    #[test]
+    fn a_covered_or_outdoor_lit_doorway_records_no_view() {
+        let away = WmoPortalRef {
+            portal: 1,
+            group: 2,
+            side: 1,
+        };
+        for model in [shell_model(0x2000, &[away]), shell_model(EXTERIOR_LIT, &[])] {
+            let (world, placed) = walked(model, [-3.0, 0.0, 1.0], &[]);
+            assert!(
+                world.get::<WmoPortalInstance>(placed).unwrap().visible[1],
+                "the room is entered all the same"
+            );
+            assert!(world.get::<ExteriorDoorways>(placed).unwrap().0.is_empty());
+        }
+    }
+
+    /// The vertices of a wall across the view at x = -1, on either side of the sight line or before
+    /// the doorway.
+    const BEFORE: &[crate::occlusion::VolumeDef] = &[crate::occlusion::VolumeDef {
+        map_id: 0,
+        flags: 1,
+        verts: &[
+            [-1.0, -3.0, -2.0],
+            [-1.0, 3.0, -2.0],
+            [-1.0, 3.0, 5.0],
+            [-1.0, -3.0, 5.0],
+        ],
+    }];
+    const BESIDE: &[crate::occlusion::VolumeDef] = &[crate::occlusion::VolumeDef {
+        map_id: 0,
+        flags: 1,
+        verts: &[
+            [-1.0, 0.0, -2.0],
+            [-1.0, 3.0, -2.0],
+            [-1.0, 3.0, 5.0],
+            [-1.0, 0.0, 5.0],
+        ],
+    }];
+
+    /// From outside, a doorway an occlusion volume hides is not walked through (`0x7ccfa0` at
+    /// `0x7a86b2`), and records no view; one the volume only half covers is, as with no volume.
+    #[test]
+    fn a_doorway_behind_an_occlusion_volume_is_not_entered() {
+        for (table, entered) in [(&[][..], true), (BESIDE, true), (BEFORE, false)] {
+            let (world, placed) = walked(shell_model(0x2000, &[]), [-3.0, 0.0, 1.0], table);
+            let inst = world.get::<WmoPortalInstance>(placed).unwrap();
+            assert_eq!(inst.visible, [true, entered, entered]);
+            let doorways = &world.get::<ExteriorDoorways>(placed).unwrap().0;
+            assert_eq!(doorways.len(), usize::from(entered));
+        }
+    }
+
+    /// The viewer's own walk runs with the volumes cleared (`0x7cd910`), ahead of their build in the
+    /// sort-table cull it narrows: a volume across its room hides none of its doorways.
+    #[test]
+    fn the_viewers_own_walk_asks_no_occlusion_volume() {
+        let eye = [-3.0, 0.0, 1.0];
+        let free = walked(two_windows_model(false), eye, &[]);
+        let behind = walked(two_windows_model(false), eye, BEFORE);
+        let seen = |(world, placed): &(World, Entity)| {
+            let views = world.resource::<ScenePortalViews>().clone();
+            let visible = &world.get::<WmoPortalInstance>(*placed).unwrap().visible;
+            (views, visible[1])
+        };
+        assert_eq!(seen(&free), seen(&behind));
+        assert!(seen(&free).1);
+    }
+
+    /// Indoors each doorway onto the open (`0x50148`) opens an exterior view of its whole polygon
+    /// (`0x795d00` at `0x7a9058`), the world rect their union (`0x790ab0`); a room with none
+    /// has no world rect, so the scene draws no sky (`0x79ac3f`-`0x79ac4c`).
+    #[test]
+    fn a_room_draws_the_sky_only_with_an_outdoor_doorway_in_view() {
+        let eye = [-3.0, 0.0, 1.0];
+        let (world, _) = walked(two_windows_model(false), eye, &[]);
+        let views = world.resource::<ScenePortalViews>();
+        assert!(views.sky());
+        assert_eq!(views.exterior.len(), 2, "the two outdoor doorways");
+        // The upper doorway at x = 0 spans y 0 to 2, WoW's left half of the screen.
+        let edge = 1.0 / (3.0 + VIEW_OFFSET);
+        let world_rect = views.world.unwrap();
+        assert!((world_rect[1] - (1.0 - edge) * 0.5).abs() < 1e-4);
+        assert!((world_rect[3] - (1.0 + edge) * 0.5).abs() < 1e-4);
+        for view in &views.exterior {
+            assert!(world_rect[0] <= view[0] && world_rect[2] >= view[2]);
+        }
+
+        let mut sealed = two_windows_model(false);
+        for group in [2, 3] {
+            sealed.group_nav[group].flags = 0x2000;
+        }
+        let (world, _) = walked(sealed, eye, &[]);
+        assert!(!world.resource::<ScenePortalViews>().sky());
+
+        // An outdoor-lit group opens the sky but not the sort table's cull (`0x7a9069`).
+        let mut lit = two_windows_model(false);
+        for group in [2, 3] {
+            lit.group_nav[group].flags = EXTERIOR_LIT;
+        }
+        let (world, _) = walked(lit, eye, &[]);
+        assert!(world.resource::<ScenePortalViews>().sky());
+        assert!(!world.resource::<SortPortalView>().cull_runs());
+
+        // A room open to the sky itself sees all of it (`0x795d40`).
+        let mut open = two_windows_model(false);
+        open.group_nav[0].flags = EXTERIOR_LIT;
+        let (world, _) = walked(open, eye, &[]);
+        assert_eq!(world.resource::<ScenePortalViews>().world, Some(FULL_VIEW));
     }
 
     /// The viewer's locate over several placements (`0x7d59b0`): the nearest crossing takes the

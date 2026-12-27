@@ -227,25 +227,30 @@ fn follow_camera(
 }
 
 /// Hide the dome for the debug toggle, under a full-weight skybox (a zone, WMO or ghost sky model
-/// replaces the gradient) and while submerged: the reference's submerged test skips the sky render
-/// whole. The skybox gate is its weight: below 0.99, or for a sky that combines (the auroras), the
-/// dome still draws under it ([`crate::skybox::SkyboxWeight`]).
+/// replaces the gradient), while submerged and in a room with no exterior portal view: the
+/// reference skips the sky render whole for either (`0x79ac3f`-`0x79acbc`). The skybox gate is its
+/// weight: below 0.99, or for a sky that combines (the auroras), the dome still draws under it
+/// ([`crate::skybox::SkyboxWeight`]).
 fn apply_sky_visibility(
     debug: Res<DebugState>,
     skybox: Res<crate::skybox::SkyboxWeight>,
     underwater: Res<crate::liquid::Underwater>,
+    portals: Res<crate::wmo_portal::ScenePortalViews>,
     // The dome alone, never a sun, moon or star sprite, whose gates run beside it.
     mut dome: Query<&mut Visibility, (With<Sky>, crate::sun::NotCelestial)>,
 ) {
     let Ok(mut vis) = dome.single_mut() else {
         return;
     };
-    let want =
-        if debug.lighting.disable_sky_dome || skybox.replaces_celestial() || underwater.0.any() {
-            Visibility::Hidden
-        } else {
-            Visibility::Visible
-        };
+    let want = if debug.lighting.disable_sky_dome
+        || skybox.replaces_celestial()
+        || underwater.0.any()
+        || !portals.sky()
+    {
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    };
     if *vis != want {
         *vis = want;
     }

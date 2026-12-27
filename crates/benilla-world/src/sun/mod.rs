@@ -98,19 +98,20 @@ impl Plugin for SunPlugin {
 /// render gates stars, sun disc, white moon, moon02, gradient and cloud dome on one boolean: the
 /// reference sets it, a skybox slot whose weight exceeds 0.99 clears it, and the sky render then
 /// skips all six; through the 4 s crossfade they draw under the skybox. A submerged eye skips the
-/// sky render whole, or the discs would draw black under the murk. The glares draw on their own
-/// path, which neither gate reaches, and fade by the sky weight and underwater themselves
-/// (`sun::follow`); the gradient and cloud domes
-/// ([`crate::sky`], [`crate::clouds`]) gate themselves.
+/// sky render whole, or the discs would draw black under the murk, and so does a room with no
+/// exterior portal view (`0x79ac3f`). The glares draw on their own path, which none of these gates
+/// reaches, and fade by the sky weight and underwater themselves (`sun::follow`); the gradient and
+/// cloud domes ([`crate::sky`], [`crate::clouds`]) gate themselves.
 #[allow(clippy::type_complexity)]
 fn apply_celestial_visibility(
     skybox: Res<crate::skybox::SkyboxWeight>,
     underwater: Res<crate::liquid::Underwater>,
+    portals: Res<crate::wmo_portal::ScenePortalViews>,
     mut suns: Query<(&SunSprite, &mut Visibility), Without<MoonSprite>>,
     mut moons: Query<(&MoonSprite, &mut Visibility), Without<SunSprite>>,
     mut stars: Query<&mut Visibility, (With<StarDome>, Without<SunSprite>, Without<MoonSprite>)>,
 ) {
-    let suppressed = skybox.replaces_celestial() || underwater.0.any();
+    let suppressed = skybox.replaces_celestial() || underwater.0.any() || !portals.sky();
     // Lifting the gate restores the spawn default, `Inherited`, never `Visible`.
     let want = |in_sky_pass: bool| {
         if in_sky_pass && suppressed {
