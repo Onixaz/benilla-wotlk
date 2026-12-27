@@ -29,7 +29,7 @@ use crate::query_cache::QueryCache;
 /// | `0x8` | [`DO_NOT_PLAY_WOUND_ANIM`] |
 /// | `0x10` | [`NO_FACTION_TOOLTIP`], its getter inverted |
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
-/// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
+/// | `0x40` | SPELL_ATTACKABLE / [`NO_HARMFUL_BODY_COLOUR`] |
 /// | `0x80` | INTERACT_WHILE_DEAD |
 /// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
@@ -51,6 +51,10 @@ pub(crate) mod type_flags {
     /// model animating.
     #[cfg(test)]
     pub(crate) const MORE_AUDIBLE: u32 = 0x20;
+
+    /// `0x40`: a harmful spell's kit neither tints (proc 1, `0x72668c`) nor flashes (proc 13,
+    /// `0x72671d`) the unit's body.
+    pub(crate) const NO_HARMFUL_BODY_COLOUR: u32 = 0x40;
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;

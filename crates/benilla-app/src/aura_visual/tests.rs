@@ -2012,3 +2012,249 @@ fn appear_gate_rejects_12340_instant_flags() {
     };
     assert!(!appear_ramps(Some(&plain), Some(&passenger), |_, _| false,));
 }
+
+// ── Harmful colour on a creature with type flag 0x40 ─────────────────────────────────────────────
+
+/// Frostbolt rank 1: `Targets` 0x80 classes it harmful (`0x7fe1b0`); its state kit 3531 tints
+/// `0x3C3CFF`.
+const FROSTBOLT: u32 = 116;
+/// A helpful spell: `Targets` 0x100.
+const HELPFUL: u32 = 1243;
+/// A template with type flag `0x40` (Patchwerk's PTR DPS test, `0x4c`) and one without.
+const SHIELDED_ENTRY: u32 = 33663;
+const PLAIN_ENTRY: u32 = 69;
+const UNQUERIED_ENTRY: u32 = 4242;
+
+fn colour_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .add_message::<AuraProc>()
+        .add_message::<crate::creature_anim::KitEffectClear>()
+        .add_message::<crate::creature_anim::UnitEffectClear>()
+        .add_message::<BodyProcPlay>()
+        .add_systems(
+            Update,
+            (drain_aura_procs, play_body_procs, tick_body_procs).chain(),
+        );
+    let mut names = crate::names::NameCache::default();
+    let record = |type_flags: u32| crate::names::CreatureRecord {
+        name: "unit".into(),
+        type_flags,
+        ..Default::default()
+    };
+    names.insert_creature(SHIELDED_ENTRY, Some(record(0x4c)));
+    names.insert_creature(PLAIN_ENTRY, Some(record(0x4 | 0x8 | 0x80)));
+    app.insert_resource(names);
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([
+            (
+                FROSTBOLT,
+                benilla_formats::SpellDisplay {
+                    targets: 0x80,
+                    ..Default::default()
+                },
+            ),
+            (
+                HELPFUL,
+                benilla_formats::SpellDisplay {
+                    targets: 0x100,
+                    ..Default::default()
+                },
+            ),
+        ])),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    app
+}
+
+fn spawn_with_entry(app: &mut App, kind: EntityKind, entry: u32) -> Entity {
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    app.world_mut()
+        .spawn((
+            crate::net::NetEntity {
+                kind,
+                display_id: None,
+                scale: 1.0,
+            },
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                OBJECT_FIELD_ENTRY,
+                entry,
+            )])),
+        ))
+        .id()
+}
+
+fn begin(app: &mut App, entity: Entity, spell_id: u32, nodes: Vec<AuraNode>) {
+    app.world_mut().write_message(AuraProc::Begin {
+        entity,
+        spell_id,
+        nodes,
+        kit_id: 3531,
+        body_only: false,
+    });
+    app.update();
+}
+
+const BLUE: [u8; 3] = [0x3c, 0x3c, 0xff];
+
+fn head_tint(app: &App, entity: Entity) -> Option<[u8; 3]> {
+    app.world()
+        .get::<AuraNodes>(entity)
+        .and_then(AuraNodes::head_tint)
+}
+
+/// A harmful spell's tint passes a creature with type flag `0x40` by, while the kit's other nodes
+/// still install (`0x72668c`-`0x7266a8` jumps to the next proc).
+#[test]
+fn a_harmful_tint_passes_a_creature_with_type_flag_0x40_by() {
+    let mut app = colour_app();
+    let shielded = spawn_with_entry(&mut app, EntityKind::Unit, SHIELDED_ENTRY);
+    begin(
+        &mut app,
+        shielded,
+        FROSTBOLT,
+        vec![AuraNode::Tint(BLUE), AuraNode::Alpha(0.5, 0.0)],
+    );
+    let n = app
+        .world()
+        .get::<AuraNodes>(shielded)
+        .expect("the alpha node still builds a set");
+    assert_eq!(
+        n.head_tint(),
+        None,
+        "no harmful tint on the flagged creature"
+    );
+    assert_eq!(n.alpha.len(), 1, "the kit's alpha installs");
+
+    let mut app = colour_app();
+    let shielded = spawn_with_entry(&mut app, EntityKind::Unit, SHIELDED_ENTRY);
+    begin(&mut app, shielded, FROSTBOLT, vec![AuraNode::Tint(BLUE)]);
+    assert!(
+        app.world().get::<AuraNodes>(shielded).is_none(),
+        "a kit whose only node is skipped builds no node set"
+    );
+}
+
+/// Every other case is tinted: a creature without the flag, a helpful spell on a flagged one, a
+/// player (no creature record, `0x72db11`) and a creature whose query has not answered.
+#[test]
+fn every_other_case_takes_the_tint() {
+    let cases = [
+        (EntityKind::Unit, PLAIN_ENTRY, FROSTBOLT, "no flag 0x40"),
+        (EntityKind::Unit, SHIELDED_ENTRY, HELPFUL, "a helpful spell"),
+        (EntityKind::Player, SHIELDED_ENTRY, FROSTBOLT, "a player"),
+        (
+            EntityKind::Unit,
+            UNQUERIED_ENTRY,
+            FROSTBOLT,
+            "no record yet",
+        ),
+    ];
+    for (kind, entry, spell, what) in cases {
+        let mut app = colour_app();
+        let unit = spawn_with_entry(&mut app, kind, entry);
+        let rgb = if spell == HELPFUL { [1, 2, 3] } else { BLUE };
+        begin(&mut app, unit, spell, vec![AuraNode::Tint(rgb)]);
+        assert_eq!(head_tint(&app, unit), Some(rgb), "{what}");
+    }
+}
+
+/// The skip comes before the release of the spell's older tint (`0x7266b4`): a tint installed
+/// before the record arrived stays when the kit plays again.
+#[test]
+fn a_skipped_tint_keeps_the_spells_older_tint() {
+    let mut app = colour_app();
+    let unit = spawn_with_entry(&mut app, EntityKind::Unit, UNQUERIED_ENTRY);
+    begin(&mut app, unit, FROSTBOLT, vec![AuraNode::Tint(BLUE)]);
+    assert_eq!(head_tint(&app, unit), Some(BLUE), "no record yet: tinted");
+    app.world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            UNQUERIED_ENTRY,
+            Some(crate::names::CreatureRecord {
+                type_flags: 0x40,
+                ..Default::default()
+            }),
+        );
+    begin(
+        &mut app,
+        unit,
+        FROSTBOLT,
+        vec![AuraNode::Tint([9, 9, 9]), AuraNode::Alpha(0.5, 0.0)],
+    );
+    assert_eq!(
+        head_tint(&app, unit),
+        Some(BLUE),
+        "the replay's tint installs nothing and releases nothing"
+    );
+}
+
+/// Only the tint case releases the spell's tint (`0x7266b4`; the other caller of `0x7178e0` is the
+/// reap, `0x73ebaa`): a kit of the same spell without a tint keeps it.
+#[test]
+fn a_kit_without_a_tint_keeps_the_spells_tint() {
+    let mut app = colour_app();
+    let unit = spawn_with_entry(&mut app, EntityKind::Unit, PLAIN_ENTRY);
+    begin(&mut app, unit, FROSTBOLT, vec![AuraNode::Tint(BLUE)]);
+    begin(&mut app, unit, FROSTBOLT, vec![AuraNode::Alpha(0.5, 0.0)]);
+    assert_eq!(head_tint(&app, unit), Some(BLUE));
+    begin(&mut app, unit, FROSTBOLT, vec![AuraNode::Tint([1, 2, 3])]);
+    let n = app.world().get::<AuraNodes>(unit).unwrap();
+    assert_eq!(
+        n.tint.iter().map(|&(_, c)| c).collect::<Vec<_>>(),
+        vec![[1, 2, 3]],
+        "a tint node replaces the spell's own"
+    );
+}
+
+/// Each tint node releases the spell's tint right before it links (`0x7266b4`, per proc), so of two
+/// tints in one kit only the second stays; another spell's tint is untouched.
+#[test]
+fn of_two_tints_in_one_kit_the_second_stays() {
+    let mut app = colour_app();
+    let unit = spawn_with_entry(&mut app, EntityKind::Unit, PLAIN_ENTRY);
+    begin(&mut app, unit, HELPFUL, vec![AuraNode::Tint([7, 7, 7])]);
+    begin(
+        &mut app,
+        unit,
+        FROSTBOLT,
+        vec![AuraNode::Tint(BLUE), AuraNode::Tint([1, 2, 3])],
+    );
+    let n = app.world().get::<AuraNodes>(unit).unwrap();
+    assert_eq!(
+        n.tint.clone(),
+        vec![(FROSTBOLT, [1, 2, 3]), (HELPFUL, [7, 7, 7])],
+        "the second tint replaced the first, and the other spell's stays"
+    );
+}
+
+/// The flash makes the same test (`0x72671d`-`0x726739`).
+#[test]
+fn a_harmful_flash_passes_a_creature_with_type_flag_0x40_by() {
+    let flash = |app: &mut App, unit, spell_id| {
+        app.world_mut().write_message(BodyProcPlay {
+            entity: unit,
+            spell_id,
+            proc: CharProc {
+                ty: 13,
+                params: [15_479_296.0, 0.5, 6.0, 0.0],
+            },
+        });
+        app.update();
+    };
+    let mut app = colour_app();
+    let shielded = spawn_with_entry(&mut app, EntityKind::Unit, SHIELDED_ENTRY);
+    flash(&mut app, shielded, FROSTBOLT);
+    assert_eq!(head_tint(&app, shielded), None, "skipped");
+    let cases = [
+        (EntityKind::Unit, PLAIN_ENTRY, FROSTBOLT, "no flag 0x40"),
+        (EntityKind::Unit, SHIELDED_ENTRY, HELPFUL, "a helpful spell"),
+        (EntityKind::Player, SHIELDED_ENTRY, FROSTBOLT, "a player"),
+    ];
+    for (kind, entry, spell, what) in cases {
+        let mut app = colour_app();
+        let unit = spawn_with_entry(&mut app, kind, entry);
+        flash(&mut app, unit, spell);
+        assert_eq!(head_tint(&app, unit), Some([0xec, 0x32, 0x00]), "{what}");
+    }
+}
