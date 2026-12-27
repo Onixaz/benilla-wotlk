@@ -1272,6 +1272,11 @@ fn apply_one(
                 let out = pet_press(&mut appliers.p6(), ui, |p, s| p.order(packed, s));
                 cast_as_pet(&mut appliers.p3(), out);
             }
+            ScriptCall::PetAttack { unit, exact } => {
+                let guid = appliers.p0().pet_attack_guid(&unit, exact, script);
+                let out = pet_press(&mut appliers.p6(), ui, |p, s| p.attack_at(guid, s));
+                cast_as_pet(&mut appliers.p3(), out);
+            }
             // A fixture's record of a verb run with no host lent, which no applier takes.
             #[allow(unreachable_patterns)] // the player build has none of them
             _ => {}

@@ -105,6 +105,13 @@ impl WorldRect {
         self.part.size() * self.window()
     }
 
+    /// Its width over its height, which the reference leaves on the camera as the frame's size
+    /// changes (`0x607c90` at `0x4f5b66`); `None` for an empty rect, which has none.
+    pub fn aspect(&self) -> Option<f32> {
+        let size = self.lens_size();
+        (size != Vec2::ZERO).then(|| size.x / size.y)
+    }
+
     /// The size the lens takes its aspect from (`0x607cfe`-`0x607d17`): [`Self::size`], and none
     /// for an empty rect, whose aspect is no number and which draws nothing.
     pub(super) fn lens_size(&self) -> Vec2 {

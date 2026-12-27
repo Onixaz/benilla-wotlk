@@ -18,6 +18,7 @@ use benilla_world::model_fade::{
     floor_self_fade, self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade,
     SELF_FADE_WINDOW,
 };
+use benilla_world::view::NEAR_CLIP;
 
 /// The reference's up-edge click predicate: a click is a release within 200 ms, or within 800 ms
 /// under 2.25° of yaw and 2.0° of pitch travel (ms from `GetTickCount`). The travel gates only the
@@ -693,8 +694,8 @@ impl VehicleChase {
 
 /// `0x606f90`'s vehicle fade: the cosine ramp from gone to whole over the
 /// camera's distance to the model past the near plane.
-pub(crate) fn vehicle_fade_alpha(fade: &VehicleFade, eye: Vec3, nearclip: f32) -> f32 {
-    let near = eye.distance(fade.at) - nearclip;
+pub(crate) fn vehicle_fade_alpha(fade: &VehicleFade, eye: Vec3, near_clip: f32) -> f32 {
+    let near = eye.distance(fade.at) - near_clip;
     if near >= fade.whole {
         return 1.0;
     }
@@ -1964,15 +1965,11 @@ pub(super) fn seat_camera(
     );
 
     // Fade by the realized camera-to-pivot distance from the seated eye, not the bobbed one, and
-    // the live `nearclip`: the fade finishes where the near plane starts cutting. The floor hides
+    // the near plane: the fade finishes where that starts cutting. The floor hides
     // the near-invisible last stretch (a deviation, `model_fade::SELF_FADE_FLOOR`).
     rig.self_fade_alpha = floor_self_fade(match rig.vehicle_fade {
-        Some(fade) => vehicle_fade_alpha(&fade, seated, dynamics.nearclip),
-        None => self_model_fade_alpha(
-            (seated - pivot).length(),
-            dynamics.nearclip,
-            SELF_FADE_WINDOW,
-        ),
+        Some(fade) => vehicle_fade_alpha(&fade, seated, NEAR_CLIP),
+        None => self_model_fade_alpha((seated - pivot).length(), NEAR_CLIP, SELF_FADE_WINDOW),
     });
 }
 
@@ -2405,7 +2402,6 @@ mod tests {
                                 keeps_view,
                                 ..default()
                             },
-                            nearclip: 0.1,
                             water: None,
                         },
                     );
@@ -2614,7 +2610,6 @@ mod tests {
                             smooth_style: FollowStyle::Never,
                             tracking_style: FollowStyle::Never,
                             subject,
-                            nearclip: 0.1,
                             water: (feet.y < 0.0).then_some((0.0, body)),
                         },
                     );
