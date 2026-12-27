@@ -114,10 +114,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // The fade accessors, as on the scrolling class; XML's `displayDuration` is `TimeVisible`.
+    // SetFading's flag is the boolean argument (`0x815500`, an absent one on, `0x9738b0`).
     m.set(
         "SetFading",
-        lua.create_function(|lua, (this, on): (Table, Value)| {
-            let on = !matches!(on, Value::Nil | Value::Boolean(false));
+        lua.create_function(|lua, (this, args): (Table, mlua::MultiValue)| {
+            let on = crate::script::binding_abi::bool_or_default(args.front(), true);
             with_mf(lua, &this, |mf| mf.fading_enabled = on)
         })?,
     )?;

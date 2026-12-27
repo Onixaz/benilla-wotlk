@@ -12,6 +12,7 @@
 
 use mlua::{Lua, Table, Value};
 
+use super::binding_abi::bool_or_default;
 use super::event;
 use super::object::{frame_handle_of, publish_global};
 use super::region::region_wrapper;
@@ -597,21 +598,6 @@ fn color_num(v: Option<&Value>) -> Option<f32> {
     }
 }
 
-/// A wrap flag: nil, false, 0 and the strings "0", "off" and "disabled" are false, anything else
-/// true. The reference reads it with its boolean coercion (`binding_abi::bool_or_default`), where
-/// "false", "no" and 0.5 are false too.
-fn bool_arg(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Nil) | Some(Value::Boolean(false)) => false,
-        Some(Value::Integer(i)) => *i != 0,
-        Some(Value::Number(n)) => *n != 0.0,
-        Some(Value::String(s)) => !s.to_str().ok().is_some_and(|s| {
-            s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("disabled")
-        }),
-        _ => true,
-    }
-}
-
 /// An `AddLine`-family colour, gated on the r-slot alone (`lua_isnumber`), else
 /// [`DEFAULT_TEXT_GOLD`]; past the gate a non-number g or b reads 0, and alpha is always opaque.
 fn parse_line_color(r: Option<&Value>, g: Option<&Value>, b: Option<&Value>) -> [f32; 4] {
@@ -626,12 +612,12 @@ fn parse_line_color(r: Option<&Value>, g: Option<&Value>, b: Option<&Value>) -> 
     }
 }
 
-/// An `AddLine` tail, positional `r, g, b, wrap`; the wrap flag is read whatever the colour gate
-/// decides.
+/// An `AddLine` tail, positional `r, g, b, wrap`; the wrap flag, the boolean argument (`0x815500`,
+/// an absent one off, `0x6203bf`), is read whatever the colour gate decides.
 fn parse_line_tail(args: &[Value]) -> ([f32; 4], bool) {
     (
         parse_line_color(args.first(), args.get(1), args.get(2)),
-        bool_arg(args.get(3)),
+        bool_or_default(args.get(3), false),
     )
 }
 

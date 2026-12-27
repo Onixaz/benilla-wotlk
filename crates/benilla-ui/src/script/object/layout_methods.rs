@@ -411,11 +411,11 @@ pub(crate) fn eff_scale(model: &Model, h: FrameHandle) -> f32 {
 /// `GetWidth`/`GetHeight`: the resolved span in the frame's own units (screen ÷ effective scale),
 /// else the size it was given, where 0 means derived, as in the reference. `GetWidth`/`GetHeight`
 /// (`0x49d3b0`/`0x49d550`): the set size when it is nonzero, read with no resolve, even where
-/// anchors stretch the frame past it; only a zero size, unless `ignoreRect` (Lua truthiness),
-/// resolves and answers from the rect.
+/// anchors stretch the frame past it; only a zero size, unless `ignoreRect` (the boolean argument,
+/// `0x815500`, an absent one off, `0x49d402`/`0x49d5a2`), resolves and answers from the rect.
 fn size_get(lua: &Lua, this: &Table, ignore_rect: &Value, width: bool) -> mlua::Result<f32> {
     let h = frame_handle_of(lua, this)?;
-    let ignore = !matches!(ignore_rect, Value::Nil | Value::Boolean(false));
+    let ignore = crate::script::binding_abi::bool_or_default(Some(ignore_rect), false);
     Ok(frame_size(lua, h, width, ignore))
 }
 

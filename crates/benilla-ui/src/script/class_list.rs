@@ -53,7 +53,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: FillLocalizedClassList(classTable[, isFemale])",
                 ));
             };
-            let female = !matches!(female, Value::Nil | Value::Boolean(false));
+            // The boolean argument (`0x815500`, an absent one off, `0x60a53f`).
+            let female = super::binding_abi::bool_or_default(Some(&female), false);
             let rows = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data")

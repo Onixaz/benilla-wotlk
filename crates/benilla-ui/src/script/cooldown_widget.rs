@@ -3,8 +3,9 @@
 //! [`CooldownState`](crate::widget::CooldownState)'s. Stock `Cooldown.xml` declares
 //! `CooldownFrameTemplate` as one, and `CooldownFrame_SetTimer` drives it with `SetCooldown`.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
+use super::binding_abi::bool_or_default;
 use super::object::frame_handle_of;
 use super::{event, Model};
 use crate::widget::{CooldownState, CooldownStep, FrameHandle, KindState};
@@ -63,12 +64,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // SetReverse(flag) (`0x5ec9a0`) and SetDrawEdge(flag) (`0x5eca30`) store `lua_toboolean`; the
-    // getters answer the stored flag as a boolean (`0x84e4d0`).
+    // SetReverse(flag) (`0x5ec9a0`) and SetDrawEdge(flag) (`0x5eca30`) store the boolean argument
+    // (`0x815500`, an absent one on); the getters answer it as a boolean (`0x84e4d0`).
     m.set(
         "SetReverse",
-        lua.create_function(|lua, (this, on): (Table, Value)| {
-            with_cooldown(lua, &this, |c| c.reverse = truthy(&on))
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
+            let on = bool_or_default(args.front(), true);
+            with_cooldown(lua, &this, |c| c.reverse = on)
         })?,
     )?;
     m.set(
@@ -77,8 +79,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "SetDrawEdge",
-        lua.create_function(|lua, (this, on): (Table, Value)| {
-            with_cooldown(lua, &this, |c| c.draw_edge = truthy(&on))
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
+            let on = bool_or_default(args.front(), true);
+            with_cooldown(lua, &this, |c| c.draw_edge = on)
         })?,
     )?;
     m.set(
@@ -88,10 +91,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.set_named_registry_value(REG_COOLDOWN_METHODS, m)?;
     Ok(())
-}
-
-fn truthy(v: &Value) -> bool {
-    !matches!(v, Value::Nil | Value::Boolean(false))
 }
 
 /// The Cooldown widget's layer update, in the cooldown's walk slot after the base update: the clock
