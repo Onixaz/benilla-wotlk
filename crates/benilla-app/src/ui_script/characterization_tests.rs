@@ -16825,15 +16825,28 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
     };
     rig.packets(vec![player_create(OTHER), name_answer(OTHER, "Othar")], 3);
     let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let world = rig.app.world_mut();
+    let vehicle = crate::vehicle::Vehicle {
+        id: 36,
+        raw_facing: 0.0,
+    };
+    let cart = world.spawn((crate::net::Guid(CART), vehicle)).id();
+    let mut index = world.resource_mut::<crate::net::GuidIndex>();
+    index.0.insert(CART, cart);
     let death = |rig: &mut Rig, flags2: u32, allow_move: bool| {
-        rig.app
-            .world_mut()
-            .entity_mut(other)
-            .insert(crate::vehicle::Passenger {
+        rig.app.world_mut().entity_mut(other).insert((
+            crate::vehicle::Passenger {
                 vehicle: CART,
                 seat: 0,
                 state: crate::vehicle::SEATED,
-            });
+            },
+            crate::transport::TransportRider {
+                transport_guid: CART,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat: 0,
+            },
+        ));
         let died = SessionEvent::ObjectValues {
             guid: OTHER,
             fields: ObjectFields::from_pairs(&[
@@ -16859,6 +16872,26 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
         vec![
             "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
             "PLAYER_CONTROL_GAINED",
+        ]
+    );
+    // Dead in the seat, it logs as it leaves it (`0x748cf2` -> `0x7561ed`).
+    let died = SessionEvent::ObjectValues {
+        guid: OTHER,
+        fields: ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_FLAGS_2, 0),
+            (FIELD_UNIT_HEALTH, 0),
+        ]),
+    };
+    let seen = rig.packets(vec![died], 1);
+    assert!(log_pin(&seen, &[], &[]).is_empty(), "{seen:?}");
+    let mut body = rig.app.world_mut().entity_mut(other);
+    body.remove::<crate::transport::TransportRider>();
+    let seen = rig.packets(vec![control(false)], 2);
+    assert_eq!(
+        log_pin(&seen, &["PLAYER_CONTROL_LOST"], &[]),
+        vec![
+            "PLAYER_CONTROL_LOST",
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
         ]
     );
 }

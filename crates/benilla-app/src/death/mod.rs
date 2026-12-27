@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfGuid, SelfPlayer};
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 
@@ -374,6 +374,28 @@ pub(crate) struct DeathCx<'a> {
 /// the `UNIT_DIED` log and our dead-or-alive refresh, only under `UNIT_FIELD_FLAGS_2 & 0x20000`.
 pub(crate) fn runs_death_anim(seated: bool, flags2: u32) -> bool {
     !seated || flags2 & 0x2_0000 != 0
+}
+
+/// A unit left its vehicle's seat dead: the cry its death put off ([`crate::sound`]).
+#[derive(Message, Clone, Copy)]
+pub(crate) struct LeftSeatDead(pub(crate) Entity);
+
+/// The death anim a seat put off, run as the unit leaves it dead (`0x748cf2` -> `0x7561e0`): its log
+/// (`0x7561ed`), its cry (`0x756220`) and our own dead-or-alive refresh (`0x756238`).
+pub(crate) fn left_seat_dead(world: &mut World, unit: Entity, guid: u64) {
+    if world.contains_resource::<crate::combat_log::CombatLog>() {
+        crate::combat_log::unit_dead(world, guid);
+    }
+    if let Some(mut cries) = world.get_resource_mut::<Messages<LeftSeatDead>>() {
+        cries.write(LeftSeatDead(unit));
+    }
+    let me = world
+        .get_resource::<SelfGuid>()
+        .is_some_and(|g| g.0 == Some(guid));
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>().filter(|_| me) {
+        refresh_active_player(0, &mut ui);
+    }
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// Our own descriptor's death fields, as their mirror handlers take them once the whole update has
@@ -1339,7 +1361,8 @@ pub(crate) struct DeathPlugin;
 impl Plugin for DeathPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<DeathNet>()
+        app.add_message::<LeftSeatDead>()
+            .init_resource::<DeathNet>()
             .init_resource::<DeathGlobals>()
             .init_resource::<ActivePlayerInit>()
             .init_resource::<ReleasePoi>()

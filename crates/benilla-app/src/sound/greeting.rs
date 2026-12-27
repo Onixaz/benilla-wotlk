@@ -2,7 +2,7 @@
 //!
 //! Both read `CreatureDisplayInfo.field[11]` NPCSoundID → `NPCSounds {hello +0x4, goodbye +0x8,
 //! pissed +0xc}` → a `SoundEntries` kit, played 3D at the NPC, and both respect the unit's channel
-//! latch `[unit+0xb1c]`: a unit refuses a new line while its last one sounds
+//! latch `[unit+0x8f4]`: a unit refuses a new line while its last one sounds
 //! ([`kit::source_playing`]).
 //!
 //! ## The select greeting (left-click)
@@ -146,7 +146,7 @@ fn play_line(
         PlayExtras {
             variant,
             source: Some(npc),
-            // The one play that takes `[unit+0xb1c]`; the unit's other sounds do not.
+            // The one play that takes `[unit+0x8f4]`; the unit's other sounds do not.
             latch: Latch::Greeting,
             ..default()
         },
@@ -266,15 +266,15 @@ fn play_window_greetings(
     }
 }
 
-/// A despawning unit stops its greeting, and a DynamicObject's loop fades out (`0x704940`), whether
-/// the object is destroyed or out of range.
+/// An object that is gone, destroyed or out of range, lets go of its sounds
+/// ([`kit::release_source`]), a DynamicObject's loop over its own fade (`0x704940`).
 pub(super) fn stop_on_despawn(
     mut removed: RemovedComponents<NetEntity>,
     mut out: NonSendMut<SoundOutput>,
 ) {
     for entity in removed.read() {
         kit::release_area_loops(&mut out, entity);
-        kit::stop_source(&mut out, entity);
+        kit::release_source(&mut out, entity);
     }
 }
 
@@ -337,7 +337,54 @@ mod tests {
         assert!(npc_sound_silenced(Some(&alive), Some(&feigning)));
     }
 
-    /// The end of a DynamicObject leaves its loop to fade out; any other sound of a gone entity stops.
+    /// A gone unit's bark and voice ring out (`0x734ed1`-`0x734ee7`), its greeting fades over 2 s
+    /// (`0x735630`) and its body loop over 0.5 s (`0x746340`), all off its hands.
+    #[test]
+    fn a_gone_units_sounds_end_their_own_way() {
+        use super::super::test_rig::{kit as row, Rig};
+        use kit::Latch;
+        let mut rig = Rig::with([1, 2, 3, 4].map(|id| row(id, 50.0)), []);
+        let net = NetEntity {
+            kind: EntityKind::Unit,
+            display_id: None,
+            scale: 1.0,
+        };
+        let unit = rig.world.spawn((net, Transform::default())).id();
+        for (id, latch, force_loop) in [
+            (1, Latch::Voice(4), false),
+            (2, Latch::EmoteVoice, false),
+            (3, Latch::Greeting, false),
+            (4, Latch::None, true),
+        ] {
+            let extras = PlayExtras {
+                source: Some(unit),
+                latch,
+                force_loop,
+                ..default()
+            };
+            assert!(rig.play(id, Some(Vec3::X), extras));
+        }
+        rig.world.despawn(unit);
+        rig.world.run_system_cached(stop_on_despawn).unwrap();
+        rig.frame(0.25);
+        let out = rig.out();
+        let fades: Vec<_> = out
+            .channels
+            .iter()
+            .map(|c| (c.kit, c.source(), c.fade.map(|f| f.level())))
+            .collect();
+        assert_eq!(
+            fades,
+            [
+                (1, None, None),
+                (2, None, None),
+                (3, None, Some(0.875)),
+                (4, None, Some(0.5)),
+            ]
+        );
+    }
+
+    /// The end of a DynamicObject leaves its loop to its own fade, any other loop to a handle's.
     #[test]
     fn a_gone_areas_loop_outlives_it() {
         use crate::creature_anim::LoopHold;
@@ -367,6 +414,17 @@ mod tests {
         world.run_system_once(stop_on_despawn).unwrap();
         let out = world.non_send_resource::<SoundOutput>();
         let left: Vec<_> = out.channels.iter().map(|c| (c.kit, c.source())).collect();
-        assert_eq!(left, [(7, None)]);
+        assert_eq!(left, [(7, None), (8, None)]);
+        let fades = out.channels.iter().map(|c| {
+            let mut fade = c.fade.unwrap();
+            fade.fade_in();
+            fade.step(9.0);
+            fade.fade_out();
+            fade.step(0.25);
+            fade.level()
+        });
+        let fades: Vec<_> = fades.collect();
+        assert!((fades[0] - 11.0 / 12.0).abs() < 1e-4, "3 s");
+        assert!((fades[1] - 0.5).abs() < 1e-4, "0.5 s");
     }
 }

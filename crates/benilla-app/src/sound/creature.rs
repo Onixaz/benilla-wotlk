@@ -94,7 +94,7 @@ pub(super) fn own_vocal(kind: EntityKind, is_you: bool, moved: bool) -> bool {
 /// 1. No voice row, no bark.
 /// 2. A server-pushed object sound live on the unit mutes it; a direct call, so unlike the class
 ///    route players are not exempt.
-/// 3. While `[unit+0xb20]` holds a live bark, a state at or below its own is dropped.
+/// 3. While `[unit+0x908]` holds a live bark, a state at or below its own is dropped.
 /// 4. `Sound_EnablePetSounds` off silences a pet's aggro, order and attack barks
 ///    (the AI-reaction handler `0x7474b0`, `UNIT_FIELD_PETNUMBER` nonzero); the death cry is not
 ///    gated.
@@ -173,64 +173,103 @@ type DyingUnit = (
     Has<ActiveMover>,
 );
 
-/// The death cry on a [`died`] edge, which also stops the unit's emote voice, and on a [`feigned`]
-/// one. A unit that streams in dead cries nothing: create edges are suppressed.
-fn death_vocals(
-    mut edges: MessageReader<FieldChanged>,
-    units: Query<DyingUnit>,
-    names: Option<Res<crate::names::NameCache>>,
-    attach: AttachPoints,
-    voices: Option<Res<CreatureVoices>>,
-    kits: Option<ResMut<SoundKits>>,
-    assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
-    listener: Res<AudioListener>,
-) {
-    let (Some(voices), Some(mut kits), Some(assets)) = (voices, kits, assets) else {
-        return;
-    };
-    let listener = listener.pos;
-    for e in edges.read() {
-        let died = died(e);
-        if died {
-            super::kit::stop_emote_voice(&mut out, e.entity);
-        } else if !feigned(e) {
-            continue;
+/// What makes a unit cry as the dying do.
+#[derive(Clone, Copy, PartialEq)]
+enum DeathCall {
+    /// Its death (`0x729220`), whose cry a seat puts off (`0x729299`).
+    Died,
+    /// Off its seat, dead (`0x748cf2`).
+    LeftSeat,
+    /// A feign's start (`0x73c630`), which asks the bark alone.
+    Feigned,
+}
+
+/// Plays the death cries.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct DeathCries<'w, 's> {
+    units: Query<'w, 's, DyingUnit>,
+    names: Option<Res<'w, crate::names::NameCache>>,
+    attach: AttachPoints<'w, 's>,
+    voices: Option<Res<'w, CreatureVoices>>,
+    kits: Option<ResMut<'w, SoundKits>>,
+    assets: Option<Res<'w, WorldAssets>>,
+    out: NonSendMut<'w, SoundOutput>,
+    config: Res<'w, SoundConfig>,
+    listener: Res<'w, AudioListener>,
+}
+
+impl DeathCries<'_, '_> {
+    fn call(&mut self, unit: Entity, call: DeathCall) {
+        let (Some(voices), Some(kits), Some(assets)) = (&self.voices, &mut self.kits, &self.assets)
+        else {
+            return;
+        };
+        if call == DeathCall::Died {
+            super::kit::stop_greeting(&mut self.out, unit); // `0x72937c`
+            super::kit::stop_emote_voice(&mut self.out, unit); // `0x729399`
         }
-        let Ok((net, transform, store, seat, moved)) = units.get(e.entity) else {
-            continue;
+        let Ok((net, transform, store, seat, moved)) = self.units.get(unit) else {
+            return;
         };
         if let Some(ObjectStore(fields)) = store {
             let seated = seat.is_some_and(|p| p.state == crate::vehicle::SEATED);
-            // A death's cry alone: not in a seat (`0x729299`) nor of a mute player (`0x75621a`).
-            let kept = crate::death::runs_death_anim(seated, fields.unit_flags2())
-                && !mute_player(net, fields);
-            let template = fields.object_entry().zip(names.as_deref());
+            let kept = call == DeathCall::Died
+                && !crate::death::runs_death_anim(seated, fields.unit_flags2());
+            let mute = call != DeathCall::Feigned && mute_player(net, fields);
+            let template = fields.object_entry().zip(self.names.as_deref());
             let refused = template
                 .and_then(|(entry, names)| names.creature_record(entry))
                 .is_some_and(|r| r.type_flags & NO_DEATH_CRY != 0); // `0x7474cf`
-            if died && !kept || refused {
-                continue;
+            if kept || mute || refused {
+                return;
             }
         }
         let Some(voice) = net.display_id.and_then(|d| voices.0.for_display(d)) else {
-            continue;
+            return;
         };
         play_bark(
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
-            listener,
-            e.entity,
-            attach.point(e.entity, VOICE_ATTACH, transform.translation), // `0x7475f3`
+            kits,
+            assets,
+            &mut self.out,
+            &self.config,
+            self.listener.pos,
+            unit,
+            self.attach.point(unit, VOICE_ATTACH, transform.translation), // `0x7475f3`
             voice,
             BARK_DEATH,
             false,
             moved,
             None,
         );
+    }
+
+    /// The death of a unit destroyed above 0 health (`0x4d767e`, `0x4d7682`).
+    pub(super) fn destroyed(&mut self, unit: Entity) {
+        let alive = self.units.get(unit).is_ok_and(|(_, _, store, ..)| {
+            store.is_some_and(|s| s.is_unit() && s.0.unit_health().unwrap_or(0) > 0)
+        });
+        if alive {
+            self.call(unit, DeathCall::Died);
+        }
+    }
+}
+
+/// The cries of the frame's [`died`] edges, seats left dead and [`feigned`] edges. A unit that
+/// streams in dead cries nothing: create edges are suppressed.
+fn death_vocals(
+    mut edges: MessageReader<FieldChanged>,
+    mut left: MessageReader<crate::death::LeftSeatDead>,
+    mut cries: DeathCries,
+) {
+    for e in edges.read() {
+        if died(e) {
+            cries.call(e.entity, DeathCall::Died);
+        } else if feigned(e) {
+            cries.call(e.entity, DeathCall::Feigned);
+        }
+    }
+    for &crate::death::LeftSeatDead(unit) in left.read() {
+        cries.call(unit, DeathCall::LeftSeat);
     }
 }
 
@@ -541,6 +580,8 @@ struct ArmedLoop {
     mount: u32,
     /// The last ask was refused beside a copy: the unit is silent until its next one (`0x746871`).
     refused: bool,
+    /// Its unit died in a seat, where the loop goes on (`0x729299`) until it leaves (`0x748cf2`).
+    seated_dead: bool,
 }
 
 /// The body loop (column 23), asked for at a unit's create, display rebuild, mount change, next life
@@ -553,6 +594,7 @@ fn creature_body_loops(
         &ObjectStore,
         &Transform,
         Option<&MountChild>,
+        Option<&crate::vehicle::Passenger>,
     )>,
     changed: Query<
         Entity,
@@ -611,7 +653,7 @@ fn creature_body_loops(
         .filter_map(|t| t.source.map(|s| (s, t.kit)))
         .collect();
     armed.retain(|&entity, _| units.contains(entity));
-    for (entity, net, store, transform, mount_child) in units.iter_many(due.iter()) {
+    for (entity, net, store, transform, mount_child, seat) in units.iter_many(due.iter()) {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
@@ -639,9 +681,24 @@ fn creature_body_loops(
                 voices.0.rebuilds(p.built, display)
             }
         });
+        let mount = mount.and_then(|m| m.display_id).unwrap_or(0);
+        // Only a new ask, a feign's too, ends the loop of a unit that died in its seat before that.
+        let flags2 = store.0.unit_flags2();
+        if let Some(p) = prev.filter(|p| !alive && !rebuilt && p.mount == mount) {
+            let seat = seat.map(|p| p.state);
+            let stays = if p.seated_dead {
+                seat.is_some_and(|s| s != 5)
+            } else {
+                seat == Some(crate::vehicle::SEATED) && !crate::death::runs_death_anim(true, flags2)
+            };
+            if stays && flags2 & FEIGNS_DEATH == 0 {
+                let seated_dead = true;
+                armed.insert(entity, ArmedLoop { seated_dead, ..p });
+                continue;
+            }
+        }
         let same = prev.is_some_and(|p| p.kit == desired);
         let sounding = prev.filter(|p| playing.contains(&(entity, p.kit)));
-        let mount = mount.and_then(|m| m.display_id).unwrap_or(0);
         // Stop a superseded loop: a rebuild, death, or a mount swap that changed the row.
         if let Some(prev) = sounding {
             if rebuilt || !same {
@@ -679,6 +736,7 @@ fn creature_body_loops(
                 built,
                 mount,
                 refused,
+                seated_dead: false,
             },
         );
         if !refused && !playing.contains(&(entity, desired)) {
@@ -948,7 +1006,7 @@ mod tests {
     /// Kit 478 `BearAggro`'s one variation, `mBearAggroA.wav`: 3.166 s at 22 050 Hz.
     const BEAR_AGGRO_S: f32 = 3.166;
 
-    /// Replays a burst through the `[unit+0xb20]` slot and returns the arrivals that sound; the
+    /// Replays a burst through the `[unit+0x908]` slot and returns the arrivals that sound; the
     /// slot frees when its sound ends.
     fn barks_that_sound(arrivals: &[f32], clip: f32) -> Vec<f32> {
         let bear = Entity::from_raw_u32(1).expect("valid entity id");
@@ -1413,6 +1471,7 @@ mod tests {
         world.insert_resource(CreatureVoices(voices));
         world.insert_resource(Time::<()>::default());
         world.init_resource::<Messages<FieldChanged>>();
+        world.init_resource::<Messages<crate::death::LeftSeatDead>>();
         world.init_resource::<Messages<AnimSoundEvent>>();
         world.init_resource::<Messages<crate::net::AiReactionMessage>>();
         world.init_resource::<Messages<crate::net::PetTalkMessage>>();
@@ -1824,6 +1883,119 @@ mod tests {
             run_vocals(&mut world);
             let got = opened(&world, 1374);
             assert_eq!(got, cries, "{kind:?} {flags:#x} {health}");
+        }
+    }
+
+    /// A gryphon of `health` with `pairs` beside it, a player by its mute flag, in seat state `seat`.
+    fn unit_with(world: &mut World, health: u32, pairs: &[(u16, u32)], seat: u8) -> Entity {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        let kind = if pairs.iter().any(|p| p.1 == 0x4000) {
+            EntityKind::Player
+        } else {
+            EntityKind::Unit
+        };
+        let unit = body(world, kind, GRYPHON);
+        let mut fields = vec![(HEALTH, health), (FIELD_OBJECT_TYPE, 0x9)];
+        fields.extend_from_slice(pairs);
+        let fields = benilla_protocol::ObjectFields::from_pairs(&fields)
+            .into_created(benilla_protocol::messages::ObjectType::Unit);
+        world.entity_mut(unit).insert(ObjectStore(fields));
+        if seat != 0 {
+            world.entity_mut(unit).insert(passenger(seat));
+        }
+        unit
+    }
+
+    fn passenger(state: u8) -> crate::vehicle::Passenger {
+        crate::vehicle::Passenger {
+            vehicle: 1,
+            seat: 0,
+            state,
+        }
+    }
+
+    /// Off its seat dead a unit cries (`0x748cf2`), even in its exit's motion, but for a mute player
+    /// (`0x75621a`).
+    #[test]
+    fn a_unit_off_its_seat_dead_cries() {
+        const FLAGS: u16 = benilla_protocol::field::FIELD_PLAYER_FLAGS;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (pairs, seat, cries) in [
+            (&[][..], 0, true),
+            (&[], 5, true),
+            (&[(FLAGS, 0x4000)], 0, false),
+        ] {
+            let mut world = vocal_world(&data);
+            let unit = unit_with(&mut world, 0, pairs, seat);
+            world.write_message(crate::death::LeftSeatDead(unit));
+            run_vocals(&mut world);
+            assert_eq!(opened(&world, 1376), cries, "{pairs:?}, state {seat}");
+        }
+    }
+
+    /// `SMSG_DESTROY_OBJECT`'s death byte kills a unit above 0 health (`0x4d767e`), which cries
+    /// unless a seat holds that back (`0x729299`).
+    #[test]
+    fn a_unit_destroyed_by_its_death_cries_before_it_goes() {
+        use bevy::ecs::system::RunSystemOnce;
+        const FLAGS_2: u16 = benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (health, pairs, seat, cries) in [
+            (9, &[][..], 0, true),
+            (0, &[], 0, false),
+            (9, &[], 3, false),
+            (9, &[(FLAGS_2, 0x2_0000)], 3, true),
+        ] {
+            let mut world = vocal_world(&data);
+            let unit = unit_with(&mut world, health, pairs, seat);
+            let mut index = crate::net::GuidIndex::default();
+            index.0.insert(7, unit);
+            world.insert_resource(index);
+            let ev = benilla_protocol::SessionEvent::DestroyedOnDeath(7);
+            world
+                .run_system_once_with(crate::sound::net::on_destroyed_on_death, ev)
+                .unwrap();
+            let case = (health, pairs, seat);
+            assert_eq!(opened(&world, 1376), cries, "{case:?}");
+        }
+    }
+
+    /// A unit that dies in its seat keeps its body loop (`0x729299`) until it leaves it (`0x756227`),
+    /// or its seat lets the death run, or it feigns (`0x73c627`).
+    #[test]
+    fn a_seated_deaths_body_loop_goes_on_until_it_leaves() {
+        const FLAGS_2: u16 = benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+        let data = benilla_formats::wow_data_or_skip!();
+        let dead = |flags2| {
+            let pairs = [(HEALTH, 0), (FLAGS_2, flags2)];
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
+        };
+        for (seat, flags2, stays) in [
+            (3, 0, true),
+            (3, 0x2_0000, false),
+            (3, FEIGNS_DEATH, false),
+            (2, 0, false),
+        ] {
+            let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, 69);
+            world.entity_mut(unit).insert(passenger(seat));
+            schedule.run(&mut world);
+            world.entity_mut(unit).insert(dead(flags2));
+            let mut live = || after_run(&mut world, &mut schedule, kit).0;
+            assert_eq!([live(), live()], [stays; 2], "state {seat}, {flags2:#x}");
+        }
+        for left in [Some(5), None] {
+            let (mut world, mut schedule, unit, kit, _device) = looping_unit(&data, 69);
+            world.entity_mut(unit).insert(passenger(3));
+            world.entity_mut(unit).insert(dead(0));
+            schedule.run(&mut world);
+            // Its exit's pre-delay is no leaving yet (`0x748ce9`-`0x748cf0`).
+            world.entity_mut(unit).insert(passenger(4));
+            assert!(after_run(&mut world, &mut schedule, kit).0, "{left:?}");
+            match left {
+                Some(state) => world.entity_mut(unit).insert(passenger(state)),
+                None => world.entity_mut(unit).remove::<crate::vehicle::Passenger>(),
+            };
+            assert!(!after_run(&mut world, &mut schedule, kit).0, "{left:?}");
         }
     }
 }

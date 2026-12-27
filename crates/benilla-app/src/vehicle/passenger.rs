@@ -761,6 +761,14 @@ fn set_state(
         record.vehicle,
         record.row
     );
+    // A dead unit's death anim, off its seat or on the ground, but once (`0x748cd6`-`0x748cf2`).
+    let dead = world
+        .get::<ObjectStore>(unit)
+        .is_some_and(|s| s.0.unit_health() == Some(0));
+    let was = world.get::<Passenger>(unit).map_or(0, |p| p.state);
+    if dead && was != 5 && matches!(state, 0 | 5) {
+        crate::death::left_seat_dead(world, unit, guid);
+    }
     let ride = world.get::<TransportRider>(unit).copied();
     let turned = world.get::<Transit>(unit).map(|t| t.facing);
     let transit = matches!(state, 1 | 2 | 4 | 5).then(|| {
@@ -1486,10 +1494,10 @@ mod tests {
                 .spawn((
                     Guid(guid),
                     ObjectStore(
-                        ObjectFields::from_pairs(&[(
-                            benilla_protocol::field::FIELD_OBJECT_TYPE,
-                            0x9,
-                        )])
+                        ObjectFields::from_pairs(&[
+                            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                        ])
                         .into_created(ObjectType::Unit),
                     ),
                     Transform::default(),
@@ -2060,5 +2068,57 @@ mod tests {
         assert_eq!(event_bits(1, 2), 0);
         assert_eq!(event_bits(4, 5), 0);
         assert_eq!(event_bits(0, 1), 1);
+    }
+
+    /// A unit that died seated runs its death anim's log, cry and our refresh as it leaves
+    /// (`0x748cd6`-`0x748cf2`): once, at its exit's motion or on the ground; the living none.
+    #[test]
+    fn a_dead_passenger_runs_its_death_as_it_leaves() {
+        use crate::death::LeftSeatDead;
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH};
+        for (health, animated, states) in [
+            (0, false, vec![0]),
+            (0, true, vec![5, 0]),
+            (9, true, vec![5, 0]),
+        ] {
+            let (mut w, me, _) = world();
+            w.init_resource::<Messages<LeftSeatDead>>();
+            w.init_resource::<crate::ui_script::live::UiEvents>();
+            if animated {
+                seat_row(&mut w, |s| {
+                    s.flags |= 0x8000;
+                    s.exit_speed = 2.0;
+                });
+            }
+            set_ride(&mut w, me, Some(rider(CART, 0)), true);
+            frame(&mut w);
+            assert_eq!(state(&w, me), SEATED);
+            let pairs = [(FIELD_OBJECT_TYPE, 0x9), (FIELD_UNIT_HEALTH, health)];
+            let fields = ObjectFields::from_pairs(&pairs).into_created(ObjectType::Unit);
+            w.entity_mut(me).insert(ObjectStore(fields));
+            heard(&mut w);
+            set_ride(&mut w, me, None, true);
+            let mut seen = vec![state(&w, me)];
+            let mut cries = vec![w.resource_mut::<Messages<LeftSeatDead>>().drain().count()];
+            let mut told = heard(&mut w);
+            for _ in 0..2 {
+                // No motion runs here to end the exit.
+                if let Some(mut exit) = w.get_mut::<Transit>(me) {
+                    exit.end_s = Some(1.0);
+                }
+                w.resource_mut::<Time<Real>>()
+                    .advance_by(std::time::Duration::from_secs(2));
+                frame(&mut w);
+                seen.push(state(&w, me));
+                cries.push(w.resource_mut::<Messages<LeftSeatDead>>().drain().count());
+                told.extend(heard(&mut w));
+            }
+            seen.dedup();
+            assert_eq!(seen, states, "{health} {animated}");
+            let once = usize::from(health == 0);
+            assert_eq!(cries, [once, 0, 0], "{health} {animated}");
+            let dead = told.iter().filter(|e| *e == "PLAYER_DEAD").count();
+            assert_eq!(dead, once, "{health} {animated}: {told:?}");
+        }
     }
 }

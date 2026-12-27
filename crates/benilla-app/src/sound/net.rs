@@ -1,5 +1,6 @@
 //! The sound layer's packet handlers: the three server audio triggers, each a
-//! [`ServerSoundMessage`] the zone mixer ([`super::zone`]) plays.
+//! [`ServerSoundMessage`] the zone mixer ([`super::zone`]) plays, and the cry of a unit destroyed
+//! by its death ([`super::creature`]).
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
@@ -11,7 +12,23 @@ pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::PlaySound, on_play)
         .net_handler(K::PlayMusic, on_play)
-        .net_handler(K::PlayObjectSound, on_play);
+        .net_handler(K::PlayObjectSound, on_play)
+        .net_handler(K::DestroyedOnDeath, on_destroyed_on_death);
+}
+
+/// `SMSG_DESTROY_OBJECT`'s death byte (`0x4d7661`): a unit still above 0 health dies, and cries,
+/// before it goes (`0x4d7682`).
+pub(super) fn on_destroyed_on_death(
+    In(ev): In<SessionEvent>,
+    index: Res<crate::net::GuidIndex>,
+    mut cries: super::creature::DeathCries,
+) {
+    let SessionEvent::DestroyedOnDeath(guid) = ev else {
+        return;
+    };
+    if let Some(&unit) = index.0.get(&guid) {
+        cries.destroyed(unit);
+    }
 }
 
 fn on_play(
