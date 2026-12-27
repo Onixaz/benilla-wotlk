@@ -7,7 +7,7 @@ use benilla_protocol::messages::ChatMessage;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use super::{Broadcast, ChatEvent, ChatEventKind, ChatLog};
+use super::{Broadcast, ChatEvent, ChatLog};
 use crate::net::{
     ClientCommand, GuidIndex, NetCommands, NetHandlerApp, SelfGuid, ServerSaidMessage,
 };
@@ -68,7 +68,7 @@ fn on_channel_list(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     if !display {
-        super::feed::add(world, channel_list(channel, &members).into());
+        super::feed::list_channel(world, channel, members);
         return;
     }
     debug!(
@@ -466,17 +466,6 @@ fn default_arm(
         return matches!(m.wire_type, w::WHISPER_INFORM | w::IGNORED | w::RESTRICTED);
     }
     true
-}
-
-/// The `/chatlist` roster (`SMSG_CHANNEL_LIST`). Members arrive as guids and are not resolved, so
-/// the line gives their count where the reference lists their names.
-fn channel_list(channel: String, members: &[(u64, u8)]) -> ChatEvent {
-    let mut ev = ChatEvent::text_only(
-        ChatEventKind::ChannelList,
-        format!("{} member(s)", members.len()),
-    );
-    ev.channel = channel;
-    ev
 }
 
 /// A whisper target is offline: message 241, `ERR_CHAT_PLAYER_NOT_FOUND_S`, with the server's
