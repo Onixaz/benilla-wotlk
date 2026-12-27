@@ -87,9 +87,9 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, the direct
-    // colour and the unit vector toward the light. Only this shader declares this tail; the other
-    // shaders bind the same buffer by its prefix.
+    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, its w 1 on a
+    // body outdoors; the direct colour; and the unit vector toward the light. Only this shader
+    // declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 24576>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
@@ -1106,9 +1106,18 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         // A TRANS batch, by a doorway, draws two passes: the lit one takes the outdoor maps, the
         // baked one the indoor map (`0x7a9613`, `0x7a9706`, `0x7acc73`, `0x7acddf`).
         let trans = is_wmo && m.tint.w > 1.5;
+        // A body out of its room keeps its probe while its ambient ramps back to the sky's, but the
+        // outdoor maps shade it at once: each draw marks a model by its node's class (`0x780d6a`),
+        // and only a marked one takes the indoor map (`0x81f2a5`).
+        var indoors = is_interior;
+#ifndef WOW_MERGED_SLOT
+        if (interior_prop) {
+            indoors = wow_light.prop_probes[3u * ((fade_tag >> 6u) & 0x1fffu)].w < 0.5;
+        }
+#endif
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
-            is_interior || trans,
+            indoors || trans,
             cascaded,
             cutoff,
         );
