@@ -45,7 +45,11 @@ impl Plugin for CombatLogPlugin {
             // the world at the camera (`0x7831a0` at `0x4faadf`).
             .add_systems(
                 Update,
-                log_missile_misses.in_set(crate::game_loop::WorldStep::Lists),
+                log_missile_misses
+                    .run_if(|misses: MessageReader<crate::entities::MissileMiss>| {
+                        !misses.is_empty()
+                    })
+                    .in_set(crate::game_loop::WorldStep::Lists),
             );
         app.net_handler(K::Connected, on_login)
             .net_handler(K::CombatLogBackdate, on_backdate)

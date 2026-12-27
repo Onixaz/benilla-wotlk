@@ -17,10 +17,6 @@ pub(crate) struct ScriptSelect<'w, 's> {
     /// ([`benilla_ui::script::parse_unit_token`]), so `TargetUnit("party1target")` and
     /// `CheckInteractDistance("party1target", …)` name the same unit.
     tokens: crate::ui_unit::UnitTokens<'w, 's>,
-    /// `TargetLastEnemy`'s memory, stamped by `scan::remember_last_enemy`.
-    last_enemy: Res<'w, scan::LastEnemy>,
-    /// `TargetLastFriend`'s memory, stamped by `scan::remember_last_friend`.
-    last_friend: Res<'w, scan::LastFriend>,
     /// `TargetDirection*`'s latch (`[0xbd07d8]`), optional for minimal test worlds.
     directional: Option<ResMut<'w, scan::DirectionalTarget>>,
     /// The player's four totem slots (`[0xbd0b00]`), for `TargetTotem` (`0x5262e0`).
@@ -115,15 +111,17 @@ impl ScriptSelect<'_, '_> {
             // Through the shared helper. Empty memory is a no-op, unlike `TargetLastTarget`, which
             // deselects.
             SelectionRequest::LastFriend => {
-                if let Some(guid) = self.last_friend.0 {
+                if let Some(guid) = self.commit.seam.last_friend.as_deref().and_then(|l| l.0) {
                     self.target_if_valid(guid, ui);
                 }
             }
             // A stale memory is a no-op, and the memory stays, as the reference never clears it.
-            SelectionRequest::LastEnemy => match self.last_enemy.0 {
-                Some(guid) => self.target_if_valid(guid, ui),
-                None => info!("TargetLastEnemy: nothing hostile has been targeted yet; no-op"),
-            },
+            SelectionRequest::LastEnemy => {
+                match self.commit.seam.last_enemy.as_deref().and_then(|l| l.0) {
+                    Some(guid) => self.target_if_valid(guid, ui),
+                    None => info!("TargetLastEnemy: nothing hostile has been targeted yet; no-op"),
+                }
+            }
         }
     }
 

@@ -536,15 +536,7 @@ impl Plugin for TargetPlugin {
                     // The TAB keys and ATTACKTARGET run their bodies' `TargetNearestEnemy` and
                     // `AttackTarget` as script calls.
                     flash::drive_flash,
-                    // The last-enemy stamp before the ring's death-clear, so a hostile that dies
-                    // selected is still remembered (the reference's `TargetLastEnemy` has no
-                    // liveness gate).
-                    (
-                        scan::remember_last_enemy,
-                        scan::remember_last_friend,
-                        ring::update_ring,
-                    )
-                        .chain(),
+                    ring::update_ring,
                 )
                     .chain()
                     .in_set(TargetUpdate),

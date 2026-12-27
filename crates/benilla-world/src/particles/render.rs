@@ -382,16 +382,19 @@ impl SpecializedRenderPipeline for EffectPipeline {
             shader_defs.push("EFFECT_LIT".into());
         }
         // `$WOW_PARTICLE_FLAT`: solid magenta, no fragment inputs.
-        if std::env::var_os("WOW_PARTICLE_FLAT").is_some() {
+        static PARTICLE_FLAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *PARTICLE_FLAT.get_or_init(|| std::env::var_os("WOW_PARTICLE_FLAT").is_some()) {
             shader_defs.push("WOW_PARTICLE_FLAT".into());
         }
         // `$WOW_PARTICLE_NODEPTH`: depth compare `Always`, to tell occluded from never drawn.
-        let depth_compare =
-            if key.no_depth_test || std::env::var_os("WOW_PARTICLE_NODEPTH").is_some() {
-                CompareFunction::Always
-            } else {
-                CompareFunction::GreaterEqual
-            };
+        static PARTICLE_NODEPTH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let depth_compare = if key.no_depth_test
+            || *PARTICLE_NODEPTH.get_or_init(|| std::env::var_os("WOW_PARTICLE_NODEPTH").is_some())
+        {
+            CompareFunction::Always
+        } else {
+            CompareFunction::GreaterEqual
+        };
         RenderPipelineDescriptor {
             label: Some("wow_effect_pipeline".into()),
             layout: if key.particles {

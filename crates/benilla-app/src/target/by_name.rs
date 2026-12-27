@@ -940,7 +940,7 @@ impl SelectCommit<'_, '_> {
             guid,
             None,
             me.is_some_and(|(_, _, engaged)| engaged),
-            self.setter.head(me.map(|(g, _, _)| g.0)),
+            self.setter.head(me.map(|(g, _, _)| g.0), None),
             false,
             sink,
         )
@@ -957,8 +957,9 @@ impl SelectCommit<'_, '_> {
         let me = self.me.single().ok();
         // The re-swing's gate is `StartAttack`'s on the new target: alive, then the attack check,
         // so a body is switched to and never swung at.
+        let target_store = self.stores.get(entity).ok();
         let attackable = scan::attack_target_valid(
-            self.stores.get(entity).ok(),
+            target_store,
             self.factions.as_deref(),
             &self.reputations,
             super::party_of(self.group.as_deref()),
@@ -969,9 +970,9 @@ impl SelectCommit<'_, '_> {
             &mut self.seam,
             entity,
             guid,
-            self.stores.get(entity).ok(),
+            target_store,
             me.is_some_and(|(_, _, engaged)| engaged),
-            self.setter.head(me.map(|(g, _, _)| g.0)),
+            self.setter.head(me.map(|(g, _, _)| g.0), target_store),
             attackable,
             sink,
         );
@@ -997,7 +998,7 @@ impl SelectCommit<'_, '_> {
             guid,
             None,
             me.is_some_and(|(_, _, engaged)| engaged),
-            self.setter.head(me.map(|(g, _, _)| g.0)),
+            self.setter.head(me.map(|(g, _, _)| g.0), None),
             false,
             sink,
         )

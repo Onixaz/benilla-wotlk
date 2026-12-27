@@ -373,7 +373,7 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::go_anim::arm_loaded_collision",
         "World/Objects",
     ),
-    ("benilla_app::go_anim::arm_loaded_go", "World/Objects"),
+    ("benilla_app::go_anim::drive_go_anim", "World/Objects"),
     ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
     ("benilla_app::go_anim::seed_go_state", "World/Objects"),
     // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
@@ -2464,11 +2464,10 @@ fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
 }
 
 /// The systems that write a `Visibility` between the model walk and the views' fill, each on
-/// entities no model batch is or hangs under: the hidden liquid surfaces, the particles'
-/// model instances and the pipeline warm-up's own meshes.
-const WALK_TO_FILL_SHOWS: [&str; 4] = [
+/// entities no model batch is or hangs under: the particles' model instances and the pipeline
+/// warm-up's own meshes.
+const WALK_TO_FILL_SHOWS: [&str; 3] = [
     "benilla_app::pipe_warm::run_warm_pass",
-    "benilla_world::liquid::surface::hide_liquid_surfaces",
     "benilla_world::particles::model::update_model_particles",
     "benilla_world::particles::sim::simulate_particles",
 ];

@@ -506,6 +506,10 @@ pub(crate) struct AttackSeam<'w, 's> {
     /// The spell rows and our channel the enter's cast test reads (`0x8038f0`).
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     own: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    /// `TargetLastEnemy`'s memory (`[0xbd07c0]`), stamped inside the setter (`0x524de5`).
+    pub(crate) last_enemy: Option<ResMut<'w, crate::target::LastEnemy>>,
+    /// `TargetLastFriend`'s memory (`[0xbd07c8]`), stamped inside the setter (`0x524e03`).
+    pub(crate) last_friend: Option<ResMut<'w, crate::target::LastFriend>>,
 }
 
 impl AttackSeam<'_, '_> {
