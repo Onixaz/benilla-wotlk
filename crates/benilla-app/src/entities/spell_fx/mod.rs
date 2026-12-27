@@ -183,10 +183,10 @@ pub(crate) struct EffectHost {
     pub shadowless: bool,
 }
 
-/// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
-/// since a bind-pose bound is wrong for a billboarded subtree; a `ground_anchor` instance's flat
-/// ground quads become projected decals ([`crate::ground_fx`]). Returns `false` while the model's
-/// parts still build.
+/// Attach one effect model's visuals to `root`, for every effect consumer, its first sequence
+/// starting as it loads (`0x6f7680`). Part meshes go unculled, since a bind-pose bound is wrong for
+/// a billboarded subtree; a `ground_anchor` instance's flat ground quads become projected decals
+/// ([`crate::ground_fx`]). Returns `false` while the model's parts still build.
 pub(crate) fn attach_effect_visuals(
     commands: &mut Commands,
     root: Entity,

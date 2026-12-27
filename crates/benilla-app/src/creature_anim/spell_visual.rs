@@ -51,8 +51,9 @@ pub(crate) fn end_cast_clears_hold(
         && spells.catalog.get(spell_id).is_some_and(|d| d.flies_aim)
 }
 
-/// The attachment the loot sparkle, ding and mount poof hang from, else the unit base. A per-effect
-/// table value, not a constant: a new user reads its row.
+/// The attachment the loot sparkle, ding and mount poof hang from (`0x6f9260`), else the unit base.
+/// A per-effect table value, as its model is (`0x6f75b0`), not a constant: a new user reads its
+/// row.
 const HARDCODED_FX_ATTACH: u16 = 0x13;
 
 /// The level-up effect's `SpellVisualEffectName` name.

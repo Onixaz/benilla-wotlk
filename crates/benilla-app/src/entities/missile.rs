@@ -218,7 +218,8 @@ pub(super) struct Missile {
     targeting: Option<Targeting>,
     /// A motion script's last offset, turn and scale for the model (`0x700550`, `0x6feb20`).
     pose: Option<MotionPose>,
-    /// How a miss ends; `None` for a hit.
+    /// How a miss ends; `None` for a hit (`0x6fefb0`). A listed flight asks its listed unit
+    /// instead (`0x6feff0`, `0x6ff030`, `0x6ff070`).
     kind: Option<MissKind>,
     /// The outcome on the caster of the flight a reflect sends back; 0 is a hit.
     reflect_outcome: u8,
@@ -1289,7 +1290,8 @@ fn signed_random() -> f32 {
     motion::draw_randoms()[0] * 2.0 - 1.0
 }
 
-/// Move each lodged missile with its victim, and free it on expiry or when the victim is gone.
+/// Move each lodged missile with its victim, by its live model (`0x703900` re-hangs them when that
+/// changes), and free it on expiry or when the victim is gone.
 fn carry_stuck_missiles(
     now: f32,
     stuck: &mut Query<(Entity, &StuckMissile, &mut Transform), Without<Missile>>,
@@ -1316,7 +1318,8 @@ fn carry_stuck_missiles(
     }
 }
 
-/// End a flight: stop its loop, reap its targeting kit (`0x6ff410`) and despawn it.
+/// End a flight (`0x700700`): stop its loop, reap its targeting kit (`0x6ff410`) and despawn it,
+/// its live particles and trail left to run out (`0x703810`).
 fn end_flight(
     entity: Entity,
     missile: &Missile,
