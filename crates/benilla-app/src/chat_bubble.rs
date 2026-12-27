@@ -171,7 +171,8 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
         (_, Some(false)) => return refuse(&format!("push:{kind:?}-cvar-off")),
         _ => {}
     }
-    // The language pass, then the markup strip (`0x56c801`): plain text, coloured only by its type.
+    // The language pass (`0x56c801`), then the markup strip (`0x56c813`): plain text, coloured only
+    // by its type.
     let text = benilla_formats::plain_text(&benilla_ui::language::process(raw), TEXT_BUFFER);
     if text.is_empty() {
         return refuse("empty-text"); // nothing to show and no time to hold it

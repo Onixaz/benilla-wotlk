@@ -222,7 +222,7 @@ pub fn garble(
     let bytes = plain.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     // zhCN and zhTW write no spaces, so their words are cut at 2, 3, 4 and 5 characters in turn,
-    // each cut with a space ahead of the word (`0x5059c6`-`0x5059dd`, `0x505c60`-`0x505c84`).
+    // each cut with a space ahead of the word (`0x5059c4`-`0x5059dd`, `0x505c60`-`0x505c84`).
     let mut cut = if matches!(locale, 4 | 5) { 2 } else { 0 };
     let mut i = 0;
     while i < bytes.len() {
