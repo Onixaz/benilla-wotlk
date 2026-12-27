@@ -40,7 +40,7 @@ const LAUNCH_RESULT: u8 = 187;
 
 /// Whether a cast's end drops its held missile model: a failure of a numbered cast whose
 /// `SpellMissile` row has flag 1, tested on the reason byte as sent (`0x7feeb0`).
-pub(crate) fn end_cast_clears_hold(
+fn end_cast_clears_hold(
     spells: &crate::ui_action::Spells,
     spell_id: u32,
     cast_count: u8,
@@ -2378,6 +2378,64 @@ fn clear_visual_kit(
     }
 }
 
+/// The unit's cast state clears with its precast (`0x7fec00`), for the end of its running cast alone
+/// (`0x7fed81`-`0x7fed9f`); `held` when the hold is this spell's. Never the channel's kit (`0x7fec2f`).
+#[allow(clippy::too_many_arguments)]
+fn clear_cast_state(
+    commands: &mut Commands,
+    pending: &mut EntityHashMap<Option<u32>>,
+    precasts_on: &mut EntityHashMap<u32>,
+    ev: &CastEvent,
+    held: bool,
+    store: Option<&ObjectStore>,
+    weapon: impl FnOnce() -> Option<u32>,
+    spells: &crate::ui_action::Spells,
+    visuals: &SpellVisualCatalog,
+    out: &mut KitOut,
+    clears: &mut MessageWriter<KitEffectClear>,
+) {
+    let (entity, spell_id) = (ev.entity, ev.spell_id);
+    if held {
+        end_cast_hold(commands, pending, entity, store, spells, visuals);
+    }
+    if precasts_on.get(&entity) == Some(&spell_id) {
+        precasts_on.remove(&entity);
+    }
+    repick_base(commands, spells, visuals, ev);
+    // Whatever the hold: a precast kit with no anim still starts a loop.
+    out.sounds.write(SpellKitSound::EndPrecast {
+        entity,
+        spell_id: Some(spell_id),
+    });
+    out.fx.write(SpellKitFx::Reap {
+        entity,
+        spell_id,
+        class: FxClass::Hold,
+    });
+    let kit = resolve_kit(spells, visuals, spell_id, |s| s.precast, weapon);
+    clear_visual_kit(clears, entity, kit.as_ref());
+}
+
+/// The end of a cast that is not the running one: a torso on the anim of the spell's own precast kit
+/// ends it and picks again (`0x7fecd8`-`0x7fed79`).
+fn end_torso_precast(
+    precasts: &mut MessageWriter<PrecastAnim>,
+    spells: &crate::ui_action::Spells,
+    visuals: &SpellVisualCatalog,
+    ev: &CastEvent,
+) {
+    let kit = resolve_kit(spells, visuals, ev.spell_id, |s| s.precast, || None);
+    if let Some(anim_id) = kit.and_then(|k| k.anim_id).filter(|&a| a > 0) {
+        precasts.write(PrecastAnim {
+            entity: ev.entity,
+            anim_id,
+            seq: ev.seq,
+            play: AnimPlayFlags::default(),
+            kind: PrecastKind::End,
+        });
+    }
+}
+
 /// The cast-state clear's base re-pick (`0x7fec7a`): the spell's own visual, no weapon fallback,
 /// whose precast kit names a start or an anim (`0x7fec68`).
 fn repick_base(
@@ -2709,7 +2767,7 @@ pub(super) struct ChannelPoll<'w, 's> {
 /// - Go: the hold drops and the cast kit plays; the GO's targets play their impacts inline when
 ///   `Spell.dbc` Speed is 0, else fly a [`MissileSpawn`].
 /// - Impact: a missile arrived on this unit ([`play_impact`]).
-/// - Fail: the hold drops silently.
+/// - Fail: the hold drops silently, when the failed cast is the running one.
 /// - Channel: `UNIT_CHANNEL_SPELL`'s change, as the field handler has it (`0x73f4f0` ->
 ///   `0x73eb50`); observers have no packet. A set field holds the channel kit's anim and rings its
 ///   sound once, a cleared one drops it.
@@ -3086,44 +3144,25 @@ pub(super) fn route_cast_visuals(
                     });
                 }
             }
+            CastEventKind::OtherEnd => end_torso_precast(precasts, spells, &visuals.0, ev),
             CastEventKind::Go { ends_cast } => {
-                // Spell-id-keyed (the reap with no force): a proc's GO keeps another spell's hold.
-                if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
+                if ends_cast {
+                    let held = held_spell(&pending, ev.entity) == Some(ev.spell_id);
                     let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
-                    end_cast_hold(
+                    clear_cast_state(
                         &mut commands,
                         &mut pending,
-                        ev.entity,
+                        &mut precasts_on,
+                        ev,
+                        held,
                         store,
+                        || weapon_src.caster(ev.entity),
                         spells,
                         &visuals.0,
+                        &mut out,
+                        kit_clears,
                     );
                 }
-                if ends_cast {
-                    repick_base(&mut commands, spells, &visuals.0, ev);
-                }
-                if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
-                    precasts_on.remove(&ev.entity);
-                }
-                // Reaped whatever the hold: a precast kit with no anim still starts a loop. Never the
-                // channel's kit (`0x7fec2f`).
-                out.sounds.write(SpellKitSound::EndPrecast {
-                    entity: ev.entity,
-                    spell_id: Some(ev.spell_id),
-                });
-                out.fx.write(SpellKitFx::Reap {
-                    entity: ev.entity,
-                    spell_id: ev.spell_id,
-                    class: FxClass::Hold,
-                });
-                let kit = resolve_kit(
-                    spells,
-                    &visuals.0,
-                    ev.spell_id,
-                    |s| s.precast,
-                    || weapon_src.caster(ev.entity),
-                );
-                clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
                 // A ranged-slot GO redraws ranged before the cast kit (gate `Attributes & 0x2`,
                 // stages 0 and 4): what redraws a bow an emote lowered.
                 if spells
@@ -3274,32 +3313,26 @@ pub(super) fn route_cast_visuals(
                 wire_reason,
                 ends_cast,
             } => {
-                if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
+                if ends_cast {
+                    let held = held_spell(&pending, ev.entity) == Some(ev.spell_id);
                     let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
-                    end_cast_hold(
+                    clear_cast_state(
                         &mut commands,
                         &mut pending,
-                        ev.entity,
+                        &mut precasts_on,
+                        ev,
+                        held,
                         store,
+                        || weapon_src.caster(ev.entity),
                         spells,
                         &visuals.0,
+                        &mut out,
+                        kit_clears,
                     );
+                } else {
+                    // A refused re-press leaves the running cast its whole precast (`0x7fed91`).
+                    end_torso_precast(precasts, spells, &visuals.0, ev);
                 }
-                if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
-                    precasts_on.remove(&ev.entity);
-                }
-                if ends_cast {
-                    repick_base(&mut commands, spells, &visuals.0, ev);
-                }
-                out.sounds.write(SpellKitSound::EndPrecast {
-                    entity: ev.entity,
-                    spell_id: Some(ev.spell_id),
-                });
-                out.fx.write(SpellKitFx::Reap {
-                    entity: ev.entity,
-                    spell_id: ev.spell_id,
-                    class: FxClass::Hold,
-                });
                 // An interrupt launches the caster's missiles and drops its held model (`0x72ed80`).
                 if interrupt {
                     releases.write(MissileRelease {
@@ -3315,14 +3348,6 @@ pub(super) fn route_cast_visuals(
                         kind: ReleaseKind::Clear(ev.cast_count),
                     });
                 }
-                let kit = resolve_kit(
-                    spells,
-                    &visuals.0,
-                    ev.spell_id,
-                    |s| s.precast,
-                    || weapon_src.caster(ev.entity),
-                );
-                clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
             }
         }
     }

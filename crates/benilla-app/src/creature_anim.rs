@@ -879,9 +879,12 @@ pub(crate) enum CastEventKind {
     /// A start took the cast state of another cast, which it cleared first (`0x805392`, `0x80545c`);
     /// its [`Self::Start`] follows.
     Replaced,
-    /// `SMSG_SPELL_GO`: reaps the precast, plays the cast kit; `ends_cast` when it ended the
-    /// unit's cast state (`0x7fed81`).
+    /// `SMSG_SPELL_GO`: plays the cast kit; `ends_cast` when it ended the unit's cast state, which
+    /// takes the precast with it (`0x7fed81`).
     Go { ends_cast: bool },
+    /// The end ahead of a [`Self::Go`] that is not the unit's running cast (`0x80e763`); a hidden go
+    /// has none (`0x80e741`).
+    OtherEnd,
     /// Died without release, through the end-cast (`0x7fecc0`) with the reason byte as sent;
     /// `interrupt` when `SMSG_SPELL_FAILURE` names the unit's running cast (`0x72ed80`), `ends_cast`
     /// when it ended the unit's cast state (`0x7fed81`).
@@ -1089,7 +1092,7 @@ pub(crate) struct BaseAnimRecompute {
 }
 
 /// A cast start's own anim play (`0x73b140`): the precast kit's start anim whatever the cast time
-/// (`0x73b202`), else its anim under a cast time (`0x73b356`, `0x73b389`).
+/// (`0x73b202`), else its anim under a cast time (`0x73b356`, `0x73b389`); or that anim's end.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PrecastAnim {
     pub(crate) entity: Entity,
@@ -1108,6 +1111,8 @@ pub(crate) enum PrecastKind {
     /// The anim, held while the cast runs; the spell's cast kit's anim, when the unit plays it, keeps
     /// it off (`0x73b220`-`0x73b263`).
     Hold { cast_kit: Option<u16> },
+    /// No play: a cast's end ends the anim on a torso that plays it (`0x7fed3b`-`0x7fed79`).
+    End,
 }
 
 /// A live kit effect's `AnimID` and the play flags its own kit flags give (`0x73e79d`).
@@ -1526,10 +1531,10 @@ use spell_visual::{
 #[cfg(test)]
 pub(crate) use spell_visual::arm_aura_state_fx as arm_aura_state_fx_for_test;
 pub(crate) use spell_visual::{
-    end_cast_clears_hold, held_strike_sound, BeamKitWaits, ChainProcPlay, ChannelSpellLeft,
-    EffectListClear, FxClass, FxStage, KitEffectClear, KitPush, LoopHold, MissileRelease,
-    MissileSpawn, ReleaseKind, SpellEffectClear, SpellKitFx, SpellKitShake, SpellKitSound,
-    SpellVisuals, UnitEffectClear, UnitKitLanes,
+    held_strike_sound, BeamKitWaits, ChainProcPlay, ChannelSpellLeft, EffectListClear, FxClass,
+    FxStage, KitEffectClear, KitPush, LoopHold, MissileRelease, MissileSpawn, ReleaseKind,
+    SpellEffectClear, SpellKitFx, SpellKitShake, SpellKitSound, SpellVisuals, UnitEffectClear,
+    UnitKitLanes,
 };
 
 /// The death play `e` runs as it stands (`0x73af80`), off its live movement ([`select::death_play`]).

@@ -76,6 +76,8 @@ enum OneShotReq {
     Precast(u16, AnimPlayFlags, PrecastKind),
     /// A kit's play is over, its anim laid (`0x73b406`).
     KitDone,
+    /// The torso's anim ends if it is this one ([`PrecastKind::End`]).
+    TorsoEnd(u16),
 }
 
 /// One step of a unit's frame of one-shot calls, in call order.
@@ -94,6 +96,8 @@ enum Arm {
     Repick(bool),
     /// A kit's play ends the turn of the precast start ahead of it (`0x73b406`).
     KitDone,
+    /// The torso's anim ends if it is this raw id (`0x7fed64`).
+    TorsoEnd(u16),
 }
 
 /// The live one-shot a missile's release and a parked swing wait on: the key bone's clip, else bone 0's.
@@ -742,7 +746,10 @@ pub(super) fn drive_animations(
         pending_slow.insert(s.0);
     }
     for p in precasts.read() {
-        let req = OneShotReq::Precast(p.anim_id, p.play, p.kind);
+        let req = match p.kind {
+            PrecastKind::End => OneShotReq::TorsoEnd(p.anim_id),
+            kind => OneShotReq::Precast(p.anim_id, p.play, kind),
+        };
         pending.entry(p.entity).or_default().push((req, p.seq));
     }
     // `None` until `AnimationData.dbc` loads; every lookup then resolves to itself.
@@ -790,7 +797,7 @@ pub(super) fn drive_animations(
             }
             OneShotReq::Emote(_, _, play) if play.seat() => None,
             OneShotReq::Emote(id, ..) | OneShotReq::Precast(id, ..) => Some((seq, id)),
-            OneShotReq::Latch(_) | OneShotReq::KitDone => None,
+            OneShotReq::Latch(_) | OneShotReq::KitDone | OneShotReq::TorsoEnd(_) => None,
         });
         if let Some((_, id)) = kept.max_by_key(|k| k.0) {
             par_commands.command_scope(|mut c| {
@@ -2104,6 +2111,7 @@ fn drive_unit(
                         (Arm::Precast(armed_as(id, play), id, keeps, kind), seq)
                     }
                     OneShotReq::KitDone => (Arm::KitDone, seq),
+                    OneShotReq::TorsoEnd(id) => (Arm::TorsoEnd(id), seq),
                 })
                 .collect()
         })
@@ -2118,7 +2126,9 @@ fn drive_unit(
     // The deferred cache (`+0xb88`): once no one-shot is live, the parked combat clip plays. Fresh
     // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
     // play clears it.
-    if requests.iter().all(|(req, _)| matches!(req, Arm::KitDone))
+    if requests
+        .iter()
+        .all(|(req, _)| matches!(req, Arm::KitDone | Arm::TorsoEnd(_)))
         && drv.deferred.is_some()
         && !falls
         && live_oneshot(&drv, &player, &tr, anims, catalog).is_none()
@@ -2190,6 +2200,13 @@ fn drive_unit(
             Arm::KitDone => {
                 if let Some(h) = cast_hold.filter(|h| h.seq < seq || drv.hold_seen == Some(h.seq)) {
                     drv.start_over = Some(h.seq);
+                }
+                continue;
+            }
+            Arm::TorsoEnd(id) => {
+                // Its passes are up, so the pass's torso end picks again (`0x737bd0`), as at its own.
+                if let Some(ov) = drv.overlay.as_mut().filter(|ov| ov.id == id) {
+                    (ov.looping, ov.passes) = (true, 0);
                 }
                 continue;
             }
