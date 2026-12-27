@@ -56,8 +56,8 @@ pub(crate) use channels::{apply_walk, WalkStep};
 pub(crate) use edit::ChannelState;
 /// Test-only: `ui_script::chat_tests` checks every fired name against the live `ChatTypeInfo`.
 #[cfg(test)]
-pub(crate) use event::event_name;
-pub(crate) use event::{default_color, ChatEvent, ChatEventKind};
+pub(crate) use event::{default_color, event_name};
+pub(crate) use event::{type_color, ChatEvent, ChatEventKind};
 #[cfg(test)]
 pub(crate) use feed::insert_add_resources;
 pub(crate) use feed::{

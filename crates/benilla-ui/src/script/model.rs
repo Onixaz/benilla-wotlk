@@ -436,10 +436,9 @@ pub(crate) struct Model {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) action_bar_toggles: Option<u8>,
 
-    /// The UI-load sound-suppression depth, the reference's suppression counter, held across the
-    /// whole UI load, so login and `/reloadui` are silent. Only name-keyed `PlaySound` reads it:
-    /// the call is dropped before any lookup.
-    /// `PlaySound(kitId)`, `PlaySoundFile` and music play normally.
+    /// The UI-load sound-suppression depth (`0x4cfba0`), held across the whole UI load, so login
+    /// and `/reloadui` are silent: an interface kit is dropped, by name or by id, while
+    /// `PlaySoundFile` and music play normally.
     pub(crate) sound_suppression: u32,
 
     /// The CVar table, by lowercased name.

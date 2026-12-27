@@ -314,6 +314,19 @@ means and records the difference here.
   table (`0x65c2ae`), so 12340 faults writing that log line.
 - **benilla:** writes an empty name. Every language a server sends in chat has its record.
 
+### Profanity filter: a second match on a line
+
+- **12340:** The masker leaves a word inside a colour run alone, so a link keeps its name, and ends
+  that pattern's walk there (`0x509b23`-`0x509b2d`). It searches for each later match from the end of
+  the one before (`0x509b7d`), which gives an offset from that point (`0x509b17`), but hands the
+  colour test that offset with the start of the line (`0x509b1e`). So it asks about an earlier place
+  than the match's own. A line that starts with a link and then has a word twice keeps the second
+  one unmasked, as the place asked about is inside the link. A line with enough text ahead of a
+  masked word and a link after it has the link's name masked, as the place is ahead of the link. The
+  chat add's own copy of the walk does the same (`0x50a7ee`).
+- **benilla:** asks about the match's own place, so every match outside a colour run is masked up to
+  the first one inside.
+
 ### Duel countdown: a zero count
 
 - **12340:** The countdown packet's handler (`0x5cfa50`) stores the count in whole seconds
