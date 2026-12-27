@@ -240,8 +240,8 @@ impl TransitStart {
 
 /// A monster move held whole for the vehicle's own seat anim (`0x74be10`, `0x748070`) until the
 /// vehicle's grab event (`0x747930`, an enter) or throw event (`0x7481e0`, an exit), the vehicle's
-/// anim ends, or the seat's fixed wait elapses, and never past 3 s. The move then runs as it came
-/// ([`hold_move`]).
+/// anim ends (`0x749d50`), or the seat's fixed wait elapses, and never past 3 s. The move then runs
+/// as it came ([`hold_move`]).
 #[derive(Component, Clone, Debug)]
 pub(crate) struct TransitWait {
     start_s: f64,
@@ -254,7 +254,7 @@ pub(crate) struct TransitWait {
     entering: bool,
     /// Key-bone slot (`0..35`, excluding 26) for per-bone anims, or `None` for the whole model.
     key_bone: Option<u8>,
-    /// The move (`0x747990`).
+    /// The move, copied whole (`0x748170`) and run at the wait's end (`0x747990`).
     held: Option<Box<SessionEvent>>,
 }
 
@@ -857,7 +857,7 @@ pub(crate) fn set_exit_voluntary(world: &mut World, unit: Entity, voluntary: boo
 
 /// Whether the monster move `ev`, onto `transport`'s `seat` or none, is taken here, to be held whole
 /// for the vehicle's own seat anim (`0x74c040`), which then starts. A move held already is dropped
-/// with its wait (`0x74c052`, `0x74c05d`).
+/// with its wait (`0x74c052`, `0x74c05d` -> `0x747910`).
 pub(crate) fn hold_move(
     world: &mut World,
     unit: Entity,
@@ -1205,6 +1205,26 @@ fn transition(
             .unwrap_or_default(),
         control_seat: seat.is_some_and(|s| s.flags & 0x800 != 0),
         indicator,
+    }
+}
+
+/// The reload's last step, behind its UI load (`0x52b048` -> `0x749ed0`): the new VM is told of our
+/// own enter by the state it is in, entering through its two motions and entered once seated, on a
+/// vehicle with a record and a seat row; of an exit under way, nothing.
+pub(crate) fn reload_done(world: &mut World) {
+    let told = (|| {
+        let me = world.get_resource::<SelfGuid>()?.0?;
+        let unit = held_unit(world, me)?;
+        let state = world.get::<Passenger>(unit)?.state;
+        let ride = world.get::<TransportRider>(unit)?;
+        let side = boarded(world, (ride.transport_guid, ride.seat))?;
+        let tables = world.get_resource::<VehicleTables>()?;
+        let indicator = tables.vehicle(side.id)?.ui_indicator_id;
+        let seat = tables.seat(side.id, usize::from(side.seat))?;
+        matches!(state, 1..=SEATED).then(|| transition(tables, me, 0, state, Some(seat), indicator))
+    })();
+    if let Some(t) = told {
+        crate::ui_script::safe_world::lend(world, |s| fire_transition(s, &t));
     }
 }
 
@@ -1688,6 +1708,35 @@ mod tests {
             heard(&mut w),
             ["UNIT_EXITING_VEHICLE player", "UNIT_EXITED_VEHICLE player "]
         );
+    }
+
+    /// `0x749ed0`: a reload tells the new VM of our seat again, entering alone while the enter runs,
+    /// and of no exit and no seat without a row.
+    #[test]
+    fn a_reload_tells_our_seat_again() {
+        const ENTERING: &str = "UNIT_ENTERING_VEHICLE player true Mechanical  true 5";
+        const ENTERED: &str = "UNIT_ENTERED_VEHICLE player true Mechanical  true 5";
+        let (mut w, me, _) = world();
+        reload_done(&mut w);
+        assert!(heard(&mut w).is_empty(), "on foot");
+        set_ride(&mut w, me, Some(rider(CART, 0)), true);
+        frame(&mut w);
+        heard(&mut w);
+        for (state, told) in [
+            (1, &[ENTERING][..]),
+            (2, &[ENTERING]),
+            (SEATED, &[ENTERING, ENTERED]),
+            (4, &[]),
+            (5, &[]),
+        ] {
+            w.get_mut::<Passenger>(me).unwrap().state = state;
+            reload_done(&mut w);
+            assert_eq!(heard(&mut w), told, "state {state}");
+        }
+        w.get_mut::<Passenger>(me).unwrap().state = SEATED;
+        w.get_mut::<TransportRider>(me).unwrap().seat = 1;
+        reload_done(&mut w);
+        assert!(heard(&mut w).is_empty(), "a slot with no seat row");
     }
 
     /// Off a seat and back onto it in one poll: each change begins in its packet's turn, the exit's
