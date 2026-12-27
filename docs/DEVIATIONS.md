@@ -668,6 +668,14 @@ means and records the difference here.
   sound update, so the effect ends first and takes the sound off the list unheard.
 - **benilla:** keeps the sound until the unit's effects or the kit's are cleared, as a loop's is.
 
+### Spell effects: a kit whose weapon effect sounds plays its sound twice
+
+- **12340:** The effect that plays its kit's sound marks the kit's flags as sounded (`0x74485a`), and
+  the later ones look at the mark (`0x6f986d`). The step that makes the weapon effects gets the flags
+  by value (`0x745942` -> `0x73a6c0`), so its mark is lost: an effect made after it, or the unit's own
+  play when there is none (`0x73b4c2`), sounds the kit again.
+- **benilla:** sounds it once, from the weapon effect.
+
 ### Advanced sounds: a sound that leaves the list jumps to full volume
 
 - **12340:** A channel's volume takes its hour's part from its listed sound (`0x4cb26f`) and 1.0 once

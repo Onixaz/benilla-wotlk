@@ -481,11 +481,13 @@ fn held_strike_sound_reads_the_visuals_field_14() {
         ..crate::ui_action::Spells::empty_for_tests()
     };
     assert_eq!(
-        super::held_strike_sound(&spells, &visuals, MINING),
+        super::held_strike_sound(&spells, &visuals, MINING, || None),
         Some(1143)
     );
-    assert_eq!(super::held_strike_sound(&spells, &visuals, FIREBALL), None);
-    assert_eq!(super::held_strike_sound(&spells, &visuals, 999), None);
+    for silent in [FIREBALL, 999] {
+        let strike = super::held_strike_sound(&spells, &visuals, silent, || None);
+        assert_eq!(strike, None, "{silent}");
+    }
 }
 
 #[test]

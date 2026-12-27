@@ -1268,7 +1268,7 @@ use breath::{classify_breath, fire_breath};
 
 mod impact;
 pub(crate) use impact::route_swing_impacts;
-pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingImpact, SwingSlowdown};
+pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingImpact, SwingSlowdown, UnansweredHit};
 
 /// The melee blood spurt.
 mod blood;
@@ -1289,10 +1289,10 @@ pub(crate) use spell_visual::{area_kit_models, kit_makes_no_model};
 #[cfg(test)]
 pub(crate) use spell_visual::arm_aura_state_fx as arm_aura_state_fx_for_test;
 pub(crate) use spell_visual::{
-    effect_order, end_cast_clears_hold, held_strike_sound, BeamKitWaits, ChainProcPlay,
-    ChannelSpellLeft, EffectListClear, FxClass, FxStage, KitEffectClear, KitPush, LoopHold,
-    MissileRelease, MissileSpawn, ReleaseKind, SpellEffectClear, SpellKitFx, SpellKitShake,
-    SpellKitSound, SpellVisuals, UnitEffectClear, UnitKitLanes,
+    effect_order, end_cast_clears_hold, BeamKitWaits, ChainProcPlay, ChannelSpellLeft,
+    EffectListClear, FxClass, FxStage, KitEffectClear, KitPush, LoopHold, MissileRelease,
+    MissileSpawn, ReleaseKind, SpellEffectClear, SpellKitFx, SpellKitShake, SpellKitSound,
+    SpellVisuals, StrikeSounds, UnitEffectClear, UnitKitLanes,
 };
 
 /// The unit's own variation stream ([`benilla_assets::AnimRng::stream`]), cut on its first frame
@@ -1751,6 +1751,7 @@ impl Plugin for CreatureAnimPlugin {
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
+            .add_message::<UnansweredHit>()
             .add_message::<DefenseAnim>()
             .add_message::<SwingSlowdown>()
             .init_resource::<PendingImpacts>()

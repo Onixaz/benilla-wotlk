@@ -90,10 +90,8 @@ pub(crate) enum SpellKitSound {
     /// Every effect of the kit on the unit ends, of any spell (`0x744ca0`): the old channel
     /// object's (`0x73a557`).
     EndKit { entity: Entity, kit_id: u32 },
-    /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
-    /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound, for the model that
-    /// carries it or, with none, as `hold`'s effect; a flight's targeting kit loops (`0x745454`) as
-    /// `hold`'s effect, by unit, spell and kit, until it ends.
+    /// Ring this kit at a world point: an impact or area kit once (`0x7453f8`, `0x745467`), a
+    /// flight's targeting kit as `hold`'s loop until it ends (`0x745454`).
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
@@ -736,14 +734,34 @@ fn resolve_kit_traced(
     kit
 }
 
-/// The in-flight cast's strike sound for the `$TRD` event: `SpellVisual` dword 14 (Mining's 1143
-/// "Mining Impact"). No ranged fallback: `$TRD` rides work animations only.
+/// A cast's strike sound, `SpellVisual` dword 14 (Mining's 1143), the ranged weapon's filled in
+/// (`0x763600`).
 pub(crate) fn held_strike_sound(
     spells: &crate::ui_action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
+    weapon_visual: impl FnOnce() -> Option<u32>,
 ) -> Option<u32> {
-    resolve_stages(spells, visuals, spell_id, || None)?.strike_sound
+    resolve_stages(spells, visuals, spell_id, weapon_visual)?.strike_sound
+}
+
+/// The strike sound of a unit's running cast (`0x763570`): a work key's and an unanswered hit key's.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct StrikeSounds<'w, 's> {
+    casting: Query<'w, 's, &'static super::Casting>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    visuals: Option<Res<'w, SpellVisuals>>,
+    weapon: WeaponVisualSrc<'w, 's>,
+}
+
+impl StrikeSounds<'_, '_> {
+    /// The kit `unit`'s cast strikes with, `None` with no cast running (`0x76357c`).
+    pub(crate) fn of(&mut self, unit: Entity) -> Option<u32> {
+        let spell_id = self.casting.get(unit).ok()?.spell_id;
+        let (spells, visuals) = (self.spells.as_deref()?, self.visuals.as_deref()?);
+        let weapon = &mut self.weapon;
+        held_strike_sound(spells, &visuals.0, spell_id, || weapon.caster(unit))
+    }
 }
 
 /// A reached ground-aim targeting kit at its point: its area-subset models loop there while the
@@ -823,6 +841,7 @@ fn resolve_kit_effects(visuals: &SpellVisualCatalog, kit: &VisualKit) -> Vec<FxS
         let tag = u16::try_from(a.attachment).unwrap_or(benilla_formats::WORLD_EFFECT_TAG);
         slot(tag, a.effect, Some(*a))
     });
+    // A weapon effect may carry the sound; 12340 then sounds it again after (`0x745942`, a bug).
     kit.effects()
         .chain(kit.weapon_effects())
         .filter_map(|(tag, effect)| slot(tag, effect, None))
@@ -4596,8 +4615,7 @@ pub(super) fn arm_unit_edge_fx(
 }
 
 /// The mount poof: a `UNIT_FIELD_MOUNTDISPLAYID` change to nonzero on any unit spawns
-/// [`MOUNT_POOF_EFFECT`] on the rider as a one-shot. The same-record, same-tag replace is not
-/// built, so a mount swap within 2.8 s would show two clouds.
+/// [`MOUNT_POOF_EFFECT`] on the rider as a one-shot (`0x740528`), over a running one's slot.
 pub(super) fn arm_mount_poof_fx(
     mut edges: MessageReader<FieldChanged>,
     visuals: Option<Res<SpellVisuals>>,

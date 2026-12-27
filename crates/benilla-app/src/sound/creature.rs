@@ -416,6 +416,19 @@ fn pet_dismiss_sounds(
 /// The fade a rebuild or a death stops the body loop with (`0x746340`, `0x7468da`).
 const BODY_LOOP_FADE_SECS: f32 = 0.5;
 
+/// The voice of a unit's mount, else its own (`0x71a3f0`).
+pub(super) fn unit_voice<'a>(
+    voices: &'a CreatureVoices,
+    mount: Option<&NetEntity>,
+    net: &NetEntity,
+) -> Option<&'a benilla_formats::CreatureVoice> {
+    let of = |n: &NetEntity| voices.0.for_display(n.display_id?);
+    mount.and_then(of).or_else(|| of(net))
+}
+
+/// `UNIT_FIELD_FLAGS_2`'s feign-death bit, which silences the body loop (`0x746815`).
+const FEIGNS_DEATH: u32 = 0x1;
+
 /// A unit's armed body loop.
 #[derive(Clone, Copy)]
 struct ArmedLoop {
@@ -424,20 +437,14 @@ struct ArmedLoop {
     seen: u32,
     /// The display it was last rebuilt with, which the rebuild's gate compares against.
     built: u32,
-    /// A rebuild's ask was refused: the unit is silent until its next ask.
+    /// The mount's display at the last ask, 0 for none.
+    mount: u32,
+    /// The last ask was refused beside a copy: the unit is silent until its next one (`0x746871`).
     refused: bool,
 }
 
-/// The body loop (column 23, an elemental's rumble, a shredder's engine) while alive, under the
-/// reference's gate: health > 0, `UNIT_DYNFLAG_DEAD` clear, the column nonzero, not already
-/// playing. A unit is asked when it is created or its display, mount or descriptor changes, as
-/// the reference asks from its create, display, mount, life and flag handlers (`0x7467f0`'s eight
-/// callers); an armed loop is then tended each frame, which restarts it after an out-of-range
-/// cull. A display rebuild (`0x73e410`) fades it out and asks again; on the same kit that ask is
-/// refused, as one within 2.45 yd still sounds, its own fading one (`0x746871` -> `0x4cfe00`), and
-/// the unit stays silent until a later one: another rebuild, its next life or another loop. It
-/// loops whatever the kit's `0x200` flag, which half the column's kits omit: the
-/// reference never reads the kit's flags.
+/// The body loop (column 23), asked for at a unit's create, display rebuild, mount change, next life
+/// and feign's toggle (`0x7467f0`); an ask beside a sounding copy is refused until the next one.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn creature_body_loops(
     units: Query<(
@@ -509,19 +516,17 @@ fn creature_body_loops(
             continue;
         }
         // The mount-preferred row (`+0xb44 ?: +0xb40`): a mechanostrider's engine.
-        let display = mount_child
-            .and_then(|mc| mounts.get(mc.0).ok())
-            .and_then(|m| m.display_id)
-            .or(net.display_id);
-        let kit = display
-            .and_then(|d| voices.0.for_display(d))
+        let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
+        let kit = unit_voice(&voices, mount, net)
             .map(|v| v.loop_sound)
             // A kit absent from SoundEntries is silent, as `0x4c6a40` returns 5 on it.
             .filter(|&k| kits.catalog().get(k).is_some())
             .unwrap_or(0);
         // The reference's gate: raw health, absent read as 0 so a unit awaiting its snapshot stays
         // silent, and `UNIT_DYNFLAG_DEAD`.
-        let alive = store.0.unit_health().unwrap_or(0) > 0 && !store.0.unit_reads_dead();
+        let alive = store.0.unit_health().unwrap_or(0) > 0
+            && !store.0.unit_reads_dead()
+            && store.0.unit_flags2() & FEIGNS_DEATH == 0; // `0x746815`
         let desired = if alive { kit } else { 0 };
         let prev = armed.get(&entity).copied();
         let display = net.display_id.unwrap_or(0);
@@ -536,11 +541,7 @@ fn creature_body_loops(
         });
         let same = prev.is_some_and(|p| p.kit == desired);
         let sounding = prev.filter(|p| playing.contains(&(entity, p.kit)));
-        let refused = if rebuilt {
-            sounding.is_some() && same
-        } else {
-            same && prev.is_some_and(|p| p.refused)
-        };
+        let mount = mount.and_then(|m| m.display_id).unwrap_or(0);
         // Stop a superseded loop: a rebuild, death, or a mount swap that changed the row.
         if let Some(prev) = sounding {
             if rebuilt || !same {
@@ -549,19 +550,26 @@ fn creature_body_loops(
                 });
             }
         }
-        // A new loop beside a copy of its kit does not start (`0x746871`); the unit's next change
-        // asks again.
-        let near = |(&other, l): (&Entity, &ArmedLoop)| {
-            let at = units.get(other).map(|u| u.3.translation);
-            l.kit == desired && at.is_ok_and(|p| math::dist_sq(p, transform.translation) < NEAR_SQ)
-        };
-        let new = desired != 0 && !refused && (rebuilt || !same);
-        let beside = || too_close(&out, desired, transform.translation);
-        if desired == 0 || new && (armed.iter().filter(|(&o, _)| o != entity).any(near) || beside())
-        {
+        if desired == 0 {
             armed.remove(&entity);
             continue;
         }
+        let near = |(&other, l): (&Entity, &ArmedLoop)| {
+            let at = units.get(other).map(|u| u.3.translation);
+            l.kit == desired
+                && !l.refused
+                && at.is_ok_and(|p| math::dist_sq(p, transform.translation) < NEAR_SQ)
+        };
+        let refused = match prev.filter(|_| same) {
+            // No ask since the last.
+            Some(p) if !rebuilt && p.mount == mount => p.refused,
+            // The rebuild's own fading loop refuses it; any other ask leaves a playing one alone.
+            Some(p) if !p.refused => rebuilt,
+            _ => {
+                armed.iter().filter(|(&o, _)| o != entity).any(near)
+                    || too_close(&out, desired, transform.translation)
+            }
+        };
         let built = prev.filter(|_| !rebuilt).map_or(display, |p| p.built);
         armed.insert(
             entity,
@@ -569,6 +577,7 @@ fn creature_body_loops(
                 kit: desired,
                 seen: display,
                 built,
+                mount,
                 refused,
             },
         );
@@ -992,6 +1001,85 @@ mod tests {
         }
         assert_eq!(frames(&mut rig, 3), (1, 0), "it fades");
         assert_eq!(frames(&mut rig, 4), (0, 0));
+    }
+
+    /// A unit refused beside a neighbour's loop (`0x746871`) stays silent once that is gone, until a
+    /// mount (`0x74053a`), rebuild (`0x73e5f9`), next life (`0x73d53d`) or feign's end (`0x73c640`).
+    #[test]
+    fn a_refused_body_loop_waits_for_the_next_ask() {
+        use super::super::test_rig::Rig;
+        let data = benilla_formats::wow_data_or_skip!();
+        let store = |health, flags2| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (HEALTH, health),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS_2, flags2),
+            ]))
+        };
+        for ask in ["mount", "rebuild", "life", "feign"] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            const DISPLAY: u32 = 69;
+            let kit = voices.for_display(DISPLAY).expect("a voice").loop_sound;
+            let mut rig = Rig::with([super::super::test_rig::kit(kit, 50.0)], []);
+            rig.world.insert_resource(CreatureVoices(voices));
+            rig.world.init_resource::<Messages<DisplaySwapped>>();
+            let net = || NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(DISPLAY),
+                scale: 1.0,
+            };
+            for x in [3.0, 4.0] {
+                let place = Transform::from_xyz(x, 0.0, 0.0);
+                rig.world.spawn((net(), store(100, 0), place));
+            }
+            let mut asked = IntoSystem::into_system(creature_body_loops);
+            asked.initialize(&mut rig.world);
+            let mut frames = |rig: &mut Rig, n: usize| -> Vec<Option<Entity>> {
+                for _ in 0..n {
+                    asked.run((), &mut rig.world).expect("the body loops");
+                    rig.frame(0.1);
+                }
+                rig.out().channels.iter().map(|c| c.source()).collect()
+            };
+            let sounding = frames(&mut rig, 3);
+            let [Some(winner)] = sounding[..] else {
+                panic!("one of the two sounds: {sounding:?}");
+            };
+            let mut units = rig.world.query_filtered::<Entity, With<ObjectStore>>();
+            let refused = units.iter(&rig.world).find(|&e| e != winner);
+            let refused = refused.expect("the neighbour");
+            rig.world.entity_mut(winner).insert(store(0, 0));
+            assert_eq!(frames(&mut rig, 10), [], "{ask}: the first died");
+            rig.world.entity_mut(refused).insert(store(90, 0));
+            assert_eq!(frames(&mut rig, 3), [], "{ask}: health asks nothing");
+            match ask {
+                "mount" => {
+                    let body = MountBody { host: refused };
+                    let mount = rig.world.spawn((net(), body)).id();
+                    rig.world.entity_mut(refused).insert(MountChild(mount));
+                }
+                "rebuild" => {
+                    let swapped = DisplaySwapped { entity: refused };
+                    rig.world.write_message(swapped);
+                }
+                _ => {
+                    let away = if ask == "life" {
+                        store(0, 0)
+                    } else {
+                        store(90, FEIGNS_DEATH)
+                    };
+                    rig.world.entity_mut(refused).insert(away);
+                    assert_eq!(frames(&mut rig, 2), [], "{ask}");
+                    rig.world.entity_mut(refused).insert(store(90, 0));
+                }
+            }
+            assert_eq!(frames(&mut rig, 3), [Some(refused)], "{ask}");
+            // Feigning silences a sounding one.
+            rig.world
+                .entity_mut(refused)
+                .insert(store(90, FEIGNS_DEATH));
+            assert_eq!(frames(&mut rig, 10), [], "{ask}: feigning");
+        }
     }
 
     /// `UNIT_FIELD_HEALTH`.
