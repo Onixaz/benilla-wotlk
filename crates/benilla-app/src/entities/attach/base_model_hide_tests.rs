@@ -134,6 +134,7 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
     let dress = PartDress {
         rooms: None,
         unit,
+        mounted_by: None,
         kind: ModelKind::Creature,
         char_mats: &empty,
         object: &object,
@@ -282,6 +283,7 @@ fn spawn_emitter_for(app: &mut App, unit: Entity) -> Entity {
                     light_node: Some(unit),
                     on_owner_loss: OwnerLoss::Free,
                     sort_group: Some(unit.to_bits()),
+                    sort_host: None,
                     link_root: Some(unit),
                 },
                 EmitClock::Pinned,

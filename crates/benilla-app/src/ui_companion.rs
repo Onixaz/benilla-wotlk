@@ -452,7 +452,7 @@ fn with_cx(world: &mut World, entry: u32, name: String, what: &'static str, f: C
     crate::ui_cast::step_ran(ran, what);
 }
 
-/// One `COMPANION_UPDATE "MOUNT"` per `MOUNTED` effect of `spell_id` as an aura of it comes or goes on us (`0x724a6b`, `0x71e9b2`).
+/// One `COMPANION_UPDATE "MOUNT"` per `MOUNTED` effect of `spell_id` as an aura of it comes on any unit (`0x724a6b`) or goes on us (`0x71e9b2`).
 pub(crate) fn mount_updates(spell_id: u32, catalog: &SpellCatalog, ui: &mut UiEvents) {
     let effects = catalog.get(spell_id).map_or(0, |d| {
         d.effect_apply_aura

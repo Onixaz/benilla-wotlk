@@ -8,7 +8,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::time::TimeUpdateStrategy;
 
 /// The real ribbon sim over a camera at the origin facing WoW +X, 100 ms a frame.
-fn sim_app() -> App {
+pub(super) fn sim_app() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
     app.insert_resource(Assets::<Image>::default());
@@ -47,7 +47,7 @@ fn sim_app() -> App {
 }
 
 /// A trail that commits ten edges a second, each living half a second.
-fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
+pub(super) fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
     let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
     ModelRibbon {
         def: benilla_formats::RibbonEmitterDef {
@@ -79,7 +79,7 @@ fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
 /// A placed doodad at a WoW point: its host (the root the culls judge) and the model entity the
 /// trail rides, which carries a linked membership of its own so only the host can stop it.
 /// Returns `(host, model, trail)`.
-fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
+pub(super) fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
     let center = benilla_assets::coords::wow_to_bevy(at);
     let host = app
         .world_mut()

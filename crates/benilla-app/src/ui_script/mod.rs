@@ -268,12 +268,6 @@ pub(crate) struct UiPassState {
     pub(crate) epoch_tick: u64,
 }
 
-/// UI chrome under the pointer, the wheel's gate. A nameplate takes no mouse (`0x98ffb9`), so
-/// this is [`PointerOverUi`]. The reference has no such bit: a wheel notch walks the strata and
-/// falls through any frame without `OnMouseWheel` to the world frame.
-#[derive(Resource, Default)]
-pub(crate) struct PointerOverUiPanel(pub(crate) bool);
-
 /// The player-UI press pass, in the input pass ahead of the frame's packets (`0x480410` at
 /// `0x47f12d`): the pointer and key feed (hit-testing the rects the last tick resolved, the ones
 /// on screen), the binding dispatch and the script calls they make, so a press is sent and its GCD
@@ -456,7 +450,6 @@ impl Plugin for UiScriptPlugin {
             .add_systems(PreUpdate, resolve_ui_scale)
             .init_resource::<glue_mgr::GlueMgr>()
             .init_resource::<UiFrameCost>()
-            .init_resource::<crate::bindings::WheelNotches>()
             .init_resource::<UiCostWanted>()
             .init_resource::<PointerOverUi>()
             .init_resource::<SyntheticPointer>()
@@ -564,7 +557,6 @@ impl Plugin for UiScriptPlugin {
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.
             .init_resource::<UiPassState>()
-            .init_resource::<PointerOverUiPanel>()
             .add_systems(Update, extract::tick_script.in_set(UiInput))
             // After the plate driver seats this frame's nameplates, and before the append lane
             // fills the widget slot this pass parks.

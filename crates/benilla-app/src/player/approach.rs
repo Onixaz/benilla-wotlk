@@ -390,6 +390,8 @@ impl AutoMove<'_, '_> {
 /// (`0x523640` at `0x72eb53`). The caller runs it as a step of its click.
 pub(crate) fn sky_arm_pitch(world: &mut World, pitch: f32) {
     let now = crate::async_clock::now(world);
+    // The set clears a tracking already on (`0x72eb06`), ahead of the arm that follows.
+    super::mover_sync::set_ends_auto_move(world);
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         player.queue_pitch(pitch, now);
     }

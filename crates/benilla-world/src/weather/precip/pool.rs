@@ -62,6 +62,38 @@ pub(super) struct Pool {
 }
 
 impl Pool {
+    /// One falling drop, one splash, one recording packet and one replaying packet.
+    #[cfg(test)]
+    pub(super) fn falling_for_test() -> Self {
+        let drop = || Drop {
+            pos: Vec3::ZERO,
+            vel: Vec3::NEG_Y,
+            land_y: -100.0,
+            cell: (0, 0),
+            age: 0.0,
+        };
+        let packet = |visible_at: f32| Packet {
+            anchor: Vec3::ZERO,
+            opened: 0.0,
+            visible_at,
+            records: vec![Pending {
+                at: visible_at + 4.0,
+                drop: drop(),
+            }],
+            count: 1,
+        };
+        Self {
+            drops: vec![drop()],
+            open: Some(packet(100.0)),
+            sealed: vec![packet(-1.0)],
+            patters: vec![Patter {
+                pos: Vec3::ZERO,
+                age: 0.0,
+                variant: 0,
+            }],
+        }
+    }
+
     /// Records still in the pipeline, open and sealed: the state log's pipe count.
     pub(super) fn pending_len(&self) -> usize {
         self.open.as_ref().map_or(0, |p| p.records.len())
@@ -125,7 +157,7 @@ impl Pool {
 /// from the spawn plane; cleared when that plane moves a story (the ray start decides which roofs
 /// it sees) or the cache outgrows its bound.
 #[derive(Resource, Default)]
-pub(super) struct HeightCache {
+pub(in crate::weather) struct HeightCache {
     cells: HashMap<(i32, i32), f32>,
     cast_y: f32,
 }
@@ -136,6 +168,19 @@ pub(super) const CELL: f32 = 1.041_666_6;
 const MISS_DEPTH: f32 = 200.0;
 
 impl HeightCache {
+    #[cfg(test)]
+    pub(in crate::weather) fn one_cell_for_test() -> Self {
+        Self {
+            cells: std::iter::once(((0, 0), 1.0)).collect(),
+            cast_y: 0.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::weather) fn len_for_test(&self) -> usize {
+        self.cells.len()
+    }
+
     pub(super) fn ground_y(
         &mut self,
         x: f32,

@@ -16,8 +16,8 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    play_kit_ext, stop_older_emote_voices, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
-    Volume,
+    play_kit_ext, stop_older_emote_voices, Follow, KitRef, Latch, PlayExtras, SoundCategory,
+    SoundKits,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -153,6 +153,8 @@ pub(super) struct EmoteVoice {
     pub(super) check_cvars: bool,
     /// The active player or the active mover.
     pub(super) own: bool,
+    /// The unit object the voice is attached to (`0x746fe1`).
+    pub(super) follows: Option<Entity>,
 }
 
 /// A player at health below 1 plays nothing, on both paths (`0x746d80`).
@@ -162,18 +164,16 @@ fn dead_player(store: Option<&ObjectStore>) -> bool {
     })
 }
 
-/// Where a unit's emote voice or attached effect's sound plays and its volume scale: your own with
-/// the listener on the character is flat at 0.65 (`0x746f66`, `0x746fa2`-`0x746fc6`; `0x6f7bba`,
-/// `0x6f7bbc`-`0x6f7be0`), every other at its point at full scale.
-pub(super) fn voice_placement(
-    own: bool,
-    listener_at_character: bool,
-    at: Vec3,
-) -> (Option<Vec3>, f32) {
-    if own && listener_at_character {
-        (None, 0.65)
-    } else {
-        (Some(at), 1.0)
+/// How a voice plays: a positioned one follows its unit (`0x746fe1`), your own flat one nothing
+/// (`0x746fd0`).
+fn voice_extras(voice: &EmoteVoice) -> PlayExtras {
+    PlayExtras {
+        variant: usize::try_from(voice.file_index).ok(),
+        source: Some(voice.unit),
+        latch: Latch::EmoteVoice,
+        own: voice.own,
+        follow: voice.follows.map_or_else(Follow::default, Follow::Object),
+        ..PlayExtras::default()
     }
 }
 
@@ -195,9 +195,8 @@ pub(super) fn play_emote_voice(
         kit,
         unit,
         at,
-        file_index,
         check_cvars,
-        own,
+        ..
     } = voice;
     if dead_player(store) {
         return Ok(false);
@@ -206,16 +205,11 @@ pub(super) fn play_emote_voice(
     if check_cvars && (!config.emote_sounds || (!config.pet_sounds && pet)) {
         return Ok(false);
     }
-    let (pos, scale) = voice_placement(own, config.listener_at_character, at);
     let extras = PlayExtras {
-        variant: usize::try_from(file_index).ok(),
-        source: Some(unit),
-        latch: Latch::EmoteVoice,
-        volume_mult: Volume(scale),
         voice_filter: (kit != UNFILTERED_EMOTE_KIT)
             .then(|| super::kit::voice_filter(out, store))
             .flatten(),
-        ..PlayExtras::default()
+        ..voice_extras(&voice)
     };
     let opened = play_kit_ext(
         kits,
@@ -224,7 +218,7 @@ pub(super) fn play_emote_voice(
         config,
         listener,
         KitRef::Id(kit),
-        pos,
+        Some(at),
         SoundCategory::Sfx,
         extras,
     )?;
@@ -321,6 +315,7 @@ fn emote_sounds(
             file_index,
             check_cvars: false,
             own: owners.contains(unit),
+            follows: Some(unit),
         };
         if let Err(e) = play_emote_voice(
             &mut kits,
@@ -400,16 +395,6 @@ mod tests {
         assert!(!voice_audible(ME, Some(ME), true, &r, true));
     }
 
-    /// Your own voice plays flat at 0.65 with the listener on the character, positioned at full
-    /// scale otherwise; any other unit's always positions.
-    #[test]
-    fn your_own_voice_plays_flat_at_the_reference_scale() {
-        let at = Vec3::new(1.0, 2.0, 3.0);
-        assert_eq!(voice_placement(true, true, at), (None, 0.65));
-        assert_eq!(voice_placement(true, false, at), (Some(at), 1.0));
-        assert_eq!(voice_placement(false, true, at), (Some(at), 1.0));
-    }
-
     /// A player below 1 health plays nothing; a creature, or a player with no health field yet, is
     /// not this gate's.
     #[test]
@@ -454,5 +439,77 @@ mod tests {
         assert!(!occupies_emote_slot(Some(b), Latch::EmoteVoice, a));
         assert!(!occupies_emote_slot(Some(a), Latch::Voice(0), a));
         assert!(!occupies_emote_slot(None, Latch::EmoteVoice, a));
+    }
+
+    /// A text or `$CSD` voice follows its unit (`0x746fe1`); your own, flat, follows nothing
+    /// (`0x746fd0`), and positioned (the CVar at 0) follows as any other.
+    #[test]
+    fn an_emote_voice_follows_its_unit_unless_flat() {
+        use super::super::kit::placement;
+        let unit = World::new().spawn_empty().id();
+        let attached = |own, listener_at_character| {
+            let voice = EmoteVoice {
+                kit: 1,
+                unit,
+                at: Vec3::Y,
+                file_index: -1,
+                check_cvars: false,
+                own,
+                follows: Some(unit),
+            };
+            let extras = voice_extras(&voice);
+            let (pos, _) = placement(extras.own, listener_at_character, Some(voice.at));
+            extras.follow.attach(pos, extras.source, false, None)
+        };
+        assert_eq!(attached(false, true), Some(unit));
+        assert_eq!(attached(true, true), None);
+        assert_eq!(attached(true, false), Some(unit));
+    }
+
+    /// The voice hands its owner on to the play: your own has no position (`0x746fa2`).
+    #[test]
+    fn your_own_emote_voice_has_no_position() {
+        use bevy::ecs::system::RunSystemOnce;
+        const LAUGH: u32 = 6923;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (own, at_character, heard) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut world = World::new();
+            let chain = benilla_formats::open_chain(&data).expect("open chain");
+            super::super::deviceless_rig(&mut world, chain);
+            let unit = world.spawn_empty().id();
+            super::super::stand_off(&mut world, unit, [false, false, at_character]);
+            let speak = move |mut kits: ResMut<SoundKits>,
+                              assets: Res<WorldAssets>,
+                              mut out: NonSendMut<SoundOutput>,
+                              config: Res<SoundConfig>,
+                              listener: Res<AudioListener>| {
+                let voice = EmoteVoice {
+                    kit: LAUGH,
+                    unit,
+                    at: Vec3::ZERO,
+                    file_index: -1,
+                    check_cvars: false,
+                    own,
+                    follows: Some(unit),
+                };
+                play_emote_voice(
+                    &mut kits,
+                    &assets,
+                    &mut out,
+                    &config,
+                    listener.pos,
+                    voice,
+                    None,
+                )
+                .expect("the kit plays");
+            };
+            world.run_system_once(speak).unwrap();
+            let got = world.resource::<SoundKits>().opened(LAUGH);
+            assert_eq!(got, heard, "own {own}, at the character {at_character}");
+        }
     }
 }

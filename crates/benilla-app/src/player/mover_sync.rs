@@ -567,6 +567,14 @@ pub(crate) fn queue_leave(world: &mut World, to: Option<(u64, u8)>, time: u32) {
     queue_at(world, MoveEvent::LeaveVehicle { to }, time);
 }
 
+/// A cast's move stop on the mover's queue at `time` (`0x80b4de` -> `0x6ecde0`), behind the
+/// passenger stop's re-pressed start: in the input pass 12340's frame time is past the last update,
+/// which ours can trail, so it is raised with the syncs' (`0x5fbc29`). The held input's bits stay.
+pub(crate) fn queue_stop(world: &mut World, time: u32) {
+    let time = raised(world, time);
+    queue_at(world, MoveEvent::Stop, time);
+}
+
 /// The input's halted bits clear (`0x5f95e0`), the move, strafe, turn and pitch, so the next sync
 /// takes up the keys still held: a spline's done (`0x71f280`) and a teleport's ack (`0x7415bf`).
 pub(crate) fn halted(world: &mut World) {
@@ -604,13 +612,7 @@ pub(crate) fn server_moves_mover(world: &mut World, guid: u64, what: &str) {
     if mover != Some(guid) {
         return;
     }
-    let tracking = world
-        .get_resource::<FollowState>()
-        .is_some_and(|f| f.guid.is_some())
-        || world
-            .get_resource::<Approach>()
-            .is_some_and(Approach::active);
-    if let (true, Some(player)) = (tracking, world.get_resource::<Player>()) {
+    if let (true, Some(player)) = (tracking(world), world.get_resource::<Player>()) {
         super::move_trace::auto_move(what, player.pos, player.pos);
     }
     end_auto_move(world);
@@ -634,13 +636,7 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
         return;
     };
     let (walk, turn) = (was.0 != now.0, was.1 != now.1);
-    let tracking = world
-        .get_resource::<FollowState>()
-        .is_some_and(|f| f.guid.is_some())
-        || world
-            .get_resource::<Approach>()
-            .is_some_and(Approach::active);
-    if !tracking {
+    if !tracking(world) {
         stop_leg(world, walk && was.0, turn);
         return;
     }
@@ -816,6 +812,25 @@ fn seated(world: &mut World) -> bool {
 /// here. Each raise fires at its step.
 pub(crate) fn end_auto_move(world: &mut World) {
     drop_auto_move(world, false);
+}
+
+/// The clear a facing or pitch set of our mover runs ahead of its event (`0x72ea86`, `0x72eb06`:
+/// `0x7272c0(0, 1)`), with anything tracked (`0x72ea6e`). The walk's own sets hold it off (bit
+/// `0x1` of `0xca1200`: `0x73161a`, `0x72ed5d`), so steering does not call this.
+pub(crate) fn set_ends_auto_move(world: &mut World) {
+    if tracking(world) {
+        end_auto_move(world);
+    }
+}
+
+/// A follow or a Click to Move walk is on (`[0xca11f4]` not `0xd`).
+fn tracking(world: &World) -> bool {
+    world
+        .get_resource::<FollowState>()
+        .is_some_and(|f| f.guid.is_some())
+        || world
+            .get_resource::<Approach>()
+            .is_some_and(Approach::active)
 }
 
 /// The tracking clear (`0x7272c0`) with its stop leg, `face` its first flag: on the active mover
@@ -1551,5 +1566,22 @@ mod tests {
         key(&mut world, benilla_ui::script::HeldInput::MoveForward, true);
         let queued = world.resource_mut::<Player>().driven.queue.take();
         assert_eq!(queued[0].time, 1000);
+    }
+
+    /// A cast's stop behind a passenger's input stop (`0x80b4d0`, `0x80b4de`): with forward held and
+    /// the frame's time behind the last update, it still runs after the re-pressed start.
+    #[test]
+    fn a_casts_stop_runs_behind_the_re_pressed_start() {
+        let mut world = world_at(900);
+        key(&mut world, benilla_ui::script::HeldInput::MoveForward, true);
+        world.resource_mut::<Player>().driven.queue.take();
+        world.resource_mut::<Player>().driven.last_ms = Some(1000);
+        stop_input(&mut world, 900);
+        queue_stop(&mut world, 900);
+        let queued = world.resource_mut::<Player>().driven.queue.take();
+        assert_eq!(
+            queued.iter().map(|q| q.event).collect::<Vec<_>>(),
+            [MoveEvent::Stop, FWD, MoveEvent::Stop]
+        );
     }
 }

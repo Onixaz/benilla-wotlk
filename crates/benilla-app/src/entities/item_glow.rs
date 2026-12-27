@@ -117,7 +117,14 @@ pub(crate) struct ItemGlowAttached;
 /// on the item model; all or nothing, so the set waits while any of its models loads.
 pub(super) fn attach_item_glows(
     mut commands: Commands,
-    pending: Query<(Entity, &ItemGlow), Without<ItemGlowAttached>>,
+    pending: Query<
+        (
+            Entity,
+            &ItemGlow,
+            Option<&benilla_world::model_fade::ParentModel>,
+        ),
+        Without<ItemGlowAttached>,
+    >,
     glows: Option<Res<ItemGlows>>,
     items: Option<Res<ItemDisplays>>,
     time: Res<Time>,
@@ -134,7 +141,7 @@ pub(super) fn attach_item_glows(
         return;
     };
     let now = time.elapsed_secs();
-    for (root, glow) in &pending {
+    for (root, glow, wearer) in &pending {
         let Some(paths) = glows.effects(glow.visual) else {
             commands.entity(root).insert(ItemGlowAttached); // nothing to hang
             continue;
@@ -245,6 +252,7 @@ pub(super) fn attach_item_glows(
                 // body and dies with the weapon.
                 EffectHost {
                     parent: Some(root),
+                    top: wearer.map(|w| w.0),
                     slot: Some(slot as u16),
                     ..Default::default()
                 },
@@ -325,5 +333,78 @@ mod tests {
         let (glows, _) = catalog(&[25, 61], &[(1, 61)]);
         assert_eq!(effective_visual(&glows, None, 25, [1]), 25);
         assert_eq!(effective_visual(&glows, None, 0, [1]), 0);
+    }
+
+    /// A glow ranks in the transparent order of the item's wearer, two links up (`0x82e371`).
+    #[test]
+    fn a_glow_ranks_under_the_wearer() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<WowModelMaterial>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_resource::<FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .add_systems(Update, attach_item_glows);
+        let (mut glows, _) = catalog(&[25], &[]);
+        let mut part = crate::entities::display_mirror_tests::part(None);
+        part.geometry = std::sync::Arc::new(benilla_formats::RenderSubmesh {
+            sort: Some(Default::default()),
+            ..Default::default()
+        });
+        glows.models.insert(
+            "Spells\\Enchantments\\Row25.mdx".into(),
+            DisplayModel {
+                parts: Some(vec![part]),
+                ..super::super::empty_shell()
+            },
+        );
+        app.insert_resource(glows);
+        let mut items = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        items.models.insert(
+            (7, ItemModelKind::Weapon),
+            DisplayModel {
+                attachments: vec![benilla_assets::ModelAttachment {
+                    id: 3,
+                    bone: 0,
+                    offset: Vec3::ZERO,
+                }],
+                skeleton: benilla_assets::ModelSkeleton {
+                    joints: vec![benilla_assets::ModelJoint {
+                        parent: -1,
+                        local_translation: Vec3::ZERO,
+                        billboard: None,
+                        parent_arm: None,
+                    }],
+                    ..Default::default()
+                },
+                ..super::super::empty_display()
+            },
+        );
+        app.insert_resource(items);
+        let wearer = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((
+            Transform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(wearer),
+            ItemGlow {
+                display: 7,
+                kind: ItemModelKind::Weapon,
+                visual: 25,
+                bone: 0,
+                offset: Vec3::ZERO,
+                attach: 1,
+            },
+        ));
+        app.update();
+        let world = app.world_mut();
+        let sort = world
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .single(world)
+            .expect("the glow's one batch");
+        assert_eq!(sort.group, wearer.to_bits());
     }
 }

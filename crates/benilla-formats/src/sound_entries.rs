@@ -58,11 +58,18 @@ pub struct SoundKitCatalog {
     kits: HashMap<u32, SoundKit>,
     /// Lowercased `Name` to id: the reference's name hash ignores case.
     by_name: HashMap<String, u32>,
+    /// The highest row id (`0x4c9331` reads the table's max id for the intro cooldown array).
+    max_id: u32,
 }
 
 impl SoundKitCatalog {
     pub fn get(&self, id: u32) -> Option<&SoundKit> {
         self.kits.get(&id)
+    }
+
+    /// The highest row id; `0x4c9330` takes max id + 1 as the intro cooldown array's length.
+    pub fn max_id(&self) -> u32 {
+        self.max_id
     }
 
     /// A kit by its `Name`, ignoring case, as the by-name play finds it.
@@ -109,13 +116,19 @@ impl SoundKitCatalog {
     fn from_kits(rows: Vec<SoundKit>) -> Self {
         let mut kits = HashMap::with_capacity(rows.len());
         let mut by_name = HashMap::with_capacity(rows.len());
+        let mut max_id = 0;
         for kit in rows {
             if !kit.name.is_empty() {
                 by_name.insert(kit.name.to_ascii_lowercase(), kit.id);
             }
+            max_id = max_id.max(kit.id);
             kits.insert(kit.id, kit);
         }
-        Self { kits, by_name }
+        Self {
+            kits,
+            by_name,
+            max_id,
+        }
     }
 }
 

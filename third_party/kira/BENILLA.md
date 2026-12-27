@@ -4,7 +4,7 @@ Upstream: [`tesselode/kira`](https://github.com/tesselode/kira), MIT OR Apache-2
 `0.12.4` — the version the workspace lock resolves to. Wired in through `[patch.crates-io]` in
 the workspace root, the way `lua-src` is. The crate is copied from the cargo registry as
 published (`src/`, `Cargo.toml`, `README.md`) plus the two licence files from the repository;
-upstream files are CRLF and are left so, except the two files patched, which are LF.
+upstream files are CRLF and are left so, except the three files patched, which are LF.
 
 0.12.4 is the first kira on symphonia 0.6, whose WAV reader sizes a PCM frame from the channels
 and sample width. 0.5 took it from the header's `nBlockAlign`, which 98 of the install's stereo
@@ -50,9 +50,19 @@ process exits, even after the sound is stopped. symphonia 0.6 estimates the leng
 without a Xing header from its first frames, and over-counts one of the install's tracks,
 `ZulGurubVooDoo.mp3`, by one frame. With the error the sound stops where its packets end.
 
+## Patch 3 — `src/playback_state_manager.rs`
+
+A sound's own fade (its fade-in, `pause`, `resume` and `stop`) moves a level linear in amplitude at a
+constant rate, where upstream interpolates decibels over the whole duration from wherever the fade
+stands. The reference's sound engine steps one level by `elapsed / fade time` each beat (`0x87a43c`
+down, `0x87a4d4` up) and multiplies the volume by it (`0x878ff5`), and a new fade writes only the
+direction (`0x879400`, `0x879410`). So a sound faded out while it is 40 % faded in is silent after
+40 % of the fade time, and fading out a sound that already fades out changes nothing.
+
 ## How to check
 
 For each patched file, `diff -u <(sed 's/\r$//' <registry>/kira-0.12.4/<file>)
 third_party/kira/<file>` shows the patch and nothing else; every other file is byte-identical to
 the registry crate. The mixer's own tests (`cargo test -p benilla-app sound::`) run against the
-fork, `sound::mixer::tests::a_stream_that_runs_out_before_its_reported_length_stops` on patch 2.
+fork, `sound::mixer::tests::a_stream_that_runs_out_before_its_reported_length_stops` on patch 2
+and `sound::mixer::tests::a_fade_steps_one_linear_level_at_its_own_rate` on patch 3.

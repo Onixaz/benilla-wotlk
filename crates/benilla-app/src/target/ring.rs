@@ -14,7 +14,7 @@ use benilla_assets::{LockRecover, WorldAssets};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 
-use super::click::{clear, deselect};
+use super::click::clear;
 use super::{CombatFlash, Selection};
 use crate::creature_anim::Engaged;
 use benilla_world::view::WorldCamera;
@@ -183,9 +183,6 @@ fn ring_step(
     // Kept so a straight-down camera holds the last fade angle.
     mut fade_angle: Local<f32>,
     mut logged_guid: Local<Option<u64>>,
-    // Last frame's (guid, dead), tracked every frame: a respawned creature reuses its guid, so
-    // state armed only on a selection change would miss its second death.
-    mut last_vitals: Local<Option<(u64, bool)>>,
     // The clears' seam, and the queue their raises join, fired as the step's one-shot returns.
     (mut seam, mut signals): (
         crate::creature_anim::AttackSeam,
@@ -245,7 +242,6 @@ fn ring_step(
     let state = &mut *state;
     let hide = match selection.target {
         None => {
-            *last_vitals = None;
             *logged_guid = None;
             true
         }
@@ -297,23 +293,6 @@ fn ring_step(
                 });
                 let is_player = net.is_some_and(|n| n.kind == EntityKind::Player);
                 let is_dead = store.is_some_and(|s| s.0.unit_is_dead());
-                // The alive-to-dead edge clears the target, as the reference's health handler does
-                // (which sends `CMSG_SET_SELECTION 0`); a corpse selected afterwards stays
-                // selected, gray.
-                let died = is_dead
-                    && selection
-                        .guid
-                        .is_some_and(|g| *last_vitals == Some((g, false)));
-                *last_vitals = selection.guid.map(|g| (g, is_dead));
-                if died {
-                    // The selection set to nothing, so the dead target becomes the last one.
-                    deselect(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
-                    signals.flush(&mut seam.ecs);
-                    *last_vitals = None;
-                    state.shown = false;
-                    state.verts.clear();
-                    return;
-                }
                 if selection.guid != *logged_guid {
                     *logged_guid = selection.guid;
                     info!(
@@ -343,7 +322,6 @@ fn ring_step(
             Err(_) => {
                 clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
                 signals.flush(&mut seam.ecs);
-                *last_vitals = None;
                 *logged_guid = None;
                 true
             }
@@ -1211,6 +1189,74 @@ mod tests {
         };
         assert!(landed([0, 2, 1]), "a floor");
         assert!(!landed([0, 1, 2]), "a ceiling");
+    }
+
+    /// Both rings turn with the camera (`0x744150`), wherever it looks: their texture's top lies away
+    /// from the viewer, and its left edge at the viewer's right (`0x7e2eb0`).
+    #[test]
+    fn a_rings_texture_lies_mirrored_before_the_viewer() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+
+        let (mut app, mob, _rx) = teardown::client_with_selected_mob();
+        let world = app.world_mut();
+        let feet = world.get::<Transform>(mob).unwrap().translation;
+        world.init_resource::<crate::player::Player>();
+        world.resource_mut::<crate::player::Approach>().enabled = true;
+        assert!(world
+            .run_system_once(
+                move |mut auto: crate::player::AutoMove| auto.walk_to_ground(feet + Vec3::X)
+            )
+            .unwrap());
+        let corners = [
+            Vec3::new(-20.0, 0.0, -20.0),
+            Vec3::new(20.0, 0.0, -20.0),
+            Vec3::new(20.0, 0.0, 20.0),
+            Vec3::new(-20.0, 0.0, 20.0),
+        ];
+        world.spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                corners.map(|c| feet + c).to_vec(),
+                vec![[0, 2, 1], [0, 3, 2]],
+            ),
+        ));
+        let camera = world
+            .spawn((super::WorldCamera, GlobalTransform::default()))
+            .id();
+        // The way the camera looks, and the viewer's left: north, west, south, east, between.
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        for (ahead, left) in [
+            (Vec3::NEG_Z, Vec3::NEG_X),
+            (Vec3::NEG_X, Vec3::Z),
+            (Vec3::Z, Vec3::X),
+            (Vec3::X, Vec3::NEG_Z),
+            (Vec3::new(-d, 0.0, -d), Vec3::new(-d, 0.0, d)),
+        ] {
+            let eye = Transform::default().looking_to(ahead - Vec3::Y * 0.5, Vec3::Y);
+            *world.get_mut::<GlobalTransform>(camera).unwrap() = eye.into();
+            super::update_ring(world);
+            let rings = [
+                &world.resource::<super::RingState>().verts,
+                &world.resource::<super::MoveRingState>().verts,
+            ];
+            for (ring, verts) in ["selection", "destination"].into_iter().zip(rings) {
+                // The corner of the ring that lies furthest one way.
+                let uv = |way: Vec3| {
+                    let reach = |v: &&super::EffectVertex| Vec3::from(v.pos).dot(way);
+                    let furthest = verts
+                        .iter()
+                        .max_by(|a, b| reach(a).total_cmp(&reach(b)))
+                        .expect(ring);
+                    furthest.uv.map(f32::round)
+                };
+                let case = format!("{ring} ring, looking to {ahead}");
+                assert_eq!(uv(ahead + left), [1.0, 0.0], "far left: {case}");
+                assert_eq!(uv(ahead - left), [0.0, 0.0], "far right: {case}");
+                assert_eq!(uv(left - ahead), [1.0, 1.0], "near left: {case}");
+                assert_eq!(uv(-left - ahead), [0.0, 1.0], "near right: {case}");
+            }
+        }
     }
 
     /// Both rings land on a GameObject's world model (`0x7a6997`), not on a hidden one

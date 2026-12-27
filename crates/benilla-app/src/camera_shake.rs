@@ -294,7 +294,7 @@ fn on_camera_shake(
     shakes.write(SpellKitShake::Play { entity, group });
     if sound_kit != 0 {
         sounds.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound,
+            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id: sound_kit,
             source: Some(entity),
         });
@@ -604,7 +604,10 @@ mod tests {
         let mut world = crate::footfall::tests::stage();
         world.init_resource::<Messages<AnimSoundEvent>>();
         world.init_resource::<Time>();
-        world.insert_resource(crate::footfall::FootfallSwitches { prints: false });
+        world.insert_resource(crate::footfall::FootfallSwitches {
+            prints: false,
+            sprays: false,
+        });
         world.insert_resource(Shakes(spell_catalog()));
         world.insert_resource(Creatures::from_catalog(
             benilla_formats::CreatureCatalog::from_footfalls([(1, 0, -1, 4)]),

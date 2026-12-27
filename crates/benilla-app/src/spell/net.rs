@@ -1435,7 +1435,7 @@ fn spell_failure(
     if let Some(sound_id) = spells.catalog.fizzle_sound(d) {
         debug!("net: spell failure {spell_id} on {caster:#x} fizzles sound {sound_id}");
         sounds.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound,
+            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id,
             source: Some(e),
         });

@@ -5,13 +5,15 @@
 //! pet; and the world leave (`0x528c30`). Each clear fires `PLAYER_FOCUS_CHANGED` inside it
 //! (`0x51ff20`), with the `World` lent.
 
+use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
 use benilla_protocol::field::{FIELD_UNIT_CHARM, FIELD_UNIT_SUMMON};
 use benilla_protocol::{guid, SessionEvent, SessionEventKind};
 use benilla_ui::script::UiScript;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid};
+use crate::creature_anim::Engaged;
+use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
 use crate::target::DeselectGuid;
 use crate::ui_party::GroupState;
 
@@ -156,15 +158,97 @@ fn cancel_auto_repeat(world: &mut World) {
             fired
         })
         .unwrap_or_default();
+    fire_signals(world, fired);
+}
+
+/// The cancel's and the stop's signals, fired with the `World` lent.
+fn fire_signals(world: &mut World, fired: Vec<&'static str>) {
     if fired.is_empty() {
         return;
     }
-    // Never scheduled: it runs inside the break's handler step, whose VM is the in-world one.
+    // Never scheduled: it runs inside a handler step, whose VM is the in-world one.
     crate::ui_script::safe_world::lend(world, |s| {
         for event in fired {
             crate::ui_action::signals::SignalSink::signal(s, event);
         }
     });
+}
+
+/// A unit's death (`0x729220`) on our casts and target, each as its own step: the cast walk
+/// (`0x7292e7`), then the target leg (`0x7292f1`).
+pub(crate) fn unit_died(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
+    ui.world(move |world| {
+        if !death_spares(world, guid) {
+            crate::spell::cancel_casts_at(world, guid);
+        }
+    });
+    ui.world(move |world| death_target(world, guid));
+}
+
+/// A dead unit under `UNIT_DYNFLAG_DEAD` in our group (`0x512a30`) keeps our casts and our target (`0x7292a2`-`0x7292d1`, `0x71eed0`-`0x71ef02`).
+fn death_spares(world: &mut World, guid: u64) -> bool {
+    world
+        .run_system_cached_with(
+            |In(guid): In<u64>, gate: GroupGate| {
+                gate.store(guid)
+                    .is_some_and(|s| s.0.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0)
+                    && gate.member_or_pet(guid)
+            },
+            guid,
+        )
+        .unwrap_or(false)
+}
+
+/// The death's target leg (`0x71ee70`), for our target alone: the attack stop while we hold an attack (`0x71eeb4`), the auto-repeat cancel with its send (`0x71eecb`), then the selection set to nothing (`0x71ef08`), which keeps it as the last target (`0x524c25`).
+fn death_target(world: &mut World, guid: u64) {
+    let targeted = world
+        .get_resource::<crate::target::Selection>()
+        .is_some_and(|s| s.guid == Some(guid));
+    if !targeted {
+        return;
+    }
+    let fired = world
+        .run_system_cached(
+            |mut seam: crate::creature_anim::AttackSeam,
+             engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>| {
+                let engaged = !engaged.is_empty();
+                let mut fired: Vec<&'static str> = Vec::new();
+                if seam.attacking(engaged) {
+                    seam.stop(engaged, &mut fired);
+                }
+                seam.cancel_auto_repeat(&mut fired);
+                fired
+            },
+        )
+        .unwrap_or_default();
+    fire_signals(world, fired);
+    if death_spares(world, guid) {
+        return;
+    }
+    if let Some(mut selection) = world.get_resource_mut::<crate::target::Selection>() {
+        selection.last = Some(guid);
+    }
+    clear_target(world, guid);
+}
+
+/// `SMSG_DESTROY_OBJECT`'s death byte on a unit above 0 health runs its death ahead of the destroy (`0x4d7661`-`0x4d7682`).
+fn on_destroyed_on_death(
+    In(ev): In<SessionEvent>,
+    index: Res<GuidIndex>,
+    stores: Query<&ObjectStore>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let SessionEvent::DestroyedOnDeath(guid) = ev else {
+        return;
+    };
+    let alive = index
+        .0
+        .get(&guid)
+        .and_then(|&e| stores.get(e).ok())
+        .is_some_and(|s| s.0.is_unit() && s.0.unit_health().unwrap_or(0) > 0);
+    if alive {
+        unit_died(&mut ui, guid);
+    }
 }
 
 /// The break's last-target, last-enemy and last-friend memories forgotten where they name `guid`
@@ -318,7 +402,8 @@ impl Plugin for UiFocusPlugin {
         use SessionEventKind as K;
         app.net_handler(K::ObjectDestroyed, on_unit_left)
             .net_handler(K::ObjectsRemoved, on_unit_left)
-            .net_handler(K::BreakTarget, on_break_target);
+            .net_handler(K::BreakTarget, on_break_target)
+            .net_handler(K::DestroyedOnDeath, on_destroyed_on_death);
     }
 }
 

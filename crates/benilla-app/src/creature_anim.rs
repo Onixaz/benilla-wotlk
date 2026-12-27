@@ -20,6 +20,7 @@ pub(crate) use select::{
     ease_strafe_yaw, ease_swim_pitch, ease_swim_roll, move_flags, smoothed_swim_rotation,
     strafe_body_offset, swim_body_rotation, AirState, FallStart, MovementState,
 };
+pub(crate) use select::{walks, DEFAULT_WALK_SPEED};
 use select::{Mode, Special};
 
 /// The strafe body counter-twist, composed onto SpineLow and Head after animation.
@@ -49,6 +50,8 @@ pub(crate) struct Wielded {
     pub(crate) off_sheath: u8,
     /// The ranged sheath type: it picks the draw clip, but the stow is always Sheath 89.
     pub(crate) ranged_sheath: u8,
+    /// The off-hand `InventoryType` (0 when empty), which the setter's unarmed rewrite reads.
+    pub(crate) off_inv: u32,
     /// The ranged `InventoryType` (0 when empty): `0x1a` and `0x19` draw with the right arm,
     /// anything else (`0x0f`, a bow) with the left.
     pub(crate) ranged_inv: u32,
@@ -1453,10 +1456,11 @@ pub(crate) struct Trajectory {
 
 /// The sheath policy: requests, ceremony overlays, the `AnimationData.dbc` table.
 mod sheath;
-use sheath::{load_anim_data, SheathSwap};
 pub(crate) use sheath::{
-    toggle_sheath_next, AnimData, SheathRequest, SheathSwapMessage, VisualSheath,
+    class_flags, toggle_sheath_next, AnimData, SheathGate, SheathRequest, SheathSwapMessage,
+    VisualSheath, CLASS_FLAG_NO_RANGED_SHEATH,
 };
+use sheath::{load_anim_data, SheathSwap};
 
 /// The `SMSG_EMOTE` to `EmoteAnim` consumer.
 mod emote_anim;
@@ -1484,8 +1488,8 @@ pub(crate) use spline_tier::{
 /// The model event-keyframe scanner.
 pub(crate) mod events;
 pub(crate) use events::{
-    advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
-    EffectSound, EventFrame, TrackMemory,
+    advance_track, footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound,
+    scan_events, AnimSoundEvent, EffectSound, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.
@@ -1682,6 +1686,8 @@ pub(crate) struct AnimDriver {
     load_anim: Option<u16>,
     /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
     rides: crate::vehicle::VehicleSeatLoop,
+    /// A witnessed death's plays, which a finished clip or a landing moves on.
+    death: Option<DeathRun>,
 }
 
 /// A base re-pick (`0x73ac30`).
@@ -1718,6 +1724,17 @@ pub(crate) struct LoadSeat {
     rides: crate::vehicle::VehicleSeatLoop,
 }
 
+/// What a witnessed death's next play reads.
+#[derive(Clone, Copy)]
+struct DeathRun {
+    /// `[unit+0xa38] & 0x4000000`: the fall loop follows, and a landing plays the impact.
+    falls: bool,
+    /// Falling on the last pass, for the landing.
+    falling: bool,
+    /// That fall was a server path's drop.
+    path: bool,
+}
+
 impl AnimDriver {
     /// The torso anim, the key bone's else bone 0's, under half played and dying on a dead unit
     /// (`0x73e484`), and as the falling replay's id (`0x73e513`).
@@ -1739,7 +1756,13 @@ impl AnimDriver {
                 1.0
             }
         });
-        let restart = self.dead && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
+        // The requested id decides (`0x73e44c`): a corpse past its dying clip asks for a lying
+        // pose, whatever clip holds it.
+        let lying = self
+            .gait
+            .is_some_and(|g| select::is_dead_or_dying(g, catalog) && !select::is_dying(g, catalog));
+        let restart =
+            self.dead && !lying && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
         SwapReplay {
             restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
             torso: Some(clip.anim_id),
@@ -1922,6 +1945,7 @@ impl Default for AnimDriver {
             lies_down: false,
             load_anim: None,
             rides: Default::default(),
+            death: None,
         }
     }
 }
@@ -1960,6 +1984,11 @@ impl AnimDriver {
     /// The client-side sheath state (0 stowed, 1 melee, 2 ranged), `None` until driven.
     pub(crate) fn sheath_state(&self) -> Option<u8> {
         self.sheath_cur
+    }
+
+    /// The anim the setter's unarmed test reads (`0x721ed0`): the upper key bone's, else the base's.
+    pub(crate) fn sheath_anim(&self) -> Option<u16> {
+        self.overlay.map(|o| o.id).or_else(|| self.active_anim())
     }
 
     /// The setter's commit (`0x737019`-`0x73702b`): a change keeps the old state as PREV.

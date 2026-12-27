@@ -313,14 +313,6 @@ impl PortraitSeat {
             PortraitSeat::Rider { origin, pivot } => origin + pivot,
         }
     }
-
-    /// The model's own origin under the same joint, which its batches sort by.
-    pub(crate) fn origin(self) -> Vec3 {
-        match self {
-            PortraitSeat::Body => Vec3::ZERO,
-            PortraitSeat::Rider { origin, .. } => origin,
-        }
-    }
 }
 
 /// Stamped on an effect-bearing model riding a unit (an item's emitters, a weapon's `ItemVisuals`
@@ -1817,7 +1809,6 @@ fn sync_portraits(
                 .iter()
                 .map(|b| BoothBillboardSpec {
                     sort: b.sort,
-                    origin: b.seat.origin(),
                     attached: b.seat != PortraitSeat::Body,
                     mesh: b.mesh.clone(),
                     material: booth_light.studio.variant(&b.material, &mut wow_mats),
@@ -2351,7 +2342,6 @@ fn sync_body_booth(
                     wow_mats.pane_batch(&mut booth_light.pane, &b.material, &b.twins, &b.loops);
                 BoothBillboardSpec {
                     sort: b.sort,
-                    origin: b.seat.origin(),
                     attached: b.seat != PortraitSeat::Body,
                     mesh: b.mesh.clone(),
                     material,

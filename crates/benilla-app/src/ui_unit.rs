@@ -557,21 +557,29 @@ pub(crate) fn snapshot(
         // The UI getters (`0x60eb60`, `0x60ed40`): `UNIT_DYNFLAG_DEAD` (feign death) zeroes
         // `UnitHealth` and `UnitPower` only for a unit outside our party/raid and its pets
         // (`0x512a30`), and never zeroes the maxima.
-        health: store.0.unit_shown_health_for(in_group).unwrap_or(0),
+        health: store.0.unit_shown_health_for(in_group, true).unwrap_or(0),
+        // Both readers' values go to the VM, which reads the CVar at the call.
+        field_health: Some(store.0.unit_shown_health_for(in_group, false).unwrap_or(0)),
         max_health: store.0.unit_max_health().unwrap_or(0),
         level: store.0.unit_level().unwrap_or(0),
         power_type,
         power: store
             .0
-            .unit_shown_power_for(power_type, in_group)
+            .unit_shown_power_for(power_type, in_group, true)
             .unwrap_or(0),
         max_power: store.0.unit_shown_max_power(power_type).unwrap_or(0),
         shown_powers: std::array::from_fn(|ty| {
             store
                 .0
-                .unit_shown_power_for(ty as u8, in_group)
+                .unit_shown_power_for(ty as u8, in_group, true)
                 .unwrap_or(0)
         }),
+        field_powers: Some(std::array::from_fn(|ty| {
+            store
+                .0
+                .unit_shown_power_for(ty as u8, in_group, false)
+                .unwrap_or(0)
+        })),
         shown_max_powers: std::array::from_fn(|ty| {
             store.0.unit_shown_max_power(ty as u8).unwrap_or(0)
         }),
@@ -1033,10 +1041,11 @@ pub(crate) fn target_set_tail(world: &mut World) {
     });
 }
 
-/// `SMSG_POWER_UPDATE` (`0x7236c0`): the unit's predicted power, which `UnitPower` reads until the
-/// field moves ([`benilla_protocol::ObjectFields::set_predicted_power`]); ours or our pet's moving
-/// runs the power-only usable update. A copy moved onto the maximum signals the type's event slot
-/// to every token naming the unit (`0x722ca9` -> `0x60bf10`).
+/// `SMSG_POWER_UPDATE` (`0x7236c0`): the unit's predicted power, which `UnitPower` reads under
+/// `predictedPower` until the field moves
+/// ([`benilla_protocol::ObjectFields::set_predicted_power`]); ours or our pet's moving runs the
+/// power-only usable update. A copy moved onto the maximum signals the type's event slot to every
+/// token naming the unit (`0x722ca9` -> `0x60bf10`).
 fn on_power_update(
     In(ev): In<benilla_protocol::SessionEvent>,
     index: Res<crate::net::GuidIndex>,
@@ -1104,10 +1113,10 @@ pub(crate) fn apply_predicted_power(
     }
 }
 
-/// `SMSG_HEALTH_UPDATE` (`0x716d20`): the unit's predicted health, which `UnitHealth` reads
-/// until the health field moves ([`benilla_protocol::ObjectFields::set_predicted_health`]). The
-/// reference fires no event here. The
-/// `predictedHealth` gate (`0x71c2c5`) is not read, as `predictedPower`'s is not: both boot on.
+/// `SMSG_HEALTH_UPDATE` (`0x716d20`): the unit's predicted health, which `UnitHealth` reads under
+/// `predictedHealth` until the health field moves
+/// ([`benilla_protocol::ObjectFields::set_predicted_health`]). The reference fires no event here,
+/// and sets the copy whatever the CVar says.
 fn on_health_update(
     In(ev): In<benilla_protocol::SessionEvent>,
     index: Res<crate::net::GuidIndex>,
@@ -2498,6 +2507,27 @@ mod tests {
             (alive.max_health, alive.max_power, alive.level),
             (feigning.max_health, feigning.max_power, feigning.level),
         );
+    }
+
+    /// Both CVar readers' values reach the VM: the predicted copy and the field.
+    #[test]
+    fn a_snapshot_carries_the_predicted_copy_and_the_field() {
+        use benilla_protocol::field::{
+            FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH, FIELD_UNIT_MAXPOWER1, FIELD_UNIT_POWER1,
+        };
+        use benilla_protocol::messages::ObjectFields;
+        let mut store = ObjectStore(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_MAXHEALTH, 500),
+            (FIELD_UNIT_POWER1, 40),
+            (FIELD_UNIT_MAXPOWER1, 200),
+        ]));
+        assert!(store.0.set_predicted_health(80));
+        assert!(store.0.set_predicted_power(0, 25));
+        let s = snapshot(&store, 1, None, 0, true, None, Default::default());
+        assert_eq!((s.health, s.field_health), (80, Some(100)));
+        assert_eq!((s.power, s.shown_powers[0]), (25, 25));
+        assert_eq!(s.field_powers.map(|p| p[0]), Some(40));
     }
 
     /// The rank getter's two gates, through `enrich_unit`'s wiring.

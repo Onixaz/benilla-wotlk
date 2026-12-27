@@ -34,10 +34,11 @@ use super::select::{
 };
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
-    move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver, AnimPlayFlags,
-    AutoRepeatArmed, BaseAnimRecompute, CastHold, DefenseAnim, EmoteAnim, Engaged, MovementState,
-    NockLatch, Overlay, OverlayFade, PrecastAnim, PrecastKind, SheathRequest, SheathSwapMessage,
-    SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
+    class_flags, move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
+    AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, CastHold, DeathRun, DefenseAnim, EmoteAnim,
+    Engaged, MovementState, NockLatch, Overlay, OverlayFade, PrecastAnim, PrecastKind, SheathGate,
+    SheathRequest, SheathSwapMessage, SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng,
+    Wielded, WoundAnim,
 };
 
 mod grip;
@@ -665,6 +666,8 @@ pub(super) fn drive_animations(
             ),
             Without<AnimDriver>,
         >,
+        // The player classes' sheath flag.
+        Option<Res<crate::chr_classes::ChrClassTable>>,
     ),
     // The session seed each unit's own variation stream is cut from.
     session_rng: Res<benilla_assets::AnimRng>,
@@ -685,6 +688,7 @@ pub(super) fn drive_animations(
         vehicle_tables,
         stopped,
         loading,
+        classes,
     ) = aux;
     let dt = time.delta_secs();
     // This frame's one-shot plays per unit, replayed in the reference's call order (`PlaySeq`
@@ -874,6 +878,7 @@ pub(super) fn drive_animations(
         creatures: creatures.as_deref(),
         vehicle_tables: vehicle_tables.as_deref(),
         stopped: &stopped,
+        classes: classes.as_deref(),
         catalog,
         net: &net,
         emote_sounds: emote_sounds.as_deref(),
@@ -917,6 +922,7 @@ struct UnitCx<'a, 'w, 's> {
     pending_sheath: &'a EntityHashMap<SheathRequest>,
     creatures: Option<&'a crate::entities::Creatures>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
+    classes: Option<&'a crate::chr_classes::ChrClassTable>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
     emote_sounds: Option<&'a EmoteSounds>,
@@ -960,6 +966,7 @@ fn drive_unit(
         creatures,
         vehicle_tables,
         stopped,
+        classes,
         catalog,
         net,
         emote_sounds,
@@ -1177,6 +1184,9 @@ fn drive_unit(
         });
     if drv.dead != dead {
         drv.dead = dead;
+    }
+    if !store_dead {
+        drv.death = None;
     }
     // A display swap's carry-over is read once, by the rebuilt driver's first pass.
     let swap_replay = swap_replay.copied();
@@ -1490,7 +1500,12 @@ fn drive_unit(
         .zip(names)
         .and_then(|(entry, n)| n.creature_record(entry))
         .map_or(0, |r| r.type_flags);
-    let never_sheathe = type_flags & NEVER_SHEATHE != 0;
+    let gate = SheathGate {
+        catalog,
+        wielded,
+        class_flags: class_flags(store, classes),
+        never_sheathe: !is_self && type_flags & NEVER_SHEATHE != 0,
+    };
     if let Some(creatures) = creatures {
         drv.arm
             .set_display(net_entity.and_then(|n| n.display_id), |d| {
@@ -1580,16 +1595,20 @@ fn drive_unit(
     }
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
-        mode::stow_for_stand(
-            &mut drv,
-            mv.stand_state,
-            mounted,
-            is_self,
-            never_sheathe,
-            net,
-        );
+        mode::stow_for_stand(&mut drv, mv.stand_state, mounted, is_self, gate, net);
         let tier = anim_tier;
         let torso = drv.gait;
+        let falling = mv.flags.intersects(move_flags::FALLING);
+        // A server path's drop reads as a fall here (docs/DEVIATIONS.md, "Falling path"), but the
+        // word the fall bit is armed from has no FALLING on one (`0x98838a`).
+        let on_fall_path = movement.is_none()
+            && remote.is_none()
+            && spline.is_some_and(|s| s.fall_from.is_some() && s.deck.is_none());
+        let word = if on_fall_path {
+            mv.flags & !move_flags::FALLING
+        } else {
+            mv.flags
+        };
         let lying = torso.is_some_and(|g| g == DEATH || select::is_dead_or_dying(g, catalog));
         // The pick's own pose past the raw kit, on the model holding DeathStart as its tier asks
         // for it (`0x71dfc0`).
@@ -1600,6 +1619,39 @@ fn drive_unit(
             };
             let has_death_start = anims.owns(death_start);
             select::choose_death_pose(mv.flags, torso, has_death_start, catalog)
+        };
+        // A witnessed death's next clip, `(id, play flags)`: once this one ends, or on landing. A
+        // dying kit names the pose itself, but for the impact.
+        let landed = drv.death.filter(|run| run.falling && !falling);
+        let follow = if landed.is_some_and(|run| run.falls) {
+            // With the fall bit set a landing plays the impact at once (`0x73d300`).
+            Some((select::DEATH_END, AnimPlayFlags::default()))
+        } else {
+            drv.death
+                .filter(|_| dying_kits.is_empty() && dying_recompute.is_none())
+                .zip(torso)
+                .and_then(|(run, torso)| {
+                    // Without it a path's end re-picks the base, as its motion bit drops
+                    // (`0x73d33f`-`0x73d34d`).
+                    let pose = landed
+                        .filter(|run| run.path)
+                        .and_then(|_| pose_after(Some(torso)));
+                    if let Some(pose) = pose {
+                        return Some((pose, AnimPlayFlags::default()));
+                    }
+                    let clip = player.animation(tr.get_main_animation()?)?;
+                    // A looping clip ends each time round, and asking for it again changes nothing.
+                    let ended = clip.is_finished() || clip.completions() > 0;
+                    let next =
+                        select::death_follow(select::behavior_of(torso, catalog), run.falls)?;
+                    // Dead and Drowned are asked for as they are, off the tier (`0x73b74a`,
+                    // `0x73b79c`).
+                    let play = match next {
+                        6 | 132 => AnimPlayFlags(AnimPlayFlags::NO_TIER),
+                        _ => AnimPlayFlags::default(),
+                    };
+                    (ended && (next != torso || clip.is_finished())).then_some((next, play))
+                })
         };
         // (id, play flags, from its start)
         let arm: Option<(u16, AnimPlayFlags, bool)> =
@@ -1613,6 +1665,8 @@ fn drive_unit(
             } else if let Some((id, play)) = dying_recompute.filter(|&(id, _)| torso != Some(id)) {
                 // A state kit's dead or dying anim plays, then the pick re-chooses (`0x73b33e`).
                 Some((pose_after(Some(id)).unwrap_or(id), play, false))
+            } else if let Some((id, play)) = follow {
+                Some((id, play, false))
             } else if lying {
                 None
             } else if drv.death_owed == Some(true) && !keeps_seat {
@@ -1656,12 +1710,36 @@ fn drive_unit(
             };
             // The fallback walk and its direction mode run on a raw id too (`0x832bb7`).
             let dir = resolved(anims, played, catalog);
-            if let Some(c) = anims.find(dir.id).or_else(|| anims.find(STAND)) {
+            let follows = follow.is_some_and(|(next, _)| next == id);
+            let behavior = select::behavior_of(id, catalog);
+            let main = tr
+                .get_main_animation()
+                .and_then(|n| anims.clips.iter().find(|c| c.node == n));
+            // A follow held at the end of the clip already resting there moves nothing: replaying
+            // it would fire that clip's event keys again.
+            let rests = follows
+                && dir.dir_flags == 3
+                && main.is_some_and(|c| {
+                    let done = player.animation(c.node).is_some_and(|a| a.is_finished());
+                    c.anim_id == dir.id && done
+                });
+            let clip = anims.find(dir.id).or_else(|| anims.find(STAND));
+            if let Some(c) = clip.filter(|_| !rests) {
                 // A witnessed death rolls its variation; a streamed-in corpse takes the head.
-                let c = if first && !restart {
-                    c
-                } else {
-                    anims.pick_variation(c.anim_id, rng.draw()).unwrap_or(c)
+                let settle = first && !restart;
+                // A pose after a dead or dying anim keeps its variation (`0x738850`-`0x738884`,
+                // `0x73ba18`-`0x73ba27`), rolled only where the model has none of that index.
+                let kept = main
+                    .filter(|_| lying && select::keeps_death_variation(behavior))
+                    .and_then(|old| {
+                        let of = |id| anims.clips.iter().filter(move |c| c.anim_id == id);
+                        let variation = of(old.anim_id).position(|c| c.node == old.node)?;
+                        of(c.anim_id).nth(variation)
+                    });
+                let c = match kept {
+                    _ if settle => c,
+                    Some(kept) => kept,
+                    None => anims.pick_variation(c.anim_id, rng.draw()).unwrap_or(c),
                 };
                 let active = tr.play(&mut player, c.node, Duration::from_secs_f32(c.blend_time));
                 if c.looping {
@@ -1683,6 +1761,36 @@ fn drive_unit(
             drv.gait = Some(id);
             drv.deferred = None; // a normal arm clears the cache
             drv.load_anim = None; // `0x738640`
+
+            // Only a witnessed death runs on. The pose a clip's end arms (DeathEndHold, Dead,
+            // Drowned) goes past the arm that writes the fall bit (`0x73ba36`-`0x73ba3c`).
+            let held = drv
+                .death
+                .filter(|_| follows && matches!(behavior, 6 | 132 | 472));
+            drv.death = (store_dead && (restart || !first)).then(|| DeathRun {
+                falls: held.map_or_else(
+                    || select::arms_death_fall(behavior, tier, word),
+                    |run| run.falls,
+                ),
+                falling,
+                path: on_fall_path,
+            });
+            if traced && benilla_assets::trace::enabled() {
+                benilla_assets::trace::line(
+                    "anim",
+                    &format!(
+                        "{subject}death arm {id} base={} falls={} tier={tier} flags={word:08x}",
+                        tr.get_main_animation()
+                            .and_then(|n| anims.clips.iter().find(|c| c.node == n))
+                            .map_or(0, |c| c.anim_id),
+                        drv.death.is_some_and(|run| run.falls),
+                    ),
+                );
+            }
+        }
+        if let Some(run) = &mut drv.death {
+            run.falling = falling;
+            run.path = on_fall_path;
         }
         // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
         drv.anim_stand_state = mv.stand_state;
@@ -1814,15 +1922,26 @@ fn drive_unit(
     // A toggle since the last update left from the state it set off.
     let sheath_frame_start = drv.sheath_animate_from.or(drv.sheath_cur);
     let sheath_byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
-    if drv.sheath_cur.is_none() || drv.sheath_byte != Some(sheath_byte) {
+    // The unit is built on the byte (`0x73fa02`); a later change goes through the setter with
+    // no-send 1 (`0x737b05`), for our own unit only while it holds the byte's old state
+    // (`0x737ae9`): the echo of an older ask leaves a newer third state alone.
+    let cur = drv.sheath_cur.unwrap_or(0);
+    if drv.sheath_cur.is_none() {
         drv.commit_sheath(sheath_byte);
-        drv.sheath_byte = Some(sheath_byte);
+    } else if drv.sheath_byte != Some(sheath_byte) && (!is_self || drv.sheath_byte == Some(cur)) {
+        if let Some(state) = gate.admit(drv.sheath_anim(), cur, sheath_byte, true) {
+            drv.commit_sheath(state);
+        }
     }
+    drv.sheath_byte = Some(sheath_byte);
     // The setter: a no-op when unchanged (`newState == CUR`), else commit and volunteer
     // `CMSG_SETSHEATHED` for the local player, a snap.
     if let Some(req) = pending_sheath.get(&entity) {
-        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, never_sheathe, net) {
-            debug!("sheath: unit {entity} {cur} -> {} (request)", req.state);
+        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, gate, net) {
+            debug!(
+                "sheath: unit {entity} {cur} -> {:?} (request {})",
+                drv.sheath_cur, req.state
+            );
         }
     }
     // The manual toggle's draw/stow, set in its call: per-arm masked overlays by each item's stow
@@ -2596,7 +2715,7 @@ fn drive_unit(
     if drv.sheath_restore && body_clip_ended(&drv, &player, &tr, anims, catalog) {
         drv.sheath_restore = false;
         let prev = drv.sheath_prev;
-        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, never_sheathe, net) {
+        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, gate, net) {
             if benilla_assets::trace::enabled() {
                 benilla_assets::trace::line(
                     "fct",
@@ -2932,7 +3051,7 @@ fn drive_unit(
         walk,
         model_scale,
         is_self,
-        never_sheathe,
+        gate,
         net,
         traced,
         subject: &subject,
@@ -3419,26 +3538,22 @@ fn drive_unit(
             select::reconcile_sheath(cur, anim, flags, engaged, is_self, sheath_byte, mounted)
         {
             // The reference brackets every ranged kit play with ranged snaps, before and after, so
-            // ReadyThrown 108's stow never renders; a live ranged hold resolves a stow to 2. That
-            // call order implies a remote thrower's wind-up reads 0 until its GO, which is
-            // untraced; every caster here stays at 2.
+            // a live ranged hold resolves a stow or a melee draw to 2.
             let forced = if forced != 2 && cast_hold.is_some_and(|h| h.ranged) {
                 2
             } else {
                 forced
             };
-            if forced != cur {
-                // The reconcile's setter calls pass no-send 0 (`0x738216`, `0x73827f`,
-                // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
-                // creature refuses the snap (`0x736dd4`-`0x736deb`).
-                if let Some(cur) =
-                    set_sheath(&mut drv, forced, mounted, is_self, never_sheathe, net)
-                {
-                    debug!(
-                        "sheath: unit {entity} {cur} -> {forced} (anim {anim} flags {flags:#x}, \
-                         engaged {engaged})"
-                    );
-                }
+            // The reconcile's setter calls pass no-send 0 (`0x738216`, `0x73827f`,
+            // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
+            // creature refuses the snap (`0x736dd4`-`0x736deb`). The state already held is asked
+            // for too, as the unarmed rewrite may change it.
+            if let Some(cur) = set_sheath(&mut drv, forced, mounted, is_self, gate, net) {
+                debug!(
+                    "sheath: unit {entity} {cur} -> {:?} (anim {anim} flags {flags:#x}, \
+                     engaged {engaged}, asked {forced})",
+                    drv.sheath_cur
+                );
             }
         }
     }
@@ -3475,24 +3590,20 @@ fn swing_anim(hit_info: u32, w: &Wielded) -> u16 {
     }
 }
 
-/// The sheath setter's commit and `CMSG_SETSHEATHED`, returning the state left; no change, `None`.
-/// Every benilla call passes no-send 0, so a creature template flagged `0x10000000` refuses
-/// (`0x736dd4`-`0x736deb`).
+/// The sheath setter's gate ([`SheathGate`]), commit and `CMSG_SETSHEATHED`, returning the state
+/// left; `None` where it changes nothing. Every caller here passes no-send 0.
 fn set_sheath(
     drv: &mut AnimDriver,
-    state: u8,
+    requested: u8,
     mounted: bool,
     is_self: bool,
-    never_sheathe: bool,
+    gate: SheathGate,
     net: &NetCommands,
 ) -> Option<u8> {
     let cur = drv.sheath_cur.unwrap_or(0);
+    let state = gate.admit(drv.sheath_anim(), cur, requested, false)?;
     // Deviation: a mounted draw is refused, as our rider track never replays the force-stow.
-    if state == cur || (mounted && state != 0) {
-        return None;
-    }
-    // `0x736dd4`-`0x736deb`: the template's `0x10000000` bit with no-send 0 refuses the change.
-    if !is_self && never_sheathe {
+    if mounted && state != 0 {
         return None;
     }
     drv.commit_sheath(state);

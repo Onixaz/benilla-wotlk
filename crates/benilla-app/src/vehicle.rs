@@ -22,6 +22,7 @@ mod control;
 pub(crate) mod facing;
 mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
+pub(crate) use camera::{ClearCentre, VehicleHead};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod place;
@@ -47,7 +48,9 @@ pub(crate) use passenger::{
     SEATED,
 };
 pub(crate) use place::UnitPlaces;
-pub(crate) use ride::{seat_of, seat_tail, world_frame, SeatPose, SeatTurns, VehicleSeatLoop};
+pub(crate) use ride::{
+    seat_of, seat_tail, world_frame, SeatPose, SeatRide, SeatTurns, VehicleSeatLoop,
+};
 
 use bevy::prelude::*;
 
@@ -707,6 +710,9 @@ impl VehicleRead for VehicleLive<'_, '_> {
 /// update raised in turn (`0x5fb3f3`).
 pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     let at = crate::player::mover_sync::input_time(world);
+    if sets_mover_pitch(world, request) {
+        crate::player::mover_sync::set_ends_auto_move(world);
+    }
     let Ok((angles, leave)) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
     };
@@ -724,6 +730,22 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
             ui.fire("VEHICLE_ANGLE_UPDATE", control::angle_args(angle));
         }
     }
+}
+
+/// Whether `request` is a pitch set on the mover (`0x5fb3a0` -> `0x72ead0` at `0x5fb47b`), which
+/// `VehicleAimIncrement` makes on foot too (`0x5fb4b0`); a full-speed pitcher takes another set.
+fn sets_mover_pitch(world: &World, request: VehicleRequest) -> bool {
+    let mover = world.get_resource::<MoverGlobal>().map_or(0, |m| m.0);
+    let on_mover = match request {
+        VehicleRequest::Pitch { unit, .. } => unit == mover,
+        VehicleRequest::AimChange(_) => true,
+        _ => false,
+    };
+    on_mover
+        && mover != 0
+        && world
+            .get_resource::<crate::player::Player>()
+            .is_some_and(|p| p.move_flags2() & aim::FLAG2_FULL_SPEED_PITCHING == 0)
 }
 
 /// The exit's pet dismiss (`0x74c849`): true when it is the vehicle's own (`0x5d47fe`); a pet other
@@ -754,6 +776,27 @@ fn stop_seat(world: &mut World, at: u32) {
         .get_resource::<Time<Real>>()
         .map_or(0.0, |t| t.elapsed_secs_f64());
     world.get_resource_or_init::<SeatStop>().at = Some(now);
+}
+
+/// `AttributesEx7` whose cast stops us ahead of its packet (`0x80b4b4`).
+const ATTR_EX7_STOPS_AT_CAST: u32 = 0x80;
+
+/// The cast send's stops ahead of its packet (`0x80b4ac`-`0x80b4de`), for `spell_id` cast by
+/// `caster` (`None` ours) when that is the active mover: our passenger's stop, then the mover's
+/// move stop at the frame's time (`0x6ecde0`), which the movement update sends after the packet.
+pub(crate) fn stop_for_cast(world: &mut World, caster: Option<u64>, spell_id: u32) {
+    let stops = world
+        .get_resource::<crate::ui_action::Spells>()
+        .and_then(|s| s.catalog.get(spell_id))
+        .is_some_and(|d| d.attributes_ex7 & ATTR_EX7_STOPS_AT_CAST != 0);
+    let mover = world.get_resource::<MoverGlobal>().map_or(0, |m| m.0);
+    let caster = caster.or_else(|| world.get_resource::<SelfGuid>().and_then(|g| g.0));
+    if !stops || mover == 0 || caster != Some(mover) {
+        return;
+    }
+    let at = crate::async_clock::frame_now(world);
+    stop_seat(world, at);
+    crate::player::mover_sync::queue_stop(world, at);
 }
 
 /// A request's send. With the player's transport the mover, a request is the controlled
@@ -1404,6 +1447,59 @@ mod tests {
         assert_eq!(
             rig.frame(report_vehicle_aim_angle),
             ["VEHICLE_ANGLE_UPDATE 2 1"]
+        );
+    }
+
+    /// `0x80b4ac`-`0x80b4de`: a `0x80` cast by the active mover queues its move stop, a seated
+    /// passenger's seat stopping with it (`0x747fa0`); not the bit or not the mover, neither.
+    #[test]
+    fn a_stopping_cast_stops_the_mover_and_a_seated_passenger() {
+        use crate::player::move_queue::MoveEvent;
+        const STOPS: u32 = 66218;
+        const PLAIN: u32 = 100;
+        let run = |seated: bool, mover: u64, caster: Option<u64>, spell: u32| {
+            let (mut w, me, _) = world();
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(STOPS, 0x80), (PLAIN, 0)]
+                    .map(|(id, attributes_ex7)| {
+                        let display = benilla_formats::SpellDisplay {
+                            attributes_ex7,
+                            ..Default::default()
+                        };
+                        (id, display)
+                    })
+                    .into_iter()
+                    .collect(),
+            );
+            w.insert_resource(spells);
+            w.init_resource::<crate::player::Player>();
+            w.resource_mut::<MoverGlobal>().0 = mover;
+            w.entity_mut(me).insert(crate::net::SelfPlayer);
+            if seated {
+                w.entity_mut(me).insert(Passenger {
+                    vehicle: CART,
+                    seat: 0,
+                    state: SEATED,
+                });
+            }
+            stop_for_cast(&mut w, caster, spell);
+            let player = w.resource::<crate::player::Player>();
+            (
+                player.driven.queue.events().collect::<Vec<_>>(),
+                w.resource::<SeatStop>().at.is_some(),
+            )
+        };
+        let stop = vec![MoveEvent::Stop];
+        assert_eq!(run(true, CART, Some(CART), STOPS), (stop.clone(), true));
+        assert_eq!(run(false, ME, None, STOPS), (stop, false));
+        assert_eq!(run(true, CART, Some(CART), PLAIN), (vec![], false));
+        assert_eq!(run(false, ME, None, PLAIN), (vec![], false));
+        assert_eq!(run(true, CART, None, STOPS), (vec![], false), "our cast");
+        assert_eq!(
+            run(false, ME, Some(CART), STOPS),
+            (vec![], false),
+            "a pet's"
         );
     }
 }

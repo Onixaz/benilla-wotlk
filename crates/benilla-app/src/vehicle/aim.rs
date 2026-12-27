@@ -22,7 +22,7 @@ use crate::net::{ClientCommand, VehicleCommand};
 
 /// `MOVEMENTFLAG2_FULL_SPEED_PITCHING`: a pitch request queues the pitch-to-angle turn
 /// (`0x5fb422`) rather than a pitch set.
-const FLAG2_FULL_SPEED_PITCHING: u16 = 0x10;
+pub(super) const FLAG2_FULL_SPEED_PITCHING: u16 = 0x10;
 /// `MOVEMENTFLAG2_ALWAYS_ALLOW_PITCHING`, the extra flag `0x5fa790` tests before the row's camera
 /// bit.
 const FLAG2_CAN_PITCH: u16 = 0x20;

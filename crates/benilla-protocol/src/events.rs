@@ -582,6 +582,8 @@ pub enum SessionEvent {
     PetName {
         pet_number: u32,
         name: String,
+        /// The pet's `UNIT_FIELD_PET_NAME_TIMESTAMP` when it was named.
+        name_timestamp: u32,
         /// The name's five declined forms, when the answer carries them.
         declensions: Option<[String; 5]>,
     },

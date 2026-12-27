@@ -359,8 +359,9 @@ impl super::UiScript {
     pub fn arm_gift_wrap(&mut self, bag: i64, slot: u32) {
         let mut model = self.model_mut();
         model.pending_wrap = Some(PendingWrap { bag, slot });
-        write_cursor(&mut model, Some(UiCursorMode::Cast));
+        // The paper's lock signals (`0x6d67fb`) ahead of the mode's (`0x6d6809`).
         cursor::set_item_lock(&mut model, bag, slot, true);
+        write_cursor(&mut model, Some(UiCursorMode::Cast));
     }
 
     /// The armed gift wrap, if any; the app reads it to hold the cursor's base at Cast.
@@ -393,9 +394,9 @@ pub struct CursorWrite {
 }
 
 /// Write the cursor's mode cell inside the call through the lent view (`0x616800`, `0x616920`,
-/// then the device cursor `0x6162c0`); with no view lent nothing takes the write, and a fixture
-/// records the last one.
-pub(crate) fn write_cursor(model: &mut super::Model, mode: Option<UiCursorMode>) {
+/// then the device cursor `0x6162c0`), and `CURSOR_UPDATE` where it moved the mode (`0x616824`,
+/// `0x616943`); with no view lent nothing takes the write, and a fixture records the last one.
+pub(crate) fn write_cursor(model: &mut super::ModelGuard<'_>, mode: Option<UiCursorMode>) {
     model.ui_cursor = mode;
     let write = CursorWrite {
         mode,
@@ -403,12 +404,16 @@ pub(crate) fn write_cursor(model: &mut super::Model, mode: Option<UiCursorMode>)
         wrap: model.pending_wrap.is_some(),
         payload_icon: model.cursor.as_ref().and_then(CursorPayload::icon),
     };
-    if super::live::write_live(|l| l.cursor_write(write.clone())).is_none() {
-        #[cfg(any(test, feature = "fixtures"))]
-        model
-            .unlent_calls
-            .retain(|c| !matches!(c, super::ScriptCall::Cursor(_)));
-        unlent!(model, super::ScriptCall::Cursor(write));
+    match super::live::write_live(|l| l.cursor_write(write.clone())).flatten() {
+        Some(true) => cursor::raise_cursor_update(model),
+        Some(false) => {}
+        None => {
+            #[cfg(any(test, feature = "fixtures"))]
+            model
+                .unlent_calls
+                .retain(|c| !matches!(c, super::ScriptCall::Cursor(_)));
+            unlent!(model, super::ScriptCall::Cursor(write));
+        }
     }
 }
 

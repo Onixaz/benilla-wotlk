@@ -555,7 +555,6 @@ fn glue_ghost_arm(
                     material: part.material.clone(),
                     bone: point.bone,
                     offset: point.offset + info.pivot,
-                    origin: point.offset,
                     kind: info.kind,
                     twins: BoothTwins {
                         blend: part.fade_blend.clone(),
@@ -751,7 +750,6 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                 material: p.material.clone(),
                 bone: info.bone,
                 offset: Vec3::ZERO,
-                origin: Vec3::ZERO,
                 kind: info.kind,
                 twins: BoothTwins {
                     blend: p.fade_blend.clone(),
@@ -789,7 +787,6 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                         material: p.material.clone(),
                         bone: point.bone,
                         offset: point.offset + info.pivot,
-                        origin: point.offset,
                         kind: info.kind,
                         twins: BoothTwins {
                             blend: p.fade_blend.clone(),
@@ -852,7 +849,6 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                             material: p.material.clone(),
                             bone: point.bone,
                             offset: offset + info.pivot,
-                            origin: offset,
                             kind: info.kind,
                             twins: BoothTwins {
                                 blend: p.fade_blend.clone(),
@@ -1130,7 +1126,6 @@ fn assemble_pet(
                     bone: info.bone,
                     // The rigged pet's booth joint already bakes the pivot.
                     offset: Vec3::ZERO,
-                    origin: Vec3::ZERO,
                     kind: info.kind,
                     twins: BoothTwins {
                         blend: p.fade_blend.clone(),

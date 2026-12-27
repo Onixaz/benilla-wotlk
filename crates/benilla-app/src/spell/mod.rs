@@ -33,7 +33,8 @@ pub(crate) mod validator;
 // `send_spell_cast` is private to `cast_send`, so no second send path can exist.
 pub(crate) use cast_send::{
     attack_pick_step, cast_speed, run_ladder_rest, run_send_commit, run_send_tail, start_pet_gcd,
-    CastCommit, CastLadder, HeldCast, HeldForPick, LadderRest, SendCommit, SendTail, TargetedBind,
+    stop_for_cast, CastCommit, CastLadder, HeldCast, HeldForPick, LadderRest, SendCommit, SendTail,
+    TargetedBind,
 };
 pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,
@@ -41,8 +42,8 @@ pub(crate) use cast_target::{
 pub(crate) use combo::ComboPoints;
 pub(crate) use cooldowns::Cooldowns;
 pub(crate) use inflight::{
-    cancel_records, cast_interrupted_by_combat, inflight, pet_setter_cancel, ActiveChannel,
-    AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
+    cancel_casts_at, cancel_records, cast_interrupted_by_combat, inflight, pet_setter_cancel,
+    ActiveChannel, AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
     SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_DURATION, OP_GCD, OP_RADIUS};

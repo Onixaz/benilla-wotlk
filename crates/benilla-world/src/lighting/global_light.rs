@@ -25,7 +25,9 @@ use crate::view::WorldCamera;
 ///   0 light_ambient (w=the character ambient, a unit's ambient multiplier) · 1 light_diffuse
 ///   (w=clamp on) · 2 light_sun ·
 ///   3 light_spec (w=terrain shininess 20) · 4 fog_color (w=enable) ·
-///   5 fog_params (x=start y=end z=cutoff w=farclip) · 6-11 unused · 12 shadow_mode (w=mode 5) ·
+///   5 fog_params (x=start y=end z=cutoff w=farclip) ·
+///   6-9 the ground layers' slides (`GroundSlide`), read by `terrain`, 0 with no sliding layer
+///      resident · 10-11 unused · 12 shadow_mode (w=mode 5) ·
 ///   13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean (the same) ·
 ///   17 grade: `.x` the SIDN night fraction ·
 ///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end): the interior fog triple, read by
@@ -249,6 +251,8 @@ fn build_light_data(
         Option<&LightDrawn>,
         Option<&crate::doodad_anim::LightAnimClock>,
     )>,
+    sliding: Query<(), With<crate::terrain_stream::SlidingGround>>,
+    mut slide: Local<super::ground_slide::GroundSlide>,
     mut data: ResMut<WowLightData>,
     time: Res<Time>,
     mut last_dump: Local<f64>,
@@ -287,6 +291,14 @@ fn build_light_data(
         if terrain.specular { 1.0 } else { 0.0 }, // 19.z Terrain Highlights
         if terrain.low_mip { 1.0 } else { 0.0 },  // 19.w Terrain Texture Low's half-size maps
     ];
+    // Rows 6-9: the ground layers' slides. They move every frame, so they are packed only where a
+    // layer reads them; elsewhere the blob can still stand unchanged.
+    if !crate::dev_state::deterministic_run() {
+        slide.advance(time.delta_secs());
+    }
+    if !sliding.is_empty() {
+        rows[6..10].copy_from_slice(&slide.rows());
+    }
     // Rows 0-2: the model-light core.
     pack_model_core_rows(rows, l.ambient, l.diffuse, l.sun_dir);
     // Row 0 `.w`: the factor on a unit's ambient (`0x7c1968`); off-world blobs keep the 1.
@@ -468,6 +480,40 @@ mod tests {
             "green commits raw: {rgb:?}"
         );
         assert!((rgb[2] - 0.4).abs() < 1e-4, "blue commits raw: {rgb:?}");
+    }
+
+    /// The slides run on whether a sliding layer is there or not, and are packed only while a tile
+    /// with one is: without it their rows stay 0, so they alone never make the blob change.
+    #[test]
+    fn the_slides_are_packed_while_a_sliding_tile_is_resident() {
+        let mut app = App::new();
+        app.init_resource::<WowLighting>()
+            .init_resource::<crate::dev_state::DebugState>()
+            .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<WowLightData>()
+            .init_resource::<Time>()
+            .add_systems(Update, build_light_data);
+        let second = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(1));
+            app.update();
+            let rows = app.world().resource::<WowLightData>().0.rows;
+            [rows[6], rows[7], rows[8], rows[9]]
+        };
+        assert_eq!(second(&mut app), [[0.0; 4]; 4], "no sliding tile");
+        let tile = app
+            .world_mut()
+            .spawn(crate::terrain_stream::SlidingGround)
+            .id();
+        // Direction 0 moves the picture north, at 0.125 / 0.24 repeats a second.
+        let north = second(&mut app)[0][1];
+        assert!((north - 2.0 * 0.520_833).abs() < 1e-4, "2 s in: {north}");
+        app.world_mut().despawn(tile);
+        assert_eq!(second(&mut app), [[0.0; 4]; 4], "the tile left");
+        app.world_mut().spawn(crate::terrain_stream::SlidingGround);
+        let north = second(&mut app)[0][1];
+        assert!((north - 4.0 * 0.520_833).abs() < 1e-4, "4 s in: {north}");
     }
 
     /// A placed model's light is in the table only in the frames its model is drawn.

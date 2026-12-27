@@ -613,7 +613,6 @@ mod tests {
         app.world_mut().resource_mut::<ViewSubject>().remote = Some(RemoteView {
             entity: other,
             feet: Vec3::ZERO,
-            pivot_height: 0.0,
             facing: 0.0,
         });
         float_both(&mut app);

@@ -677,8 +677,6 @@ pub(crate) struct PreviewBillboard {
     pub(crate) bone: u16,
     /// The card's pivot in that bone's joint frame (Bevy axes).
     pub(crate) offset: Vec3,
-    /// Its model's origin in the same frame ([`super::BoothBillboardSpec::origin`]).
-    pub(crate) origin: Vec3,
     pub(crate) kind: benilla_formats::BillboardKind,
     /// As [`PreviewPart::twins`].
     pub(crate) twins: BoothTwins,
@@ -1112,7 +1110,6 @@ pub(super) fn sync_glue_scene(
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
                     attached: false,
-                    origin: Vec3::ZERO,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
@@ -1524,7 +1521,6 @@ pub(super) fn sync_glue_booth(
                 let twins = relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials);
                 BoothBillboardSpec {
                     sort: b.sort,
-                    origin: b.origin,
                     mesh: b.mesh.clone(),
                     mat_anim: lane(&b.loops, &material, &twins, &mut materials),
                     material,
@@ -1791,7 +1787,6 @@ pub(super) fn sync_glue_pet(
             let twins = relight_twins(&b.twins, &mut scene.variants, &mut materials);
             BoothBillboardSpec {
                 sort: b.sort,
-                origin: b.origin,
                 attached: false,
                 mesh: b.mesh.clone(),
                 mat_anim: lane(&b.loops, &material, &twins, &mut materials),

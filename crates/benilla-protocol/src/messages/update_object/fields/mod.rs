@@ -463,8 +463,8 @@ impl ObjectFields {
         true
     }
 
-    /// Relative predicted-health adjustment (`0x71c260`, called from `0x751187` for environmental
-    /// damage): skips a negative delta when `UNIT_FIELD_FLAGS_2 & 0x100` is set (`0x71c266`-`0x71c27b`),
+    /// Relative predicted-health adjustment (`0x71c260`, called by the environmental, damage, heal
+    /// and damage-shield logs): skips a negative delta when `UNIT_FIELD_FLAGS_2 & 0x100` is set (`0x71c266`-`0x71c27b`),
     /// otherwise adds `delta` to the live predicted health, clamping a result below 1 to 1
     /// (`0x71c285`-`0x71c28f`) and otherwise capping at `UNIT_FIELD_MAXHEALTH` (`0x71c299`-`0x71c2a8`).
     pub fn nudge_predicted_health(&mut self, delta: i32) -> bool {

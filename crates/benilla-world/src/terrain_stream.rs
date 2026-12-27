@@ -12,7 +12,7 @@ use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 
-use crate::clutter::{scatter_tile_clutter, ClutterConfig, GroundClutter};
+use crate::clutter::{scatter_tile_clutter, ClutterChunk, ClutterConfig, GroundClutter};
 use crate::collision::{walk_layers, GroundDecalSurface, PickOccluder, WalkGround};
 use crate::interior::WmoResidency;
 use crate::lighting::SharedLightBuffer;
@@ -74,6 +74,11 @@ const SPAWN_BUDGET: Duration = Duration::from_millis(4);
 /// placements, and attaching finished colliders. Large enough to saturate CPU instead of idling
 /// between 60 Hz VSync intervals while keeping the loading screen responsive (~20 Hz).
 const COVER_SPAWN_BUDGET: Duration = Duration::from_millis(50);
+
+/// On the root of a tile with a sliding ground layer: while one is resident, the shared light blob
+/// carries the slides' offsets ([`crate::lighting`]'s `GroundSlide`).
+#[derive(Component)]
+pub(crate) struct SlidingGround;
 
 /// The streamer's residency state: the loaded tiles and the entity each spawned as.
 /// The Effects page's two terrain switches, read by the shared light blob's row 19 every frame, so
@@ -139,6 +144,30 @@ impl TerrainStreamer {
     /// The map is one global WMO with no terrain (`0xcf08f4`): its WDT's header flags bit 0.
     pub fn is_wmo_only_map(&self) -> bool {
         self.global_wmo
+    }
+}
+
+#[cfg(test)]
+impl TerrainStreamer {
+    /// One spawned tile, with nothing on it yet.
+    pub(crate) fn with_tile(handle: Handle<AdtTile>) -> Self {
+        let tile = TileState {
+            handle,
+            entity: Some(Entity::PLACEHOLDER),
+            material: None,
+            next_cell: 0,
+            furnished: true,
+            placements: Vec::new(),
+            liquid: Vec::new(),
+            wall: None,
+            clutter: Vec::new(),
+            welds: Vec::new(),
+            merged: Vec::new(),
+        };
+        Self {
+            tiles: HashMap::from([((33, 27), tile)]),
+            ..default()
+        }
     }
 }
 
@@ -825,12 +854,7 @@ fn stream_terrain(
                 alpha_array: adt.alpha_array.clone(),
                 shadow_array: adt.shadow_array.clone(),
                 env_cubes: adt.env_cubes.clone(),
-                params: Vec4::new(
-                    benilla_formats::TERRAIN_LAYER_TILES,
-                    f32::from(u8::from(adt.big_alpha)),
-                    f32::from(u8::from(adt.has_env_cubes)),
-                    0.0,
-                ),
+                params: tile_params(adt),
                 light_buf: shared_light.0.clone(),
             },
         });
@@ -844,6 +868,9 @@ fn stream_terrain(
         // `furnish_tile_cells` spawns them a few per frame; the root keeps the visibility chain.
         let mut tile_ent = commands.spawn((Transform::IDENTITY, Visibility::default()));
         tile_ent.vis_chain_only();
+        if adt.has_sliding_layers {
+            tile_ent.insert(SlidingGround);
+        }
         if let Some((verts, tris)) = collider_data {
             // Terrain takes the selection ring, clamps the pick (the reference's world trace) and
             // is the body's ground.
@@ -1213,14 +1240,18 @@ fn despawn_tile_owned(commands: &mut Commands, t: &TileState) {
 }
 
 /// Re-scatter the loaded tiles when `groundEffectDensity` changes, as the reference's setter
-/// dirties the detail-doodad pools (`0x780710`). It watches the density value, since
-/// `ClutterConfig` also holds the detail-doodad cutout; the first sight only arms.
-fn rescatter_clutter(
+/// dirties the detail-doodad pools (`0x780710`). The reference drops the tufts and fills every
+/// chunk in view again within one frame (`0x79a946`, then `0x7d3fe0` at `0x799e97`); here the old
+/// tufts stay until `stream_chunk_clutter` fills every chunk in reach, in the next frame. It
+/// watches the density value, since `ClutterConfig` also holds the detail-doodad cutout; the first
+/// sight only arms.
+pub(crate) fn rescatter_clutter(
     mut commands: Commands,
     mut streamer: ResMut<TerrainStreamer>,
     adts: Res<Assets<AdtTile>>,
     clutter: Option<Res<GroundClutter>>,
     cfg: Res<ClutterConfig>,
+    mut chunks: Query<&mut ClutterChunk>,
     mut last: Local<Option<f32>>,
 ) {
     let prev = last.replace(cfg.density);
@@ -1235,22 +1266,27 @@ fn rescatter_clutter(
         if tile.entity.is_none() {
             continue;
         }
-        let Some(adt) = adts.get(&tile.handle) else {
-            continue;
-        };
-        for e in tile.clutter.drain(..) {
-            commands.entity(e).try_despawn();
+        for &e in &tile.clutter {
+            if let Ok(mut chunk) = chunks.get_mut(e) {
+                chunk.rescatter(cfg.density);
+            }
         }
-        scatter_tile_clutter(
-            &mut commands,
-            tile.handle.id(),
-            &adt.chunks,
-            tx as u32,
-            ty as u32,
-            &clutter.catalog,
-            cfg.density,
-            &mut tile.clutter,
-        );
+        // A tile that came in at density 0 has no chunks registered yet.
+        if tile.clutter.is_empty() {
+            let Some(adt) = adts.get(&tile.handle) else {
+                continue;
+            };
+            scatter_tile_clutter(
+                &mut commands,
+                tile.handle.id(),
+                &adt.chunks,
+                tx as u32,
+                ty as u32,
+                &clutter.catalog,
+                cfg.density,
+                &mut tile.clutter,
+            );
+        }
         n += 1;
     }
     if n > 0 {
@@ -1422,6 +1458,17 @@ fn release_probe_slots(commands: &mut Commands, slots: Vec<u16>) {
     });
 }
 
+/// A tile's `TerrainExtension::params`: its layers' tiling, then its switches.
+fn tile_params(adt: &AdtTile) -> Vec4 {
+    let on = |switch: bool| f32::from(u8::from(switch));
+    Vec4::new(
+        benilla_formats::TERRAIN_LAYER_TILES,
+        on(adt.big_alpha),
+        on(adt.has_env_cubes),
+        on(adt.has_flagged_layers),
+    )
+}
+
 /// The terrain base material, backface-culled so the ground is see-through from below, as in the
 /// reference: its terrain pass never sets render state `0x14` and keeps the device baseline cull
 /// on; only the liquid passes and the WDL mesh clear it. Front faces point up only while the
@@ -1488,6 +1535,20 @@ mod focus_tests {
 #[cfg(test)]
 mod residency_tests {
     use super::*;
+
+    /// `terrain.wgsl` reads each switch of a tile in a lane of its own: `y` the weighted blend, `z`
+    /// the reflection cubes, `w` the flags above the layers' indices.
+    #[test]
+    fn a_tiles_switches_reach_their_params() {
+        let mut adt = AdtTile::from_chunks(Vec::new());
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 0.0, 0.0));
+        adt.has_flagged_layers = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 0.0, 1.0));
+        adt.has_env_cubes = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 0.0, 1.0, 1.0));
+        adt.big_alpha = true;
+        assert_eq!(tile_params(&adt), Vec4::new(8.0, 1.0, 1.0, 1.0));
+    }
 
     /// A frame with no placement spawned or released leaves the residency unwritten, even when
     /// another system wrote `Placements` (the art scope touches its material cache every frame).

@@ -262,8 +262,6 @@ pub(crate) struct CursorRecord {
     commit: super::cast_send::CastCommit,
     /// The standing flag_word; more than one seam can answer yes to it.
     word: u32,
-    /// What the pending send does ahead of the cast (`0x80ac90`), kept for the click's commit.
-    prelude: super::cast_send::CastPrelude,
     /// The pending record's `castCount`, which the click's commit sends (`0x80cda4`).
     count: u8,
 }
@@ -398,7 +396,6 @@ impl SpellTargeting {
             spell_id,
             commit,
             word,
-            prelude: super::cast_send::CastPrelude::default(),
             count: 0,
         });
     }
@@ -413,18 +410,6 @@ impl SpellTargeting {
     /// The standing cast's record `castCount`.
     pub(crate) fn count(&self) -> u8 {
         self.0.as_ref().map_or(0, |t| t.count)
-    }
-
-    /// Hold what the standing cast's commit does first, as the pending send does (`0x80ac90`).
-    pub(crate) fn prelude_at_commit(&mut self, prelude: super::cast_send::CastPrelude) {
-        if let Some(t) = &mut self.0 {
-            t.prelude = prelude;
-        }
-    }
-
-    /// What the standing cast's commit does first.
-    pub(crate) fn prelude(&self) -> Option<&super::cast_send::CastPrelude> {
-        self.0.as_ref().map(|t| &t.prelude)
     }
 
     /// The standing targeting spell and, for an item cast, the cast item's guid (`[0xd3f4e4]`).
@@ -606,6 +591,31 @@ fn click_unit_step(
         return;
     }
     bind_target_unit(&mut ladder, &checks, entity, guid);
+    ladder.press.defer(&mut ui);
+}
+
+/// [`click_unit_in_world`] for a GameObject or corpse (`0x80bc80`); other kinds are left alone.
+pub(crate) fn click_object_in_world(world: &mut World, entity: Entity) {
+    crate::script_calls::press_step(world, click_object_step, entity);
+}
+
+fn click_object_step(
+    In(entity): In<Entity>,
+    kinds: Query<(&crate::net::Guid, &crate::net::NetEntity)>,
+    checks: BindChecks,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ladder: crate::spell::CastLadder,
+) {
+    let Ok((guid, net)) = kinds.get(entity) else {
+        return;
+    };
+    match net.kind {
+        benilla_protocol::EntityKind::GameObject => world::bind_target_object(&mut ladder, guid.0),
+        benilla_protocol::EntityKind::Corpse => {
+            corpse::bind_target_corpse(&mut ladder, &checks, entity, guid.0);
+        }
+        _ => return,
+    }
     ladder.press.defer(&mut ui);
 }
 

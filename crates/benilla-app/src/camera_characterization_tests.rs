@@ -208,7 +208,7 @@ fn an_on_updates_nearclip_is_on_the_lens_in_its_frame() {
     .expect("a VM")
     .expect("the chunk runs");
     let rest = frame(&mut rig);
-    assert_eq!(rest.0.near, 0.1);
+    assert_eq!(rest.0.near, 0.2);
     crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(r#"CHARZ_NEAR = "0.3""#)
     })

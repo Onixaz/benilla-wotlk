@@ -76,10 +76,13 @@ impl DecalFrame {
         (dx * self.cos - dz * self.sin, dz * self.cos + dx * self.sin)
     }
 
-    /// The texture square as the frame rectangle, `[min_x, max_x] × [min_z, max_z] → [0,1]²`.
+    /// The texture square as the frame rectangle: `u` runs from its right side (`max_x`) to its
+    /// left, `v` from its front (`min_z`) to its back, so from above the texture lies mirrored. The
+    /// reference turns the box a quarter about the vertical (`0x7e2eb0`), which puts `u` along its
+    /// west and `v` along its south, and then by the caller's angle (`0x7e2f05`).
     pub fn rect_uv(&self, x: f32, z: f32) -> [f32; 2] {
         [
-            (x - self.min_x) / (self.max_x - self.min_x),
+            (self.max_x - x) / (self.max_x - self.min_x),
             (z - self.min_z) / (self.max_z - self.min_z),
         ]
     }
@@ -497,6 +500,33 @@ mod tests {
             max_y: 1.0,
             down_faces: false,
         }
+    }
+
+    /// The texture's left edge lies on the box's right side and its top on the box's front, in a box
+    /// that is neither square nor centred, and turned (`0x7e2d60`).
+    #[test]
+    fn the_texture_lies_mirrored_from_above() {
+        // North is -z and west is -x: the box reaches 1 west, 3 east, 2 north and 4 south.
+        let mut frame = DecalFrame {
+            max_x: 3.0,
+            min_z: -2.0,
+            max_z: 4.0,
+            ..frame()
+        };
+        let uv = |frame: &DecalFrame, x: f32, z: f32| {
+            let (x, z) = frame.in_frame(Vec3::new(x, 0.0, z));
+            frame.rect_uv(x, z).map(|c| (c * 1e4).round() / 1e4)
+        };
+        assert_eq!(uv(&frame, -1.0, -2.0), [1.0, 0.0], "north-west");
+        assert_eq!(uv(&frame, 3.0, -2.0), [0.0, 0.0], "north-east");
+        assert_eq!(uv(&frame, -1.0, 4.0), [1.0, 1.0], "south-west");
+        assert_eq!(uv(&frame, 3.0, 4.0), [0.0, 1.0], "south-east");
+        assert_eq!(uv(&frame, 0.0, -0.5), [0.75, 0.25], "inside");
+        // A quarter turn to the left: the front is west and the left side south.
+        (frame.sin, frame.cos) = (1.0, 0.0);
+        assert_eq!(uv(&frame, -2.0, 1.0), [1.0, 0.0], "front, left");
+        assert_eq!(uv(&frame, -2.0, -3.0), [0.0, 0.0], "front, right");
+        assert_eq!(uv(&frame, 4.0, 1.0), [1.0, 1.0], "back, left");
     }
 
     #[test]

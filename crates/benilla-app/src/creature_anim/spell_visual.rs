@@ -108,8 +108,11 @@ pub(crate) enum SpellKitSound {
 pub(crate) enum LoopHold {
     /// Type 4: a precast kit, until the cast ends (`0x7fec2f`).
     Precast,
-    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit; also a DynamicObject's.
+    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit.
     State,
+    /// A DynamicObject's kit, until the object is gone. It loops whatever its `SoundEntries` flag
+    /// (`0x7050b9`).
+    Area,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
 }
@@ -153,7 +156,7 @@ impl FxClass {
 /// completion callback. Independent of [`FxClass`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FxStage {
-    /// Stages 0 and 1: destroyed at the first completion.
+    /// Stages 0 and 1: one pass, then `Decay` (159) if the model has one.
     OneShot,
     /// Stage 2: after birth, loop `Hold` (158) if the model has one, `Decay` (159) on reap; a model
     /// with no `Hold` stays parked on its birth.
@@ -280,13 +283,18 @@ pub(crate) struct UnitEffectClear {
 }
 
 /// How a [`UnitEffectClear`] ends each effect.
+///
+/// Where one frame holds both for one object, the death came first, whichever message did: an
+/// object that is disabled gets no death any more (`0x4d7682` before `0x4d76be`). What the death
+/// ends is off the object's list (`0x6f87c9`), out of the release's reach; the release frees what
+/// the death spared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EffectListClear {
     /// The unit's death, mode 0 (`0x729362`): every effect but a death-persistent spell's goes to
     /// the destroy list, its meshes at once and its particles draining (`0x744b62`, `0x6f87c0`).
     Death,
     /// The object's disable or teardown, a nonzero mode (`0x7355a7`): every effect is released at
-    /// once, but one with no attachment still timing out runs out on its own (`0x744ba7`).
+    /// once (`0x744bae`).
     Release,
 }
 
@@ -299,6 +307,21 @@ impl EffectListClear {
             || !spells
                 .and_then(|s| s.catalog.get(spell_id))
                 .is_some_and(|d| d.attributes_ex3 & SPELL_ATTR_EX3_DEATH_PERSISTENT != 0)
+    }
+
+    /// Clears of one object by frame, with whether the effect ends in a death, its particles
+    /// draining, for a spell that does not persist through death. A persistent one's never does.
+    #[cfg(test)]
+    pub(crate) fn death_and_release_for_tests() -> Vec<(Vec<Vec<Self>>, bool)> {
+        use EffectListClear::{Death, Release};
+        vec![
+            (vec![vec![Death, Release]], true),
+            // As one frame's packets write them: the release at once, the death off the fields.
+            (vec![vec![Release, Death]], true),
+            (vec![vec![Death], vec![Release]], true),
+            (vec![vec![Release]], false),
+            (vec![vec![Release], vec![Death]], false),
+        ]
     }
 
     /// A catalog in which `id` alone persists through death, for the owners' tests.
@@ -717,7 +740,9 @@ fn play_point_targeting_kit(
             attach,
             scale,
             turn: Quat::IDENTITY,
-            held_by: Some((caster, spell_id)),
+            owner: Some((caster, spell_id)),
+            kit_id: kit.id,
+            looping: true,
             ride: deck_ride(deck, caster),
         });
     }
@@ -728,6 +753,21 @@ fn play_point_targeting_kit(
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
+}
+
+/// Whether a kit's one-shot sound may be a sound of our own unit (`0x6f9bad`-`0x6f9bc5`): one of the
+/// kit's effect models plays it, not the unit (`0x73b463`), and the spell's first visual has no flag
+/// 0x10 (`0x7453a3`).
+pub(crate) fn kit_sound_can_be_own(
+    spells: Option<&crate::ui_action::Spells>,
+    visuals: &SpellVisualCatalog,
+    spell_id: u32,
+    kit_id: u32,
+) -> bool {
+    !spells.is_some_and(|s| sound_stays(s, visuals, spell_id))
+        && visuals
+            .kit(kit_id)
+            .is_some_and(|kit| !resolve_kit_effects(visuals, kit).is_empty())
 }
 
 /// A kit's effect models on a unit: its slots, its weapon effects (`0x73a6c0`) and its
@@ -1564,9 +1604,11 @@ fn play_proc_nodes(
 /// A kit played at a world point rather than on a unit, the area kits' form (`0x745230` with a
 /// position): each effect slot's model once at the point, the sound and the shake there. The
 /// anim, beam and trail legs need a unit and do not run.
+#[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_kit_at(
     kit: &VisualKit,
     pos: Vec3,
+    owner: Option<(Entity, u32)>,
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
@@ -1574,13 +1616,17 @@ fn play_kit_at(
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
     let slots = kit.effects().map(|(_, e)| e);
-    play_models_at(kit, slots, pos, ride, visuals, sounds, shakes, bursts);
+    play_models_at(
+        kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
+    );
 }
 
 /// An area kit at a point: only its head, world and base slots and its attach rows (`0x745230`).
+#[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_area_kit_at(
     kit: &VisualKit,
     pos: Vec3,
+    owner: Option<(Entity, u32)>,
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
@@ -1588,7 +1634,9 @@ fn play_area_kit_at(
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
     let slots = area_slots(kit);
-    play_models_at(kit, slots, pos, ride, visuals, sounds, shakes, bursts);
+    play_models_at(
+        kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
+    );
 }
 
 /// The slots an area or targeting kit plays at a point.
@@ -1629,6 +1677,7 @@ fn play_models_at(
     kit: &VisualKit,
     slots: impl Iterator<Item = u32>,
     pos: Vec3,
+    owner: Option<(Entity, u32)>,
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
@@ -1647,7 +1696,9 @@ fn play_models_at(
                 attach,
                 scale: point_scale(visuals, effect),
                 turn: Quat::IDENTITY,
-                held_by: None,
+                owner,
+                kit_id: kit.id,
+                looping: false,
                 ride,
             });
         }
@@ -1676,8 +1727,9 @@ pub(crate) struct DelayedAreaKit {
     /// The transport the point is on and the point in its frame, placed through it when due;
     /// `pos` is its place at the GO.
     pub(crate) deck: Option<(Entity, Vec3)>,
-    /// The unit whose kit player holds it, through which its models ride the transport.
-    pub(crate) source: Option<Entity>,
+    /// The unit whose kit player holds it, through which its models ride the transport and in
+    /// whose effect list they are, and the spell.
+    pub(crate) source: Option<(Entity, u32)>,
 }
 
 /// How long a [`DelayedAreaKit`] waits.
@@ -1763,7 +1815,7 @@ fn play_no_caster_dest(
     if let Some(kit) = visuals.kit(stages.instant_area_kit) {
         // Placed once: a no-caster effect has no unit to re-place it through (`0x6f7d79`).
         play_area_kit_at(
-            kit, c.dest, None, visuals, out.sounds, out.shakes, out.bursts,
+            kit, c.dest, None, None, visuals, out.sounds, out.shakes, out.bursts,
         );
     }
     let speed = display.speed;
@@ -1878,11 +1930,12 @@ pub(super) fn play_delayed_area_kits(
                     Some(crate::entities::deck_place(local, casters.get(d).ok()?))
                 })
                 .unwrap_or(pos);
-            let ride = source.and_then(|u| deck_ride(deck, u));
+            let ride = source.and_then(|(u, _)| deck_ride(deck, u));
             if let Some(kit) = visuals.0.kit(kit_id) {
                 play_area_kit_at(
                     kit,
                     pos,
+                    source,
                     ride,
                     &visuals.0,
                     &mut sounds,
@@ -2351,7 +2404,10 @@ fn play_kit_split(
     };
     play_kit(entity, spell_id, &unit_legs, play, seq, visuals, out);
     let ride = deck_ride(deck, entity);
-    play_kit_at(kit, at, ride, visuals, out.sounds, out.shakes, bursts);
+    let owner = Some((entity, spell_id));
+    play_kit_at(
+        kit, at, owner, ride, visuals, out.sounds, out.shakes, bursts,
+    );
 }
 
 /// A cast's precast kit: the `0x400` ranged hold, the [`CastHold`], the anim's own play, the sound
@@ -2485,6 +2541,39 @@ fn play_precast_anim(
     }
 }
 
+/// The hold a channel kit offers, never Stand (`0x722597`).
+fn channel_hold(spell_id: u32, kit: &VisualKit) -> Option<CastHold> {
+    let anim_id = kit.anim_id.filter(|&a| a != super::select::STAND)?;
+    Some(CastHold {
+        anim_id,
+        spell_id,
+        ranged: false, // no basic shot channels
+        start_anim: None,
+        seq: 0,
+        play: AnimPlayFlags::from_kit(kit.flags),
+    })
+}
+
+/// A cast's hold ends, and the channel the unit's field still names is offered again: every base
+/// pick reads the field (`0x722518`-`0x722594`), which a recast of a running channel leaves as is.
+fn end_cast_hold(
+    commands: &mut Commands,
+    pending: &mut EntityHashMap<Option<u32>>,
+    entity: Entity,
+    store: Option<&ObjectStore>,
+    spells: &crate::ui_action::Spells,
+    visuals: &SpellVisualCatalog,
+) {
+    let channel = store.map_or(0, |s| s.0.unit_channel_spell());
+    let kit = resolve_kit(spells, visuals, channel, |s| s.channel, || None);
+    let hold = kit.and_then(|k| channel_hold(channel, &k));
+    match hold {
+        Some(hold) => commands.entity(entity).try_insert(hold),
+        None => commands.entity(entity).try_remove::<CastHold>(),
+    };
+    pending.insert(entity, hold.map(|h| h.spell_id));
+}
+
 /// A channel's kit: the [`CastHold`], the sound, the beams, the trail, the body procs and the
 /// persistent models; the whole play waits for the spell's beam when its kit says so (`0x72af60`).
 fn play_channel_kit(
@@ -2514,16 +2603,9 @@ fn play_channel_kit(
                 play: kit_anim_play(out.spells, visuals, spell_id, kit),
             });
         }
-    } else if let Some(anim_id) = kit.anim_id {
+    } else if let Some(hold) = channel_hold(spell_id, kit) {
         // Fallible: a unit mid-stream-out is un-indexed but still in this query.
-        commands.entity(entity).try_insert(CastHold {
-            anim_id,
-            spell_id,
-            ranged: false, // no basic shot channels
-            start_anim: None,
-            seq: 0,
-            play: AnimPlayFlags::from_kit(kit.flags),
-        });
+        commands.entity(entity).try_insert(hold);
         pending.insert(entity, Some(spell_id));
     }
     if let Some(kit_sound) = kit.sound {
@@ -2587,7 +2669,10 @@ fn play_unit_area_kit(
         return;
     }
     let ride = deck_ride(deck, entity);
-    play_area_kit_at(kit, pos, ride, visuals, out.sounds, out.shakes, bursts);
+    let owner = Some((entity, spell_id));
+    play_area_kit_at(
+        kit, pos, owner, ride, visuals, out.sounds, out.shakes, bursts,
+    );
 }
 /// A unit the cast router reads: its store, its auras for a missile's hit and whether it is us.
 type CastUnit = (
@@ -2746,7 +2831,7 @@ pub(super) fn route_cast_visuals(
                     pos,
                     wait: AreaKitWait::Secs(0.0),
                     deck,
-                    source: Some(w.entity),
+                    source: Some((w.entity, w.spell_id)),
                 });
             }
             WaitPlay::Precast { kit, seq } => {
@@ -2983,8 +3068,15 @@ pub(super) fn route_cast_visuals(
             CastEventKind::Go { ends_cast } => {
                 // Spell-id-keyed (the reap with no force): a proc's GO keeps another spell's hold.
                 if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
-                    commands.entity(ev.entity).try_remove::<CastHold>();
-                    pending.insert(ev.entity, None);
+                    let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                    end_cast_hold(
+                        &mut commands,
+                        &mut pending,
+                        ev.entity,
+                        store,
+                        spells,
+                        &visuals.0,
+                    );
                 }
                 if ends_cast {
                     repick_base(&mut commands, spells, &visuals.0, ev);
@@ -3162,8 +3254,15 @@ pub(super) fn route_cast_visuals(
                 ends_cast,
             } => {
                 if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
-                    commands.entity(ev.entity).try_remove::<CastHold>();
-                    pending.insert(ev.entity, None);
+                    let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                    end_cast_hold(
+                        &mut commands,
+                        &mut pending,
+                        ev.entity,
+                        store,
+                        spells,
+                        &visuals.0,
+                    );
                 }
                 if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
                     precasts_on.remove(&ev.entity);
@@ -3274,11 +3373,20 @@ pub(super) fn route_cast_visuals(
                         to: landing.unwrap_or(at),
                     },
                     deck,
-                    source: Some(go.caster),
+                    source: Some((go.caster, go.spell_id)),
                 });
             } else {
                 let ride = deck_ride(deck, go.caster);
-                play_area_kit_at(kit, at, ride, &visuals.0, out.sounds, out.shakes, bursts);
+                play_area_kit_at(
+                    kit,
+                    at,
+                    Some((go.caster, go.spell_id)),
+                    ride,
+                    &visuals.0,
+                    out.sounds,
+                    out.shakes,
+                    bursts,
+                );
             }
         }
         if display.speed <= 0.0 {

@@ -189,7 +189,9 @@ fn burst(app: &mut App, at: [f32; 3]) -> Entity {
         attach: None,
         scale: 1.0,
         turn: Quat::IDENTITY,
-        held_by: None,
+        owner: None,
+        kit_id: 0,
+        looping: false,
         ride: None,
     });
     let before: Vec<Entity> = bursts(app);

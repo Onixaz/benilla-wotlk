@@ -1958,6 +1958,98 @@ fn the_slot_watch_reasks_then_auto_completes_a_finished_quest() {
     assert_eq!(sends(&rx), ["reask"], "a finished quest without the flag");
 }
 
+/// The givers' status is asked again by the watches of our money (`0x6da0b7`), a daily slot each (`0x6d9f67`), a profession's or secondary skill's value (`0x6da5ee`), our reaction (`0x71f94b`), our life (`0x73d5ab`) and the ghost bit, which updates our reaction too (`0x6df76e`), and by the forced reactions (`0x5d15d0`); a level, the resting flag, a weapon skill and the quest packets ask nothing.
+#[test]
+fn each_watch_that_moves_the_offers_asks_the_givers_and_no_other() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_DAILY_QUESTS_1 as DAILY, FIELD_PLAYER_FIELD_COINAGE,
+        FIELD_PLAYER_SKILL_INFO_1_1 as SKILL, FIELD_UNIT_BYTES_0, FIELD_UNIT_FACTIONTEMPLATE,
+    };
+    let rank = |value: u32| value | 450 << 16;
+    // A human warrior with Swords (43), Mining (186) and First Aid (129).
+    let Some(mut rig) = Rig::login(&[
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8 | 1 << 24),
+        (FIELD_UNIT_FACTIONTEMPLATE, 1),
+        (SKILL, 43),
+        (SKILL + 1, rank(100)),
+        (SKILL + 3, 186),
+        (SKILL + 4, rank(100)),
+        (SKILL + 6, 129),
+        (SKILL + 7, rank(100)),
+    ]) else {
+        return;
+    };
+    rig.run(2);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let asks = |rig: &mut Rig, ev: SessionEvent| {
+        rig.packets(vec![ev], 2);
+        rx.try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::QuestgiverStatusMultipleQuery))
+            .count()
+    };
+    for (what, field, value, want) in [
+        ("money", FIELD_PLAYER_FIELD_COINAGE, 900, 1),
+        ("a daily done", DAILY, 11377, 1),
+        ("a weapon skill", SKILL + 1, rank(101), 0),
+        ("a profession", SKILL + 4, rank(101), 1),
+        ("a secondary skill", SKILL + 7, rank(101), 1),
+        ("a level", FIELD_UNIT_LEVEL, 79, 0),
+        ("the resting flag", FIELD_PLAYER_FLAGS, 0x20, 0),
+        ("our faction", FIELD_UNIT_FACTIONTEMPLATE, 2, 1),
+        ("death", FIELD_UNIT_HEALTH, 0, 0),
+        ("the ghost bit", FIELD_PLAYER_FLAGS, 0x30, 2),
+        ("life", FIELD_UNIT_HEALTH, 500, 1),
+        ("the ghost bit's clear", FIELD_PLAYER_FLAGS, 0x20, 2),
+    ] {
+        assert_eq!(
+            asks(&mut rig, self_values(&[(field, value)])),
+            want,
+            "{what}"
+        );
+    }
+    assert_eq!(
+        asks(&mut rig, self_values(&[(DAILY, 0), (DAILY + 1, 11380)])),
+        2,
+        "two daily slots, a watch each"
+    );
+    assert_eq!(
+        asks(
+            &mut rig,
+            SessionEvent::ForcedReactions { reactions: vec![] }
+        ),
+        1
+    );
+    assert_eq!(
+        asks(
+            &mut rig,
+            SessionEvent::QuestObjectivesComplete { quest_id: QUEST }
+        ),
+        0
+    );
+}
+
+/// A moved daily slot tells the dailies left of 25 (`0x6da057`), a day with none done once for all its slots (`0xc9ec6c`).
+#[test]
+fn a_daily_slot_tells_the_dailies_left() {
+    use benilla_protocol::field::FIELD_PLAYER_DAILY_QUESTS_1 as DAILY;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let mut lines = |pairs: &[(u16, u32)]| {
+        let seen = rig.packets(vec![self_values(pairs)], 2);
+        fired(&seen, &["CHAT_MSG_SYSTEM"]).len()
+    };
+    assert_eq!(lines(&[(DAILY, 11377)]), 1, "one done");
+    assert_eq!(lines(&[(DAILY + 1, 11380)]), 1, "two done");
+    assert_eq!(
+        lines(&[(DAILY, 0), (DAILY + 1, 0)]),
+        1,
+        "the reset, told once"
+    );
+}
+
 /// Two POI responses in one frame: each handler writes the store in turn (`0x5e7370`) and queues `QUEST_POI_UPDATE` as a unique signal (`0x5e7628`), which fires once, at the frame's flush (`0x614760`), never per response.
 #[test]
 fn two_poi_responses_in_one_frame_fire_one_poi_update() {
@@ -4810,6 +4902,35 @@ fn companion_events_fire_from_the_spell_and_creature_handlers() {
     );
 }
 
+/// Another unit's mount aura fires `COMPANION_UPDATE "MOUNT"` as it arrives (`0x7249bd` -> `0x724a6b`); its removal fires nothing, that arm being ours alone (`0x71e964`).
+#[test]
+fn another_units_mount_aura_updates_the_companions_as_it_arrives() {
+    const OTHER: u64 = 0x99;
+    let Some(mut rig) = Rig::login_after(vec![book(&[HORSE])], &[(2, 0x19)]) else {
+        return;
+    };
+    let mut create = self_create(&[]);
+    let mut aura = [own_aura(3, HORSE), own_aura(3, 0)];
+    if let SessionEvent::ObjectCreate { guid, .. } = &mut create {
+        *guid = OTHER;
+    }
+    for ev in &mut aura {
+        if let SessionEvent::AuraUpdate(u) = ev {
+            u.unit = OTHER;
+        }
+    }
+    rig.packets(vec![create], 2);
+    let [on, off] = aura;
+    let events = &["COMPANION_UPDATE"];
+    let seen = rig.packets(vec![on], 2);
+    assert_eq!(
+        pin(&seen, events, &["mounts"]),
+        ["COMPANION_UPDATE MOUNT | mounts=1"]
+    );
+    let seen = rig.packets(vec![off], 2);
+    assert!(fired(&seen, events).is_empty(), "{seen:?}");
+}
+
 /// Our object's re-create, as a far teleport makes it, runs the init again: the lists clear and refill from the buffer the login set, and with the record cached the update fires at once (`0x6e8378` -> `0x6e7fe3`). A spell learned live since never entered the buffer (`0x6e7d60`).
 #[test]
 fn our_recreate_replays_the_login_book_into_the_companion_lists() {
@@ -5109,6 +5230,7 @@ fn the_pet_number_handler_signals_its_tokens_and_updates_the_pet_ui() {
     let pet_name = |pet_number: u32, name: &str| SessionEvent::PetName {
         pet_number,
         name: name.into(),
+        name_timestamp: 0,
         declensions: None,
     };
     rig.packets(
@@ -14702,6 +14824,43 @@ fn the_channels_answer_at_the_logout_events() {
     assert_eq!(cvars.get("charzChanLogout"), Some("1:1,Charz"));
 }
 
+/// A dropped socket leaves the records alone until the chat shutdown (`0x529172` -> `0x5072b0`), so
+/// the UI shutdown ahead of it, the save's (`0x529053`), still reads them: on an unattended
+/// reconnect, at the re-entry.
+#[test]
+fn a_dropped_session_keeps_the_channels_for_the_ui_shutdown() {
+    let Some(mut rig) = Rig::login(&[]) else {
+        return;
+    };
+    join_charz(&mut rig);
+    rig.packets(vec![joined_notice("Charz")], 1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "RegisterCVar('charzChanDropped', '-') local f = CreateFrame('Frame') \
+             f:RegisterEvent('PLAYER_LOGOUT') f:SetScript('OnEvent', function() \
+               SetCVar('charzChanDropped', table.concat({ GetChannelList() }, ',')) end)",
+        )
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.app
+        .world_mut()
+        .write_message(crate::net::DisconnectedMessage {
+            reason: "socket".into(),
+            end: benilla_protocol::SessionEnd::Lost,
+            session_over: false,
+            kick_reason: 0,
+        });
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<NextState<crate::char_select::ClientState>>()
+        .set(crate::char_select::ClientState::InWorld);
+    rig.run(2);
+    let cvars = rig.app.world().resource::<crate::cvars::Cvars>();
+    assert_eq!(cvars.get("charzChanDropped"), Some("1,Charz"));
+}
+
 /// A reload reads the records where they live: the fresh files' `GetChannelName` answers the joined
 /// channel from `PLAYER_LOGIN` on, and nothing relists, as 12340's UI load fires no
 /// `CHANNEL_UI_UPDATE`.
@@ -16588,6 +16747,7 @@ fn a_pet_name_answer_sends_the_held_entry() {
         SessionEvent::PetName {
             pet_number: 1,
             name: "Rex".into(),
+            name_timestamp: 0,
             declensions: None,
         },
         &[
@@ -19457,4 +19617,316 @@ fn a_ghosts_entry_asks_for_its_corpse_after_the_range_events_listeners() {
         })
         .collect();
     assert_eq!(sent, ["played", "corpse"]);
+}
+
+// ── A unit's death against our casts and target (`0x729220`) ─────────────────────────────────────
+
+/// A creature that is not the dying one.
+const BYSTANDER: u64 = 0xF130_0000_0300_0002;
+const DYING: u64 = 0xF130_0000_0300_0001;
+const FROSTBOLT: u32 = 116;
+const HEROIC_STRIKE: u32 = 78;
+const GROWL: u32 = 2649;
+
+/// Select `guid` through the selection setter's tail.
+fn select_held(rig: &mut Rig, guid: u64) {
+    let world = rig.app.world_mut();
+    let entity = world.resource::<crate::net::GuidIndex>().0[&guid];
+    let mut selection = world.resource_mut::<crate::target::Selection>();
+    (selection.target, selection.guid) = (Some(entity), Some(guid));
+    crate::ui_unit::target_set_tail(world);
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+/// Our cast of `spell_id` at `target` on the pending list.
+fn file_cast(rig: &mut Rig, spell_id: u32, count: u8, target: u64) {
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::PendingCast>()
+        .file(crate::spell::PendingRecord {
+            target,
+            ..crate::spell::PendingRecord::player(spell_id, count, ME)
+        });
+}
+
+/// The pending records' `(spell, count)`.
+fn pending_casts(rig: &Rig) -> Vec<(u32, u8)> {
+    rig.app
+        .world()
+        .resource::<crate::spell::PendingCast>()
+        .records()
+        .iter()
+        .map(|r| (r.spell_id, r.count))
+        .collect()
+}
+
+fn selected_guid(rig: &Rig) -> Option<u64> {
+    rig.app.world().resource::<crate::target::Selection>().guid
+}
+
+/// An auto-attack and an auto-repeat running.
+fn attacking_with_auto_repeat(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+    world
+        .entity_mut(me)
+        .insert(crate::creature_anim::Engaged(0));
+    world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(75);
+}
+
+/// The wire's cast, attack and selection commands.
+fn death_wire(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
+    use crate::net::ClientCommand as C;
+    rx.try_iter()
+        .filter_map(|c| match c {
+            C::CancelCast { spell_id, count } => Some(format!("cancel {spell_id} {count}")),
+            C::AttackStop => Some("stop".into()),
+            C::CancelAutoRepeat => Some("norepeat".into()),
+            C::SetSelection { guid } => Some(format!("select {guid:#x}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Our casts' ends, the target's and the auto-repeat's signals and the focus's `UNIT_HEALTH`, each
+/// with whether we still have a target.
+const DEATH_WATCH: &str = "local f = CreateFrame('Frame') \
+    for _, e in ipairs({'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_STOP', 'PLAYER_TARGET_CHANGED', \
+    'STOP_AUTOREPEAT_SPELL', 'UNIT_HEALTH'}) do f:RegisterEvent(e) end \
+    f:SetScript('OnEvent', function(_, e, unit, _, _, count) \
+    if e == 'UNIT_HEALTH' and unit ~= 'focus' then return end \
+    if e:find('SPELLCAST') then if unit ~= 'player' then return end e = e .. ' ' .. tostring(count) end \
+    STABLE_LOG = STABLE_LOG or {} \
+    STABLE_LOG[#STABLE_LOG + 1] = e .. ' target=' .. tostring(UnitExists('target')) end)";
+
+/// A death (`0x729220`) cancels each of our casts at the unit with reason `0x6d` (`0x7292e7` ->
+/// `0x8063e0` -> `0x806420`), ends our attack and repeat and clears the target (`0x7292f1` ->
+/// `0x71ee70`), all ahead of its `UNIT_HEALTH` (`0x73f3fa`); a cast at another unit stays.
+#[test]
+fn a_death_cancels_our_casts_and_drops_the_target_ahead_of_unit_health() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![mob_create(DYING), mob_create(BYSTANDER)], 2);
+    select_held(&mut rig, DYING);
+    lua(&mut rig, "FocusUnit('target')");
+    rig.packets(vec![own_start(FROSTBOLT, 4, 3000)], 2);
+    attacking_with_auto_repeat(&mut rig);
+    file_cast(&mut rig, FROSTBOLT, 4, DYING);
+    file_cast(&mut rig, HEROIC_STRIKE, 5, DYING);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::QueuedMeleeSpell>()
+        .arm(HEROIC_STRIKE, 5);
+    file_cast(&mut rig, FROSTBOLT, 6, BYSTANDER);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::PendingCast>()
+        .file(crate::spell::PendingRecord {
+            pet: true,
+            target: DYING,
+            ..crate::spell::PendingRecord::player(GROWL, 7, PET)
+        });
+    lua(&mut rig, DEATH_WATCH);
+    rx.try_iter().count();
+
+    // The handler alone, no frame run.
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::ObjectValues {
+            guid: DYING,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+        }],
+    );
+    assert_eq!(
+        lua(&mut rig, ""),
+        vec![
+            "UNIT_SPELLCAST_FAILED 4 target=1",
+            "UNIT_SPELLCAST_STOP 4 target=1",
+            "UNIT_SPELLCAST_FAILED 5 target=1",
+            "STOP_AUTOREPEAT_SPELL target=1",
+            "PLAYER_TARGET_CHANGED target=nil",
+            "UNIT_HEALTH target=nil",
+        ]
+    );
+    assert_eq!(
+        death_wire(&rx),
+        vec![
+            "cancel 116 4",
+            "cancel 78 5",
+            // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`).
+            "stop",
+            "norepeat",
+            "select 0x0",
+            "stop",
+        ]
+    );
+    assert_eq!(pending_casts(&rig), [(FROSTBOLT, 6)]);
+    assert_eq!(selected_guid(&rig), None);
+    assert_eq!(
+        rig.app.world().resource::<crate::target::Selection>().last,
+        Some(DYING),
+        "the setter keeps it as the last target"
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::spell::QueuedMeleeSpell>()
+            .current(),
+        None
+    );
+}
+
+/// Another unit's death leaves our cast at the target, our attack and the target alone
+/// (`0x806408`-`0x806418`, `0x71ee7e`-`0x71ee93`), and a corpse stays selectable: no pass drops it,
+/// whether it was selected dead or its `UNIT_HEALTH` had already reached 0.
+#[test]
+fn another_units_death_leaves_our_cast_and_target_and_a_corpse_stays_selected() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![mob_create(DYING), mob_create(BYSTANDER)], 2);
+    select_held(&mut rig, BYSTANDER);
+    attacking_with_auto_repeat(&mut rig);
+    file_cast(&mut rig, FROSTBOLT, 4, BYSTANDER);
+    rx.try_iter().count();
+    let dies = SessionEvent::ObjectValues {
+        guid: DYING,
+        fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+    };
+    rig.packets(vec![dies], 3);
+    assert_eq!(death_wire(&rx), Vec::<String>::new());
+    assert_eq!(pending_casts(&rig), [(FROSTBOLT, 4)]);
+    assert_eq!(selected_guid(&rig), Some(BYSTANDER));
+
+    select_held(&mut rig, DYING);
+    rx.try_iter().count();
+    rig.run(3);
+    assert_eq!(selected_guid(&rig), Some(DYING), "a corpse stays selected");
+    assert_eq!(death_wire(&rx), Vec::<String>::new());
+}
+
+/// `UNIT_DYNFLAG_DEAD` on a group member keeps our casts and target (`0x7292a2`-`0x7292d1`,
+/// `0x71eed0`-`0x71ef02`), though the attack and the repeat still stop (`0x71eeb4`-`0x71eecb`); on
+/// a unit outside the group the feigned death drops both, after its `UNIT_HEALTH` (`0x7405e0`,
+/// `0x740623`); a member's death by health with the flag clear spares neither.
+#[test]
+fn a_group_members_feigned_death_keeps_our_cast_and_target() {
+    use benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS;
+    const MATE: u64 = 0x42;
+    const STRANGER: u64 = 0x44;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            player_create(MATE),
+            name_answer(MATE, "Othar"),
+            player_create(STRANGER),
+            name_answer(STRANGER, "Strang"),
+            group_list(0, &[("Othar", MATE)], MATE, 2),
+        ],
+        3,
+    );
+    let values = |guid, pairs: &[(u16, u32)]| SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    };
+
+    select_held(&mut rig, MATE);
+    lua(&mut rig, "FocusUnit('target')");
+    attacking_with_auto_repeat(&mut rig);
+    file_cast(&mut rig, FROSTBOLT, 4, MATE);
+    rx.try_iter().count();
+    rig.packets(vec![values(MATE, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0x20)])], 2);
+    assert_eq!(death_wire(&rx), ["stop", "norepeat"]);
+    assert_eq!(pending_casts(&rig), [(FROSTBOLT, 4)]);
+    assert_eq!(selected_guid(&rig), Some(MATE));
+
+    rig.packets(vec![values(MATE, &[(FIELD_UNIT_HEALTH, 0)])], 2);
+    assert_eq!(
+        pending_casts(&rig),
+        [(FROSTBOLT, 4)],
+        "health reaching 0 with the flag still set is spared too"
+    );
+    assert_eq!(selected_guid(&rig), Some(MATE));
+    rig.packets(
+        vec![values(
+            MATE,
+            &[(FIELD_UNIT_HEALTH, 500), (FIELD_UNIT_DYNAMIC_FLAGS, 0)],
+        )],
+        2,
+    );
+    rx.try_iter().count();
+    rig.packets(vec![values(MATE, &[(FIELD_UNIT_HEALTH, 0)])], 2);
+    assert_eq!(pending_casts(&rig), [], "a member's death by health");
+    assert_eq!(selected_guid(&rig), None, "no flag, no exception");
+
+    select_held(&mut rig, STRANGER);
+    lua(&mut rig, "FocusUnit('target')");
+    file_cast(&mut rig, FROSTBOLT, 6, STRANGER);
+    lua(&mut rig, DEATH_WATCH);
+    rx.try_iter().count();
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(STRANGER, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0x20)])],
+    );
+    assert_eq!(
+        lua(&mut rig, ""),
+        [
+            "UNIT_HEALTH target=1",
+            "UNIT_SPELLCAST_FAILED 6 target=1",
+            "PLAYER_TARGET_CHANGED target=nil"
+        ]
+    );
+    assert_eq!(pending_casts(&rig), []);
+    assert_eq!(selected_guid(&rig), None);
+}
+
+/// The destroy's death byte on a unit above 0 health runs the death ahead of the destroy
+/// (`0x4d7661`-`0x4d7682`); on a corpse it runs none.
+#[test]
+fn a_destroy_with_the_death_byte_cancels_our_casts_and_drops_the_target() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![mob_create(DYING), mob_create(BYSTANDER)], 2);
+    select_held(&mut rig, DYING);
+    file_cast(&mut rig, FROSTBOLT, 4, DYING);
+    file_cast(&mut rig, FROSTBOLT, 5, BYSTANDER);
+    lua(&mut rig, DEATH_WATCH);
+    rx.try_iter().count();
+    // The death byte's event alone: the destroy behind it would break the target on its own.
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![SessionEvent::DestroyedOnDeath(DYING)],
+    );
+    assert_eq!(
+        lua(&mut rig, ""),
+        [
+            "UNIT_SPELLCAST_FAILED 4 target=1",
+            "PLAYER_TARGET_CHANGED target=nil"
+        ]
+    );
+    // The deselect goes out behind any `CMSG_CANCEL_CAST` of the cast (`0x8062fe`).
+    assert_eq!(
+        death_wire(&rx).last().map(String::as_str),
+        Some("select 0x0")
+    );
+    assert_eq!(pending_casts(&rig), [(FROSTBOLT, 5)]);
+
+    rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: BYSTANDER,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+        }],
+        2,
+    );
+    select_held(&mut rig, BYSTANDER);
+    file_cast(&mut rig, FROSTBOLT, 6, BYSTANDER);
+    rx.try_iter().count();
+    rig.packets(vec![SessionEvent::DestroyedOnDeath(BYSTANDER)], 2);
+    assert_eq!(death_wire(&rx), Vec::<String>::new());
+    assert_eq!(pending_casts(&rig), [(FROSTBOLT, 6)]);
+    assert_eq!(selected_guid(&rig), Some(BYSTANDER));
 }

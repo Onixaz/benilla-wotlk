@@ -1751,6 +1751,7 @@ fn build_tile(
                 on_owner_loss: OwnerLoss::Free,
                 // A tile's batches carry no sort key.
                 sort_group: None,
+                sort_host: None,
                 // A UI model tile is not in the world's scene animate list.
                 link_root: None,
             },

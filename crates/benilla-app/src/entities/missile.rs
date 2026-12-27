@@ -865,7 +865,7 @@ fn arrival_handoff(
                 Some(MissKind::Stuck) => return AfterArrival::Stick,
                 Some(MissKind::Glance) => return AfterArrival::Glance,
                 Some(MissKind::Reflect) => return AfterArrival::Reflect,
-                Some(MissKind::Resisted) => resist_burst(at, turn, out),
+                Some(MissKind::Resisted) => resist_burst(target, at, turn, out),
                 Some(MissKind::Wide) | None => {}
             }
         }
@@ -1053,8 +1053,9 @@ fn hop(
     Hop::On
 }
 
-/// The resist burst at the landing, at the missile's facing and its row's scale (`0x703191`).
-fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
+/// The resist burst at the landing, at the missile's facing and its row's scale, in the list of the
+/// unit that resisted, of no spell (`0x703191`).
+fn resist_burst(target: Entity, at: Vec3, turn: Quat, out: &mut ArrivalOut) {
     let Some(visuals) = out.visuals.as_deref() else {
         return;
     };
@@ -1071,7 +1072,9 @@ fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
         attach: None,
         scale,
         turn: Quat::from_rotation_y(turn.to_euler(EulerRot::YXZ).0),
-        held_by: None,
+        owner: Some((target, 0)),
+        kit_id: 0,
+        looping: false,
         ride: None,
     });
 }
@@ -2291,8 +2294,11 @@ pub(super) fn attach_missile_models(
                 dm,
                 time.elapsed_secs(),
                 false, // a missile's flat quads are geometry, never ground decals
-                // A free world model: its trail stays world-frozen and its pool finishes in place.
-                EffectHost::default(),
+                // A free world model: its trail stays world-frozen, and trail and pool finish in place.
+                EffectHost {
+                    missile: true,
+                    ..Default::default()
+                },
                 // A missile, not a kit effect: no kit stage and no Birth/Hold/Decay, one sequence.
                 None,
                 &mut materials,
@@ -3279,6 +3285,53 @@ mod tests {
         }
     }
 
+    /// A flying missile's trail is told to run out when the flight ends (`0x7038bc` -> `0x8241d0`).
+    #[test]
+    fn a_missiles_trail_outlives_its_flight() {
+        const PATH: &str = "Spells\\Trail_Missile.mdx";
+        let mut app = app();
+        app.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<super::super::spell_fx::FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<super::super::MapLinks>()
+            .add_systems(Update, attach_missile_models.after(release_missiles));
+        let mut dm = super::super::empty_shell();
+        dm.parts = Some(Vec::new());
+        dm.ribbons = vec![benilla_assets::ModelRibbon {
+            def: benilla_world::testing::plain_ribbon_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+        }];
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(PATH.to_string(), dm);
+        let caster = caster(&mut app, Vec3::ZERO);
+        let target = app
+            .world_mut()
+            .spawn(GlobalTransform::from_xyz(24.0, 0.0, 0.0))
+            .id();
+        app.world_mut().write_message(MissileSpawn {
+            path: Some(PATH.to_string()),
+            ..go(caster, target, false)
+        });
+        for _ in 0..2 {
+            step(&mut app, 0.016);
+        }
+        let mut trails = app
+            .world_mut()
+            .query_filtered::<&benilla_world::particles::OwnerLoss, With<
+                benilla_world::ribbons::RibbonTrail,
+            >>();
+        let losses: Vec<_> = trails.iter(app.world()).copied().collect();
+        assert_eq!(losses, [benilla_world::particles::OwnerLoss::Drain]);
+    }
+
     /// An item missile keeps its display's own glow to hang once its model builds (`0x7322de`);
     /// the error cube has none.
     #[test]
@@ -3890,6 +3943,43 @@ mod tests {
                 "code {code}"
             );
         }
+    }
+
+    /// The resist burst is in the list of the unit that resisted, for one pass, at the row's scale
+    /// from 1: its flags are `0x20`, without the unit's size (`0x703171`).
+    #[test]
+    fn a_resist_burst_belongs_to_the_unit_that_resisted() {
+        let mut app = flying_app();
+        app.insert_resource(SpellVisuals(
+            benilla_formats::SpellVisualCatalog::from_tables_with_paths(
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .with_hardcoded(RESIST_EFFECT, 10, "Spells\\Resist.mdx"),
+        ));
+        let caster = caster(&mut app, Vec3::ZERO);
+        let target = app
+            .world_mut()
+            .spawn(
+                GlobalTransform::from_xyz(2.4, 0.0, 0.0)
+                    .mul_transform(Transform::from_scale(Vec3::splat(3.0))),
+            )
+            .id();
+        let mut spawn = go(caster, target, false);
+        spawn.targets = vec![(target, Some(7))];
+        app.world_mut().write_message(spawn);
+        let mut bursts = Vec::new();
+        for _ in 0..200 {
+            step(&mut app, 0.02);
+            bursts.extend(
+                app.world_mut()
+                    .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
+                    .drain()
+                    .map(|b| (b.owner, b.kit_id, b.looping, b.scale)),
+            );
+        }
+        assert_eq!(bursts, [(Some((target, 0)), 0, false, 1.0)]);
     }
 
     /// A reflect with no outcome of its own flies back and lands on the caster as a hit.

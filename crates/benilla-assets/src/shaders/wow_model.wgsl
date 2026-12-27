@@ -498,8 +498,15 @@ fn wow_lit_primary(
             vec3<f32>(1.0),
         );
     }
-    // A model's: `clamp(clamp(sum)·c28 + c29)`, the body tint and the highlight's emission.
-    return clamp(lit_model * inst_tint + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
+    // A model's: `clamp(clamp(sum)·c28 + c29)`. c28 is the body tint times the M2Color, c29 the
+    // highlight's emission, which neither multiplies (`0x8201e6`-`0x82033f`). The fragment
+    // multiplies the M2Color in where nothing is highlighted: it is at most 1, so the clamp here
+    // cuts nothing then.
+    var c28 = inst_tint;
+    if (highlighted) {
+        c28 = c28 * vc.rgb * (m.tint.rgb + wow_light.matanim[u32(m.anim_slots.y)].xyz);
+    }
+    return clamp(lit_model * c28 + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Bevy 0.18's `mesh.wgsl` vertex stage plus our skinning and point lights. A `MaterialExtension`
@@ -740,17 +747,17 @@ fn wow_wmo_effect(code: u32, t0: vec4<f32>, t1: vec4<f32>, w: f32) -> WmoEffectO
 
 // An M2's unlit program outputs `c28 + c29` (the tint·M2Color term folded into `c29` beside the
 // highlight), so the texel modulates `clamp(C·tint + highlight)`, C the M2Color. The constant
-// M2Color rides the vertex colour `vc`, which Bevy folded into `base_rgb`; white without one.
+// M2Color rides the vertex colour `vc`, white without one; `tex` is the texel without it, since a
+// black batch still shows the highlight.
 fn wow_m2_unlit(
-    base_rgb: vec3<f32>,
+    tex: vec3<f32>,
     vc: vec3<f32>,
     anim_tint: vec3<f32>,
     inst_tint: vec3<f32>,
     highlight: vec3<f32>,
 ) -> vec3<f32> {
-    let unlit_tex = base_rgb / max(vc, vec3<f32>(1.0 / 255.0));
     let unlit_sum = vc * anim_tint * inst_tint + highlight;
-    return unlit_tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));
+    return tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
@@ -861,6 +868,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     let combined = m.combiner.x > 0.5;
     // The texel a WMO batch's light multiplies: stage 0's, or its MOMT effect's combination.
     var wmo_tex = tex0;
+    // The texel an M2 batch's primary colour multiplies, its M2Color left out.
+    var m2_tex = m.base_color.rgb * tex0.rgb;
 #ifdef VERTEX_UVS_A
     if (combined) {
         // Stage 1's own texture transform (the texture setup, `0x81f450`), the stage-0 law on the
@@ -893,6 +902,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         } else {
             let c = wow_combine(code, tex0, t1, obj_fade);
             base_color = vec4<f32>(p0 * c.mul, c.a);
+            m2_tex = c.mul;
             combine_add = c.add;
             alpha_has_fade = c.has_pa;
         }
@@ -969,9 +979,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // is compiled without it. Same pixels, a fraction of the ALU and registers.
     let is_wmo = false;
 #ifdef VERTEX_COLORS
-    var rgb = wow_m2_unlit(base.rgb, in.color.rgb, anim_tint, inst_tint, highlight);
+    var rgb = wow_m2_unlit(m2_tex, in.color.rgb, anim_tint, inst_tint, highlight);
 #else
-    var rgb = wow_m2_unlit(base.rgb, vec3<f32>(1.0), anim_tint, inst_tint, highlight);
+    var rgb = wow_m2_unlit(m2_tex, vec3<f32>(1.0), anim_tint, inst_tint, highlight);
 #endif
 #else
     // --- Lighting: the interpolated vertex light (`wow_lit_primary`) modulates the texel --------
@@ -989,6 +999,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The pixel combiner: `tex × P`, P the clamped primary colour. The WMO branch divides Bevy's
     // MOCV fold back out of the texel, guarded; a dim channel's product is ~0 either way.
     var lit_rgb = albedo * in.lit_primary;
+    // A highlighted model's primary colour has the M2Color in it already (`wow_lit_primary`).
+    if (highlighted && !is_wmo) {
+        lit_rgb = m2_tex * in.lit_primary;
+    }
     // The baked pass's part of a TRANS batch's `lit_rgb`.
     var baked = vec3<f32>(0.0);
 #ifdef VERTEX_COLORS
@@ -1012,9 +1026,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     var unlit_rgb = albedo * inst_tint;
     if (!is_wmo) {
 #ifdef VERTEX_COLORS
-        unlit_rgb = wow_m2_unlit(base.rgb, in.color.rgb, anim_tint, inst_tint, highlight);
+        unlit_rgb = wow_m2_unlit(m2_tex, in.color.rgb, anim_tint, inst_tint, highlight);
 #else
-        unlit_rgb = wow_m2_unlit(base.rgb, vec3<f32>(1.0), anim_tint, inst_tint, highlight);
+        unlit_rgb = wow_m2_unlit(m2_tex, vec3<f32>(1.0), anim_tint, inst_tint, highlight);
 #endif
     }
     var rgb = select(lit_rgb, unlit_rgb, is_emissive);
