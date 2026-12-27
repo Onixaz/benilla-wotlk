@@ -1344,8 +1344,8 @@ pub(crate) enum ClientCommand {
         item_guid: u64,
         target: benilla_protocol::messages::UseItemTarget,
     },
-    /// `CMSG_OPEN_ITEM`: the server answers `SMSG_LOOT_RESPONSE` on the item's own guid; a wrapped
-    /// gift instead changes entry in place with no window.
+    /// `CMSG_OPEN_ITEM` (`0x6dce70`): the server answers `SMSG_LOOT_RESPONSE` on the item's own
+    /// guid; a wrapped gift instead changes entry in place with no window.
     OpenItem {
         bag_index: u8,
         slot: u8,
@@ -1759,14 +1759,14 @@ pub(crate) enum ClientCommand {
     AlterAppearance {
         styles: [u32; 4],
     },
-    /// The ladder's BATTLEMASTER arm: `CMSG_BATTLEMASTER_HELLO`.
+    /// The ladder's BATTLEMASTER arm: `CMSG_BATTLEMASTER_HELLO` (`0x6d25c0`).
     BattlemasterHello {
         npc: u64,
     },
     /// The world-enter status request: `CMSG_BATTLEFIELD_STATUS`.
     BattlefieldStatusRequest,
-    /// `CMSG_BANKER_ACTIVATE`: a pure banker's direct opener (bit 8 the lowest service bit); a
-    /// gossip banker goes through the menu. Answered by `SMSG_SHOW_BANK`.
+    /// `CMSG_BANKER_ACTIVATE` (`0x6d2340`): a pure banker's direct opener (bit 8 the lowest service
+    /// bit); a gossip banker goes through the menu. Answered by `SMSG_SHOW_BANK`.
     BankerActivate {
         guid: u64,
     },
@@ -1779,12 +1779,12 @@ pub(crate) enum ClientCommand {
     BuyBankSlot {
         guid: u64,
     },
-    /// `CMSG_AUTOBANK_ITEM`: deposit into the bank.
+    /// `CMSG_AUTOBANK_ITEM` (`0x6d2b30`): deposit into the bank.
     AutoBankItem {
         bag: u8,
         slot: u8,
     },
-    /// `CMSG_AUTOSTORE_BANK_ITEM`: withdraw into the bags.
+    /// `CMSG_AUTOSTORE_BANK_ITEM` (`0x6d2a40`): withdraw into the bags.
     AutoStoreBankItem {
         bag: u8,
         slot: u8,
@@ -1799,7 +1799,8 @@ pub(crate) enum ClientCommand {
         trainer: u64,
         spell_id: u32,
     },
-    /// `MSG_LIST_STABLED_PETS`: the refresh after each change, none of which returns a list.
+    /// `MSG_LIST_STABLED_PETS` (`0x6d26c0`): the refresh after each change, none of which returns a
+    /// list.
     ListStabledPets {
         npc: u64,
     },
@@ -1932,11 +1933,12 @@ pub(crate) enum ClientCommand {
     Loot {
         guid: u64,
     },
-    /// `CMSG_AUTOSTORE_LOOT_ITEM` by the 0-based wire loot slot.
+    /// `CMSG_AUTOSTORE_LOOT_ITEM` (`0x6d2c20`) by the 0-based wire loot slot.
     AutostoreLootItem {
         slot: u8,
     },
-    /// `CMSG_LOOT_MONEY`: answered by `SMSG_LOOT_CLEAR_MONEY`; solo, no `SMSG_LOOT_MONEY_NOTIFY`.
+    /// `CMSG_LOOT_MONEY` (`0x6d4b90`): answered by `SMSG_LOOT_CLEAR_MONEY`; solo, no
+    /// `SMSG_LOOT_MONEY_NOTIFY`.
     LootMoney,
     /// `CMSG_LOOT_RELEASE`: the server ignores `guid` and releases whatever loot it holds for us.
     LootRelease {
@@ -1996,11 +1998,12 @@ pub(crate) enum ClientCommand {
     QuestPoiQuery {
         quests: Vec<u32>,
     },
-    /// `CMSG_QUESTGIVER_STATUS_QUERY`: the overhead `!`/`?` marker.
+    /// `CMSG_QUESTGIVER_STATUS_QUERY` (`0x6d5000`, `0x6d5080`): the overhead `!`/`?` marker.
     QuestgiverStatusQuery {
         npc: u64,
     },
-    /// `CMSG_QUESTGIVER_HELLO`: re-opens a non-gossip NPC's quest list after a decline.
+    /// `CMSG_QUESTGIVER_HELLO` (`0x6d1ea0`): re-opens a non-gossip NPC's quest list after a
+    /// decline.
     QuestgiverHello {
         npc: u64,
     },
@@ -2135,7 +2138,8 @@ pub(crate) enum ClientCommand {
     QueryNextMailTime,
     // ── The auction house ──
     // Every verb carries the auctioneer guid.
-    /// `MSG_AUCTION_HELLO`: the reply, with the `AuctionHouse.dbc` id, opens the window.
+    /// `MSG_AUCTION_HELLO` (`0x6d2640`): the reply, with the `AuctionHouse.dbc` id, opens the
+    /// window.
     AuctionHello {
         auctioneer: u64,
     },
@@ -2472,7 +2476,7 @@ pub(crate) enum ClientCommand {
     GroupSetLeader {
         guid: u64,
     },
-    /// `CMSG_GROUP_DISBAND`: leave the group, despite the name.
+    /// `CMSG_GROUP_DISBAND` (`0x6d4540`): leave the group, despite the name.
     GroupLeave,
     /// `CMSG_GROUP_RAID_CONVERT`, leader only.
     GroupRaidConvert,
@@ -2481,7 +2485,7 @@ pub(crate) enum ClientCommand {
     RequestPartyMemberStats {
         guid: u64,
     },
-    /// `CMSG_LOOT_METHOD`: `method` 0..4, `threshold` quality 2..4. Leader only.
+    /// `CMSG_LOOT_METHOD` (`0x6d46d0`): `method` 0..4, `threshold` quality 2..4. Leader only.
     LootMethod {
         method: u32,
         master: u64,
@@ -2511,7 +2515,7 @@ pub(crate) enum ClientCommand {
         name: String,
         other: String,
     },
-    /// `MSG_PARTY_ASSIGNMENT`: set or clear a main tank (0) or main assist (1).
+    /// `MSG_PARTY_ASSIGNMENT` (`0x6d7290`): set or clear a main tank (0) or main assist (1).
     PartyAssignment {
         assignment: u8,
         set: bool,
@@ -2657,9 +2661,9 @@ pub(crate) enum ClientCommand {
     GuildInvite {
         name: String,
     },
-    /// `CMSG_GUILD_ACCEPT`: the server holds which invite.
+    /// `CMSG_GUILD_ACCEPT` (`0x6d4760`): the server holds which invite.
     GuildAccept,
-    /// `CMSG_GUILD_DECLINE`.
+    /// `CMSG_GUILD_DECLINE` (`0x6d47d0`).
     GuildDecline,
     /// `CMSG_GUILD_INFO`: founding date and counts.
     GuildInfoRequest,
@@ -2728,7 +2732,7 @@ pub(crate) enum ClientCommand {
     // ── Petitions (founding a guild) ──
     // A charter is addressed by its item guid except in the record query. A refusal is
     // `SMSG_GUILD_COMMAND_RESULT`; almost nothing is acked, so nothing is applied at the send.
-    /// `CMSG_PETITION_SHOWLIST`.
+    /// `CMSG_PETITION_SHOWLIST` (`0x6d2480`).
     PetitionShowList {
         npc: u64,
     },
@@ -2738,7 +2742,7 @@ pub(crate) enum ClientCommand {
         name: String,
         index: u32,
     },
-    /// `CMSG_PETITION_SHOW_SIGNATURES`, on use and after a signature lands.
+    /// `CMSG_PETITION_SHOW_SIGNATURES` (`0x6d6e00`), on use and after a signature lands.
     PetitionShowSignatures {
         item: u64,
     },
@@ -2779,17 +2783,22 @@ pub(crate) enum ClientCommand {
         item: u64,
     },
     // ── Taxi ──
-    /// `CMSG_TAXINODE_STATUS_QUERY` with the flight master's guid. Not sent yet.
-    #[allow(dead_code)]
+    /// `CMSG_TAXINODE_STATUS_QUERY` with the flight master's guid (`0x6d5130`).
     TaxiNodeStatusQuery {
         guid: u64,
     },
-    /// `CMSG_TAXIQUERYAVAILABLENODES`: a pure flight master's opener (gossip wins on a gossip NPC).
-    /// A known node answers `SMSG_SHOWTAXINODES`; a new one the learn pair, and opens nothing.
+    /// `CMSG_ENABLETAXI` (`0x6d62a0`): a right-click on a flight master whose node we lack,
+    /// answered by the learn pair.
+    EnableTaxi {
+        guid: u64,
+    },
+    /// `CMSG_TAXIQUERYAVAILABLENODES` (`0x6d6320`): a pure flight master's opener (gossip wins on a
+    /// gossip NPC). A known node answers `SMSG_SHOWTAXINODES`; a new one the learn pair, and opens
+    /// nothing.
     TaxiQueryNodes {
         guid: u64,
     },
-    /// `CMSG_ACTIVATETAXI`: one hop; answered by `SMSG_ACTIVATETAXIREPLY`.
+    /// `CMSG_ACTIVATETAXI` (`0x6d63a0`): one hop; answered by `SMSG_ACTIVATETAXIREPLY`.
     ActivateTaxi {
         guid: u64,
         source_node: u32,

@@ -325,6 +325,8 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     same("Sound_EnableSFX", "1"),
     same("Sound_EnableErrorSpeech", "1"),
     same("Sound_EnableEmoteSounds", "1"),
+    same("Sound_EnableArmorFoleySoundForSelf", "1"),
+    same("Sound_EnableArmorFoleySoundForOthers", "1"),
     same("Sound_EnablePetSounds", "1"),
     same("Sound_EnableMusic", "1"),
     same("Sound_ZoneMusicNoDelay", "0"),

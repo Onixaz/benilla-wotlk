@@ -751,7 +751,8 @@ pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
     })
 }
 
-/// `ChrRaces.dbc` → each race's (male, female) body display, columns 4 and 5 (`+0x10`/`+0x14`).
+/// `ChrRaces.dbc` → each race's (male, female) body display, columns 4 and 5 (`+0x10`/`+0x14`,
+/// read by sex, `0x6d5c30`, `0x6dc810`).
 fn load_race_displays(chain: &mut Chain) -> Result<HashMap<u32, (u32, u32)>> {
     let bytes = chain
         .read_file(CHR_RACES)

@@ -63,9 +63,9 @@ pub(super) fn emote_to_anim(
     }
 }
 
-/// The posture half of the gate, which both producers apply (the `SMSG_EMOTE` handler and the
-/// gesture dispatcher): only sleep (stand state 3) or swimming suppresses; a seated performer
-/// plays, masked to waist-up downstream.
+/// The posture half of the gate, which both producers apply (the `SMSG_EMOTE` handler, `0x6cfe70`,
+/// and the gesture dispatcher): only sleep (stand state 3) or swimming suppresses; a seated
+/// performer plays, masked to waist-up downstream.
 pub(super) fn receive_eligible(stand_state: u8, swimming: bool) -> bool {
     stand_state != 3 && !swimming
 }

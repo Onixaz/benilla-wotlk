@@ -349,8 +349,8 @@ pub use talents::{
     LearnedTalent, TalentGroupInfo, TalentsInfo,
 };
 pub use taxi::{
-    activate_taxi, activate_taxi_express, taxi_node_status_query, taxi_query_available_nodes,
-    taxi_reply, TaxiMask,
+    activate_taxi, activate_taxi_express, enable_taxi, taxi_node_status_query,
+    taxi_query_available_nodes, taxi_reply, TaxiMask,
 };
 pub use threat::ThreatUpdate;
 pub use totem::{totem_destroyed, TotemCreated};

@@ -85,7 +85,8 @@ mod net {
         show_in_turn(&mut ui, "ui_quest_share", UiError::s(key, name));
     }
 
-    /// `SMSG_QUEST_CONFIRM_ACCEPT` (`0x58bc50`): the quest is latched for the Yes, then `QUEST_ACCEPT_CONFIRM(member, title)` fires when the member's name is cached.
+    /// `SMSG_QUEST_CONFIRM_ACCEPT` (`0x6cbc50`, `0x58bc50`): the quest is latched for the Yes, then
+    /// `QUEST_ACCEPT_CONFIRM(member, title)` fires when the member's name is cached.
     fn on_confirm_accept(
         In(ev): In<SessionEvent>,
         mut share: ResMut<QuestShare>,

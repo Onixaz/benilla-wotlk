@@ -9,13 +9,14 @@
 //! ([`crate::footprints`]) and play nothing ([`crate::creature_anim::is_footstep_sound`]).
 //!
 //! `$FSD` plays an armor foley and then the terrain step. The foley is the reference's first act
-//! after the state gates (`call [vt+0x8c]`), ahead of the class gate, so a class-0 creature still
-//! rustles; the foley is uncapped on bus 0, the step has a bus of its own ([`Bus::step`]). The
-//! foley's material:
-//! - a unit: `CreatureModelData.FoleyMaterialID` off its display (`[[unit+0xb3c]+0x28]`).
-//! - a player: the chest item's `Material`, through the equipment guid array at `[player+0x1d38]`
-//!   element 4, which is filled only for the local player; the private `PLAYER_FIELD_INV_SLOT_*`
-//!   makes the same read self-only here.
+//! after the state gates (`0x74729e`), ahead of the class gate, so a class-0 creature still
+//! rustles; the foley is uncapped on bus 0, the step has a bus of its own ([`Bus::step`]). It is
+//! the root unit's, the rider's on a mount, and its material:
+//! - a unit (`0x7464d0`): `CreatureModelData.FoleyMaterialID` off its display.
+//! - a player (`0x7633f0`): the visible chest item's `Material`, anyone's.
+//!
+//! `Sound_EnableArmorFoleySoundForSelf` gates our own, `Sound_EnableArmorFoleySoundForOthers` every
+//! other unit's.
 //!
 //! `Material.dbc` names a kit only for chain, plate and leather: cloth is silent.
 //!
@@ -23,8 +24,9 @@
 //! model fallback (`benilla_formats::creature_sound`). Class 0 or no row is silent: the handler
 //! bails on a zero class before any lookup.
 //!
-//! Before the class, the reference gates on the root unit (the rider of a mount): hover (move flag
-//! `0x4000_0000`), stealth (`BYTES_1` byte 3 bit `0x2`) and player ghost (`PLAYER_FLAGS & 0x10`).
+//! Before the class, the reference gates on the root unit (the rider of a mount, `0x747240`): hover
+//! (move flag `0x4000_0000`), stealth (`BYTES_1` byte 3 bit `0x2`), a vehicle's seat (`0x747273`)
+//! and player ghost (`PLAYER_FLAGS & 0x10`).
 //!
 //! Wading ([`wades`]) takes the lookup's splash kit, falling back to dry when the class has none.
 //! Every other step takes the dry one: in magma, on the bed of a lake over the unit's head, and for
@@ -103,6 +105,8 @@ fn step_kit(
 /// The root unit's reads: its descriptor, what [`unify`] makes its movement flags of, and whether it is
 /// your own character.
 type RootState = (
+    (&'static NetEntity, &'static GlobalTransform),
+    Option<&'static crate::vehicle::Passenger>,
     Option<&'static ObjectStore>,
     Option<&'static MovementState>,
     Option<&'static RemoteMotion>,
@@ -110,6 +114,14 @@ type RootState = (
     Has<CreatureSwimming>,
     Option<&'static UnitMoveModes>,
     Has<SelfPlayer>,
+);
+
+/// The foley's material table, creature catalog and item rows, one parameter for the system's
+/// ceiling of 16.
+type FoleyTables<'w> = (
+    Option<Res<'w, super::Materials>>,
+    Option<Res<'w, Creatures>>,
+    Option<Res<'w, crate::entities::ItemDisplays>>,
 );
 
 fn footstep_sounds(
@@ -122,9 +134,7 @@ fn footstep_sounds(
     parents: Query<&ChildOf>,
     root_state: Query<RootState>,
     footsteps: Option<Res<Footsteps>>,
-    // The foley's material table and creature catalog, one tuple for the 16-param ceiling.
-    foley: (Option<Res<super::Materials>>, Option<Res<Creatures>>),
-    objects: crate::net::Objects,
+    foley: FoleyTables,
     items: Option<Res<Items>>,
     net_commands: Res<NetCommands>,
     voices: Option<Res<CreatureVoices>>,
@@ -139,7 +149,7 @@ fn footstep_sounds(
     if events.is_empty() {
         return;
     }
-    let (materials, creatures) = foley;
+    let (materials, creatures, displays) = foley;
     let (world, liquids) = places;
     let (Some(footsteps), Some(voices), Some(mut kits), Some(assets)) =
         (footsteps, voices, kits, assets)
@@ -154,36 +164,46 @@ fn footstep_sounds(
         let Ok((net, transform)) = units.get(ev.entity) else {
             continue;
         };
-        // The state gates on the root unit: hover, stealth, player ghost.
+        // The state gates on the root unit: hover, stealth, a vehicle's seat, player ghost.
         let mut root = ev.entity;
         while let Ok(child_of) = parents.get(root) {
             root = child_of.parent();
         }
-        let Ok((store, movement, remote, spline, swimming, modes, own)) = root_state.get(root)
+        let Ok((body, passenger, store, movement, remote, spline, swimming, modes, own)) =
+            root_state.get(root)
         else {
             continue;
         };
+        if passenger.is_some_and(|p| p.state != 0) {
+            continue;
+        }
         if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
             continue;
         }
         if store.is_some_and(|s| s.0.unit_is_stealthed() || s.0.player_is_ghost()) {
             continue;
         }
-        // The armor foley, ahead of the gates below, on the stepping entity: a mount's body rustles
-        // under the rider.
-        if let (Some(materials), Some(it)) = (materials.as_deref(), items.as_deref()) {
-            let material = match net.kind {
-                // The reference reads the chest through the private inv-slot array: self only.
+        // The armor foley, ahead of the gates below, on the root unit: a mounted player's own chest
+        // rustles, not the mount's body.
+        let audible = if own {
+            config.foley_self
+        } else {
+            config.foley_others
+        };
+        if let (true, Some(materials), Some(it)) = (audible, materials.as_deref(), items.as_deref())
+        {
+            let (body, place) = body;
+            let material = match body.kind {
                 EntityKind::Player => {
-                    super::worn_chest_material(store, &objects, it, &net_commands)
+                    super::visible_chest_material(store, it, displays.as_deref(), &net_commands)
                 }
-                _ => net
+                _ => body
                     .display_id
                     .and_then(|d| creatures.as_deref()?.foley_material(d)),
             };
             if let Some(kit) = material.and_then(|m| materials.0.foley_kit(m)) {
                 // The unit's origin, raised, not the fired key's point.
-                let mut at = transform.translation();
+                let mut at = place.translation();
                 at.y += FOLEY_HEIGHT;
                 if let Err(e) = play_kit_ext(
                     &mut kits,
@@ -569,7 +589,7 @@ pub(crate) mod tests {
         use bevy::ecs::system::RunSystemOnce;
         /// A display of footstep class 7.
         const GNOLL: u32 = 123;
-        const CHEST: (u64, u32) = (0x99, 77);
+        const CHEST: u32 = 77;
         /// `Material.dbc`'s plate.
         const PLATE: u32 = 6;
         let data = benilla_formats::wow_data_or_skip!();
@@ -592,19 +612,11 @@ pub(crate) mod tests {
             let mut items = Items::default();
             let mut plate = crate::items::test_template("plate");
             plate.material = PLATE;
-            items.insert_template(CHEST.1, Some(plate));
+            items.insert_template(CHEST, Some(plate));
             world.insert_resource(items);
-            let item = benilla_protocol::ObjectFields::from_pairs(&[(
-                benilla_protocol::field::FIELD_OBJECT_ENTRY,
-                CHEST.1,
-            )]);
-            crate::items::test_spawn_item(&mut world, CHEST.0, item, false);
-            // The chest is equipment slot 4, a guid of two words.
-            let worn = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 4;
-            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-                (worn, CHEST.0 as u32),
-                (worn + 1, 0),
-            ]));
+            // The chest is equipment slot 4.
+            let worn = benilla_protocol::field::player_visible_item_entry_field(4);
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(worn, CHEST)]));
             let net = NetEntity {
                 kind,
                 display_id: Some(GNOLL),
@@ -625,6 +637,101 @@ pub(crate) mod tests {
             let kits = world.resource::<SoundKits>();
             let got = [step, foley].map(|kit| kits.opened(kit));
             assert_eq!(got, [you && at_character; 2], "{kind:?} {case:?}");
+        }
+    }
+
+    /// `0x7633f0`: a player's foley is its visible chest's, ours and another's each under its own
+    /// CVar (`0x763457`, `0x76347b`), from the template or before it answers from `Item.dbc`; a
+    /// mounted player's is still its own; one in a vehicle's seat makes none (`0x747273`).
+    #[test]
+    fn every_players_visible_chest_rustles_under_its_cvar() {
+        use bevy::ecs::system::RunSystemOnce;
+        const CHEST: u32 = 77;
+        const PLATE: u32 = 6;
+        let data = benilla_formats::wow_data_or_skip!();
+        // Ours, the two CVars, the template known, mounted, seated; whether it rustles.
+        for (case, rustles) in [
+            ((true, [true, true], true, false, false), true),
+            ((true, [false, true], true, false, false), false),
+            ((true, [true, false], true, false, false), true),
+            ((false, [true, true], true, false, false), true),
+            ((false, [false, true], false, false, false), true),
+            ((false, [true, false], true, false, false), false),
+            ((false, [true, true], true, true, false), true),
+            ((false, [true, true], true, false, true), false),
+        ] {
+            let (own, [foley_self, foley_others], answered, mounted, seated) = case;
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let materials = benilla_formats::load_material_catalog(&mut chain).expect("materials");
+            let foley = materials.foley_kit(PLATE).expect("plate rustles");
+            let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("steps");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let (mut world, unit, _) = on_deck(4, 0);
+            super::super::deviceless_rig(&mut world, chain);
+            world.insert_resource(Footsteps(steps));
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(super::super::Materials(materials));
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            let mut items = Items::default();
+            if answered {
+                let mut plate = crate::items::test_template("plate");
+                plate.material = PLATE;
+                items.insert_template(CHEST, Some(plate));
+            }
+            world.insert_resource(items);
+            let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+            );
+            let row = benilla_formats::ItemDbcRow {
+                material: PLATE as u8,
+                ..Default::default()
+            };
+            displays.item_dbc.insert(CHEST, row);
+            world.insert_resource(displays);
+            {
+                let mut config = world.resource_mut::<SoundConfig>();
+                config.foley_self = foley_self;
+                config.foley_others = foley_others;
+            }
+            let worn = benilla_protocol::field::player_visible_item_entry_field(4);
+            let net = |kind| NetEntity {
+                kind,
+                display_id: None,
+                scale: 1.0,
+            };
+            world.entity_mut(unit).insert((
+                net(EntityKind::Player),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(worn, CHEST)])),
+            ));
+            if own {
+                world.entity_mut(unit).insert(SelfPlayer);
+            }
+            if seated {
+                world.entity_mut(unit).insert(crate::vehicle::Passenger {
+                    vehicle: 1,
+                    seat: 0,
+                    state: crate::vehicle::SEATED,
+                });
+            }
+            let steps_as = if mounted {
+                let mount = (net(EntityKind::Unit), GlobalTransform::default());
+                world.spawn((mount, ChildOf(unit))).id()
+            } else {
+                unit
+            };
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            world.write_message(AnimSoundEvent {
+                entity: steps_as,
+                ident: *b"$FSD",
+                data: 0,
+                anim_id: 0,
+                pos: None,
+                effect: None,
+            });
+            world.run_system_once(footstep_sounds).unwrap();
+            let played = world.resource::<SoundKits>().opened(foley);
+            assert_eq!(played, rustles, "{case:?}");
         }
     }
 }

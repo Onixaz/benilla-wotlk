@@ -81,7 +81,7 @@ impl Latched {
 }
 
 impl SwingRefusal {
-    /// `latch(code)`: latch the refusal, due now.
+    /// `latch(code)` (`0x6cee70`): latch the refusal, due now.
     fn latch(&mut self, code: Latched, now: Duration) {
         self.0 = Some((code, now));
     }
@@ -115,9 +115,9 @@ fn apply_swing_refusals(
     }
 }
 
-/// The reference's per-player tick, gated in its order: an attack target set ([`Engaged`] is
-/// `[+0xc48]`), the cooldown, then the code; it re-arms only when a line shows. It runs once per
-/// rendered frame, as an `Update` system does.
+/// The reference's per-player tick (`0x6d5eb0`), gated in its order: an attack target set
+/// ([`Engaged`] is `[+0xc48]`), the cooldown, then the code; it re-arms only when a line shows. It
+/// runs once per rendered frame, as an `Update` system does.
 fn show_swing_refusal(world: &mut World) {
     crate::script_calls::raising_step(world, show_swing_refusal_body);
 }

@@ -240,8 +240,8 @@ fn on_attacker_state(
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     if let SessionEvent::AttackerState(s) = ev {
-        let attacker = s.attacker;
-        let on_us = self_guid.0 == Some(s.victim);
+        let (attacker, victim) = (s.attacker, s.victim);
+        let on_us = self_guid.0 == Some(victim);
         attacker_state(
             s,
             &index,
@@ -257,6 +257,9 @@ fn on_attacker_state(
         if !index.0.contains_key(&attacker) {
             return;
         }
+        if self_guid.0 == Some(attacker) {
+            ui.world(move |world| own_round(world, attacker, victim));
+        }
         // A held attacker's round on us selects it, a step after the round's feedback
         // (`0x756970`-`0x756990` -> `0x755020`).
         if on_us {
@@ -264,6 +267,35 @@ fn on_attacker_state(
         }
         // Our own round ends the auto-move after the select (`0x75699a`, `0x7569b6`).
         ui.world(move |world| end_auto_move_on_own_round(world, attacker));
+    }
+}
+
+/// Our own round clears the swing-sent flag (`0x7568fe`), and one on a victim four times the melee
+/// reach away or more stops the attack (`0x756951` -> `0x6d4ad0`, `0x6d4b7c`), a queued strike
+/// kept.
+fn own_round(world: &mut World, me: u64, victim: u64) {
+    let far = {
+        let world = &*world;
+        let of = |guid: u64| {
+            let e = *world.get_resource::<GuidIndex>()?.0.get(&guid)?;
+            let store = world.get::<crate::net::ObjectStore>(e)?;
+            Some((world.get::<Transform>(e)?.translation, store))
+        };
+        of(me)
+            .zip(of(victim))
+            .is_some_and(|((at, own), (to, theirs))| {
+                let reach = 4.0 * crate::target::cursor_mode::melee_reach(theirs, own);
+                reach * reach <= at.distance_squared(to)
+            })
+    };
+    if let Some(mut swing) = world.get_resource_mut::<super::SwingFlags>() {
+        swing.sent = false;
+        swing.stop |= far;
+    }
+    if far {
+        if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+            let _ = net.0.send(crate::net::ClientCommand::AttackStop);
+        }
     }
 }
 
@@ -540,7 +572,8 @@ fn text_emote(
     }
 }
 
-/// `SMSG_EMOTE`: an `Emotes.dbc` id to play on a unit (NPC scripts, a `/`-emote's animation).
+/// `SMSG_EMOTE` (`0x6cfe70`): an `Emotes.dbc` id to play on a unit (NPC scripts, a `/`-emote's
+/// animation).
 fn emote(guid: u64, emote_id: u32, index: &GuidIndex, out: &mut MessageWriter<EmoteMessage>) {
     out.write(EmoteMessage {
         guid,
@@ -828,6 +861,55 @@ mod tests {
             "an unstreamed victim holds nothing"
         );
         assert!(!world.entity(me).contains::<crate::net::FacingHold>());
+    }
+
+    /// `0x7568fe`, `0x6d4ad0`: our round clears the swing-sent flag, and stops the attack from four
+    /// times the melee reach on, by the larger of 5 yards and both reaches; a victim not held stops
+    /// nothing.
+    #[test]
+    fn our_round_on_a_victim_out_of_all_reach_stops_the_attack() {
+        use super::super::SwingFlags;
+        use crate::net::{ClientCommand, NetCommands, ObjectStore};
+        use benilla_protocol::{field::FIELD_UNIT_COMBATREACH, ObjectFields};
+        const ME: u64 = 10;
+        const MOB: u64 = 0x42;
+        for (reach, yards, victim, stops) in [
+            (1.5_f32, 19.9, MOB, false),
+            (1.5, 20.0, MOB, true),
+            // 1.5 + 6 + 4/3, four times.
+            (6.0, 35.0, MOB, false),
+            (6.0, 35.5, MOB, true),
+            (1.5, 90.0, 0x99, false),
+        ] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut world = World::new();
+            world.insert_resource(NetCommands(tx));
+            world.init_resource::<GuidIndex>();
+            world.insert_resource(SwingFlags {
+                sent: true,
+                stop: false,
+            });
+            for (guid, reach, x) in [(ME, 1.5_f32, 0.0), (MOB, reach, yards)] {
+                let store = ObjectFields::from_pairs(&[(FIELD_UNIT_COMBATREACH, reach.to_bits())]);
+                let e = world
+                    .spawn((Transform::from_xyz(x, 0.0, 0.0), ObjectStore(store)))
+                    .id();
+                world.resource_mut::<GuidIndex>().0.insert(guid, e);
+            }
+            own_round(&mut world, ME, victim);
+            let case = format!("reach {reach}, {yards} yd, victim {victim:#x}");
+            assert_eq!(
+                *world.resource::<SwingFlags>(),
+                SwingFlags {
+                    sent: false,
+                    stop: stops
+                },
+                "{case}"
+            );
+            let sent: Vec<_> = rx.try_iter().collect();
+            assert_eq!(sent.len(), usize::from(stops), "{case}");
+            assert!(sent.iter().all(|c| matches!(c, ClientCommand::AttackStop)));
+        }
     }
 
     /// `SMSG_ATTACK_STOP` flushes the attacker's waiting round (`0x756770` -> `0x756180`): the
