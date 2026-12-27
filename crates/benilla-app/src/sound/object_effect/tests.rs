@@ -1002,3 +1002,52 @@ fn a_shutdown_fades_a_one_shots_row_loop_and_cuts_a_plain_one() {
     cue(&mut rig, unit, vec![Cue::Orphan]);
     assert!(rig.out().channels.is_empty());
 }
+
+/// The packet that ends a unit leaves its effect states in the handler (`0x735088`), its model still
+/// fading: a loop fades over 0.7 s (`0x6f6394`, `0x6f63b0`), a one-shot rings out and no exit plays.
+#[test]
+fn a_gone_units_effects_end_from_the_packet() {
+    use benilla_protocol::SessionEvent;
+    for packet in [
+        SessionEvent::ObjectDestroyed(9),
+        SessionEvent::ObjectsRemoved(vec![9]),
+    ] {
+        for usage in [Some(0), None] {
+            let row = usage.map(|usage| benilla_formats::SoundAdvancedRow {
+                id: 1,
+                usage,
+                duck: [1.0; 3],
+                ..Default::default()
+            });
+            let engine = benilla_formats::SoundKit {
+                advanced_id: u32::from(row.is_some()),
+                ..kit(100, 50.0)
+            };
+            let kits = [200, 201, 202, 300].map(|id| kit(id, 50.0));
+            let mut rig = Rig::in_client(kits.into_iter().chain([engine]), row);
+            rig.world.insert_resource(ObjectEffects(catalog()));
+            let unit = rig.object(9, EntityKind::Unit, Some(25092));
+            let frame = |rig: &mut Rig, secs| -> Vec<_> {
+                let ran = rig.world.run_system_cached(run_object_effects);
+                ran.expect("the effects");
+                rig.frame(secs);
+                let channels = rig.out().channels.iter();
+                channels
+                    .map(|c| (c.kit, c.source(), c.fade.map(|f| f.level())))
+                    .collect()
+            };
+            for _ in 0..5 {
+                frame(&mut rig, 1.0);
+            }
+            assert_eq!(frame(&mut rig, 0.1), [(100, Some(unit), Some(1.0))]);
+            cue(&mut rig, unit, vec![shot(30, 300)]);
+            rig.end_object(unit, packet.clone());
+            let gone = frame(&mut rig, 0.35);
+            let [(100, None, Some(level)), (300, None, None)] = gone[..] else {
+                panic!("{usage:?}: {gone:?}");
+            };
+            assert!(near(level, 0.5), "{usage:?}: {level}");
+            assert_eq!(frame(&mut rig, 0.4), [(300, None, None)], "{usage:?}");
+        }
+    }
+}

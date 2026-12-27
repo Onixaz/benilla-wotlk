@@ -39,14 +39,15 @@ use crate::net::{
 use crate::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AssetSet, LockRecover, ModelAnimations, WorldAssets};
+use benilla_world::model_fade::DespawnFade;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_map::CurrentMap;
 
 use super::advanced;
 use super::kit::{
-    let_go, play_kit_ext, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory, SoundKits,
-    Tag,
+    let_go, play_kit_ext, ring_out_one_shots, ActiveChannel, ChannelFade, KitRef, PlayExtras,
+    SoundCategory, SoundKits, Tag,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -762,7 +763,8 @@ fn run_object_effects(
                 Option<&UnitSpeeds>,
             ),
         ),
-        Without<MountBody>,
+        // A gone unit's states are left with its disable, its model still fading (`0x735088`).
+        (Without<MountBody>, Without<DespawnFade>),
     >,
     mounts: Query<(&NetEntity, Option<ModelView>), With<MountBody>>,
     objects: Query<(
@@ -1058,8 +1060,9 @@ fn follow_owners(
     }
 }
 
-/// Shut down the managers of units that are gone: their sounds end where they stood, cut loose
-/// before the despawn reaper would stop them.
+/// Drop the managers of the gone: every state is left with no exit cue (`0x735088`), so each loop
+/// fades over 0.7 s where it stood and a one-shot rings out. 12340 leaves a gone GameObject's loops
+/// on until it frees the object (`0x7130a0` leaves no state; docs/DEVIATIONS.md).
 fn shut_down_gone(
     managers: &mut EntityHashMap<EffectManager>,
     seen: &EntityHashSet,
@@ -1068,6 +1071,9 @@ fn shut_down_gone(
     managers.retain(|&entity, _| {
         let live = seen.contains(&entity);
         if !live {
+            ring_out_one_shots(out, |t| {
+                !t.held && t.effect.is_some() && t.source == Some(entity)
+            });
             orphan_sounds(out, entity);
         }
         live

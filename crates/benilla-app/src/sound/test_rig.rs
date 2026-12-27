@@ -8,6 +8,11 @@ use bevy::prelude::*;
 use benilla_assets::WorldAssets;
 use benilla_formats::{Chain, SoundAdvancedCatalog, SoundAdvancedRow, SoundKit, SoundKitCatalog};
 
+use benilla_protocol::{EntityKind, SessionEvent};
+use benilla_world::model_fade::DespawnFade;
+
+use crate::net::{Guid, GuidIndex, NetEntity, ObjectStore};
+
 use super::kit::{play_kit_ext, pump_channels, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::mixer::Mixer;
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -49,7 +54,25 @@ impl Rig {
     }
 
     pub(super) fn over(kits: SoundKitCatalog, rows: SoundAdvancedCatalog) -> Self {
-        let mut world = World::new();
+        Self::in_world(World::new(), kits, rows)
+    }
+
+    /// The rig in a client's world, whose handlers take packets.
+    pub(super) fn in_client(
+        kits: impl IntoIterator<Item = SoundKit>,
+        rows: impl IntoIterator<Item = SoundAdvancedRow>,
+    ) -> Self {
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let mut world = std::mem::take(app.world_mut());
+        world.insert_resource(SoundConfig::default());
+        Self::in_world(
+            world,
+            SoundKitCatalog::from_rows(kits),
+            SoundAdvancedCatalog::from_rows(rows),
+        )
+    }
+
+    fn in_world(mut world: World, kits: SoundKitCatalog, rows: SoundAdvancedCatalog) -> Self {
         super::rig_over(&mut world, Chain::empty_for_tests(), kits, rows);
         world.resource_mut::<SoundKits>().fill_cache(1.0);
         world.init_resource::<Time<Real>>();
@@ -101,6 +124,30 @@ impl Rig {
         self.world.run_system_once(pump_channels).expect("the pump");
         let mixer = self.out().mixer.as_mut();
         mixer.expect("the mixer").render(secs);
+    }
+
+    /// An object of `kind`, listed under `guid` as a create leaves it.
+    pub(super) fn object(&mut self, guid: u64, kind: EntityKind, display: Option<u32>) -> Entity {
+        let health = (benilla_protocol::field::FIELD_UNIT_HEALTH, 100);
+        let net = NetEntity {
+            kind,
+            display_id: display,
+            scale: 1.0,
+        };
+        let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[health]));
+        let object = (Guid(guid), net, store, Transform::default());
+        let entity = self.world.spawn(object).id();
+        let mut index = self.world.resource_mut::<GuidIndex>();
+        index.0.insert(guid, entity);
+        entity
+    }
+
+    /// Take the packet that ends `entity`'s object, whose model then fades on it.
+    pub(super) fn end_object(&mut self, entity: Entity, packet: SessionEvent) {
+        crate::net::handlers::dispatch(&mut self.world, vec![packet]);
+        let fading = self.world.get::<DespawnFade>(entity);
+        assert!(fading.is_some(), "its model fades");
+        assert!(self.world.get::<NetEntity>(entity).is_some());
     }
 
     /// `n` frames of `secs`.

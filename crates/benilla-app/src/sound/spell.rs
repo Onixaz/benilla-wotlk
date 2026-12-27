@@ -106,13 +106,15 @@ fn end_flight_loops(out: &mut SoundOutput, c: &KitEffectClear) {
 }
 
 /// The effect-list clear stops each looping effect's sound it ends, a one-shot rings out
-/// (`0x6f8843`).
+/// (`0x6f8843`). A DynamicObject's own sound is no effect's and ends with its disable (`0x704980`).
 fn end_unit_loops(
     out: &mut SoundOutput,
     c: &UnitEffectClear,
     spells: Option<&crate::ui_action::Spells>,
 ) {
-    stop_spell_loops(out, c.entity, |l| c.mode.ends(spells, l.spell_id));
+    stop_spell_loops(out, c.entity, |l| {
+        l.hold != LoopHold::Area && c.mode.ends(spells, l.spell_id)
+    });
 }
 
 /// Stop the sounds of the effects an end message names, each effect's own alone (`0x6f885d`);
@@ -379,6 +381,13 @@ pub(super) fn plugin(app: &mut App) {
             // A unit's going ends its effects' sounds their own way, not by the reaper's cut.
             .before(super::greeting::stop_on_despawn),
     );
+}
+
+/// Run the router once, as its frame does.
+#[cfg(test)]
+pub(super) fn route_for_tests(world: &mut World) {
+    let ran = world.run_system_cached(route_spell_kit_sounds);
+    ran.expect("the router");
 }
 
 /// The live spell loops over a mock device, for the tests that follow a loop from its kit's play
@@ -990,7 +999,7 @@ mod tests {
                 display_id: None,
                 scale: 1.0,
             };
-            let object = rig.world.spawn((place, net)).id();
+            let object = rig.world.spawn((place, net, crate::net::Guid(9))).id();
             let gone = |rig: &mut crate::sound::test_rig::Rig| {
                 let ran = rig.world.run_system_cached(stop_on_despawn);
                 ran.expect("the object's end");

@@ -218,11 +218,12 @@ pub(super) fn pump_emitters(
     }
 }
 
-/// End the loops of despawned owners and take the others to their owners (`0x4c5b90`), advanced
-/// sounds too (`0x4c5ba4`).
+/// End the loops of despawned owners, a GameObject's at its disable (`0x70c362`), and take the others
+/// to their owners (`0x4c5b90`), advanced sounds too (`0x4c5ba4`).
 fn follow_and_release_emitters(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
+    mut disabled: RemovedComponents<crate::net::Guid>,
     // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
     mut transports: RemovedComponents<Transport>,
     owners: Owners,
@@ -231,6 +232,12 @@ fn follow_and_release_emitters(
 ) {
     for entity in doodads.read().chain(gos.read()).chain(transports.read()) {
         pool.release(&mut out, entity);
+    }
+    for entity in disabled.read() {
+        // A transport's own model keeps its loop until it is gone, as a doodad does (`0x7c025d`).
+        if !owners.hulls.get(entity).is_ok_and(|(_, t)| t) {
+            pool.release(&mut out, entity);
+        }
     }
     let mut moved = false;
     for (&owner, h) in &mut pool.held {
@@ -394,6 +401,31 @@ mod tests {
             assert_eq!(frame(&mut rig), None, "{kit} rode out of range");
             move_to(&mut rig, go, at(10.0));
             assert_eq!(frame(&mut rig), Some(at(10.0)), "{kit} rode back in");
+        }
+    }
+
+    /// A GameObject's loop ends with the packet that ends it (`0x70c362`), its model still fading; a
+    /// transport's own model keeps its loop until it is gone.
+    #[test]
+    fn a_gone_gameobjects_loop_ends_from_the_packet() {
+        use benilla_protocol::{EntityKind, SessionEvent};
+        for (transport, lane) in [(false, Lane::GameObject), (true, Lane::Doodad)] {
+            let mut rig = Rig::in_client([test_rig::kit(FIRE, 30.0)], []);
+            let go = rig.object(9, EntityKind::GameObject, None);
+            let at_five = placed(at(5.0));
+            rig.world.entity_mut(go).insert(at_five);
+            if transport {
+                rig.world.entity_mut(go).insert(Transport::parked());
+            }
+            follow(&mut rig);
+            let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+            pool.start(rig.out(), &kits(), go, FIRE, at(5.0), lane);
+            rig.world.insert_resource(pool);
+            assert_eq!(play(&mut rig), Some(at(5.0)));
+            rig.end_object(go, SessionEvent::ObjectDestroyed(9));
+            follow(&mut rig);
+            let owned = rig.out().channels.iter().any(|c| c.source() == Some(go));
+            assert_eq!(owned, transport);
         }
     }
 

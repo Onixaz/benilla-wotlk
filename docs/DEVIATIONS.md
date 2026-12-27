@@ -683,6 +683,13 @@ means and records the difference here.
   part way up an hour slope jumps to full volume first.
 - **benilla:** keeps the last volume to the channel's end.
 
+### Object effects: a gone GameObject's loops sound on
+
+- **12340:** A unit out of range or destroyed leaves its effect states at once (`0x735088`). A
+  GameObject's disable (`0x7130a0`) leaves none, so its engine's loop sounds on where it stood until
+  the object itself is freed (`0x745ffb`).
+- **benilla:** ends them with the object, as a unit's.
+
 ### Sounds: a faded copy's end lets a kit double
 
 - **12340:** A kit of flag `0x20` is refused while its number stands in a list (`0x4c6c63`). A stop

@@ -19,6 +19,7 @@ use crate::entities::{AttachPoints, DisplaySwapped};
 use crate::names::type_flags::NO_DEATH_CRY;
 use crate::net::{ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 
 use super::emote::VOICE_ATTACH;
@@ -585,17 +586,21 @@ struct ArmedLoop {
 }
 
 /// The body loop (column 23), asked for at a unit's create, display rebuild, mount change, next life
-/// and feign's toggle (`0x7467f0`); an ask beside a sounding copy is refused until the next one.
+/// and feign's toggle (`0x7467f0`); an ask beside a sounding copy is refused until the next one. The
+/// unit's disable ends it, its model still fading (`0x735068`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn creature_body_loops(
-    units: Query<(
-        Entity,
-        &NetEntity,
-        &ObjectStore,
-        &Transform,
-        Option<&MountChild>,
-        Option<&crate::vehicle::Passenger>,
-    )>,
+    units: Query<
+        (
+            Entity,
+            &NetEntity,
+            &ObjectStore,
+            &Transform,
+            Option<&MountChild>,
+            Option<&crate::vehicle::Passenger>,
+        ),
+        Without<DespawnFade>,
+    >,
     changed: Query<
         Entity,
         (
@@ -652,7 +657,15 @@ fn creature_body_loops(
         .chain(out.advanced.sounds().iter().map(|s| s.tag))
         .filter_map(|t| t.source.map(|s| (s, t.kit)))
         .collect();
-    armed.retain(|&entity, _| units.contains(entity));
+    armed.retain(|&entity, l| {
+        let lives = units.contains(entity);
+        if !lives {
+            let_go(&mut out, Some(BODY_LOOP_FADE_SECS), |t| {
+                t.source == Some(entity) && t.kit == l.kit
+            });
+        }
+        lives
+    });
     for (entity, net, store, transform, mount_child, seat) in units.iter_many(due.iter()) {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
@@ -1217,6 +1230,40 @@ mod tests {
         }
         assert_eq!(frames(&mut rig, 3), (1, 0), "it fades");
         assert_eq!(frames(&mut rig, 4), (0, 0));
+    }
+
+    /// The packet that ends a unit fades its body loop over 0.5 s from its handler (`0x735068`), the
+    /// model still fading, and nothing starts it again there.
+    #[test]
+    fn a_gone_units_body_loop_fades_from_the_packet() {
+        use super::super::test_rig::{kit as row, Rig};
+        use benilla_protocol::SessionEvent;
+        let data = benilla_formats::wow_data_or_skip!();
+        for packet in [
+            SessionEvent::ObjectDestroyed(9),
+            SessionEvent::ObjectsRemoved(vec![9]),
+        ] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let kit = voices.for_display(69).expect("a voice").loop_sound;
+            let mut rig = Rig::in_client([row(kit, 50.0)], []);
+            rig.world.insert_resource(CreatureVoices(voices));
+            let unit = rig.object(9, EntityKind::Unit, Some(69));
+            let frame = |rig: &mut Rig, secs| -> Vec<_> {
+                let asked = rig.world.run_system_cached(creature_body_loops);
+                asked.expect("the body loops");
+                rig.frame(secs);
+                let channels = rig.out().channels.iter();
+                channels
+                    .map(|c| (c.source(), c.fade.map(|f| f.level())))
+                    .collect()
+            };
+            assert_eq!(frame(&mut rig, 0.1), [(Some(unit), None)]);
+            rig.end_object(unit, packet);
+            assert_eq!(frame(&mut rig, 0.25), [(None, Some(0.5))]);
+            assert_eq!(frame(&mut rig, 0.3), []);
+            assert_eq!(frame(&mut rig, 0.1), [], "the model fades on, silent");
+        }
     }
 
     /// A pet takes the voice its own row names for one, its mount's first (`0x71a3f0`).

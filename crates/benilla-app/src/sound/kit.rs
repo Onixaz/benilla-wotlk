@@ -1114,6 +1114,15 @@ pub(super) fn drop_handles(out: &mut SoundOutput, ends: impl Fn(&Tag) -> bool) {
     }
 }
 
+/// Take the one-shots `ends` picks off their owner's hands: one that does not loop rings out where it
+/// stands, as nothing ends it at the owner's disable (`0x6f61d0` leaves loop effects alone).
+pub(super) fn ring_out_one_shots(out: &mut SoundOutput, ends: impl Fn(&Tag) -> bool) {
+    let ringing = |c: &&mut ActiveChannel| !c.looping && ends(&c.tag());
+    for c in out.channels.iter_mut().filter(ringing) {
+        c.detach();
+    }
+}
+
 /// Drop every advanced sound with the world it was in (`0x40665a` -> `0x4cb3b0`).
 pub(super) fn clear_advanced(out: &mut SoundOutput) {
     out.advanced.clear();
@@ -1406,12 +1415,18 @@ pub(super) fn stop_all(out: &mut SoundOutput) {
 /// The fade of a gone unit's greeting, 2 s (`0xa4040c`, `0x735630`).
 const GONE_GREETING_FADE_SECS: f32 = 2.0;
 
-/// The object `source` is gone: its greeting fades out (`0x735630`) and its other sounds' handles
-/// go with it (`0x734ec6`-`0x734ef2`), a bark or voice ringing out and a loop fading (`0x746340`).
-pub(super) fn release_source(out: &mut SoundOutput, source: Entity) {
+/// The object `source` is disabled: a unit's greeting fades out (`0x735630`) and a DynamicObject's
+/// loop over its own fade (`0x704980`), while its model fades and its barks ring on.
+pub(super) fn disable_source(out: &mut SoundOutput, source: Entity) {
     let_go(out, Some(GONE_GREETING_FADE_SECS), |t| {
         occupies_greeting_latch(t.source, t.latch, source)
     });
+    release_area_loops(out, source);
+}
+
+/// The object `source` is freed and its sounds' handles with it (`0x734ec6`-`0x734ef2`): a bark or
+/// voice rings out and a loop fades.
+pub(super) fn release_source(out: &mut SoundOutput, source: Entity) {
     drop_handles(out, |t| t.source == Some(source));
 }
 
