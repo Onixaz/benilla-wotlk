@@ -365,7 +365,8 @@ pub(super) fn server_stand_state(player: &mut Player, s: u8, echoed: u8) -> bool
 /// fired as it returns: a change to standing syncs the mover (`0x6e2b71`); any other closes an
 /// open loot (`0x71b6b0` at `0x6e2b7a`, `0x523640` at `0x6e2b89`) and tears a melee down
 /// (`0x71af90` at `0x6e2b93` -> `0x6e1660`); then, past a chair's height (`0x6e2ba3`), the
-/// barber shop's close (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`).
+/// barber shop's close (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`). Back in the
+/// apply, a state still dead (`0x73f0e1`) drops us as our own target (`0x73f127`).
 pub(crate) fn changed_tail(world: &mut World, s: u8) {
     let me = world
         .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
@@ -402,6 +403,18 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
     });
     if closed {
         set_stand(world, 0);
+    }
+    let dead = crate::net::STAND_STATE_DEAD as u8;
+    let still = world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.stand_pending == Some(dead));
+    if s == dead && still {
+        if let Some(me) = world
+            .get_resource::<crate::net::SelfGuid>()
+            .and_then(|g| g.0)
+        {
+            crate::ui_focus::stand_state_died(world, me);
+        }
     }
     // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
     if let Some(me) = me {

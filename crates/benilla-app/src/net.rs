@@ -28,7 +28,9 @@ mod objects;
 mod parked;
 pub(crate) mod wire_audit;
 pub(crate) use motion::{flush_relay, leave_transport};
-pub(crate) use objects::{run_monster_move, tear_down, UNIT_FLAG2_FEIGN_DEATH};
+pub(crate) use objects::{
+    run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH,
+};
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;

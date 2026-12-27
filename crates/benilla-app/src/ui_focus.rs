@@ -199,6 +199,11 @@ fn death_spares(world: &mut World, guid: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// A unit's stand state changed to dead (`0x73f0e8`): the death's target leg (`0x73f127`), our casts at it kept.
+pub(crate) fn stand_state_died(world: &mut World, guid: u64) {
+    death_target(world, guid);
+}
+
 /// The death's target leg (`0x71ee70`), for our target alone: the attack stop while we hold an attack (`0x71eeb4`), the auto-repeat cancel with its send (`0x71eecb`), then the selection set to nothing (`0x71ef08`), which keeps it as the last target (`0x524c25`).
 fn death_target(world: &mut World, guid: u64) {
     let targeted = world
