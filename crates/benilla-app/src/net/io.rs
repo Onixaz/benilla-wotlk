@@ -2408,6 +2408,7 @@ pub(super) fn writer_loop(
                     ClientCommand::PetitionRename { item, name } => w.petition_rename(item, &name),
                     ClientCommand::PetitionDecline { item } => w.petition_decline(item),
                     ClientCommand::TaxiNodeStatusQuery { guid } => w.taxi_node_status_query(guid),
+                    ClientCommand::EnableTaxi { guid } => w.enable_taxi(guid),
                     ClientCommand::TaxiQueryNodes { guid } => w.taxi_query_available_nodes(guid),
                     ClientCommand::ActivateTaxi {
                         guid,

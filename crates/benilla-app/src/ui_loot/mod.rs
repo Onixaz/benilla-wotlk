@@ -918,7 +918,8 @@ pub(crate) struct LootKneel(pub(crate) bool);
 /// `GAMEOBJECT_TYPE_ID` 17, `FISHINGNODE`: the one GameObject type that does not kneel.
 const GO_TYPE_FISHINGNODE: i32 = 17;
 
-/// Recomputes [`LootKneel`]; `pub(crate)` so [`crate::creature_anim`]'s driver can order after it.
+/// Recomputes [`LootKneel`] (`0x6d6520`); `pub(crate)` so [`crate::creature_anim`]'s driver can
+/// order after it.
 pub(crate) fn resolve_loot_kneel(
     latch: Res<LootLatch>,
     index: Res<crate::net::GuidIndex>,

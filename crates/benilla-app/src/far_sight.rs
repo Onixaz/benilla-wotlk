@@ -2,9 +2,10 @@
 //! ([`crate::auto_combat::MODE_FAR_SIGHT`]) and `CMSG_FAR_SIGHT` follow each other, the release
 //! legs stop a targeting cursor, and every caller reaches the toggle at its own step: the
 //! `PLAYER_FARSIGHT` watch (`0x6e502f`, `0x6e503b`), `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e38e3`),
-//! the world update (`0x4fa76c`), the active player's init (`0x6e8181`) and the aura cancel
-//! (`0x803274`). The toggle stores the mover itself (`0x729010`), and the camera target it sets is
-//! what the control update (`0x72ccb5`) and the world update's test read.
+//! the world update (`0x4fa76c`), the active player's init (`0x6e8181`), a focus's own init
+//! (`0x70538e` -> `0x6e4940`) and the aura cancel (`0x803274`). The toggle stores the mover itself
+//! (`0x729010`), and the camera target it sets is what the control update (`0x72ccb5`) and the
+//! world update's test read.
 //!
 //! The lookup of the unit we view and possess (`0x6dd060`) reads the bit: [`charm_in_view`].
 
@@ -164,6 +165,15 @@ pub(crate) fn at_active_player_init(world: &mut World) {
             })
     });
     if possessed && charm == field {
+        switch_view(world, true);
+    }
+}
+
+/// Our own far-sight focus's init (`0x705332`-`0x70538e`): a focus created after the field that
+/// names it takes the toggle with itself; one the field does not name (`0x70537d`-`0x705389`)
+/// changes nothing.
+pub(crate) fn at_focus_init(world: &mut World, focus: u64) {
+    if self_store(world).and_then(|s| s.0.player_farsight()) == Some(focus) {
         switch_view(world, true);
     }
 }

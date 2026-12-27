@@ -523,9 +523,8 @@ pub(super) fn first_short_reagent(
         .map(|(id, _)| id)
 }
 
-/// A (dis)mount result code to its GlobalStrings key, by vmangos `UnitMountResult` and
-/// `UnitDismountResult` (`UnitDefines.h:842-863`); every key ships in 1.12, `ERR_MOUNT_OTHER`'s
-/// "UNKNOWN MOUNT ERROR" included. The success codes (10, 3) show nothing.
+/// A mount (`0x6cedf0`) or dismount (`0x6cee10`) result code to its GlobalStrings key; a code past
+/// the table (11, 4) shows nothing, nor do the success codes (10, 3).
 pub(super) fn mount_result_key(mount: bool, code: u32) -> Option<&'static str> {
     if mount {
         match code {

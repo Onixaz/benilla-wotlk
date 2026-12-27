@@ -18,6 +18,14 @@ impl WorldWriter {
         )
     }
 
+    /// `CMSG_ENABLETAXI`: learn a new flight master's node, answered by the first-visit learn pair.
+    pub fn enable_taxi(&mut self, flightmaster_guid: u64) -> Result<()> {
+        self.send(
+            opcode::CMSG_ENABLETAXI,
+            &messages::enable_taxi(flightmaster_guid),
+        )
+    }
+
     /// `CMSG_TAXIQUERYAVAILABLENODES`: a known node answers `SMSG_SHOWTAXINODES`; a new node
     /// answers with the first-visit learn pair instead, and no map opens on that click.
     pub fn taxi_query_available_nodes(&mut self, flightmaster_guid: u64) -> Result<()> {

@@ -180,7 +180,8 @@ impl BoxInputs {
 }
 
 /// A unit's box height as its last box call computes it: a mounted player's rides the mount
-/// (`0x72a5e7` -> `0x6d7720`), any other's is its own (`0x725f50`).
+/// (`0x72a5e7` -> `0x6d7720`), a player's on foot is its own (`0x6d78c0`), as any other unit's is
+/// (`0x725f50`).
 pub(crate) fn box_height(
     creatures: Option<&Creatures>,
     kind: benilla_protocol::EntityKind,
