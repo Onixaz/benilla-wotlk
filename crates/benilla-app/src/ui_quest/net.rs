@@ -394,7 +394,7 @@ fn with_daily_cap(key: &'static str) -> UiError {
     }
 }
 
-/// `SMSG_QUESTGIVER_QUEST_FAILED` (`0x6cd940`): the line's `%s` is the quest's title, from the open
+/// `SMSG_QUESTGIVER_QUEST_FAILED` (`0x6cda70`): the line's `%s` is the quest's title, from the open
 /// panel or the template cache. A full bag adds msg 0, `ERR_INV_FULL`, on the red surface; the
 /// default line is silent for a quest a timer expired (`0x6cdb03`); and the window closes as on an
 /// invalid quest.
