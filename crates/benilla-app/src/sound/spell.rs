@@ -893,6 +893,131 @@ mod tests {
         assert_eq!(model(&mut rig), Some(EffectModel::Unit(2)));
     }
 
+    const SLOT: &str = "slot.m2";
+
+    /// A router's rig whose units' models the resolver makes, over plain or advanced looping `HUM`.
+    fn resolved_rig(advanced_id: u32) -> crate::sound::test_rig::Rig {
+        let sound = benilla_formats::SoundKit {
+            advanced_id,
+            flags: benilla_formats::sound_kit_flags::LOOPING,
+            ..crate::sound::test_rig::kit(HUM, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = crate::sound::test_rig::Rig::with([sound], [row]);
+        rig.world.init_resource::<Messages<SpellKitSound>>();
+        rig.world.init_resource::<Messages<UnitEffectClear>>();
+        rig.world.init_resource::<Messages<KitEffectClear>>();
+        crate::entities::spell_fx::resolver_for_tests(&mut rig.world, SLOT);
+        rig
+    }
+
+    /// Arm the state kit `kit_id` of `spell_id` on `unit`, model and sound.
+    fn arm(rig: &mut crate::sound::test_rig::Rig, unit: Entity, spell_id: u32, kit_id: u32) {
+        use crate::creature_anim::spell_visual::{FxClass, FxSlot, FxStage, SpellKitFx};
+        rig.world.write_message(SpellKitFx::Begin {
+            entity: unit,
+            spell_id,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: FxStage::State,
+            effects: vec![FxSlot {
+                tag: 0x15,
+                effect: 70,
+                path: SLOT.into(),
+                scale: 1.0,
+                attach: None,
+                own_alpha: false,
+                kit_id,
+                kit_anim: None,
+            }],
+        });
+        rig.world.write_message(SpellKitSound::Play {
+            entity: unit,
+            kit_sound: HUM,
+            spell_id,
+            kit_id,
+            hold: Some(LoopHold::State),
+        });
+    }
+
+    /// Clear `spell_id` on `unit` as an aura's removal does (`0x743b40`).
+    fn clear(rig: &mut crate::sound::test_rig::Rig, unit: Entity, spell_id: u32) {
+        use crate::creature_anim::{FxClass, SpellKitFx};
+        rig.world.write_message(SpellKitFx::Reap {
+            entity: unit,
+            spell_id,
+            class: FxClass::AuraState,
+        });
+        rig.world.write_message(SpellKitSound::EndSpell {
+            entity: unit,
+            spell_id,
+        });
+    }
+
+    /// Resolve the models, route the sounds and run `secs`: the unit's models and the channels.
+    fn step(rig: &mut crate::sound::test_rig::Rig, unit: Entity, secs: f32) -> (usize, usize) {
+        let models = crate::entities::spell_fx::resolve_for_tests(&mut rig.world, unit);
+        (models, route(rig, [], secs).1)
+    }
+
+    /// An aura that comes back while its last model plays the `Decay` ends that model and its sound,
+    /// and hums on by its own (`0x6f8ac3` -> `0x6f885d`), as does one armed again with no clear.
+    #[test]
+    fn an_aura_back_within_its_decay_hums_on() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Clear {
+            Never,
+            SameFrame,
+            Before,
+        }
+        for advanced_id in [0, 1] {
+            for way in [Clear::Never, Clear::SameFrame, Clear::Before] {
+                let case = format!("advanced {advanced_id}, {way:?}");
+                let mut rig = resolved_rig(advanced_id);
+                let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+                arm(&mut rig, unit, 1, 5);
+                assert_eq!(step(&mut rig, unit, 3.5), (1, 1), "{case}");
+                if way != Clear::Never {
+                    clear(&mut rig, unit, 1);
+                }
+                if way == Clear::Before {
+                    assert_eq!(step(&mut rig, unit, 0.5), (1, 1), "{case}: its Decay");
+                }
+                arm(&mut rig, unit, 1, 5);
+                assert_eq!(step(&mut rig, unit, 4.0), (1, 1), "{case}");
+                let channel = &rig.out().channels[0];
+                let carrier = channel.spell_loop.and_then(|l| l.model);
+                let Some(EffectModel::Unit(model)) = carrier else {
+                    panic!("{case}: no model carries it");
+                };
+                let effects = rig.world.get::<FxAttached>(unit).unwrap();
+                assert!(effects.has(model) && !effects.decays(model), "{case}");
+                assert_eq!(rig.out().advanced.sounds().len() as u32, advanced_id);
+            }
+        }
+    }
+
+    /// Two spells, or two kits, with one model at one attachment keep a model and a sound each, and
+    /// each clear ends its own (`0x6f8aa2`, `0x6f8ab9`).
+    #[test]
+    fn two_spells_with_one_model_sound_apart() {
+        for kit_id in [5, 6] {
+            let mut rig = resolved_rig(0);
+            let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+            arm(&mut rig, unit, 1, 5);
+            assert_eq!(step(&mut rig, unit, 1.0), (1, 1));
+            arm(&mut rig, unit, 2, kit_id);
+            assert_eq!(step(&mut rig, unit, 1.0), (2, 2), "kit {kit_id}");
+            // It decays, its sound on; another spell's clear leaves both models too.
+            clear(&mut rig, unit, 9);
+            assert_eq!(step(&mut rig, unit, 1.0), (2, 2), "kit {kit_id}");
+        }
+    }
+
     /// A flight's targeting kit at a point sounds for its model there: the spell's clear leaves the
     /// sound to its `Decay`, and the model's end stops it (`0x743230`).
     #[test]
