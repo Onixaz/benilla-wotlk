@@ -11,7 +11,7 @@ use bevy::prelude::*;
 
 use super::events::AnimSoundEvent;
 use super::SwingMessage;
-use crate::names::type_flags::NO_PARRY_ANIM;
+use crate::names::type_flags::NO_DEFENSE_ANIM;
 use crate::net::ObjectStore;
 
 /// The victim dispatcher's lootable gate (`UNIT_DYNAMIC_FLAGS` bit `0x1`): the dispatcher bails
@@ -215,13 +215,13 @@ fn route_swing_impacts_body(
                 if !p.defended && store.is_none_or(defends) {
                     p.defended = true;
                     if matches!(p.swing.victim_state, 2 | 3 | 5 | 8) {
-                        // A template can refuse the parry clip (`0x7564f3`-`0x756504`).
-                        let refused = p.swing.victim_state == 3
-                            && store
-                                .and_then(|s| s.0.object_entry())
-                                .zip(names.as_deref())
-                                .and_then(|(entry, n)| n.creature_record(entry))
-                                .is_some_and(|r| r.type_flags & NO_PARRY_ANIM != 0);
+                        // A template can refuse the clip: a parry's (`0x7564fd`), a block's
+                        // (`0x75653e`) and a dodge's or deflect's (`0x75656c`).
+                        let refused = store
+                            .and_then(|s| s.0.object_entry())
+                            .zip(names.as_deref())
+                            .and_then(|(entry, n)| n.creature_record(entry))
+                            .is_some_and(|r| r.type_flags & NO_DEFENSE_ANIM != 0);
                         if let Some(victim) = p.swing.victim.filter(|_| !refused) {
                             defenses.write(DefenseAnim {
                                 victim,
@@ -494,6 +494,57 @@ mod tests {
             vec![(0x0, 3, false, Some(0))],
             "the impact fires with the flinch bit cleared"
         );
+    }
+
+    /// A template flagged `0x200000` refuses the parry, the block, the dodge and the deflect alike
+    /// (`0x7564fd`, `0x75653e`, `0x75656c`), and the flinch bit goes all the same (`0x75650d`,
+    /// `0x756552`, `0x756580`).
+    #[test]
+    fn a_flagged_template_plays_no_defense_clip() {
+        const OBJECT_FIELD_ENTRY: u16 = 3;
+        const FLAGGED: u32 = 1;
+        const PLAIN: u32 = 2;
+        let mut app = app();
+        let mut names = crate::names::NameCache::default();
+        for (entry, type_flags) in [(FLAGGED, NO_DEFENSE_ANIM), (PLAIN, 0)] {
+            names.insert_creature(
+                entry,
+                Some(crate::names::CreatureRecord {
+                    type_flags,
+                    ..Default::default()
+                }),
+            );
+        }
+        app.insert_resource(names);
+        let mut impacts = MessageCursor::<SwingImpact>::default();
+        let mut defenses = MessageCursor::<DefenseAnim>::default();
+        for state in [2, 3, 5, 8] {
+            for (entry, clips) in [(FLAGGED, vec![]), (PLAIN, vec![state])] {
+                let (attacker, victim) = (unit(&mut app), unit(&mut app));
+                app.world_mut()
+                    .entity_mut(victim)
+                    .insert(crate::net::ObjectStore(
+                        benilla_protocol::messages::ObjectFields::from_pairs(&[(
+                            OBJECT_FIELD_ENTRY,
+                            entry,
+                        )]),
+                    ));
+                send(&mut app, swing(attacker, Some(victim), state));
+                app.update();
+                tag(&mut app, attacker, *b"$CPP");
+                assert_eq!(
+                    drain_defenses(&mut app, &mut defenses),
+                    clips,
+                    "victim state {state}, template {entry}"
+                );
+                tag(&mut app, attacker, *b"$AH0");
+                assert_eq!(
+                    drain(&mut app, &mut impacts),
+                    vec![(0x0, state, false, Some(0))],
+                    "the flinch bit is cleared, victim state {state}, template {entry}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -670,7 +670,7 @@ pub(super) fn ranged_hold_anim(load: u16) -> u16 {
 }
 
 /// Whether the drawn ranged idle owns the standing pose: the reference's ranged-idle resolver
-/// claims on sheath CUR == 2 and the auto-repeat bit `[+0xa38] & 0x200` (`0x7244c2`) alone, a bit
+/// claims on sheath CUR == 2 and the auto-repeat bit `[+0xa38] & 0x200` (`0x714fa6`) alone, a bit
 /// only the local cast-send sets. `0x400` ([`super::RangedHold`]) is not tested here, only by the
 /// completion dispatcher's Hold sustain.
 pub(super) fn ranged_idle_gate(auto_repeat: bool, sheath_cur: Option<u8>) -> bool {
