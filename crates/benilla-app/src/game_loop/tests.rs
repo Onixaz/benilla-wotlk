@@ -414,6 +414,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::clutter::", "World/World"),
     ("benilla_world::doodad_anim::", "World/World"),
     ("benilla_world::entity_shade::", "World/World"),
+    // The objects' light step (`0x7a1e90` at `0x4faa74`), on the classifier's target and the
+    // shade's intensity target.
+    ("benilla_world::interior::fold_node_light", "World/World"),
     ("benilla_world::ffx_glow::", "World/World"),
     // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
     ("benilla_world::liquid::", "World/World"),
@@ -1781,6 +1784,11 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         (
             "::wmo_portal::interior::track_current_interior",
             "::wmo_portal::compute_wmo_pvs",
+        ),
+        // The draw commits the words an object's step left on its node (`0x7a1e90`, `0x7c1730`).
+        (
+            "::entity_shade::update_ground_shade",
+            "::interior::fold_node_light",
         ),
         // The objects' shade sample (`0x7a06a0` at `0x7a1e44`) runs in the world update, ahead
         // of the scene render's visibility authority.
