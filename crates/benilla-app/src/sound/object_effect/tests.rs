@@ -155,22 +155,14 @@ fn a_group_two_states_hold_loops_until_both_leave() {
 }
 
 #[test]
-fn a_tear_down_fades_the_loops_cuts_the_one_shots_and_plays_no_exit() {
+fn a_tear_down_releases_the_loops_and_plays_no_exit() {
     let cat = catalog();
     let (mut m, _) = started(&cat, f::FORWARD);
     let mut cues = Vec::new();
     m.tear_down(&cat, &mut cues);
     assert!(cues.contains(&released(20)));
-    assert!(!cues.contains(&Cue::Stop(200)), "a loop is not cut");
     assert!(!cues.contains(&shot(22, 202)), "no exit one-shot");
-    // The loops are cut loose before the one-shots' cut can reach them.
-    let orphan = cues.iter().position(|c| *c == Cue::Orphan);
-    let cut = cues.iter().position(|c| matches!(c, Cue::Stop(_)));
-    assert!(orphan.is_some() && orphan < cut);
-    assert!(
-        cues.contains(&Cue::Stop(201)),
-        "the gear shift one-shot is stopped too"
-    );
+    assert_eq!(cues.last(), Some(&Cue::Orphan), "after the releases");
     assert_eq!(m.states, 0);
 }
 
@@ -975,4 +967,39 @@ fn an_advanced_loop_rides_its_owner() {
     rig.frame(0.1);
     let (_, mix, _) = rig.out().channels[0].mixed();
     assert_eq!(mix.pos, Some(Vec3::new(30.0, 0.0, 0.0)));
+}
+
+/// A shutdown ends a one-shot over its own fade: a row's loop over its 3 s, past the despawn reaper
+/// (`0x6f2af7`, `0x87985b`), a plain one or a row's one-shot at once.
+#[test]
+fn a_shutdown_fades_a_one_shots_row_loop_and_cuts_a_plain_one() {
+    for torn_down in [true, false] {
+        let (mut rig, unit) = cued(Some(0));
+        cue(&mut rig, unit, vec![shot(EFFECT, KIT)]);
+        rig.frames(4, 1.0);
+        assert!(near(level(&mut rig), 1.0), "it loops past its one second");
+        let cat = catalog();
+        let mut manager = started(&cat, MoveFlags::empty()).0;
+        if torn_down {
+            let mut cues = Vec::new();
+            manager.tear_down(&cat, &mut cues);
+            cue(&mut rig, unit, cues);
+        } else {
+            let mut managers = EntityHashMap::default();
+            managers.insert(unit, manager);
+            shut_down_gone(&mut managers, &EntityHashSet::default(), rig.out());
+        }
+        assert_eq!(stop_source(rig.out(), unit), 0);
+        assert!(rig.world.despawn(unit));
+        rig.frame(1.5);
+        assert!(near(level(&mut rig), 0.5), "torn down: {torn_down}");
+        rig.frame(1.6);
+        assert!(rig.out().channels.is_empty());
+    }
+    let (mut rig, unit) = cued(None);
+    cue(&mut rig, unit, vec![shot(EFFECT, KIT)]);
+    rig.frame(0.1);
+    assert_eq!(rig.out().channels.len(), 1);
+    cue(&mut rig, unit, vec![Cue::Orphan]);
+    assert!(rig.out().channels.is_empty());
 }

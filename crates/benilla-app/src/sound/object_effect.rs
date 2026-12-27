@@ -51,8 +51,8 @@ use benilla_world::world_map::CurrentMap;
 
 use super::advanced;
 use super::kit::{
-    play_kit_ext, stop_source_kit, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory,
-    SoundKits, Tag,
+    let_go, play_kit_ext, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory, SoundKits,
+    Tag,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -227,10 +227,8 @@ enum Cue {
     },
     /// Fade out the loop of an effect that lost its last hold.
     Release(u32),
-    /// Fade out the owner's loops and cut them loose, as the manager shuts down.
+    /// End the owner's sounds and cut them loose, as the manager shuts down.
     Orphan,
-    /// Cut the owner's one-shots on a kit.
-    Stop(u32),
 }
 
 /// A playing loop: one per group and effect, held by each entered state naming the group.
@@ -559,17 +557,12 @@ impl EffectManager {
         others.iter().for_each(|&o| self.exit(cat, o, true, cues));
     }
 
-    /// Shut down, playing no exit effect (`0x6f70b0`): the loops fade where they are left, and the
-    /// one-shots are cut.
+    /// Shut down, playing no exit effect (`0x6f70b0`): what still sounds ends where it is left.
     fn tear_down(&mut self, cat: &ObjectEffectCatalog, cues: &mut Vec<Cue>) {
         for s in 0..128 {
             self.exit(cat, s, false, cues);
         }
         cues.push(Cue::Orphan);
-        for group in cat.package_groups(self.package) {
-            let one_shots = group.enter.iter().chain(&group.exit);
-            cues.extend(one_shots.filter_map(|e| e.sound_kit()).map(Cue::Stop));
-        }
     }
 }
 
@@ -1071,7 +1064,7 @@ fn follow_owners(
     }
 }
 
-/// Shut down the managers of units that are gone: their loops fade where they stood, cut loose
+/// Shut down the managers of units that are gone: their sounds end where they stood, cut loose
 /// before the despawn reaper would stop them.
 fn shut_down_gone(
     managers: &mut EntityHashMap<EffectManager>,
@@ -1081,14 +1074,13 @@ fn shut_down_gone(
     managers.retain(|&entity, _| {
         let live = seen.contains(&entity);
         if !live {
-            orphan_loops(out, entity);
+            orphan_sounds(out, entity);
         }
         live
     });
 }
 
-/// The channels of `owner`'s loop effects; its one-shots carry their effect too, and are cut, not
-/// faded.
+/// The channels of `owner`'s loop effects; its one-shots carry their effect too.
 fn loop_channels(out: &mut SoundOutput, owner: Entity) -> impl Iterator<Item = &mut ActiveChannel> {
     out.channels
         .iter_mut()
@@ -1127,9 +1119,9 @@ fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32) {
     }
 }
 
-/// Fade out every loop of `owner` and cut it loose, as a manager's shutdown leaves them
-/// (`0x6f70b0`).
-fn orphan_loops(out: &mut SoundOutput, owner: Entity) {
+/// End every effect sound of `owner` and cut it loose, as a manager's shutdown leaves them
+/// (`0x6f70b0`): a loop over 0.7 s, a one-shot over its own fade (`0x6f2af7`).
+fn orphan_sounds(out: &mut SoundOutput, owner: Entity) {
     out.advanced
         .remove(|s| s.tag.held && s.tag.source == Some(owner));
     for c in loop_channels(out, owner) {
@@ -1138,6 +1130,7 @@ fn orphan_loops(out: &mut SoundOutput, owner: Entity) {
         }
         c.detach();
     }
+    let_go(out, None, |t| t.effect.is_some() && t.source == Some(owner));
 }
 
 /// How an effect plays its kit: a loop effect loops it, unless its advanced row comes again on its
@@ -1180,16 +1173,12 @@ impl Play<'_> {
                 benilla_assets::trace::line("ofx", &format!("{owner} {cue:?}"));
             }
             let (effect, kit, looped) = match cue {
-                Cue::Stop(kit) => {
-                    stop_source_kit(out, owner, kit);
-                    continue;
-                }
                 Cue::Release(effect) => {
                     release_loop(out, owner, effect);
                     continue;
                 }
                 Cue::Orphan => {
-                    orphan_loops(out, owner);
+                    orphan_sounds(out, owner);
                     continue;
                 }
                 Cue::OneShot { effect, kit } => (effect, kit, false),
@@ -1241,7 +1230,7 @@ pub(super) fn plugin(app: &mut App) {
             run_object_effects
                 .run_if(resource_exists::<ObjectEffects>)
                 .before(super::kit::pump_channels)
-                // A despawned unit's loops are cut loose before the reaper reaches them.
+                // A despawned unit's sounds are cut loose before the reaper reaches them.
                 .before(super::greeting::stop_on_despawn)
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
