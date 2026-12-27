@@ -203,9 +203,11 @@ fn no_contact(swing: &SwingMessage) -> bool {
 }
 
 /// Whether a round plays the weapon's hit sound (`0x755a60`): damage or the faked kind
-/// (`0x755c49`-`0x755c5b`), after the outcomes that end in a word (`0x755a90`-`0x755c1a`).
+/// (`0x755c49`-`0x755c5b`), after a melee spell's that did not hit (`0x755a87`) and the outcomes
+/// that end in a word (`0x755a90`-`0x755c1a`).
 fn weapon_hits(swing: &SwingMessage) -> bool {
-    (swing.damage > 0 || swing.hit_info & HITINFO_FAKE_DAMAGE != 0)
+    swing.displayed
+        && (swing.damage > 0 || swing.hit_info & HITINFO_FAKE_DAMAGE != 0)
         && matches!(swing.victim_state, 0 | 1 | 4)
 }
 
@@ -1232,5 +1234,45 @@ mod tests {
             pos: Some(key),
         });
         world.run_system_once(combat_sounds).unwrap();
+    }
+
+    /// A melee spell's round that did not hit plays no hit sound (`0x755a75`-`0x755a87`).
+    #[test]
+    fn a_melee_spells_round_that_did_not_hit_has_no_hit_sound() {
+        for (melee_spell_id, victim_state, hits) in [
+            (0, 0, true),
+            (0, 4, true),
+            (7, 0, false),
+            (7, 4, false),
+            (7, 1, true),
+        ] {
+            let round = benilla_protocol::messages::AttackerState {
+                hit_info: 0,
+                attacker: 1,
+                victim: 2,
+                damage: 5,
+                overkill: 0,
+                victim_state,
+                absorb: 0,
+                resist: 0,
+                blocked: 0,
+                melee_spell_id,
+                school_mask: 1,
+            };
+            for (damage, hit_info) in [(5, 0), (0, HITINFO_FAKE_DAMAGE)] {
+                let swing = SwingMessage {
+                    attacker: Entity::PLACEHOLDER,
+                    victim: None,
+                    hit_info,
+                    victim_state,
+                    damage,
+                    displayed: round.displayed(),
+                    school: 1,
+                    seq: 0,
+                };
+                let case = (melee_spell_id, victim_state, damage);
+                assert_eq!(weapon_hits(&swing), hits, "{case:?}");
+            }
+        }
     }
 }
