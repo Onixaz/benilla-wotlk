@@ -1328,7 +1328,7 @@ fn end_flight(
 ) {
     sounds.write(MissileSound::Stop { entity });
     for &point in &missile.targeting_points {
-        commands.entity(point).despawn();
+        commands.entity(point).try_despawn();
     }
     if let Some(t) = missile.targeting {
         reap_targeting(t, missile.spell_id, kit_fx, kit_clears);
@@ -1440,8 +1440,14 @@ fn arm_point_targeting_kit(
         source: caster,
     });
     let points = crate::creature_anim::area_kit_models(&visuals.0, kit)
-        .map(|(path, attach, scale)| {
-            super::dest_fx::spawn_held_point_fx(commands, path, at, ride, attach, scale)
+        .map(|(path, attach, scale, first)| {
+            let hold = super::dest_fx::PointHold {
+                owner: (caster, spell_id),
+                kit_id,
+                fade,
+                voice: kit.sound.filter(|_| first),
+            };
+            super::dest_fx::spawn_held_point_fx(commands, path, at, ride, attach, scale, hold)
         })
         .collect();
     (kit.sound.map(|_| targeting), points)

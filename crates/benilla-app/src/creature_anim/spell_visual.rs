@@ -113,8 +113,8 @@ pub(crate) enum LoopHold {
     State,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
-    /// A kit played once, by its sound's model (effect id, attachment); no spell's clear (`0x743b7a`).
-    OneShot(Option<(u32, u16)>),
+    /// A kit played once, which no spell's clear ends (`0x743b7a`).
+    OneShot,
 }
 
 /// An effect's place in the order a kit's are made in, the first carrying the sound (`0x745230`).
@@ -753,7 +753,7 @@ fn play_point_targeting_kit(
     sounds: &mut MessageWriter<SpellKitSound>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    for (path, attach, scale) in area_kit_models(visuals, kit) {
+    for (path, attach, scale, first) in area_kit_models(visuals, kit) {
         bursts.write(crate::entities::dest_fx::GroundBurst {
             path: path.to_string(),
             pos: at,
@@ -764,7 +764,7 @@ fn play_point_targeting_kit(
             kit_id: kit.id,
             looping: true,
             ride: deck_ride(deck, caster),
-            voice: None,
+            voice: kit.sound.filter(|_| first),
         });
     }
     if let Some(kit_sound) = kit.sound {
@@ -1686,22 +1686,26 @@ fn area_slots(kit: &VisualKit) -> impl Iterator<Item = (u16, u32)> + '_ {
         .filter(|(tag, _)| AREA_PLAY_TAGS.contains(tag))
 }
 
-/// The models a kit held at a point plants: `(path, attach row, scale)` in the area subset.
+/// The models a kit held at a point plants, in the area subset: `(path, attach row, scale)` and
+/// whether it is the first made, which carries the kit's sound (`0x745230`).
 pub(crate) fn area_kit_models<'a>(
     visuals: &'a SpellVisualCatalog,
-    kit: &'a VisualKit,
-) -> impl Iterator<Item = (&'a str, Option<benilla_formats::ModelAttach>, f32)> + 'a {
-    let rows = visuals
-        .model_attachments(kit.id)
-        .iter()
-        .map(|a| (a.effect, Some(*a)));
-    area_slots(kit)
-        .map(|(_, e)| (e, None))
+    kit: &VisualKit,
+) -> impl Iterator<Item = (&'a str, Option<benilla_formats::ModelAttach>, f32, bool)> {
+    let rows = visuals.model_attachments(kit.id).iter();
+    let rows = rows.map(|a| (0, a.effect, Some(*a)));
+    let models: Vec<_> = area_slots(kit)
+        .map(|(tag, e)| (tag, e, None))
         .chain(rows)
-        .filter_map(|(effect, attach)| {
-            let path = visuals.effect_path(effect)?;
-            Some((path, attach, point_scale(visuals, effect)))
-        })
+        .filter_map(|(tag, e, row)| Some((tag, e, row, visuals.effect_path(e)?)))
+        .collect();
+    let order = |i: &usize| effect_order(models[*i].0, models[*i].2.is_some());
+    let first = (0..models.len()).min_by_key(order);
+    let models = models.into_iter().enumerate();
+    models.map(move |(i, (_, effect, attach, path))| {
+        let scale = point_scale(visuals, effect);
+        (path, attach, scale, first == Some(i))
+    })
 }
 
 /// A model placed at a point: its row's scale from 1 (`0x6f8ae0`).
@@ -1761,7 +1765,7 @@ fn play_models_at(
         sounds.write(SpellKitSound::PlayAt {
             pos,
             kit_sound,
-            hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot(None))),
+            hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot)),
         });
     }
     if let Some(group) = kit.shake {
@@ -2958,6 +2962,14 @@ pub(super) fn route_cast_visuals(
                     spell_id: None,
                 });
                 if let Some(prior) = held_spell(&pending, ev.entity) {
+                    let kit = resolve_kit(
+                        spells,
+                        &visuals.0,
+                        prior,
+                        |s| s.precast,
+                        || weapon_src.caster(ev.entity),
+                    );
+                    clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
                     out.fx.write(SpellKitFx::Reap {
                         entity: ev.entity,
                         spell_id: prior,

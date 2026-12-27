@@ -230,12 +230,23 @@ pub(super) struct Tag {
     pub(super) handle_of: Option<Entity>,
 }
 
-/// The spell effect on the channel's `source` that a looping kit sound belongs to.
+/// The spell effect on the channel's `source` that a kit sound belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SpellLoop {
     pub(super) spell_id: u32,
     pub(super) kit_id: u32,
     pub(super) hold: crate::creature_anim::LoopHold,
+    /// The effect's model, `None` for an effect that makes none.
+    pub(super) model: Option<EffectModel>,
+}
+
+/// The model a spell effect's sound lives as long as (`0x6f87c0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EffectModel {
+    /// One on the unit, by its number in the unit's effect list.
+    Unit(u64),
+    /// One at a point.
+    Point(Entity),
 }
 
 /// Which per-unit latch a channel holds. The reference keeps separate handles on a unit,
@@ -1308,14 +1319,19 @@ pub(super) fn set_source_kit_gain(out: &mut SoundOutput, source: Entity, kit_id:
 /// The fade a spell effect's loop stops with, 0.15 s (`0x9f23d4`, `0x6f885d`).
 const SPELL_LOOP_FADE_MS: u64 = 150;
 
-/// End the picked effects' sounds: a loop stops (`0x6f885d`), another rings out (`0x6f8868`), and
-/// neither is listed on, as 12340 drops one with the freed effect (`0x6fa590` -> `0x4c744b`).
+/// End the sounds of the picked effects of `source`, as [`end_effect_sounds`] does.
 pub(super) fn stop_spell_loops(
     out: &mut SoundOutput,
     source: Entity,
     ends: impl Fn(SpellLoop) -> bool,
 ) {
-    let ends = |t: &Tag| t.source == Some(source) && t.spell_loop.is_some_and(&ends);
+    end_effect_sounds(out, |on, l| on == source && ends(l));
+}
+
+/// End the picked effects' sounds: a loop stops (`0x6f885d`), another rings out (`0x6f8868`), and
+/// neither is listed on, as 12340 drops one with the freed effect (`0x6fa590` -> `0x4c744b`).
+pub(super) fn end_effect_sounds(out: &mut SoundOutput, ends: impl Fn(Entity, SpellLoop) -> bool) {
+    let ends = |t: &Tag| matches!((t.source, t.spell_loop), (Some(on), Some(l)) if ends(on, l));
     out.advanced.remove(|s| ends(&s.tag));
     out.channels.retain_mut(|c| {
         if !ends(&c.tag()) {

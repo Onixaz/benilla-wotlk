@@ -3856,7 +3856,7 @@ fn a_point_kits_sound_is_its_models_or_its_units() {
         (holds, bursts.drain().map(|b| b.voice).collect())
     };
     let unit = Entity::from_raw_u32(1).unwrap();
-    let own = (unit, 9, 7, LoopHold::OneShot(None));
+    let own = (unit, 9, 7, LoopHold::OneShot);
     assert_eq!(played(true, Some((unit, 9))), (vec![None], vec![Some(77)]));
     assert_eq!(played(true, None), (vec![None], vec![Some(77)]));
     assert_eq!(played(false, Some((unit, 9))), (vec![Some(own)], vec![]));
@@ -6900,6 +6900,46 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
         [(cast, None)],
         "the cast kit plays once"
     );
+}
+
+/// A cast that replaces another clears the kit of the last one's precast, its models with it
+/// (`0x805392` -> `0x7fec2f`).
+#[test]
+fn a_replacing_cast_clears_the_last_ones_precast_kit() {
+    const KIT: u32 = 3;
+    let mut app = app();
+    let stages = VisualStages {
+        precast: KIT,
+        ..default()
+    };
+    let kit = VisualKit {
+        id: KIT,
+        anim_id: Some(123),
+        ..default()
+    };
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(VISUAL, stages)]),
+        HashMap::from([(KIT, kit)]),
+    )));
+    let caster = app.world_mut().spawn_empty().id();
+    let mut start = || {
+        let start = CastEventKind::Start { visuals: true };
+        app.world_mut()
+            .write_message(cast_event(caster, SPELL, start));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(start(), []);
+    let clear = super::KitEffectClear {
+        entity: caster,
+        kit_id: KIT,
+        spell_id: None,
+        fade: None,
+    };
+    assert_eq!(start(), [clear]);
 }
 
 /// A changed channel object, or an ended channel, clears the old spell's state, impact, caster-impact
