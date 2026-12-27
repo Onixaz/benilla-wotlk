@@ -32,7 +32,7 @@ use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
 
-use benilla_ui::script::UiScript;
+use benilla_ui::script::{ScriptValue, UiScript};
 
 use crate::ui_script::{EguiPointerOver, PlayerUiHover, UiKeyboardCapture};
 
@@ -125,6 +125,8 @@ pub(crate) struct BindingsState {
     /// deactivate empties it and a key held across an alt-tab resumes, as in the reference.
     /// Keyboard only: mouse edges cannot repeat.
     down: Vec<KeyCode>,
+    /// The modifiers whose press the world frame took, whose release is then its own (`0x494490`).
+    world_mods: Vec<KeyCode>,
     /// The last bit-clearing Stop's keep-smoothing argument: `CameraOrSelectOrMoveStop`'s sticky
     /// flag, false from every other Stop.
     keep_smoothing: bool,
@@ -701,7 +703,8 @@ pub(crate) fn run_input_pass(
         }};
     }
     // A base key's release: drop its latch and run the command's `runOnUp` up-half, even while
-    // typing (the reference completes a pressed binding's release regardless of focus).
+    // typing (the reference completes a pressed binding's release regardless of focus, `0x4f6b70`,
+    // a button's `0x4f6c90`).
     macro_rules! release {
         ($key:expr) => {{
             let key: Held = $key;
@@ -725,6 +728,7 @@ pub(crate) fn run_input_pass(
         if let Some(script) = script.as_ref() {
             if locals.same_vm.claim(script) {
                 p.state.latched.clear();
+                p.state.world_mods.clear();
                 resync = !p.state.held.is_empty();
                 p.state.held.clear();
             }
@@ -968,6 +972,26 @@ pub(crate) fn run_input_pass(
             }
         };
         let typing = p.capture.typing;
+        // A modifier runs no binding: the world frame tells the UI of its press (`0x4f6b15`), which
+        // a focused box or a keyboard frame takes ahead of it, and of the release of one it had.
+        if let Some(name) = chord::modifier_name(ev.key_code) {
+            let down = ev.state == ButtonState::Pressed;
+            let had = p.state.world_mods.contains(&ev.key_code);
+            p.state.world_mods.retain(|&k| k != ev.key_code);
+            let told = if down { !typing && !eaten } else { had };
+            if told {
+                if down {
+                    p.state.world_mods.push(ev.key_code);
+                }
+                let args = vec![
+                    ScriptValue::Str(name.to_string()),
+                    ScriptValue::Int(i64::from(down)),
+                ];
+                crate::ui_script::safe_world::lua!(world, inputs, p, |s| s
+                    .fire_event("MODIFIER_STATE_CHANGED", args));
+            }
+            continue;
+        }
         let key = chord::normalize_key(ev.key_code);
         match ev.state {
             ButtonState::Pressed => {
@@ -2046,6 +2070,64 @@ mod tests {
             state(&app).pressed(Input::MoveForward),
             "and W has been held throughout"
         );
+    }
+
+    /// `0x4f6b15`, `0x4f6bad`: a modifier the world frame takes raises `MODIFIER_STATE_CHANGED` by
+    /// its side and 1, then 0 at its release; one a keyboard frame or a focused box took raises
+    /// neither, its release after the box let go included (`0x494490`).
+    #[test]
+    fn a_modifier_the_world_frame_takes_is_told_to_the_ui() {
+        let mut app = harness();
+        with_window(&mut app);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "MODS = {} local f = CreateFrame('Frame') \
+                 f:RegisterEvent('MODIFIER_STATE_CHANGED') \
+                 f:SetScript('OnEvent', function(_, _, key, down) \
+                   MODS[#MODS + 1] = key .. ' ' .. down .. ' ' .. tostring(IsModifierKeyDown()) \
+                 end)",
+            )
+            .expect("the watch loads");
+        let told = |app: &App| {
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<Vec<String>>("local t = MODS MODS = {} return t")
+                .expect("the watch reads")
+        };
+        press_key(&mut app, KeyCode::ShiftLeft);
+        repeat_key(&mut app, KeyCode::ShiftLeft);
+        release_key(&mut app, KeyCode::ShiftLeft);
+        press_key(&mut app, KeyCode::AltRight);
+        app.update();
+        assert_eq!(
+            told(&app),
+            ["LSHIFT 1 1", "LSHIFT 0 nil", "RALT 1 1"],
+            "no repeat"
+        );
+        release_key(&mut app, KeyCode::AltRight);
+        app.update();
+        assert_eq!(told(&app), ["RALT 0 nil"]);
+        eater(&mut app, true);
+        press_key(&mut app, KeyCode::ControlLeft);
+        app.update();
+        eater(&mut app, false);
+        release_key(&mut app, KeyCode::ControlLeft);
+        app.update();
+        assert!(told(&app).is_empty(), "the frame had the press");
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("BOX = CreateFrame('EditBox') BOX:SetFocus()")
+            .expect("the box loads");
+        press_key(&mut app, KeyCode::ShiftRight);
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("BOX:ClearFocus()")
+            .expect("the box lets go");
+        release_key(&mut app, KeyCode::ShiftRight);
+        app.update();
+        assert!(told(&app).is_empty(), "the box had the press");
     }
 
     /// Whether a frame took a key is each key message's own answer (`0x4943c0`), so only a press
