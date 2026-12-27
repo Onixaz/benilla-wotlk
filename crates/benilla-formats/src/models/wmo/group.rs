@@ -919,16 +919,19 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .and_then(|i| root.textures.get(i as usize))
                 .filter(|s| !s.is_empty())
                 .cloned();
+            // The material's own blend, a TRANS batch's too: an opaque one leaves the texel's alpha
+            // out of the pass weights ([`WmoEffect::Diffuse`]).
+            let alpha_shows = material_blend.0 != ModelBlend::Opaque;
             let effect = material.and_then(|m| {
                 wmo_effect(
                     m.shader,
                     law.unified.is_some(),
-                    // The two passes are weighted by the effect's alpha.
-                    two_pass || blend != ModelBlend::Opaque,
+                    alpha_shows,
                     texture2.is_some(),
                     group.texture_coords2.len() == group.vertex_positions.len()
                         && group.vertex_colors2.len() == group.vertex_positions.len(),
                 )
+                .or((two_pass && alpha_shows).then_some(WmoEffect::Diffuse))
             });
             if effect == Some(WmoEffect::Composite) {
                 submesh.uvs2 = globals
@@ -945,7 +948,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
             }
             submesh.combiner = effect.map(|e| Combiner {
                 shader: CombinerShader::Wmo(e),
-                texture2: texture2.filter(|_| e != WmoEffect::Opaque),
+                texture2: texture2.filter(|_| !matches!(e, WmoEffect::Opaque | WmoEffect::Diffuse)),
                 skin_slot2: None,
                 // The drawer sets MOMT's clamp flags on texture 1 alone (`0x7a959c`).
                 wrap2: (true, true),
@@ -1021,8 +1024,9 @@ fn draws_in_two_passes(class: WmoBatchClass, unified: bool, has_mocv: bool) -> b
 
 /// The effect a batch draws by MOMT shader where it is not Diffuse's, the index into the classic
 /// (`0xd1c3f0`, at `0x7ac957`) or unified (`0xd1c3d4`, at `0x7a95a7`) table, unclamped.
-/// - 1, 2, 4: alpha from the primary colour alone (`MapObjOpaque`), which shows only where the
-///   alpha is read (`alpha_shows`): off an opaque blend, or as a TRANS batch's pass weight.
+/// - 1, 2, 4: alpha from the primary colour alone (`MapObjOpaque`), told apart only off an opaque
+///   material (`alpha_shows`): under one, a TRANS batch's pass weight is the primary's alpha whatever
+///   the shader, Diffuse too ([`WmoEffect::Diffuse`]).
 /// - 3, 5, 6 naming no texture 2: loaded as 4 (`0x7d776a`), so Opaque too.
 /// - 6 with texture 2: Composite under the unified drawer with the second MOTV and MOCV.
 ///   Deviates: the classic table has no slot 6 (its draw dereferences null, `0x87307d`), and an
@@ -1171,6 +1175,55 @@ mod tests {
         );
     }
 
+    /// A root of one material: its MOHD flags, MOMT blend and MOMT shader.
+    fn one_material_root(mohd_flags: u16, blend: u32, shader: u32) -> WmoRoot {
+        let mut mohd = [0u8; 64];
+        mohd[0x3c..0x3e].copy_from_slice(&mohd_flags.to_le_bytes());
+        let mut momt = [0u8; 64];
+        momt[4..8].copy_from_slice(&shader.to_le_bytes());
+        momt[8..12].copy_from_slice(&blend.to_le_bytes());
+        let mut b = chunk(b"DHOM", &mohd);
+        b.extend(chunk(b"TMOM", &momt));
+        parse_wmo_root(&b).expect("a synthetic root")
+    }
+
+    /// One TRANS batch, then one INT batch, both of material 0; with MOCV under MOGP `0x4`.
+    fn trans_int_group(group_flags: u32, mocv: bool) -> Vec<u8> {
+        let flags = if mocv { group_flags | 0x4 } else { group_flags };
+        let mut hdr = vec![0u8; 68];
+        hdr[8..12].copy_from_slice(&flags.to_le_bytes());
+        hdr[0x28..0x2a].copy_from_slice(&1u16.to_le_bytes());
+        hdr[0x2a..0x2c].copy_from_slice(&1u16.to_le_bytes());
+        let mut movt = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for c in p {
+                movt.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let mut movi = Vec::new();
+        for i in [0u16, 1, 2] {
+            movi.extend_from_slice(&i.to_le_bytes());
+        }
+        let mut moba = Vec::new();
+        for _ in 0..2 {
+            let mut b = [0u8; 24];
+            b[16..18].copy_from_slice(&3u16.to_le_bytes());
+            b[20..22].copy_from_slice(&2u16.to_le_bytes());
+            moba.extend_from_slice(&b);
+        }
+        let mut payload = hdr;
+        payload.extend(chunk(b"ABOM", &moba));
+        payload.extend(chunk(b"IVOM", &movi));
+        payload.extend(chunk(b"TVOM", &movt));
+        if mocv {
+            payload.extend(chunk(b"VCOM", &[0x80u8; 12]));
+        }
+        let mut g = Vec::new();
+        g.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+        g.extend(chunk(b"PGOM", &payload));
+        g
+    }
+
     /// A TRANS batch draws opaque in its two passes, blend 9 then 7 whatever its material's
     /// (`0x7a9680`, `0x7a9740`; `0x7accb7`, `0x7ace1e`), both with alpha reference 0: an alpha-key
     /// or additive material neither cuts nor adds it. The classic drawer is the interior one by MOCV,
@@ -1179,52 +1232,7 @@ mod tests {
     /// alpha-key TRANS batch is still cut (`0x7ab760` keys on the MOMT blend, `0x7ab96f`).
     #[test]
     fn a_trans_batch_draws_opaque_in_its_two_passes() {
-        let root = |mohd_flags: u16, blend: u32, shader: u32| {
-            let mut mohd = [0u8; 64];
-            mohd[0x3c..0x3e].copy_from_slice(&mohd_flags.to_le_bytes());
-            let mut momt = [0u8; 64];
-            momt[4..8].copy_from_slice(&shader.to_le_bytes());
-            momt[8..12].copy_from_slice(&blend.to_le_bytes());
-            let mut b = chunk(b"DHOM", &mohd);
-            b.extend(chunk(b"TMOM", &momt));
-            parse_wmo_root(&b).expect("a synthetic root")
-        };
-        // One TRANS batch, then one INT batch, both of material 0; with MOCV under MOGP `0x4`.
-        let group = |group_flags: u32, mocv: bool| {
-            let flags = if mocv { group_flags | 0x4 } else { group_flags };
-            let mut hdr = vec![0u8; 68];
-            hdr[8..12].copy_from_slice(&flags.to_le_bytes());
-            hdr[0x28..0x2a].copy_from_slice(&1u16.to_le_bytes());
-            hdr[0x2a..0x2c].copy_from_slice(&1u16.to_le_bytes());
-            let mut movt = Vec::new();
-            for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
-                for c in p {
-                    movt.extend_from_slice(&c.to_le_bytes());
-                }
-            }
-            let mut movi = Vec::new();
-            for i in [0u16, 1, 2] {
-                movi.extend_from_slice(&i.to_le_bytes());
-            }
-            let mut moba = Vec::new();
-            for _ in 0..2 {
-                let mut b = [0u8; 24];
-                b[16..18].copy_from_slice(&3u16.to_le_bytes());
-                b[20..22].copy_from_slice(&2u16.to_le_bytes());
-                moba.extend_from_slice(&b);
-            }
-            let mut payload = hdr;
-            payload.extend(chunk(b"ABOM", &moba));
-            payload.extend(chunk(b"IVOM", &movi));
-            payload.extend(chunk(b"TVOM", &movt));
-            if mocv {
-                payload.extend(chunk(b"VCOM", &[0x80u8; 12]));
-            }
-            let mut g = Vec::new();
-            g.extend(chunk(b"REVM", &17u32.to_le_bytes()));
-            g.extend(chunk(b"PGOM", &payload));
-            g
-        };
+        let (root, group) = (one_material_root, trans_int_group);
         let drawn = |mohd_flags: u16, group_flags: u32, mocv: bool, blend: u32| {
             wmo_group_submeshes(&group(group_flags, mocv), &root(mohd_flags, blend, 0))
                 .expect("submeshes")
@@ -1298,36 +1306,40 @@ mod tests {
         );
         assert_eq!(cut(unified, exterior, false, 0), [false, false], "opaque");
         assert_eq!(cut(unified, exterior, false, 3), [false, false], "additive");
-        // Shader 1 (Specular) under blend 0: the two passes read its alpha, the primary's alone.
-        let effects = wmo_group_submeshes(&group(interior, true), &root(0, 0, 1))
-            .expect("submeshes")
-            .iter()
-            .map(|s| s.combiner.as_ref().map(|c| c.shader))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            effects,
-            [Some(CombinerShader::Wmo(WmoEffect::Opaque)), None],
-            "the TRANS batch takes MapObjOpaque's alpha, the INT batch's shows nowhere"
-        );
     }
 
-    /// A TRANS batch's pass weight is its effect's alpha (`MapObjOpaque.bls` writes the primary
-    /// alpha alone, `MapObjDiffuse.bls` the texel's times it), so the Opaque family is picked under
-    /// an opaque material's blend too there, and not elsewhere.
+    /// Only a material that is not opaque brings the texel's alpha into a TRANS batch's pass weights
+    /// (`MapObjDiffuse.bls`). Under an opaque one a Diffuse texture with alpha is drawn by Opaque
+    /// (`0x7a94e4`-`0x7a94f3`, `0x7acb5c`-`0x7acb6e`: a texture whose opaque bit is clear), so the
+    /// weight is MOCV.a alone and the batch carries no effect.
     #[test]
-    fn a_trans_batch_takes_the_opaque_effect_under_an_opaque_blend() {
+    fn a_trans_batch_reads_the_texel_alpha_only_off_an_opaque_material() {
         assert!(draws_in_two_passes(WmoBatchClass::Trans, false, true));
         assert!(draws_in_two_passes(WmoBatchClass::Trans, true, false));
         assert!(!draws_in_two_passes(WmoBatchClass::Trans, false, false));
         assert!(!draws_in_two_passes(WmoBatchClass::Int, true, true));
         assert!(!draws_in_two_passes(WmoBatchClass::Ext, true, true));
-        // Shader 1 (Specular), blend 0: Opaque in the two passes, Diffuse's texel alpha elsewhere
-        // shows nowhere.
-        assert_eq!(
-            wmo_effect(1, false, true, false, false),
-            Some(WmoEffect::Opaque)
-        );
-        assert_eq!(wmo_effect(1, false, false, false, false), None);
+        for mohd_flags in [0u16, 0x2] {
+            let effects = |blend: u32, shader: u32| {
+                wmo_group_submeshes(
+                    &trans_int_group(0x0, true),
+                    &one_material_root(mohd_flags, blend, shader),
+                )
+                .expect("submeshes")
+                .iter()
+                .map(|s| s.combiner.as_ref().map(|c| c.shader))
+                .collect::<Vec<_>>()
+            };
+            let (diffuse, opaque) = (
+                Some(CombinerShader::Wmo(WmoEffect::Diffuse)),
+                Some(CombinerShader::Wmo(WmoEffect::Opaque)),
+            );
+            assert_eq!(effects(0, 0), [None, None], "Diffuse, opaque");
+            assert_eq!(effects(0, 1), [None, None], "Specular, opaque");
+            assert_eq!(effects(1, 0), [diffuse, None], "Diffuse, alpha key");
+            assert_eq!(effects(3, 0), [diffuse, None], "Diffuse, additive");
+            assert_eq!(effects(1, 1), [opaque, opaque], "Specular, alpha key");
+        }
     }
 
     /// MOMT `0x40` clamps texture 1 in U and `0x80` in V, each on its own.
@@ -1496,10 +1508,10 @@ mod tests {
     }
 
     /// The effect table by MOMT shader: Composite only under the unified drawer and with its
-    /// layers, Env only with texture 2, the alpha-dropping effects only where the alpha is read.
+    /// layers, Env only with texture 2, the alpha-dropping effects only off an opaque blend.
     #[test]
     fn momt_shaders_pick_their_effect() {
-        // Whether the batch's alpha shows: off an opaque blend, or as a TRANS batch's pass weight.
+        // Whether the material is off an opaque blend.
         let (shows, hidden) = (true, false);
         let e = |shader, unified, shows, t2, layers| wmo_effect(shader, unified, shows, t2, layers);
         assert_eq!(e(0, true, shows, true, true), None, "Diffuse");

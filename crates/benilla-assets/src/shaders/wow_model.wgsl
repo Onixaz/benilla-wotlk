@@ -726,7 +726,7 @@ fn wow_combine(code: u32, t0: vec4<f32>, t1: vec4<f32>, pa: f32) -> Combined {
 // multiplies, alpha included, and the term added after the light.
 // 80 Opaque (Specular, Metal, Opaque): the texture's alpha dropped. 81 Env: `+ tex0.a·tex1`.
 // 82 EnvMetal: `+ tex0.rgb·tex0.a·tex1`. 83 Composite: `lerp(tex1, tex0, w)`, w the second MOCV's
-// alpha.
+// alpha. 84 Diffuse, named for a TRANS batch of a material that is not opaque: the texel whole.
 struct WmoEffectOut {
     texel: vec4<f32>,
     add: vec3<f32>,
@@ -740,6 +740,7 @@ fn wow_wmo_effect(code: u32, t0: vec4<f32>, t1: vec4<f32>, w: f32) -> WmoEffectO
         case 81u: { e.add = t0.a * t1.rgb; }
         case 82u: { e.add = t0.rgb * t0.a * t1.rgb; }
         case 83u: { e.texel = mix(t1, t0, w); }
+        case 84u: { e.texel = t0; }
         default: {}
     }
     return e;
@@ -943,7 +944,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // A single-stage opaque fade twin (bit 15): stage-0 op 0 samples only the texture's rgb and
     // passes the primary alpha (`0x836600`), so it fades at `obj_fade` alone.
     let opaque_fade = (u32(m.clutter_fade.z) & 32768u) != 0u;
-    let src_alpha = select(base_color.a, 1.0, opaque_fade && !combined);
+    // A TRANS batch's Diffuse alpha (code 84) weights its two passes and draws no blend.
+    let trans_diffuse = m.combiner.x > 84.5 && m.combiner.x < 85.5;
+    let src_alpha = select(base_color.a, 1.0, (opaque_fade && !combined) || trans_diffuse);
     let faded_alpha = select(src_alpha * obj_fade, base_color.a, alpha_has_fade);
     var base = base_color;
     if (m.alpha_params.x >= 0.0) {
@@ -994,6 +997,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // Gamma-space albedo: lighting runs on the authored byte values. `m.tint` plus its mat-anim
     // delta (`anim_tint`, above) is the animated M2Color tint.
     let albedo = base.rgb * anim_tint;
+    // The texel's part of a TRANS batch's pass weight: its effect's alpha, 1 without one. An opaque
+    // material has none: 12340 draws its Diffuse texture with alpha by Opaque (`0x7a94e4`-`0x7a94f3`,
+    // `0x7acb5c`-`0x7acb6e`).
+    let pass_a = select(1.0, base.a, combined);
     // An unlit batch replaces the lit path: fullbright, with only the highlight added (below).
     let is_emissive = m.model_flags.w > 0.5;
     // The pixel combiner: `tex × P`, P the clamped primary colour. The WMO branch divides Bevy's
@@ -1022,11 +1029,11 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         }
         if (m.tint.w > 1.5 && m.wmo_unified.w < 0.5) {
             // A classic TRANS batch: each pass's weight is the pixel shader's alpha, the effect's
-            // texel alpha (`base.a`) times MOCV.a, and the batch draws opaque, so where the texel is
-            // clear the baked pass alone shows. `lit_rgb` is weighted by MOCV.a alone.
+            // (`pass_a`) times MOCV.a, and the batch draws opaque, so where that alpha is clear the
+            // baked pass alone shows. `lit_rgb` is weighted by MOCV.a alone.
             let baked_pass = tex_rgb * m.tint.rgb * vc;
-            lit_rgb = mix(baked_pass, lit_rgb, base.a);
-            baked = baked_pass * (1.0 - trans_a * base.a);
+            lit_rgb = mix(baked_pass, lit_rgb, pass_a);
+            baked = baked_pass * (1.0 - trans_a * pass_a);
         }
     }
 #endif
@@ -1066,10 +1073,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         if (m.tint.w > 1.5) {
             // Each pass writes its own clamped colour; the blend sums them.
             two_pass = true;
-            // The passes are weighted by the pixel shader's alpha: `MapObjDiffuse` the texel's
-            // times MOCV.a, the Opaque family MOCV.a alone (its texel alpha is 1), Composite its
-            // layers' lerp. The batch draws opaque, so a clear texel shows the ambient pass alone.
-            trans_w = mocv.a * base.a;
+            // The passes are weighted by the pixel shader's alpha, the effect's (`pass_a`) times
+            // MOCV.a. The batch draws opaque, so where that alpha is clear the ambient pass alone
+            // shows.
+            trans_w = mocv.a * pass_a;
             pass_lit = clamp(
                 2.0 * tex_u * select(v_lit, v_unlit, is_emissive),
                 vec3<f32>(0.0),

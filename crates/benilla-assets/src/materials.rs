@@ -1015,20 +1015,19 @@ mod tests {
     }
 
     /// A TRANS batch's two passes blend by SRC_ALPHA/ZERO and INV_SRC_ALPHA/ONE (blends 9 and 7,
-    /// `0x7a9680`, `0x7a9740`, `0x7accb7`, `0x7ace1e`), with the pixel shader's alpha: the texel's
-    /// times the primary's in `MapObjDiffuse.bls`. So the texel alpha weights the lit pass in both
-    /// drawers, and a clear texel shows the other pass alone.
+    /// `0x7a9680`, `0x7a9740`, `0x7accd1`, `0x7ace1e`), with the pixel shader's alpha: MOCV.a, times
+    /// the effect's where the batch names one. A batch without one is an opaque material's, whose
+    /// texel alpha never counts (`0x7a94e4`-`0x7a94f3`, `0x7acb5c`-`0x7acb6e`).
     #[test]
-    fn a_trans_batch_weights_its_passes_by_the_texel_alpha_too() {
+    fn a_trans_batch_weights_its_passes_by_its_effects_alpha() {
         let src = include_str!("shaders/wow_model.wgsl");
+        assert!(src.contains("let pass_a = select(1.0, base.a, combined);"));
+        assert!(src.contains("case 84u: { e.texel = t0; }"));
+        assert!(src.contains("trans_w = mocv.a * pass_a;"), "unified");
         assert!(
-            src.contains("trans_w = mocv.a * base.a;"),
-            "the unified passes are weighted by MOCV.a alone again"
-        );
-        assert!(
-            src.contains("lit_rgb = mix(baked_pass, lit_rgb, base.a);")
-                && src.contains("baked = baked_pass * (1.0 - trans_a * base.a);"),
-            "the classic passes are weighted by MOCV.a alone again"
+            src.contains("lit_rgb = mix(baked_pass, lit_rgb, pass_a);")
+                && src.contains("baked = baked_pass * (1.0 - trans_a * pass_a);"),
+            "classic"
         );
     }
 
