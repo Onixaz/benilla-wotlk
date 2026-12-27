@@ -359,6 +359,27 @@ impl UiScript {
             .map(|(_, l, m)| (l.clone(), m.clone()))
     }
 
+    /// Runs one of frame `id`'s hyperlink scripts: Enter (`0x978420`), Leave (`0x978480`) or Click
+    /// (`0x9784e0`). An HTML frame keeps its page meanwhile, a `SetText` in the script doing
+    /// nothing.
+    fn fire_link_script(&mut self, id: u32, script: &str, args: Vec<Value>) {
+        self.mark_link_script(id, true);
+        if let Err(e) = event::fire_widget_handler(&self.lua, id, script, args) {
+            self.push_error(e);
+        }
+        self.mark_link_script(id, false);
+    }
+
+    fn mark_link_script(&mut self, id: u32, running: bool) {
+        let mut model = self.model_mut();
+        let Some(fh) = model.id_to_frame.get(&id).copied() else {
+            return;
+        };
+        if let Some(html) = model.simple_html.get_mut(&fh) {
+            html.link_script_running = running;
+        }
+    }
+
     /// Fires `OnHyperlinkLeave` and `OnHyperlinkEnter(link, text)` as the pointer crosses a span.
     fn cross_link_spans(&mut self, hovered: Option<u32>, x: f32, y: f32) {
         let under = hovered.and_then(|id| {
@@ -379,10 +400,7 @@ impl UiScript {
                 self.lua.create_string(&markup),
             );
             if let (Ok(l), Ok(m)) = args {
-                let args = vec![Value::String(l), Value::String(m)];
-                if let Err(e) = event::fire_widget_handler(&self.lua, id, script, args) {
-                    self.push_error(e);
-                }
+                self.fire_link_script(id, script, vec![Value::String(l), Value::String(m)]);
             }
         }
     }
@@ -1102,11 +1120,7 @@ impl UiScript {
                         _ => Vec::new(),
                     };
                     if !args.is_empty() {
-                        if let Err(e) =
-                            event::fire_widget_handler(&self.lua, id, "OnHyperlinkClick", args)
-                        {
-                            self.push_error(e);
-                        }
+                        self.fire_link_script(id, "OnHyperlinkClick", args);
                     }
                 }
             }

@@ -201,10 +201,11 @@ pub(super) fn refresh_live_display(
             continue;
         }
         // The box writes the height of a unit no client drives (`0x6e95b7`-`0x6e95c6`); a mounted
-        // player's scale growth passes the write flag too (`0x72a571`-`0x72a584`, `0x72a5ea`).
+        // player's scale passes the write flag too, unless it grew (`0x72a571`-`0x72a584`,
+        // `0x72a5ea`).
         let mounted = net.kind == EntityKind::Player && inputs.mount != 0;
-        let grew = scale_moved && old_scale <= net.scale;
-        let writes = (mounted && grew)
+        let shrank = scale_moved && net.scale <= old_scale;
+        let writes = (mounted && shrank)
             || !client_controlled(&store.0, |g| {
                 index
                     .as_ref()
@@ -543,6 +544,47 @@ mod tests {
         };
         assert_eq!(state(ship), (false, false));
         assert_eq!(state(building), (false, true));
+    }
+
+    /// A player's scale change rewrites the height the server set only mounted, and only when it
+    /// did not grow (`0x72a571`-`0x72a584`, `0x72a5ea`).
+    #[test]
+    fn a_mounted_players_height_follows_a_shrink_and_not_a_growth() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_SCALE_X, FIELD_OBJECT_TYPE, FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        use bevy::ecs::system::RunSystemOnce;
+        const SERVER: CollisionHeight = CollisionHeight(9.0);
+        let after = |mount: u32, from: f32, to: f32| {
+            let mut world = World::new();
+            world.init_resource::<Messages<DisplaySwapped>>();
+            let rider = world
+                .spawn((
+                    VisualAttached,
+                    Guid(7),
+                    NetEntity {
+                        kind: EntityKind::Player,
+                        display_id: None,
+                        scale: from,
+                    },
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (FIELD_OBJECT_TYPE, 0x19),
+                        (FIELD_OBJECT_SCALE_X, to.to_bits()),
+                        (FIELD_UNIT_MOUNTDISPLAYID, mount),
+                    ])),
+                    AppliedDisplay(None),
+                    Transform::from_scale(Vec3::splat(from)),
+                    SERVER,
+                    BoxInputs::of(None, from, None, mount),
+                ))
+                .id();
+            world.run_system_once(refresh_live_display).unwrap();
+            *world.get::<CollisionHeight>(rider).expect("a height")
+        };
+        let own = |scale: f32| CollisionHeight(crate::player::DEFAULT_COLLISION_HEIGHT * scale);
+        assert_eq!(after(1, 2.0, 1.5), own(1.5), "mounted, shrinking");
+        assert_eq!(after(1, 1.5, 2.0), SERVER, "mounted, growing");
+        assert_eq!(after(0, 2.0, 1.5), SERVER, "on foot");
     }
 
     #[test]

@@ -1210,6 +1210,7 @@ mod tests {
         super::super::deviceless_rig(&mut world, chain);
         world.insert_resource(CreatureVoices(voices));
         world.init_resource::<Messages<DisplaySwapped>>();
+        world.init_resource::<Messages<DeathSound>>();
         let unit = world
             .spawn((
                 NetEntity {
@@ -1326,6 +1327,8 @@ mod tests {
         world.insert_resource(CreatureVoices(voices));
         world.insert_resource(Time::<()>::default());
         world.init_resource::<Messages<FieldChanged>>();
+        world.init_resource::<Messages<DeathSound>>();
+        world.init_resource::<Messages<UnitVoicesEnd>>();
         world.init_resource::<Messages<AnimSoundEvent>>();
         world.init_resource::<Messages<crate::net::AiReactionMessage>>();
         world.init_resource::<Messages<crate::net::PetTalkMessage>>();

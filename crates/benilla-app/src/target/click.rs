@@ -352,6 +352,8 @@ pub(crate) struct ServiceArms<'w, 's> {
     pub(crate) trainer_asked: ResMut<'w, crate::ui_trainer::TrainerAsked>,
     /// The ride arm under the ladder's last rungs (`0x723050`).
     pub(crate) player_vehicles: crate::vehicle::PlayerVehicles<'w, 's>,
+    /// A flight master's answer on its node (`[unit+0x94]`).
+    pub(crate) taxi: Query<'w, 's, &'static crate::ui_taxi::FlightMasterStatus>,
 }
 
 /// The re-click gate, before the ladder: a right-click on the interact target does nothing, no
@@ -1254,7 +1256,17 @@ impl Dispatch<'_, '_> {
                 })
             });
         let ghost = self_store.is_some_and(|s| s.0.player_is_ghost());
-        let Some(arm) = service_arm(npc_flags, self.service.quest.status(guid)) else {
+        let quest = self.service.quest.status(guid);
+        // A flight master whose node we lack teaches it first, and only one with a quest of its own
+        // talks on (`0x6ddd12`-`0x6ddd3e`).
+        if self.service.taxi.get(entity).is_ok_and(|t| !t.known) {
+            debug!("right-click interact: {guid:#x} (a new flight path)");
+            let _ = self.seam.net.0.send(ClientCommand::EnableTaxi { guid });
+            if service_arm(npc_flags & cursor_mode::npc_flags::QUESTGIVER, quest).is_none() {
+                return;
+            }
+        }
+        let Some(arm) = service_arm(npc_flags, quest) else {
             let player = benilla_protocol::guid::is_player(guid);
             if player
                 && self
@@ -3035,6 +3047,70 @@ mod tests {
             .spawn((Guid(BOAR), store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)])))
             .id();
         (world, boar)
+    }
+
+    /// `0x6ddd12`-`0x6ddd3e`: a flight master whose node we lack is asked to teach it, and the
+    /// ladder follows only for one with a quest; a known one, and one not answered yet, take the
+    /// ladder alone.
+    #[test]
+    fn a_new_flight_master_teaches_its_node_before_it_talks() {
+        use cursor_mode::npc_flags::{FLIGHTMASTER, GOSSIP, QUESTGIVER};
+        const FM: u64 = 0xF130_0000_0000_0042;
+        for (flags, known, quest, want) in [
+            (FLIGHTMASTER, Some(false), false, &["EnableTaxi"][..]),
+            (
+                FLIGHTMASTER | GOSSIP | QUESTGIVER,
+                Some(false),
+                false,
+                &["EnableTaxi"],
+            ),
+            (
+                FLIGHTMASTER | GOSSIP | QUESTGIVER,
+                Some(false),
+                true,
+                &["EnableTaxi", "GossipHello"],
+            ),
+            (
+                FLIGHTMASTER | QUESTGIVER,
+                Some(false),
+                true,
+                &["EnableTaxi", "QuestgiverHello"],
+            ),
+            (FLIGHTMASTER, Some(true), false, &["TaxiQueryNodes"]),
+            (FLIGHTMASTER | GOSSIP, None, false, &["GossipHello"]),
+        ] {
+            let (mut world, _) = right_click_world();
+            let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+            world.insert_resource(NetCommands(tx));
+            let fm = world
+                .spawn((
+                    Guid(FM),
+                    store(&[
+                        (F_HEALTH, 100),
+                        (F_MAXHEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, flags),
+                    ]),
+                ))
+                .id();
+            if let Some(known) = known {
+                world
+                    .entity_mut(fm)
+                    .insert(crate::ui_taxi::FlightMasterStatus { known });
+            }
+            if quest {
+                world
+                    .resource_mut::<crate::ui_quest::QuestStatuses>()
+                    .set_status(FM, benilla_protocol::messages::dialog_status::AVAILABLE);
+            }
+            world
+                .run_system_once_with(talk_step, (fm, FM, true, false))
+                .unwrap();
+            let sent: Vec<String> = rx
+                .try_iter()
+                .map(|c| format!("{c:?}").split(' ').next().unwrap().to_owned())
+                .collect();
+            assert_eq!(sent, want, "flags {flags:#x} known {known:?} quest {quest}");
+        }
     }
 
     /// A right-click begun on a plate acts on the plate's unit: [`act_on_right_click`] reads the

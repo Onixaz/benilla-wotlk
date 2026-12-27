@@ -317,7 +317,8 @@ impl ObjectFields {
         self.get_guid(FIELD_DYNAMICOBJECT_CASTER)
             .filter(|&g| g != 0)
     }
-    /// `DYNAMICOBJECT_BYTES`, the type byte: 1 (area spell) for a persistent-area cast.
+    /// `DYNAMICOBJECT_BYTES`, the type byte: 1 (area spell) for a persistent-area cast, 2 for a
+    /// far-sight focus (`0x705338`).
     pub fn dynamicobject_bytes(&self) -> Option<u32> {
         self.get_u32(FIELD_DYNAMICOBJECT_BYTES)
     }

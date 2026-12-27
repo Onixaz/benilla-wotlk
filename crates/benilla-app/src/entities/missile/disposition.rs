@@ -85,7 +85,8 @@ pub(super) fn relaunch_speed(speed: f32, distance: f32, since_cast: f32) -> f32 
     }
 }
 
-/// The alpha `distance` from the end of a fading flight of length `range` (`0x6ffcd0`).
+/// The alpha `distance` from the end of a fading flight of length `range` (`0x6ffcd0`), eased at
+/// both ends (`0x6feae0`).
 pub(super) fn fade_alpha(distance: f32, range: f32) -> f32 {
     let t = (distance / range).clamp(0.0, 1.0);
     t * ((3.0 - (t + t)) * t)

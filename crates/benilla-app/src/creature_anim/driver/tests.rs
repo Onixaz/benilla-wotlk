@@ -6982,18 +6982,25 @@ fn death_catalog() -> AnimData {
         fallback,
         ..row(behavior, tier)
     };
+    let holds = |fallback: u16, behavior: u16, flags: u32| AnimEntry {
+        flags,
+        ..falls_to(fallback, behavior, 0)
+    };
     // DeathStart and Drown fall back to Death; FlyDeathStart to DeathStart.
     AnimData(AnimDataCatalog::from_rows([
         (0, row(0, 0)),
         (1, row(1, 0)),
-        (6, row(6, 0)),
+        (6, holds(1, 6, 43)),
         (40, row(40, 0)),
         (131, falls_to(1, 131, 0)),
         (132, row(132, 0)),
         (230, row(1, 1)),
         (235, falls_to(6, 6, 1)),
         (466, falls_to(1, 466, 0)),
+        (467, holds(1, 467, 10)),
+        (468, holds(6, 468, 10)),
         (469, falls_to(466, 466, 1)),
+        (472, holds(468, 472, 43)),
     ]))
 }
 

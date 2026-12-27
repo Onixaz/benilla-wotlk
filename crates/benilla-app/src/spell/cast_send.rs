@@ -2674,6 +2674,7 @@ mod tests {
             world.insert_resource(crate::player::Player::default());
             world.entity_mut(me).insert((
                 crate::net::Embodied,
+                crate::player::LocalControl,
                 Transform::default(),
                 MovementState {
                     stand_state: 1,

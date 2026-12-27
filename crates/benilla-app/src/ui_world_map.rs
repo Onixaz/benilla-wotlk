@@ -344,7 +344,7 @@ pub(crate) fn marker_view(poi: &AreaPoi) -> WorldMapPoiView {
     }
 }
 
-/// Our player's 128 explored words, as the map's gates read them.
+/// Our player's 128 explored words, as the map's gates read them (`0x546150`).
 pub(crate) fn explored_words(store: &ObjectStore) -> Vec<u32> {
     (0..benilla_protocol::messages::PLAYER_EXPLORED_ZONES_SLOTS)
         .map(|i| store.0.player_explored_zone_slot(i))

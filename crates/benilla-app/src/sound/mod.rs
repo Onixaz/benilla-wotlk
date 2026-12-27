@@ -142,6 +142,12 @@ pub(crate) struct SoundConfig {
     /// `Sound_EnableEmoteSounds` (default "1", `0x4d17e5`): gates the received text-emote voice
     /// line before the kit is fetched (`0x747018`) and the `$CSD` voice (`0x746dc5`).
     pub emote_sounds: bool,
+    /// `Sound_EnableArmorFoleySoundForSelf` (default "1", `0x4d1823`): our own step's armor foley
+    /// (`0x763457`).
+    pub foley_self: bool,
+    /// `Sound_EnableArmorFoleySoundForOthers` (default "1", `0x4d1846`): every other unit's
+    /// (`0x76347b`, `0x7464d0`).
+    pub foley_others: bool,
     /// `Sound_EnablePetSounds` (default "1"): off, a unit with a pet number makes no aggro, order or
     /// attack bark and no `$CSD` voice (`0x7474b0`, `0x746e08`).
     pub pet_sounds: bool,
@@ -200,6 +206,8 @@ impl Default for SoundConfig {
             // The reference's registered defaults: "1", "1", "0".
             listener_at_character: true,
             emote_sounds: true,
+            foley_self: true,
+            foley_others: true,
             pet_sounds: true,
             zone_music_no_delay: false,
         }
@@ -377,9 +385,9 @@ fn load_materials(mut commands: Commands, assets: Option<Res<benilla_assets::Wor
     }
 }
 
-/// Your worn chest item's `Material` id, read as the reference reads it, element 4 of
-/// `[player+0x1d38]`, for the armor foley and a player victim's impact. Self-only in the reference
-/// and here, since the inventory fields reach only their owner; `store` must be the player's own.
+/// Your worn chest item's `Material` id, read as the reference reads it, element 4 of the item
+/// array (`0x7634f0`), for a player victim's impact. Self-only in the reference and here, since the
+/// inventory fields reach only their owner; `store` must be the player's own.
 pub(super) fn worn_chest_material(
     store: Option<&crate::net::ObjectStore>,
     objects: &crate::net::Objects,
@@ -391,6 +399,23 @@ pub(super) fn worn_chest_material(
     let guid = store?.0.player_inv_slot(EQUIPMENT_SLOT_CHEST)?;
     let entry = objects.object(guid)?.object_entry()?;
     Some(items.held(entry, net)?.material)
+}
+
+/// A player's visible chest item's `Material` id (`0x758ed0`), its armor foley's: the item's
+/// template, asked for on a miss, else its `Item.dbc` row.
+pub(super) fn visible_chest_material(
+    store: Option<&crate::net::ObjectStore>,
+    items: &crate::items::Items,
+    displays: Option<&crate::entities::ItemDisplays>,
+    net: &crate::net::NetCommands,
+) -> Option<u32> {
+    const EQUIPMENT_SLOT_CHEST: u8 = 4;
+    let entry = store?.0.player_visible_item_entry(EQUIPMENT_SLOT_CHEST)?;
+    let row = || {
+        let row = displays?.item_dbc.get(&entry)?;
+        Some(u32::from(row.material))
+    };
+    items.held(entry, net).map(|t| t.material).or_else(row)
 }
 
 /// This frame's listener pose in Bevy space, set by [`update_audio_listener`] and read by every
@@ -440,6 +465,8 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut sound: ResMut<Sound
         "soundoutputlimiter" => sound.limiter = v != 0.0,
         "sound_listeneratcharacter" => sound.listener_at_character = v != 0.0,
         "sound_enableemotesounds" => sound.emote_sounds = v != 0.0,
+        "sound_enablearmorfoleysoundforself" => sound.foley_self = v != 0.0,
+        "sound_enablearmorfoleysoundforothers" => sound.foley_others = v != 0.0,
         "sound_enablepetsounds" => sound.pet_sounds = v != 0.0,
         "sound_zonemusicnodelay" => sound.zone_music_no_delay = v != 0.0,
         _ => {}

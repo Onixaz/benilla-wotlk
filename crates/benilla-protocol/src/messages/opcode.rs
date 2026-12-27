@@ -752,6 +752,8 @@ pub const SMSG_SHOWTAXINODES: u16 = 0x01A9; // 425
 pub const CMSG_TAXINODE_STATUS_QUERY: u16 = 0x01AA; // 426
 pub const SMSG_TAXINODE_STATUS: u16 = 0x01AB; // 427
 pub const CMSG_TAXIQUERYAVAILABLENODES: u16 = 0x01AC; // 428
+/// A right-click on a flight master whose node we lack: the plain guid (`0x6d62a0`).
+pub const CMSG_ENABLETAXI: u16 = 0x0493; // 1171
 pub const CMSG_ACTIVATETAXI: u16 = 0x01AD; // 429
 pub const SMSG_ACTIVATETAXIREPLY: u16 = 0x01AE; // 430
 pub const SMSG_NEW_TAXI_PATH: u16 = 0x01AF; // 431

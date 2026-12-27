@@ -294,9 +294,9 @@ pub(super) fn claimed_box_px(ink_w: f32, size_value: f32, viewport: Vec2) -> Vec
     )
 }
 
-/// The text and rendered shadow alpha at `elapsed_ms`: the fade's two lanes (255.0 and 127.0),
-/// fade-in tested first, then fade-out, else the `(0xFF, 0x7F)` plateau. The ramps divide by the
-/// duration, so fade-in ends in a step. The colour setter stores the shadow as
+/// The text and rendered shadow alpha at `elapsed_ms` (`0x7e6850`): the fade's two lanes (255.0
+/// and 127.0), fade-in tested first, then fade-out, else the `(0xFF, 0x7F)` plateau. The ramps
+/// divide by the duration, so fade-in ends in a step. The colour setter stores the shadow as
 /// `min(shadow, text)`, so the raw `[128, 255]` fade-out lane renders as the text alpha.
 pub(super) fn fade_alpha(cat: &Category, elapsed_ms: f32) -> (u8, u8) {
     // MSVC __ftol truncates; `as i32` matches.

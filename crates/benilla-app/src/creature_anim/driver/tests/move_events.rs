@@ -1441,11 +1441,15 @@ fn the_last_ask_of_a_loading_model_plays_at_its_load() {
         let mut e = app.world_mut().entity_mut(anim);
         let mut model = e.get_mut::<ModelAnimations>().unwrap();
         model.clips.push(clip(WAVE, 20, false));
-        e.insert(crate::creature_anim::ModelAsked::now()).remove::<(
-            AnimDriver,
-            AnimationPlayer,
-            AnimationTransitions,
-        )>();
+        e.insert((
+            crate::creature_anim::ModelAsked::now(),
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: Some(1),
+                scale: 1.0,
+            },
+        ))
+        .remove::<(AnimDriver, AnimationPlayer, AnimationTransitions)>();
         for wave in [!wave_last, wave_last] {
             if wave {
                 app.world_mut().write_message(EmoteAnim {

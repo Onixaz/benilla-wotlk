@@ -1144,7 +1144,8 @@ fn resolve_self_res(
 /// 1. The field: non-zero is the spell leg (`0x51ae07`), named from `Spell.dbc`, `"UNKNOWN"` when
 ///    unresolved.
 /// 2. On a zero field, the carried inventory at the walker's default mask (`0x47`) for an item
-///    whose on-use spell carries [`SPELL_EFFECT_SELF_RESURRECT`] (`0x51ae47` -> `0x6d6640`).
+///    whose on-use spell carries [`SPELL_EFFECT_SELF_RESURRECT`] (`0x51ae47` -> `0x6d6640`, each
+///    item tested by `0x6d6560`).
 ///
 /// An item template still in flight reads as no self-res until it lands.
 fn self_res_to_spend(

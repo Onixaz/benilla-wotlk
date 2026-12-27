@@ -11555,7 +11555,7 @@ fn a_mailbox_fires_from_its_handlers_with_the_inbox_read_at_the_call() {
     );
 }
 
-/// The character sheet's watches (`0x6e5180`): a skill value fires the three stat events, rebuilds the list and fires `SKILL_LINES_CHANGED` (`0x6da509`, `0x6da531`); a bonus word's two halves run permanent then temporary, in registration order (`0x6e546a`, `0x6e548c`); a rating fires `COMBAT_RATING_UPDATE` then the rebuild (`0x6cddf0`); the damage mods `PLAYER_DAMAGE_DONE_MODS` (`0x6cddd0`); each verb reads the fields at the call, so a packet behind in the same frame is not yet seen.
+/// The character sheet's watches (`0x6e5180`): a skill value fires the three stat events, rebuilds the list and fires `SKILL_LINES_CHANGED` (`0x6da509`, `0x6da531`); a bonus word's two halves run permanent then temporary, in registration order (`0x6e546a`, `0x6e548c`); a rating fires `COMBAT_RATING_UPDATE` then the rebuild (`0x6cddf0`); the damage mods `PLAYER_DAMAGE_DONE_MODS` (`0x6cddd0`); the pet's spell power `PET_SPELL_POWER_UPDATE` (`0x6d1cb0`); each verb reads the fields at the call, so a packet behind in the same frame is not yet seen.
 #[test]
 fn sheet_watches_fire_in_the_values_handler_with_the_fields_read_at_the_call() {
     use benilla_protocol::field::{
@@ -11676,6 +11676,12 @@ fn sheet_watches_fire_in_the_values_handler_with_the_fields_read_at_the_call() {
             "PLAYER_DAMAGE_DONE_MODS player | spdmg=50",
             "PLAYER_DAMAGE_DONE_MODS player | spdmg=50",
         ]
+    );
+    let pet = benilla_protocol::field::FIELD_PLAYER_PET_SPELL_POWER;
+    let pet = rig.packets(vec![self_values(&[(pet, 70)])], 2);
+    assert_eq!(
+        pin(&pet, &["PET_SPELL_POWER_UPDATE"], &[]),
+        vec!["PET_SPELL_POWER_UPDATE"]
     );
 }
 

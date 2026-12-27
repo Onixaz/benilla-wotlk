@@ -548,14 +548,14 @@ impl Items {
         self.templates.evict(entry);
     }
 
-    /// Queue an `SMSG_ITEM_ENCHANT_TIME_UPDATE` for an item not held. The caller has checked the
-    /// active player resolves: the reference drops the update when none does.
+    /// Queue an `SMSG_ITEM_ENCHANT_TIME_UPDATE` for an item not held (`0x6e61b0`). The caller has
+    /// checked the active player resolves: the reference drops the update when none does.
     pub(crate) fn queue_enchant_time(&mut self, guid: u64, slot: u32, seconds: u32) {
         debug!("enchant timer: item {guid:#x} not held — queued for its arrival");
         self.pending_enchant_times.push((guid, slot, seconds));
     }
 
-    /// The item `guid` arrived: its queued enchant updates in arrival order, unlinked.
+    /// The item `guid` arrived: its queued enchant updates in arrival order, unlinked (`0x6e6250`).
     pub(crate) fn take_enchant_times(&mut self, guid: u64) -> Vec<(u32, u32)> {
         let mut taken = Vec::new();
         self.pending_enchant_times.retain(|&(g, slot, seconds)| {

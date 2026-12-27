@@ -602,7 +602,7 @@ impl GroupState {
         )]
     }
 
-    /// `SMSG_GROUP_DECLINE`: our invitee said no; only the inviter gets it.
+    /// `SMSG_GROUP_DECLINE` (`0x6cbd40`): our invitee said no; only the inviter gets it.
     pub fn apply_declined(&mut self, name: &str) -> Vec<UiError> {
         vec![UiError::s("ERR_DECLINE_GROUP_S", name)]
     }

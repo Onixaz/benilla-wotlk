@@ -1275,6 +1275,12 @@ mod tests {
             sound.listener_at_character
         );
         assert_eq!(d["Sound_EnableEmoteSounds"] != 0.0, sound.emote_sounds);
+        for (name, on) in [
+            ("Sound_EnableArmorFoleySoundForSelf", sound.foley_self),
+            ("Sound_EnableArmorFoleySoundForOthers", sound.foley_others),
+        ] {
+            assert_eq!(d[name] != 0.0, on, "{name}");
+        }
         assert_eq!(
             d["Sound_ZoneMusicNoDelay"] != 0.0,
             sound.zone_music_no_delay

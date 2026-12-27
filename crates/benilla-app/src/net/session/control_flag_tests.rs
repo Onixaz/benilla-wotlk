@@ -209,6 +209,68 @@ fn our_own_create_regains_control_on_the_flags_edge() {
     assert!(world.resource::<ControlFlag>().0);
 }
 
+/// A far-sight focus created after the `PLAYER_FARSIGHT` that names it engages from its own init
+/// (`0x70538e`): only ours, only a focus, and only the one the field names.
+#[test]
+fn a_far_sight_focus_engages_as_it_is_created() {
+    use benilla_protocol::field::*;
+    use benilla_protocol::messages::ObjectType;
+    use benilla_protocol::{EntityKind, ObjectFields};
+    const FOCUS: u64 = 0xF100_0000_0000_0001;
+    const OTHER: u64 = 0x8;
+    let create =
+        |guid, kind, object: ObjectType, fields: &[(u16, u32)]| SessionEvent::ObjectCreate {
+            guid,
+            kind,
+            display_id: None,
+            position: [0.0; 3],
+            orientation: 0.0,
+            scale: 1.0,
+            speeds: None,
+            mover: None,
+            transport_progress: None,
+            transport: None,
+            spline: None,
+            vehicle: None,
+            attack_target: None,
+            spawned: false,
+            fields: ObjectFields::from_pairs(fields).into_created(object),
+        };
+    for (case, caster, bytes, named, engages) in [
+        ("ours, named", ME, 2, FOCUS, true),
+        ("another caster's", OTHER, 2, FOCUS, false),
+        ("an area spell", ME, 1, FOCUS, false),
+        ("not the one named", ME, 2, FOCUS + 1, false),
+    ] {
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        app.insert_non_send_resource(UiScript::new().unwrap());
+        let world = app.world_mut();
+        world.resource_mut::<SelfGuid>().0 = Some(ME);
+        let me = [
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_PLAYER_FARSIGHT, named as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, (named >> 32) as u32),
+        ];
+        dispatch(
+            world,
+            vec![create(ME, EntityKind::Player, ObjectType::Player, &me)],
+        );
+        assert!(!crate::far_sight::engaged(world), "{case}: nothing held");
+        let focus = [
+            (FIELD_OBJECT_TYPE, 0x41),
+            (FIELD_DYNAMICOBJECT_CASTER, caster as u32),
+            (FIELD_DYNAMICOBJECT_BYTES, bytes),
+        ];
+        let object = ObjectType::DynamicObject;
+        dispatch(
+            world,
+            vec![create(FOCUS, EntityKind::DynamicObject, object, &focus)],
+        );
+        assert_eq!(crate::far_sight::engaged(world), engages, "{case}");
+    }
+}
+
 /// A game start gives control back (`0x52b8a0`), so a session that ended with control lost fires
 /// no `PLAYER_CONTROL_GAINED` at the next character's own create.
 #[test]

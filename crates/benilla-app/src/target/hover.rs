@@ -271,7 +271,8 @@ impl TargetHoverState<'_, '_> {
     /// Whether a unit, player or corpse is admitted to the hit list (`0x4f96c4`-`0x4f96e0`): it
     /// must pass the type filter (`0x4f7530`) and its highlight test (vtable `+0xa4`: `0x71a390`
     /// for units/players, `0x706590` for corpses), unless the targeting spell bypasses highlight
-    /// tests (`0x801b10`).
+    /// tests (`0x801b10`). A corpse is legal to a targeting spell that takes it, and always with
+    /// none (`0x4f58e0`).
     fn is_candidate(
         &self,
         entity: Entity,

@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::spell_visual::kit_sound_can_be_own;
+use crate::creature_anim::spell_visual::{kit_sound_by_model, kit_sound_can_be_own};
 use crate::creature_anim::{
     KitEffectClear, LoopHold, SpellKitSound, SpellVisuals, UnitEffectClear,
 };
@@ -47,6 +47,11 @@ fn route_spell_kit_sounds(
                     visuals.as_deref().is_some_and(|v| {
                         kit_sound_can_be_own(spells.as_deref(), &v.0, spell_id, kit_id)
                     })
+                },
+                |kit_id| {
+                    visuals
+                        .as_deref()
+                        .is_some_and(|v| kit_sound_by_model(&v.0, kit_id))
                 },
                 &mut kits,
                 &assets,
@@ -142,6 +147,12 @@ fn held_play(hold: Option<LoopHold>) -> PlayExtras {
     }
 }
 
+/// Whether a cinematic keeps a kit's sound from starting: one an effect model plays, as the model
+/// loads (`0x6f9bee`), and no DynamicObject's, which is its own.
+fn cinematic_mutes(config: &SoundConfig, by_model: bool, hold: Option<LoopHold>) -> bool {
+    config.music_suppressed && by_model && hold != Some(LoopHold::Area)
+}
+
 /// Ring and stop this frame's kit sounds.
 #[allow(clippy::too_many_arguments)] // the router's full sound state
 fn route_kit_events(
@@ -151,6 +162,8 @@ fn route_kit_events(
     our_unit: Option<Entity>,
     // Whether a spell's kit lets its one-shot sound be our own unit's ([`kit_sound_can_be_own`]).
     can_be_own: impl Fn(u32, u32) -> bool,
+    // Whether one of a kit's models plays its sound ([`kit_sound_by_model`]).
+    by_model: impl Fn(u32) -> bool,
     kits: &mut SoundKits,
     assets: &WorldAssets,
     out: &mut SoundOutput,
@@ -170,6 +183,9 @@ fn route_kit_events(
                 kit_id,
                 hold,
             } => {
+                if cinematic_mutes(config, by_model(kit_id), hold) {
+                    continue;
+                }
                 let spell_loop = hold
                     .filter(|&hold| loops_while_held(hold, kit_looping(kits, kit_sound)))
                     .map(|hold| SpellLoop {
@@ -211,8 +227,12 @@ fn route_kit_events(
             SpellKitSound::PlayAt {
                 pos,
                 kit_sound,
+                by_model,
                 hold,
             } => {
+                if cinematic_mutes(config, by_model, None) {
+                    continue;
+                }
                 let extras = point_play(hold, kit_looping(kits, kit_sound));
                 debug!("spell kit sound {kit_sound} at {pos:?}");
                 if let Err(e) = play_kit_ext(
@@ -585,6 +605,7 @@ mod tests {
                     SpellKitSound::PlayAt {
                         pos: Vec3::ZERO,
                         kit_sound,
+                        by_model: true,
                         hold: None,
                     }
                 } else {
@@ -596,6 +617,49 @@ mod tests {
                     got, heard,
                     "{kind:?} {case:?}: {kit_sound} {spell_id} {kit_id}"
                 );
+            }
+        }
+    }
+
+    /// While the cinematic flag is set, a kit's sound that an effect model plays never starts, on a
+    /// unit or at a point (`0x6f9bee`); a kit with no model (`0x73b463`) and a DynamicObject
+    /// (`0x70505f`) play theirs.
+    #[test]
+    fn a_cinematic_mutes_the_sounds_that_effect_models_play() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let on_unit = |unit, kit_id, hold| SpellKitSound::Play {
+            entity: unit,
+            kit_sound: SPLASH,
+            spell_id: FREE,
+            kit_id,
+            hold,
+        };
+        let at_point = |by_model| SpellKitSound::PlayAt {
+            pos: Vec3::ZERO,
+            kit_sound: SPLASH,
+            by_model,
+            hold: None,
+        };
+        for cinematic in [false, true] {
+            for (case, heard) in [!cinematic, true, true, !cinematic, true]
+                .into_iter()
+                .enumerate()
+            {
+                let mut world = kit_world(&data);
+                let unit = world.spawn(Transform::default()).id();
+                let sound = match case {
+                    0 => on_unit(unit, MODEL, None),
+                    1 => on_unit(unit, BARE, None),
+                    2 => on_unit(unit, MODEL, Some(LoopHold::Area)),
+                    3 => at_point(true),
+                    _ => at_point(false),
+                };
+                world.resource_mut::<SoundConfig>().music_suppressed = cinematic;
+                world.write_message(sound);
+                world.run_system_once(route_spell_kit_sounds).unwrap();
+                let got = world.resource::<SoundKits>().opened(SPLASH);
+                assert_eq!(got, heard, "cinematic {cinematic}: {sound:?}");
             }
         }
     }

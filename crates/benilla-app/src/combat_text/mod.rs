@@ -99,8 +99,9 @@ pub(crate) struct WorldTexts(Vec<WorldText>);
 #[derive(Resource, Default)]
 pub(crate) struct DamageTextFont(pub(crate) Option<String>);
 
-/// Read `DAMAGE_TEXT_FONT` at the tail of the world-entry UI load. The global-string lookup takes a
-/// string or number and leaves `""` otherwise, which the font factory rejects; empty is `None`.
+/// Read `DAMAGE_TEXT_FONT` at the tail of the world-entry UI load (`0x7e7bb0`). The global-string
+/// lookup takes a string or number and leaves `""` otherwise, which the font factory rejects; empty
+/// is `None`.
 pub(crate) fn read_damage_text_font(script: &benilla_ui::script::UiScript) -> DamageTextFont {
     let value: Option<String> = script.lua().globals().get("DAMAGE_TEXT_FONT").ok();
     DamageTextFont(value.filter(|v| !v.is_empty()))
@@ -290,7 +291,8 @@ pub(crate) fn float_combat_text(
         let cat = &CATEGORIES[t.category as usize];
         let elapsed_ms = ((now - t.born) * 1000.0) as f32;
         let life = elapsed_ms / cat.dur_ms;
-        // The rise enters world z before projection.
+        // The rise, the distance by the share of the life lived (`0x7e6590`), enters world z before
+        // projection.
         let world = t.pos + Vec3::Y * (cat.rise * life);
         // Refused behind the camera or off the world frame's sides alone (`0x7e7208`, `0x7e7210`);
         // above or below, the seat's bounds take it (`0x7e7292`-`0x7e72ea`).

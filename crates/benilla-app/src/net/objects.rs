@@ -155,6 +155,9 @@ pub(crate) struct Scene<'w, 's> {
     ),
 }
 
+/// `DYNAMICOBJECT_BYTES`' type byte of a far-sight focus (`0x705338`).
+const FAR_SIGHT_FOCUS: u32 = 2;
+
 fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
     if let SessionEvent::ObjectCreate {
         guid,
@@ -339,6 +342,11 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 fields.unit_summon().unwrap_or(0)
             }
         };
+        // A dynamic object of our own cast that is a far-sight focus (`0x705338`-`0x70534d`).
+        let far_sight_focus = kind == EntityKind::DynamicObject
+            && fields.dynamicobject_bytes().unwrap_or(0) & 0xff == FAR_SIGHT_FOCUS
+            && sc.self_guid.0.is_some()
+            && fields.dynamicobject_caster() == sc.self_guid.0;
         let body = created_body(
             kind,
             sc.self_guid.0 == Some(guid),
@@ -390,6 +398,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
             // Then the guild-recruitment cascade, whoever the player is (`0x6e82c5`).
             sc.ui.world(crate::ui_chat::update_guild_status_step);
+        }
+        // The focus our `PLAYER_FARSIGHT` already names takes the toggle from its own init
+        // (`0x70538e` -> `0x6e4940`).
+        if far_sight_focus {
+            sc.ui
+                .world(move |world| crate::far_sight::at_focus_init(world, guid));
         }
         // The bool reaches a creature's stand-state seed and an animated GameObject's Spawn.
         if spawned && matches!(kind, EntityKind::Unit | EntityKind::GameObject) {
@@ -3969,6 +3983,11 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             }
             continue;
         }
+        // The pet spell power's watch, registered on our player alone: the bare event (`0x6d1cb0`).
+        if index == benilla_protocol::field::FIELD_PLAYER_PET_SPELL_POWER {
+            sc.ui.fire("PET_SPELL_POWER_UPDATE", Vec::new());
+            continue;
+        }
         // The buyback prices' and stamps' watch, one handler over the range, once per update (`0x585f60`).
         if is_buyback_watch(index) {
             if !std::mem::replace(&mut buyback_done, true) {
@@ -4428,6 +4447,7 @@ fn merge_into(
                 || is_skill_watch(e.index)
                 || damage_mods_watch(e.index).is_some()
                 || rating_watch(e.index).is_some()
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_PET_SPELL_POWER)
                 || visible_item_field(e.index).is_some()
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_AMMO_ID)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_XP)

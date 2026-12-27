@@ -110,7 +110,7 @@ pub(super) struct CameraMemory {
     chase_last: Option<f32>,
     boarding_since: Option<f64>,
     /// Our vehicle camera and the cameras of the seated vehicles it chains, ours first, and when
-    /// they last stepped.
+    /// they last stepped. One the chain no longer reaches goes (`0x74c4e0`, `0x74cd60`).
     cams: Vec<Link>,
     cams_s: f64,
     /// Where the camera orbited last frame, where a new camera of ours starts (`0x75b1a0` reads
@@ -130,7 +130,8 @@ struct Link {
 /// A seat change a camera begins on (`0x75aac0`): the vehicle, the seat and whether it is an exit.
 type Course = (u64, u8, bool);
 
-/// How deep the chain of vehicle cameras runs.
+/// How deep the chain of vehicle cameras runs, where 12340 refuses one that would close a loop
+/// (`0x759ae0`).
 const CHAIN_DEPTH: usize = 4;
 
 /// What the camera chain reads of a unit.
@@ -267,8 +268,8 @@ fn step_link(
     })
 }
 
-/// Walk and step our camera's chain: our seat, then each vehicle seated in another, deepest
-/// first; `None` once we hold no camera.
+/// Walk and step our camera's chain: our seat, then each vehicle seated in another (`0x75a720`
+/// links one on, `0x759a60` takes one off), deepest first; `None` once we hold no camera.
 #[allow(clippy::too_many_arguments)] // the chain's inputs
 fn step_chain<'t>(
     memory: &mut CameraMemory,

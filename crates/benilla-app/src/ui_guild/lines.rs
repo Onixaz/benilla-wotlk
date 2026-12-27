@@ -123,7 +123,7 @@ pub(super) fn invite_line(inviter: &str, guild: &str) -> UiError {
     UiError::strings("ERR_INVITED_TO_GUILD_SSS", &[inviter, inviter, guild])
 }
 
-/// `SMSG_GUILD_DECLINE`: our invitee said no (sent to the inviter only).
+/// `SMSG_GUILD_DECLINE` (`0x6cc410`): our invitee said no (sent to the inviter only).
 pub(super) fn decline_line(name: &str) -> UiError {
     UiError::s("ERR_GUILD_DECLINE_S", name)
 }

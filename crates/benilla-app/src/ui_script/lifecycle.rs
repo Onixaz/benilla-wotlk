@@ -1406,6 +1406,7 @@ fn reload_done(world: &mut World, kept: ReloadKept, started: std::time::Instant,
         .is_some();
     if seated {
         crate::ui_unit::world_entry(world);
+        crate::vehicle::reload_done(world);
     } else {
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;

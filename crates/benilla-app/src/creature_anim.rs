@@ -259,7 +259,8 @@ pub(crate) struct AttackSent;
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SwingFlags {
     /// `[+0xa28]`: set with the swing send (`0x98e54e`), cleared by our `SMSG_ATTACKSTART`
-    /// (`0x755009`), `SMSG_ATTACKSTOP` (`0x756788`) and our death (`0x72924d`).
+    /// (`0x755009`), our own round (`0x7568fe`), `SMSG_ATTACKSTOP` (`0x756788`) and our death
+    /// (`0x72924d`).
     pub(crate) sent: bool,
     /// `[+0xa2c]`: set by the attack stop (`0x755a26`), cleared only by `SMSG_ATTACKSTOP` (`0x75678e`),
     /// our death (`0x729253`) and the constructor (`0x73f87c`).

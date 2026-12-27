@@ -53,16 +53,18 @@ impl ObjectFields {
     pub fn item_has_text(&self) -> bool {
         self.item_flags().is_some_and(|f| f & 0x200 != 0)
     }
-    /// `ITEM_FIELD_ENCHANTMENT + 3*slot`: the enchant id in one of 12 slots (0 permanent, 1
-    /// temporary, 2-4 sockets, 5 socket bonus, 6 prismatic, 7-11 random properties), each an id,
-    /// duration and charges. Signed: the tooltip looks up `abs(id)` and paints a negative one red.
+    /// `ITEM_FIELD_ENCHANTMENT + 3*slot` (`0x518b30`): the enchant id in one of 12 slots (0
+    /// permanent, 1 temporary, 2-4 sockets, 5 socket bonus, 6 prismatic, 7-11 random properties),
+    /// each an id, duration and charges. Signed: the tooltip looks up `abs(id)` and paints a
+    /// negative one red.
     pub fn item_enchant(&self, slot: u8) -> Option<i32> {
         self.get_u32(item_enchant_index(slot)?)
             .map(|id| id as i32)
             .filter(|&id| id != 0)
     }
-    /// `ITEM_FIELD_ENCHANTMENT + 3*slot + 2`: charges left, shown as `" (N Charges)"` if nonzero.
-    /// The tooltip skips the duration; a countdown comes from `SMSG_ITEM_ENCHANT_TIME_UPDATE`.
+    /// `ITEM_FIELD_ENCHANTMENT + 3*slot + 2` (`0x5e82c0`): charges left, shown as `" (N Charges)"`
+    /// if nonzero. The tooltip skips the duration; a countdown comes from
+    /// `SMSG_ITEM_ENCHANT_TIME_UPDATE`.
     pub fn item_enchant_charges(&self, slot: u8) -> u32 {
         item_enchant_index(slot)
             .and_then(|i| self.get_u32(i + 2))
@@ -171,11 +173,12 @@ impl ObjectFields {
     pub fn player_farsight(&self) -> Option<u64> {
         self.get_guid(FIELD_PLAYER_FARSIGHT).filter(|&g| g != 0)
     }
-    /// `PLAYER_XP` (private): experience within the current level, `UnitXP("player")`.
+    /// `PLAYER_XP` (private): experience within the current level, `UnitXP("player")` (`0x60a5d0`).
     pub fn player_xp(&self) -> Option<u32> {
         self.get_u32(FIELD_PLAYER_XP)
     }
-    /// `PLAYER_NEXT_LEVEL_XP` (private): experience to the next level, `UnitXPMax("player")`.
+    /// `PLAYER_NEXT_LEVEL_XP` (private): experience to the next level, `UnitXPMax("player")`
+    /// (`0x60a600`).
     pub fn player_next_level_xp(&self) -> Option<u32> {
         self.get_u32(FIELD_PLAYER_NEXT_LEVEL_XP)
     }
@@ -194,7 +197,7 @@ impl ObjectFields {
         self.get_u32(FIELD_PLAYER_CHARACTER_POINTS2)
     }
     /// `PLAYER_TRACK_CREATURES` (private): bit `1 << (creatureType - 1)` per creature tracking
-    /// aura, the mask the minimap's red dots test.
+    /// aura, the mask the minimap's red dots test (`0x6d7b70`).
     pub fn player_track_creatures(&self) -> u32 {
         self.get_u32(FIELD_PLAYER_TRACK_CREATURES).unwrap_or(0)
     }
@@ -457,13 +460,14 @@ impl ObjectFields {
     pub fn player_mod_damage_done_neg(&self, school: u8) -> Option<i32> {
         (school < 7).then(|| self.get_i32(FIELD_PLAYER_MOD_DAMAGE_DONE_NEG + u16::from(school)))?
     }
-    /// `PLAYER_FIELD_MOD_DAMAGE_DONE_PCT + school`: the damage multiplier, a true float that the
-    /// server starts at 1.0 (`Player.cpp:3336`); a caller reads `None` as 1.0.
+    /// `PLAYER_FIELD_MOD_DAMAGE_DONE_PCT + school` (`0x578290`): the damage multiplier, a true
+    /// float that the server starts at 1.0 (`Player.cpp:3336`); a caller reads `None` as 1.0.
     pub fn player_mod_damage_done_pct(&self, school: u8) -> Option<f32> {
         (school < 7).then(|| self.get_f32(FIELD_PLAYER_MOD_DAMAGE_DONE_PCT + u16::from(school)))?
     }
-    /// `PLAYER_SKILL_INFO_<slot+1>_*`: one skill slot; vmangos writes the id and value together
-    /// (`SetSkill`), so an absent value or bonus reads 0.
+    /// `PLAYER_SKILL_INFO_<slot+1>_*`: one skill slot, its id (`0x5946c0`), value and temporary
+    /// bonus (`0x5cd920`) among it; vmangos writes the id and value together (`SetSkill`), so an
+    /// absent value or bonus reads 0.
     pub fn player_skill(&self, slot: u8) -> Option<PlayerSkillSlot> {
         if slot >= PLAYER_SKILL_SLOTS {
             return None;

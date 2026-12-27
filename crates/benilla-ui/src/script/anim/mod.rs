@@ -279,7 +279,7 @@ impl AnimStore {
             .unwrap_or(-1)
     }
 
-    /// Move animation `a` to group `to` (`0x4a5880`'s re-link): out of its old group's lists and
+    /// Move animation `a` to group `to` (`0x49c6c0`): out of its old group's lists (`0x49c310`) and
     /// into the new one's, both durations recomputed. False when `to` is already its group.
     pub(crate) fn change_group(&mut self, a: u32, to: u32) -> bool {
         let Some(from) = self.anims.get(&a).map(|x| x.group) else {
@@ -375,8 +375,8 @@ impl AnimStore {
         }
     }
 
-    /// The order-list register and node add (`0x499a20`, `0x49a580`): into its order's list, a new
-    /// list inserted in order.
+    /// The order-list register and node add (`0x499a20`, `0x49a580`): into its order's list
+    /// (`0x498a70`), a new list inserted in order.
     fn add_to_list(&mut self, g: u32, a: u32) {
         let order = self.anims.get(&a).map_or(-1, |a| a.order);
         if order == -1 {
@@ -566,7 +566,8 @@ pub(crate) fn set_max_framerate(a: &mut Anim, fps: f32) {
     }
 }
 
-/// `SetSmoothing` (`0x497f30`): only a weight in `(0, 1]` creates or sets the smoother.
+/// `SetSmoothing` (`0x497f30`): only a weight in `(0, 1]` creates or sets the smoother, each weight
+/// clamped to 0-1 (`0x497b40`).
 pub(crate) fn set_smoothing(a: &mut Anim, w: (f32, f32)) {
     if (w.0 > 0.0 && w.0 <= 1.0) || (w.1 > 0.0 && w.1 <= 1.0) {
         a.smoothing = Some((w.0.clamp(0.0, 1.0), w.1.clamp(0.0, 1.0)));
