@@ -60,10 +60,22 @@ pub struct WorldAssets {
 /// The cutoff and fade distance are in it so ground clutter never shares a tree's material.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum MaterialKey {
-    /// `(texture, blend, two_sided, alpha_key_u8, fade_far_yd_u16, is_wmo, is_fade_variant,
+    /// `(texture, blend, two_sided, alpha_key_u8, fade_key, is_wmo, is_fade_variant,
     /// wrap_u, wrap_v)`; the address mode selects a different `Image` upload.
-    Textured(String, ModelBlend, bool, u8, u16, bool, bool, bool, bool),
+    Textured(String, ModelBlend, bool, u8, u32, bool, bool, bool, bool),
     Fallback(bool),
+}
+
+/// The fade distance in a [`MaterialKey`]: its exact bits, since `groundEffectDist` takes any
+/// fraction of a yard (`0x780730` stores the float), and 0 for a material without a fade.
+fn fade_key(fade_far: Option<f32>) -> u32 {
+    fade_far.map_or(0, f32::to_bits)
+}
+
+/// A ground-clutter material's fade over a distance of `far` yards ([`WowModelExt::clutter_fade`]):
+/// it starts at 0.75 of it.
+pub fn clutter_fade(far: f32) -> Vec4 {
+    Vec4::new(far * 0.75, far, 0.0, 1.0)
 }
 
 /// Fold case and slashes so variants of one file share a cache entry, as MPQ lookup does.
@@ -513,11 +525,7 @@ impl WorldAssets {
     ) -> Handle<WowModelMaterial> {
         // Ground clutter passes its own cutoff (128/255); everything else takes the M2 alpha key.
         let cutoff = alpha_cutoff.unwrap_or(VANILLA_ALPHA_KEY_REF);
-        // Ground-clutter fade: near is 0.75 of far, the client's ratio.
-        let clutter_fade = match fade_far {
-            Some(far) => Vec4::new(far * 0.75, far, 0.0, 1.0),
-            None => Vec4::ZERO,
-        };
+        let clutter_fade = fade_far.map_or(Vec4::ZERO, clutter_fade);
         let resolved = texture.map(|t| (normalize_path(t), self.texture(t, wrap, images)));
         // Only AlphaTest reads the cutoff, so opaque and blend materials do not split on it.
         let key_alpha = if blend == ModelBlend::AlphaTest {
@@ -525,7 +533,7 @@ impl WorldAssets {
         } else {
             0
         };
-        let key_fade = fade_far.map(|f| f.round() as u16).unwrap_or(0);
+        let key_fade = fade_key(fade_far);
         let key = match &resolved {
             Some((path, _)) => MaterialKey::Textured(
                 path.clone(),
@@ -614,6 +622,13 @@ pub enum AssetSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fraction_of_a_yard_is_another_fade() {
+        assert_ne!(fade_key(Some(70.4)), fade_key(Some(70.0)));
+        assert_eq!(fade_key(Some(70.0)), fade_key(Some(70.0)));
+        assert_eq!(fade_key(None), 0);
+    }
 
     #[test]
     fn loose_addon_file_maps_addon_paths_case_insensitively() {
