@@ -1059,6 +1059,11 @@ pub(super) struct VehicleWaits<'w, 's> {
     out: Option<MessageWriter<'w, crate::creature_anim::EmoteAnim>>,
 }
 
+/// On a vehicle: the last whole-model anim a seat change played on it, which holds the anim bit
+/// 0x4000000 (`0x756fee`) for as long as it plays (`0x757345`).
+#[derive(Component, Clone, Copy)]
+pub(crate) struct VehicleBodyAnim(pub(crate) u16);
+
 impl VehicleWaits<'_, '_> {
     /// Play the seat's anim on the vehicle (`0x756f80`): on `key_bone`'s subtree when in `0..35`
     /// (excluding 26), else on the whole model.
@@ -1083,6 +1088,7 @@ impl VehicleWaits<'_, '_> {
             }
             return;
         }
+        commands.entity(vehicle).insert(VehicleBodyAnim(anim));
         let seq = self.seq.as_mut().map_or(0, |s| s.next());
         if let Some(out) = self.out.as_mut() {
             out.write(crate::creature_anim::EmoteAnim {

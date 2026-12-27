@@ -126,6 +126,82 @@ fn armed_id(
     })
 }
 
+/// Whether the key bone or bone 0 still plays anim `id`.
+fn plays(
+    drv: &AnimDriver,
+    player: &AnimationPlayer,
+    tr: &AnimationTransitions,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+    id: u16,
+) -> bool {
+    let live = |node| player.animation(node).is_some_and(|a| !a.is_finished());
+    let key_bone = drv
+        .overlay
+        .map(|ov| (super::resolved_id(anims, ov.id, catalog), live(ov.node)));
+    let base = tr.get_main_animation().and_then(|node| {
+        let clip = anims.clips.iter().find(|c| c.node == node)?;
+        Some((clip.anim_id, live(node)))
+    });
+    special_idle::holds(super::resolved_id(anims, id, catalog), key_bone, base)
+}
+
+/// The precast hold (`[unit+0xa38] & 0x400`): a channel's hold is not one.
+fn holds_precast(hold: Option<&CastHold>, store: Option<&ObjectStore>) -> bool {
+    let channel = store.map_or(0, |s| s.0.unit_channel_spell());
+    hold.is_some_and(|h| h.spell_id != channel)
+}
+
+/// What of a vehicle its own anims are read from.
+type AnimatedVehicle = (
+    &'static crate::vehicle::Vehicle,
+    Option<&'static crate::vehicle::VehicleSeatLoop>,
+    Option<Ref<'static, crate::vehicle::VehicleBodyAnim>>,
+    Option<&'static CastHold>,
+    Option<&'static ObjectStore>,
+    Option<(
+        &'static AnimDriver,
+        &'static AnimationPlayer,
+        &'static AnimationTransitions,
+        &'static ModelAnimations,
+    )>,
+);
+
+/// The vehicles whose own anims keep others off (`0x7571c0`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct VehicleAnims<'w, 's> {
+    vehicles: Query<'w, 's, AnimatedVehicle>,
+    tables: Option<Res<'w, crate::vehicle::VehicleTables>>,
+    anim_data: Option<Res<'w, super::AnimData>>,
+}
+
+impl VehicleAnims<'_, '_> {
+    /// Whether `unit` is a vehicle with a record (`0x4f6210`) that a seat's whole-model anim plays
+    /// on (`0x7571c0`), or whose record flag 0x10000 (`0x7571d0`) ranks a held precast (`0x7571dc`)
+    /// or a latched cast anim (`0x7571e9`).
+    pub(super) fn outrank(&self, unit: Entity) -> bool {
+        let Ok((vehicle, seat_loop, seat_anim, hold, store, body)) = self.vehicles.get(unit) else {
+            return false;
+        };
+        let Some(row) = self.tables.as_ref().and_then(|t| t.vehicle(vehicle.id)) else {
+            return false;
+        };
+        let catalog = self.anim_data.as_deref().map(|d| &d.0);
+        // One just asked for reaches the driver after this.
+        let seat_plays = seat_anim.is_some_and(|a| {
+            a.is_changed()
+                || body.is_some_and(|(drv, player, tr, anims)| {
+                    plays(drv, player, tr, anims, catalog, a.0)
+                })
+        });
+        seat_loop.is_some_and(|l| l.active_anim().is_some())
+            || seat_plays
+            || row.cast_outranks_movement()
+                && (holds_precast(hold, store)
+                    || body.is_some_and(|(drv, ..)| drv.special_idle.is_some()))
+    }
+}
+
 /// Whether a one-shot is live on the unit; the missile queue polls it to launch a missile whose
 /// release keyframe never fired when the cast ends.
 pub(crate) fn oneshot_is_live(
@@ -1415,9 +1491,7 @@ fn drive_unit(
             .zip(vehicle_tables)
             .and_then(|(v, t)| t.vehicle(v.id))
             .is_some_and(|r| r.cast_outranks_movement());
-    // The precast hold (`[unit+0xa38] & 0x400`): a channel's hold is not one.
-    let channel_spell = store.map_or(0, |s| s.0.unit_channel_spell());
-    let precast = cast_hold.is_some_and(|h| h.spell_id != channel_spell);
+    let precast = holds_precast(cast_hold, store);
     // Read ahead of this frame's plays, as a latch follows its own play (`0x73b38e`).
     let unsplit = cast_outranks && (precast || drv.special_idle.is_some());
 
@@ -2064,19 +2138,9 @@ fn drive_unit(
     // (a one-shot's end, a loop's pass, a replaced clip), so an id that never armed goes at once,
     // not at the unit's next end, and a loop on one bone keeps it past the pass end that drops it.
     if let Some(latched) = drv.special_idle {
-        let id = super::resolved_id(anims, latched, catalog);
-        let key_bone = drv.overlay.map(|ov| {
-            let live = player.animation(ov.node).is_some_and(|a| !a.is_finished());
-            (super::resolved_id(anims, ov.id, catalog), live)
-        });
-        let base = tr.get_main_animation().and_then(|node| {
-            let clip = anims.clips.iter().find(|c| c.node == node)?;
-            let live = player.animation(node).is_some_and(|a| !a.is_finished());
-            Some((clip.anim_id, live))
-        });
         // A latched Stand ends with its own play: the idle Stand after it is not the kit's.
         let idles = latched == STAND && !matches!(drv.mode, Mode::Swing { id: STAND, .. });
-        if idles || !special_idle::holds(id, key_bone, base) {
+        if idles || !plays(&drv, &player, &tr, anims, catalog, latched) {
             drv.special_idle = None;
         }
     }

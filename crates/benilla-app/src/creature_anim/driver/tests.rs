@@ -7650,6 +7650,42 @@ fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
     assert_eq!(driver(&app, unit).playing(), (Some(5), None), "and it runs");
 }
 
+/// A vehicle's own anims outrank (`0x7571c0`) while a latched cast anim plays under record flag
+/// `0x10000` (`0x7571e9`), or a seat's whole-model anim whatever the flag, each until its end.
+#[test]
+fn a_vehicle_outranks_while_its_cast_or_seat_anim_plays() {
+    for (flags, seat, outranks) in [
+        (0x1_0000, false, true),
+        (0, false, false),
+        (0, true, true),
+        (0x1_0000, true, true),
+    ] {
+        let mut app = app();
+        let unit = thrower(&mut app, flags);
+        if seat {
+            let anim = crate::vehicle::VehicleBodyAnim(THROW);
+            app.world_mut().entity_mut(unit).insert(anim);
+        }
+        let asked = move |vehicles: super::VehicleAnims| vehicles.outrank(unit);
+        let asked = app.world_mut().register_system(asked);
+        let outrank = |app: &mut App| app.world_mut().run_system(asked).unwrap();
+        // Past the look the seat's anim is new in.
+        assert_eq!(outrank(&mut app), seat, "{flags:#x}: before its play");
+        let play = if seat {
+            0
+        } else {
+            super::super::AnimPlayFlags::LATCHES
+        };
+        throw(&mut app, unit, play);
+        advance(&mut app, 100);
+        assert_eq!(outrank(&mut app), outranks, "{flags:#x}, seat {seat}");
+        for _ in 0..16 {
+            advance(&mut app, 100);
+        }
+        assert!(!outrank(&mut app), "{flags:#x}, seat {seat}: ended");
+    }
+}
+
 /// Without the vehicle flag, or without a cast kit's play, movement cuts the throw at once.
 #[test]
 fn only_a_cast_kit_on_an_outranking_vehicle_holds_off_movement() {
