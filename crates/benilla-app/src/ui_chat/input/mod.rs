@@ -204,11 +204,9 @@ fn chat_arm(
     // Our stand state and move flags for the emote gates; the entity is `/castvis`'s fallback.
     self_player: Query<(Entity, &MovementState, &GlobalTransform), With<SelfPlayer>>,
     mut cast_events: MessageWriter<crate::creature_anim::CastEvent>,
-    // The play stamps, and the unit and spell `/castvis` last started.
-    (mut play_seq, mut vis_started): (
-        ResMut<crate::creature_anim::PlaySeq>,
-        Local<Option<(Entity, u32)>>,
-    ),
+    mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
+    // The unit and spell `/castvis` last started.
+    mut vis_started: Local<Option<(Entity, u32)>>,
     mut go_targets: MessageWriter<crate::creature_anim::SpellGoTargets>,
     mut chat_out: ChatOut,
     probes: ChatProbes,
