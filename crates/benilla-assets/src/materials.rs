@@ -18,8 +18,8 @@ use bevy::render::render_resource::{
     binding_types::{sampler, storage_buffer_read_only_sized, texture_2d, uniform_buffer},
     AsBindGroup, AsBindGroupError, BindGroupLayout, BindGroupLayoutEntries, BindGroupLayoutEntry,
     BindingResources, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer,
-    BufferInitDescriptor, BufferUsages, ColorWrites, CompareFunction, Face, OwnedBindingResource,
-    RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
+    BufferInitDescriptor, BufferUsages, ColorWrites, CompareFunction, Face, FragmentState,
+    OwnedBindingResource, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
     SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension, UnpreparedBindGroup,
 };
 use bevy::render::renderer::RenderDevice;
@@ -116,6 +116,9 @@ pub struct WowModelKey {
     rig: bool,
     /// The blend twin's re-applied cutout (`clutter_fade.z` bit 10).
     twin_cutout: bool,
+    /// Cut in the shadow maps though drawn opaque (`clutter_fade.z` bit 19,
+    /// `benilla_formats::ShadowRule::cutout`): the caster pipeline gets its fragment stage.
+    caster_cutout: bool,
     /// The far-clip wall compiled out (`clutter_fade.z` bit 14): a twin for a part wholly inside
     /// `farclip`, where the wall cannot cut. A reachable `discard` turns off a tile GPU's
     /// hidden-surface removal for the whole draw.
@@ -147,6 +150,7 @@ impl From<&WowModelMaterial> for WowModelKey {
             unlit_m2: e.model_flags.w > 0.5 && e.model_flags.x < 0.5,
             rig: e.sun_scale.x >= 1.5,
             twin_cutout: markers & 0x400 != 0,
+            caster_cutout: markers & 0x80000 != 0,
             no_far_wall: markers & 0x4000 != 0,
             ui_cell: e.anim_slots.w > 0.5,
             cull_mode: if m.base.double_sided {
@@ -366,7 +370,7 @@ impl Material for WowModelMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         // No world camera runs a prepass, so a prepass pipeline is a shadow map's.
         if key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
-            return specialize_shadow_caster(descriptor, layout);
+            return specialize_shadow_caster(descriptor, layout, key.bind_group_data.caster_cutout);
         }
         // Face culling matching `StandardMaterial::specialize` (respecting `INVERT_CULLING`).
         descriptor.primitive.cull_mode = match (
@@ -593,10 +597,12 @@ impl Material for WowModelMaterial {
 
 /// The model lane's shadow-map caster pipeline: `wow_model_shadow.wgsl`'s vertex locations (the
 /// main pass's position, UV and joints), no culling and no raster bias, as the reference renders
-/// its casters (`0x7bbc50`: culling off).
+/// its casters (`0x7bbc50`: culling off). Bevy gives an opaque material's caster no fragment stage;
+/// `caster_cutout` adds the alpha test's ([`WowModelKey::caster_cutout`]).
 fn specialize_shadow_caster(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
+    caster_cutout: bool,
 ) -> Result<(), SpecializedMeshPipelineError> {
     let mut attrs = Vec::with_capacity(4);
     for (attr, loc) in [
@@ -617,6 +623,14 @@ fn specialize_shadow_caster(
     if let Some(ds) = descriptor.depth_stencil.as_mut() {
         ds.bias.constant = 0;
         ds.bias.slope_scale = 0.0;
+    }
+    if caster_cutout && descriptor.fragment.is_none() {
+        descriptor.fragment = Some(FragmentState {
+            shader: descriptor.vertex.shader.clone(),
+            shader_defs: descriptor.vertex.shader_defs.clone(),
+            targets: Vec::new(),
+            ..default()
+        });
     }
     Ok(())
 }
@@ -998,6 +1012,23 @@ mod tests {
         );
         assert!(src.contains("mix(fog_rgb, pass_amb, factor)"));
         assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit, lit_factor)"));
+    }
+
+    /// A TRANS batch's two passes blend by SRC_ALPHA/ZERO and INV_SRC_ALPHA/ONE (blends 9 and 7,
+    /// `0x7a9680`, `0x7a9740`, `0x7accd1`, `0x7ace1e`), with the pixel shader's alpha: MOCV.a, times
+    /// the effect's where the batch names one. A batch without one is an opaque material's, whose
+    /// texel alpha never counts (`0x7a94e4`-`0x7a94f3`, `0x7acb5c`-`0x7acb6e`).
+    #[test]
+    fn a_trans_batch_weights_its_passes_by_its_effects_alpha() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        assert!(src.contains("let pass_a = select(1.0, base.a, combined);"));
+        assert!(src.contains("case 84u: { e.texel = t0; }"));
+        assert!(src.contains("trans_w = mocv.a * pass_a;"), "unified");
+        assert!(
+            src.contains("lit_rgb = mix(baked_pass, lit_rgb, pass_a);")
+                && src.contains("baked = baked_pass * (1.0 - trans_a * pass_a);"),
+            "classic"
+        );
     }
 
     /// The caster gate (`0x834660`) reads the batch's whole alpha, the constant its material holds
