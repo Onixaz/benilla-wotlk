@@ -393,6 +393,7 @@ impl WorldDecal<'_, '_> {
         let listed = self
             .map
             .as_ref()
+            .filter(|_| !self.lifts.is_empty())
             .map(|map| map.decal_lifts(&wow_bounds(gather)))
             .unwrap_or_default();
         listed.into_iter().filter_map(move |guid| {
@@ -424,7 +425,7 @@ impl WorldDecal<'_, '_> {
     }
 
     /// The receivers as they stand, to stamp this frame's decals by.
-    pub fn receivers(&self) -> Receivers {
+    pub fn receivers(&self) -> Receivers<'_> {
         let objects = self.shown_objects().filter_map(|(entity, surface, pose)| {
             let faces = surface.0.shape().as_trimesh()?.local_aabb();
             let to_world = pose.compute_affine();
@@ -439,11 +440,24 @@ impl WorldDecal<'_, '_> {
             let version = FixedHasher.hash_one((entity, surface.last_changed().get(), pose));
             Some((ParryAabb::from_points(corners), version))
         });
-        let lifts = self.lifts.iter().filter_map(|(entity, surface, pose)| {
+        Receivers {
+            surfaces: self.surfaces.iter().count(),
+            objects: objects.collect(),
+            decals: self,
+        }
+    }
+
+    /// The versions of the lifts whose model's box meets `gather`, summed.
+    fn lift_versions(&self, gather: &ParryAabb) -> u64 {
+        let versions = self.lifts.iter().filter_map(|(entity, surface, pose)| {
             let faces = surface.faces.shape().as_trimesh()?.local_aabb();
             let to_world = pose.compute_affine();
             let corners = faces.vertices().map(|v| to_world.transform_point3(v));
             let bounds = ParryAabb::from_points(corners);
+            // The map is walked for the lifts in the box alone.
+            if !bounds.intersects(gather) {
+                return None;
+            }
             // Where it is listed as well as where it stands: the map links it again as it moves,
             // and as the buildings about it come and go.
             let listed = self
@@ -456,15 +470,9 @@ impl WorldDecal<'_, '_> {
                 pose.scale.extend(0.0),
             ]
             .map(|v| v.to_array().map(f32::to_bits));
-            let version =
-                FixedHasher.hash_one((entity, surface.last_changed().get(), pose, listed));
-            Some((bounds, version))
+            Some(FixedHasher.hash_one((entity, surface.last_changed().get(), pose, listed)))
         });
-        Receivers {
-            surfaces: self.surfaces.iter().count(),
-            objects: objects.collect(),
-            lifts: lifts.collect(),
-        }
+        versions.fold(0, u64::wrapping_add)
     }
 }
 
@@ -479,11 +487,12 @@ fn wow_bounds(b: &ParryAabb) -> benilla_movement::math::Bounds {
 }
 
 /// What [`WorldDecal`] projects onto in one frame: how many of the map's surfaces are resident, and
-/// the world box and version of each GameObject's world model shown and of each lift's model.
-pub struct Receivers {
+/// the world box and version of each GameObject's world model shown. The lifts are looked up by the
+/// stamp of a decal that lands on them, as most decals (the blob shadows, the ground effects) don't.
+pub struct Receivers<'a> {
     surfaces: usize,
     objects: Vec<(ParryAabb, u64)>,
-    lifts: Vec<(ParryAabb, u64)>,
+    decals: &'a WorldDecal<'a, 'a>,
 }
 
 /// The receivers a projection was made from, for its cache key. It changes when a surface of the
@@ -495,7 +504,7 @@ pub struct ReceiverStamp {
     objects: u64,
 }
 
-impl Receivers {
+impl Receivers<'_> {
     /// How many receivers there are but the lifts; with none, a decal that does not land on them
     /// has nothing to land on.
     pub fn count(&self) -> usize {
@@ -508,13 +517,8 @@ impl Receivers {
         let gather = frame.gather_aabb();
         let mut stamp = self.stamp_in(&gather);
         if frame.lifts {
-            stamp.objects = self
-                .lifts
-                .iter()
-                .filter(|(bounds, _)| bounds.intersects(&gather))
-                .fold(stamp.objects, |sum, (_, version)| {
-                    sum.wrapping_add(*version)
-                });
+            let lifts = self.decals.lift_versions(&gather);
+            stamp.objects = stamp.objects.wrapping_add(lifts);
         }
         stamp
     }
@@ -1078,6 +1082,117 @@ mod tests {
         let mut map = building(1);
         place(&mut map, &[(7, 11, true, [100.0, 1.0, 0.0])]);
         assert_eq!(projected(map, true).0, 0, "the map has it outside");
+    }
+
+    /// The stamp with every lift looked up, whether the decal lands on lifts and reaches one or not.
+    fn stamp_by_every_lift(decals: &WorldDecal, frame: &DecalFrame) -> ReceiverStamp {
+        let gather = frame.gather_aabb();
+        let mut stamp = decals.receivers().stamp_in(&gather);
+        for (entity, surface, pose) in decals.lifts.iter() {
+            let faces = surface.faces.shape().as_trimesh().unwrap().local_aabb();
+            let to_world = pose.compute_affine();
+            let corners = faces.vertices().map(|v| to_world.transform_point3(v));
+            let bounds = ParryAabb::from_points(corners);
+            let listed = decals
+                .map
+                .as_ref()
+                .map(|map| map.decal_lifts(&wow_bounds(&bounds)));
+            let pose = [
+                pose.translation.extend(0.0),
+                pose.rotation.into(),
+                pose.scale.extend(0.0),
+            ]
+            .map(|v| v.to_array().map(f32::to_bits));
+            let version =
+                FixedHasher.hash_one((entity, surface.last_changed().get(), pose, listed));
+            if frame.lifts && bounds.intersects(&gather) {
+                stamp.objects = stamp.objects.wrapping_add(version);
+            }
+        }
+        stamp
+    }
+
+    /// What `f` answers, and how often it walked the map for its lifts.
+    fn walks<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = FacetMap::decal_lift_walks();
+        let out = f();
+        (out, FacetMap::decal_lift_walks() - before)
+    }
+
+    /// The map is walked for the lifts only by a decal that lands on them, once for each lift whose
+    /// model its box meets, and not to project in a world without one; the stamp is what looking up
+    /// every lift for every decal gives.
+    #[test]
+    fn the_lifts_are_looked_up_only_for_a_decal_that_reaches_one() {
+        use benilla_assets::coords::wow_to_bevy;
+        use bevy::ecs::system::RunSystemOnce;
+        // Two in the building, each listed twice, and one outside every building.
+        let lifts = [
+            (7, [2.0, 1.0, 0.0]),
+            (8, [-5.0, 1.0, 0.0]),
+            (9, [30.0, 1.0, 0.0]),
+        ];
+        let mut map = building(2);
+        place(&mut map, &lifts.map(|(guid, at)| (guid, 11, true, at)));
+        let mut world = World::new();
+        world.insert_resource(map);
+        let faces = Collider::trimesh(
+            vec![
+                Vec3::new(-1.0, 1.0, -1.0),
+                Vec3::new(1.0, 1.0, 1.0),
+                Vec3::new(1.0, 1.0, -1.0),
+            ],
+            vec![[0, 1, 2]],
+        );
+        world.spawn((
+            PosedDecalSurface(faces.clone()),
+            Transform::from_translation(wow_to_bevy([-5.0, 1.0, 0.0])),
+        ));
+        let entities = lifts.map(|(guid, at)| {
+            let faces = faces.clone();
+            let pose = Transform::from_translation(wow_to_bevy(at));
+            world.spawn((LiftDecalSurface { guid, faces }, pose)).id()
+        });
+        let decal = |x: f32, lifts: bool| DecalFrame {
+            center: wow_to_bevy([x, 1.0, 1.0]),
+            lifts,
+            ..frame()
+        };
+        let reached = world
+            .run_system_once(move |decals: WorldDecal| {
+                let (all, none) = walks(|| decals.receivers().stamp_all());
+                assert_eq!(none, 0, "the stamp of every receiver but the lifts");
+                assert_eq!(all, decals.receivers().stamp_all());
+                let mut reached = 0;
+                for x in -12..=40 {
+                    for lifts in [false, true] {
+                        let frame = decal(x as f32, lifts);
+                        let (stamp, walked) = walks(|| decals.receivers().stamp(&frame));
+                        assert_eq!(stamp, stamp_by_every_lift(&decals, &frame), "{x} {lifts}");
+                        let meets = [2, -5, 30].iter().any(|at: &i32| (at - x).abs() <= 2);
+                        assert_eq!(walked, usize::from(lifts && meets), "{x} {lifts}");
+                        reached += walked;
+                    }
+                }
+                let frame = decal(2.0, false);
+                let mut out = Vec::new();
+                let project = || decals.project(&mut out, &frame, |_| 1.0, |x, z| [x, z]);
+                assert_eq!(walks(project).1, 0, "a decal that stays off lifts");
+                reached
+            })
+            .unwrap();
+        assert_eq!(reached, 15, "five boxes meet each lift");
+        for lift in entities {
+            world.despawn(lift);
+        }
+        world
+            .run_system_once(move |decals: WorldDecal| {
+                let frame = decal(2.0, true);
+                let mut out = Vec::new();
+                let project = || decals.project(&mut out, &frame, |_| 1.0, |x, z| [x, z]);
+                assert_eq!(walks(project), (false, 0), "no lift is here");
+            })
+            .unwrap();
     }
 
     #[test]

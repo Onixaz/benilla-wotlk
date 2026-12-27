@@ -349,6 +349,12 @@ const LIFT: u32 = 11;
 /// How many lifts the decal projector takes (`0x7e365f`).
 const DECAL_LIFTS: usize = 10;
 
+#[cfg(test)]
+std::thread_local! {
+    /// How often [`FacetMap::decal_lifts`] ran on this thread.
+    static DECAL_LIFT_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl FacetMap {
     /// The lifts that a decal with bit 0 of its mode is drawn on again (`0x7e35f6` -> `0x7a2aa0`,
     /// kinds `0x2000000`), by guid: each def not [`wmo::DEF_NOT_SOLID`] whose box meets `query`,
@@ -357,6 +363,8 @@ impl FacetMap {
     /// at most [`DECAL_LIFTS`]. A lift whose box reaches no building's group links into the
     /// chunks alone, which the walk does not visit.
     pub fn decal_lifts(&self, query: &Bounds) -> Vec<u64> {
+        #[cfg(test)]
+        DECAL_LIFT_WALKS.set(DECAL_LIFT_WALKS.get() + 1);
         let mut out = Vec::new();
         for def in &self.defs {
             if def.flags & wmo::DEF_NOT_SOLID != 0 || !doodad::overlaps(query, &def.bounds) {
@@ -389,6 +397,12 @@ impl FacetMap {
             }
         }
         out
+    }
+
+    /// How often [`Self::decal_lifts`] ran on this thread.
+    #[cfg(test)]
+    pub(crate) fn decal_lift_walks() -> usize {
+        DECAL_LIFT_WALKS.get()
     }
 
     /// Marks every doodad linked into a building as not read yet (def flag `0x80` clear), its own
