@@ -2969,8 +2969,15 @@ pub(super) fn route_cast_visuals(
                 let hold = held_spell(&pending, ev.entity);
                 if let Some(prior) = precasts_on.remove(&ev.entity).or(hold) {
                     if hold == Some(prior) {
-                        commands.entity(ev.entity).try_remove::<CastHold>();
-                        pending.insert(ev.entity, None);
+                        let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                        end_cast_hold(
+                            &mut commands,
+                            &mut pending,
+                            ev.entity,
+                            store,
+                            spells,
+                            &visuals.0,
+                        );
                     }
                     out.sounds.write(SpellKitSound::EndPrecast {
                         entity: ev.entity,

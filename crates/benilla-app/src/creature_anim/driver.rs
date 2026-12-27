@@ -794,7 +794,8 @@ pub(super) fn drive_animations(
         });
         if let Some((_, id)) = kept.max_by_key(|k| k.0) {
             par_commands.command_scope(|mut c| {
-                c.entity(unit).try_insert(super::LoadAnim(id));
+                let at = crate::net::MoveEventCue::stamp();
+                c.entity(unit).try_insert(super::LoadAnim(id, at));
             });
         }
     }
@@ -1515,15 +1516,17 @@ fn drive_unit(
     if let Some(l) = load_anim {
         commands.entity(entity).try_remove::<super::LoadAnim>();
         drv.load_anim = Some(l.0);
-    } else if let Some(l) = found.landed.filter(|l| first && l.loud && !exiting) {
-        // A landing on a model still loading is kept for its first pick (`0x73d387`, `0x7395a6`).
-        if model_asked.is_some_and(|asked| l.stamp > asked.0) {
+    }
+    if let Some(l) = found.landed.filter(|l| first && l.loud && !exiting) {
+        // A landing on a model still loading is kept for its first pick (`0x73d387`), over an anim
+        // asked for before it: each ask takes the one slot (`0x7395a6`).
+        if model_asked.is_some_and(|asked| l.stamp > load_anim.map_or(asked.0, |a| a.1)) {
             let landing = MovementState {
                 flags: l.flags,
                 base_speed: Some(l.speed),
                 ..mv
             };
-            drv.load_anim = select::jump_land_pick(&landing, walk);
+            drv.load_anim = select::jump_land_pick(&landing, walk).or(drv.load_anim);
         }
     }
     drv.arm.armed = false;
@@ -1762,12 +1765,12 @@ fn drive_unit(
             drv.deferred = None; // a normal arm clears the cache
             drv.load_anim = None; // `0x738640`
 
-            // Only a witnessed death runs on. The pose a clip's end arms (DeathEndHold, Dead,
-            // Drowned) goes past the arm that writes the fall bit (`0x73ba36`-`0x73ba3c`).
+            // The clip's end asks only whether the unit is dead (`0x73b9a4`), so a corpse first seen
+            // falling runs on too. The pose a clip's end arms (DeathEndHold, Dead, Drowned) goes past the arm that writes the fall bit (`0x73ba36`-`0x73ba3c`).
             let held = drv
                 .death
                 .filter(|_| follows && matches!(behavior, 6 | 132 | 472));
-            drv.death = (store_dead && (restart || !first)).then(|| DeathRun {
+            drv.death = store_dead.then(|| DeathRun {
                 falls: held.map_or_else(
                     || select::arms_death_fall(behavior, tier, word),
                     |run| run.falls,

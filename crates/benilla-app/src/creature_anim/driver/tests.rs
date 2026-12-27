@@ -7514,9 +7514,10 @@ fn drown_ends_in_drowned() {
     assert_eq!(seen, [(131, 131), (132, 132)]);
 }
 
-/// A unit that comes into view dead settles on Death and runs nothing on.
+/// A flyer that comes into view dead and falling takes DeathStart (`0x724194`), whose end asks only
+/// whether it is dead (`0x73b9a4`): it loops its fall and hits the ground as a witnessed one does.
 #[test]
-fn a_streamed_in_corpse_plays_no_death_run() {
+fn a_corpse_streamed_in_falling_runs_its_death_on() {
     let mut app = app();
     let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
     app.world_mut()
@@ -7528,7 +7529,7 @@ fn a_streamed_in_corpse_plays_no_death_run() {
     watch_death(&mut app, unit, &ids, &mut seen);
     set_flags(&mut app, unit, MoveFlags::empty());
     watch_death(&mut app, unit, &ids, &mut seen);
-    assert_eq!(seen, [(1, 1)]);
+    assert_eq!(seen, [(466, 469), (467, 470), (468, 471), (472, 471)]);
 }
 
 /// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's

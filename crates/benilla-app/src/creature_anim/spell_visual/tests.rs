@@ -3856,6 +3856,9 @@ fn a_running_channel_cast_again_keeps_its_hold() {
         vec![vec![start], vec![go]],
         vec![vec![fail, start, go]],
         vec![vec![fail]],
+        // Replaced by another start (`0x8051a9`), whose own precast holds nothing.
+        vec![vec![CastEventKind::Replaced]],
+        vec![vec![start], vec![CastEventKind::Replaced]],
     ];
     for (me, frames) in [true, false]
         .into_iter()

@@ -1429,6 +1429,49 @@ fn a_landing_on_a_loading_model_plays_at_its_load() {
     }
 }
 
+/// An anim and a landing asked of one loading model share its one slot, the later ask taking it
+/// (`0x7395a6`).
+#[test]
+fn the_last_ask_of_a_loading_model_plays_at_its_load() {
+    const WAVE: u16 = 67;
+    let none = MoveFlags::empty();
+    for (wave_last, want) in [(false, 39), (true, WAVE)] {
+        let (mut app, host, anim) = fighter(BODIES[0]);
+        jumps(&mut app, host, none);
+        let mut e = app.world_mut().entity_mut(anim);
+        let mut model = e.get_mut::<ModelAnimations>().unwrap();
+        model.clips.push(clip(WAVE, 20, false));
+        e.insert(crate::creature_anim::ModelAsked::now()).remove::<(
+            AnimDriver,
+            AnimationPlayer,
+            AnimationTransitions,
+        )>();
+        for wave in [!wave_last, wave_last] {
+            if wave {
+                app.world_mut().write_message(EmoteAnim {
+                    entity: anim,
+                    anim_id: WAVE,
+                    seq: 1,
+                    via_player: false,
+                    play: Default::default(),
+                });
+            } else {
+                moves(&mut app, host, none, 7.0);
+                airs(&mut app, host, 0.0, None, Some(AirState::default()));
+                tells(&mut app, host, found_landing(none, 7.0, true, false));
+            }
+            app.update();
+        }
+        app.world_mut().entity_mut(anim).insert((
+            AnimDriver::default(),
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+        ));
+        app.update();
+        assert_eq!(gait_of(&app, anim), Some(want), "wave last: {wave_last}");
+    }
+}
+
 /// Whatever the last pass saw, a landing told loud plays its anim (`0x73d324`, `0x73d329`), a jump
 /// begun and landed inside one update too, and one told quiet plays none.
 #[test]

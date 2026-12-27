@@ -1686,7 +1686,7 @@ pub(crate) struct AnimDriver {
     load_anim: Option<u16>,
     /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
     rides: crate::vehicle::VehicleSeatLoop,
-    /// A witnessed death's plays, which a finished clip or a landing moves on.
+    /// A death's plays, which a finished clip or a landing moves on.
     death: Option<DeathRun>,
 }
 
@@ -1700,9 +1700,9 @@ struct Repick {
 }
 
 /// The last anim asked of a unit while its model loaded (`[unit+0xb8c]`, `0x738637`), for the base
-/// pick of the model's first pass.
+/// pick of the model's first pass, and the [`crate::net::MoveEventCue::stamp`] it was asked at.
 #[derive(Component, Clone, Copy, Debug)]
-struct LoadAnim(u16);
+struct LoadAnim(u16, u64);
 
 /// The [`crate::net::MoveEventCue::stamp`] a unit's model was asked for at, 0 for the one it came
 /// with: a loud landing after it is kept for the model's load (`0x7395a6`), one before it is not played.
@@ -1724,7 +1724,7 @@ pub(crate) struct LoadSeat {
     rides: crate::vehicle::VehicleSeatLoop,
 }
 
-/// What a witnessed death's next play reads.
+/// What a death's next play reads.
 #[derive(Clone, Copy)]
 struct DeathRun {
     /// `[unit+0xa38] & 0x4000000`: the fall loop follows, and a landing plays the impact.
