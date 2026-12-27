@@ -46,9 +46,9 @@ pub enum Reaction {
 }
 
 impl FactionTemplate {
-    /// `self`'s reaction toward `other`, branch for branch. Hostility is only ever `self`'s, so
-    /// colour by the unit's reaction toward the player, as the nameplate resolver does: a player
-    /// template is enemy-masked against the whole Monster group.
+    /// `self`'s reaction toward `other` (`0x715440`), branch for branch. Hostility is only ever
+    /// `self`'s, so colour by the unit's reaction toward the player, as the nameplate resolver
+    /// does: a player template is enemy-masked against the whole Monster group.
     pub fn reaction_toward(&self, other: &FactionTemplate) -> Reaction {
         if self.enemy_group_mask & other.group_mask != 0 {
             return Reaction::Hostile;

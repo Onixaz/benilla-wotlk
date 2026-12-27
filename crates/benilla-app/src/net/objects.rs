@@ -951,7 +951,7 @@ fn on_object_move(In(ev): In<SessionEvent>, mut sc: Scene) {
 }
 
 /// An observed mover skipped time: only its relay chain moves, as the reference's handler does
-/// (`[mover+0xac] += lag`); an unknown guid is dropped, as there.
+/// (`0x71cab0`, `[mover+0xac] += lag`); an unknown guid is dropped, as there.
 fn on_move_time_skipped(In(ev): In<SessionEvent>, mut sc: Scene) {
     if let SessionEvent::MoveTimeSkipped { guid, lag_ms } = ev {
         if let Some(mut m) = sc

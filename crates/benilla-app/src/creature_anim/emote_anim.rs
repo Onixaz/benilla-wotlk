@@ -80,7 +80,7 @@ fn player_eligible(anim_id: u32, channeling: bool, casting: bool, in_combat: boo
 }
 
 /// The whole gate for one unit, as both producers call it; `engaged` stands for the client's
-/// auto-attack target `[unit+0xc48]`.
+/// auto-attack target `[unit+0xa20]`.
 pub(super) fn play_eligible(
     store: Option<&ObjectStore>,
     movement: Option<&MovementState>,
@@ -116,7 +116,7 @@ pub(crate) struct LocalPlay {
     pub(crate) channeling: bool,
     /// A cast's precast anim holds (`[+0xa38] & 0x400`), [`CastHold`].
     pub(crate) casting: bool,
-    /// The auto-attack target `[+0xc48]` alone, not the combat flag bit.
+    /// The auto-attack target `[+0xa20]` alone, not the combat flag bit.
     pub(crate) engaged: bool,
 }
 
@@ -239,7 +239,7 @@ mod tests {
         );
     }
 
-    /// The attack-target half of the in-combat test (`[+0xc48]`, from ATTACKSTART to ATTACKSTOP)
+    /// The attack-target half of the in-combat test (`[+0xa20]`, from ATTACKSTART to ATTACKSTOP)
     /// refuses on its own: on vmangos the flag half never fires for a fighting player or creature.
     #[test]
     fn an_engaged_unit_refuses_the_play_without_the_flag_bit() {

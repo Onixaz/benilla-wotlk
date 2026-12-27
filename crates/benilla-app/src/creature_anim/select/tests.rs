@@ -171,7 +171,8 @@ fn swimming_back_forward_strafe_and_idle() {
         flags: move_flags::SWIMMING | move_flags::FORWARD | move_flags::LEFT,
         ..Default::default()
     };
-    assert_eq!(gait_candidates(&turn_moving, 2.5, None, None), &[41, 0]);
+    // The swim leg reads no turn bit (`0x7170a3`).
+    assert_eq!(gait_candidates(&turn_moving, 2.5, None, None), &[42, 41, 0]);
     let turn = MovementState {
         flags: move_flags::SWIMMING | move_flags::LEFT,
         ..Default::default()
@@ -289,6 +290,8 @@ fn turn_in_place_shuffles_but_moving_turn_runs() {
         ..Default::default()
     };
     assert_eq!(gait_candidates(&right, 2.5, None, None), &[12, 0]);
+    // An attacker holds its Ready idle through the turn (`0x7245f7` ahead of `0x72460b`).
+    assert_eq!(gait_candidates(&right, 2.5, Some(26), None), &[26, 25, 0]);
     // Turning while moving plays the gait.
     let move_turn = MovementState {
         speed: 3.0,
@@ -330,12 +333,25 @@ fn swing_ids_by_weapon_class() {
 #[test]
 fn ready_ids_bucket_differently_from_swings() {
     // Fist and dagger ready as 1H, though they swing 16 and 85.
-    assert_eq!(ready_anim(Some((2, 0xd))), 26);
-    assert_eq!(ready_anim(Some((2, 0xf))), 26);
-    assert_eq!(ready_anim(Some((2, 8))), 27); // 2H sword
-    assert_eq!(ready_anim(Some((2, 6))), 28); // polearm
-    assert_eq!(ready_anim(Some((2, 2))), 25); // bow
-    assert_eq!(ready_anim(None), 25);
+    assert_eq!(ready_anim(Some((2, 0xd)), None), 26);
+    assert_eq!(ready_anim(Some((2, 0xf)), None), 26);
+    assert_eq!(ready_anim(Some((2, 0x14)), None), 26); // fishing pole
+    assert_eq!(ready_anim(Some((2, 8)), None), 27); // 2H sword
+    assert_eq!(ready_anim(Some((2, 6)), None), 28); // polearm
+    assert_eq!(ready_anim(Some((2, 2)), None), 25); // bow
+    assert_eq!(ready_anim(None, None), 25);
+}
+
+/// `0x714dd0`: a mainhand that is no weapon leaves the pick to the offhand, and anything in the
+/// offhand readies a two-hander as 1H.
+#[test]
+fn the_offhand_takes_part_in_the_ready_pick() {
+    let (sword, two_hander, shield) = ((2, 7), (2, 8), (4, 6));
+    assert_eq!(ready_anim(None, Some(sword)), 26);
+    assert_eq!(ready_anim(Some((15, 0)), Some(sword)), 26);
+    assert_eq!(ready_anim(None, Some(shield)), 25);
+    assert_eq!(ready_anim(Some(two_hander), Some(two_hander)), 26);
+    assert_eq!(ready_anim(Some(two_hander), Some(shield)), 26);
 }
 
 #[test]
@@ -406,6 +422,9 @@ fn reconcile_ranged_exemption_and_remote_pull_through() {
     );
     // …and being engaged draws no melee weapon while ranged-drawn.
     assert_eq!(reconcile_sheath(2, 0, 0, true, true, 2, false), None);
+    // A remote unit keeps its ranged weapon out whatever the server byte says (`0x73825c`).
+    assert_eq!(reconcile_sheath(2, 0, 0, false, false, 0, false), None);
+    assert_eq!(reconcile_sheath(2, 46, 0x20, true, false, 1, false), None);
     // A remote unit with no force takes the server byte (a swim ends, it redraws)…
     assert_eq!(reconcile_sheath(0, 0, 0, false, false, 1, false), Some(1));
     // …but the local player's committed state is never server-reconciled.
@@ -489,7 +508,7 @@ fn ranged_load_idle_selects_by_weapon_and_ranks_below_ready() {
 }
 
 /// The reference's ranged-idle resolver claims the drawn ranged idle ([`ranged_idle_gate`]) on the
-/// ranged sheath (`cmp [+0xd40],2`) and the local auto-repeat bit `0x200` (`test ah,0x2`) alone.
+/// ranged sheath (`cmp [+0xb5c],2`) and the local auto-repeat bit `0x200` (`test ah,0x2`) alone.
 /// The any-caster hold `0x400` is tested only by the completion dispatcher's Hold sustain: one
 /// Serpent Sting sets it and no volley end clears it, so admitting it would leave a shooter aiming.
 #[test]
@@ -1099,6 +1118,11 @@ fn base_arm_head_force_is_the_combat_carveout() {
         arm_forces_head(false, false, 53),
         "outgoing SpellCastDirected"
     );
+    // The rest of the client's sets (`0x71dc70`, `0x71dd30`): a precast, the general casts, a
+    // dodge, a special attack, an offhand swing and a kick.
+    for id in [2, 32, 33, 51, 52, 30, 57, 87, 95] {
+        assert!(arm_forces_head(false, false, id), "outgoing {id}");
+    }
 }
 
 #[test]
@@ -1115,21 +1139,39 @@ fn wound_route_full_body_on_ready_stance_or_stationary_standwound() {
     use move_flags::*;
     // Any id over a ready stance (25-29), whatever the move flags: the client tests bone 0's
     // armed record alone.
-    assert!(wound_full_body(9, 26, MoveFlags::empty(), false));
-    assert!(wound_full_body(10, 29, FORWARD, false));
-    // StandWound stationary: the client's mask has no turn bits, so turning in place still routes
-    // full-body.
-    assert!(wound_full_body(8, 0, MoveFlags::empty(), false));
-    assert!(wound_full_body(8, 0, LEFT, false));
-    assert!(!wound_full_body(8, 0, FORWARD, false));
-    assert!(!wound_full_body(8, 0, FALLING, false));
-    assert!(!wound_full_body(8, 0, SWIMMING, false));
-    // Masked otherwise: mid-swing (the base is the swing), moving, or over a non-ready base.
-    assert!(!wound_full_body(9, 17, MoveFlags::empty(), false));
-    assert!(!wound_full_body(9, 5, FORWARD, false));
-    assert!(!wound_full_body(9, 0, MoveFlags::empty(), false));
-    // Mounted masks StandWound (the `[unit+0xdc] == 0` clause): a flinch never replaces the seat.
-    assert!(!wound_full_body(8, 0, MoveFlags::empty(), true));
+    assert!(wound_full_body(9, 26, false));
+    assert!(wound_full_body(10, 29, false));
+    // Stand on bone 0 takes any wound whole too (`0x7366d6`).
+    assert!(wound_full_body(9, 0, false));
+    assert!(wound_full_body(10, 0, false));
+    // Masked otherwise: mid-swing (the base is the swing), or over a gait.
+    assert!(!wound_full_body(9, 17, true));
+    assert!(!wound_full_body(9, 5, false));
+    // StandWound asks the unit's stance over any other base.
+    assert!(wound_full_body(8, 41, true));
+    assert!(!wound_full_body(8, 41, false));
+    let stands = |flags, stand_state, mounted| {
+        let state = MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        };
+        wound_stands(&state, mounted)
+    };
+    // The client's mask has no turn bits, so turning in place still routes full-body.
+    assert!(stands(MoveFlags::empty(), 0, false));
+    assert!(stands(LEFT, 0, false));
+    for flag in [
+        FORWARD, FALLING, SWIMMING, FLYING, ASCENDING, DESCENDING, HOVER,
+    ] {
+        assert!(!stands(flag, 0, false), "{flag:?}");
+    }
+    // Sitting on the ground or in a chair; sleeping and kneeling are not that test's.
+    for (stand_state, want) in [(1, false), (3, true), (4, false), (6, false), (8, true)] {
+        assert_eq!(stands(MoveFlags::empty(), stand_state, false), want);
+    }
+    // Mounted masks StandWound (`0x73673f`): a flinch never replaces the seat.
+    assert!(!stands(MoveFlags::empty(), 0, true));
 }
 
 #[test]
@@ -1147,21 +1189,32 @@ fn wound_weight_decays_smoothstep_to_zero() {
 
 #[test]
 fn defense_anim_matches_the_byte_lut() {
-    // The LUT: dagger parries 1H (unlike its swing), fist unarmed (unlike its Ready), ranged or
-    // none bails; dodge, deflect and block are fixed.
-    assert_eq!(defense_anim(2, None), Some(30)); // dodge needs no weapon
-    assert_eq!(defense_anim(8, Some((2, 7))), Some(30)); // deflect → Dodge too
-    assert_eq!(defense_anim(5, None), Some(24)); // block → ShieldBlock
-    assert_eq!(defense_anim(3, Some((2, 7))), Some(21)); // sword 1H
-    assert_eq!(defense_anim(3, Some((2, 0xf))), Some(21)); // dagger → Parry1H
-    assert_eq!(defense_anim(3, Some((2, 8))), Some(22)); // sword 2H
-    assert_eq!(defense_anim(3, Some((2, 0xa))), Some(23)); // staff → Parry2HL
-    assert_eq!(defense_anim(3, Some((2, 0xd))), Some(20)); // fist → ParryUnarmed
-    assert_eq!(defense_anim(3, Some((2, 2))), None); // bow: the client bails
-    assert_eq!(defense_anim(3, Some((15, 0))), None); // non-weapon mainhand: bail
-    assert_eq!(defense_anim(3, None), None); // empty hand: bail
-    assert_eq!(defense_anim(1, Some((2, 7))), None); // a landed hit defends nothing
-    assert_eq!(defense_anim(0, Some((2, 7))), None); // a miss defends nothing
+    // The LUT: dagger parries 1H (unlike its swing), fist unarmed (unlike its Ready), ranged
+    // bails; dodge, deflect and block are fixed.
+    let drawn = |state, main| defense_anim(state, main, None, true);
+    assert_eq!(drawn(2, None), Some(30)); // dodge needs no weapon
+    assert_eq!(drawn(8, Some((2, 7))), Some(30)); // deflect → Dodge too
+    assert_eq!(drawn(5, None), Some(24)); // block → ShieldBlock
+    assert_eq!(drawn(3, Some((2, 7))), Some(21)); // sword 1H
+    assert_eq!(drawn(3, Some((2, 0xf))), Some(21)); // dagger → Parry1H
+    assert_eq!(drawn(3, Some((2, 0x14))), Some(21)); // fishing pole
+    assert_eq!(drawn(3, Some((2, 8))), Some(22)); // sword 2H
+    assert_eq!(drawn(3, Some((2, 0xa))), Some(23)); // staff → Parry2HL
+    assert_eq!(drawn(3, Some((2, 0xd))), Some(20)); // fist → ParryUnarmed
+    assert_eq!(drawn(3, Some((2, 2))), None); // bow: the client bails
+    assert_eq!(drawn(1, Some((2, 7))), None); // a landed hit defends nothing
+    assert_eq!(drawn(0, Some((2, 7))), None); // a miss defends nothing
+
+    // No weapon in the main hand, or a stowed one, parries unarmed (`0x73b106`).
+    assert_eq!(drawn(3, Some((15, 0))), Some(20));
+    assert_eq!(drawn(3, None), Some(20));
+    assert_eq!(defense_anim(3, Some((2, 8)), None, false), Some(20));
+    // Anything in the off hand turns a two-hander's parry into Parry1H (`0x73b0c3`).
+    assert_eq!(defense_anim(3, Some((2, 8)), Some((2, 8)), true), Some(21));
+    assert_eq!(
+        defense_anim(3, Some((2, 0xa)), Some((4, 0)), true),
+        Some(23)
+    );
 }
 
 #[test]
@@ -1578,17 +1631,29 @@ fn the_prowl_idle_is_the_lowest_priority_stand() {
     );
 }
 
-/// The creep is not in the rate-scaled set, so it plays at 1× at any speed.
+/// The creep scales with the speed as a walk does (`0x714e80`); the crouch holds 1×.
 #[test]
-fn the_prowl_creep_is_not_rate_scaled() {
-    assert_eq!(playback_rate(&clip(STEALTH_WALK, 2.5), 7.0, 1.0), 1.0);
-    assert_ne!(playback_rate(&clip(4, 2.5), 7.0, 1.0), 1.0);
+fn the_prowl_creep_is_rate_scaled() {
+    let rate = |id| playback_rate(&clip(id, 2.5), 7.0, 1.0);
+    assert_eq!(rate(STEALTH_WALK), rate(4));
+    assert_ne!(rate(STEALTH_WALK), 1.0);
+    assert_eq!(rate(STEALTH_STAND), 1.0);
 }
 
 /// `0x71e340`'s last legs: a body with gravity off or `MOVEFLAG_HOVER` idles in Hover (193); on a
 /// flying spline only the hover bit counts, and the swim idle and the prowl idle outrank it.
 #[test]
 fn a_hovering_body_idles_in_hover() {
+    // Engaged, the weapon's stance keeps its clip and ReadyUnarmed becomes Hover (`0x71df30`).
+    let engaged = |ready| {
+        let body = MovementState {
+            flags: move_flags::HOVER,
+            ..Default::default()
+        };
+        gait_candidates(&body, 2.5, Some(ready), None)
+    };
+    assert_eq!(engaged(25), [HOVER, STAND]);
+    assert_eq!(engaged(26), [26, HOVER, STAND]);
     let st = |flags, flying, stealthed| MovementState {
         flags,
         flying,

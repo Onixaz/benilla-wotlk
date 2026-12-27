@@ -45,10 +45,10 @@ pub(super) const STEALTH_STAND: u16 = 120;
 /// replaces it (`0x724820`), and benilla pins it in the gait slot while the locomotion plays on the mount.
 pub(crate) const MOUNT: u16 = 91;
 
-/// Loot (50), the kneel while a loot window is open: the loot leg, after locomotion and ahead of
-/// the cast pin and the Ready idle, declining when mounted or without the `[+0xd58] & 0x40` enable.
-/// It needs a session (the loot latch; remote, [`UNIT_FLAG_LOOTING`]) and a kneelable target (the
-/// target's kind; remote, [`UNIT_FLAG_LOOT_SUPPRESS`] clear).
+/// Loot (50), the kneel while a loot window is open: the loot leg (`0x724280`), after locomotion
+/// and ahead of the cast pin and the Ready idle, declining when mounted or without the `[+0xa38] &
+/// 0x40` enable. It needs a session (the loot latch; remote, [`UNIT_FLAG_LOOTING`]) and a kneelable
+/// target (the target's kind; remote, [`UNIT_FLAG_LOOT_SUPPRESS`] clear).
 pub(super) const LOOT: u16 = 50;
 
 /// `UNIT_FLAG_LOOTING` (`0x400`), a remote unit's loot-kneel predicate. vmangos sets it for corpse
@@ -196,9 +196,8 @@ pub(crate) mod move_flags {
     }
 }
 
-/// The rate (/s) the strafing yaw eases at: the reference closes a quarter of the gap per frame,
-/// 17.3/s at 60 fps. Deviation: a time-based rate, because the reference's per-frame step changes
-/// with the frame rate.
+/// The rate (/s) the strafing yaw eases at. Not built: 12340's own turn, damped at rate 20
+/// (`0x719660`) and blended out as the strafe ends (`0x73de0f`).
 const STRAFE_BLEND_RATE: f32 = 17.26;
 
 /// Ease the rendered yaw toward `aim + offset` through the aim-relative offset, which swings round
@@ -413,10 +412,10 @@ impl Special {
     }
 }
 
-/// The landing one-shot from the flags at touchdown: JumpEnd 39 stopped, none swimming,
-/// backpedaling or walking, else JumpLandRun 187. A rooted arc end is no landing: a root stops the
-/// fall in mid-air and the reference sends no land packet (gating opcode `0xc9`), the packet this
-/// dispatcher runs on.
+/// The landing one-shot from the flags at touchdown, the landing set of `0x71d2a0`: JumpEnd 39
+/// stopped, none swimming, backpedaling or walking, else JumpLandRun 187. A rooted arc end is no
+/// landing: a root stops the fall in mid-air and the reference sends no land packet (gating opcode
+/// `0xc9`), the packet this dispatcher runs on.
 pub(super) fn jump_land_pick(flags: MoveFlags) -> Option<u16> {
     use move_flags::*;
     if flags.intersects(SWIMMING | ROOT) {
@@ -543,8 +542,8 @@ fn hovering(state: &MovementState) -> bool {
 }
 
 /// The resolvers ahead of the state-emote resolver, `None` where none claims the base. The
-/// locomotion resolver runs on `[unit+0x7cc] & 0xf` alone, so a stationary swimmer is not its: it falls
-/// through the standing resolvers to the swim idle in [`idle_fallback`].
+/// locomotion resolver (`0x717050`) runs on `[unit+0x7cc] & 0xf` alone, so a stationary swimmer is
+/// not its: it falls through the standing resolvers to the swim idle in [`idle_fallback`].
 fn claimed_candidates(
     state: &MovementState,
     walk_speed: f32,
@@ -556,11 +555,10 @@ fn claimed_candidates(
     // A flyer is a swimmer to every arm here (`0x717050`); a flying mount's flight cycles sit in
     // the swim slots.
     let swimming = f.intersects(SWIMMING | FLYING);
-    // Swimming locomotion: turn, then strafe, then backward, then forward.
+    // Swimming locomotion: strafe, then backward, then forward, with no test of the turn bits
+    // (`0x7170a3`-`0x7170e4`).
     if swimming && f.intersects(ANY_MOVE) {
-        return Some(if f.intersects(LEFT | RIGHT) {
-            &[41, 0]
-        } else if f.intersects(STRAFE_LEFT) {
+        return Some(if f.intersects(STRAFE_LEFT) {
             &[43, 42, 41, 0]
         } else if f.intersects(STRAFE_RIGHT) {
             &[44, 42, 41, 0]
@@ -594,23 +592,30 @@ fn claimed_candidates(
             &[4, 0]
         });
     }
-    // Turning in place: the shuffle (11 left, 12 right); the fidget gate refuses a swimmer.
-    if !swimming && f.intersects(LEFT) {
-        return Some(&[SHUFFLE_LEFT, STAND]);
-    }
-    if !swimming && f.intersects(RIGHT) {
-        return Some(&[SHUFFLE_RIGHT, STAND]);
-    }
     // Standing and engaged: the Ready idle, gated on engagement, not the sheath; a swimmer's is the
-    // swim idle.
+    // swim idle (`0x71e0d0`). A hovering body whose pick lands on ReadyUnarmed (25) hovers instead
+    // (`0x738cc7` -> `0x71df30`). It outranks the shuffle (`0x7245f7` ahead of `0x72460b`).
     if let Some(r) = ready {
+        let hovers = hovering(state);
         return Some(match r {
             _ if swimming => &[41, 0],
+            26 if hovers => &[26, self::HOVER, STAND],
+            27 if hovers => &[27, self::HOVER, STAND],
+            28 if hovers => &[28, self::HOVER, STAND],
+            _ if hovers => &[self::HOVER, STAND],
             26 => &[26, 25, 0],
             27 => &[27, 25, 0],
             28 => &[28, 25, 0],
             _ => &[25, 0],
         });
+    }
+    // Turning in place: the shuffle, 11 left and 12 right (`0x71e180`); its gate refuses a swimmer
+    // (`0x71de90`).
+    if !swimming && f.intersects(LEFT) {
+        return Some(&[SHUFFLE_LEFT, STAND]);
+    }
+    if !swimming && f.intersects(RIGHT) {
+        return Some(&[SHUFFLE_RIGHT, STAND]);
     }
     // Auto-repeat in the ranged stance, ahead of the chair loops.
     if let Some(l) = ranged_load {
@@ -636,7 +641,7 @@ fn claimed_candidates(
     }
 }
 
-/// The local auto-repeat standing idle by the ranged item's subclass.
+/// The local auto-repeat standing idle by the ranged item's subclass (`0x714f90`).
 pub(super) fn ranged_load_anim(ranged: Option<(u8, u8)>) -> u16 {
     match ranged {
         Some((2, 2)) => 105,           // Bow → LoadBow
@@ -652,8 +657,9 @@ pub(super) fn is_ranged_load(id: u16) -> bool {
     matches!(id, 105 | 106 | 112)
 }
 
-/// The Hold a finished ranged Load becomes, unconditionally; the `[+0xd24]` and `[+0xd58] & 0x600`
-/// test is the Hold's own re-arm (slot 13). The Hold alone in the cycle is authored as a loop.
+/// The Hold a finished ranged Load becomes, unconditionally; the `[+0xa38] & 0x400` test
+/// (`0x73b85d`, `0x73b89e`) is the Hold's own re-arm. The Hold alone in the cycle is authored as a
+/// loop.
 pub(super) fn ranged_hold_anim(load: u16) -> u16 {
     match load {
         105 => 109,       // LoadBow → HoldBow
@@ -664,28 +670,35 @@ pub(super) fn ranged_hold_anim(load: u16) -> u16 {
 }
 
 /// Whether the drawn ranged idle owns the standing pose: the reference's ranged-idle resolver
-/// claims on sheath CUR == 2 and the auto-repeat bit `[+0xd58] & 0x200` alone, a bit only the local
-/// cast-send sets. `0x400` ([`super::RangedHold`]) is not tested here, only by the completion
-/// dispatcher's Hold sustain.
+/// claims on sheath CUR == 2 and the auto-repeat bit `[+0xa38] & 0x200` (`0x7244c2`) alone, a bit
+/// only the local cast-send sets. `0x400` ([`super::RangedHold`]) is not tested here, only by the
+/// completion dispatcher's Hold sustain.
 pub(super) fn ranged_idle_gate(auto_repeat: bool, sheath_cur: Option<u8>) -> bool {
     sheath_cur == Some(2) && auto_repeat
 }
 
-/// The victim's defense reaction (`$CPP`); a parry picks by the mainhand through the LUT and bails
-/// with no clip for anything else.
-pub(super) fn defense_anim(victim_state: u32, main: Option<(u8, u8)>) -> Option<u16> {
+/// The victim's defense reaction (`$CPP`). A parry (`0x73b050`) picks by the mainhand weapon
+/// through the table at `0x73b128`: ParryUnarmed with none in hand or the unit's sheath byte at 0,
+/// a two-hander's Parry1H beside anything in the off hand, and no clip for a ranged subclass.
+pub(super) fn defense_anim(
+    victim_state: u32,
+    main: Option<(u8, u8)>,
+    off: Option<(u8, u8)>,
+    drawn: bool,
+) -> Option<u16> {
     match victim_state {
         2 | 8 => Some(30), // DODGE / DEFLECTS → Dodge
         5 => Some(24),     // BLOCKS → ShieldBlock
         3 => match main {
-            Some((2, sub)) => match sub {
-                0 | 4 | 7 | 0xb | 0xe | 0xf => Some(21), // 1H family + misc + dagger
-                1 | 5 | 8 | 0xc => Some(22),             // 2H family
-                6 | 0xa | 0x11 => Some(23),              // polearm / staff / spear
-                0xd => Some(20),                         // fist → ParryUnarmed
-                _ => None,                               // ranged/obsolete/oddball: bail
+            Some((2, sub)) if drawn => match sub {
+                0 | 4 | 7 | 0xb | 0xe | 0xf | 0x14 => Some(21), // 1H, misc, dagger, fishing pole
+                1 | 5 | 8 | 0xc if off.is_some() => Some(21),
+                1 | 5 | 8 | 0xc => Some(22), // 2H family
+                6 | 0xa | 0x11 => Some(23),  // polearm / staff / spear
+                0xd => Some(20),             // fist → ParryUnarmed
+                _ => None,
             },
-            _ => None, // empty or non-weapon mainhand: bail
+            _ => Some(20),
         },
         _ => None,
     }
@@ -722,17 +735,17 @@ pub(super) fn is_combat_anim(id: u16) -> bool {
     matches!(id, 10 | 16..=24 | 30 | 36 | 57..=59 | 85..=88 | 95 | 117 | 118 | 170..=179 | 212)
 }
 
-/// The client's CAST classifier; with [`is_combat_anim`] it is the transplant test: a locomotion
-/// request lifts such a bone-0 clip to the key bone, not replacing it.
+/// The client's CAST classifier (`0x71d380`); with [`is_combat_anim`] it is the transplant test: a
+/// locomotion request lifts such a bone-0 clip to the key bone, not replacing it.
 pub(super) fn is_cast_anim(id: u16) -> bool {
     matches!(id, 2 | 32 | 33 | 53 | 54)
 }
 
-/// The state-emote resolver's verdict: the row's `AnimID` for the unit's `UNIT_NPC_EMOTESTATE`,
-/// `None` when it passes over. A state with no row passes over, a row whose `AnimID` is 0 claims
-/// the base for Stand (stores `row+8` as it is), and the current interact NPC passes over a row
-/// whose `EmoteFlags` carry `EMOTE_FLAG_INTERACTION`, so a vendor stops hammering while his window
-/// is open.
+/// The state-emote resolver's verdict (`0x7171c0`): the row's `AnimID` for the unit's
+/// `UNIT_NPC_EMOTESTATE`, `None` when it passes over. A state with no row passes over, a row whose
+/// `AnimID` is 0 claims the base for Stand (stores `row+8` as it is), and the current interact NPC
+/// passes over a row whose `EmoteFlags` carry `EMOTE_FLAG_INTERACTION`, so a vendor stops hammering
+/// while his window is open.
 pub(super) fn state_emote_anim(
     state: u32,
     anim: Option<u32>,
@@ -794,7 +807,8 @@ pub(super) fn kept_weapon_flags(weapon_flags: u32, cur: u8, keeps: bool) -> u32 
 /// each a snap. `& 4` stows; mounted stows on every recompute and dismount restores nothing
 /// (inferred); `& 0x10` stows and `& 0x20` draws melee (`0x7382bf`, `0x7382c7`), bar the ranged
 /// exemptions while ranged-drawn; engaged draws melee unless ranged-drawn; else a remote unit takes
-/// the server's byte.
+/// the server's byte, unless ranged-drawn too: that leg ends without reading it (`0x73825c`,
+/// `0x738437`).
 pub(super) fn reconcile_sheath(
     cur: u8,
     anim: u16,
@@ -819,13 +833,13 @@ pub(super) fn reconcile_sheath(
                 return Some(1);
             }
         }
-    } else {
-        if weapon_flags & 0x10 != 0 {
-            return Some(0);
-        }
-        if engaged || weapon_flags & 0x20 != 0 {
-            return Some(1);
-        }
+        return None;
+    }
+    if weapon_flags & 0x10 != 0 {
+        return Some(0);
+    }
+    if engaged || weapon_flags & 0x20 != 0 {
+        return Some(1);
     }
     if !local && cur != server_byte {
         return Some(server_byte);
@@ -833,10 +847,14 @@ pub(super) fn reconcile_sheath(
     None
 }
 
-/// Whether a base arm's classifiers hold: an auto-attack target, a cast or channel held, or a
-/// combat, cast or ready clip leaving. The ids here approximate the client's four classifiers.
+/// Whether a base arm's classifiers hold (`0x737f00`-`0x737f4f`): an auto-attack target, a cast or
+/// channel held, or a cast or precast (`0x71dc70`), melee or ready (`0x71dd30`) clip leaving.
 pub(super) fn arm_forces_head(engaged: bool, casting: bool, outgoing: u16) -> bool {
-    engaged || casting || matches!(outgoing, 16..=19 | 25..=29 | 51..=54)
+    engaged
+        || casting
+        || is_cast_anim(outgoing)
+        || is_combat_anim(outgoing)
+        || matches!(outgoing, 25..=29 | 51 | 52)
 }
 
 /// Whether an arm of `id` takes the head variation: under the classifiers, a Stand or a
@@ -860,14 +878,23 @@ pub(super) fn wound_anim(hit_info: u32, engaged: bool) -> u16 {
     }
 }
 
-/// Whether the wound overlay takes the full body rather than the upper body: any id over a ready
-/// stance (25–29) on bone 0 (`base_anim` is the armed id, so mid-swing it masks), or StandWound (8)
-/// stationary and unmounted; the reference's transport-substate test is not modelled.
-pub(super) fn wound_full_body(id: u16, base_anim: u16, flags: MoveFlags, mounted: bool) -> bool {
-    matches!(base_anim, 25..=29)
-        || (id == 8
-            && !mounted
-            && !flags.intersects(move_flags::ANY_MOVE | move_flags::FALLING | move_flags::SWIMMING))
+/// Whether the wound overlay takes the full body rather than the upper body (`0x736640`): any id
+/// over Stand or a ready stance (25–29) on bone 0 (`0x7366c6`-`0x7366d8`; `base_anim` is the armed
+/// id, so mid-swing it masks), or StandWound (8) on a unit that [`wound_stands`].
+pub(super) fn wound_full_body(id: u16, base_anim: u16, stands: bool) -> bool {
+    matches!(base_anim, STAND | 25..=29) || (id == 8 && stands)
+}
+
+/// StandWound's own full-body test (`0x73673f`-`0x736784`): unmounted, none of the move, fall,
+/// swim, fly, ascend and descend bits (`0x2e0100f`), not hovering, and neither sitting nor in a
+/// chair (`0x716190`).
+pub(super) fn wound_stands(state: &MovementState, mounted: bool) -> bool {
+    !mounted
+        && !state
+            .flags
+            .intersects(move_flags::SPLIT_CAST_MOVE | move_flags::FALLING)
+        && !hovering(state)
+        && !matches!(state.stand_state, 1 | 4..=6)
 }
 
 /// The wound overlay's amplitude λ₀, `+0x108 = 0.75` on op4's `linkFlag = 0` path: the flinch peaks
@@ -890,22 +917,24 @@ pub(crate) fn blend_lambda(remaining_frac: f32) -> f32 {
     (3.0 - 2.0 * t) * t * t
 }
 
-/// The engaged idle, the reference's Ready pick; fist and dagger ready as 1H.
-pub(super) fn ready_anim(main: Option<(u8, u8)>) -> u16 {
-    match main {
+/// The engaged idle (`0x714dd0`) by the mainhand weapon, else the offhand one: fist, dagger and
+/// fishing pole ready as 1H, and so does a two-hander beside anything in the off hand (`0x714e20`).
+pub(super) fn ready_anim(main: Option<(u8, u8)>, off: Option<(u8, u8)>) -> u16 {
+    match main.filter(|w| w.0 == 2).or(off) {
         Some((2, sub)) => match sub {
-            0x0 | 0x4 | 0x7 | 0xb | 0xd | 0xe | 0xf => 26, // Ready1H (incl. fist + dagger)
-            0x1 | 0x5 | 0x8 | 0xc => 27,                   // Ready2H
-            0x6 | 0xa | 0x11 => 28,                        // Ready2HL
-            _ => 25,                                       // ReadyUnarmed: ranged/obsolete/unknown
+            0x0 | 0x4 | 0x7 | 0xb | 0xd | 0xe | 0xf | 0x14 => 26, // Ready1H
+            0x1 | 0x5 | 0x8 | 0xc if off.is_some() => 26,
+            0x1 | 0x5 | 0x8 | 0xc => 27, // Ready2H
+            0x6 | 0xa | 0x11 => 28,      // Ready2HL
+            _ => 25,                     // ReadyUnarmed: ranged/obsolete/unknown
         },
         _ => 25,
     }
 }
 
-/// The unit's Special: airborne, Fall once FALLING_FAR latches or from a knockback's launch, else
-/// Jump from a jump event (any other fall keeps its gait); still and sitting, sleeping or
-/// kneeling, a Pose.
+/// The unit's Special: airborne (`0x724200`), Fall once FALLING_FAR latches or from a knockback's
+/// launch, else Jump from a jump event (any other fall keeps its gait); still and sitting, sleeping
+/// or kneeling, a Pose.
 pub(super) fn current_special(mv: &MovementState) -> Option<Special> {
     if mv.flags.intersects(move_flags::FALLING) {
         match mv.fall {
@@ -930,8 +959,8 @@ pub(super) enum OneShotRoute {
     FullBody,
 }
 
-/// The BehaviorID a resolved id routes by (`AnimationData` `row+0x18`), so a tier variant routes as
-/// its base id; the id itself until `AnimationData.dbc` loads.
+/// The BehaviorID a resolved id routes by (`AnimationData` `row+0x18`, `0x7176b0`), so a tier
+/// variant routes as its base id; the id itself until `AnimationData.dbc` loads.
 pub(super) fn behavior_of(id: u16, catalog: Option<&benilla_formats::AnimDataCatalog>) -> u16 {
     catalog.and_then(|c| c.behavior(id)).unwrap_or(id)
 }
@@ -1155,8 +1184,11 @@ pub(super) fn route_oneshot(id: u16, behavior: u16, state: &SplitState) -> OneSh
     }
 }
 
-/// The ids whose rate the client scales by speed, also its LOCOMOTION set.
-const RATE_SCALED: &[u16] = &[4, 5, 11, 12, 13, 37, 38, 39, 42, 43, 44, 45, 135, 143, 187];
+/// The ids whose rate the client scales by speed, also its LOCOMOTION set (`0x714e80`); the
+/// stealth pair, StealthWalk (119) and StealthRun (223), scale with the rest.
+const RATE_SCALED: &[u16] = &[
+    4, 5, 11, 12, 13, 37, 38, 39, 42, 43, 44, 45, 119, 135, 143, 187, 223,
+];
 
 /// Whether a requested clip is locomotion to the transplant tests. Fall (40) and SwimIdle (41) are
 /// not: a FALLING_FAR latch mid-cast replaces the cast on bone 0.

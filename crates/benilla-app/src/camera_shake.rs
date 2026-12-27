@@ -33,7 +33,7 @@ use crate::creature_anim::{
 };
 use crate::entities::Creatures;
 use crate::footfall::Footfalls;
-use crate::net::{Embodied, NetEntity, Spline};
+use crate::net::{Embodied, NetEntity, ObjectStore, Spline};
 use crate::player::ViewSubject;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
@@ -211,6 +211,7 @@ fn fire_shakes(
     mut events: MessageReader<AnimSoundEvent>,
     time: Res<Time>,
     units: Query<(&NetEntity, &GlobalTransform)>,
+    stores: Query<&ObjectStore>,
     steps: Footfalls,
     creatures: Option<Res<Creatures>>,
     shakes: Option<Res<Shakes>>,
@@ -263,7 +264,11 @@ fn fire_shakes(
             continue;
         };
         if thud {
-            // The death thud: no gates, at the unit's own position, not a bone.
+            // The death thud (`0x7555e0`), at the unit's own position, not a bone: a unit with a
+            // pet number shakes nothing (`0x7555ec`).
+            if stores.get(root).is_ok_and(|s| s.0.unit_pet_number() != 0) {
+                continue;
+            }
             live.add(*row, transform.translation(), now);
             continue;
         }
@@ -595,7 +600,7 @@ mod tests {
     }
 
     /// A step shakes through the handler's gates and whatever `showfootprints` says; the death thud
-    /// has no gate.
+    /// through the pet number alone.
     #[test]
     fn a_step_shakes_through_the_handlers_gates_alone() {
         use bevy::ecs::message::Messages;
@@ -645,6 +650,13 @@ mod tests {
             )]));
         assert_eq!(shook(&mut world, *b"$FL0"), 0, "a gate of the handler");
         assert_eq!(shook(&mut world, *b"$DTH"), 1, "the thud");
+        world
+            .entity_mut(unit)
+            .insert(crate::footfall::tests::fields(&[(
+                benilla_protocol::field::FIELD_UNIT_PETNUMBER,
+                7,
+            )]));
+        assert_eq!(shook(&mut world, *b"$DTH"), 0, "a pet's thud");
     }
 
     #[test]

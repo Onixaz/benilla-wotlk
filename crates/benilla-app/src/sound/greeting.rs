@@ -10,7 +10,8 @@
 //! Left-clicking a unit ([`crate::target::select_on_click`], before the target is set) plays the
 //! cycling welcome ([`NpcGreetingRequest`]). A counter per NPC ([`GreetSeq`], reset when the
 //! greeted NPC changes) steps ([`greet_line`]): five hello takes, then the pissed kit's takes in
-//! order, then a wrap.
+//! order, then a wrap. An NPC that sleeps or stands hostile to us stays silent
+//! ([`select_silenced`]).
 //!
 //! ## The window hello and goodbye (right-click)
 //!
@@ -26,10 +27,11 @@
 
 use bevy::prelude::*;
 
-use benilla_formats::NpcGreetingCatalog;
+use benilla_formats::{NpcGreetingCatalog, Reaction};
 use benilla_protocol::EntityKind;
 
-use crate::net::{GuidIndex, NetEntity, ObjectStore, SelfPlayer};
+use crate::net::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
+use crate::target::{reaction_from_player, ring_reaction, ReactionInputs};
 use crate::ui_session::InteractCue;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
@@ -70,8 +72,8 @@ enum GreetLine {
     Pissed(usize),
 }
 
-/// [`HELLO_TAKES`] hello free-picks, then the pissed kit's takes in order, then a hello that resets
-/// the counter. Returns the line and the next counter.
+/// The next line (`0x746900`): [`HELLO_TAKES`] hello free-picks, then the pissed kit's takes in
+/// order, then a hello that resets the counter. Returns the line and the next counter.
 fn greet_line(seq: usize, pissed_variations: usize) -> (GreetLine, usize) {
     if seq < HELLO_TAKES {
         (GreetLine::Hello, seq + 1)
@@ -155,7 +157,22 @@ fn play_line(
     }
 }
 
-/// The select greeting.
+/// The select greeting's own gates (`0x72a680`), past the channel latch and the dead NPC: a
+/// sleeping NPC, no active mover, either of the two hostile to the other (`0x728c80`: a reaction
+/// under neutral, `[NPC's, mover's]`), and no player or a dead or ghost one.
+fn select_silenced(
+    npc: Option<&ObjectFields>,
+    reactions: Option<[u8; 2]>,
+    player: Option<&ObjectFields>,
+) -> bool {
+    const SLEEP: u8 = 3;
+    npc.is_some_and(|n| n.unit_stand_state() == SLEEP)
+        || reactions.is_none_or(|r| r.iter().any(|&r| r < Reaction::Neutral as u8))
+        || player.is_none_or(|p| p.is_dead_or_ghost())
+}
+
+/// The select greeting (`0x72a680`).
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn play_select_greetings(
     mut reqs: MessageReader<NpcGreetingRequest>,
     mut seq: Local<GreetSeq>,
@@ -166,6 +183,9 @@ fn play_select_greetings(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     cam: Query<&Transform, (With<WorldCamera>, Without<NetEntity>)>,
+    self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    mover: Query<&ObjectStore, With<ActiveMover>>,
+    reactions: ReactionInputs,
 ) {
     if reqs.is_empty() {
         return;
@@ -180,6 +200,19 @@ fn play_select_greetings(
         let Some((row, pos)) = resolve(req.npc, &units, &greetings) else {
             continue;
         };
+        let npc = units.get(req.npc).ok().and_then(|(_, _, s)| s);
+        let rungs = mover.single().ok().map(|mover| {
+            let factions = reactions.factions.as_deref();
+            let (reputations, party) = (&*reactions.reputations, reactions.party());
+            [
+                ring_reaction(factions, reputations, party, npc, Some(mover)),
+                reaction_from_player(factions, reputations, party, npc, Some(mover)),
+            ]
+        });
+        let player = self_q.single().ok().map(|s| &s.0);
+        if select_silenced(npc.map(|s| &s.0), rungs, player) {
+            continue;
+        }
         // A different NPC resets the sequence counter.
         if seq.tracked != Some(req.npc) {
             *seq = GreetSeq {
@@ -309,6 +342,32 @@ mod tests {
         assert_eq!(greet_line(8, 3), (GreetLine::Hello, 0));
         // An NPC with no pissed takes wraps straight after the five hellos.
         assert_eq!(greet_line(5, 0), (GreetLine::Hello, 0));
+    }
+
+    /// `0x72a680`: the NPC awake, the two not hostile either way, and the player alive.
+    #[test]
+    fn a_sleeping_or_hostile_npc_does_not_greet_a_select() {
+        use benilla_protocol::field::{
+            FIELD_UNIT_BYTES_1, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+        };
+        let unit = |health: u32, stand: u32| {
+            ObjectFields::from_pairs(&[
+                (FIELD_UNIT_HEALTH, health),
+                (FIELD_UNIT_MAXHEALTH, 100),
+                (FIELD_UNIT_BYTES_1, stand),
+            ])
+        };
+        let (up, asleep, sitting, dead) = (unit(100, 0), unit(100, 3), unit(100, 1), unit(0, 0));
+        let friendly = Some([4, 4]);
+        assert!(!select_silenced(Some(&up), friendly, Some(&up)));
+        assert!(!select_silenced(Some(&up), Some([3, 3]), Some(&up)));
+        assert!(!select_silenced(Some(&sitting), friendly, Some(&up)));
+        assert!(select_silenced(Some(&asleep), friendly, Some(&up)));
+        assert!(select_silenced(Some(&up), Some([1, 4]), Some(&up)));
+        assert!(select_silenced(Some(&up), Some([4, 1]), Some(&up)));
+        assert!(select_silenced(Some(&up), None, Some(&up)), "no mover");
+        assert!(select_silenced(Some(&up), friendly, Some(&dead)));
+        assert!(select_silenced(Some(&up), friendly, None), "no player");
     }
 
     #[test]

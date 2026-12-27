@@ -32,6 +32,8 @@ const HEAL: u32 = 2050;
 const PURGE: u32 = 527;
 /// A ranged basic shot.
 const SHOT: u32 = 75;
+/// A missile spell.
+const BOLT: u32 = 116;
 /// A crowd-control spell: `AttributesExF & 0x200000` and a stun effect mechanic (12).
 const STUN: u32 = 853;
 
@@ -51,6 +53,13 @@ fn spells() -> crate::ui_action::Spells {
             (FIREBALL, spell("Fireball", 4, 5)),
             (NOVA, spell("Frost Nova", 16, 1)),
             (HEAL, spell("Lesser Heal", 2, 5)),
+            (
+                BOLT,
+                SpellDisplay {
+                    speed: 28.0,
+                    ..spell("Frostbolt", 16, 5)
+                },
+            ),
             (PURGE, spell("Dispel Magic", 2, 1)),
             (
                 SHOT,
@@ -454,6 +463,50 @@ fn go_misses_and_their_reflect() {
     let words: Vec<String> = floated(&mut app).into_iter().map(|w| w.0).collect();
     assert_eq!(words, ["Reflect", "Dodge"], "never a word over the player");
     assert!(feedback(&mut app).contains(&(ME, "DODGE", "", 0)));
+}
+
+/// A cast with no travel time plays the dodge, parry or block on each unit that made one, with the
+/// clang for the last two (`0x80ebc7` -> `0x755850`); a feigning unit plays nothing, and a
+/// missile's outcomes wait for it.
+#[test]
+fn a_goes_dodges_parries_and_blocks_play_on_their_victims() {
+    use crate::creature_anim::{DefenseAnim, SpellClang};
+    let mut app = rig();
+    app.add_message::<DefenseAnim>().add_message::<SpellClang>();
+    let mob = app.world().resource::<GuidIndex>().0[&MOB];
+    let me = app.world().resource::<GuidIndex>().0[&ME];
+    let mut played = |spell_id, code| {
+        let go = super::SpellGoLog {
+            caster: ME,
+            item_caster: None,
+            spell_id,
+            cast_flags: 0,
+            object: MOB,
+            misses: vec![(MOB, code)],
+            reflects: Vec::new(),
+        };
+        app.world_mut()
+            .run_system_once_with(super::log_spell_go, go)
+            .unwrap();
+        let clips: Vec<(Entity, u32)> = app
+            .world_mut()
+            .resource_mut::<Messages<DefenseAnim>>()
+            .drain()
+            .map(|d| (d.victim, d.victim_state))
+            .collect();
+        let clangs: Vec<(Option<Entity>, bool)> = app
+            .world_mut()
+            .resource_mut::<Messages<SpellClang>>()
+            .drain()
+            .map(|c| (c.attacker, c.block))
+            .collect();
+        (clips, clangs)
+    };
+    assert_eq!(played(NOVA, 3), (vec![(mob, 2)], vec![]));
+    assert_eq!(played(NOVA, 4), (vec![(mob, 3)], vec![(Some(me), false)]));
+    assert_eq!(played(NOVA, 5), (vec![(mob, 5)], vec![(Some(me), true)]));
+    assert_eq!(played(NOVA, 2), (vec![], vec![]), "a resist is no defense");
+    assert_eq!(played(BOLT, 4), (vec![], vec![]), "a missile's waits");
 }
 
 /// #155: aura edges log applied and removed with their type, a dead unit's removal logs nothing,

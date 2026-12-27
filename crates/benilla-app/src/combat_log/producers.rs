@@ -1310,6 +1310,28 @@ impl Log<'_, '_> {
         }
     }
 
+    /// Whether a cast's misses show at its go (`0x80ea2c`-`0x80ea46`): no travel time, and
+    /// `AttributesExB & 0x80` clear.
+    pub(crate) fn words_misses(&self, spell: u32) -> bool {
+        self.ctx
+            .spell(spell)
+            .is_some_and(|d| d.speed == 0.0 && d.attributes_ex2 & 0x80 == 0)
+    }
+
+    /// A go's source (`0x80e9c7`): the cast item, when it is a unit or game object, else the
+    /// caster.
+    pub(crate) fn go_source(&self, caster: u64, item_caster: Option<u64>) -> u64 {
+        item_caster
+            .filter(|&g| {
+                self.ctx.store(g).is_some_and(|s| {
+                    s.is_unit()
+                        || s.0.object_type()
+                            == Some(benilla_protocol::messages::ObjectType::GameObject)
+                })
+            })
+            .unwrap_or(caster)
+    }
+
     /// `SMSG_SPELL_GO`'s log (`0x80e1b0`): the success entry, then each miss and its reflect.
     pub(crate) fn spell_go(
         &mut self,
@@ -1328,26 +1350,16 @@ impl Log<'_, '_> {
             d.attributes_ex7 & 0x8000_0000 != 0,
             d.attributes_ex6 & EX6_CAST_TEXT != 0,
         );
-        let inline_misses = d.speed == 0.0 && d.attributes_ex2 & 0x80 == 0;
         let hidden = cast_flags & 0x1 != 0;
         if !hidden || log_hidden {
             self.cast_go(caster, target, spell);
         } else if proc_text {
             self.proc_go(item_caster.unwrap_or(caster), spell);
         }
-        if !inline_misses {
+        if !self.words_misses(spell) {
             return;
         }
-        // The cast item, when it is a unit or game object, is the source.
-        let source = item_caster
-            .filter(|&g| {
-                self.ctx.store(g).is_some_and(|s| {
-                    s.is_unit()
-                        || s.0.object_type()
-                            == Some(benilla_protocol::messages::ObjectType::GameObject)
-                })
-            })
-            .unwrap_or(caster);
+        let source = self.go_source(caster, item_caster);
         for &(victim, code) in misses {
             self.cast_missed(source, victim, spell, code);
             if code == MissType::Reflect as u8 {

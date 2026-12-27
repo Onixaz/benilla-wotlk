@@ -874,7 +874,7 @@ fn drive_unit(
     if movement.is_none() {
         mv.stand_state = store.map_or(0, |s| s.0.unit_stand_state());
     }
-    // No sit/sleep/kneel pose holds in the saddle (the standState leg's `[+0xdc]==0` gate).
+    // No sit/sleep/kneel pose holds in the saddle (the standState leg's `[+0x98c]==0` gate).
     if mounted {
         mv.stand_state = 0;
     }
@@ -1027,11 +1027,11 @@ fn drive_unit(
     }
 
     // The creature template's `type_flags`, keyed by `OBJECT_FIELD_ENTRY`; 0 when not received.
-    let type_flags = store
+    let template = store
         .and_then(|s| s.0.object_entry())
         .zip(names)
-        .and_then(|(entry, n)| n.creature_record(entry))
-        .map_or(0, |r| r.type_flags);
+        .and_then(|(entry, n)| n.creature_record(entry));
+    let type_flags = template.map_or(0, |r| r.type_flags);
     let gate = SheathGate {
         catalog,
         wielded,
@@ -1304,8 +1304,8 @@ fn drive_unit(
 
     // The loot kneel: self reads `LootKneel`, the open-session latch folded with the target-class
     // filter (which refuses a fishing bobber); a remote reads `UNIT_FLAG_LOOTING` (0x400) set with
-    // `0x10000000` clear. Never mounted (`[+0xdc]==0`); any direction bit (`[+0x7cc]&0xf`) outranks
-    // it, so a stationary swimmer kneels mid-tread.
+    // `0x10000000` clear (`0x7222a0`, `0x71b6b0`). Never mounted (`[+0x98c]==0`); any direction bit
+    // (`[+0x7cc]&0xf`) outranks it, so a stationary swimmer kneels mid-tread.
     let looting = !mounted
         && !mv.flags.intersects(move_flags::ANY_MOVE)
         && if is_self {
@@ -1344,7 +1344,7 @@ fn drive_unit(
     // rather than sits, but still jumps.
     let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
 
-    // ── Sheath state: the committed cache (`[+0xd40]`), not the descriptor byte, adopting the byte
+    // ── Sheath state: the committed cache (`[+0xb5c]`), not the descriptor byte, adopting the byte
     // whenever it changes. Every sheath-state set snaps except the manual toggle's, whose ceremony
     // carries the draw/stow sound.
     // A toggle since the last update left from the state it set off.
@@ -1448,9 +1448,13 @@ fn drive_unit(
     let mut base_played = false;
     let mut masked_played = false;
     let mut played_oneshot: Option<u16> = None;
-    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8); false when the template was not received. Read
-    // by the parry and the flinch.
-    let no_wound_anim = type_flags & DO_NOT_PLAY_WOUND_ANIM != 0;
+    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8), or for a unit with no template, a player, the
+    // Knockdown clip (121) playing (`0x722180`). Read by the parry and the flinch. A vehicle's own
+    // high-priority clip refuses them too (`0x7571c0`), not read here.
+    let no_wound_anim = match template {
+        Some(_) => type_flags & DO_NOT_PLAY_WOUND_ANIM != 0,
+        None => drv.sheath_anim() == Some(select::KNOCKDOWN),
+    };
     // Defense plays after a same-frame own swing or emote: the `$CPP` arm is the later call. Gated
     // alive.
     let defense = pending_defense.get(&entity).and_then(|&vs| {
@@ -1462,9 +1466,14 @@ fn drive_unit(
         if vs == 3 && no_wound_anim {
             return None;
         }
-        // The parry reads the mainhand through the weapon getter's held read: a disarmed victim
-        // gets no clip.
-        let id = defense_anim(vs, wielded.and_then(|w| w.armed_main()));
+        // The parry reads the hands through the weapon getter's held read: a disarmed victim
+        // parries unarmed.
+        let id = defense_anim(
+            vs,
+            wielded.and_then(|w| w.armed_main()),
+            wielded.and_then(|w| w.armed_off()),
+            store.is_none_or(|s| s.0.unit_sheath_state() != Some(0)),
+        );
         if let Some(id) = id {
             debug!("defense: unit {entity} anim {id} (victimState {vs})");
         }
@@ -1508,7 +1517,7 @@ fn drive_unit(
         })
         .unwrap_or_default();
     requests.extend(defense.map(|id| Arm::Play(id, None, false)));
-    // The deferred cache (`+0xd60`): once no one-shot is live, the parked combat clip plays. Fresh
+    // The deferred cache (`+0xb88`): once no one-shot is live, the parked combat clip plays. Fresh
     // requests supersede it. Never mid-air: the read is past the airborne freeze, so the landing
     // play clears it.
     if requests.is_empty()
@@ -1565,7 +1574,7 @@ fn drive_unit(
             continue;
         }
         // The combat fast path: a combat clip over a live combat clip is not armed; the current
-        // clip's rate doubles (op6 2.0) and the request parks in `+0xd60`.
+        // clip's rate doubles (op6 2.0) and the request parks in `+0xb88`.
         if let Some((cur, node)) = live_oneshot(&drv, &player, &tr, anims, catalog) {
             if select::is_combat_anim(cur) && select::is_combat_anim(id) {
                 if let Some(active) = player.animation_mut(node) {
@@ -2235,9 +2244,8 @@ fn drive_unit(
     wound_evict(entity, &mut drv, &mut player, masked_played, base_played);
 
     let flinch = wound::Flinch {
-        flags: mv.flags,
         stand_state: mv.stand_state,
-        mounted,
+        stands: select::wound_stands(&mv, mounted),
         refused: no_wound_anim,
     };
     drv.flinch = Some(flinch);
@@ -2316,7 +2324,7 @@ fn drive_unit(
             }
         }
     }
-    // Leaving sheath state 2 by any path un-nocks and drops the ammo (gated `[+0xd40] != 2`) until
+    // Leaving sheath state 2 by any path un-nocks and drops the ammo (gated `[+0xb5c] != 2`) until
     // the next `SMSG_SPELL_START`.
     if sheath_frame_start == Some(2) && drv.sheath_cur != Some(2) {
         commands

@@ -166,7 +166,7 @@ pub(super) struct SubjectState {
     pub(super) track: bool,
     /// The camera's `Fear` bit (`[cam+0x90] & 0x1000`): external control.
     pub(super) fear: bool,
-    /// Facing, radians, in benilla's yaw convention (`[obj+0xc98]`).
+    /// Facing, radians, in benilla's yaw convention (`[obj+0xaa0]`).
     pub(super) facing: f32,
     /// `UNIT_FIELD_MOUNTDISPLAYID > 0`.
     pub(super) mounted: bool,

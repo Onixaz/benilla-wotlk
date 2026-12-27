@@ -11,6 +11,7 @@ use bevy::prelude::*;
 
 use super::events::AnimSoundEvent;
 use super::SwingMessage;
+use crate::names::type_flags::NO_PARRY_ANIM;
 use crate::net::ObjectStore;
 
 /// The victim dispatcher's lootable gate (`UNIT_DYNAMIC_FLAGS` bit `0x1`): the dispatcher bails
@@ -42,6 +43,21 @@ pub(crate) struct SwingImpact {
 pub(crate) struct DefenseAnim {
     pub(crate) victim: Entity,
     pub(crate) victim_state: u32,
+}
+
+/// A cast that its victim parried or blocked (`0x755850`): the clang beside its [`DefenseAnim`].
+#[derive(Message, Clone, Copy)]
+pub(crate) struct SpellClang {
+    /// The caster, or the unit that carried its item; `None` when not streamed.
+    pub(crate) attacker: Option<Entity>,
+    pub(crate) victim: Entity,
+    pub(crate) block: bool,
+}
+
+/// Whether a unit takes a defense clip: not feigning death, and not in the dead stand state
+/// (`0x7564c6`-`0x7564e2`, `0x75585f`-`0x755879`).
+pub(crate) fn defends(store: &ObjectStore) -> bool {
+    !store.0.unit_feigns_death() && store.0.unit_stand_state() != 7
 }
 
 /// The whiff slow-down: the attacker's swing runs at half speed for its remainder.
@@ -144,6 +160,7 @@ fn route_swing_impacts_body(
     mut defenses: MessageWriter<DefenseAnim>,
     mut slows: MessageWriter<SwingSlowdown>,
     mut ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
+    names: Option<Res<crate::names::NameCache>>,
 ) {
     for ev in events.read() {
         if let Some(natural) = impact_tag(&ev.ident) {
@@ -194,10 +211,18 @@ fn route_swing_impacts_body(
         } else if &ev.ident == b"$CPP" {
             // The defense edits the cached record and never consumes it.
             if let Some(p) = pending.0.get_mut(&ev.entity) {
-                if !p.defended {
+                let store = p.swing.victim.and_then(|v| stores.get(v).ok());
+                if !p.defended && store.is_none_or(defends) {
                     p.defended = true;
                     if matches!(p.swing.victim_state, 2 | 3 | 5 | 8) {
-                        if let Some(victim) = p.swing.victim {
+                        // A template can refuse the parry clip (`0x7564f3`-`0x756504`).
+                        let refused = p.swing.victim_state == 3
+                            && store
+                                .and_then(|s| s.0.object_entry())
+                                .zip(names.as_deref())
+                                .and_then(|(entry, n)| n.creature_record(entry))
+                                .is_some_and(|r| r.type_flags & NO_PARRY_ANIM != 0);
+                        if let Some(victim) = p.swing.victim.filter(|_| !refused) {
                             defenses.write(DefenseAnim {
                                 victim,
                                 victim_state: p.swing.victim_state,

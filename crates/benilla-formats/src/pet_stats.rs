@@ -45,7 +45,7 @@ pub struct PetHappiness {
 }
 
 impl PetPersonality {
-    /// Bucket a raw happiness power and pick the row's damage figure.
+    /// Bucket a raw happiness power (`0x71f400`) and pick the row's damage figure.
     pub fn happiness(&self, raw: u32) -> PetHappiness {
         let bucket = self.thresholds.iter().take_while(|&&t| raw >= t).count();
         // Bucket 0 takes the gate-failure tail instead of indexing.

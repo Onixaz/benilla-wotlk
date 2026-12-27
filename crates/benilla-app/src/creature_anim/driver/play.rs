@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect};
 use super::select::{self, jump_land_pick, Mode, Special};
 
-/// The base-animation lock, the reference's `[unit+0xd58] & (0xc0000 | 0x2000000)` (`0x7385c0`):
+/// The base-animation lock, the reference's `[unit+0xa38] & (0xc0000 | 0x2000000)` (`0x7385c0`):
 /// while it is held, the unit's animation play returns at once, so a stun's `Stand(0)` recompute
 /// is refused while `Knockdown` runs and a takeoff/landing spline's gait change cannot cut
 /// `ToFly`/`FlyToGround`. The arm helper (`0x737ef0`) sets it on the armed clip's `BehaviorID`

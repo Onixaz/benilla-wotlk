@@ -121,6 +121,7 @@ fn on_attacker_state_log(In(ev): In<SessionEvent>, mut log: crate::combat_log::L
     }
 }
 
+/// `SMSG_AI_REACTION` (`0x716b10`).
 fn on_ai_reaction(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,

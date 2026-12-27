@@ -75,7 +75,7 @@ pub(crate) struct BindChecks<'w, 's> {
     poses: Query<'w, 's, &'static GlobalTransform, Without<benilla_world::view::WorldCamera>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Res<'w, super::SpellModifiers>,
-    /// The caster, a unit and the caster's auto-attack target (`[caster+0xc48]`, which the range
+    /// The caster, a unit and the caster's auto-attack target (`[caster+0xa20]`, which the range
     /// lookup reads) as the range compare reads them.
     range_units: super::RangeUnits<'w, 's>,
 }
