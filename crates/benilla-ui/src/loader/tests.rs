@@ -2602,6 +2602,31 @@ mod loader_tests {
         assert_eq!(s.eval::<i64>("return Gone:GetNumRegions()").unwrap(), 0);
     }
 
+    /// The document is set before `hyperlinkFormat` is read (`0x96dbcf`, `0x96dbdd`), so its links
+    /// take the default format and the next text's take the attribute's.
+    #[test]
+    fn a_simplehtml_file_is_set_before_the_hyperlink_format() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Font name="DocFont" font="Fonts\FRIZQT__.TTF"><FontHeight val="12"/></Font>
+                <SimpleHTML name="Doc" file="doc.html" hyperlinkFormat="|H%s|h[%s]|h">
+                    <Size><AbsDimension x="270" y="304"/></Size>
+                    <Anchors><Anchor point="TOPLEFT"/></Anchors>
+                    <FontString inherits="DocFont"/>
+                </SimpleHTML>
+            </Ui>"#,
+        );
+        const PAGE: &str = r#"<html><body><p><a href="u">x</a></p></body></html>"#;
+        let files = |_: &str| Some(PAGE.as_bytes().to_vec());
+        let report = load_in(&s, &doc, "Interface/GlueXML/Doc.xml", &files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        let text = "return (Doc:GetRegions()):GetText()";
+        assert_eq!(s.eval::<String>(text).unwrap(), "|Hu|hx|h");
+        s.run(&format!("Doc:SetText([==[{PAGE}]==])")).unwrap();
+        assert_eq!(s.eval::<String>(text).unwrap(), "|Hu|h[x]|h");
+    }
+
     /// The style attributes the 12340 loaders read into the same bits the Lua setters write: a
     /// FontString's `wordwrap`, `nonspacewrap` and `indented` (`0x4873e0`), a texture's
     /// `nonBlocking` (`0x485f40`), and a font's `indented` (`0x497070`), which a message frame's

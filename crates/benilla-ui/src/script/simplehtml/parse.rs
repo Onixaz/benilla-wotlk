@@ -68,8 +68,8 @@ pub(crate) struct Parse {
     pub(crate) errors: Vec<String>,
 }
 
-/// The parse half of `SetText`. `frame` names the widget in error lines; `hyperlink_format` is the
-/// current `+0x360`.
+/// The parse half of `SetText` (`0x96d890`). `frame` names the widget in error lines;
+/// `hyperlink_format` is the current `+0x360`.
 pub(crate) fn parse_markup(raw: &str, frame: &str, hyperlink_format: &str) -> Parse {
     let mut out = Parse {
         blocks: Vec::new(),
@@ -113,8 +113,8 @@ pub(crate) fn parse_markup(raw: &str, frame: &str, hyperlink_format: &str) -> Pa
     out
 }
 
-/// The BODY walker, by child name, case-insensitively. BODY's own text is dropped, as nothing reads
-/// it (`+0x0c`), so the newlines between a `page_text` body's tags add nothing.
+/// The BODY walker (`0x96d740`), by child name, case-insensitively. BODY's own text is dropped, as
+/// nothing reads it (`+0x0c`), so the newlines between a `page_text` body's tags add nothing.
 fn walk_body(body: roxmltree::Node, frame: &str, hyperlink_format: &str, out: &mut Parse) {
     for node in body.children().filter(roxmltree::Node::is_element) {
         let tag = node.tag_name().name();
@@ -141,7 +141,7 @@ fn walk_body(body: roxmltree::Node, frame: &str, hyperlink_format: &str, out: &m
     }
 }
 
-/// One `<P>`, `<H1>`, `<H2>` or `<H3>` into one block.
+/// One `<P>`, `<H1>`, `<H2>` or `<H3>` into one block (`0x96d170`).
 fn paragraph(
     node: roxmltree::Node,
     elem: usize,
@@ -186,7 +186,7 @@ fn paragraph(
     }
 }
 
-/// One `<IMG>`.
+/// One `<IMG>` (`0x96c9e0`).
 fn image(node: roxmltree::Node) -> Block {
     let mut align = ALIGN_LEFT;
     let mut floated = false;
@@ -305,8 +305,9 @@ fn atof(s: &str) -> f32 {
     s[start..i].parse::<f32>().unwrap_or(0.0)
 }
 
-/// The whitespace collapse of markup blocks: leading and trailing whitespace dropped, each run of
-/// tabs, newlines, CRs and spaces made one space, and whitespace on either side of `|n` removed.
+/// The whitespace collapse of markup blocks (in `0x96d170`): leading and trailing whitespace
+/// dropped, each run of tabs, newlines, CRs and spaces made one space, and whitespace on either
+/// side of `|n` removed.
 /// Its arms: whitespace, `|n`, any other byte, and a tail that drops a pending space. A byte from
 /// `0x80` up widens negative and takes the verbatim arm, so UTF-8 is never split.
 fn collapse(buf: &str) -> String {

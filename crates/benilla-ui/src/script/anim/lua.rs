@@ -333,6 +333,7 @@ fn install_script_methods(lua: &Lua, m: &Table, group: bool) -> mlua::Result<()>
         let names: &[&'static str] = if group { &GROUP_SCRIPTS } else { &ANIM_SCRIPTS };
         names.iter().copied().find(|k| k.eq_ignore_ascii_case(n))
     };
+    // HasScript: a group's (`0x4a7480`) and an animation's (`0x4a5af0`).
     m.set(
         "HasScript",
         lua.create_function(move |lua, (this, n): (Table, Value)| {
@@ -343,6 +344,7 @@ fn install_script_methods(lua: &Lua, m: &Table, group: bool) -> mlua::Result<()>
             Ok(known(&n.to_str()?).map(|_| 1))
         })?,
     )?;
+    // GetScript: a group's (`0x4a7540`) and an animation's (`0x4a5bb0`).
     m.set(
         "GetScript",
         lua.create_function(move |lua, (this, n): (Table, Value)| {
@@ -368,6 +370,7 @@ fn install_script_methods(lua: &Lua, m: &Table, group: bool) -> mlua::Result<()>
             })
         })?,
     )?;
+    // SetScript: a group's (`0x4a7650`) and an animation's (`0x4a5cc0`).
     m.set(
         "SetScript",
         lua.create_function(move |lua, (this, n, f): (Table, Value, Value)| {
@@ -390,6 +393,7 @@ fn install_script_methods(lua: &Lua, m: &Table, group: bool) -> mlua::Result<()>
             set_script(lua, id, k, func)
         })?,
     )?;
+    // HookScript: a group's (`0x4a7780`) and an animation's (`0x4a5df0`).
     m.set(
         "HookScript",
         lua.create_function(move |lua, (this, n, f): (Table, Value, Value)| {
@@ -489,6 +493,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
     install_object_methods(lua, &m, "AnimationGroup")?;
     install_script_methods(lua, &m, true)?;
     let g = |lua: &Lua, this: &Table| this_id(lua, this, true);
+    // Play (`0x4a6ea0`).
     m.set(
         "Play",
         lua.create_function(move |lua, this: Table| {
@@ -496,6 +501,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok(())
         })?,
     )?;
+    // Pause (`0x4a6ee0`).
     m.set(
         "Pause",
         lua.create_function(move |lua, this: Table| {
@@ -503,6 +509,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok(())
         })?,
     )?;
+    // Stop (`0x4a6f20`).
     m.set(
         "Stop",
         lua.create_function(move |lua, this: Table| {
@@ -510,6 +517,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok(())
         })?,
     )?;
+    // Finish (`0x4a6f60`).
     m.set(
         "Finish",
         lua.create_function(move |lua, this: Table| {
@@ -531,24 +539,29 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Value::Number(f64::from(x.elapsed) / f64::from(x.duration))
         }))?,
     )?;
+    // IsPlaying (`0x4a7aa0`): a loop state set and not paused.
     m.set(
         "IsPlaying",
         lua.create_function(read(|x| {
             Value::Boolean(x.loop_state != NONE && x.flags & PAUSED == 0)
         }))?,
     )?;
+    // IsPaused (`0x4a7040`).
     m.set(
         "IsPaused",
         lua.create_function(read(|x| Value::Boolean(x.flags & PAUSED != 0)))?,
     )?;
+    // IsPendingFinish (`0x4a7090`).
     m.set(
         "IsPendingFinish",
         lua.create_function(read(|x| Value::Boolean(x.flags & PENDING_FINISH != 0)))?,
     )?;
+    // GetDuration (`0x4a70e0`).
     m.set(
         "GetDuration",
         lua.create_function(read(|x| Value::Number(f64::from(x.duration))))?,
     )?;
+    // IsDone (`0x4a6ff0`).
     m.set(
         "IsDone",
         lua.create_function(|lua, this: Table| {
@@ -556,6 +569,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok(crate::script::model_mut_of(lua).anims.is_done(id))
         })?,
     )?;
+    // SetLooping (`0x4a7130`).
     m.set(
         "SetLooping",
         lua.create_function(|lua, (this, v): (Table, Value)| {
@@ -591,6 +605,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
     };
     m.set("GetLooping", lua.create_function(names(false))?)?;
     m.set("GetLoopState", lua.create_function(names(true))?)?;
+    // GetMaxOrder (`0x4a7290`): 1-based, so 0 with no animation.
     m.set(
         "GetMaxOrder",
         lua.create_function(|lua, this: Table| {
@@ -598,6 +613,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok(crate::script::model_mut_of(lua).anims.max_order(id) + 1)
         })?,
     )?;
+    // SetInitialOffset (`0x4a72f0`): a near-zero offset is zero (`0x4985a0`).
     m.set(
         "SetInitialOffset",
         lua.create_function(|lua, (this, x, y): (Table, Value, Value)| {
@@ -616,6 +632,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok(())
         })?,
     )?;
+    // GetInitialOffset (`0x4a73e0`).
     m.set(
         "GetInitialOffset",
         lua.create_function(|lua, this: Table| {
@@ -628,6 +645,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
             Ok((f64::from(o.0), f64::from(o.1)))
         })?,
     )?;
+    // GetAnimations (`0x4a7b00`).
     m.set(
         "GetAnimations",
         lua.create_function(|lua, this: Table| {
@@ -667,6 +685,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
     install_object_methods(lua, &m, type_name)?;
     install_script_methods(lua, &m, false)?;
     let a = |lua: &Lua, this: &Table| this_id(lua, this, false);
+    // Play (`0x4a4f40`).
     m.set(
         "Play",
         lua.create_function(move |lua, this: Table| {
@@ -674,6 +693,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(())
         })?,
     )?;
+    // Pause (`0x4a4f80`).
     m.set(
         "Pause",
         lua.create_function(move |lua, this: Table| {
@@ -681,6 +701,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(())
         })?,
     )?;
+    // Stop (`0x4a4fc0`).
     m.set(
         "Stop",
         lua.create_function(move |lua, this: Table| {
@@ -702,22 +723,27 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(model.anims.anims.get(&id).is_some_and(f))
         }
     };
+    // IsDone (`0x4a5000`).
     m.set(
         "IsDone",
         lua.create_function(flag(|x| x.progress_with_delay >= 1.0))?,
     )?;
+    // IsPlaying (`0x4a5060`).
     m.set(
         "IsPlaying",
         lua.create_function(flag(|x| x.play_state == 1))?,
     )?;
+    // IsPaused (`0x4a50b0`).
     m.set(
         "IsPaused",
         lua.create_function(flag(|x| x.play_state == 2))?,
     )?;
+    // IsStopped (`0x4a5100`).
     m.set(
         "IsStopped",
         lua.create_function(flag(|x| x.play_state == 0))?,
     )?;
+    // IsDelaying (`0x4a5150`).
     m.set(
         "IsDelaying",
         lua.create_function(|lua, this: Table| {
@@ -725,38 +751,47 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(run::delaying(lua, id))
         })?,
     )?;
+    // GetElapsed (`0x4a5610`).
     m.set(
         "GetElapsed",
         lua.create_function(read(|x| f64::from(x.elapsed)))?,
     )?;
+    // GetStartDelay (`0x4a5220`).
     m.set(
         "GetStartDelay",
         lua.create_function(read(|x| f64::from(x.start_delay)))?,
     )?;
+    // GetEndDelay (`0x4a52e0`).
     m.set(
         "GetEndDelay",
         lua.create_function(read(|x| f64::from(x.end_delay)))?,
     )?;
+    // GetDuration (`0x4a53a0`).
     m.set(
         "GetDuration",
         lua.create_function(read(|x| f64::from(x.duration)))?,
     )?;
+    // GetSmoothProgress (`0x4a53e0`).
     m.set(
         "GetSmoothProgress",
         lua.create_function(read(|x| f64::from(x.smooth_progress)))?,
     )?;
+    // GetProgress (`0x4a54b0`).
     m.set(
         "GetProgress",
         lua.create_function(read(|x| f64::from(x.progress)))?,
     )?;
+    // GetProgressWithDelay (`0x4a5500`).
     m.set(
         "GetProgressWithDelay",
         lua.create_function(read(|x| f64::from(x.progress_with_delay)))?,
     )?;
+    // GetMaxFramerate (`0x4a55d0`).
     m.set(
         "GetMaxFramerate",
         lua.create_function(read(|x| f64::from(x.max_framerate)))?,
     )?;
+    // GetOrder (`0x4a56f0`): 1-based.
     m.set(
         "GetOrder",
         lua.create_function(|lua, this: Table| {
@@ -765,7 +800,8 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(model.anims.anims.get(&id).map_or(0, |x| x.order + 1))
         })?,
     )?;
-    // The numeric setters, each re-totalling the group (`0x49ae20`, `0x49ae60`, `0x49aea0`).
+    // The numeric setters, each re-totalling the group (`0x49ae20`, `0x49ae60`, `0x49aea0`):
+    // `0x4a51a0`, `0x4a5260`, `0x4a5320`, `0x4a5430` and `0x4a5550`, in the table's order.
     type Setter = fn(&mut super::Anim, f32);
     let setters: [(&str, &str, Setter); 5] = [
         ("SetStartDelay", "SetStartDelay(delaySec)", |x, v| {
@@ -809,7 +845,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             })?,
         )?;
     }
-    // SetOrder(order) (`0x4a5660`): 1-based, clamped to 1-100, re-listed on a change.
+    // SetOrder(order) (`0x4a5660`): 1-based, clamped to 1-100, re-listed on a change (`0x49aec0`).
     m.set(
         "SetOrder",
         lua.create_function(|lua, (this, v): (Table, Value)| {
@@ -835,6 +871,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(())
         })?,
     )?;
+    // SetSmoothing (`0x4a5740`).
     m.set(
         "SetSmoothing",
         lua.create_function(|lua, (this, v): (Table, Value)| {
@@ -855,6 +892,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(())
         })?,
     )?;
+    // GetSmoothing (`0x4a5810`): the name of the weights, "UNKNOWN" off the table.
     m.set(
         "GetSmoothing",
         lua.create_function(|lua, this: Table| {
@@ -872,6 +910,7 @@ fn install_anim_methods(lua: &Lua, type_name: &'static str) -> mlua::Result<Tabl
             Ok(name)
         })?,
     )?;
+    // GetRegionParent (`0x4a5a70`): the group's owner.
     m.set(
         "GetRegionParent",
         lua.create_function(|lua, this: Table| {
@@ -966,6 +1005,7 @@ fn install_translation(lua: &Lua, m: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `SetOrigin`/`GetOrigin` of a rotation and a scale, the point by name or CENTER (`0x4a4ba0`).
 fn origin_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetOrigin",
