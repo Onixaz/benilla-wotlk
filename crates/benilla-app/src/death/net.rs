@@ -410,8 +410,8 @@ fn death_release_loc(map: i32, position: [f32; 3], ghost: Option<bool>, death_ne
     };
 }
 
-/// `SMSG_DURABILITY_DAMAGE_DEATH`, the 10% death durability loss: a `CHAT_MSG_COMBAT_MISC_INFO`
-/// line with no arguments, not an error; the body is ignored.
+/// `SMSG_DURABILITY_DAMAGE_DEATH` (`0x50c810`), the 10% death durability loss: a
+/// `CHAT_MSG_COMBAT_MISC_INFO` line with no arguments, not an error; the body is ignored.
 fn durability_damage_death(log: &mut crate::ui_script::live::UiEvents) {
     use crate::ui_chat::combat;
     log.push_combat(combat::ready(

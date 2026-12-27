@@ -7,11 +7,11 @@
 //! phase carries across matches and messages. Patterns apply in list order, not text order, every
 //! occurrence, and the length never changes.
 //!
-//! Only the chat chokepoint is wired. The reference masks twelve more sites, not built here: the
-//! mail subject, `GetInboxText`, `GetGuildInfo`, the two guild-record accessors, the roster MOTD
-//! and info, `GetGuildRosterInfo`, `GuildControlGetRankName`, item text, `SendChatMessage` and the
-//! guild-event MOTD; seven of them pass the `dl = 1` memo, which re-blits a cached string without
-//! advancing the index.
+//! The chat add's line, a readable's text, the drunk slur's words and a joined channel's name pass
+//! the masker (`0x509a50`). 12340 masks more, not built here: the add's channel name (`0x50a4ad`),
+//! a mail's subject (`0x572139`, `0x572189`) and body (`0x570c97`), the calendar's titles and
+//! description (`0x5bd8da`, `0x5bd913`, `0x5c11bd`) and the dungeon finder's texts (`0x554b9b`,
+//! `0x556166`, `0x55645a`). Its memo of masked strings stays empty: no caller asks to store one.
 //!
 //! The predicate has one call site, in the chat chokepoint; it never edits the text, and a hit
 //! drops the line silently. It tests the shipped list, then the server's (`SMSG_EXPECTED_SPAM_RECORDS`),
@@ -264,18 +264,18 @@ impl TextFilter {
         self.spam.set.is_match(&subject) || self.server_spam.set.is_match(&subject)
     }
 
-    /// The masker with `dl = 0`: mask in place, return whether anything matched. `enabled` is
-    /// `profanityFilter`, tested here as the reference does.
+    /// The masker (`0x509a50`): mask in place, return whether anything matched. `enabled` is
+    /// `profanityFilter`, tested here as the reference does (`0x509a5c`).
     pub(crate) fn mask(&mut self, enabled: bool, text: &mut String) -> bool {
         if !enabled || text.is_empty() || self.profanity.len() == 0 {
             return false;
         }
-        self.mask_uncached(text)
+        self.mask_in_place(text)
     }
 
     /// The byte loop: one pass in list order over the mutating buffer, so an earlier pattern's mask
     /// can enable a later match but never the reverse.
-    fn mask_uncached(&mut self, text: &mut String) -> bool {
+    fn mask_in_place(&mut self, text: &mut String) -> bool {
         // The subject is ASCII-lowercased, byte-aligned with `text` and masked in step.
         let mut subject = ascii_lower(text);
         let mut candidates: Vec<usize> = self.profanity.set.matches(&subject).iter().collect();
@@ -287,6 +287,12 @@ impl TextFilter {
             let mut cursor = 0;
             while let Some(m) = self.profanity.each[p].find_at(&subject, cursor) {
                 let (start, end) = (m.start(), m.end());
+                // A match inside a colour run ends this pattern's walk, so a link's payload and
+                // name stay whole (`0x509b23`-`0x509b2d`). Deviation: 12340 measures a second
+                // match's offset from the first one's end but walks the line from its start, a slip.
+                if in_colour_run(&text.as_bytes()[..start]) {
+                    break;
+                }
                 any = true;
                 if start == end {
                     // The reference spins on an empty match; this stops instead. No shipped row
@@ -326,6 +332,23 @@ impl TextFilter {
         }
         any
     }
+}
+
+/// Whether text after `before` is in a colour run (`0x4fcf40`): a `|c` with no `|r` since, either
+/// letter in either case, each `|` taking the byte after it along.
+fn in_colour_run(before: &[u8]) -> bool {
+    let mut inside = false;
+    let mut bytes = before.iter();
+    while let Some(b) = bytes.next() {
+        if *b == b'|' {
+            match bytes.next() {
+                Some(b'c' | b'C') => inside = true,
+                Some(b'r' | b'R') => inside = false,
+                _ => {}
+            }
+        }
+    }
+    inside
 }
 
 #[cfg(test)]
@@ -415,6 +438,21 @@ mod tests {
             f.mask_index, 6,
             "the cycle carries forward, and is never reset"
         );
+    }
+
+    /// A coloured link keeps its payload and its name, and the pattern stops there for the line
+    /// (`0x509b2d` -> `0x509b8b`); a word ahead of the colour is masked.
+    #[test]
+    fn a_match_inside_a_colour_run_is_left_alone() {
+        let mut f = TextFilter::new(&list(&["shit"]), &[]);
+        let link = "|cff9d9d9d|Hitem:1:0|h[Shitake]|h|r";
+        let mut line = format!("shit {link} shit");
+        assert!(f.mask(true, &mut line));
+        assert_eq!(line, format!("!@#$ {link} shit"));
+        let mut line = link.to_string();
+        assert!(!f.mask(true, &mut line));
+        assert_eq!(line, link);
+        assert!(!in_colour_run(b"a ||c b"), "an escaped pipe opens nothing");
     }
 
     /// With `profanityFilter = 0` the text is untouched and the phase does not move.

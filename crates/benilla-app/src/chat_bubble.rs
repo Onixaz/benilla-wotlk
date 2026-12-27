@@ -28,12 +28,12 @@ use bevy::prelude::*;
 
 use benilla_ui::layout::Rect as GxRect;
 use benilla_ui::script::{inset_atlas_bleed, pieces, Backdrop, Insets};
-use benilla_ui::script::{JustifyH, JustifyV, Outline};
+use benilla_ui::script::{JustifyH, JustifyV, Outline, UiScript};
 
 use crate::entities::mount::MountChild;
 use crate::entities::{AttachPoints, VisualAttached, ATTACH_OVERHEAD, ATTACH_OVERHEAD_MOUNTED};
 use crate::net::{Guid, NetEntity, SelfGuid, SelfPlayer};
-use crate::ui_chat::{default_color, ChatEventKind};
+use crate::ui_chat::{type_color, ChatEventKind};
 use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
 use crate::ui_text::{layout_text_quads, measure_text, FontSpec, Justify, TextSeat, UiFontAtlas};
 use crate::vehicle::{Passenger, UnitPlaces};
@@ -59,7 +59,7 @@ impl Default for BubbleConfig {
     }
 }
 
-/// The bubble art.
+/// The bubble art, laid out by the frame's constructor (`0x56cad0`).
 const BG_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Background";
 const EDGE_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Backdrop";
 const TAIL_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Tail";
@@ -69,7 +69,7 @@ const LIFT: f32 = 0.7;
 /// The spawn and per-frame range gate, 25 yd squared (`[0xa104b0]`, read at `0x7200ce` and in the
 /// per-frame update at `0x56c5e9`).
 const MAX_DIST_SQ: f32 = 625.0;
-/// The 250 ms linear fade, in and out.
+/// The 250 ms linear fade, in (`0x56c240`) and out (`0x56c2b0`), each from the alpha it finds.
 const FADE_SECS: f32 = 0.25;
 /// `NAMEPLATE_FONT` at 0.01 gx, the plate name's em.
 const TEXT_H: f32 = 0.01;
@@ -106,71 +106,27 @@ fn bubble_cvar(kind: ChatEventKind, cfg: &BubbleConfig) -> Option<bool> {
     }
 }
 
-/// The word count: maximal runs of characters other than space and tab.
-fn word_count(text: &str) -> u32 {
-    let mut words = 0u32;
-    let mut in_word = false;
-    for b in text.bytes() {
-        let sep = b == b' ' || b == b'\t';
-        if !sep && !in_word {
-            words += 1;
-        }
-        in_word = !sep;
-    }
-    words
-}
-
-/// The lifetime: `base + perWord·(words−1)` ms, 2750/750 for others and 1500/500 for the local
-/// player.
-fn duration_secs(words: u32, is_self: bool) -> f32 {
-    if words == 0 {
+/// The time a line holds its bubble (`0x56c1c0`): 2750 ms, and 750 more at each space or tab after
+/// a word, one that ends the line included; 1500 and 500 for the local player's own.
+fn hold_secs(text: &str, is_self: bool) -> f32 {
+    if text.is_empty() {
         return 0.0;
     }
     let (base, per) = if is_self { (1500, 500) } else { (2750, 750) };
-    (base + per * (words - 1)) as f32 / 1000.0
+    let mut ms = base;
+    let mut spaced = true;
+    for b in text.bytes() {
+        let space = b == b' ' || b == b'\t';
+        if space && !spaced {
+            ms += per;
+        }
+        spaced = space;
+    }
+    ms as f32 / 1000.0
 }
 
-/// Bubble text is plain, coloured only by chat type: colour escapes and hyperlink wrappers strip
-/// (their display text stays), and `||` stays escaped for the glyph layout's markup parser.
-fn sanitize(text: &str) -> String {
-    let b = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'|' {
-            // Copy the whole non-escape run at once (UTF-8 safe: '|' is single-byte).
-            let start = i;
-            while i < b.len() && b[i] != b'|' {
-                i += 1;
-            }
-            out.push_str(&text[start..i]);
-            continue;
-        }
-        match b.get(i + 1) {
-            Some(b'|') => {
-                out.push_str("||");
-                i += 2;
-            }
-            Some(b'c') | Some(b'C') if i + 10 <= b.len() => i += 10,
-            Some(b'r') | Some(b'R') => i += 2,
-            Some(b'H') => {
-                // Skip the opener through its `|h`; the closing `|h` drops in the arm below.
-                i += 2;
-                while i < b.len() && !(b[i] == b'|' && b.get(i + 1) == Some(&b'h')) {
-                    i += 1;
-                }
-                i += 2;
-            }
-            Some(b'h') => i += 2,
-            // A dangling or unknown escape renders as a literal pipe.
-            _ => {
-                out.push_str("||");
-                i += 1;
-            }
-        }
-    }
-    out
-}
+/// The buffer the bubble's text is stripped into (`0x56c7f0`).
+const TEXT_BUFFER: usize = 3000;
 
 /// The bleed inset for one border piece; zero texels (no patch chain) leaves the UVs alone.
 fn pieces_inset(uvs: [[f32; 2]; 4], texels: Vec2) -> [[f32; 2]; 4] {
@@ -215,11 +171,10 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
         (_, Some(false)) => return refuse(&format!("push:{kind:?}-cvar-off")),
         _ => {}
     }
-    // The language pass, then the link strip (`0x56c801`).
-    let text = sanitize(&benilla_ui::language::process(raw));
-    let words = word_count(&text);
-    if words == 0 {
-        return refuse("empty-text"); // no words, no lifetime, no bubble
+    // The language pass, then the markup strip (`0x56c801`): plain text, coloured only by its type.
+    let text = benilla_formats::plain_text(&benilla_ui::language::process(raw), TEXT_BUFFER);
+    if text.is_empty() {
+        return refuse("empty-text"); // nothing to show and no time to hold it
     }
     let mut units = world.query_filtered::<(Entity, &Guid, &Transform), (
         With<NetEntity>,
@@ -251,7 +206,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     let is_self = world
         .get_resource::<SelfGuid>()
         .is_some_and(|s| s.0 == Some(sender_guid));
-    let c = default_color(kind);
+    let c = type_color(world.get_non_send_resource::<UiScript>(), kind);
     let now = world.get_resource::<Time>().map_or(0.0, Time::elapsed_secs);
     let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() else {
         return;
@@ -263,6 +218,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     bubbles.live.insert(
         sender_guid,
         Bubble {
+            duration: hold_secs(&text, is_self),
             text,
             color: [
                 f32::from(c[0]) / 255.0,
@@ -270,7 +226,6 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
                 f32::from(c[2]) / 255.0,
             ],
             born: now,
-            duration: duration_secs(words, is_self),
             point: None,
             shown: true,
             drawn: None,
@@ -283,13 +238,13 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
 
 /// One live bubble: the bubble frame and the unit's handle to it (`+0xc3c`, set at `0x7200fb`).
 struct Bubble {
-    /// The [`sanitize`]d display text.
+    /// The display text, its markup stripped.
     text: String,
-    /// The chat-type colour (the 94-entry table), sRGB 0..1.
+    /// The line's type colour as the player set it at the spawn ([`type_color`]), sRGB 0..1.
     color: [f32; 3],
     /// `Time::elapsed_secs` at spawn.
     born: f32,
-    /// The steady window after the fade-in ([`duration_secs`]).
+    /// The steady window after the fade-in ([`hold_secs`]).
     duration: f32,
     /// Its world point as the last world step stored it (`0x56c74a`, `0x56c75c`, `0x56c775`);
     /// `None` until one finds the model loaded, and no render seats the bubble before (`[+0x2dc]`).
@@ -534,8 +489,9 @@ fn insert_sorted(order: &mut Vec<u64>, live: &HashMap<u64, Bubble>, guid: u64) {
     order.insert(at, guid);
 }
 
-/// The bubbles' render step (`0x56c340` at the paint's render): project each live bubble's stored
-/// point (`0x56c3b5`) through this frame's camera in its frame-level order and append its quads.
+/// The bubbles' render step (`0x56c7a0` at the paint's render, `0x56c340` for each): project each
+/// live bubble's stored point (`0x56c3b5`) through this frame's camera in its frame-level order and
+/// append its quads.
 /// With no world to draw the render returns ahead of the walk that seats them (`0x4f8f0d`,
 /// `0x4f8f1e`; `0x4f9248`), and one that projects behind the camera is not seated anew
 /// (`0x56c3c7`): each, a frame of the interface, draws where the last render put it.
@@ -791,8 +747,8 @@ fn draw_bubble(
     quads.overlays.append(&mut text_quads);
 }
 
-/// The unit's disable removes its bubble (`0x7350e3`-`0x7350f6`), at once, so a same-tick revive
-/// under the same guid starts without one.
+/// The unit's disable removes its bubble (`0x7350e3`-`0x7350f6`, `0x56ce80`), at once, so a
+/// same-tick revive under the same guid starts without one.
 pub(crate) fn unit_disabled(world: &mut World, guid: u64) {
     if let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() {
         bubbles.live.remove(&guid);
@@ -843,36 +799,17 @@ mod world_step_tests;
 mod tests {
     use super::*;
 
-    /// Space and tab runs only, not Unicode whitespace.
+    /// The hold counts the spaces after words, so a line's last space counts and its first does not.
     #[test]
-    fn word_count_is_the_space_tab_run_law() {
-        assert_eq!(word_count(""), 0);
-        assert_eq!(word_count("   \t "), 0);
-        assert_eq!(word_count("hi"), 1);
-        assert_eq!(word_count("  hi   there\tfriend  "), 3);
-        assert_eq!(word_count("a\u{a0}b"), 1, "NBSP is not a separator");
-    }
-
-    #[test]
-    fn duration_matches_the_byte_law() {
-        assert_eq!(duration_secs(0, false), 0.0);
-        assert_eq!(duration_secs(1, false), 2.75);
-        assert_eq!(duration_secs(4, false), 5.0);
-        assert_eq!(duration_secs(1, true), 1.5);
-        assert_eq!(duration_secs(3, true), 2.5);
-    }
-
-    #[test]
-    fn sanitize_strips_escapes_keeps_display_text() {
-        assert_eq!(sanitize("hello"), "hello");
-        assert_eq!(sanitize("a||b"), "a||b");
-        assert_eq!(sanitize("|cffff0000red|r plain"), "red plain");
-        assert_eq!(
-            sanitize("look |Hitem:19019|h[Thunderfury]|h!"),
-            "look [Thunderfury]!"
-        );
-        assert_eq!(sanitize("dangling |"), "dangling ||");
-        assert_eq!(sanitize("|x odd"), "||x odd");
+    fn the_hold_counts_spaces_after_words() {
+        assert_eq!(hold_secs("", false), 0.0);
+        assert_eq!(hold_secs("hi", false), 2.75);
+        assert_eq!(hold_secs("  hi", false), 2.75);
+        assert_eq!(hold_secs("hi ", false), 3.5, "a garbled line's tail");
+        assert_eq!(hold_secs("  hi   there\tfriend", false), 4.25);
+        assert_eq!(hold_secs("a\u{a0}b", false), 2.75, "no Unicode space");
+        assert_eq!(hold_secs("hi", true), 1.5);
+        assert_eq!(hold_secs("one two three", true), 2.5);
     }
 
     /// Both switches on, since a kind whose switch is off cannot show whether the gate admits it.

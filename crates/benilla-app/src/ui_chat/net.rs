@@ -564,7 +564,7 @@ fn area_trigger_message(text: String, errors: &mut dyn TextSink) {
     errors.text_line(MsgKind::Info, text);
 }
 
-/// One played time as days, hours, minutes and seconds, for the console line.
+/// One played time as days, hours, minutes and seconds (`0x4fba10`), for the console line.
 fn played_breakdown(secs: u32) -> String {
     let (d, rem) = (secs / 86_400, secs % 86_400);
     let (h, rem) = (rem / 3_600, rem % 3_600);

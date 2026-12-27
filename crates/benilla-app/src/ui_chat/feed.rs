@@ -221,8 +221,8 @@ pub(super) fn text_emote_event(
 /// or, while the UI is outside the world, on its entry (`0x509f48`, flushed at `0x50dfc3`).
 #[derive(Resource)]
 pub(crate) struct ChatLog {
-    /// The held lines in add order, each with its queued mark (`node+0x2c`): set while the UI is
-    /// outside the world, cleared by the entry's walk.
+    /// The held lines in add order (`0x502d00`), each with its queued mark (`node+0x2c`): set while
+    /// the UI is outside the world, cleared by the entry's walk.
     pending: Vec<(ChatLine, bool)>,
     /// The text emotes waiting on their performer's name, in queue order: their own list
     /// (`0x504107`), walked by their own callback (`0x503fb0`).

@@ -194,6 +194,12 @@ impl super::UiScript {
         }
     }
 
+    /// The live colour of the type named `name`; `None` for a name the registry does not carry.
+    pub fn chat_color(&self, name: &str) -> Option<[u8; 3]> {
+        let model = self.model_mut();
+        position(&model.chat_colors, name).map(|i| model.chat_colors[i].rgb)
+    }
+
     /// The live registry, fixed segment first, then the extras.
     pub fn chat_colors(&self) -> Vec<ChatTypeColor> {
         self.model_mut().chat_colors.clone()
