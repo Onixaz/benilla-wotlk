@@ -193,6 +193,7 @@ fn feigned(e: &FieldChanged) -> bool {
 /// [`died`] edge stops the unit's greeting and emote voice, a seated unit's too (`0x72937c`,
 /// `0x729399`), and a [`UnitVoicesEnd`] ends its voices for a destroy. A unit that streams in dead
 /// cries nothing: create edges are suppressed.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn death_vocals(
     (mut edges, mut deaths, mut stops): (
         MessageReader<FieldChanged>,

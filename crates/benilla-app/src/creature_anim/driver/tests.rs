@@ -7750,12 +7750,40 @@ fn a_swap_carries_a_death_under_half_played() {
         advance(&mut app, 100);
     }
     let early = carried(&app);
-    assert_eq!(early.restart, Some(1), "under half: {early:?}");
-    assert_eq!(early.torso, Some(1));
+    // The model has Death alone, but DeathStart is what it was asked for (`0x826862`).
+    assert_eq!(early.restart, Some(466), "under half: {early:?}");
+    assert_eq!(early.torso, Some(466));
     for _ in 0..4 {
         advance(&mut app, 100);
     }
     assert_eq!(carried(&app).restart, None, "past half");
+}
+
+/// A swap mid-jump off a model with no jump clip carries the jump it was asked for, not the Stand it
+/// fell back to (`0x832d75`, `0x826862`).
+#[test]
+fn a_swap_carries_the_anim_asked_for_not_its_fallback() {
+    let mut app = app();
+    let catalog = fallback_catalog(&[(0, 0, 0), (37, 0, 0), (39, 0, 0)]);
+    let (unit, nodes) = spawn_on_clips(&mut app, catalog, &[(0, true)]);
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING,
+        vertical_speed: 7.0,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    advance(&mut app, 50);
+    let e = app.world().entity(unit);
+    let tr = e.get::<AnimationTransitions>().unwrap();
+    assert_eq!(tr.get_main_animation(), Some(nodes[&0]), "no jump clip");
+    let replay = e.get::<AnimDriver>().unwrap().swap_replay(
+        e.get::<AnimationPlayer>().unwrap(),
+        tr,
+        e.get::<ModelAnimations>().unwrap(),
+        Some(&app.world().resource::<AnimData>().0),
+    );
+    assert_eq!(replay.torso, Some(37));
 }
 
 /// A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which holds

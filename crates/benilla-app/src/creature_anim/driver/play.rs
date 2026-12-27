@@ -266,6 +266,11 @@ impl BaseArm {
         self.held[Bone::Base as usize].map(|(id, _)| id)
     }
 
+    /// The id last asked for on the key bone, as [`Self::asked_base`].
+    pub(crate) fn asked_key(&self) -> Option<u16> {
+        self.held[Bone::Key as usize].map(|(id, _)| id)
+    }
+
     /// The held Birth or Submerge whose end is awaited.
     pub(super) fn held(&self) -> Option<u16> {
         self.held[Bone::Base as usize]

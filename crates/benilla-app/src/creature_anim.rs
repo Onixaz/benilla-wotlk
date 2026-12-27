@@ -1759,16 +1759,21 @@ impl AnimDriver {
                 1.0
             }
         });
+        // The model answers with the id asked for, not the clip it fell back to (`0x826862`).
+        let asked = match self.overlay {
+            Some(_) => self.arm.asked_key(),
+            None => self.arm.asked_base(),
+        }
+        .unwrap_or(clip.anim_id);
         // The requested id decides (`0x73e44c`): a corpse past its dying clip asks for a lying
         // pose, whatever clip holds it.
         let lying = self
             .gait
             .is_some_and(|g| select::is_dead_or_dying(g, catalog) && !select::is_dying(g, catalog));
-        let restart =
-            self.dead && !lying && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
+        let restart = self.dead && !lying && select::is_dying(asked, catalog) && progress < 0.5;
         SwapReplay {
-            restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
-            torso: Some(clip.anim_id),
+            restart: restart.then(|| select::behavior_of(asked, catalog)),
+            torso: Some(asked),
         }
     }
 
