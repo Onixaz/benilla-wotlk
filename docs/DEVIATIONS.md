@@ -682,6 +682,14 @@ means and records the difference here.
   part way up an hour slope jumps to full volume first.
 - **benilla:** keeps the last volume to the channel's end.
 
+### Cast visuals: a cast that replaces another clears the wrong kit
+
+- **12340:** A timed start over another spell's running cast hands the clear the new cast
+  (`0x80545a`), so the precast kit cleared is the new spell's (`0x7fec2f`) and the old one's models
+  and sound stay on the unit. The clear also tests the new spell's kit, not the old one's, for the
+  anim that has the base picked again (`0x7fec38`), here and over a cast only sent (`0x805392`).
+- **benilla:** clears and tests the replaced spell's kit.
+
 ### Terrain shadow query: a reduced bitmap's row stride
 
 - **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the

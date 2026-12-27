@@ -2020,7 +2020,8 @@ fn spell_start(
         // skips a trajectory-marked cast, whose visuals played at the press.
         let trajectory = local_trajectory.is_some_and(|l| l.has(e, spell_id));
         // Whether this start sets the state, and with it plays the precast.
-        let visuals = match casting.get(e).ok().copied() {
+        let held = casting.get(e).ok().copied();
+        let visuals = match held {
             _ if trajectory => false,
             // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
             // keeps the state and plays nothing again.
@@ -2056,6 +2057,17 @@ fn spell_start(
                     "SPELL_START spell={spell_id} caster={caster:#x} count={cast_count} visuals={visuals}"
                 ),
             );
+        }
+        // The last cast's visuals go first (`0x805392`). 12340's timed replace clears the new
+        // cast's kit in its place (`0x80545a`), a bug.
+        if let Some(last) = held.filter(|_| visuals) {
+            cast_events.write(CastEvent {
+                entity: e,
+                spell_id: last.spell_id,
+                kind: CastEventKind::Replaced,
+                cast_count: last.cast_count,
+                seq,
+            });
         }
         // The start edge, instants included: their GO follows at once and reaps the hold.
         cast_events.write(CastEvent {
@@ -4284,12 +4296,15 @@ mod tests {
                 .get::<Casting>(self_e)
                 .map(|c| (c.spell_id, c.cast_count, c.hidden))
         };
-        let edges = |app: &mut App| -> Vec<CastEventKind> {
+        let spell_edges = |app: &mut App| -> Vec<(u32, CastEventKind)> {
             app.world_mut()
                 .resource_mut::<Messages<CastEvent>>()
                 .drain()
-                .map(|e| e.kind)
+                .map(|e| (e.spell_id, e.kind))
                 .collect()
+        };
+        let edges = |app: &mut App| -> Vec<CastEventKind> {
+            spell_edges(app).into_iter().map(|(_, kind)| kind).collect()
         };
 
         // Our own start: the wire's count, no longer hidden, no second precast.
@@ -4302,11 +4317,27 @@ mod tests {
         hold(&mut app, 133, 0, true);
         start(&mut app, 6, 6136, 0);
         assert_eq!(held(&app), Some((6136, 6, false)));
-        assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: true }]);
+        let replaced = [
+            (133, CastEventKind::Replaced),
+            (6136, CastEventKind::Start { visuals: true }),
+        ];
+        assert_eq!(spell_edges(&mut app), replaced);
         // Over a started state the instant sets nothing and plays no precast.
         start(&mut app, 7, 116, 0);
         assert_eq!(held(&app), Some((6136, 6, false)));
         assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: false }]);
+
+        // A timed start with a bar replaces another spell's started state (`0x80545c`); with none
+        // held there is nothing to clear.
+        start(&mut app, 8, 133, 2500);
+        let replaced = [
+            (6136, CastEventKind::Replaced),
+            (133, CastEventKind::Start { visuals: true }),
+        ];
+        assert_eq!(spell_edges(&mut app), replaced);
+        app.world_mut().entity_mut(self_e).remove::<Casting>();
+        start(&mut app, 8, 133, 2500);
+        assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: true }]);
 
         // A failure before the start ends a sent state by spell.
         hold(&mut app, 133, 0, true);

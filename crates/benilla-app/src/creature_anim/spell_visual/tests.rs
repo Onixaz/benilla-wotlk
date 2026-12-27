@@ -411,10 +411,7 @@ fn precast_kit_sound_rings_once_at_start() {
     assert!(
         matches!(
             played.as_slice(),
-            [
-                SpellKitSound::EndPrecast { spell_id: None, .. },
-                SpellKitSound::Play { kit_sound, .. }
-            ] if *kit_sound == HERB_SOUND
+            [SpellKitSound::Play { kit_sound, .. }] if *kit_sound == HERB_SOUND
         ),
         "START rings the precast kit's sound once (got {played:?})"
     );
@@ -6902,44 +6899,71 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
     );
 }
 
-/// A cast that replaces another clears the kit of the last one's precast, its models with it
-/// (`0x805392` -> `0x7fec2f`).
+/// A cast that replaces another clears the kit of the last one's precast, its models and its sound
+/// with it, whether or not the kit has an anim (`0x805392` -> `0x7fec2f`).
 #[test]
 fn a_replacing_cast_clears_the_last_ones_precast_kit() {
     const KIT: u32 = 3;
-    let mut app = app();
-    let stages = VisualStages {
-        precast: KIT,
-        ..default()
-    };
-    let kit = VisualKit {
-        id: KIT,
-        anim_id: Some(123),
-        ..default()
-    };
-    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
-        HashMap::from([(VISUAL, stages)]),
-        HashMap::from([(KIT, kit)]),
-    )));
-    let caster = app.world_mut().spawn_empty().id();
-    let mut start = || {
+    for anim_id in [Some(123), None] {
+        let mut app = app();
+        let stages = VisualStages {
+            precast: KIT,
+            ..default()
+        };
+        let kit = VisualKit {
+            id: KIT,
+            anim_id,
+            ..default()
+        };
+        app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+            HashMap::from([(VISUAL, stages)]),
+            HashMap::from([(KIT, kit)]),
+        )));
+        let caster = app.world_mut().spawn_empty().id();
+        let mut route = |kinds: &[CastEventKind]| {
+            for &kind in kinds {
+                app.world_mut()
+                    .write_message(cast_event(caster, SPELL, kind));
+            }
+            app.update();
+            let clears = app
+                .world_mut()
+                .resource_mut::<Messages<super::KitEffectClear>>()
+                .drain()
+                .collect::<Vec<_>>();
+            let ends = app
+                .world_mut()
+                .resource_mut::<Messages<SpellKitSound>>()
+                .drain()
+                .filter(|s| {
+                    matches!(
+                        s,
+                        SpellKitSound::EndPrecast {
+                            spell_id: SPELL,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            (
+                clears,
+                ends,
+                app.world().entity(caster).contains::<CastHold>(),
+            )
+        };
         let start = CastEventKind::Start { visuals: true };
-        app.world_mut()
-            .write_message(cast_event(caster, SPELL, start));
-        app.update();
-        app.world_mut()
-            .resource_mut::<Messages<super::KitEffectClear>>()
-            .drain()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(start(), []);
-    let clear = super::KitEffectClear {
-        entity: caster,
-        kit_id: KIT,
-        spell_id: None,
-        fade: None,
-    };
-    assert_eq!(start(), [clear]);
+        assert_eq!(route(&[start]), (vec![], 0, anim_id.is_some()));
+        let clear = super::KitEffectClear {
+            entity: caster,
+            kit_id: KIT,
+            spell_id: None,
+            fade: None,
+        };
+        let replaced = route(&[CastEventKind::Replaced]);
+        assert_eq!(replaced, (vec![clear], 1, false), "{anim_id:?}");
+        let both = route(&[CastEventKind::Replaced, start]);
+        assert_eq!(both, (vec![clear], 1, anim_id.is_some()), "{anim_id:?}");
+    }
 }
 
 /// A changed channel object, or an ended channel, clears the old spell's state, impact, caster-impact

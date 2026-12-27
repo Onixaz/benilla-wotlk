@@ -111,7 +111,7 @@ fn end_loops(
 ) {
     match end {
         SpellKitSound::EndPrecast { entity, spell_id } => stop_spell_loops(out, entity, |l| {
-            l.hold == LoopHold::Precast && spell_id.is_none_or(|id| id == l.spell_id)
+            l.hold == LoopHold::Precast && l.spell_id == spell_id
         }),
         SpellKitSound::EndSpell { entity, spell_id } => {
             // `0x743b7a` spares a kit played once, `0x743276` a model with a `Decay`.
@@ -473,7 +473,7 @@ mod tests {
             spell_id,
         };
         // Another spell's GO, and a GO of a channelled spell, end no loop.
-        rig.take([precast(Some(9)), precast(Some(2))]);
+        rig.take([precast(9), precast(2)]);
         assert_eq!(rig.live().len(), 4);
         rig.take([SpellKitSound::EndSpell {
             entity: unit,
@@ -483,8 +483,8 @@ mod tests {
             rig.live(),
             [(unit, HUM, 1), (unit, HUM, 3), (other, HUM, 2)]
         );
-        // A replacing cast ends the last one's precast whatever its spell, and nothing else.
-        rig.take([precast(None)]);
+        // A replacing cast ends the last one's precast, and nothing else.
+        rig.take([precast(1)]);
         assert_eq!(rig.live(), [(unit, HUM, 3), (other, HUM, 2)]);
     }
 
@@ -868,7 +868,7 @@ mod tests {
             let (mut rig, unit) = precast();
             let end = SpellKitSound::EndPrecast {
                 entity: unit,
-                spell_id: Some(1),
+                spell_id: 1,
             };
             let left = usize::from(flags == 0);
             assert_eq!(route(&mut rig, [end], 0.4), (0, left), "{case}");

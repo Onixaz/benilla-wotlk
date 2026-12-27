@@ -82,11 +82,8 @@ pub(crate) enum SpellKitSound {
         kit_id: u32,
         hold: Option<LoopHold>,
     },
-    /// The unit's precast effects end, of `spell_id` or of any spell (`0x7fec2f`).
-    EndPrecast {
-        entity: Entity,
-        spell_id: Option<u32>,
-    },
+    /// The precast effects of `spell_id` on the unit end (`0x7fec2f`).
+    EndPrecast { entity: Entity, spell_id: u32 },
     /// Every effect of the spell on the unit ends (`0x743b40` with force 1).
     EndSpell { entity: Entity, spell_id: u32 },
     /// Every effect of the kit on the unit ends, of any spell (`0x744ca0`): the old channel
@@ -2954,28 +2951,42 @@ pub(super) fn route_cast_visuals(
                     });
                 }
             }
-            CastEventKind::Start { visuals: true } | CastEventKind::Sent => {
-                // A replacing cast reaps the prior cast's precast loop (`0x805392`) and persistent
-                // models first.
-                out.sounds.write(SpellKitSound::EndPrecast {
-                    entity: ev.entity,
-                    spell_id: None,
-                });
-                if let Some(prior) = held_spell(&pending, ev.entity) {
-                    let kit = resolve_kit(
+            CastEventKind::Replaced => {
+                // The last cast's hold goes with its weapon hold (`0x72e44c`), its precast kit
+                // whatever the kit holds (`0x7fec2f`), and the base is picked again (`0x7fec7a`).
+                if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
+                    let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                    end_cast_hold(
+                        &mut commands,
+                        &mut pending,
+                        ev.entity,
+                        store,
                         spells,
                         &visuals.0,
-                        prior,
-                        |s| s.precast,
-                        || weapon_src.caster(ev.entity),
                     );
-                    clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
-                    out.fx.write(SpellKitFx::Reap {
-                        entity: ev.entity,
-                        spell_id: prior,
-                        class: FxClass::Hold,
-                    });
                 }
+                commands.entity(ev.entity).try_remove::<super::RangedHold>();
+                rearm_base(rearms, spells, &visuals.0, ev);
+                out.sounds.write(SpellKitSound::EndPrecast {
+                    entity: ev.entity,
+                    spell_id: ev.spell_id,
+                });
+                // The kit clear lands before the frame's plays: this ends one played in it.
+                out.fx.write(SpellKitFx::Reap {
+                    entity: ev.entity,
+                    spell_id: ev.spell_id,
+                    class: FxClass::Hold,
+                });
+                let kit = resolve_kit(
+                    spells,
+                    &visuals.0,
+                    ev.spell_id,
+                    |s| s.precast,
+                    || weapon_src.caster(ev.entity),
+                );
+                clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
+            }
+            CastEventKind::Start { visuals: true } | CastEventKind::Sent => {
                 // A ranged-attribute START draws the ranged weapon; vmangos sends START once per
                 // auto-repeat activation (`Spell.cpp:3448`).
                 if spells
@@ -3052,7 +3063,7 @@ pub(super) fn route_cast_visuals(
                 // channel's kit (`0x7fec2f`).
                 out.sounds.write(SpellKitSound::EndPrecast {
                     entity: ev.entity,
-                    spell_id: Some(ev.spell_id),
+                    spell_id: ev.spell_id,
                 });
                 out.fx.write(SpellKitFx::Reap {
                     entity: ev.entity,
@@ -3233,7 +3244,7 @@ pub(super) fn route_cast_visuals(
                 }
                 out.sounds.write(SpellKitSound::EndPrecast {
                     entity: ev.entity,
-                    spell_id: Some(ev.spell_id),
+                    spell_id: ev.spell_id,
                 });
                 out.fx.write(SpellKitFx::Reap {
                     entity: ev.entity,
