@@ -1502,6 +1502,61 @@ fn real_spell_family_columns_carry_the_modifier_gate() {
     }
 }
 
+/// `EffectSpellClassMask[3][3]` (columns 122-130): the three type-275 waivers carry a nonzero
+/// mask on their 275 effect and name spells of their own family; Warbringer names Charge and
+/// Shadow Dance names Ambush.
+#[test]
+fn real_effect_class_masks_carry_the_waiver_spells() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+
+    let mut carriers: Vec<u32> = cat
+        .iter()
+        .filter(|(_, d)| d.effect_apply_aura.contains(&275))
+        .map(|(id, _)| id)
+        .collect();
+    carriers.sort_unstable();
+    assert_eq!(
+        carriers,
+        [51713, 54879, 57499],
+        "the type-275 aura carriers (Metamorphosis, Shadow Dance, Warbringer)"
+    );
+    let find = |id: u32| {
+        let d = cat.get(id).unwrap_or_else(|| panic!("spell {id}"));
+        let effect = (0..3)
+            .find(|&e| d.effect_apply_aura[e] == 275)
+            .unwrap_or_else(|| panic!("{id} {:?} has no 275 effect", d.name));
+        assert_ne!(
+            d.effect_spell_class_mask[effect], [0; 3],
+            "{id} {:?} carries no class mask",
+            d.name
+        );
+        assert!(
+            cat.iter()
+                .any(|(other, s)| other != id && s.is_affected_by(d, effect)),
+            "{id} {:?} names no spell",
+            d.name
+        );
+        (d, effect)
+    };
+    let (warbringer, effect) = find(57499);
+    assert!(
+        cat.get(100).unwrap().is_affected_by(warbringer, effect),
+        "Warbringer names Charge"
+    );
+    let (dance, effect) = find(51713);
+    assert!(
+        cat.get(8676).unwrap().is_affected_by(dance, effect),
+        "Shadow Dance names Ambush"
+    );
+    assert!(
+        !cat.get(133).unwrap().is_affected_by(dance, effect),
+        "another spell family is never named"
+    );
+    find(54879);
+}
+
 /// The pet bar's GCD starts from the pressed spell's `StartRecoveryCategory`/`StartRecoveryTime`
 /// pair, which every learnable pet ability carries as category 133, and its press route branches
 /// on `AttributesEx4 & 0x20` (`0x5d4210`), column 8.

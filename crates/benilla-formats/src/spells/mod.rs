@@ -224,6 +224,10 @@ const COL_EFFECT_BONUS_MULTIPLIER_1: usize = 229;
 /// `SpellDescriptionVariablesID` (`+0x2a0`, read by `0x57abc0`).
 const COL_DESCRIPTION_VARIABLES_ID: usize = 232;
 const COL_EFFECT_POINTS_PER_COMBO_POINT_1: usize = 119;
+/// `EffectSpellClassMask[3][3]` (columns 122-130): three words per effect, `0x1e8`, `0x1f4` and
+/// `0x200` in the record; `0x7fde80` picks one effect's words and `0x7fdec0` intersects them with
+/// the asked spell's `SpellFamilyFlags`.
+const COL_EFFECT_SPELL_CLASS_MASK_1: usize = 122;
 
 /// The per-effect `[3]` arrays, each constant slot 0; die sides and base points are signed.
 /// 12340 dropped `EffectBaseDice` and `EffectDicePerLevel`: the effect value is `BasePoints + 1`
@@ -825,6 +829,11 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 }),
                 effect_points_per_combo_point: std::array::from_fn(|i| {
                     f32_at(r, COL_EFFECT_POINTS_PER_COMBO_POINT_1 + i).unwrap_or(0.0)
+                }),
+                effect_spell_class_mask: std::array::from_fn(|effect| {
+                    std::array::from_fn(|word| {
+                        u32_at(r, COL_EFFECT_SPELL_CLASS_MASK_1 + effect * 3 + word).unwrap_or(0)
+                    })
                 }),
                 effect_trigger_spell,
                 effect_item_type: std::array::from_fn(|i| {

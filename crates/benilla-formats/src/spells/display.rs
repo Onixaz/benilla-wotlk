@@ -279,6 +279,9 @@ pub struct SpellDisplay {
     pub effect_bonus_multiplier: [f32; 3],
     /// `EffectPointsPerComboPoint[3]` (columns 119-121, float): `$b` prints it chopped.
     pub effect_points_per_combo_point: [f32; 3],
+    /// `EffectSpellClassMask[3][3]` (columns 122-130): each effect's three family-flag words,
+    /// matched against the asked spell's `SpellFamilyFlags` by `0x7fde80`/`0x7fdec0`.
+    pub effect_spell_class_mask: [[u32; 3]; 3],
     /// `EffectTriggerSpell[3]` (columns 116-118): each effect's triggered spell, 0 for none.
     pub effect_trigger_spell: [u32; 3],
     /// `EffectItemType[3]` (columns 107-109): the item a `SPELL_EFFECT_CREATE_ITEM` effect makes.
@@ -399,6 +402,7 @@ impl Default for SpellDisplay {
             damage_multiplier: [0.0; 3],
             effect_bonus_multiplier: [0.0; 3],
             effect_points_per_combo_point: [0.0; 3],
+            effect_spell_class_mask: [[0; 3]; 3],
             effect_trigger_spell: [0; 3],
             effect_item_type: [0; 3],
             effect_misc_value: [0; 3],
@@ -752,7 +756,7 @@ impl SpellDisplay {
         self.attributes_ex2 & ATTR_EX2_ALLOW_WHILE_NOT_SHAPESHIFTED != 0
     }
 
-    /// The form gate as a boolean, the usable walk's form leg.
+    /// The form gate as a boolean, the usable walk's form leg before the aura-275 waiver.
     pub fn usable_in_form(&self, form: u8, form_flags: u32) -> bool {
         self.form_refusal(form, form_flags).is_none()
     }
@@ -761,8 +765,8 @@ impl SpellDisplay {
     /// `SpellShapeshiftForm` flags (0 for no row): `StancesNot`, then `Stances`; then, in a true
     /// shapeshift (`0x721ca0`: a form without flag `0x1`), `Attributes` bit 16 or the form's flag
     /// `0x400` refuses, while unshifted or in a stance `AttributesEx2` bit 19 waives the rest;
-    /// last, any `Stances` bit refuses. Not built: aura 275, which lifts every refusal for the
-    /// spells it names.
+    /// last, any `Stances` bit refuses. Each caller asks the aura-275 waiver (`0x7283a0`) at a
+    /// refusal and passes when it holds (`0x72bafd`, `0x72bb68`, `0x72bbc0`, `0x72bbf5`).
     pub fn form_refusal(&self, form: u8, form_flags: u32) -> Option<FormRefusal> {
         let stance_bit = if form == 0 { 0 } else { 1u32 << (form - 1) };
         if self.stances_not & stance_bit != 0 {
@@ -780,6 +784,28 @@ impl SpellDisplay {
         }
         (self.stances != 0 || self.stances_high != 0).then_some(FormRefusal::OnlyShapeshift)
     }
+
+    /// `0x7fde80`: effect `effect`'s three `EffectSpellClassMask` words (`None` past the third).
+    pub fn effect_class_mask(&self, effect: usize) -> Option<&[u32; 3]> {
+        self.effect_spell_class_mask.get(effect)
+    }
+
+    /// `0x7fdec0`: whether this spell is affected by `modifier`'s effect `effect`: both carry the
+    /// same `SpellFamilyName` and some family-flag word intersects that effect's class mask. A
+    /// missing effect or modifier fails, as the reference's null returns do.
+    pub fn is_affected_by(&self, modifier: &SpellDisplay, effect: usize) -> bool {
+        if self.spell_family != modifier.spell_family {
+            return false;
+        }
+        let Some(mask) = modifier.effect_class_mask(effect) else {
+            return false;
+        };
+        (0..3).any(|i| {
+            let word = (self.spell_family_flags >> (32 * i)) as u32;
+            mask[i] & word != 0
+        })
+    }
+
     /// The rank number the subtext carries, as `0x53b540` parses `SpellRec+0x224`: the first
     /// run of digits, wherever it starts ("Rank 2" is 2), and 0 when there is none ("Racial",
     /// "Apprentice", or no subtext).
@@ -1079,6 +1105,34 @@ mod tests {
             Some(LearnAnnouncement::Spell),
             "…while the SAME row still announces its learn: castUI is read after the message"
         );
+    }
+
+    /// `0x7fdec0`: the same `SpellFamilyName`, and some family-flag word intersecting the
+    /// modifier's effect class mask for that effect.
+    #[test]
+    fn is_affected_by_matches_the_family_and_one_mask_word() {
+        let mut asked = SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..SpellDisplay::default()
+        };
+        let mut modifier = SpellDisplay {
+            spell_family: 7,
+            ..SpellDisplay::default()
+        };
+        modifier.effect_spell_class_mask[0] = [1 << 5, 0, 0];
+        assert!(asked.is_affected_by(&modifier, 0));
+        // Another effect slot's mask does not apply.
+        assert!(!asked.is_affected_by(&modifier, 1));
+        assert!(!asked.is_affected_by(&modifier, 3), "no fourth effect");
+        // Any of the three words matches, in the third dword too.
+        asked.spell_family_flags = 1 << 70;
+        assert!(!asked.is_affected_by(&modifier, 0));
+        modifier.effect_spell_class_mask[2][2] = 1 << 6; // bit 70 is word 2, bit 6
+        assert!(asked.is_affected_by(&modifier, 2));
+        // The spell families must be equal, even with the same flag bit.
+        asked.spell_family = 8;
+        assert!(!asked.is_affected_by(&modifier, 2));
     }
 
     /// The reference tests the subtext's first byte, so an empty rank is no rank.
