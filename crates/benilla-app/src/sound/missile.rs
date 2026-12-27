@@ -76,8 +76,7 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
-    /// A flight's end frees a kit that does not double at once, before its loop has faded
-    /// (`0x4c63de`): a flight that starts then sounds, and no third until that one ends too.
+    /// A flight's end frees a kit that does not double before its loop has faded (`0x4c63de`).
     #[test]
     fn a_flight_sounds_over_the_fading_one_of_its_kit() {
         const KIT: u32 = 700;
@@ -106,7 +105,7 @@ mod tests {
             };
             let mut route = |msgs: &[MissileSound], secs: f32| {
                 for msg in msgs {
-                    rig.world.write_message(msg.clone());
+                    rig.world.write_message(*msg);
                 }
                 let ran = rig.world.run_system_once(route_missile_sounds);
                 ran.expect("the router");

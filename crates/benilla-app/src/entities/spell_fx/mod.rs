@@ -1287,8 +1287,7 @@ impl SlotKey {
     }
 }
 
-/// The same-slot replace (`0x6f8a60`): end each model `key` matches at once, one playing its `Decay`
-/// too, as the walk reads no state. The world-plant tag (-1) is exempt (`0x6f8a67`).
+/// End each model `key` matches at once, decaying or not; a world plant is exempt (`0x6f8a67`).
 fn replace_same_slot(
     instances: &mut Vec<FxInstance>,
     key: &SlotKey,
@@ -3209,8 +3208,7 @@ mod tests {
         assert_eq!(slots_of(&app, unit), vec![(SPURT, FRONT)]);
     }
 
-    /// The replace takes a model of the same kit alone, one of no kit aside, and of the same spell
-    /// when the play names one (`0x6f8a96`-`0x6f8ab9`); the held missile model is no effect.
+    /// The replace wants the kit, unless the old model has none, and a named spell (`0x6f8a96`-`0x6f8ab9`).
     #[test]
     fn the_replace_matches_the_kit_and_the_spell() {
         let slot = |spell, kit| {
@@ -3249,8 +3247,7 @@ mod tests {
         assert_eq!(slots_of(&app, unit).len(), 2, "the held model stays");
     }
 
-    /// A held play replaces its own last model, one a clear left playing its `Decay` too
-    /// (`0x6f8ac3`), and leaves a world plant, as no play clears its spell (`0x6f9515`).
+    /// A held play replaces its last model, decaying or not (`0x6f8ac3`), and no world plant.
     #[test]
     fn a_held_replay_replaces_its_model_and_clears_nothing() {
         let world = benilla_formats::WORLD_EFFECT_TAG;

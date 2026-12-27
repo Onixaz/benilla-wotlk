@@ -2952,8 +2952,7 @@ pub(super) fn route_cast_visuals(
                 }
             }
             CastEventKind::Replaced => {
-                // The last cast's hold goes with its weapon hold (`0x72e44c`), its precast kit
-                // whatever the kit holds (`0x7fec2f`), and the base is picked again (`0x7fec7a`).
+                // The weapon hold (`0x72e44c`), the precast kit (`0x7fec2f`) and the base (`0x7fec7a`).
                 if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
                     let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
                     end_cast_hold(

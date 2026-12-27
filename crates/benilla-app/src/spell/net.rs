@@ -2058,8 +2058,7 @@ fn spell_start(
                 ),
             );
         }
-        // The last cast's visuals go first (`0x805392`). 12340's timed replace clears the new
-        // cast's kit in its place (`0x80545a`), a bug.
+        // The last cast's visuals go first (`0x805392`), in a timed replace too (`0x80545a`, a bug).
         if let Some(last) = held.filter(|_| visuals) {
             cast_events.write(CastEvent {
                 entity: e,
@@ -4327,8 +4326,7 @@ mod tests {
         assert_eq!(held(&app), Some((6136, 6, false)));
         assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: false }]);
 
-        // A timed start with a bar replaces another spell's started state (`0x80545c`); with none
-        // held there is nothing to clear.
+        // A timed start with a bar replaces another spell's started state (`0x80545c`).
         start(&mut app, 8, 133, 2500);
         let replaced = [
             (6136, CastEventKind::Replaced),

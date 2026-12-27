@@ -801,8 +801,7 @@ pub(super) fn play_kit_ext(
         return Ok(false);
     }
 
-    // A kit of flag 0x20 is refused while a copy no stop has let go of sounds (`0x4c6c63`). By copy:
-    // in 12340 a faded one's end frees the kit under its new copy too (`0x4c6325`), a bug.
+    // Refused beside a copy not stopped (`0x4c6c63`); a faded one's end frees no other (`0x4c6325`).
     if flags & sound_kit_flags::NO_DUPLICATES != 0 {
         // A loop past its range holds no channel and still counts.
         let away = || out.advanced.sounds().iter().any(|s| s.away_blocks(id));

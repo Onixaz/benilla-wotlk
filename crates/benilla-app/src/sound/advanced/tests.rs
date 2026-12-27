@@ -556,16 +556,16 @@ fn a_kit_that_does_not_double_holds_one_channel() {
     assert!(!second, "the first plays on out of range");
 }
 
-/// A stop frees such a kit before the fade is over (`0x4c63de`); a handle's end (`0x4c7440`) and an
-/// advanced stop that keeps the sound (`0x4cb4bd`) free it with the channel's end alone.
+/// A stop frees such a kit before its fade (`0x4c63de`), a handle's end only after it (`0x4c7440`).
 #[test]
 fn a_stop_frees_a_kit_that_does_not_double() {
     use crate::sound::kit::{drop_handles, let_go};
-    let stops: [(&dyn Fn(&mut SoundOutput), bool); 4] = [
-        (&|out| let_go(out, None, |_| true), true),
-        (&|out| stop_take(out, 1, Stop::Fading), true),
-        (&|out| drop_handles(out, |_| true), false),
-        (&|out| assert!(release(out, 0.5, |_| true)), false),
+    type StopFn = fn(&mut SoundOutput);
+    let stops: [(StopFn, bool); 4] = [
+        (|out| let_go(out, None, |_| true), true),
+        (|out| stop_take(out, 1, Stop::Fading), true),
+        (|out| drop_handles(out, |_| true), false),
+        (|out| assert!(release(out, 0.5, |_| true)), false),
     ];
     for (i, (stop, frees)) in stops.iter().enumerate() {
         for from in [5.0, 60.0] {

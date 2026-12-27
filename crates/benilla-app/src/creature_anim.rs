@@ -752,8 +752,7 @@ pub(crate) enum CastEventKind {
     /// `SMSG_SPELL_START`; `visuals` when it set the cast state and so starts the precast kit
     /// (`0x8053f8`, `0x80547d`).
     Start { visuals: bool },
-    /// Another cast took the cast state from this one, whose visuals are cleared first
-    /// (`0x7fec00`).
+    /// Another cast took this one's state, whose visuals are cleared first (`0x7fec00`).
     Replaced,
     /// A cast sent with visuals took the free cast state: its precast starts at the press, ahead
     /// of the server's start (`0x80b573`).

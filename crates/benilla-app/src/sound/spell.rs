@@ -964,8 +964,7 @@ mod tests {
         (models, route(rig, [], secs).1)
     }
 
-    /// An aura that comes back while its last model plays the `Decay` ends that model and its sound,
-    /// and hums on by its own (`0x6f8ac3` -> `0x6f885d`), as does one armed again with no clear.
+    /// An aura back within its last model's `Decay` ends that sound and hums on (`0x6f8ac3`).
     #[test]
     fn an_aura_back_within_its_decay_hums_on() {
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1001,8 +1000,7 @@ mod tests {
         }
     }
 
-    /// Two spells, or two kits, with one model at one attachment keep a model and a sound each, and
-    /// each clear ends its own (`0x6f8aa2`, `0x6f8ab9`).
+    /// Two spells with one model at one attachment keep a model and a sound each (`0x6f8ab9`).
     #[test]
     fn two_spells_with_one_model_sound_apart() {
         for kit_id in [5, 6] {
@@ -1012,7 +1010,7 @@ mod tests {
             assert_eq!(step(&mut rig, unit, 1.0), (1, 1));
             arm(&mut rig, unit, 2, kit_id);
             assert_eq!(step(&mut rig, unit, 1.0), (2, 2), "kit {kit_id}");
-            // It decays, its sound on; another spell's clear leaves both models too.
+            // A third spell's clear leaves both.
             clear(&mut rig, unit, 9);
             assert_eq!(step(&mut rig, unit, 1.0), (2, 2), "kit {kit_id}");
         }
