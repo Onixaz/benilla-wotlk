@@ -383,6 +383,12 @@ impl Feedback<'_, '_> {
         self.fire_raised();
     }
 
+    /// Our base takes the armed loot's kneel, in the click's turn.
+    fn loot_repicks(&mut self) {
+        crate::ui_action::signals::SignalSink::loot_repicks(&mut *self.ui);
+        self.fire_raised();
+    }
+
     /// Fire what the click raised as its one-shot returns, inside the click's exclusive step.
     fn fire_raised(&mut self) {
         if !self.ui.is_empty() {
@@ -1071,8 +1077,9 @@ impl Dispatch<'_, '_> {
         }
         debug!("right-click corpse loot: {guid:#x}");
         let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
-        // Predicted, as for a unit corpse (`[player+0x1d28]` armed at the send).
+        // Armed and knelt at the send (`0x6dad49`, `0x6dad5d`).
         self.seam.loot_latch.0 = Some(guid);
+        self.feedback.loot_repicks();
     }
 
     /// `CMSG_LOOT` at a dead unit (`0x6dad90`): the loot test, the walk, the moving test, the send.
@@ -1099,9 +1106,9 @@ impl Dispatch<'_, '_> {
         }
         debug!("right-click loot: {guid:#x}");
         let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
-        // Predicted at the send, as the reference's sender arms `[player+0x1d28]` and kneels before
-        // any reply; the anim driver reads the latch.
+        // Armed and knelt at the send, before any reply (`0x6daf1a`, `0x6daf2e`).
         self.seam.loot_latch.0 = Some(guid);
+        self.feedback.loot_repicks();
     }
 
     /// The skin cast at a body; out of reach the walk, to 0.9 of the spell's range (`0x71b4ee`).
@@ -4574,9 +4581,15 @@ mod tests {
                     .try_iter()
                     .any(|c| matches!(c, ClientCommand::Loot { .. }));
                 let latched = world.resource::<crate::ui_loot::LootLatch>().0.is_some();
+                // The arm kneels our base in the click's turn (`0x6dad5d`, `0x6daf2e`).
+                let told = world
+                    .query_filtered::<(), (With<SelfPlayer>, With<crate::creature_anim::RepickCue>)>()
+                    .iter(&world)
+                    .count()
+                    == 1;
                 assert_eq!(
-                    (looted, latched),
-                    (loots, loots),
+                    (looted, latched, told),
+                    (loots, loots, loots),
                     "flags {flags:#x}, corpse {on_corpse}"
                 );
             }

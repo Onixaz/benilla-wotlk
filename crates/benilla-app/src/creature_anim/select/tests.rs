@@ -12,6 +12,16 @@ fn moving_forward(speed: f32) -> MovementState {
     }
 }
 
+/// The landing pick of a body at the stock run speed.
+fn lands(flags: MoveFlags) -> Option<u16> {
+    let state = MovementState {
+        speed: 7.0,
+        flags,
+        ..Default::default()
+    };
+    jump_land_pick(&state, 2.5)
+}
+
 fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
     AnimClip {
         anim_id,
@@ -119,7 +129,7 @@ fn backward_is_walkbackwards() {
 
 #[test]
 fn swimming_back_forward_strafe_and_idle() {
-    // The swim row: forward 42, back 45, turn 41, strafe SwimLeft 43 / SwimRight 44.
+    // The swim row: forward 42, back 45, strafe SwimLeft 43 / SwimRight 44, still 41.
     let back = MovementState {
         speed: 4.0,
         flags: move_flags::SWIMMING | move_flags::BACKWARD,
@@ -144,7 +154,7 @@ fn swimming_back_forward_strafe_and_idle() {
         ..Default::default()
     };
     assert_eq!(gait_candidates(&right, 2.5, None, None), &[44, 42, 41, 0]);
-    // The cascade is turn, strafe, backward, forward: a strafe diagonal side-strokes.
+    // The cascade is strafe, backward, forward: a strafe diagonal side-strokes.
     let diag = MovementState {
         speed: 4.0,
         flags: move_flags::SWIMMING | move_flags::FORWARD | move_flags::STRAFE_LEFT,
@@ -171,7 +181,7 @@ fn swimming_back_forward_strafe_and_idle() {
         flags: move_flags::SWIMMING | move_flags::FORWARD | move_flags::LEFT,
         ..Default::default()
     };
-    // The swim leg reads no turn bit (`0x7170a3`).
+    // The turn is no part of a moving swimmer's pick (`0x7170ab`).
     assert_eq!(gait_candidates(&turn_moving, 2.5, None, None), &[42, 41, 0]);
     let turn = MovementState {
         flags: move_flags::SWIMMING | move_flags::LEFT,
@@ -186,7 +196,7 @@ fn swimming_back_forward_strafe_and_idle() {
 }
 
 #[test]
-fn airborne_splits_jump_fall_and_gait_freeze() {
+fn airborne_splits_jump_fall_and_step_off() {
     // A jump arc plays the 37/38 bracket, a FALLING_FAR latch the Fall (40) loop, and a step-off
     // fall before the latch no special: the gait holds through it.
     let special = |far, fall| {
@@ -208,15 +218,6 @@ fn fall_is_the_40_loop() {
     // Fall (40) has no enter one-shot: `enter_special` goes straight to the loop.
     assert_eq!(Special::Fall.enter(), 40);
     assert_eq!(Special::Fall.loop_id(), 40);
-    assert!(!Special::Fall.interruptible_by_move());
-}
-
-#[test]
-fn a_pose_yields_to_movement_but_a_jump_landing_plays_out() {
-    assert!(Special::Pose(1).interruptible_by_move());
-    assert!(Special::Pose(3).interruptible_by_move());
-    assert!(Special::Pose(8).interruptible_by_move());
-    assert!(!Special::Jump.interruptible_by_move());
 }
 
 #[test]
@@ -227,23 +228,24 @@ fn jump_sequence_ids() {
 }
 
 #[test]
-fn jump_land_pick_is_the_0x602c60_rule() {
-    // Stopped JumpEnd 39, forward or strafing JumpLandRun 187; backpedaling, walking or swimming no
-    // clip, the gait taking over at touchdown.
+fn the_landing_pick_reads_the_moves_and_the_pace() {
+    // Stopped JumpEnd 39, forward or strafing JumpLandRun 187; backpedaling, walking, swimming or
+    // flying (`0x73d35e`) no clip, the gait taking over at touchdown.
     use move_flags::*;
-    assert_eq!(jump_land_pick(MoveFlags::empty()), Some(39));
-    assert_eq!(jump_land_pick(FORWARD), Some(187));
-    assert_eq!(jump_land_pick(STRAFE_LEFT), Some(187));
-    assert_eq!(jump_land_pick(FORWARD | STRAFE_RIGHT), Some(187));
-    assert_eq!(jump_land_pick(BACKWARD), None);
-    assert_eq!(jump_land_pick(BACKWARD | STRAFE_LEFT), None);
-    assert_eq!(jump_land_pick(FORWARD | WALKING), None);
-    assert_eq!(jump_land_pick(SWIMMING), None);
-    assert_eq!(jump_land_pick(FORWARD | SWIMMING), None);
-    // Rooted, no clip: a root caught mid-air ends the fall there, and the reference sends no land
-    // packet, the one this dispatcher runs on.
-    assert_eq!(jump_land_pick(ROOT), None);
-    assert_eq!(jump_land_pick(ROOT | FORWARD), None);
+    assert_eq!(lands(MoveFlags::empty()), Some(39));
+    assert_eq!(lands(FORWARD), Some(187));
+    assert_eq!(lands(STRAFE_LEFT), Some(187));
+    assert_eq!(lands(FORWARD | STRAFE_RIGHT), Some(187));
+    assert_eq!(lands(BACKWARD), None);
+    assert_eq!(lands(BACKWARD | STRAFE_LEFT), None);
+    assert_eq!(lands(FORWARD | WALKING), None);
+    assert_eq!(lands(SWIMMING), None);
+    assert_eq!(lands(FORWARD | SWIMMING), None);
+    assert_eq!(lands(FLYING), None);
+    assert_eq!(lands(FORWARD | FLYING), None);
+    // A root taken in the fall has dropped the moves by the landing (`0x9884b8`), whose word test
+    // asks swimming and flying alone (`0x73d35e`).
+    assert_eq!(lands(ROOT), Some(39));
 }
 
 #[test]
@@ -253,10 +255,9 @@ fn standstate_is_a_pose_special_only_while_still() {
         ..Default::default()
     };
     assert_eq!(current_special(&sit), Some(Special::Pose(1)));
-    // SitDown 96 → Sit 97 → SitUp 98.
+    // SitDown 96 → Sit 97.
     assert_eq!(Special::Pose(1).enter(), 96);
     assert_eq!(Special::Pose(1).loop_id(), 97);
-    assert_eq!(Special::Pose(1).exit(), 98);
     // Sleep and Kneel.
     assert_eq!(
         (Special::Pose(3).enter(), Special::Pose(3).loop_id()),
@@ -434,15 +435,15 @@ fn reconcile_ranged_exemption_and_remote_pull_through() {
 #[test]
 fn backpedal_rate_speeds_up_a_slow_design_speed() {
     // Backpedaling at 4.5 yd/s on a WalkBackwards authored at 2.5: 1.8×.
-    assert!((playback_rate(&clip(13, 2.5), 4.5, 1.0) - 1.8).abs() < 1e-5);
-    assert!((playback_rate(&clip(5, 7.0), 7.0, 1.0) - 1.0).abs() < 1e-5);
+    assert!((playback_rate(&clip(13, 2.5), Some(4.5), 1.0) - 1.8).abs() < 1e-5);
+    assert!((playback_rate(&clip(5, 7.0), Some(7.0), 1.0) - 1.0).abs() < 1e-5);
 }
 
 #[test]
 fn non_locomotion_clips_play_at_unit_rate() {
-    assert_eq!(playback_rate(&clip(0, 0.0), 9.0, 1.0), 1.0); // idle
-    assert_eq!(playback_rate(&clip(38, 0.0), 9.0, 1.0), 1.0); // jump hang (moveSpeed 0)
-    assert_eq!(playback_rate(&clip(60, 2.0), 9.0, 1.0), 1.0); // an id outside the scaled set
+    assert_eq!(playback_rate(&clip(0, 0.0), Some(9.0), 1.0), 1.0); // idle
+    assert_eq!(playback_rate(&clip(38, 0.0), Some(9.0), 1.0), 1.0); // jump hang (moveSpeed 0)
+    assert_eq!(playback_rate(&clip(60, 2.0), Some(9.0), 1.0), 1.0); // an id outside the scaled set
 }
 
 /// The divisor is `moveSpeed · |modelScale|`, not `moveSpeed` alone.
@@ -450,30 +451,67 @@ fn non_locomotion_clips_play_at_unit_rate() {
 fn a_big_model_cycles_its_legs_slower_for_the_same_ground_speed() {
     // The Gordok Ogre-Mage (creature 11443, display 12472): `CreatureModelScale` 2.2, walking at
     // vmangos' `speed_walk` 1.6 × 2.5 = 4.0 yd/s on a Walk (4) authored at 2.5; 1.60× scale-blind.
-    assert!((playback_rate(&clip(4, 2.5), 4.0, 2.2) - 0.727_27).abs() < 1e-4);
+    assert!((playback_rate(&clip(4, 2.5), Some(4.0), 2.2) - 0.727_27).abs() < 1e-4);
     // The riding sabre (model 457, `CreatureModelScale` 1.5) at a 60% mount's 11.2 yd/s on a Run
     // (5) authored at 6.94: 1.08×, not the scale-blind 1.61×.
-    assert!((playback_rate(&clip(5, 6.94), 11.2, 1.5) - 1.075_89).abs() < 1e-4);
-    assert!((playback_rate(&clip(5, 6.94), 11.2, 1.0) - 1.613_83).abs() < 1e-4);
+    assert!((playback_rate(&clip(5, 6.94), Some(11.2), 1.5) - 1.075_89).abs() < 1e-4);
+    assert!((playback_rate(&clip(5, 6.94), Some(11.2), 1.0) - 1.613_83).abs() < 1e-4);
 }
 
 /// The guard tests the divisor, so scale 0 (`OBJECT_FIELD_SCALE_X` is server-set) plays at 1×,
 /// and `|modelScale|` makes a negative scale mirror, never reverse.
 #[test]
 fn a_degenerate_model_scale_falls_through_to_unit_rate() {
-    assert_eq!(playback_rate(&clip(4, 2.5), 4.0, 0.0), 1.0);
-    assert!((playback_rate(&clip(4, 2.5), 4.0, -2.2) - 0.727_27).abs() < 1e-4);
+    assert_eq!(playback_rate(&clip(4, 2.5), Some(4.0), 0.0), 1.0);
+    assert!((playback_rate(&clip(4, 2.5), Some(4.0), -2.2) - 0.727_27).abs() < 1e-4);
 }
 
-/// The sign of `moveSpeed` is load-bearing and only the scale takes `abs()`: an authored backwards
-/// gait is negative (`RidingKodo.m2` seq 14, WalkBackwards at -2.5, `benilla-extract m2seq`), so
-/// the strict `divisor > 0` guard leaves it at 1×, while a model without one falls back to forward
-/// Walk (+2.5) and is scaled.
+/// `moveSpeed`'s size alone rates a gait (`0x738900`): an authored backwards one is negative
+/// (WalkBackwards at -2.5) and is scaled as its forward fallback is.
 #[test]
-fn an_authored_backwards_gait_is_not_rate_scaled_but_its_fallback_is() {
-    assert_eq!(playback_rate(&clip(13, -2.5), 4.5, 1.0), 1.0);
-    assert_eq!(playback_rate(&clip(13, -2.5), 4.5, 2.2), 1.0);
-    assert!((playback_rate(&clip(13, 2.5), 4.5, 1.0) - 1.8).abs() < 1e-5);
+fn an_authored_backwards_gait_is_rated_by_its_size() {
+    for (speed, scale, want) in [(-2.5, 1.0, 1.8), (2.5, 1.0, 1.8), (-2.5, 2.0, 0.9)] {
+        let rate = playback_rate(&clip(13, speed), Some(4.5), scale);
+        assert!((rate - want).abs() < 1e-5, "{speed} at {scale}: {rate}");
+    }
+}
+
+/// The gait id, the landing and the rate read the base speed (`0x717150`, `0x73d39f`, `0x7388ee`),
+/// never the speed a slope leaves; a unit with no moving bit is not rated (`0x7388d6`).
+#[test]
+fn a_blocked_runner_picks_and_rates_by_its_base_speed() {
+    let run = |base: f32, achieved: f32| MovementState {
+        speed: achieved,
+        base_speed: Some(base),
+        flags: move_flags::FORWARD,
+        ..Default::default()
+    };
+    for (state, gait, landing) in [
+        (run(7.0, 0.0), 5, Some(187)),
+        (run(5.1, 5.1), 5, Some(187)),
+        (run(5.0, 5.0), 4, None),
+        (run(3.5, 9.0), 4, None),
+        (run(11.0, 0.0), 143, Some(187)),
+        (run(10.9, 14.0), 5, Some(187)),
+    ] {
+        assert_eq!(gait_candidates(&state, 2.5, None, None)[0], gait);
+        assert_eq!(jump_land_pick(&state, 2.5), landing, "{gait}");
+        assert_eq!(state.rated_speed(), state.base_speed);
+    }
+    for (flags, rated) in [
+        (move_flags::ASCENDING, true),
+        (move_flags::DESCENDING, true),
+        (move_flags::LEFT, false),
+        (move_flags::FALLING, false),
+        (MoveFlags::empty(), false),
+    ] {
+        let state = MovementState {
+            flags,
+            ..run(7.0, 7.0)
+        };
+        assert_eq!(state.rated_speed().is_some(), rated, "{flags:?}");
+    }
+    assert_eq!(playback_rate(&clip(39, 2.5), None, 1.0), 1.0);
 }
 
 #[test]
@@ -697,11 +735,9 @@ fn route_row7_seated_cheer_is_masked() {
 #[test]
 fn route_land_row8_picks_land_clip_from_touchdown_input() {
     // Row 8 is `drive_animations`'s `Mode::Land`; its ids are the pick.
-    assert_eq!(jump_land_pick(MoveFlags::empty()), Some(39));
-    assert_eq!(jump_land_pick(move_flags::FORWARD), Some(187));
-    assert_eq!(jump_land_pick(move_flags::BACKWARD), None);
-    // `Mode::Land` re-picks on any flag change.
-    assert!(!Special::Jump.interruptible_by_move());
+    assert_eq!(lands(MoveFlags::empty()), Some(39));
+    assert_eq!(lands(move_flags::FORWARD), Some(187));
+    assert_eq!(lands(move_flags::BACKWARD), None);
 }
 
 #[test]
@@ -1364,7 +1400,7 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
     };
     let capped = crate::net::PathGait {
         speed: 28.0,
-        backward: false,
+        ..Default::default()
     };
     let v = unify(None, None, Some(&walk), Some(capped), false, None);
     assert_eq!(v.speed, 28.0, "the cap, not the server's 42 yd/s");
@@ -1372,6 +1408,7 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
     let back = crate::net::PathGait {
         speed: 2.5,
         backward: true,
+        ..Default::default()
     };
     let v = unify(None, None, Some(&walk), Some(back), false, None);
     assert_eq!(v.flags & move_flags::DIRECTIONS, move_flags::BACKWARD);
@@ -1386,11 +1423,11 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
 #[test]
 fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
     use std::time::{Duration, Instant};
-    let arc = |frac: f32, facing_fixed| crate::net::Spline {
+    let delayed = |frac: f32, facing_fixed, effect_start_ms| crate::net::Spline {
         deck: None,
         arc: Some(benilla_protocol::SplineArc {
             vertical_acceleration: 16.0,
-            effect_start_ms: 0,
+            effect_start_ms,
         }),
         facing_fixed,
         fall_from: None,
@@ -1403,16 +1440,69 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
     };
+    let arc = |frac, facing_fixed| delayed(frac, facing_fixed, 0);
     let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
-    assert_eq!(v.flags, move_flags::FALLING | move_flags::FALLING_FAR);
+    assert_eq!(v.flags, move_flags::FALLING);
+    assert_eq!(v.fall, Some(FallStart::Knockback(1)));
     assert_eq!(current_special(&v), Some(Special::Fall));
+    // Past a delay the jump event starts it, its facing fixed or not (`0x6e9cbb`-`0x6e9cfb`).
+    let v = unify(
+        None,
+        None,
+        Some(&delayed(0.2, true, 100)),
+        None,
+        false,
+        None,
+    );
+    assert_eq!(v.fall, Some(FallStart::Jump(1)));
+    assert_eq!(current_special(&v), Some(Special::Jump));
     let v = unify(None, None, Some(&arc(0.1, false)), None, false, None);
     assert_eq!(v.flags, move_flags::FALLING);
     assert!(v.vertical_speed > 0.0);
     assert_eq!(current_special(&v), Some(Special::Jump));
     let v = unify(None, None, Some(&arc(1.5, true)), None, false, None);
     assert!(v.flags.is_empty());
-    assert_eq!(jump_land_pick(v.flags), Some(39));
+    assert_eq!(lands(v.flags), Some(39));
+}
+
+/// A body's own path says whether it is in the air (`0x723385`, `0x72338d`-`0x7233a6`), whatever the
+/// walk's clock: past the arc's end on a path still live, and not before its effect starts.
+#[test]
+fn a_bodys_path_says_when_its_arc_or_fall_is_over() {
+    use std::time::{Duration, Instant};
+    for (arc, frac) in [(true, 0.1), (true, 1.5), (false, 0.1), (false, 3.0)] {
+        let spline = crate::net::Spline {
+            deck: None,
+            arc: arc.then_some(benilla_protocol::SplineArc {
+                vertical_acceleration: 16.0,
+                effect_start_ms: 0,
+            }),
+            facing_fixed: false,
+            fall_from: (!arc).then_some(1.0),
+            points: vec![[0.0, 0.0, 1.0], [-8.0, 0.0, 0.0]],
+            start: Instant::now() - Duration::from_secs_f32(frac),
+            duration: Duration::from_secs(1),
+            id: 1,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            cycle: None,
+        };
+        for up in [true, false] {
+            let path = crate::net::PathGait {
+                speed: 8.0,
+                falls: up && !arc,
+                arcs: up && arc,
+                ..Default::default()
+            };
+            let v = unify(None, None, Some(&spline), Some(path), false, None);
+            let what = format!("arc {arc} at {frac}, up {up}");
+            assert_eq!(v.flags.intersects(move_flags::FALLING), up, "{what}");
+            assert_eq!(v.air.is_some_and(|a| a.falls), up, "{what}");
+            let walks = arc && !up;
+            assert_eq!(v.flags.intersects(move_flags::FORWARD), walks, "{what}");
+        }
+    }
 }
 
 /// A falling path (a corpse's drop) reads FALLING with a falling speed until it lands, a flying
@@ -1516,7 +1606,9 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         flags: move_flags::FORWARD,
         pitch: 0.0,
         speed: 7.0,
+        base_speed: None,
         vertical_velocity: 0.0,
+        air: None,
         jump_xy_vel: [0.0; 2],
         fall_start_z: None,
         fall: None,
@@ -1631,17 +1723,18 @@ fn the_prowl_idle_is_the_lowest_priority_stand() {
     );
 }
 
-/// The creep scales with the speed as a walk does (`0x714e80`); the crouch holds 1×.
+/// The creep and StealthRun (223) are in the rate-scaled set (`0x714e80`).
 #[test]
 fn the_prowl_creep_is_rate_scaled() {
-    let rate = |id| playback_rate(&clip(id, 2.5), 7.0, 1.0);
-    assert_eq!(rate(STEALTH_WALK), rate(4));
-    assert_ne!(rate(STEALTH_WALK), 1.0);
-    assert_eq!(rate(STEALTH_STAND), 1.0);
+    for id in [STEALTH_WALK, 223] {
+        assert_eq!(playback_rate(&clip(id, 2.5), Some(5.0), 1.0), 2.0, "{id}");
+        assert!(is_locomotion(id), "{id}");
+    }
+    assert_eq!(playback_rate(&clip(STAND, 2.5), Some(5.0), 1.0), 1.0);
 }
 
-/// `0x71e340`'s last legs: a body with gravity off or `MOVEFLAG_HOVER` idles in Hover (193); on a
-/// flying spline only the hover bit counts, and the swim idle and the prowl idle outrank it.
+/// `0x71e340`'s last legs: a body with gravity off, on a flying path or with `MOVEFLAG_HOVER`
+/// idles in Hover (193); the swim idle and the prowl idle outrank it.
 #[test]
 fn a_hovering_body_idles_in_hover() {
     // Engaged, the weapon's stance keeps its clip and ReadyUnarmed becomes Hover (`0x71df30`).
@@ -1670,9 +1763,10 @@ fn a_hovering_body_idles_in_hover() {
         [HOVER, STAND]
     );
     assert_eq!(idle(st(move_flags::HOVER, false, false)), [HOVER, STAND]);
-    // A flying spline claims the base ahead of the idles; its hover test reads the bit alone.
-    assert!(!hovering(&st(move_flags::DISABLE_GRAVITY, true, false)));
-    assert!(hovering(&st(move_flags::HOVER, true, false)));
+    // A flying path (`0x2000`) holds the body off the ground whatever its flags (`0x71c6eb`), and
+    // plays Fly only with a move set (`0x71705d`).
+    assert_eq!(idle(st(MoveFlags::empty(), true, false)), [HOVER, STAND]);
+    assert_eq!(idle(st(move_flags::FORWARD, true, false)), [135, 0]);
     assert_eq!(
         idle(st(move_flags::HOVER, false, true)),
         [STEALTH_STAND, STAND]
@@ -1847,4 +1941,70 @@ fn a_seated_passengers_special_attack_moves_to_the_torso() {
         );
     }
     assert_eq!(route_oneshot(1, 1, &seated), FullBody, "a death");
+}
+
+/// Our own arc on a server's path reads as the jump or the knockback it began with, its word
+/// without `FALLING` (`0x7233a1`).
+#[test]
+fn our_arc_on_a_path_takes_the_jump_or_the_fall() {
+    let on = |fall, falls| {
+        let own = MovementState {
+            flags: move_flags::FORWARD,
+            fall,
+            air: Some(AirState {
+                falls,
+                gravity_off: false,
+            }),
+            ..Default::default()
+        };
+        current_special(&unify(Some(&own), None, None, None, false, None))
+    };
+    assert_eq!(on(Some(FallStart::Jump(1)), true), Some(Special::Jump));
+    assert_eq!(on(Some(FallStart::Knockback(1)), true), Some(Special::Fall));
+    assert_eq!(on(None, false), None);
+}
+
+/// The base's clip goes up over a live torso's (`0x738ff0`-`0x739017`) unless the play splits
+/// (`0x723e30`): a jump over a melee or a Ready idle (`0x723fac`-`0x723fba`), a mover's precast
+/// (`0x723fe0`); never a landing (`0x723ff0`) nor a fighter's or caster's turn (`0x724014`-`0x724046`).
+#[test]
+fn a_locomotion_play_splits_over_a_melee_jump_or_a_moving_precast() {
+    use move_flags as f;
+    let still = SplitState::default();
+    let casts = SplitState {
+        flags: f::FORWARD,
+        cast_anim: true,
+        ..still
+    };
+    let turns = SplitState {
+        flags: f::FORWARD | f::LEFT,
+        ..casts
+    };
+    let channels = SplitState {
+        channeling: true,
+        ..casts
+    };
+    let fights = SplitState {
+        flags: f::LEFT,
+        attacking: true,
+        ..still
+    };
+    for (request, playing, state, want) in [
+        (RUN, 17, still, false),
+        (RUN, 54, casts, true),
+        (RUN, 54, turns, false),
+        (RUN, 54, channels, false),
+        (37, 17, still, true),
+        (37, 25, still, true),
+        (37, 54, still, false),
+        (37, 17, fights, false),
+        (39, 17, still, false),
+        (187, 17, casts, false),
+    ] {
+        assert_eq!(
+            lift_splits(request, playing, &state),
+            want,
+            "{request} over {playing}"
+        );
+    }
 }

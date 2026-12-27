@@ -311,7 +311,6 @@ struct Drive {
     dead: bool,
     mouselook: bool,
     turn_rate: f32,
-    stand_now: u8,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
     moved: bool,
@@ -578,7 +577,7 @@ fn control_body(
     let dead = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
+        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
         .unwrap_or(false);
     let focused = window.focused;
     let was_looking = rig.look.is_some();
@@ -776,8 +775,8 @@ fn control_body(
         // The input's started bits and the auto-move's, which the stand reads.
         let moving = player.synced.moving() || player.auto_forward;
         let turned = player.synced.turning() || player.auto_turning;
-        // The stand state and the sheath toggle, which interlock; returns the committed stand.
-        let stand_now = posture::update(
+        // The stand state and the sheath toggle, which interlock.
+        posture::update(
             &mut player,
             &body,
             &net.0,
@@ -860,9 +859,12 @@ fn control_body(
         // still swimmer's press in deep water, and queues the jump (`0x6ecc20`); the core reads the
         // block's own bits.
         let (block_moving, block_turning) = vertical::block_moves(&player.driven.block);
-        let mount_display = body.single().ok().map_or(0, |(.., store, _, _, _, _, _)| {
-            store.map_or(0, |s| s.0.unit_mount_display_id())
-        });
+        let mount_display = body
+            .single()
+            .ok()
+            .map_or(0, |(.., store, _, _, _, _, _, _)| {
+                store.map_or(0, |s| s.0.unit_mount_display_id())
+            });
         let press = vertical::jump_press(vertical::JumpInputs {
             mount_display,
             mount_jumps_when_still: pointer
@@ -1027,7 +1029,6 @@ fn control_body(
             dead,
             mouselook,
             turn_rate,
-            stand_now,
             follow_command,
             subject: dynamics.subject,
             moved,
@@ -1066,7 +1067,6 @@ fn control_after(
         dead,
         mouselook,
         turn_rate,
-        stand_now,
         follow_command,
         self_guid,
         ..
@@ -1204,13 +1204,12 @@ fn control_after(
         player.swim_body_pitch != 0.0,
     );
     body_pose::drive(
-        &player,
+        &mut player,
         &mut body,
         &mut landing,
         afloat,
         anim_flags,
         hard_landing_at,
-        stand_now,
     );
 
     // The spyglass lock (aura 76): re-parking each frame stands in for the reference's camera

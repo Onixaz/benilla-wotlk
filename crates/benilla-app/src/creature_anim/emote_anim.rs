@@ -35,7 +35,6 @@ pub(super) type PerformerQuery<'w, 's> = Query<
 pub(super) fn emote_to_anim(
     mut msgs: MessageReader<EmoteMessage>,
     mut out: MessageWriter<EmoteAnim>,
-    mut play_seq: ResMut<super::PlaySeq>,
     emotes: Option<Res<EmoteSounds>>,
     units: PerformerQuery,
 ) {
@@ -56,7 +55,7 @@ pub(super) fn emote_to_anim(
         out.write(EmoteAnim {
             entity,
             anim_id: anim_id as u16,
-            seq: play_seq.next(),
+            seq: m.seq,
             via_player: true,
             play: Default::default(),
         });
@@ -108,9 +107,10 @@ pub(crate) struct LocalPlay {
     pub(crate) reads_dead: bool,
     pub(crate) stand_state: u8,
     pub(crate) move_flags: MoveFlags,
-    pub(crate) vertical_speed: f32,
-    /// On a flying server spline (a taxi), which exempts the turn-shuffle test.
-    pub(crate) flying: bool,
+    /// A fall that started with a vertical speed, or a far one (`0x724451`-`0x724474`).
+    pub(crate) falls: bool,
+    /// Off the ground, which exempts the turn-shuffle test (`0x71c720`).
+    pub(crate) off_the_ground: bool,
     /// The loot-kneel latch with its kneeling target.
     pub(crate) loot_kneel: bool,
     pub(crate) channeling: bool,
@@ -120,12 +120,9 @@ pub(crate) struct LocalPlay {
     pub(crate) engaged: bool,
 }
 
-/// Move flags that void the turn-shuffle test: HOVER and SWIMMING.
-const SHUFFLE_VOID: MoveFlags = move_flags::HOVER.union(move_flags::SWIMMING);
-
 /// The gate on `DoEmote`'s local play: the emote plays at once only while a direction key is held,
-/// and every other case waits for the server's `SMSG_EMOTE`. It refuses the dead, a unit both
-/// jumping and falling far, a jump with vertical speed, a kneeling looter, a channel, a held cast
+/// and every other case waits for the server's `SMSG_EMOTE`. It refuses the dead, a unit in a jump
+/// or a far fall, a kneeling looter, a channel, a held cast
 /// anim (`0x724499`, the bit alone), an auto-attack target, a turn shuffle (approximated) and any
 /// stand state but 0 (and the cached `[+0x9f8]`, which tracks it). The turn-shuffle test
 /// approximates the reference's, which also exempts on the armed id, exempts on `a38 & 0xc` and
@@ -134,10 +131,9 @@ const SHUFFLE_VOID: MoveFlags = move_flags::HOVER.union(move_flags::SWIMMING);
 pub(crate) fn local_play_eligible(i: &LocalPlay) -> bool {
     let f = i.move_flags;
     let turning = f.intersects(move_flags::LEFT | move_flags::RIGHT);
-    let shuffling = turning && !i.flying && !f.intersects(SHUFFLE_VOID);
+    let shuffling = turning && !i.off_the_ground;
     !i.reads_dead
-        && !(f.intersects(move_flags::FALLING) && f.intersects(move_flags::FALLING_FAR))
-        && (!f.intersects(move_flags::FALLING) || i.vertical_speed == 0.0)
+        && !i.falls
         && f.intersects(move_flags::ANY_MOVE)
         && !i.loot_kneel
         && !i.channeling
@@ -321,15 +317,10 @@ mod tests {
                 engaged: true,
                 ..base
             },
-            // Both jumping and falling far.
-            LocalPlay {
-                move_flags: move_flags::FORWARD | move_flags::FALLING | move_flags::FALLING_FAR,
-                ..base
-            },
-            // A jump still rising.
+            // A jump or a far fall.
             LocalPlay {
                 move_flags: move_flags::FORWARD | move_flags::FALLING,
-                vertical_speed: 3.0,
+                falls: true,
                 ..base
             },
             // Turning while moving is a turn shuffle.
@@ -341,19 +332,15 @@ mod tests {
         for (n, i) in refused.iter().enumerate() {
             assert!(!local_play_eligible(i), "case {n}");
         }
-        // A jump whose vertical speed reads exactly 0.0 (a step-off fall's first tick), and a turn while swimming or on a flying spline, pass.
+        // A step off a ledge, whose fall starts at rest, and a turn off the ground pass.
         for i in [
             LocalPlay {
                 move_flags: move_flags::FORWARD | move_flags::FALLING,
                 ..base
             },
             LocalPlay {
-                move_flags: move_flags::FORWARD | move_flags::RIGHT | move_flags::SWIMMING,
-                ..base
-            },
-            LocalPlay {
                 move_flags: move_flags::FORWARD | move_flags::RIGHT,
-                flying: true,
+                off_the_ground: true,
                 ..base
             },
         ] {
@@ -367,13 +354,12 @@ mod tests {
     fn an_emote_over_a_cast_hold_plays_only_after_it_clears() {
         const WAVE: u32 = 3;
         let mut app = App::new();
-        app.init_resource::<crate::creature_anim::PlaySeq>()
-            .insert_resource(EmoteSounds(
-                benilla_formats::EmoteSoundCatalog::default().with_row(WAVE, 67, 0),
-            ))
-            .add_message::<EmoteMessage>()
-            .add_message::<EmoteAnim>()
-            .add_systems(Update, emote_to_anim);
+        app.insert_resource(EmoteSounds(
+            benilla_formats::EmoteSoundCatalog::default().with_row(WAVE, 67, 0),
+        ))
+        .add_message::<EmoteMessage>()
+        .add_message::<EmoteAnim>()
+        .add_systems(Update, emote_to_anim);
         let unit = app
             .world_mut()
             .spawn(CastHold {
@@ -390,6 +376,7 @@ mod tests {
                 guid: 7,
                 source: Some(unit),
                 kind: EmoteKind::Anim(WAVE),
+                seq: 1,
             });
             app.update();
             app.world_mut()

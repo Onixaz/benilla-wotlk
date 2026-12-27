@@ -248,9 +248,14 @@ impl SplineMode {
 /// The variants beyond `Pose` name the opcodes a receiver tells apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RelayVerb {
-    /// Every other relay (start, stop, strafe, turn, swim, land, facing, modes, knockback).
+    /// A start or stop of a move, a strafe, a turn, a swim or an ascent.
     #[default]
     Pose,
+    /// `MSG_MOVE_SET_RUN_MODE` and `MSG_MOVE_SET_WALK_MODE` (`0x6f10d0`).
+    RunMode,
+    /// A relay that is its status alone: the pitch starts and stop, the facing and pitch sets, the
+    /// fall landing, the slow fall and the knockback.
+    Status,
     /// `MSG_MOVE_JUMP`: the relay's jump (`0x6f0dd0`) starts the jump on the unit.
     Jump,
     /// `MSG_MOVE_HEARTBEAT`, the periodic mid-move pulse. Both reference blends apply to it; the
@@ -266,8 +271,9 @@ pub enum RelayVerb {
     Root(bool),
     /// `MSG_MOVE_SET_*_SPEED` and `MSG_MOVE_SET_COLLISION_HGT`: the value rides its own event, and
     /// the active mover takes that value alone, never the pose (`0x7406da`, `0x74072c`).
-    /// It owes no ack (`0x6edb80` for the run speed, `0x6ee7b0` for the height).
-    Value,
+    /// It owes no ack (`0x6edb80` for the run speed, `0x6ee7b0` for the height). The speed it
+    /// sets, `None` for the height.
+    Value(Option<SpeedKind>),
     /// `MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY`: the second flags word's swim-to-fly
     /// bit, set or cleared on the unit (`0x6ef1f5`-`0x6ef20a`).
     SwimFlyTransition(bool),
@@ -298,7 +304,24 @@ impl RelayVerb {
             op::MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY => {
                 Self::SwimFlyTransition(flags2 & FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY != 0)
             }
-            _ => Self::Pose,
+            op::MSG_MOVE_SET_RUN_MODE | op::MSG_MOVE_SET_WALK_MODE => Self::RunMode,
+            op::MSG_MOVE_START_FORWARD
+            | op::MSG_MOVE_START_BACKWARD
+            | op::MSG_MOVE_STOP
+            | op::MSG_MOVE_START_STRAFE_LEFT
+            | op::MSG_MOVE_START_STRAFE_RIGHT
+            | op::MSG_MOVE_STOP_STRAFE
+            | op::MSG_MOVE_START_TURN_LEFT
+            | op::MSG_MOVE_START_TURN_RIGHT
+            | op::MSG_MOVE_STOP_TURN
+            | op::MSG_MOVE_START_SWIM
+            | op::MSG_MOVE_STOP_SWIM
+            | op::MSG_MOVE_START_SWIM_CHEAT
+            | op::MSG_MOVE_STOP_SWIM_CHEAT
+            | op::MSG_MOVE_START_ASCEND
+            | op::MSG_MOVE_STOP_ASCEND
+            | op::MSG_MOVE_START_DESCEND => Self::Pose,
+            _ => Self::Status,
         }
     }
 }

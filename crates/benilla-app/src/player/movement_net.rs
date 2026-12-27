@@ -900,6 +900,26 @@ impl OwedAck {
             || matches!(self, Self::Teleport(_))
     }
 
+    /// Whether its event re-picks the base over the word `flags` (`0x73ed10`): a teleport's, a
+    /// root's and both gravity changes do (`0x73ef06`), a speed's while moving (`0x73ee14`), and no
+    /// other mode's, the unroot's or the height's (`0x73ef11`); the knockback plays its fall
+    /// (`0x73edab`).
+    pub(super) fn repicks(&self, flags: u32) -> bool {
+        use benilla_protocol::MoveMode as M;
+        match self {
+            Self::Speed(s) => crate::creature_anim::move_event::speed_repicks(s.kind, flags),
+            Self::Mode { msg, .. } => match msg.mode {
+                M::Root => msg.apply,
+                M::DisableGravity => true,
+                M::WaterWalk | M::Hover | M::FeatherFall | M::CanFly | M::SwimFlyTransition => {
+                    false
+                }
+            },
+            Self::Teleport(_) => true,
+            Self::Height(_) | Self::Knock(_) | Self::TimeSync { .. } => false,
+        }
+    }
+
     /// Its place in the wire order ([`crate::net::ForcedMoveArrivals`]).
     pub(super) fn arrival(&self) -> u64 {
         match self {

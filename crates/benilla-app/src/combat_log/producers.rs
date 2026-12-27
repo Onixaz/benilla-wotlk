@@ -161,29 +161,19 @@ impl LogCtx<'_, '_> {
         }
     }
 
-    /// The spell's cast time (`0x71ad20`, the player's `0x6d68d0`) is nonzero: a ranged spell
-    /// always, else the level-scaled row, the player's own after its cast-time modifiers.
+    /// The caster's own cast-time getter gives more than 0 ([`crate::ui_action::Spells::has_cast_time`]).
     fn has_cast_time(&self, caster: u64, d: &SpellDisplay) -> bool {
-        if d.attributes & 0x2 != 0 {
-            return true;
-        }
-        let Some(spells) = self.spells.as_deref() else {
-            return false;
-        };
-        let Some(row) = spells.cast_times.get(d.casting_time_index) else {
-            return false;
-        };
-        let level = self
-            .store(caster)
-            .and_then(|s| s.0.unit_level())
-            .unwrap_or(0);
-        let mut time = row.resolved_ms(level, d.base_level);
-        if self.me() == Some(caster) {
-            if let Some(mods) = self.spell_mods.as_deref() {
-                time = mods.apply(d, crate::spell::OP_CAST_TIME, time);
-            }
-        }
-        time > 0
+        let store = self.store(caster);
+        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
+        let own = self.me() == Some(caster);
+        let player = own
+            || store.is_some_and(|s| {
+                s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
+            });
+        let mods = self.spell_mods.as_deref().filter(|_| own);
+        self.spells
+            .as_deref()
+            .is_some_and(|s| s.has_cast_time(d, level, player, mods))
     }
 
     /// A periodic heal's duration past 30 s floats nothing over the player (`0x750860`).
@@ -1197,8 +1187,8 @@ impl Log<'_, '_> {
     }
 
     /// `SMSG_DESTROY_OBJECT`'s death byte (`0x4d7661`-`0x4d7682`): a unit still above 0 health
-    /// dies before it goes (`0x729220`): a party member's line (`0x72923a`), then its death logs in
-    /// the death anim behind its seated gate (`0x729277`-`0x729299`).
+    /// dies before it goes (`0x729220`), its death anim behind its seated gate
+    /// (`0x729277`-`0x729299`).
     pub(crate) fn destroyed_on_death(&mut self, guid: u64, seated: bool) {
         let Some(flags2) = self
             .ctx
@@ -1208,12 +1198,10 @@ impl Log<'_, '_> {
         else {
             return;
         };
+        let anim = crate::death::runs_death_anim(seated, flags2);
         self.out
             .chat
-            .world(move |world| crate::death::party_member_died(world, guid));
-        if crate::death::runs_death_anim(seated, flags2) {
-            self.unit_dead(guid);
-        }
+            .world(move |world| crate::death::destroyed_dying(world, guid, anim));
     }
 
     /// The unit-dead entry (`0x752ed0`) from the death animation (`0x7561e0`): a creature that

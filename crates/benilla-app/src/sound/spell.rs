@@ -273,7 +273,7 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 pub(crate) struct LoopRig {
     device: kira::AudioManager<kira::backend::mock::MockBackend>,
-    out: SoundOutput,
+    pub(super) out: SoundOutput,
 }
 
 #[cfg(test)]
@@ -326,6 +326,14 @@ impl LoopRig {
             }
             end_loops(&mut self.out, msg);
         }
+    }
+
+    /// A sounding channel holding `unit`'s `latch`.
+    pub(super) fn hold(&mut self, unit: Entity, latch: super::kit::Latch) {
+        let fade = super::kit::ChannelFade::from_silence(1.0, 1.0);
+        let mut c = super::kit::silent_loop(&mut self.device, 1, unit, 0, fade);
+        (c.effect, c.fade, c.latch) = (None, None, latch);
+        self.out.channels.push(c);
     }
 
     pub(crate) fn end_flight(&mut self, clear: &KitEffectClear) {

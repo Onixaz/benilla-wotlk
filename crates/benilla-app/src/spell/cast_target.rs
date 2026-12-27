@@ -188,7 +188,7 @@ pub(crate) struct CastContext<'a> {
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of
     /// refusing.
     pub(crate) auto_dismount: bool,
-    /// Our stand state ([`AutoChecks::stand_state`]).
+    /// The caster's stand state (`0x739ec3`), our own the client copy ([`AutoChecks::stand_state`]).
     pub(crate) stand_state: u8,
     /// The auto-stand check (`0x71b090`).
     pub(crate) auto_stand: bool,
@@ -426,6 +426,7 @@ impl CastTargeting<'_, '_> {
             .and_then(|e| self.range_units.move_flags(e))
             .unwrap_or(MoveFlags::empty());
         // The auto checks answer for the active player alone (`0x71b090`, `0x71b0c0`, `0x71b130`).
+        ctx.stand_state = store.map_or(0, |s| s.0.unit_stand_state());
         ctx.auto_dismount = false;
         ctx.auto_stand = false;
         ctx.auto_unshift = false;

@@ -178,6 +178,7 @@ pub(super) fn spawn_mount_child(
                 scale,
             },
             MountBody { host },
+            crate::creature_anim::ModelAsked::now(),
             Transform::default(),
             Visibility::default(),
         ))

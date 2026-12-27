@@ -245,14 +245,32 @@ impl MoveBlock {
     /// ([`Self::moves_free`]), or on a falling spline, or on a parabolic one with its
     /// second-word bit.
     pub fn moves_3d(&self) -> bool {
-        if self.moves_free() {
-            return true;
-        }
-        let live = self.live_spline();
-        if self.flags2 & PARABOLIC_3D != 0 && live.is_some_and(|f| f & SPLINE_PARABOLIC != 0) {
-            return true;
-        }
-        live.is_some_and(|f| f & SPLINE_FALLS != 0)
+        self.moves_free()
+            || self.on_parabola()
+            || self.live_spline().is_some_and(|f| f & SPLINE_FALLS != 0)
+    }
+
+    /// Whether a live parabolic spline holds the body in the air (`0x723391`-`0x7233a6`).
+    pub fn on_parabola(&self) -> bool {
+        self.flags2 & PARABOLIC_3D != 0
+            && self
+                .live_spline()
+                .is_some_and(|f| f & SPLINE_PARABOLIC != 0)
+    }
+
+    /// Whether the body's fall holds its base animation (`0x723350`): a far fall or one that
+    /// started with a vertical speed, or a live falling spline, or a parabolic one in the air. A
+    /// step off a ledge starts at rest (`0x98b728`), so it does not until it is a far fall.
+    pub fn airborne(&self) -> bool {
+        self.lands_loud() || self.live_spline().is_some_and(|f| f & SPLINE_FALLS != 0)
+    }
+
+    /// Whether the fall's end plays a landing (`0x73d320`-`0x73d32e`): the far fall, the start speed
+    /// (`0x5fede0`) or the parabolic spline (`0x6eb1a5`).
+    pub fn lands_loud(&self) -> bool {
+        self.flags & FALLING != 0 && self.flags & FALLING_FAR != 0
+            || self.falls_with_speed()
+            || self.on_parabola()
     }
 
     /// Starts a fall from rest unless the body already falls or moves free of the ground
@@ -682,6 +700,45 @@ mod tests {
         assert!((b.position.z - 85.0).abs() < 1e-4);
         assert!((b.fall_start_z - 90.0).abs() < 1e-4);
         assert!((b.position.x - 12.0).abs() < 1e-4 && (b.position.y + 3.0).abs() < 1e-4);
+    }
+
+    /// What holds a body's base in the air (`0x723350`) and what lands with an anim
+    /// (`0x73d320`-`0x73d32e`): the start speed, not the speed by now, and the far bit.
+    #[test]
+    fn a_fall_from_rest_is_none_until_it_is_far() {
+        let on = |flags, fall_velocity, flags2, spline: Option<u32>| MoveBlock {
+            flags,
+            fall_velocity,
+            flags2,
+            spline: spline.map(|flags| SplineFall {
+                flags,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (b, airborne, loud) in [
+            (on(0, 0.0, 0, None), false, false),
+            (on(0, -7.9, 0, None), false, false),
+            (on(FALLING_FAR, 0.0, 0, None), false, false),
+            (on(FALLING, 0.0, 0, None), false, false),
+            (on(FALLING, -7.9, 0, None), true, true),
+            (on(FALLING | FALLING_FAR, 0.0, 0, None), true, true),
+            (on(0, 0.0, 0, Some(SPLINE_FALLS)), true, false),
+            (
+                on(0, 0.0, 0, Some(SPLINE_FALLS | SPLINE_DONE)),
+                false,
+                false,
+            ),
+            (on(0, 0.0, 0, Some(SPLINE_PARABOLIC)), false, false),
+            (on(0, 0.0, PARABOLIC_3D, Some(SPLINE_PARABOLIC)), true, true),
+            (on(0, 0.0, PARABOLIC_3D, None), false, false),
+        ] {
+            assert_eq!(b.airborne(), airborne, "{:#x} {:?}", b.flags, b.spline);
+            assert_eq!(b.lands_loud(), loud, "{:#x} {:?}", b.flags, b.spline);
+        }
+        let mut b = on(0, -7.9, 0, None);
+        b.start_falling(0.0);
+        assert!(!b.airborne(), "a step off a ledge");
     }
 
     #[test]

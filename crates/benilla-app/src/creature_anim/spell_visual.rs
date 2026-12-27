@@ -24,8 +24,8 @@ use benilla_assets::{LockRecover, WorldAssets};
 use super::select;
 use super::{
     anim_kit_flag, AnimKitEffect, AnimKitEffectAdd, AnimKitEffects, AnimPlayFlags,
-    BaseAnimRecompute, BaseRearm, CastEvent, CastEventKind, CastHold, EmoteAnim, ItemModel,
-    SpellGoTargets, WoundAnim,
+    BaseAnimRecompute, CastEvent, CastEventKind, CastHold, EmoteAnim, ItemModel, KitRepick,
+    PrecastAnim, PrecastKind, SpellGoTargets, WoundAnim,
 };
 
 /// The missile model when none resolves (`0x7339e1`).
@@ -1077,6 +1077,8 @@ pub(super) struct KitEffectLanes<'w, 's> {
     /// The dispatcher's node cases (tint, anim rate, alpha), run for a replayed targeting kit
     /// (`0x72819c` -> `0x745230` -> `0x73b43b` -> `0x7265c0`).
     procs: MessageWriter<'w, AuraProc>,
+    /// Our own spells' modifiers, which our cast time takes (`0x6d696e`).
+    mods: Option<Res<'w, crate::spell::SpellModifiers>>,
 }
 
 /// The kit lanes [`route_cast_visuals`] writes but does not own, and the beam waits with their
@@ -1095,7 +1097,7 @@ type KitSpawnWriters<'w, 's> = (
     MessageWriter<'w, KitEffectClear>,
     Option<ResMut<'w, BeamKitWaits>>,
     Res<'w, Time>,
-    MessageWriter<'w, BaseRearm>,
+    MessageWriter<'w, PrecastAnim>,
     // Our trajectory casts whose visuals played at the press (`0x809f80`).
     Option<ResMut<'w, crate::vehicle::LocalTrajectoryGos>>,
     KitEffectLanes<'w, 's>,
@@ -1146,7 +1148,7 @@ fn play_body_procs(
 }
 
 /// The kit player's play type (`0x745230`'s switch), which sets the play flag bit it adds.
-#[allow(dead_code)] // channel, precast and targeting flag words are read once #1222 plays them
+#[allow(dead_code)] // the channel and targeting flag words have no reader yet
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KitKind {
     /// Type 0: a cast kit (`0x80`, one-shot `0x20`).
@@ -1307,18 +1309,22 @@ fn play_state_kit_anim(
         fade,
         flags,
     };
-    if !hold_channel {
-        anim_effects.write(AnimKitEffectAdd { entity, effect });
-    }
-    if torso != Some(anim.anim_id) {
+    let re_picks = torso != Some(anim.anim_id);
+    anim_effects.write(AnimKitEffectAdd {
+        entity,
+        effect,
+        repick: match (re_picks, hold_channel) {
+            (false, _) => KitRepick::None,
+            (true, false) => KitRepick::After,
+            (true, true) => KitRepick::Before,
+        },
+    });
+    if re_picks {
         recomputes.write(BaseAnimRecompute {
             entity,
             anim_id: anim.anim_id,
             play: kit_anim_play(spells, visuals, spell_id, kit),
         });
-    }
-    if hold_channel {
-        anim_effects.write(AnimKitEffectAdd { entity, effect });
     }
 }
 
@@ -1340,14 +1346,14 @@ struct KitPlay {
     caster: Option<Entity>,
     /// The models' reap class.
     class: FxClass,
-    /// A cast kit's play (type 0: the GO's, `0x800dd0`'s trajectory press): its anim carries
+    /// A type-0 play (the GO's, `0x800dd0`'s trajectory press, a stage-0 push): its anim carries
     /// [`AnimPlayFlags::LATCHES`].
     latches: bool,
-    /// The cast time the hold-cast compare reads (`0x73b267`), 0 when the play has none.
-    cast_time_ms: u32,
     /// The play's fade stamp (`[play+0x30]`, the effect's `[+0xa0]` at `0x6f8033`): a targeting kit's
     /// flight stamp (`0x70292c`), 0 for every other play.
     fade: u32,
+    /// The play lays the hit's own severity-0 flinch behind its anim (`0x73b413`-`0x73b41d`).
+    flinch: bool,
 }
 
 impl KitPlay {
@@ -1361,8 +1367,8 @@ impl KitPlay {
         caster: None,
         class: FxClass::Hold,
         latches: false,
-        cast_time_ms: 0,
         fade: 0,
+        flinch: false,
     };
 
     /// What holds the play's looping sound: a cast or impact kit's plays once (`0x7453f2`).
@@ -1443,53 +1449,26 @@ fn play_kit(
                 });
             }
         } else {
-            let flags = kit_effect_flags(out.spells, visuals, spell_id, kit, play.kind);
-            let torso = (out.torso_anim)(entity);
-            let same_anim =
-                cast_kit_anim(out.spells, visuals, spell_id).is_some_and(|a| Some(a) == torso);
-            // `0x73b282`-`0x73b2ac`: the precast hold-cast and the channel-hold compares.
-            let no_cast_time = play.cast_time_ms == 0;
-            let hold_cast = flags & 0x40 != 0 && !no_cast_time && same_anim;
-            let hold_channel = flags & 0x1000 != 0 && same_anim;
-            // `0x73b352`-`0x73b35d`: a cast-hold skips the base play, holding what plays.
-            let holds_cast = flags & 0x40 != 0 && (no_cast_time || same_anim);
-            if !holds_cast {
-                if (8..=10).contains(&anim_id) {
-                    // A CombatWound id (8 to 10) lays a severity-0 wound in the blend slot, not the
-                    // kit's own id.
-                    out.wounds.write(WoundAnim { entity });
-                } else {
-                    let mut play_flags = kit_anim_play(out.spells, visuals, spell_id, kit);
-                    if play.latches {
-                        play_flags.0 |= AnimPlayFlags::LATCHES;
-                    }
-                    out.oneshots.write(EmoteAnim {
-                        entity,
-                        anim_id,
-                        seq,
-                        via_player: false,
-                        play: play_flags,
-                    });
-                }
+            let mut play_flags = kit_anim_play(out.spells, visuals, spell_id, kit);
+            play_flags.0 |= AnimPlayFlags::KIT;
+            if play.latches {
+                play_flags.0 |= AnimPlayFlags::LATCHES;
             }
-            // `0x73b39d`-`0x73b401`: the hold branch adds the anim-kit effect.
-            if hold_cast || hold_channel {
-                if let Some(anim_effects) = out.anim_effects.as_deref_mut() {
-                    if let Some(anim) = super::KitAnim::of(kit) {
-                        anim_effects.write(AnimKitEffectAdd {
-                            entity,
-                            effect: AnimKitEffect {
-                                spell_id,
-                                kit_id: kit.id,
-                                anim,
-                                fade: play.fade,
-                                flags,
-                            },
-                        });
-                    }
-                }
-            }
+            out.oneshots.write(EmoteAnim {
+                entity,
+                anim_id,
+                seq,
+                via_player: false,
+                play: play_flags,
+            });
         }
+    }
+    if play.flinch {
+        out.wounds.write(WoundAnim {
+            entity,
+            seq,
+            after_kit: true,
+        });
     }
     if let Some(kit_sound) = kit.sound.filter(|_| play.sound) {
         out.sounds.write(SpellKitSound::Play {
@@ -1517,8 +1496,7 @@ fn play_kit(
         });
     }
     play_body_procs(out.body, entity, spell_id, kit);
-    // The trail arm, on the same terms; the reference dispatches it before the kit's anim, so a kit
-    // with both fires its trail on its own swing.
+    // The trail, drawn by its own play whatever the kit's anim (`0x73b440`).
     if let Some(trail) = kit.trail_proc() {
         out.trails
             .write(crate::weapon_trail::TrailArm { entity, trail });
@@ -2317,7 +2295,8 @@ fn impact_kit<'a>(
 
 /// The unit-impact hand-off: the impact kit (stage 1), then for a missile the state kit's anim,
 /// sound and beams when [`MissileHit::plays_state`], its models owned by [`arm_aura_state_fx`].
-/// The flinch comes after the kit for a harmful instant hit, before it for every missile target.
+/// A harmful instant hit's flinch is its kit play's own, behind the anim (`0x73b41d`), and there is
+/// none without a kit (`0x801ff7`); a missile's comes ahead of the kit whatever it plays (`0x702de9`).
 fn play_impact(
     entity: Entity,
     impact: ImpactPlay,
@@ -2335,14 +2314,19 @@ fn play_impact(
         flinch,
         seq,
     } = impact;
-    if flinch {
-        out.wounds.write(WoundAnim { entity });
+    if flinch && missile.is_some() {
+        out.wounds.write(WoundAnim {
+            entity,
+            seq,
+            after_kit: false,
+        });
     }
     let Some(stages) = resolve_stages(spells, visuals, spell_id, || weapon_visual) else {
         return;
     };
     let discrete = KitPlay {
         caster: missile.map(|m| m.caster),
+        flinch: flinch && missile.is_none(),
         ..KitPlay::DISCRETE
     };
     if let Some(kit) = impact_kit(visuals, &stages, on_caster) {
@@ -2394,20 +2378,18 @@ fn clear_visual_kit(
     }
 }
 
-/// The cast-state clear's base re-pick (`0x7fed9f`): the spell's own visual, no weapon fallback,
+/// The cast-state clear's base re-pick (`0x7fec7a`): the spell's own visual, no weapon fallback,
 /// whose precast kit names a start or an anim (`0x7fec68`).
-fn rearm_base(
-    rearms: &mut MessageWriter<BaseRearm>,
+fn repick_base(
+    commands: &mut Commands,
     spells: &crate::ui_action::Spells,
     visuals: &SpellVisualCatalog,
     ev: &CastEvent,
 ) {
     let kit = resolve_kit(spells, visuals, ev.spell_id, |s| s.precast, || None);
     if kit.is_some_and(|k| k.rearms_base) {
-        rearms.write(BaseRearm {
-            entity: ev.entity,
-            seq: ev.seq,
-        });
+        let (entity, seq) = (ev.entity, ev.seq);
+        commands.queue(move |w: &mut World| super::RepickBy::ALWAYS.stamp_at(w, entity, seq));
     }
 }
 
@@ -2442,15 +2424,18 @@ fn play_kit_split(
     );
 }
 
-/// A cast's precast kit: the `0x400` ranged hold, the [`CastHold`], the sound and the persistent
-/// models; the whole play waits for the spell's beam when its kit says so (`0x72af60`).
+/// A cast's precast kit: the `0x400` ranged hold, the [`CastHold`], the anim's own play, the sound
+/// and the persistent models; the whole play waits for the spell's beam when its kit says so
+/// (`0x72af60`). `timed` when the caster's own cast time is above 0 (`0x73b275`).
 #[allow(clippy::too_many_arguments)]
 fn play_precast_kit(
     commands: &mut Commands,
     pending: &mut EntityHashMap<Option<u32>>,
+    precasts: &mut MessageWriter<PrecastAnim>,
     entity: Entity,
     spell_id: u32,
     kit: &VisualKit,
+    timed: bool,
     seq: u64,
     visuals: &SpellVisualCatalog,
     out: &mut KitOut,
@@ -2479,12 +2464,10 @@ fn play_precast_kit(
     }
     // A start anim of 0 plays (`0x73b1f9`) but is never offered (`0x722590`).
     let start_anim = kit.start_anim.filter(|&a| a > 0);
-    // Deviation: a start-only kit offers nothing after its start (`0x722599`); its hold falls to
-    // Stand rather than the idle pick.
     let held = kit.anim_id.filter(|&a| a > 0);
-    if let Some(anim_id) = held.or(start_anim.map(|_| super::select::STAND)) {
+    if held.is_some() || start_anim.is_some() {
         commands.entity(entity).try_insert(CastHold {
-            anim_id,
+            anim_id: held.unwrap_or(0),
             spell_id,
             ranged,
             start_anim,
@@ -2492,22 +2475,8 @@ fn play_precast_kit(
             play: AnimPlayFlags::from_kit(kit.flags),
         });
         pending.insert(entity, Some(spell_id));
-    } else if kit.anim_id.is_some()
-        && spells
-            .catalog
-            .get(spell_id)
-            .is_some_and(|d| spells.cast_time_ms(d, d.base_level, &Default::default()) > 0)
-    {
-        // Stand plays once, and only under a cast time (`0x73b352`-`0x73b389`): it neither sets the
-        // hold (`0x7fa3aa`) nor is offered as one (`0x722597`).
-        out.oneshots.write(EmoteAnim {
-            entity,
-            anim_id: super::select::STAND,
-            seq,
-            via_player: false,
-            play: kit_anim_play(spells, visuals, spell_id, kit),
-        });
     }
+    play_precast_anim(precasts, entity, spell_id, kit, timed, seq, visuals, out);
     if let Some(kit_sound) = kit.sound {
         out.sounds.write(SpellKitSound::Play {
             entity,
@@ -2528,6 +2497,60 @@ fn play_precast_kit(
             class: FxClass::Hold,
             stage: FxStage::Relive,
             effects,
+        });
+    }
+}
+
+/// A precast kit's anim leg (`0x73b1ef`-`0x73b401`).
+#[allow(clippy::too_many_arguments)]
+fn play_precast_anim(
+    precasts: &mut MessageWriter<PrecastAnim>,
+    entity: Entity,
+    spell_id: u32,
+    kit: &VisualKit,
+    timed: bool,
+    seq: u64,
+    visuals: &SpellVisualCatalog,
+    out: &mut KitOut,
+) {
+    let play = kit_anim_play(out.spells, visuals, spell_id, kit);
+    let mut anim = |anim_id, kind| {
+        precasts.write(PrecastAnim {
+            entity,
+            anim_id,
+            seq,
+            play,
+            kind,
+        });
+    };
+    // A start anim of 0 or more plays whatever the cast time (`0x73b1f9`, `0x73b202`).
+    if let Some(start) = kit.start_anim {
+        anim(start, PrecastKind::Start);
+        return;
+    }
+    // With no cast time the kit's anim never plays (`0x73b358`).
+    let Some(anim_id) = kit.anim_id.filter(|_| timed) else {
+        return;
+    };
+    let cast_kit = cast_kit_anim(out.spells, visuals, spell_id);
+    let holds = cast_kit.is_some() && cast_kit == (out.torso_anim)(entity);
+    anim(anim_id, PrecastKind::Hold { cast_kit });
+    // Over the cast kit's own anim the kit's goes to the effect list (`0x73b3fa`).
+    if let Some((anim, anim_effects)) = super::KitAnim::of(kit)
+        .filter(|_| holds)
+        .zip(out.anim_effects.as_deref_mut())
+    {
+        let flags = kit_effect_flags(out.spells, visuals, spell_id, kit, KitKind::Precast);
+        anim_effects.write(AnimKitEffectAdd {
+            entity,
+            effect: AnimKitEffect {
+                spell_id,
+                kit_id: kit.id,
+                anim,
+                fade: 0,
+                flags,
+            },
+            repick: KitRepick::None,
         });
     }
 }
@@ -2682,7 +2705,7 @@ pub(super) struct ChannelPoll<'w, 's> {
 
 /// The cast-edge router: wire [`CastEvent`]s and the public channel field → animation intents.
 ///
-/// - Start: the precast kit's anim becomes the [`CastHold`] (stage 4) and its sound rings.
+/// - Start: the precast kit's anims become the [`CastHold`] and a [`PrecastAnim`], its sound rings.
 /// - Go: the hold drops and the cast kit plays; the GO's targets play their impacts inline when
 ///   `Spell.dbc` Speed is 0, else fly a [`MissileSpawn`].
 /// - Impact: a missile arrived on this unit ([`play_impact`]).
@@ -2706,9 +2729,11 @@ pub(super) fn route_cast_visuals(
     spells: Option<Res<crate::ui_action::Spells>>,
     mut weapon_src: WeaponVisualSrc,
     units: Query<CastUnit, Without<ItemObject>>,
-    (holds, changed): (
+    (holds, changed, mut precasts_on): (
         Query<&CastHold>,
         Query<(Entity, &ObjectStore), (Changed<ObjectStore>, Without<ItemObject>)>,
+        // The spell whose precast kit plays on each unit, an animless kit's too.
+        Local<EntityHashMap<u32>>,
     ),
     mut channels: ChannelPoll,
 ) {
@@ -2744,12 +2769,13 @@ pub(super) fn route_cast_visuals(
         &spawns.12,
     );
     let kit_clears = &mut spawns.10;
-    let rearms = &mut spawns.13;
+    let precasts = &mut spawns.13;
     let local_gos = &mut spawns.14;
     let effect_lanes = &mut spawns.15;
     let anim_effects = &mut effect_lanes.anim_effects;
     let torso_anims = &effect_lanes.torso;
     let procs = &mut effect_lanes.procs;
+    let mods = &effect_lanes.mods;
     let torso_of = |entity: Entity| torso_anims.torso(entity);
     // Nothing watches the waits for changes.
     let reached = waits.as_mut().map_or_else(Vec::new, |w| {
@@ -2771,6 +2797,17 @@ pub(super) fn route_cast_visuals(
         anim_effects: Some(anim_effects),
         torso_anim: &torso_of,
         waits: None,
+    };
+    // The caster's own cast time getter (`0x73b275`).
+    let timed = |e: Entity, spell_id: u32| {
+        let unit = units.get(e).ok();
+        let level = unit.and_then(|u| u.1 .0.unit_level()).unwrap_or(0);
+        let player = unit.is_some_and(|u| u.3 || u.1 .0.object_type() == Some(ObjectType::Player));
+        let mods = mods.as_deref().filter(|_| unit.is_some_and(|u| u.3));
+        spells
+            .catalog
+            .get(spell_id)
+            .is_some_and(|d| spells.has_cast_time(d, level, player, mods))
     };
     // `holds` lags one command flush and an instant cast's START and GO drain together, so
     // `pending` overlays this frame's hold writes (else the cast pose sticks).
@@ -2811,16 +2848,21 @@ pub(super) fn route_cast_visuals(
                     source: Some((w.entity, w.spell_id)),
                 });
             }
-            WaitPlay::Precast { kit, seq } => play_precast_kit(
-                &mut commands,
-                &mut pending,
-                w.entity,
-                w.spell_id,
-                &kit,
-                seq,
-                &visuals.0,
-                &mut out,
-            ),
+            WaitPlay::Precast { kit, seq } => {
+                precasts_on.insert(w.entity, w.spell_id);
+                play_precast_kit(
+                    &mut commands,
+                    &mut pending,
+                    precasts,
+                    w.entity,
+                    w.spell_id,
+                    &kit,
+                    timed(w.entity, w.spell_id),
+                    seq,
+                    &visuals.0,
+                    &mut out,
+                )
+            }
             WaitPlay::Channel { kit } => play_channel_kit(
                 &mut commands,
                 &mut pending,
@@ -2900,6 +2942,7 @@ pub(super) fn route_cast_visuals(
                 } else {
                     KitKind::Impact
                 },
+                latches: p.stage == 0,
                 ..KitPlay::DISCRETE
             };
             play_kit(p.entity, 0, kit, play, p.seq, &visuals.0, &mut out);
@@ -2932,6 +2975,43 @@ pub(super) fn route_cast_visuals(
                         kind: ReleaseKind::Fire,
                     });
                 }
+            }
+            // The held state's anims and its precast kit's effects go with it (`0x7fec1c`, `0x7fec2f`),
+            // and the new spell's kit says whether the base re-picks (`0x7fec68`). 12340 bug: over a
+            // started cast it clears the new spell's kit in the held one's place (`0x80545a`).
+            CastEventKind::Replaced => {
+                let hold = held_spell(&pending, ev.entity);
+                if let Some(prior) = precasts_on.remove(&ev.entity).or(hold) {
+                    if hold == Some(prior) {
+                        let store = units.get(ev.entity).ok().map(|(_, s, ..)| s);
+                        end_cast_hold(
+                            &mut commands,
+                            &mut pending,
+                            ev.entity,
+                            store,
+                            spells,
+                            &visuals.0,
+                        );
+                    }
+                    out.sounds.write(SpellKitSound::EndPrecast {
+                        entity: ev.entity,
+                        spell_id: Some(prior),
+                    });
+                    out.fx.write(SpellKitFx::Reap {
+                        entity: ev.entity,
+                        spell_id: prior,
+                        class: FxClass::Hold,
+                    });
+                    let kit = resolve_kit(
+                        spells,
+                        &visuals.0,
+                        prior,
+                        |s| s.precast,
+                        || weapon_src.caster(ev.entity),
+                    );
+                    clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
+                }
+                repick_base(&mut commands, spells, &visuals.0, ev);
             }
             CastEventKind::Start { visuals: true } | CastEventKind::Sent => {
                 // A replacing cast reaps the prior cast's precast loop (`0x805392`) and persistent
@@ -2968,12 +3048,15 @@ pub(super) fn route_cast_visuals(
                     |s| s.precast,
                     || weapon_src.caster(ev.entity),
                 ) {
+                    precasts_on.insert(ev.entity, ev.spell_id);
                     play_precast_kit(
                         &mut commands,
                         &mut pending,
+                        precasts,
                         ev.entity,
                         ev.spell_id,
                         &kit,
+                        timed(ev.entity, ev.spell_id),
                         ev.seq,
                         &visuals.0,
                         &mut out,
@@ -3017,7 +3100,10 @@ pub(super) fn route_cast_visuals(
                     );
                 }
                 if ends_cast {
-                    rearm_base(rearms, spells, &visuals.0, ev);
+                    repick_base(&mut commands, spells, &visuals.0, ev);
+                }
+                if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
+                    precasts_on.remove(&ev.entity);
                 }
                 // Reaped whatever the hold: a precast kit with no anim still starts a loop. Never the
                 // channel's kit (`0x7fec2f`).
@@ -3199,8 +3285,11 @@ pub(super) fn route_cast_visuals(
                         &visuals.0,
                     );
                 }
+                if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
+                    precasts_on.remove(&ev.entity);
+                }
                 if ends_cast {
-                    rearm_base(rearms, spells, &visuals.0, ev);
+                    repick_base(&mut commands, spells, &visuals.0, ev);
                 }
                 out.sounds.write(SpellKitSound::EndPrecast {
                     entity: ev.entity,
@@ -3557,6 +3646,11 @@ pub(super) fn route_cast_visuals(
         }
         // The old spell's effects are cleared and its aura slots unarmed, either way (`0x73eb50`).
         if prev != 0 {
+            // Its loops end ahead of the new channel's kit (`0x73ebb4`, `0x73ecf6`).
+            out.sounds.write(SpellKitSound::EndSpell {
+                entity,
+                spell_id: prev,
+            });
             channel_left.write(ChannelSpellLeft {
                 entity,
                 spell_id: prev,
@@ -3597,6 +3691,7 @@ pub(super) fn route_cast_visuals(
         }
     }
     // Streamed units despawn on range-out; drop their cache rows.
+    precasts_on.retain(|e, _| units.contains(*e));
     channels.previous.retain(|e, _| units.contains(*e));
 }
 
@@ -3665,6 +3760,18 @@ fn clear_spell_effects(
     entity: Entity,
     spell_id: u32,
 ) {
+    sounds.write(SpellKitSound::EndSpell { entity, spell_id });
+    clear_spell_visuals(fx, procs, clears, entity, spell_id);
+}
+
+/// The clear's effects, without the loops they play.
+fn clear_spell_visuals(
+    fx: &mut MessageWriter<SpellKitFx>,
+    procs: &mut MessageWriter<AuraProc>,
+    clears: &mut MessageWriter<SpellEffectClear>,
+    entity: Entity,
+    spell_id: u32,
+) {
     for class in [FxClass::AuraState, FxClass::Hold] {
         fx.write(SpellKitFx::Reap {
             entity,
@@ -3673,7 +3780,6 @@ fn clear_spell_effects(
         });
     }
     procs.write(AuraProc::Reap { entity, spell_id });
-    sounds.write(SpellKitSound::EndSpell { entity, spell_id });
     clears.write(SpellEffectClear { entity, spell_id });
 }
 
@@ -3693,6 +3799,11 @@ pub(crate) fn apply_anim_kit_effects(
     let spell_clears: Vec<SpellEffectClear> = spell_clears.read().copied().collect();
     let kit_clears: Vec<KitEffectClear> = kit_clears.read().copied().collect();
     let list_clears: Vec<UnitEffectClear> = list_clears.read().copied().collect();
+    for mut effects in &mut effects {
+        if effects.unsettled() {
+            effects.settle();
+        }
+    }
     for clear in spell_clears {
         if let Ok(mut effects) = effects.get_mut(clear.entity) {
             effects.clear_spell(clear.spell_id);
@@ -3711,9 +3822,12 @@ pub(crate) fn apply_anim_kit_effects(
     let mut fresh: EntityHashMap<AnimKitEffects> = EntityHashMap::default();
     for add in adds {
         if let Ok(mut effects) = effects.get_mut(add.entity) {
-            effects.add(add.effect);
+            effects.add(add.effect, add.repick);
         } else {
-            fresh.entry(add.entity).or_default().add(add.effect);
+            fresh
+                .entry(add.entity)
+                .or_default()
+                .add(add.effect, add.repick);
         }
     }
     for (entity, effects) in fresh {
@@ -3900,16 +4014,9 @@ pub(crate) fn arm_aura_state_fx(
             reached: false,
         });
     };
-    // The router's channel poll ran first this frame.
+    // The router's channel poll ran first this frame and ended the spell's loops.
     for left in channel_left.read() {
-        clear_spell_effects(
-            &mut fx,
-            &mut procs,
-            &mut sounds,
-            &mut clears,
-            left.entity,
-            left.spell_id,
-        );
+        clear_spell_visuals(&mut fx, &mut procs, &mut clears, left.entity, left.spell_id);
         for s in state.slots.get_mut(&left.entity).into_iter().flatten() {
             // `0x73eb50` clears every stored slot holding the leaving channel spell.
             if s.stored == left.spell_id {

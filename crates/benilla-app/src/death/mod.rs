@@ -542,10 +542,89 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
     if !runs_death_anim(cx.seated, fields.unit_flags2()) {
         return;
     }
-    // The death anim's log first (`0x7561ed`), then its refresh (`0x756238`).
-    cx.ui
-        .world(move |world| crate::combat_log::unit_dead(world, guid));
+    // The death anim first (`0x7561ed`), then its refresh (`0x756238`).
+    cx.ui.world(move |world| death_anim(world, guid));
     refresh_active_player(fields.unit_health().unwrap_or(0), cx.ui);
+}
+
+/// The death anim's run on `guid` (`0x7561e0`), which its seat holds back whole (`0x729299`): the log
+/// (`0x7561ed`), then the cry (`0x756220`) and the body loop's stop (`0x756227`). A player with
+/// `PLAYER_FLAGS & 0x4000` does not cry (`0x756218`).
+pub(crate) fn death_anim(world: &mut World, guid: u64) {
+    crate::combat_log::unit_dead(world, guid);
+    death_cry(world, guid);
+}
+
+/// The death anim's sounds: the cry (`0x756220`) and the body loop's stop (`0x756227`).
+fn death_cry(world: &mut World, guid: u64) {
+    let unit = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied());
+    let Some((entity, store)) = unit.and_then(|e| Some((e, world.get::<ObjectStore>(e)?))) else {
+        return;
+    };
+    let player = store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player);
+    let cries = !(player && store.0.player_flags() & 0x4000 != 0);
+    if let Some(mut sounds) = world.get_resource_mut::<Messages<crate::sound::DeathSound>>() {
+        sounds.write(crate::sound::DeathSound { entity, cries });
+    }
+}
+
+/// A unit destroyed by its death (`0x4d7682`) ran the death anim: its fading model plays this
+/// death, picked from its movement at the destroy (`0x73af80`), ahead of the disable that drops it.
+#[derive(Component, Debug, PartialEq, Eq)]
+pub(crate) struct DestroyedDying(pub(crate) u16);
+
+/// The death of a unit its destroy kills (`0x4d7682` -> `0x729220`), ahead of its disable
+/// (`0x4d76be`): the party line (`0x72923a`), its attack target cleared (`0x729241`), `anim` its
+/// death anim (`0x72929d`), then what no seat holds back: its effect list cleared as a death's
+/// (`0x729362`), and its greeting and emote voices stopped (`0x72937c`, `0x729399`). The interact
+/// target's clear (`0x7293bf`) is the bank handler's.
+pub(crate) fn destroyed_dying(world: &mut World, guid: u64, anim: bool) {
+    party_member_died(world, guid);
+    let unit = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied());
+    let Some(entity) = unit.filter(|&e| world.get_entity(e).is_ok()) else {
+        return;
+    };
+    world
+        .entity_mut(entity)
+        .remove::<crate::creature_anim::Engaged>();
+    if anim {
+        crate::combat_log::unit_dead(world, guid);
+        // The play sits between the log and the cry (`0x7561f9`).
+        let play = crate::creature_anim::death_play_of(world, entity);
+        world.entity_mut(entity).insert(DestroyedDying(play));
+        death_cry(world, guid);
+    }
+    if world.contains_resource::<Messages<crate::creature_anim::UnitEffectClear>>() {
+        world.write_message(crate::creature_anim::UnitEffectClear {
+            entity,
+            mode: crate::creature_anim::EffectListClear::Death,
+        });
+    }
+    crate::sound::stop_voices(world, entity, true);
+}
+
+/// A dead passenger's seat state goes to 5 or 0 (`0x748cf2`): the death anim runs for a unit at no
+/// health, its log, cry and loop stop first (`0x7561ed`), then our own refresh (`0x756238`).
+pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
+    let dead = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid))
+        .and_then(|&e| world.get::<ObjectStore>(e))
+        .is_some_and(|s| s.0.unit_is_dead());
+    if !dead {
+        return;
+    }
+    death_anim(world, guid);
+    let own = world
+        .get_resource::<crate::net::SelfGuid>()
+        .is_some_and(|me| me.0 == Some(guid));
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>().filter(|_| own) {
+        refresh_active_player(0, &mut ui);
+    }
 }
 
 /// Another player's death, the player half (`0x6dc0f0`): one in our party slots (`0x6dc13a`, not

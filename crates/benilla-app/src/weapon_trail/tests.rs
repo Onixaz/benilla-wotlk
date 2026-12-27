@@ -230,16 +230,15 @@ fn only_whirlwind_outruns_the_ring() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The latch: armed by the kit, consumed by the unit's next animation, one slot per unit.
+// The arm: fired by its own kit play, one slot per unit, over the weapons in hand.
 
 use crate::creature_anim::AnimDriver;
 use crate::entities::{HeldAttached, ATTACH_SLOT_NAMES};
 
 /// A unit holding a trail-capable weapon in each hand, plus the app that fires them.
-fn latch_app() -> (App, Entity, [Entity; 2]) {
+fn armed_app() -> (App, Entity, [Entity; 2]) {
     let mut app = App::new();
     app.add_message::<TrailArm>()
-        .init_resource::<TrailLatch>()
         .init_resource::<Time>()
         .add_systems(Update, fire_weapon_trails);
     let hands = [
@@ -255,7 +254,10 @@ fn latch_app() -> (App, Entity, [Entity; 2]) {
     spawned[1] = Some(hands[1]);
     let unit = app
         .world_mut()
-        .spawn((AnimDriver::default(), HeldAttached::with_spawned(spawned)))
+        .spawn((
+            AnimDriver::sheathed_as(1),
+            HeldAttached::with_spawned(spawned),
+        ))
         .id();
     (app, unit, hands)
 }
@@ -268,60 +270,54 @@ fn trailing(app: &App, hand: Entity) -> bool {
         .is_some()
 }
 
-fn play_anim(app: &mut App, unit: Entity) {
-    app.world_mut()
-        .get_mut::<AnimDriver>(unit)
-        .expect("the unit exists")
-        .set_started_anim(true);
-}
-
-/// The proc arms, it does not draw: the trail starts with the unit's next animation, which is how
-/// Charge (kit 44, anim id −1) starts its trail on the charge.
+/// The kit's own play draws the trail on both hands, whatever its anim (`0x73b440`-`0x73b459`), which
+/// is how Charge (kit 44, anim id −1) shows its trail; and once, the words zeroed behind it.
 #[test]
-fn an_arm_alone_fires_nothing() {
-    let (mut app, unit, hands) = latch_app();
+fn an_arm_fires_with_its_own_kit_and_once() {
+    let (mut app, unit, hands) = armed_app();
     app.world_mut().write_message(TrailArm {
         entity: unit,
         trail: kit_324(),
     });
     app.update();
-    assert!(
-        hands.iter().all(|&h| !trailing(&app, h)),
-        "no animation yet"
-    );
-    play_anim(&mut app, unit);
+    assert!(hands.iter().all(|&h| trailing(&app, h)), "both hands");
+    for hand in hands {
+        app.world_mut()
+            .get_mut::<WeaponTrail>(hand)
+            .expect("the hand exists")
+            .swing = None;
+    }
     app.update();
-    assert!(
-        hands.iter().all(|&h| trailing(&app, h)),
-        "the next animation fires it — on BOTH hands"
-    );
+    assert!(!hands.iter().any(|&h| trailing(&app, h)), "one-shot");
 }
 
-/// The animation play clears the duration as it is read, so one arm is one trail.
+/// Only drawn melee weapons trail (`0x715ba3`), and an arm that finds them stowed or a ranged one out
+/// is spent all the same (`0x73b459`).
 #[test]
-fn the_latch_is_consumed_exactly_once() {
-    let (mut app, unit, hands) = latch_app();
-    app.world_mut().write_message(TrailArm {
-        entity: unit,
-        trail: kit_324(),
-    });
-    play_anim(&mut app, unit);
-    app.update();
-    assert!(trailing(&app, hands[0]));
-    // Clear the swing and play again: with the latch consumed, nothing re-arms.
-    app.world_mut()
-        .get_mut::<WeaponTrail>(hands[0])
-        .expect("the hand exists")
-        .swing = None;
-    play_anim(&mut app, unit);
-    app.update();
-    assert!(!trailing(&app, hands[0]), "the arm was one-shot");
+fn an_arm_over_stowed_weapons_is_spent() {
+    for state in [0, 2] {
+        let (mut app, unit, hands) = armed_app();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(AnimDriver::sheathed_as(state));
+        app.world_mut().write_message(TrailArm {
+            entity: unit,
+            trail: kit_324(),
+        });
+        app.update();
+        assert!(!hands.iter().any(|&h| trailing(&app, h)), "state {state}");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(AnimDriver::sheathed_as(1));
+        app.update();
+        assert!(!hands.iter().any(|&h| trailing(&app, h)), "drawn later");
+    }
 }
 
-/// One pair of fields on the unit is one pending arm: a second proc overwrites it, not queues.
+/// A second kit's trail re-arms the swing the first set.
 #[test]
-fn a_second_arm_replaces_the_pending_one() {
-    let (mut app, unit, hands) = latch_app();
+fn a_second_arm_replaces_the_first() {
+    let (mut app, unit, hands) = armed_app();
     let whirlwind = TrailProc {
         packed: 0x64f7_1717,
         duration_ms: 10_000,
@@ -332,7 +328,6 @@ fn a_second_arm_replaces_the_pending_one() {
             trail,
         });
     }
-    play_anim(&mut app, unit);
     app.update();
     let hand = app
         .world()
@@ -346,33 +341,14 @@ fn a_second_arm_replaces_the_pending_one() {
 /// other hand alone (the reference's `test ecx,ecx ; je` per slot).
 #[test]
 fn an_empty_hand_is_skipped() {
-    let (mut app, unit, hands) = latch_app();
+    let (mut app, unit, hands) = armed_app();
     app.world_mut().entity_mut(hands[1]).remove::<WeaponTrail>();
     app.world_mut().write_message(TrailArm {
         entity: unit,
         trail: kit_324(),
     });
-    play_anim(&mut app, unit);
     app.update();
     assert!(trailing(&app, hands[0]), "the armed hand still fires");
-}
-
-/// The pending arm dies with the unit, in the unit object's teardown.
-#[test]
-fn the_latch_is_swept_when_the_unit_goes() {
-    let (mut app, unit, _) = latch_app();
-    app.world_mut().write_message(TrailArm {
-        entity: unit,
-        trail: kit_324(),
-    });
-    app.update();
-    assert_eq!(app.world().resource::<TrailLatch>().0.len(), 1);
-    app.world_mut().entity_mut(unit).despawn();
-    app.update();
-    assert!(
-        app.world().resource::<TrailLatch>().0.is_empty(),
-        "the arm goes with the unit"
-    );
 }
 
 // ---------------------------------------------------------------------------------------------

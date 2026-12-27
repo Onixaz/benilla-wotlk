@@ -45,7 +45,7 @@ fn app() -> App {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -190,11 +190,16 @@ fn same_frame_start_and_go_leave_no_hold() {
 
 /// The base re-picks a frame wrote, as (unit, seq).
 fn rearms(app: &mut App) -> Vec<(Entity, u64)> {
-    app.world_mut()
-        .resource_mut::<Messages<super::BaseRearm>>()
-        .drain()
-        .map(|r| (r.entity, r.seq))
-        .collect()
+    let world = app.world_mut();
+    let cues: Vec<(Entity, u64)> = world
+        .query::<(Entity, &super::super::RepickCue)>()
+        .iter(world)
+        .map(|(e, cue)| (e, cue.always))
+        .collect();
+    for &(e, _) in &cues {
+        world.entity_mut(e).remove::<super::super::RepickCue>();
+    }
+    cues
 }
 
 /// An instant cast's START and GO in one frame: the end that clears the cast state re-picks the
@@ -349,7 +354,7 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -671,7 +676,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.init_resource::<FxLog>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables_with_paths(
         HashMap::from([(
@@ -857,7 +862,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.init_resource::<FxLog>();
     app.init_resource::<super::super::PlaySeq>();
     let mut slots = [None; 9];
@@ -969,7 +974,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -1114,7 +1119,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -1276,6 +1281,39 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
     assert_eq!(plays, vec![(53, true)]);
 }
 
+/// A server-pushed kit at stage 0 plays as type 0 (`0x800610`), whose anim latches, a wound's too
+/// (`0x73b37b`-`0x73b38e`); at stage 1 none does (`0x8006c0`). The driver tells the wound by its row.
+#[test]
+fn a_pushed_kits_anim_latches_at_stage_0_alone() {
+    let kit = |anim_id| VisualKit {
+        anim_id: Some(anim_id),
+        ..Default::default()
+    };
+    for (stage, anim, latches) in [(0, 61, true), (1, 61, false), (0, 9, true), (1, 9, false)] {
+        let mut app = app();
+        app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+            Default::default(),
+            [(900, kit(anim))].into(),
+        )));
+        let entity = app.world_mut().spawn_empty().id();
+        app.world_mut().write_message(KitPush {
+            entity,
+            kit_id: 900,
+            seq: 1,
+            stage,
+        });
+        app.update();
+        let got: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<EmoteAnim>>()
+            .drain()
+            .map(|e| (e.anim_id, e.play.latches(), e.play.kit()))
+            .collect();
+        assert_eq!(got, [(anim, latches, true)], "stage {stage}, anim {anim}");
+        assert!(app.world().resource::<Messages<WoundAnim>>().is_empty());
+    }
+}
+
 /// A router app with one dest-targeted spell of this visual row, its kits and effect paths.
 fn ground_app(
     spell_id: u32,
@@ -1299,7 +1337,7 @@ fn ground_app(
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -1957,7 +1995,7 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -2194,7 +2232,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>()
+        .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
@@ -2345,7 +2383,7 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
             VISUAL,
@@ -2425,7 +2463,7 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
             VISUAL,
@@ -3369,6 +3407,318 @@ fn a_precast_start_anim_rides_the_hold() {
     assert_eq!((h.anim_id, h.start_anim, h.seq), (HOLD_ANIM, Some(112), 9));
 }
 
+/// The precast plays a frame wrote.
+fn precasts(app: &mut App) -> Vec<(u16, u64, super::PrecastKind)> {
+    app.world_mut()
+        .resource_mut::<Messages<super::PrecastAnim>>()
+        .drain()
+        .map(|p| (p.anim_id, p.seq, p.kind))
+        .collect()
+}
+
+/// A start plays the precast kit's start anim whatever the cast time (`0x73b1ef`-`0x73b207`) and its
+/// anim only under one (`0x73b358`), which the caster's own getter gives (`0x73b275`): a unit's a
+/// ranged slot always (`0x71ad20`), a player's the row and 500 ms, and our own its cast-time modifiers
+/// (`0x6d68d0`). Either way the pick is offered it (`0x7fa3b4`).
+#[test]
+fn a_starts_cast_time_decides_whether_its_precast_plays() {
+    use super::PrecastKind::{Hold, Start};
+    const CAST_ANIM: u16 = 54;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Who {
+        Creature,
+        Player,
+        Me,
+    }
+    let run = |who: Who, row_ms: i32, attributes: u32, start: Option<u16>, cut: i32| {
+        let mut app = app();
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    precast: PRECAST_KIT,
+                    cast: 7,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([
+                (
+                    PRECAST_KIT,
+                    VisualKit {
+                        id: PRECAST_KIT,
+                        start_anim: start,
+                        anim_id: Some(HOLD_ANIM),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    7,
+                    VisualKit {
+                        id: 7,
+                        anim_id: Some(CAST_ANIM),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        );
+        let mut mods = crate::spell::SpellModifiers::default();
+        mods.set_class_family(3);
+        mods.set(true, 0, crate::spell::OP_CAST_TIME, cut);
+        app.insert_resource(mods);
+        {
+            let mut spells = app.world_mut().resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = SpellCatalog::from_displays(HashMap::from([(
+                SPELL,
+                SpellDisplay {
+                    visual: VISUAL,
+                    attributes,
+                    spell_family: 3,
+                    spell_family_flags: 1,
+                    ..Default::default()
+                },
+            )]));
+            spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                0,
+                benilla_formats::SpellCastTime {
+                    base_ms: row_ms,
+                    per_level_ms: 0,
+                    minimum_ms: row_ms,
+                },
+            )]);
+        }
+        let kind = if who == Who::Creature { 0x9 } else { 0x19 };
+        let unit = app
+            .world_mut()
+            .spawn(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    kind,
+                )]),
+            ))
+            .id();
+        if who == Who::Me {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::SelfPlayer);
+        }
+        app.world_mut().write_message(CastEvent {
+            seq: 9,
+            ..cast_event(unit, SPELL, CastEventKind::Start { visuals: true })
+        });
+        app.update();
+        assert_eq!(hold(&app, unit), Some(SPELL), "offered to the pick");
+        precasts(&mut app)
+    };
+    let held = vec![(
+        HOLD_ANIM,
+        9,
+        Hold {
+            cast_kit: Some(CAST_ANIM),
+        },
+    )];
+    use Who::{Creature, Me, Player};
+    for (who, row, attributes, cut, plays) in [
+        (Creature, 1500, 0, 0, true),
+        (Creature, 0, 0, 0, false),
+        (Creature, -1_000_000, 0, 0, false),
+        (Creature, -1_000_000, 0x2, 0, true),
+        (Player, 0, 0x2, 0, true),
+        (Player, -1_000_000, 0x2, 0, false),
+        (Player, 1500, 0, -1500, true),
+        (Me, 1500, 0, -1500, false),
+        (Me, 1500, 0, -500, true),
+    ] {
+        let want = if plays { held.clone() } else { vec![] };
+        let told = format!("{who:?} row {row} attributes {attributes:#x} cut {cut}");
+        assert_eq!(run(who, row, attributes, None, cut), want, "{told}");
+        let start = vec![(112, 9, Start)];
+        assert_eq!(run(who, row, attributes, Some(112), cut), start, "{told}");
+    }
+}
+
+/// A spell whose cast time row is missing has no cast time, a ranged one's either (`0x71ad5e`,
+/// `0x6d6912`).
+#[test]
+fn a_spell_without_a_cast_time_row_has_no_cast_time() {
+    let mut app = app();
+    let mut spells = app.world_mut().resource_mut::<crate::ui_action::Spells>();
+    let ranged = SpellDisplay {
+        attributes: 0x2,
+        casting_time_index: 7,
+        ..Default::default()
+    };
+    for row in [false, true] {
+        if row {
+            let zero = benilla_formats::SpellCastTime {
+                base_ms: 0,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            };
+            spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(7, zero)]);
+        }
+        for player in [false, true] {
+            assert_eq!(spells.has_cast_time(&ranged, 80, player, None), row);
+        }
+    }
+}
+
+/// A start that replaces another cast drops its hold and re-picks ahead of its own precast, gated on
+/// the new spell's kit (`0x805392`, `0x80545c`, `0x7fec68`).
+#[test]
+fn a_replacing_start_re_picks_ahead_of_its_precast() {
+    for (spell, want) in [(SPELL, true), (RANGED_SPELL, false)] {
+        let mut app = app();
+        let unit = app.world_mut().spawn_empty().id();
+        let start = CastEventKind::Start { visuals: true };
+        app.world_mut()
+            .write_message(cast_event(unit, SPELL, start));
+        app.update();
+        assert!(rearms(&mut app).is_empty(), "a free state's start");
+        app.world_mut().write_message(CastEvent {
+            seq: 6,
+            ..cast_event(unit, spell, CastEventKind::Replaced)
+        });
+        app.update();
+        assert_eq!(hold(&app, unit), None);
+        let told = if want { vec![(unit, 6)] } else { vec![] };
+        assert_eq!(rearms(&mut app), told, "{spell}");
+    }
+}
+
+/// The replaced cast's precast kit goes with it, one with no anim and so no hold too: its models, its
+/// loop and its effects, an anim's among them (`0x7fec2f`), not the new spell's (`0x80545a`). A
+/// second replacement finds none.
+#[test]
+fn a_replaced_cast_takes_its_precast_kits_effects() {
+    for anim_id in [Some(HOLD_ANIM), None] {
+        let mut app = app();
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    precast: PRECAST_KIT,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([(
+                PRECAST_KIT,
+                VisualKit {
+                    id: PRECAST_KIT,
+                    anim_id,
+                    ..Default::default()
+                },
+            )]),
+        );
+        let unit = app
+            .world_mut()
+            .spawn(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x9,
+                )]),
+            ))
+            .id();
+        let start = CastEventKind::Start { visuals: true };
+        app.world_mut()
+            .write_message(cast_event(unit, SPELL, start));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitFx>>()
+            .clear();
+        for want in [1, 0] {
+            app.world_mut()
+                .write_message(cast_event(unit, RANGED_SPELL, CastEventKind::Replaced));
+            app.update();
+            let clears: Vec<_> = app
+                .world_mut()
+                .resource_mut::<Messages<super::KitEffectClear>>()
+                .drain()
+                .map(|c| (c.entity, c.kit_id))
+                .collect();
+            assert_eq!(clears, vec![(unit, PRECAST_KIT); want], "{anim_id:?}");
+            let reaps = app
+                .world_mut()
+                .resource_mut::<Messages<SpellKitFx>>()
+                .drain()
+                .filter(|fx| {
+                    matches!(fx, SpellKitFx::Reap { entity, spell_id: SPELL, class: super::FxClass::Hold }
+                        if *entity == unit)
+                })
+                .count();
+            assert_eq!(reaps, want, "{anim_id:?}");
+        }
+    }
+}
+
+/// A harmful instant's flinch is its kit play's own, behind the kit's anim (`0x73b41d`), so a hit with
+/// no impact kit has none (`0x801ff7`); a missile's is ahead of its kit (`0x702de9`), kit or no kit.
+#[test]
+fn an_instants_flinch_is_its_kits_and_a_missiles_its_own() {
+    for impact in [0, PRECAST_KIT] {
+        let mut app = app();
+        let kit = VisualKit {
+            id: PRECAST_KIT,
+            anim_id: Some(HOLD_ANIM),
+            ..Default::default()
+        };
+        let stages = VisualStages {
+            impact,
+            ..Default::default()
+        };
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(VISUAL, stages)]),
+            HashMap::from([(PRECAST_KIT, kit)]),
+        );
+        app.world_mut()
+            .resource_mut::<crate::ui_action::Spells>()
+            .catalog = SpellCatalog::from_displays(HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                targets: 0x80,
+                ..Default::default()
+            },
+        )]));
+        let caster = app.world_mut().spawn_empty().id();
+        let target = app.world_mut().spawn_empty().id();
+        let flinches = |app: &mut App| -> Vec<_> {
+            app.world_mut()
+                .resource_mut::<Messages<WoundAnim>>()
+                .drain()
+                .map(|w| (w.entity, w.after_kit))
+                .collect()
+        };
+        app.world_mut().write_message(cast_event(
+            caster,
+            SPELL,
+            CastEventKind::Go { ends_cast: true },
+        ));
+        app.world_mut().write_message(SpellGoTargets {
+            caster,
+            ..listed_go(&[target], &[], 0x2, None)
+        });
+        app.update();
+        let own = if impact == 0 {
+            vec![]
+        } else {
+            vec![(target, true)]
+        };
+        assert_eq!(flinches(&mut app), own, "impact kit {impact}");
+        let landed = CastEventKind::Impact {
+            on_caster: false,
+            at: None,
+            caster,
+        };
+        app.world_mut()
+            .write_message(cast_event(target, SPELL, landed));
+        app.update();
+        assert_eq!(flinches(&mut app), [(target, false)], "impact kit {impact}");
+    }
+}
+
 /// What `edge` plays on a caster whose stages all name `kit_anim`: its one-shots, whether a hold
 /// stands, and its base re-picks. The spell has a cast time.
 fn stage_plays(kit_anim: Option<u16>, edge: CastEventKind) -> (Vec<u16>, bool, usize) {
@@ -3405,7 +3755,8 @@ fn stage_plays(kit_anim: Option<u16>, edge: CastEventKind) -> (Vec<u16>, bool, u
     let unit = app.world_mut().spawn_empty().id();
     app.world_mut().write_message(cast_event(unit, SPELL, edge));
     app.update();
-    let plays = emote_anims(&mut app, unit);
+    let mut plays = emote_anims(&mut app, unit);
+    plays.extend(precasts(&mut app).iter().map(|p| p.0));
     let held = app.world().entity(unit).contains::<CastHold>();
     let repicks = app
         .world_mut()
@@ -3507,6 +3858,9 @@ fn a_running_channel_cast_again_keeps_its_hold() {
         vec![vec![start], vec![go]],
         vec![vec![fail, start, go]],
         vec![vec![fail]],
+        // Replaced by another start (`0x8051a9`), whose own precast holds nothing.
+        vec![vec![CastEventKind::Replaced]],
+        vec![vec![start], vec![CastEventKind::Replaced]],
     ];
     for (me, frames) in [true, false]
         .into_iter()
@@ -4304,7 +4658,7 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
             VISUAL,
@@ -4635,6 +4989,50 @@ fn the_channel_poll_reports_the_spell_it_leaves() {
     app.world_mut().entity_mut(unit).insert(store(0));
     app.update();
     assert_eq!(left(&mut app), vec![(unit, RANGED_SPELL)]);
+}
+
+/// A channel that replaces another ends the old spell's loops before its own kit goes out
+/// (`0x73ebb4`, then `0x73ecf6`), and one that ends does alone.
+#[test]
+fn a_new_channel_ends_the_old_ones_loops_before_its_kit() {
+    const OLD: u32 = 4;
+    const NEW: u32 = 5;
+    const CHANNEL: u32 = 9;
+    let mut app = app();
+    let kit = VisualKit {
+        flags: 0,
+        ..waiting_kit(CHANNEL, Some(52))
+    };
+    let stages = VisualStages {
+        channel: CHANNEL,
+        ..Default::default()
+    };
+    let (visuals, spells) = beam_tables(NEW, 6, stages, vec![kit]);
+    app.insert_resource(visuals).insert_resource(spells);
+    let unit = app.world_mut().spawn(unit_with_channel(OLD)).id();
+    app.update();
+    let heard = |app: &mut App| -> Vec<(bool, u32)> {
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain()
+            .filter_map(|s| match s {
+                SpellKitSound::EndSpell { spell_id, .. } => Some((false, spell_id)),
+                SpellKitSound::Play { kit_sound, .. } => Some((true, kit_sound)),
+                _ => None,
+            })
+            .collect()
+    };
+    heard(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(unit_with_channel(NEW));
+    app.update();
+    assert_eq!(heard(&mut app), [(false, OLD), (true, CHANNEL)]);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(unit_with_channel(0));
+    app.update();
+    assert_eq!(heard(&mut app), [(false, NEW)]);
 }
 
 /// A missile hit plays the state kit only on a living target holding the spell's aura, an active
@@ -5378,7 +5776,7 @@ fn a_beam_spells_flag_1_state_kit_arms_when_the_beam_reaches_its_unit() {
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.init_resource::<super::BeamKitWaits>();
     let state_only = VisualStages {
         state: STATE_KIT,
@@ -5912,7 +6310,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .add_message::<super::BaseRearm>();
+        .add_message::<super::PrecastAnim>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
             VISUAL,
@@ -6531,7 +6929,7 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
     app.add_systems(Update, super::apply_anim_kit_effects);
     let unit = app
         .world_mut()
-        .spawn(AnimKitEffects(vec![entry(1, 10), entry(2, 20)]))
+        .spawn(AnimKitEffects::of(vec![entry(1, 10), entry(2, 20)]))
         .id();
 
     app.world_mut().write_message(KitEffectClear {
@@ -6563,11 +6961,13 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
         .write_message(super::super::AnimKitEffectAdd {
             entity: unit,
             effect: entry(7, 70),
+            repick: Default::default(),
         });
     app.world_mut()
         .write_message(super::super::AnimKitEffectAdd {
             entity: unit,
             effect: entry(8, 80),
+            repick: Default::default(),
         });
     app.update();
     assert_eq!(
@@ -6626,7 +7026,7 @@ fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
     );
     let unit = app
         .world_mut()
-        .spawn(AnimKitEffects(vec![entry(PRECAST_KIT), entry(999)]))
+        .spawn(AnimKitEffects::of(vec![entry(PRECAST_KIT), entry(999)]))
         .id();
     app.world_mut().write_message(cast_event(
         unit,
@@ -6638,6 +7038,53 @@ fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
         app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
         vec![entry(999)],
         "the cast's end clears the precast kit's effect"
+    );
+}
+
+/// `0x7fec68` tests the kit's raw columns 1 and 2, not the parsed anims: a precast kit whose
+/// columns are -1 (`rearms_base`) names no anim and inserts no [`CastHold`], yet its cast's end
+/// still re-picks the base (`0x7fec7a`).
+#[test]
+fn a_precast_kit_with_no_anim_but_nonzero_columns_still_rearms() {
+    let mut app = app();
+    let unit = app.world_mut().spawn_empty().id();
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(
+            VISUAL,
+            VisualStages {
+                precast: PRECAST_KIT,
+                ..Default::default()
+            },
+        )]),
+        HashMap::from([(
+            PRECAST_KIT,
+            VisualKit {
+                id: PRECAST_KIT,
+                start_anim: None,
+                anim_id: None,
+                rearms_base: true,
+                ..Default::default()
+            },
+        )]),
+    )));
+    app.world_mut().write_message(cast_event(
+        unit,
+        SPELL,
+        CastEventKind::Start { visuals: true },
+    ));
+    app.world_mut().write_message(CastEvent {
+        seq: 1,
+        ..cast_event(unit, SPELL, CastEventKind::Go { ends_cast: true })
+    });
+    app.update();
+    assert!(
+        app.world().entity(unit).get::<CastHold>().is_none(),
+        "no anim and no start: no CastHold"
+    );
+    assert_eq!(
+        rearms(&mut app),
+        vec![(unit, 1)],
+        "the clear still re-picks"
     );
 }
 
@@ -6940,4 +7387,77 @@ fn channel_object_change_stops_the_old_objects_kit_loop() {
             .drain(),
     );
     assert_eq!(rig.live(), [(old, 3, SPELL), (new, 1, SPELL)]);
+}
+
+/// A state kit's play adds its effect whatever the torso plays; it re-picks behind the add when that is
+/// another anim (`0x73b30d`, `0x73b34b`), ahead of it over its spell's cast anim (`0x73b2bc`, `0x73b3fa`),
+/// and not at all over its own (`0x73b328`).
+#[test]
+fn a_state_kits_play_says_where_it_re_picks() {
+    use super::super::KitRepick;
+    use bevy::ecs::system::RunSystemOnce;
+    const SPELL: u32 = 9;
+    const VISUAL: u32 = 90;
+    const CAST_KIT: u32 = 91;
+    const CAST_ANIM: u16 = 53;
+    const ANIM: u16 = 14;
+    for (torso, repick) in [
+        (None, KitRepick::After),
+        (Some(60), KitRepick::After),
+        (Some(CAST_ANIM), KitRepick::Before),
+        (Some(ANIM), KitRepick::None),
+    ] {
+        let mut w = World::new();
+        w.init_resource::<Messages<super::BaseAnimRecompute>>();
+        w.init_resource::<Messages<super::super::AnimKitEffectAdd>>();
+        let entity = w.spawn_empty().id();
+        w.run_system_once(
+            move |mut recomputes: MessageWriter<super::BaseAnimRecompute>,
+                  mut adds: MessageWriter<super::super::AnimKitEffectAdd>| {
+                let cast = VisualStages {
+                    cast: CAST_KIT,
+                    ..Default::default()
+                };
+                let kit = |id, anim| VisualKit {
+                    id,
+                    anim_id: Some(anim),
+                    ..Default::default()
+                };
+                let visuals = SpellVisualCatalog::from_tables(
+                    HashMap::from([(VISUAL, cast)]),
+                    HashMap::from([(CAST_KIT, kit(CAST_KIT, CAST_ANIM))]),
+                );
+                let spells = crate::ui_action::Spells {
+                    catalog: SpellCatalog::from_displays(HashMap::from([(
+                        SPELL,
+                        SpellDisplay {
+                            visual: VISUAL,
+                            ..Default::default()
+                        },
+                    )])),
+                    ..crate::ui_action::Spells::empty_for_tests()
+                };
+                super::play_state_kit_anim(
+                    entity,
+                    SPELL,
+                    &kit(8, ANIM),
+                    torso,
+                    0,
+                    &spells,
+                    &visuals,
+                    &mut recomputes,
+                    &mut adds,
+                );
+            },
+        )
+        .unwrap();
+        let adds: Vec<_> = w
+            .resource_mut::<Messages<super::super::AnimKitEffectAdd>>()
+            .drain()
+            .map(|a| (a.effect.kit_id, a.repick))
+            .collect();
+        assert_eq!(adds, [(8, repick)], "torso {torso:?}");
+        let recomputes = w.resource::<Messages<super::BaseAnimRecompute>>().len();
+        assert_eq!(recomputes, usize::from(repick != KitRepick::None));
+    }
 }

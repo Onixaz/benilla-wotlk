@@ -57,8 +57,7 @@ impl SetterUnit<'_, '_> {
     }
 }
 
-/// Runs this frame's stand-state decision, and returns the committed stand
-/// state: the local commit over the server's echoed byte, which the pose and sheath guard read.
+/// Runs this frame's stand-state decision.
 pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
@@ -70,13 +69,13 @@ pub(super) fn update(
     moving: bool,
     turned: bool,
     unit: &SetterUnit,
-) -> u8 {
+) {
     // The echo into `UNIT_FIELD_BYTES_1` drives every observer's pose; `stand_pending`, the local
     // commit ([`apply_locally`]), overlays it until it lands.
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _)| {
+        .and_then(|(.., store, _, _, _, _, _, _)| {
             // The stand-state setter's first guards, health ≤ 0 or `UNIT_FIELD_FLAGS_2 & 0x1`
             // (feigning, `0x6dcbac`), without `unit_reads_dead`'s stand state 7.
             store.map(|s| {
@@ -135,7 +134,6 @@ pub(super) fn update(
     if let Some(s) = request_stand {
         commit(player, s, stand_state, body, net, sheath, commands);
     }
-    player.stand_pending.unwrap_or(stand_byte)
 }
 
 /// `ToggleSheath` inside its call (`0x6e23a0`, called at `0x51a6d1`): past its silent guards, the
@@ -166,7 +164,7 @@ fn toggle_sheath_pick(
     classes: Option<Res<crate::chr_classes::ChrClassTable>>,
 ) -> Option<(Entity, u8)> {
     let player = player?;
-    let Ok((e, _, _, Some(drv), store, engaged, _, _, wielded, _)) = body.single() else {
+    let Ok((e, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
         return None;
     };
     let stand_now = player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
@@ -216,7 +214,7 @@ fn reads_standing(player: Option<Res<Player>>, body: BodyQuery) -> bool {
     let echoed = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _)| store.map(|s| s.0.unit_stand_state()))
+        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_stand_state()))
         .unwrap_or(0);
     player.is_none_or(|p| p.committed_stand_state(echoed) == 0)
 }
@@ -296,7 +294,7 @@ fn set_stand_now(
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _)| {
+        .and_then(|(.., store, _, _, _, _, _, _)| {
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
@@ -343,7 +341,7 @@ fn apply_locally(
 /// A stand state but 0 or 2 stows a drawn weapon.
 fn stow(s: u8, body: &BodyQuery, sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>) {
     if s != 0 && s != 2 {
-        if let Ok((e, _, _, drv, _, _, _, _, _, _)) = body.single() {
+        if let Ok((e, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,
@@ -370,6 +368,16 @@ pub(super) fn server_stand_state(player: &mut Player, s: u8, echoed: u8) -> bool
 /// barber shop's close (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`). Back in the
 /// apply, a state still dead (`0x73f0e1`) drops us as our own target (`0x73f127`).
 pub(crate) fn changed_tail(world: &mut World, s: u8) {
+    let me = world
+        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next();
+    // Our body reads the client copy, set ahead of the tail (`0x6e2b5a`, read by `0x6d64fa`).
+    if let Some(mut body) =
+        me.and_then(|me| world.get_mut::<crate::creature_anim::MovementState>(me))
+    {
+        body.stand_state = s;
+    }
     if s == 0 {
         super::mover_sync::sync_at_site(world, true);
     } else {
@@ -408,6 +416,10 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
             crate::ui_focus::stand_state_died(world, me);
         }
     }
+    // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
+    if let Some(me) = me {
+        crate::creature_anim::RepickBy::STAND.stamp(world, me);
+    }
 }
 
 /// The reference's local-apply early-out: the predicted stand state is written only on a change.
@@ -423,6 +435,37 @@ fn predict(pending: &mut Option<u8>, s: u8, stand_now: u8) -> bool {
 #[cfg(test)]
 mod setter_tests {
     use super::predict;
+
+    /// Our own stand change re-picks our base behind its tail (`0x73f083`, `0x73f1ad`), in its turn
+    /// among the packets' plays.
+    #[test]
+    fn our_own_change_stamps_its_re_pick() {
+        use bevy::prelude::*;
+        let mut w = World::new();
+        let me = w.spawn(crate::net::SelfPlayer).id();
+        w.init_resource::<crate::creature_anim::PlaySeq>();
+        let before = w.resource_mut::<crate::creature_anim::PlaySeq>().next();
+        super::changed_tail(&mut w, 1);
+        let cue = w.get::<crate::creature_anim::RepickCue>(me).unwrap();
+        assert!(cue.stand > before);
+        assert_eq!((cue.always, cue.enter), (0, 0));
+    }
+
+    /// A stand inside its caller's call reaches our body there (`0x6e2b5a`, read by `0x6d64fa`), so
+    /// its re-pick finds the new state (`0x73f1ad`).
+    #[test]
+    fn our_own_change_is_on_the_body_as_the_call_returns() {
+        use bevy::prelude::*;
+        let mut w = World::new();
+        let seated = crate::creature_anim::MovementState {
+            stand_state: 1,
+            ..Default::default()
+        };
+        let me = w.spawn((crate::net::SelfPlayer, seated)).id();
+        super::changed_tail(&mut w, 0);
+        let body = w.get::<crate::creature_anim::MovementState>(me).unwrap();
+        assert_eq!(body.stand_state, 0);
+    }
 
     #[test]
     fn the_local_half_writes_the_prediction_only_on_a_change() {

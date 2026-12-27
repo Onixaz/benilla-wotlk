@@ -3798,6 +3798,22 @@ mod tests {
             .is_empty());
     }
 
+    /// A unit its destroy kills clears by its death, then by its disable, in one frame (`0x4d7682`,
+    /// `0x4d76be`): the death ends the timed world plant a release alone would orphan, and the
+    /// release takes the death-persistent model and the held missile's.
+    #[test]
+    fn a_death_then_a_release_in_one_frame_both_clear() {
+        let (mut app, unit) = resolving();
+        app.insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE));
+        let roots = wearing(&mut app, unit);
+        app.world_mut().write_message(UnitEffectClear {
+            entity: unit,
+            mode: EffectListClear::Death,
+        });
+        clear(&mut app, unit, EffectListClear::Release);
+        assert_eq!(alive(&app, &roots), vec![false; 7]);
+    }
+
     /// An armed effect model poses through `RigPose` and moves its bone anchors even when Bevy's
     /// `AnimationPlugin` is disabled (clock-only animation systems + `RigAnimPlugin`).
     #[test]

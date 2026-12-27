@@ -387,6 +387,11 @@ impl Creatures {
         self.catalog.breathes(display_id)
     }
 
+    /// Whether the model plays every anim on the whole body, `CreatureModelData.Flags & 0x8`.
+    pub(crate) fn plays_whole_body(&self, display_id: u32) -> bool {
+        self.catalog.plays_whole_body(display_id)
+    }
+
     /// Whether the model drops effects at the hand attachments, `CreatureModelData.Flags & 0x10`.
     pub(crate) fn hides_hand_effects(&self, display_id: u32) -> bool {
         self.catalog.hides_hand_effects(display_id)

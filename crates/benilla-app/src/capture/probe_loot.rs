@@ -46,6 +46,7 @@ fn loot_probe(
     units: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
     net: Res<NetCommands>,
     mut latch: ResMut<crate::ui_loot::LootLatch>,
+    mut commands: Commands,
 ) {
     if self_q.is_empty() {
         return;
@@ -93,4 +94,5 @@ fn loot_probe(
     let _ = net.0.send(ClientCommand::SetSelection { guid });
     let _ = net.0.send(ClientCommand::Loot { guid });
     latch.0 = Some(guid);
+    commands.queue(crate::creature_anim::repick_ours); // the kneel at the send (`0x6daf2e`)
 }

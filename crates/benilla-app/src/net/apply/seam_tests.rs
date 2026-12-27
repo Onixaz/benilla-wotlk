@@ -56,6 +56,7 @@ fn updates() -> Vec<SessionEvent> {
             guid: GUID,
             kind: SpeedKind::Run,
             speed: 14.0,
+            from_spline: false,
         },
         SessionEvent::SplineMoveMode {
             guid: GUID,
