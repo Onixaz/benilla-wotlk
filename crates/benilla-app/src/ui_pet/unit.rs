@@ -9,7 +9,9 @@ use crate::net::ObjectStore;
 /// `PET_ATTACK_START`/`PET_ATTACK_STOP`.
 pub(super) const UNIT_FLAG_PET_IN_COMBAT: u32 = 0x0000_0800;
 
-/// The name watcher's field callback on offset `0x218` (`UNIT_FIELD_PET_NAME_TIMESTAMP`): any unit's rename drops its cached pet name so the next read asks again, and our charm or summon's (`owner_is_us`) fires `LOCALPLAYER_PET_RENAMED`.
+/// The name watcher's field callback (`0x72cf70`) on offset `0x218`
+/// (`UNIT_FIELD_PET_NAME_TIMESTAMP`): any unit's rename drops its cached pet name so the next read
+/// asks again, and our charm or summon's (`owner_is_us`) fires `LOCALPLAYER_PET_RENAMED`.
 pub(crate) fn pet_renamed(
     pet_guid: u64,
     owner_is_us: bool,

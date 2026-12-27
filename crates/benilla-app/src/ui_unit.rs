@@ -351,8 +351,8 @@ pub(crate) fn melee_unit_combat(
     );
 }
 
-/// The race id to `UnitRace`'s display name and `raceFile` token (`"Scourge"`, `"NightElf"`); the
-/// display name is also what `$R`/`$r` expand to.
+/// The race id to `UnitRace`'s display name (`0x71a4b0`) and `raceFile` token (`"Scourge"`,
+/// `"NightElf"`); the display name is also what `$R`/`$r` expand to.
 pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
     race_names_of(race, None)
 }
@@ -378,7 +378,7 @@ pub(crate) fn race_names_of(race: u8, sex: Option<u8>) -> Option<(&'static str, 
     ))
 }
 
-/// The class id to `UnitClass`'s display name and uppercase `classFileName`.
+/// The class id to `UnitClass`'s display name (`0x71a590`) and uppercase `classFileName`.
 pub(crate) fn class_names(class: u8) -> Option<(&'static str, &'static str)> {
     class_names_of(class, None)
 }

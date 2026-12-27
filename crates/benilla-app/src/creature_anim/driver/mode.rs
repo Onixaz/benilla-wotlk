@@ -473,8 +473,12 @@ pub(super) fn run(
                 // substep, which the freeze gate leaves uncovered, takes this pick too.
                 //
                 // Ready pick (visFlag 0): a disarmed unit stands in ReadyUnarmed(25).
-                let ready =
-                    (engaged && !moving).then(|| ready_anim(wielded.and_then(|w| w.armed_main())));
+                let ready = (engaged && !moving).then(|| {
+                    ready_anim(
+                        wielded.and_then(|w| w.armed_main()),
+                        wielded.and_then(|w| w.armed_off()),
+                    )
+                });
                 // The ranged idle, entered on the drawn ranged sheath and the local auto-repeat bit
                 // `0x200` (`select::ranged_idle_gate`): the Load plays once and its completion arms
                 // the Hold, 105/106/112 → 109/110/111.

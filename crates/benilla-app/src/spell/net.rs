@@ -5008,7 +5008,7 @@ mod tests {
             radii: Default::default(),
         };
 
-        // `caster` casts `spell_id`, landing on 20; `engaged` is our mirror of `[+0xc48]`.
+        // `caster` casts `spell_id`, landing on 20; `engaged` is our mirror of `[+0xa20]`.
         // Returns every command the seam put on the wire.
         let fire = |caster: u64, spell_id: u32, engaged: bool| -> Vec<ClientCommand> {
             let mut app = App::new();

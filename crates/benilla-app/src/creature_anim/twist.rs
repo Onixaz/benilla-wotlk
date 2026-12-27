@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 
 /// The twist state, on a unit's root when its model has either key bone (the client's
-/// `[+0xd58] & 0x80`/`0x100`).
+/// `[+0xa38] & 0x80`/`0x100`).
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub(crate) struct BodyTwist {
@@ -63,7 +63,7 @@ fn twist_shares(gap: f32) -> (f32, f32) {
     (spine, head)
 }
 
-/// [`twist_shares`] with the mount gate: the turn tail arms SpineLow only while `unit+0xdc`, the
+/// [`twist_shares`] with the mount gate: the turn tail arms SpineLow only while `unit+0x98c`, the
 /// mount model, is null, and Head always, so a rider's head keeps its share and stops short of the
 /// aim. A mounted spine share is zero, not skipped: the zero write restores the animated base, the
 /// reference's disarm, where skipping would freeze the last twist.

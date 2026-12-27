@@ -83,7 +83,7 @@ fn thud_kit(
     Some(kit)
 }
 
-/// `DeathThudLookups.dbc` + the `TerrainTypeSounds.dbc` domain, loaded once.
+/// `DeathThudLookups.dbc` + the `TerrainTypeSounds.dbc` domain, loaded once (`0x747760`).
 #[derive(Resource)]
 pub(crate) struct DeathThuds(pub(crate) DeathThudCatalog);
 

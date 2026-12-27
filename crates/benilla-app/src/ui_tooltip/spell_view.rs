@@ -67,7 +67,7 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     /// The caster as the range getter reads it: its `UNIT_FIELD_COMBATREACH` (1.5 is the descriptor
     /// default) and its motion.
     pub(crate) range_caster: benilla_formats::RangeUnit,
-    /// The caster's auto-attack target, which the range getter looks up itself (`[caster+0xc48]`)
+    /// The caster's auto-attack target, which the range getter looks up itself (`[caster+0xa20]`)
     /// for its melee arm alone, reading its reach and motion; with none, the caster's reach counts
     /// twice and there is no moving bonus.
     pub(crate) attack_target: Option<benilla_formats::RangeUnit>,

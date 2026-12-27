@@ -141,7 +141,7 @@ pub(crate) const ATTACH_OVERHEAD: u16 = 18;
 pub(crate) const ATTACH_OVERHEAD_MOUNTED: u16 = 29;
 
 /// The overhead slot for a unit now, the marker attach's pick on the body model: 29 when a mount
-/// model exists (`unit+0xdc`) and the body authors it, else 18, else `None` (never parented). The
+/// model exists (`unit+0x98c`) and the body authors it, else 18, else `None` (never parented). The
 /// mount handler re-picks on every mount and dismount, so a consumer parented at the slot must
 /// re-parent.
 pub(crate) fn overhead_slot(attach: &BoneAttach, mounted: bool) -> Option<u16> {
@@ -208,8 +208,8 @@ impl AttachPoints<'_, '_> {
     }
 }
 
-/// The unit's overhead anchor in world space: the posed PlayerName attachment (29 while a mount
-/// model is attached, else 18), else `feet + scale × bbox_z × 1.25`.
+/// The unit's overhead anchor in world space (`0x71fef0`): the posed PlayerName attachment (29
+/// while a mount model is attached, else 18), else `feet + scale × bbox_z × 1.25`.
 ///
 /// When the rig root is the unit itself its frame comes from `tf`, which is exact because a
 /// streamed unit is a world-root entity. A root elsewhere (a conform node, a mounted rider's seat)

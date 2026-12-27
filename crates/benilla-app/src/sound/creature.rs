@@ -584,8 +584,8 @@ fn creature_body_loops(
     }
 }
 
-/// Routes the CreatureSoundData anim tags. A mounted unit's tags fire on the mount child, which
-/// carries the mount's display, so they resolve the mount's voice.
+/// Routes the CreatureSoundData anim tags (`0x7471a0`, `0x7461e0`). A mounted unit's tags fire on
+/// the mount child, which carries the mount's display, so they resolve the mount's voice.
 ///
 /// - `$FD1..$FD4`: fidget columns 1 to 4, ungated; the reference reads `row[+0x38 + 4*(n-1)]`, and
 ///   a zero column is silent. `$FD5..$FD9` are silent in the reference too, which reads only four
