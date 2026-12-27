@@ -341,7 +341,11 @@ pub(super) fn heal_rig_starved(
                     crate::transport::ShipProps,
                 ),
             )>()
-            .insert((super::equipment::Reattached, ShownRebuild));
+            .insert((
+                super::equipment::Reattached,
+                ShownRebuild,
+                crate::creature_anim::ModelAsked::now(),
+            ));
     }
 }
 
@@ -421,7 +425,10 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
                 crate::transport::ShipProps,
             ),
         )>()
-        .insert(super::equipment::Reattached);
+        .insert((
+            super::equipment::Reattached,
+            crate::creature_anim::ModelAsked::now(),
+        ));
 }
 
 #[cfg(test)]

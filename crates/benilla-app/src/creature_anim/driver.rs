@@ -530,6 +530,7 @@ type UnitData = (
             // Asked for while the model loaded (`0x738637`), a seat's apart (`0x832ae4`).
             Option<&'static super::LoadAnim>,
             Option<&'static super::LoadSeat>,
+            Option<&'static super::ModelAsked>,
         ),
         &'static mut UnitAnimRng,
         // A passenger's seat anims (`0x747b20`), a vehicle's seat ride loop and its vehicle.
@@ -997,7 +998,7 @@ fn drive_unit(
             nock_latched,
             transform,
             move_modes,
-            (aura_nodes, frozen, mount_child, load_anim, load_seat),
+            (aura_nodes, frozen, mount_child, load_anim, load_seat, model_asked),
             mut unit_rng,
             (seat_pose, seat_loop, vehicle, passenger),
             fresh_spawn,
@@ -1499,6 +1500,16 @@ fn drive_unit(
     if let Some(l) = load_anim {
         commands.entity(entity).try_remove::<super::LoadAnim>();
         drv.load_anim = Some(l.0);
+    } else if let Some(l) = found.landed.filter(|l| first && l.loud && !exiting) {
+        // A landing on a model still loading is kept for its first pick (`0x73d387`, `0x7395a6`).
+        if model_asked.is_some_and(|asked| l.stamp > asked.0) {
+            let landing = MovementState {
+                flags: l.flags,
+                base_speed: Some(l.speed),
+                ..mv
+            };
+            drv.load_anim = select::jump_land_pick(&landing, walk);
+        }
     }
     drv.arm.armed = false;
     drv.arm.mount = mount_body.is_some();

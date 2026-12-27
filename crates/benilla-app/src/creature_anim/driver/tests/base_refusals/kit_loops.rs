@@ -43,6 +43,30 @@ fn jump() -> MovementState {
     }
 }
 
+/// A landing kept for a loading model (`0x7395a6`) plays through once at the load, then Stand.
+#[test]
+fn a_landing_kept_for_the_load_ends_in_stand() {
+    let mut rig = rig();
+    rig.insert(jump());
+    rig.app
+        .world_mut()
+        .entity_mut(rig.unit)
+        .insert(crate::creature_anim::ModelAsked::now())
+        .remove::<(AnimDriver, AnimationPlayer, AnimationTransitions)>();
+    rig.insert(MovementState::default());
+    rig.insert((
+        AnimDriver::default(),
+        AnimationPlayer::default(),
+        AnimationTransitions::new(),
+    ));
+    assert_eq!(rig.base(), Some(39));
+    rig.run(200);
+    assert_eq!(rig.base(), Some(39), "under way");
+    rig.run(500);
+    assert_eq!(rig.base(), Some(STAND), "its end");
+    stays(&mut rig, STAND, "once");
+}
+
 /// The unit plays `id` and goes on playing it past every loop's end.
 fn stays(rig: &mut Rig, id: u16, what: &str) {
     assert_eq!(rig.base(), Some(id), "{what}");

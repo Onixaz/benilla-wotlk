@@ -1698,6 +1698,17 @@ struct Repick {
 #[derive(Component, Clone, Copy, Debug)]
 struct LoadAnim(u16);
 
+/// The [`crate::net::MoveEventCue::stamp`] a unit's model was asked for at, 0 for the one it came
+/// with: a loud landing after it is kept for the model's load (`0x7395a6`), one before it is not played.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct ModelAsked(u64);
+
+impl ModelAsked {
+    pub(crate) fn now() -> Self {
+        Self(crate::net::MoveEventCue::stamp())
+    }
+}
+
 /// The last seat anim asked of a vehicle while its model loaded, which the model queues
 /// (`0x832ae4`) and never `[unit+0xb8c]`: played by its first pass.
 #[derive(Component, Clone, Debug, Default)]

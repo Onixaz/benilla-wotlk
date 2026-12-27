@@ -101,6 +101,7 @@ impl MonsterMoveCue {
 /// The stamp of the unit's last move event that re-picks its base (`0x73ac30`), 0 for none yet, and
 /// what the event's pick found.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+#[require(crate::creature_anim::ModelAsked)]
 pub(crate) struct MoveEventCue(
     pub(crate) u64,
     pub(crate) crate::creature_anim::move_event::Found,

@@ -1377,6 +1377,7 @@ fn a_new_model_plays_no_landing_again() {
             assert_eq!(landing(&app, anim), Some(id), "{kind:?}");
             for _ in 0..2 {
                 app.world_mut().entity_mut(anim).insert((
+                    crate::creature_anim::ModelAsked::now(),
                     AnimDriver::default(),
                     AnimationPlayer::default(),
                     AnimationTransitions::new(),
@@ -1390,6 +1391,40 @@ fn a_new_model_plays_no_landing_again() {
             jumps(&mut app, host, flags);
             lands(&mut app, host, flags, None);
             assert_eq!(landing(&app, anim), Some(id), "{kind:?}: its own");
+        }
+    }
+}
+
+/// A loud landing told while the unit's model loads is kept and picked at its load, at rest alone
+/// (`0x7395a6`, `0x72465c`): a moving unit takes its gait (`0x7245b9`), a quiet one leaves none.
+#[test]
+fn a_landing_on_a_loading_model_plays_at_its_load() {
+    let (fwd, none) = (move_flags::FORWARD, MoveFlags::empty());
+    for kind in BODIES {
+        for (flags, loud, gait) in [(none, true, 39), (fwd, true, 5), (none, false, 0)] {
+            let (mut app, host, anim) = fighter(kind);
+            jumps(&mut app, host, flags);
+            app.world_mut()
+                .entity_mut(anim)
+                .insert(crate::creature_anim::ModelAsked::now())
+                .remove::<(AnimDriver, AnimationPlayer, AnimationTransitions)>();
+            moves(&mut app, host, flags, 7.0);
+            airs(&mut app, host, 0.0, None, Some(AirState::default()));
+            tells(&mut app, host, found_landing(flags, 7.0, loud, false));
+            app.update();
+            app.world_mut().entity_mut(anim).insert((
+                AnimDriver::default(),
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+            ));
+            for pass in 0..3 {
+                app.update();
+                assert_eq!(
+                    gait_of(&app, anim),
+                    Some(gait),
+                    "{kind:?} {loud} pass {pass}"
+                );
+            }
         }
     }
 }
