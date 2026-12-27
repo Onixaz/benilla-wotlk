@@ -345,6 +345,8 @@ pub enum ScriptCall {
     PetAction(u32),
     /// `PetAttack` and the other one-shot orders, as their bar slot's packed word.
     PetOrder(u32),
+    /// `PetAttack(unit [, exact])` with a unit or a name (`0x5d55b0`).
+    PetAttack { unit: String, exact: bool },
     /// A verb whose press the host runs inside the call, off the intents it queued.
     Press(VerbPress),
     /// `RepopMe`, `RetrieveCorpse`, `AcceptResurrect`, `DeclineResurrect`, `AcceptXPLoss` and `UseSoulstone`, each sending or using its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae6d`).
