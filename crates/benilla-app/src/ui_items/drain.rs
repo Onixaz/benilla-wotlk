@@ -575,13 +575,14 @@ impl ScriptItemUse<'_, '_> {
             });
             return;
         }
-        // A wrapped gift unwraps with `CMSG_OPEN_ITEM`, first in the dispatcher; vmangos swaps the
-        // entry back from `character_gifts`.
+        // A wrapped gift unwraps with `CMSG_OPEN_ITEM`, first in the dispatcher, its kit played
+        // ahead of the send (`0x6dce70`); the server swaps the entry back.
         if let Some(c) = clicked.filter(|c| c.unwraps_gift) {
             debug!(
                 "ui_items: unwrap gift {:#x} (lua bag {bag} → wire {bag_index}/{wire_slot})",
                 c.guid
             );
+            ui.write(|s| s.play_sound_kit("UnwrapGift"));
             let _ = ladder.commands.0.send(ClientCommand::OpenItem {
                 bag_index,
                 slot: wire_slot,
@@ -1233,6 +1234,56 @@ mod tests {
             app.world().resource::<PendingItemOps>().is_locked(CLAM),
             "the slot greys at the click"
         );
+    }
+
+    /// `0x6dce70`: a wrapped gift plays `UnwrapGift` and goes out as `CMSG_OPEN_ITEM`, with no loot
+    /// latch.
+    #[test]
+    fn a_wrapped_gift_sounds_as_it_unwraps() {
+        const GIFT: u64 = 0x4000_0000_0000_0888;
+        const GIFT_ENTRY: u32 = 5043;
+        let (mut app, rx) = open_the_clam();
+        while rx.try_recv().is_ok() {} // drain the clam's own send
+        let world = app.world_mut();
+        world.resource_mut::<crate::ui_loot::LootLatch>().0 = None;
+        let mut me = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        me.single_mut(world).unwrap().0 = ObjectFields::from_pairs(&[
+            (F_PACK_SLOT_1, GIFT as u32),
+            (F_PACK_SLOT_1 + 1, (GIFT >> 32) as u32),
+        ]);
+        let wrapped = ObjectFields::from_pairs(&[
+            (F_OBJECT_ENTRY, GIFT_ENTRY),
+            (
+                benilla_protocol::field::FIELD_ITEM_FLAGS,
+                benilla_protocol::messages::ITEM_DYNFLAG_WRAPPED,
+            ),
+        ]);
+        crate::items::test_spawn_item(world, GIFT, wrapped, false);
+        world.resource_mut::<Items>().insert_template(
+            GIFT_ENTRY,
+            Some(ItemInfo {
+                flags: benilla_protocol::messages::ITEM_FLAG_WRAPPER,
+                ..crate::items::test_template("Red Ribboned Gift")
+            }),
+        );
+        crate::sound::ui::played::take();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("UseContainerItem(0, 1)")
+            .unwrap();
+        run_container_clicks(app.world_mut());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClientCommand::OpenItem {
+                bag_index: 255,
+                slot: 23
+            })
+        ));
+        assert_eq!(
+            crate::sound::ui::played::take(),
+            [r#"KitName("UnwrapGift")"#]
+        );
+        assert_eq!(app.world().resource::<crate::ui_loot::LootLatch>().0, None);
     }
 
     /// A repair-mode right-click on a bag item: `ITEM_REPAIR` as it goes out, then

@@ -9,6 +9,7 @@ pub mod apply;
 pub mod blend;
 pub mod block;
 pub mod body;
+pub mod camera;
 pub mod contact;
 pub mod doodad;
 pub mod facet;

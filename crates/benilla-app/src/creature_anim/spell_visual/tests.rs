@@ -1419,7 +1419,7 @@ fn a_targetless_dest_go_spawns_a_ground_missile_whose_arrival_sounds_at_the_poin
     assert!(
         matches!(
             sounds[..],
-            [SpellKitSound::PlayAt { pos, kit_sound, .. }] if pos == at && kit_sound == BOOM
+            [SpellKitSound::PlayAt { pos, kit_sound, by_model: false, .. }] if pos == at && kit_sound == BOOM
         ),
         "the area kit's sound, at the landing point: {sounds:?}"
     );
@@ -1512,7 +1512,7 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
     assert!(
         matches!(
             sounds[..],
-            [SpellKitSound::PlayAt { pos, kit_sound, hold: None }] if pos == at && kit_sound == SPARK
+            [SpellKitSound::PlayAt { pos, kit_sound, by_model: true, hold: None }] if pos == at && kit_sound == SPARK
         ),
         "the kit sound at the point: {sounds:?}"
     );
@@ -5318,6 +5318,7 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
                     pos,
                     kit_sound: 77,
                     hold: Some((owner, SPELL, KIT, super::LoopHold::Targeting(0))),
+                    ..
                 } if owner == caster => Some(pos),
                 _ => None,
             })
@@ -6505,11 +6506,14 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
                 visual: SHOT_VISUAL,
                 missile: MISSILE_ROW,
                 speed: 24.0,
+                attributes_ex7: 0x80,
                 ..Default::default()
             },
         )])),
         ..crate::ui_action::Spells::empty_for_tests()
     });
+    app.insert_resource(crate::vehicle::MoverGlobal(PET));
+    app.init_resource::<crate::player::Player>();
     let mover = app
         .world_mut()
         .spawn((
@@ -6550,6 +6554,14 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
         ),
         "the press is sent at once"
     );
+    // `0x80b4de`: the send's `AttributesEx7` `0x80` queues the mover's stop.
+    assert!(app
+        .world()
+        .resource::<crate::player::Player>()
+        .driven
+        .queue
+        .events()
+        .eq([crate::player::move_queue::MoveEvent::Stop]));
     app.update();
     assert_eq!(
         played(&mut app),

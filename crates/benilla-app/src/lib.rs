@@ -236,6 +236,7 @@ mod ui_unit;
 mod ui_warden;
 mod ui_world_map;
 mod unit_auras;
+mod unit_liquid;
 mod vehicle;
 mod video;
 mod vplates;

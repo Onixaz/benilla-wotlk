@@ -44,8 +44,8 @@ fn view_start() -> [f32; 3] {
 /// The look-at height when `WOW_WORLDVIEW_AT` names no `z`, clear of the Northshire valley floor.
 const VIEW_OPEN_Z: f32 = 100.0;
 
-/// Near plane in yards: the `nearclip` CVar's default, since the viewer has no CVar table.
-const NEAR: f32 = crate::view::NEARCLIP_DEFAULT;
+/// Near plane in yards, the client camera's.
+const NEAR: f32 = crate::view::NEAR_CLIP;
 
 /// Vertical FOV in radians (70°), wider than the client camera's [`crate::view::CAM_FOVY`].
 const FOVY: f32 = 1.221_730_5;

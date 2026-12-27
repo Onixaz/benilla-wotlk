@@ -14,7 +14,7 @@
 //! `force = 0` trigger reads a stored bit, and it is not wired, so neither is the per-tick pass
 //! that keeps it. The wired triggers are `Raise`, Show, drag start and mouse-down.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, MultiValue, Table};
 
 use crate::layout::Rect;
 use crate::script::{Model, UiScript};
@@ -24,17 +24,14 @@ use super::frame_handle_of;
 
 /// Populate `m`'s toplevel and raise methods.
 pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
-    // SetToplevel's argument is optional and defaults to true, unlike `SetMovable`'s.
+    // SetToplevel's argument is `0x815500`'s with default 1 (`0x49fc09`), read past the gate.
     m.set(
         "SetToplevel",
-        lua.create_function(|lua, (this, flag): (Table, Option<Value>)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
-            let on = match flag {
-                None => true,
-                Some(v) => !matches!(v, Value::Nil | Value::Boolean(false)),
-            };
+            let on = crate::script::binding_abi::bool_or_default(args.front(), true);
             let h = frame_handle_of(lua, &this)?;
             crate::script::model_mut_of(lua).arena.set_toplevel(h, on);
             Ok(())

@@ -103,10 +103,23 @@ impl Chord {
     }
 }
 
-/// The 1.12 name a key press gets: a letter, digit or punctuation key what the active layout
-/// names it ([`LayoutNames`]), every other key its fixed name. `None` for a key the reference
-/// names `UNKNOWN` or drops, and for the modifiers, which are only prefixes
-/// (the reference's ignored-key test). Both Enters are `ENTER`.
+/// The name of one of the six modifier keys (`0x4f5fb0`), which binds nothing alone.
+pub(crate) fn modifier_name(k: KeyCode) -> Option<&'static str> {
+    Some(match k {
+        KeyCode::ShiftLeft => "LSHIFT",
+        KeyCode::ShiftRight => "RSHIFT",
+        KeyCode::ControlLeft => "LCTRL",
+        KeyCode::ControlRight => "RCTRL",
+        KeyCode::AltLeft => "LALT",
+        KeyCode::AltRight => "RALT",
+        _ => return None,
+    })
+}
+
+/// The name a key press gets (`0x4f5fb0`): a letter, digit or punctuation key what the active
+/// layout names it ([`LayoutNames`]), every other key its fixed name. `None` for a key the
+/// reference names `UNKNOWN` or drops, and for the modifiers, which are only prefixes (the
+/// reference's ignored-key test). Both Enters are `ENTER`.
 pub(crate) fn key_token(k: KeyCode, layout: &LayoutNames) -> Option<KeyName> {
     match layout.name(k) {
         // The lookup folds `a`-`z` up, so Turkish `VK_OEM_7`'s `i` is `I`'s key.

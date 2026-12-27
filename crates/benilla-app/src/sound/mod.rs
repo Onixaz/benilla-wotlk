@@ -66,6 +66,7 @@ pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use water::{LineCrossings, SplashLine};
 pub(crate) use zone::clear_for_new_world;
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
@@ -142,6 +143,12 @@ pub(crate) struct SoundConfig {
     /// `Sound_EnableEmoteSounds` (default "1", `0x4d17e5`): gates the received text-emote voice
     /// line before the kit is fetched (`0x747018`) and the `$CSD` voice (`0x746dc5`).
     pub emote_sounds: bool,
+    /// `Sound_EnableArmorFoleySoundForSelf` (default "1", `0x4d1823`): our own step's armor foley
+    /// (`0x763457`).
+    pub foley_self: bool,
+    /// `Sound_EnableArmorFoleySoundForOthers` (default "1", `0x4d1846`): every other unit's
+    /// (`0x76347b`, `0x7464d0`).
+    pub foley_others: bool,
     /// `Sound_EnablePetSounds` (default "1"): off, a unit with a pet number makes no aggro, order or
     /// attack bark and no `$CSD` voice (`0x7474b0`, `0x746e08`).
     pub pet_sounds: bool,
@@ -200,6 +207,8 @@ impl Default for SoundConfig {
             // The reference's registered defaults: "1", "1", "0".
             listener_at_character: true,
             emote_sounds: true,
+            foley_self: true,
+            foley_others: true,
             pet_sounds: true,
             zone_music_no_delay: false,
         }
@@ -379,9 +388,9 @@ fn load_materials(mut commands: Commands, assets: Option<Res<benilla_assets::Wor
     }
 }
 
-/// Your worn chest item's `Material` id, read as the reference reads it, element 4 of
-/// `[player+0x1d38]`, for the armor foley and a player victim's impact. Self-only in the reference
-/// and here, since the inventory fields reach only their owner; `store` must be the player's own.
+/// Your worn chest item's `Material` id, read as the reference reads it, element 4 of the item
+/// array (`0x7634f0`), for a player victim's impact. Self-only in the reference and here, since the
+/// inventory fields reach only their owner; `store` must be the player's own.
 pub(super) fn worn_chest_material(
     store: Option<&crate::net::ObjectStore>,
     objects: &crate::net::Objects,
@@ -393,6 +402,23 @@ pub(super) fn worn_chest_material(
     let guid = store?.0.player_inv_slot(EQUIPMENT_SLOT_CHEST)?;
     let entry = objects.object(guid)?.object_entry()?;
     Some(items.held(entry, net)?.material)
+}
+
+/// A player's visible chest item's `Material` id (`0x758ed0`), its armor foley's: the item's
+/// template, asked for on a miss, else its `Item.dbc` row.
+pub(super) fn visible_chest_material(
+    store: Option<&crate::net::ObjectStore>,
+    items: &crate::items::Items,
+    displays: Option<&crate::entities::ItemDisplays>,
+    net: &crate::net::NetCommands,
+) -> Option<u32> {
+    const EQUIPMENT_SLOT_CHEST: u8 = 4;
+    let entry = store?.0.player_visible_item_entry(EQUIPMENT_SLOT_CHEST)?;
+    let row = || {
+        let row = displays?.item_dbc.get(&entry)?;
+        Some(u32::from(row.material))
+    };
+    items.held(entry, net).map(|t| t.material).or_else(row)
 }
 
 /// This frame's listener pose in Bevy space, set by [`update_audio_listener`] and read by every
@@ -442,6 +468,8 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut sound: ResMut<Sound
         "soundoutputlimiter" => sound.limiter = v != 0.0,
         "sound_listeneratcharacter" => sound.listener_at_character = v != 0.0,
         "sound_enableemotesounds" => sound.emote_sounds = v != 0.0,
+        "sound_enablearmorfoleysoundforself" => sound.foley_self = v != 0.0,
+        "sound_enablearmorfoleysoundforothers" => sound.foley_others = v != 0.0,
         "sound_enablepetsounds" => sound.pet_sounds = v != 0.0,
         "sound_zonemusicnodelay" => sound.zone_music_no_delay = v != 0.0,
         _ => {}
@@ -797,18 +825,51 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
     );
 }
 
+/// Units a sound is asked for: the kind, whether it is our character, whether it is the active mover
+/// and `Sound_ListenerAtCharacter`; then whether a sound of the active mover is our own there, and
+/// whether a class vocal is ([`creature::own_vocal`]).
+#[cfg(test)]
+const OWN_CASES: [(benilla_protocol::EntityKind, [bool; 3], bool, bool); 7] = {
+    use benilla_protocol::EntityKind::{Player, Unit};
+    [
+        (Player, [true, true, true], true, true),
+        // Our character while we move something else, and what we may move meanwhile.
+        (Player, [true, false, true], false, true),
+        (Unit, [false, true, true], true, true),
+        (Player, [false, true, true], true, false),
+        (Unit, [false, false, true], false, false),
+        // The listener at the camera.
+        (Player, [true, true, false], false, false),
+        (Unit, [false, true, false], false, false),
+    ]
+};
+
+/// Makes `unit` one of [`OWN_CASES`] and puts the listener out of every sound's range, where only a
+/// play without a position opens.
+#[cfg(test)]
+fn stand_off(world: &mut World, unit: Entity, [you, moved, at_character]: [bool; 3]) {
+    if you {
+        world.entity_mut(unit).insert(crate::net::SelfPlayer);
+    }
+    if moved {
+        world.entity_mut(unit).insert(crate::net::ActiveMover);
+    }
+    world.resource_mut::<SoundConfig>().listener_at_character = at_character;
+    world.resource_mut::<AudioListener>().pos = Vec3::X * 1.0e6;
+}
+
 /// Seats the resources a sound system asks for over the install's files, with no device: a play
 /// ends at its decode, which [`SoundKits::opened`] tells.
 #[cfg(test)]
-fn install_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
     let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
     let advanced = benilla_formats::load_sound_advanced(&mut chain).expect("SoundEntriesAdvanced");
-    deviceless_rig(world, chain, catalog, advanced);
+    rig_over(world, chain, catalog, advanced);
 }
 
-/// [`install_rig`] over tables of the caller's.
+/// [`deviceless_rig`] over tables of the caller's.
 #[cfg(test)]
-fn deviceless_rig(
+fn rig_over(
     world: &mut World,
     chain: benilla_formats::Chain,
     catalog: benilla_formats::SoundKitCatalog,

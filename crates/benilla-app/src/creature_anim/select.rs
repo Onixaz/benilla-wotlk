@@ -25,6 +25,8 @@ pub(super) const STAND: u16 = 0;
 pub(super) const DEATH: u16 = 1;
 /// DeathStart, whose presence on the model picks the bracketed dead pose (`0x71dfc0`).
 pub(super) const DEATH_START: u16 = 466;
+/// DeathEnd, the impact, which a landing plays while the fall bit is set (`0x73d300`-`0x73d315`).
+pub(super) const DEATH_END: u16 = 468;
 
 /// ShuffleLeft (11): once armed it plays out its clip, not ending with the turn.
 pub(super) const SHUFFLE_LEFT: u16 = 11;
@@ -775,9 +777,8 @@ pub(super) fn sheath_clip(sheath_type: u8) -> u16 {
     }
 }
 
-/// The ranged anims exempt from the `& 0x10` stow while ranged-drawn (called only on that path).
-/// ReadyThrown 108 is not one: it stows, and the driver's snap bracket keeps the thrown wind-up.
-const SHEATH_RANGED_EXEMPT: [u16; 9] = [46, 49, 105, 106, 107, 109, 110, 111, 112];
+/// The ranged anims no weapon flag moves while ranged-drawn (`0x71d2e0`, its table at `0x71d334`).
+const SHEATH_RANGED_EXEMPT: [u16; 10] = [46, 49, 105, 106, 107, 108, 109, 110, 111, 112];
 
 /// A clip's WeaponFlags under a play that keeps the weapons out: no `& 4` stow, and no `& 0x10`
 /// stow unless ranged-drawn (`0x738180`).
@@ -791,8 +792,9 @@ pub(super) fn kept_weapon_flags(weapon_flags: u32, cur: u8, keeps: bool) -> u32 
 
 /// The per-animation sheath reconcile: the state the clip's WeaponFlags force, first match winning,
 /// each a snap. `& 4` stows; mounted stows on every recompute and dismount restores nothing
-/// (inferred); `& 0x10` stows, bar the ranged exemptions while ranged-drawn; engaged or `& 0x20`
-/// draws melee unless ranged-drawn; else a remote unit takes the server's byte.
+/// (inferred); `& 0x10` stows and `& 0x20` draws melee (`0x7382bf`, `0x7382c7`), bar the ranged
+/// exemptions while ranged-drawn; engaged draws melee unless ranged-drawn; else a remote unit takes
+/// the server's byte.
 pub(super) fn reconcile_sheath(
     cur: u8,
     anim: u16,
@@ -809,8 +811,13 @@ pub(super) fn reconcile_sheath(
         return Some(0);
     }
     if cur == 2 {
-        if weapon_flags & 0x10 != 0 && !SHEATH_RANGED_EXEMPT.contains(&anim) {
-            return Some(0);
+        if !SHEATH_RANGED_EXEMPT.contains(&anim) {
+            if weapon_flags & 0x10 != 0 {
+                return Some(0);
+            }
+            if weapon_flags & 0x20 != 0 {
+                return Some(1);
+            }
         }
     } else {
         if weapon_flags & 0x10 != 0 {
@@ -1005,6 +1012,32 @@ pub(super) fn death_play(flags: MoveFlags, spline_drowns: bool) -> u16 {
     } else {
         DEATH_START
     }
+}
+
+/// The clip that follows a dead unit's finished one, by its BehaviorID: DeathStart and the fall
+/// loop go to the loop while the unit's fall bit is set, else to the impact (`0x73b9a4`), the
+/// impact to DeathEndHold (`0x73b9f9`), Death to Dead (`0x73b717`), Drown to Drowned (`0x73b769`).
+pub(super) fn death_follow(behavior: u16, falls: bool) -> Option<u16> {
+    match behavior {
+        466 | 467 => Some(if falls { 467 } else { DEATH_END }),
+        DEATH_END => Some(472),
+        1 => Some(6),
+        131 => Some(132),
+        _ => None,
+    }
+}
+
+/// The death poses that keep the variation of the dead or dying anim they follow (`0x71dbc0`).
+pub(super) fn keeps_death_variation(behavior: u16) -> bool {
+    matches!(behavior, 6 | 132 | 467 | 468 | 472)
+}
+
+/// The fall bit a death play leaves (`[unit+0xa38] & 0x4000000`): set by arming 466-468 or 472 on a
+/// unit at anim tier 3 that falls, swims or flies (`0x738108`-`0x738129`), cleared by any other arm.
+pub(super) fn arms_death_fall(behavior: u16, tier: u8, flags: MoveFlags) -> bool {
+    matches!(behavior, 466..=468 | 472)
+        && tier == 3
+        && flags.intersects(move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING)
 }
 
 /// The dead pose the base pick chooses past the raw kit (`0x724060`): a model with DeathStart

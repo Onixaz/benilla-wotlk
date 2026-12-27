@@ -51,8 +51,9 @@ pub(crate) fn end_cast_clears_hold(
         && spells.catalog.get(spell_id).is_some_and(|d| d.flies_aim)
 }
 
-/// The attachment the loot sparkle, ding and mount poof hang from, else the unit base. A per-effect
-/// table value, not a constant: a new user reads its row.
+/// The attachment the loot sparkle, ding and mount poof hang from (`0x6f9260`), else the unit base.
+/// A per-effect table value, as its model is (`0x6f75b0`), not a constant: a new user reads its
+/// row.
 const HARDCODED_FX_ATTACH: u16 = 0x13;
 
 /// The level-up effect's `SpellVisualEffectName` name.
@@ -96,6 +97,8 @@ pub(crate) enum SpellKitSound {
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
+        /// Whether one of the kit's effect models plays it, as [`kit_sound_by_model`].
+        by_model: bool,
         hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
@@ -106,8 +109,11 @@ pub(crate) enum SpellKitSound {
 pub(crate) enum LoopHold {
     /// Type 4: a precast kit, until the cast ends (`0x7fec2f`).
     Precast,
-    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit; also a DynamicObject's.
+    /// Type 2: a channel's (`0x72bd70`) or an aura's (`0x724c86`) kit.
     State,
+    /// A DynamicObject's kit, until the object is gone. It loops whatever its `SoundEntries` flag
+    /// (`0x7050b9`).
+    Area,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
     /// A kit played once, which no spell's clear ends (`0x743b7a`).
@@ -183,8 +189,8 @@ pub(crate) enum FxStage {
 }
 
 /// One effect model a play hangs on a unit. Record id and tag are the reference's same-slot replace
-/// key: the effect add first destroys the owner's nodes with the same record at the same tag, while
-/// two rows naming one `.mdx` coexist.
+/// key: the effect add (`0x6f94c0`) first destroys the owner's nodes with the same record at the
+/// same tag (`0x6f8a60`), while two rows naming one `.mdx` coexist.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FxSlot {
     /// The M2 attachment, or [`benilla_formats::WORLD_EFFECT_TAG`] for the field-12 world plant,
@@ -750,7 +756,9 @@ fn play_point_targeting_kit(
     sounds: &mut MessageWriter<SpellKitSound>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
+    let mut by_model = false;
     for (path, attach, scale, first) in area_kit_models(visuals, kit) {
+        by_model = true;
         bursts.write(crate::entities::dest_fx::GroundBurst {
             path: path.to_string(),
             pos: at,
@@ -768,9 +776,30 @@ fn play_point_targeting_kit(
         sounds.write(SpellKitSound::PlayAt {
             pos: at,
             kit_sound,
+            by_model,
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
+}
+
+/// Whether one of a kit's effect models plays its sound on a unit, as it loads (`0x6f9840`), and
+/// not the unit itself (`0x73b463`).
+pub(crate) fn kit_sound_by_model(visuals: &SpellVisualCatalog, kit_id: u32) -> bool {
+    visuals
+        .kit(kit_id)
+        .is_some_and(|kit| !resolve_kit_effects(visuals, kit).is_empty())
+}
+
+/// Whether a kit's one-shot sound may be a sound of our own unit (`0x6f9bad`-`0x6f9bc5`): one of the
+/// kit's effect models plays it, and the spell's first visual has no flag 0x10 (`0x7453a3`).
+pub(crate) fn kit_sound_can_be_own(
+    spells: Option<&crate::ui_action::Spells>,
+    visuals: &SpellVisualCatalog,
+    spell_id: u32,
+    kit_id: u32,
+) -> bool {
+    !spells.is_some_and(|s| sound_stays(s, visuals, spell_id))
+        && kit_sound_by_model(visuals, kit_id)
 }
 
 /// A kit's effect models on a unit: its slots, its weapon effects (`0x73a6c0`) and its
@@ -1762,6 +1791,7 @@ fn play_models_at(
         sounds.write(SpellKitSound::PlayAt {
             pos,
             kit_sound,
+            by_model: carried,
             hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot)),
         });
     }

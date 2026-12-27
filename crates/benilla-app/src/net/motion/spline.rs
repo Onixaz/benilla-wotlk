@@ -1631,7 +1631,7 @@ mod server_moved_players {
                     )])),
                     benilla_world::wmo_portal::UnitWmoRoom::default(),
                 ));
-                benilla_world::liquid::lay_square_for_tests(
+                benilla_world::world_point::lay_liquid_for_tests(
                     app.world_mut(),
                     kind,
                     RIM_Z + over_feet,
@@ -1663,7 +1663,7 @@ mod server_moved_players {
             crate::net::UnitMoveModes::default(),
             body,
         ));
-        benilla_world::liquid::lay_square_for_tests(
+        benilla_world::world_point::lay_liquid_for_tests(
             app.world_mut(),
             benilla_formats::LiquidKind::Still,
             RIM_Z + 3.0,

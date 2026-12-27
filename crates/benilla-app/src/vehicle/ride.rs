@@ -54,6 +54,27 @@ pub(crate) struct SeatRide {
     loop_bone: Option<u8>,
 }
 
+impl SeatRide {
+    /// The vehicle whose model the passenger's is attached to, if it is.
+    pub(crate) fn hung_on(&self) -> Option<Entity> {
+        self.attached.then_some(self.vehicle)
+    }
+
+    /// Seated on `vehicle`, attached to its model or not.
+    #[cfg(test)]
+    pub(crate) fn seated_for_tests(vehicle: Entity, attached: bool) -> Self {
+        Self {
+            vehicle,
+            seat: 0,
+            state: SEATED,
+            anchor: Entity::PLACEHOLDER,
+            local: Transform::IDENTITY,
+            attached,
+            loop_bone: None,
+        }
+    }
+}
+
 /// On a seat anchor: the passenger whose rig it carries, so it goes when the passenger does.
 #[derive(Component)]
 pub(crate) struct SeatAnchor(Entity);
@@ -79,7 +100,8 @@ pub(crate) struct SeatPose {
 }
 
 /// On a vehicle: the whole-model ride loops seated passengers' `0x20000` seats play on it
-/// (`0x7489c0`, through `0x756f80`), keyed by seat index so exiting one seat never clears
+/// (`0x7489c0`, through `0x756f80`), each played again at its end (`0x747980` for `0x757280`) until
+/// its last seat lets go (`0x7577e0`), keyed by seat index so exiting one seat never clears
 /// another seat's loop. Per-bone loops (`bone < 35`) live in [`benilla_world::rig_anim::KeyBoneAnims`].
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VehicleSeatLoop(pub(crate) Vec<(u8, u16)>);
@@ -108,10 +130,11 @@ fn seat_anim(id: i32) -> Option<u16> {
     u16::try_from(id).ok().filter(|&a| i32::from(a) != NO_ANIM)
 }
 
-/// The passenger's anims in seat state `state` (`0x747b20`, `0x747bd0`): the enter's (states 1
-/// and 2) where the seat animates the enter (`flags & 0x1`); the ride's (3) where it animates the
-/// ride (`0x2`), with the upper pair under `0x4`; the exit's (4 and 5) where the seat's exit flag
-/// holds (`exit_anims`, `0x74bb60`), always with its end. `None` when the state has none.
+/// The passenger's anims in seat state `state` (the lower pair `0x747b20`, picked at `0x748560`; the
+/// upper `0x747bd0`, picked at `0x7485b0`): the enter's (states 1 and 2) where the seat animates the
+/// enter (`flags & 0x1`); the ride's (3) where it animates the ride (`0x2`), with the upper pair
+/// under `0x4`; the exit's (4 and 5) where the seat's exit flag holds (`exit_anims`, `0x74bb60`),
+/// always with its end. `None` when the state has none.
 pub(crate) fn seat_pose(seat: &VehicleSeatRec, state: u8, exit_anims: bool) -> Option<SeatPose> {
     let pair = |start: i32, loop_: i32| [seat_anim(start), seat_anim(loop_)];
     let a = &seat.passenger_anims;
@@ -396,6 +419,8 @@ impl Footing {
 
 /// The world position and facing of `unit` (`0x717fc0`, `0x717ec0`): aboard a vehicle its local
 /// place and facing through the vehicle's, up the chain of rides (`0x717f7a`); any other's own.
+/// 12340 keeps each vehicle's frame, built at its moves and down to the vehicles riding it
+/// (`0x758130`, `0x757be0`); here it is read when asked for.
 fn carried(
     unit: Entity,
     read: &dyn Fn(Entity) -> Option<Footing>,

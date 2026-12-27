@@ -401,6 +401,8 @@ pub(crate) fn own_fields_changed(
                 } else if (old as i32) < 1 && (new as i32) > 0 {
                     cx.ui
                         .world(|world| crate::player::mover_sync::sync_at_site(world, true));
+                    // The questgivers' sweep first (`0x73d5ab`).
+                    cx.ui.world(crate::quest_markers::sweep);
                     // `0x73d5bc`, for our own unit alone.
                     cx.ui.fire("PLAYER_ALIVE", Vec::new());
                 }
@@ -581,7 +583,8 @@ pub(crate) fn refresh_active_player(health: u32, ui: &mut UiEvents) {
 
 /// The ghost bit's watcher (`0x6df710`): entering it triggers the Death tutorial (`0x6df72a`);
 /// leaving it drops the release point and fires `PLAYER_UNGHOST` (`0x6df75c`); either way the
-/// corpse location updates.
+/// corpse location updates, then the questgivers are swept twice, by the watcher itself
+/// (`0x6df76e`) and by its reaction update (`0x71f94b`).
 fn update_ghost_status(ghost: bool, cx: &mut DeathCx) {
     if ghost {
         crate::tutorial::queue_trigger(cx.ui, crate::tutorial::id::DEATH);
@@ -590,6 +593,8 @@ fn update_ghost_status(ghost: bool, cx: &mut DeathCx) {
         cx.ui.fire("PLAYER_UNGHOST", Vec::new());
     }
     update_corpse_location(ghost, cx);
+    cx.ui.world(crate::quest_markers::sweep);
+    cx.ui.world(crate::quest_markers::sweep);
 }
 
 /// `0x524a30`: drop the corpse point and the range latch, firing `CORPSE_OUT_OF_RANGE` on the
@@ -1060,7 +1065,8 @@ fn resolve_self_res(
 /// 1. The field: non-zero is the spell leg (`0x51ae07`), named from `Spell.dbc`, `"UNKNOWN"` when
 ///    unresolved.
 /// 2. On a zero field, the carried inventory at the walker's default mask (`0x47`) for an item
-///    whose on-use spell carries [`SPELL_EFFECT_SELF_RESURRECT`] (`0x51ae47` -> `0x6d6640`).
+///    whose on-use spell carries [`SPELL_EFFECT_SELF_RESURRECT`] (`0x51ae47` -> `0x6d6640`, each
+///    item tested by `0x6d6560`).
 ///
 /// An item template still in flight reads as no self-res until it lands.
 fn self_res_to_spend(
@@ -1523,8 +1529,16 @@ mod tests {
                 &ghost,
                 &[(FIELD_UNIT_HEALTH, 0, 1), (FIELD_PLAYER_FLAGS, 0, 0x10)]
             ),
-            ["<world>", "PLAYER_ALIVE", "<world>", "<world>"],
-            "the mover sync ahead of the life (`0x73f42b`), the ghost bit's Death tutorial in its watcher's turn (`0x6df72a`), then the corpse ask a step behind the events (`0x524ae1`)"
+            [
+                "<world>",
+                "<world>",
+                "PLAYER_ALIVE",
+                "<world>",
+                "<world>",
+                "<world>",
+                "<world>"
+            ],
+            "the mover sync ahead of the life (`0x73f42b`), the questgivers' sweep (`0x73d5ab`), the ghost bit's Death tutorial in its watcher's turn (`0x6df72a`), the corpse ask a step behind the events (`0x524ae1`), then the watcher's two sweeps (`0x6df76e`, `0x71f94b`)"
         );
         assert!(rig.sent().is_empty(), "nothing goes out ahead of its step");
         assert!(
@@ -1539,7 +1553,8 @@ mod tests {
                 &alive,
                 &[(FIELD_UNIT_HEALTH, 1, 50), (FIELD_PLAYER_FLAGS, 0x10, 0)]
             ),
-            ["PLAYER_UNGHOST"]
+            ["PLAYER_UNGHOST", "<world>", "<world>"],
+            "then the two sweeps (`0x6df76e`, `0x71f94b`)"
         );
         assert!(rig.death_net.release.is_none());
         assert!(rig.sent().is_empty(), "no ask while alive");
@@ -1619,8 +1634,14 @@ mod tests {
         // The Death tutorial first (`0x6df72a`), then the corpse update (`0x6df764`).
         assert_eq!(
             rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
-            ["<world>", "CORPSE_OUT_OF_RANGE", "<world>"],
-            "the tutorial, the event, then the ask's step (`0x6df72a`, `0x524a72`, `0x524ae1`)"
+            [
+                "<world>",
+                "CORPSE_OUT_OF_RANGE",
+                "<world>",
+                "<world>",
+                "<world>"
+            ],
+            "the tutorial, the event, the ask's step (`0x6df72a`, `0x524a72`, `0x524ae1`), then the two sweeps (`0x6df76e`, `0x71f94b`)"
         );
         assert!(!rig.death_net.in_range);
         assert!(rig.sent().is_empty(), "the ask waits for its step");
@@ -1628,7 +1649,7 @@ mod tests {
         rig.death_net.in_range = true;
         assert_eq!(
             rig.changed(&ghost, &[(FIELD_PLAYER_FLAGS, 0, 0x10)]),
-            ["<world>"]
+            ["<world>", "<world>", "<world>"]
         );
         assert!(!rig.death_net.in_range, "the latch drops silently");
         assert!(rig.sent().is_empty(), "no ask inside an arena");

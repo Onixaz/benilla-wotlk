@@ -153,6 +153,9 @@ pub(crate) struct Scene<'w, 's> {
     ),
 }
 
+/// `DYNAMICOBJECT_BYTES`' type byte of a far-sight focus (`0x705338`).
+const FAR_SIGHT_FOCUS: u32 = 2;
+
 fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
     if let SessionEvent::ObjectCreate {
         guid,
@@ -337,6 +340,11 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 fields.unit_summon().unwrap_or(0)
             }
         };
+        // A dynamic object of our own cast that is a far-sight focus (`0x705338`-`0x70534d`).
+        let far_sight_focus = kind == EntityKind::DynamicObject
+            && fields.dynamicobject_bytes().unwrap_or(0) & 0xff == FAR_SIGHT_FOCUS
+            && sc.self_guid.0.is_some()
+            && fields.dynamicobject_caster() == sc.self_guid.0;
         let body = created_body(
             kind,
             sc.self_guid.0 == Some(guid),
@@ -388,6 +396,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             crate::ui_guild::player_guild_signal(&mut sc.ui, guid);
             // Then the guild-recruitment cascade, whoever the player is (`0x6e82c5`).
             sc.ui.world(crate::ui_chat::update_guild_status_step);
+        }
+        // The focus our `PLAYER_FARSIGHT` already names takes the toggle from its own init
+        // (`0x70538e` -> `0x6e4940`).
+        if far_sight_focus {
+            sc.ui
+                .world(move |world| crate::far_sight::at_focus_init(world, guid));
         }
         // The bool reaches a creature's stand-state seed and an animated GameObject's Spawn.
         if spawned && matches!(kind, EntityKind::Unit | EntityKind::GameObject) {
@@ -2812,14 +2826,16 @@ fn run_watches(
 }
 
 /// The reaction update's signals (`0x71f8f0`): nameplate bar colour (`0x71f915` -> `0x98ee30`),
-/// then `UNIT_FACTION` to every token naming the unit (`0x71f92e`); for our own unit, then to
-/// every other visible unit we do not own by charmer, else creator (`0x71f957` -> `0x718e50`,
-/// `0x718ed2`); for any other unit, its owned pets (`0x71f966` -> `0x718f00`, `0x718f7f`).
+/// then `UNIT_FACTION` to every token naming the unit (`0x71f92e`); for our own unit, then the
+/// questgivers' sweep (`0x71f94b`) and every other visible unit we do not own by charmer, else
+/// creator (`0x71f957` -> `0x718e50`, `0x718ed2`); for any other unit, its owned pets (`0x71f974`
+/// -> `0x718f00`, `0x718f7f`), then its interact refresh (`0x71f983`).
 fn reaction_update(sc: &mut Scene, guid: u64) {
     sc.ui
         .world(move |world| crate::vplates::colour_watch(world, guid));
     sc.ui.unit_signal(guid, "UNIT_FACTION", Vec::new());
     if sc.self_guid.0 == Some(guid) {
+        sc.ui.world(crate::quest_markers::sweep);
         let me = guid;
         let mut others: Vec<u64> = sc
             .index
@@ -2865,6 +2881,8 @@ fn reaction_update(sc: &mut Scene, guid: u64) {
             .world(move |world| crate::vplates::colour_watch(world, pet));
         sc.ui.unit_signal(pet, "UNIT_FACTION", Vec::new());
     }
+    sc.ui
+        .world(move |world| crate::quest_markers::refresh(world, guid));
 }
 
 /// The pet number's field handler (`0x72cff0`): a held unit's name re-read, asking on a miss (`0x72d01c`), its scale restamped by `entities::model_scale`'s store watch (`0x72d025`) and its nameplate released (`0x72d02c`); then `UNIT_CLASSIFICATION_CHANGED` to every token naming the guid (`0x72d034` -> `0x60bf10`), and `PET_UI_UPDATE` when it is the pet list's head (`0x72d041`, `0x72d05f`).
@@ -3758,6 +3776,12 @@ fn own_currency_watch(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)], at: 
     }
 }
 
+/// Whether `index` is one of our 25 daily-quest slots (`0x6e52fd`-`0x6e532d`).
+fn is_daily_quest_watch(index: u16) -> bool {
+    let first = benilla_protocol::field::FIELD_PLAYER_DAILY_QUESTS_1;
+    (first..first + 25).contains(&index)
+}
+
 /// Whether `index` is one of our 128 explored words, the range the world map's watch covers (`0x547120`).
 fn is_explored_watch(index: u16) -> bool {
     let first = benilla_protocol::field::FIELD_PLAYER_EXPLORED_ZONES_1;
@@ -3812,7 +3836,14 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         if index == benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE {
             sc.ui.world(crate::ui_trainer::refresh);
             sc.ui.fire("PLAYER_MONEY", Vec::new());
+            // The givers' status (`0x6da0b7`).
+            sc.ui.world(crate::quest_markers::ask_all);
             sc.ui.write(move |script| script.trim_trade_offer(new));
+            continue;
+        }
+        // The daily-quest slots, each its own watch (`0x6e5310`).
+        if is_daily_quest_watch(index) {
+            sc.ui.world(crate::ui_quest::daily::slot_watch);
             continue;
         }
         // The skill slots' halves, each its own watch (`0x6e5426`-`0x6e548c`).
@@ -3836,6 +3867,11 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
                 sc.ui.fire("COMBAT_RATING_UPDATE", Vec::new());
                 sc.ui.world(crate::ui_char::rebuild_skills);
             }
+            continue;
+        }
+        // The pet spell power's watch, registered on our player alone: the bare event (`0x6d1cb0`).
+        if index == benilla_protocol::field::FIELD_PLAYER_PET_SPELL_POWER {
+            sc.ui.fire("PET_SPELL_POWER_UPDATE", Vec::new());
             continue;
         }
         // The buyback prices' and stamps' watch, one handler over the range, once per update (`0x585f60`).
@@ -4269,9 +4305,11 @@ fn merge_fields(
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE)
                     || is_buyback_watch(e.index)
                     || is_explored_watch(e.index)
+                    || is_daily_quest_watch(e.index)
                     || is_skill_watch(e.index)
                     || damage_mods_watch(e.index).is_some()
                     || rating_watch(e.index).is_some()
+                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_PET_SPELL_POWER)
                     || visible_item_field(e.index).is_some()
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_AMMO_ID)
                     || e.unit_field(benilla_protocol::field::FIELD_PLAYER_XP)

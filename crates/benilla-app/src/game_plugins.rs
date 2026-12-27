@@ -126,6 +126,7 @@ impl PluginGroup for GamePlugins {
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
             .add(crate::footstep_spray::plugin)
+            .add(crate::unit_liquid::plugin)
             .add(crate::go_difficulty::plugin)
             .add(crate::occlusion::OcclusionPlugin)
             .add(crate::scene_keys::plugin)
@@ -1865,6 +1866,8 @@ pub(crate) mod schedule_tests {
     const EXEMPT: &[(&str, &str, Because, &str)] = &[
         ("ui_chat/input/mod.rs", "run_parsed", Because::FilledByVm,
          "it runs inside a chat verb's call or a submitted line's, which exist only once the interface runs"),
+        ("bindings.rs", "run_input_pass", Because::Deliberate,
+         "raises `MODIFIER_STATE_CHANGED` in the key's own turn, as 12340's world frame does (`0x4f6b15`); a key before the interface loads has no listener in 12340 either"),
         ("ui_duel.rs", "on_requested", Because::Deliberate,
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,

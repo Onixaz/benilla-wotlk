@@ -215,7 +215,8 @@ fn select_targets(
     hops
 }
 
-/// The dispatcher's beam case (`0x726a8d`): reaps persistent beams, then spawns one beam per row.
+/// The dispatcher's beam case (`0x726a8d`): reaps persistent beams, then spawns one beam per row
+/// (`0x7fc950`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_chain_beams(
     mut commands: Commands,
@@ -574,7 +575,8 @@ fn reached_ends(
     [first.then_some((source, NO_BEAM_KEY)), last.then_some(end)]
 }
 
-/// Per frame, the object tick (`0x7fae90`), bolt update (`0x9ab3b0`) and draw (`0x9aa210`).
+/// Per frame (`0x7fca30`), the object tick (`0x7fae90`), bolt update (`0x9ab3b0`) and draw
+/// (`0x9aa210`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_chain_beams(
     time: Res<Time>,

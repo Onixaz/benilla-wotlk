@@ -8,8 +8,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::liquid::{
-    camera_claim, describe_at, liquid_at, player_claim, unit_claim, water_surface_at, LiquidClaim,
-    LiquidHit, LiquidSoundSource, RoomPlacements, Underwater, WaterChunkInfo,
+    camera_claim, describe_at, liquid_at, player_claim, unit_claim, LiquidClaim, LiquidHit,
+    LiquidSoundSource, RoomPlacements, Underwater, WaterChunkInfo,
 };
 use crate::surface::SurfaceUnderfoot;
 use crate::terrain_stream::CurrentArea;
@@ -127,7 +127,8 @@ impl WorldPoint<'_, '_> {
         self.claim(who) != LiquidClaim::Unknown
     }
 
-    /// The liquid at `wow` for this subject, nearest surface first, lava and slime included.
+    /// The liquid at `wow` for this subject, lava and slime included; [`liquid_at`] says which one
+    /// answers where surfaces stack.
     pub fn liquid_at(&self, who: Subject, wow: [f32; 3]) -> Option<LiquidHit> {
         liquid_at(self.over(wow), wow, self.claim(who))
     }
@@ -136,11 +137,6 @@ impl WorldPoint<'_, '_> {
     /// `0x7a0b00`).
     pub fn liquid_at_point(&self, wow: [f32; 3]) -> Option<LiquidHit> {
         liquid_at(self.over(wow), wow, LiquidClaim::Outdoors)
-    }
-
-    /// The water surface height at `wow`: [`Self::liquid_at`] without magma and slime.
-    pub fn water_surface_at(&self, who: Subject, wow: [f32; 3]) -> Option<f32> {
-        water_surface_at(self.over(wow), wow, self.claim(who))
     }
 
     /// Every loaded liquid footprint over this XY, winner or not, for the `/liquid` command.

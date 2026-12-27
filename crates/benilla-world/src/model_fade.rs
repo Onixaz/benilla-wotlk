@@ -285,6 +285,13 @@ pub struct ParentModel(pub Entity);
 #[component(storage = "SparseSet")]
 pub struct OwnAlpha;
 
+/// On the root of an attached model with the global flag `0x4`, which draws with its own alpha, tint
+/// and highlight and takes none of its parent's (read at `0x82e1d0` and `0x82f183`). Only the
+/// highlight's walk stops here so far.
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub struct OwnLook;
+
 /// The bound on a [`ParentModel`] walk, a cycle backstop: real chains are 1 to 3 links.
 pub const MAX_MODEL_CHAIN: usize = 8;
 
@@ -641,10 +648,10 @@ pub fn floor_self_fade(alpha: f32) -> f32 {
 }
 
 /// The player's own body alpha by camera distance: `(1 − cos(π·D/window)) / 2` for
-/// `D = dist − nearclip`, 0 at or below [`SELF_FADE_HIDE`]. Pass the live `nearclip`
-/// ([`crate::view::ViewDistance::nearclip`]): the fade is measured from the near plane.
-pub fn self_model_fade_alpha(dist: f32, nearclip: f32, window: f32) -> f32 {
-    let d = dist - nearclip;
+/// `D = dist − near`, 0 at or below [`SELF_FADE_HIDE`]: the fade is measured from the near plane
+/// ([`crate::view::NEAR_CLIP`]).
+pub fn self_model_fade_alpha(dist: f32, near: f32, window: f32) -> f32 {
+    let d = dist - near;
     if d <= SELF_FADE_HIDE {
         return 0.0;
     }

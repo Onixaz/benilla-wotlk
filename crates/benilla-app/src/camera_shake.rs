@@ -75,9 +75,9 @@ impl CameraShakes {
         });
     }
 
-    /// Enqueue a `SpellEffectCameraShakes` group: its three slots in order, zeros skipped, a preset
-    /// the table lacks dropped. A slot repeated (group 4 is `15 · 14 · 15`) enqueues twice and the
-    /// copy loses the tie-break.
+    /// Enqueue a `SpellEffectCameraShakes` group (`0x7fa620`): its three slots in order, zeros
+    /// skipped, a preset the table lacks dropped. A slot repeated (group 4 is `15 · 14 · 15`)
+    /// enqueues twice and the copy loses the tie-break.
     fn add_group(
         &mut self,
         group: &SpellShakeGroup,
@@ -294,7 +294,7 @@ fn on_camera_shake(
     shakes.write(SpellKitShake::Play { entity, group });
     if sound_kit != 0 {
         sounds.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound,
+            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id: sound_kit,
             source: Some(entity),
         });

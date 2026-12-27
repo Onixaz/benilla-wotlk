@@ -794,6 +794,8 @@ pub(super) fn simulate_particles(
                     && children.iter().all(|c| c.particles.is_empty())
                     && !def.timing.emitting(clock_seq, elapsed_s, gseq_now)
                 {
+                    // Its burst arms again all the same (`0x830a47`-`0x830a49`, ahead of the skip).
+                    *gate_prev = false;
                     return;
                 }
                 // The model's live translation, or the last known while the pool drains.

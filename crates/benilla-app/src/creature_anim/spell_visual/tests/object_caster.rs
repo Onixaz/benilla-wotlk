@@ -189,6 +189,7 @@ fn played_at(sounds: &[SpellKitSound]) -> Vec<(u32, Vec3)> {
                 pos,
                 kit_sound,
                 hold: None,
+                ..
             } => Some((kit_sound - SOUND, pos)),
             _ => None,
         })

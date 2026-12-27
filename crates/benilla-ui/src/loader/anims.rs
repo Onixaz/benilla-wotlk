@@ -35,6 +35,8 @@ impl Loader<'_> {
         }
     }
 
+    /// One `<AnimationGroup>`: its name (`0x497770`), then its attributes and children in order
+    /// (`0x49a060`), each animation named and loaded as it is made (`0x4977b0`).
     fn load_group(
         &mut self,
         node: &Element,

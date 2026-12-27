@@ -538,7 +538,6 @@ mod horizon_tests {
         app.insert_resource(crate::view::ViewDistance {
             farclip,
             setting: farclip,
-            nearclip: 0.1,
             horizon_scale,
         });
         app.insert_resource(portal);

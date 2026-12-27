@@ -50,7 +50,7 @@ impl Rig {
 
     pub(super) fn over(kits: SoundKitCatalog, rows: SoundAdvancedCatalog) -> Self {
         let mut world = World::new();
-        super::deviceless_rig(&mut world, Chain::empty_for_tests(), kits, rows);
+        super::rig_over(&mut world, Chain::empty_for_tests(), kits, rows);
         world.resource_mut::<SoundKits>().fill_cache(1.0);
         world.init_resource::<Time<Real>>();
         world.non_send_resource_mut::<SoundOutput>().mixer = Some(Mixer::without_device());

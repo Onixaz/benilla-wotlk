@@ -303,9 +303,11 @@ impl Plugin for WorldBackdropPlugin {
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 Update,
+                // The frame's size is on the camera as it changes (`0x607c90` at `0x4f5b66`), so
+                // ahead of the camera's own trace as well as of the lens.
                 world_frame::size_world_view
-                    .in_set(benilla_world::view::CameraPoseSet)
-                    .before(benilla_world::camera_step::set_world_camera),
+                    .in_set(crate::game_loop::WorldStep::Camera)
+                    .before(crate::player::CameraSeatSet),
             )
             // The hit test sets the lens again to the rect the drain ahead of the walk left
             // (`0x4f9e6f`), so it is read again there.

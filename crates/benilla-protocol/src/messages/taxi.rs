@@ -68,9 +68,14 @@ pub fn taxi_node_status_query(flightmaster_guid: u64) -> Vec<u8> {
     flightmaster_guid.to_le_bytes().to_vec()
 }
 
-/// Body of `CMSG_TAXIQUERYAVAILABLENODES`, sent only for a pure flight master: the 1.12 client's
-/// interact order sends a gossip+taxi NPC to gossip. A known node answers `SMSG_SHOWTAXINODES`; an
-/// unvisited one is learned, not opened (`SMSG_NEW_TAXI_PATH`, `SendLearnNewTaxiNode`).
+/// Body of `CMSG_ENABLETAXI` (`0x6d62a0`), answered as the query below is.
+pub fn enable_taxi(flightmaster_guid: u64) -> Vec<u8> {
+    flightmaster_guid.to_le_bytes().to_vec()
+}
+
+/// Body of `CMSG_TAXIQUERYAVAILABLENODES` (`0x6d6320`), sent only for a pure flight master: the
+/// interact order (`0x6ddbb0`) sends a gossip+taxi NPC to gossip. A known node answers
+/// `SMSG_SHOWTAXINODES`; an unvisited one is learned, not opened (`SMSG_NEW_TAXI_PATH`).
 pub fn taxi_query_available_nodes(flightmaster_guid: u64) -> Vec<u8> {
     flightmaster_guid.to_le_bytes().to_vec()
 }

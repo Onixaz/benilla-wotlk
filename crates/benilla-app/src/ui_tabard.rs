@@ -39,7 +39,9 @@ impl NpcSession for TabardOpen {
     }
 }
 
-/// The character component's guild colours while the designer holds our body: the open turns the purchase on (`0x598e98`), the seed and each cycle apply the five (`0x5993b0`), the close turns it off (`0x598eee`).
+/// The character component's guild colours while the designer holds our body: the open turns the
+/// purchase on (`0x598e98` -> `0x6d2900`), the seed and each cycle apply the five (`0x5993b0`), the
+/// close turns it off (`0x598eee` -> `0x6db5f0`).
 #[derive(Resource, Default)]
 pub(crate) struct TabardDesign {
     purchase: bool,

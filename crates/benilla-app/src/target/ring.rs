@@ -1191,6 +1191,74 @@ mod tests {
         assert!(!landed([0, 1, 2]), "a ceiling");
     }
 
+    /// Both rings turn with the camera (`0x744150`), wherever it looks: their texture's top lies away
+    /// from the viewer, and its left edge at the viewer's right (`0x7e2eb0`).
+    #[test]
+    fn a_rings_texture_lies_mirrored_before_the_viewer() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+
+        let (mut app, mob, _rx) = teardown::client_with_selected_mob();
+        let world = app.world_mut();
+        let feet = world.get::<Transform>(mob).unwrap().translation;
+        world.init_resource::<crate::player::Player>();
+        world.resource_mut::<crate::player::Approach>().enabled = true;
+        assert!(world
+            .run_system_once(
+                move |mut auto: crate::player::AutoMove| auto.walk_to_ground(feet + Vec3::X)
+            )
+            .unwrap());
+        let corners = [
+            Vec3::new(-20.0, 0.0, -20.0),
+            Vec3::new(20.0, 0.0, -20.0),
+            Vec3::new(20.0, 0.0, 20.0),
+            Vec3::new(-20.0, 0.0, 20.0),
+        ];
+        world.spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                corners.map(|c| feet + c).to_vec(),
+                vec![[0, 2, 1], [0, 3, 2]],
+            ),
+        ));
+        let camera = world
+            .spawn((super::WorldCamera, GlobalTransform::default()))
+            .id();
+        // The way the camera looks, and the viewer's left: north, west, south, east, between.
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        for (ahead, left) in [
+            (Vec3::NEG_Z, Vec3::NEG_X),
+            (Vec3::NEG_X, Vec3::Z),
+            (Vec3::Z, Vec3::X),
+            (Vec3::X, Vec3::NEG_Z),
+            (Vec3::new(-d, 0.0, -d), Vec3::new(-d, 0.0, d)),
+        ] {
+            let eye = Transform::default().looking_to(ahead - Vec3::Y * 0.5, Vec3::Y);
+            *world.get_mut::<GlobalTransform>(camera).unwrap() = eye.into();
+            super::update_ring(world);
+            let rings = [
+                &world.resource::<super::RingState>().verts,
+                &world.resource::<super::MoveRingState>().verts,
+            ];
+            for (ring, verts) in ["selection", "destination"].into_iter().zip(rings) {
+                // The corner of the ring that lies furthest one way.
+                let uv = |way: Vec3| {
+                    let reach = |v: &&super::EffectVertex| Vec3::from(v.pos).dot(way);
+                    let furthest = verts
+                        .iter()
+                        .max_by(|a, b| reach(a).total_cmp(&reach(b)))
+                        .expect(ring);
+                    furthest.uv.map(f32::round)
+                };
+                let case = format!("{ring} ring, looking to {ahead}");
+                assert_eq!(uv(ahead + left), [1.0, 0.0], "far left: {case}");
+                assert_eq!(uv(ahead - left), [0.0, 0.0], "far right: {case}");
+                assert_eq!(uv(left - ahead), [1.0, 1.0], "near left: {case}");
+                assert_eq!(uv(-left - ahead), [0.0, 1.0], "near right: {case}");
+            }
+        }
+    }
+
     /// Both rings land on a GameObject's world model (`0x7a6997`), not on a hidden one
     /// (`0x7a6a11`), and are gathered again at every draw (`0x7e35f0`): under a target that stands
     /// still the selection ring follows a deck that arrives, moves, hides, shows and leaves, and a

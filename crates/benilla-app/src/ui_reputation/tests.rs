@@ -416,10 +416,11 @@ fn the_slot_columns_are_zero_until_the_world_entry_writes_them() {
     );
 }
 
-fn reasks(world: &World) -> u32 {
-    world
-        .resource::<crate::ui_quest::QuestStatuses>()
-        .reask_epoch()
+/// The sweeps sent since the last call.
+fn reasks(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| matches!(c, crate::net::ClientCommand::QuestgiverStatusMultipleQuery))
+        .count()
 }
 
 /// The questgivers' status is re-asked by the player's reaction refresh (`0x71f94b`) alone: the
@@ -434,11 +435,12 @@ fn the_reaction_refresh_reasks_the_questgivers_on_a_war_or_rank_move() {
     };
     let stormwind = slot(&cat, "Stormwind");
     world.resource_mut::<Reputations>().0[stormwind as usize].0 = flag::VISIBLE;
-    let before = reasks(&world);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    world.insert_resource(NetCommands(tx));
     standing(&mut world, vec![(stormwind, 100)]);
-    assert_eq!(reasks(&world), before, "an in-rank change");
+    assert_eq!(reasks(&rx), 0, "an in-rank change");
     standing(&mut world, vec![(stormwind, 5100)]);
-    assert_eq!(reasks(&world), before + 1, "a rank move");
+    assert_eq!(reasks(&rx), 1, "a rank move");
     world
         .run_system_cached_with(
             on_at_war,
@@ -448,25 +450,21 @@ fn the_reaction_refresh_reasks_the_questgivers_on_a_war_or_rank_move() {
             },
         )
         .unwrap();
-    assert_eq!(reasks(&world), before + 2, "the at-war handler");
+    assert_eq!(reasks(&rx), 1, "the at-war handler");
     with_table(&mut world, |_, t| {
         t.send(benilla_ui::script::ReputationSend::Inactive {
             rep_list_id: stormwind,
             inactive: true,
         })
     });
-    assert_eq!(
-        reasks(&world),
-        before + 2,
-        "the inactive set refreshes nothing"
-    );
+    assert_eq!(reasks(&rx), 0, "the inactive set refreshes nothing");
     with_table(&mut world, |_, t| {
         t.send(benilla_ui::script::ReputationSend::AtWar {
             rep_list_id: stormwind,
             at_war: false,
         })
     });
-    assert_eq!(reasks(&world), before + 3, "the at-war set");
+    assert_eq!(reasks(&rx), 1, "the at-war set");
 }
 
 /// A shown faction's rise in rank plays the reputation effect on our player when the packet's byte

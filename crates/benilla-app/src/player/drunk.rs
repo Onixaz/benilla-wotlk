@@ -27,7 +27,7 @@ pub(super) fn fraction(byte: u8) -> f32 {
     (f64::from(clamped) * f64::from(DRUNK_SCALE)) as f32
 }
 
-/// The frame's wobble in radians for the time in ms and the drunk fraction.
+/// The frame's wobble in radians for the time in ms and the drunk fraction (`0x6cf3d0`).
 pub(super) fn wobble(now_ms: u32, fraction: f32) -> f32 {
     if fraction == 0.0 {
         return 0.0;

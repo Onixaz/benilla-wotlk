@@ -1049,3 +1049,98 @@ fn the_menu_verbs_act_inside_the_call() {
     );
     assert!(ui(&mut rig, |s| s.take_pet_renames()).is_empty());
 }
+
+/// A second foe, under a player guid so it takes a name.
+const NAMED: u64 = 0x88;
+
+/// [`scene_with`] the Attack order, plus `NAMED`, called Murloc, under the mouse; `FOE` stays the selection.
+fn two_foes() -> Rig {
+    let mut rig = scene_with(ATTACK, 0);
+    let world = rig.app.world_mut();
+    let foe = world
+        .spawn((
+            Guid(NAMED),
+            Transform::from_xyz(5.0, 0.0, 0.0),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                // `OBJECT_FIELD_TYPE`, a player's: the mouseover token takes a unit.
+                (2, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            ])),
+        ))
+        .id();
+    world.resource_mut::<GuidIndex>().0.insert(NAMED, foe);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(NAMED, "Murloc".into(), None);
+    world.insert_resource(crate::target::MouseoverGuid(Some(NAMED)));
+    rig
+}
+
+/// The target of each `CMSG_PET_ACTION` `chunk` sends, inside its calls, the selection left on `FOE`.
+fn attacked(rig: &mut Rig, chunk: &str) -> Vec<u64> {
+    let queued = ui(rig, |s| {
+        s.run(chunk).unwrap();
+        s.take_script_calls()
+    });
+    assert!(
+        queued.is_empty(),
+        "{chunk}: applied inside the call: {queued:?}"
+    );
+    let selection = rig.app.world().resource::<crate::target::Selection>();
+    assert_eq!(selection.guid, Some(FOE), "{chunk}");
+    rig.sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::PetAction { target_guid, .. } => Some(target_guid),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `PetAttack` with a token or a name goes at that unit (`0x5d55e1`, `0x5d560c`), whole names only when the second argument is true (`0x5d55fe`); with none it goes at the selection (`0x5d4240`).
+#[test]
+fn pet_attack_goes_at_the_unit_or_name_passed() {
+    for (chunk, target) in [
+        ("PetAttack('mouseover')", NAMED),
+        ("PetAttack('Murloc')", NAMED),
+        ("PetAttack('murl')", NAMED),
+        ("PetAttack('Murloc', true)", NAMED),
+        ("PetAttack()", FOE),
+        ("PetAttack('')", FOE),
+    ] {
+        assert_eq!(attacked(&mut two_foes(), chunk), [target], "{chunk}");
+    }
+}
+
+/// A passed unit never falls back to the selection (`0x5d4235`, `0x72c0d6`): one that names nobody or cannot be attacked sends nothing while the pet is not attacking (`0x5d4524`).
+#[test]
+fn pet_attack_with_nothing_to_attack_leaves_the_selection_alone() {
+    for chunk in [
+        "PetAttack('Nobody')",
+        "PetAttack('murl', true)",
+        "PetAttack('focus')",
+        "PetAttack('none')",
+        "PetAttack('player')",
+        "PetAttack('pet')",
+    ] {
+        let mut rig = two_foes();
+        assert!(attacked(&mut rig, chunk).is_empty(), "{chunk}");
+        assert!(!rig.app.world().resource::<PetBar>().attacking, "{chunk}");
+    }
+}
+
+/// With the pet already attacking the refused press still sends (`0x5d451e`), with the guid the argument left: 0 for no match, the token's own for nobody (`0x60b00c`, `0x60afc9`), else the unit's.
+#[test]
+fn a_refused_pet_attack_sends_its_own_guid_while_the_pet_attacks() {
+    for (chunk, target) in [
+        ("PetAttack('Nobody')", 0),
+        ("PetAttack('focus')", u64::MAX - 1),
+        ("PetAttack('none')", u64::MAX),
+        ("PetAttack('player')", ME),
+    ] {
+        let mut rig = two_foes();
+        rig.app.world_mut().resource_mut::<PetBar>().attacking = true;
+        assert_eq!(attacked(&mut rig, chunk), [target], "{chunk}");
+    }
+}

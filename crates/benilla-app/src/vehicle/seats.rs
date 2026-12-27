@@ -1,6 +1,6 @@
 //! A vehicle's virtual seats: its own slots, with each non-player vehicle riding it standing in
-//! for its slot by its own seats (`0x757470` counts them, `0x757550` walks them), and each held
-//! unit's root vehicle (`0x74c650`), for the seat-list verbs.
+//! for its slot by its own seats (`0x757470` counts them, `0x757550` walks them, `0x757960` finds
+//! one by its number), and each held unit's root vehicle (`0x74c650`), for the seat-list verbs.
 
 use std::collections::HashMap;
 
@@ -45,7 +45,7 @@ pub(super) fn root_vehicle(units: &HashMap<u64, UnitFacts>, guid: u64, stop: u64
     Some(at)
 }
 
-/// The passengers of each vehicle, by slot.
+/// The passengers of each vehicle (the list `0x757980` adds to), by slot.
 fn passengers(units: &HashMap<u64, UnitFacts>) -> HashMap<u64, Vec<(u8, u64)>> {
     let mut by_vehicle: HashMap<u64, Vec<(u8, u64)>> = HashMap::new();
     for (&guid, u) in units {

@@ -754,8 +754,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // window, size preserved.
     m.set(
         "SetClampedToScreen",
-        lua.create_function(|lua, (this, clamp): (Table, bool)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             let h = frame_handle_of(lua, &this)?;
+            // `0x815500` with default 1 (`0x4a0da0`).
+            let clamp = crate::script::binding_abi::bool_or_default(args.front(), true);
             let mut model = crate::script::model_mut_of(lua);
             let changed = model.arena.is_clamped_to_screen(h) != clamp;
             model.arena.set_clamped_to_screen(h, clamp);

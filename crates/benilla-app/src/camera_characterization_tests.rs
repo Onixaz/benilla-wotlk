@@ -189,34 +189,26 @@ fn a_resize_reaches_the_world_cameras_lens_and_target_in_its_frame() {
     assert_set("the scale factor", (updated, scene));
 }
 
-/// `nearclip` set in an `OnUpdate` is on the lens in the same frame: the callback stamps the
-/// record on the camera (`0x607b1f`) in the world update, behind the layer update.
+/// `nearclip` never moves the near plane: its callback stores 0.2 whatever the value is
+/// (`0x77f490`), and that is what the camera takes (`0x607b15`).
 #[test]
-fn an_on_updates_nearclip_is_on_the_lens_in_its_frame() {
+fn nearclip_never_moves_the_near_plane() {
     let Some(mut rig) = watched() else {
         return;
     };
-    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
-        s.run(
-            r#"local f = CreateFrame("Frame", "CharzNear", UIParent)
-               f:SetScript("OnUpdate", function()
-                   if CHARZ_NEAR then SetCVar("nearclip", CHARZ_NEAR); CHARZ_NEAR = nil end
-               end)
-               f:Show()"#,
-        )
-    })
-    .expect("a VM")
-    .expect("the chunk runs");
-    let rest = frame(&mut rig);
-    assert_eq!(rest.0.near, 0.1);
-    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
-        s.run(r#"CHARZ_NEAR = "0.3""#)
-    })
-    .expect("a VM")
-    .expect("the chunk runs");
-    let (updated, scene) = frame(&mut rig);
-    assert_eq!(updated.near, 0.3, "{updated:?}");
-    assert_set("the near plane", (updated, scene));
+    assert_eq!(frame(&mut rig).0.near, 0.2);
+    for value in ["0.3", "0.05", "9"] {
+        crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(&format!(
+                r#"SetCVar("nearclip", "{value}"); assert(GetCVar("nearclip") == "{value}")"#
+            ))
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+        let (updated, scene) = frame(&mut rig);
+        assert_eq!(updated.near, 0.2, "{value}: {updated:?}");
+        assert_set("the near plane", (updated, scene));
+    }
 }
 
 /// Our spyglass aura (spell 12883, a misc value of 15) and its removal are on the lens in the frame
@@ -381,6 +373,12 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
             "{writer}"
         );
     }
+    // The world's rect is on the camera ahead of its own trace (`0x605c34`).
+    assert!(before(
+        &update,
+        "::world_backdrop::world_frame::size_world_view",
+        "::player::controller::seat"
+    ));
     // The world update's readers of the camera follow it.
     assert!(before(
         &update,
