@@ -807,12 +807,13 @@ type SwimMarkQuery = (
     &'static mut SwimStamp,
     // [`ground_derived`]'s other inputs.
     Has<Spline>,
-    // The body carries the flags the swim gates read, too.
-    Option<&'static super::UnitBody>,
+    // The body carries the flags the swim gates read, too, and takes the decision's verbs.
+    Option<&'static mut super::UnitBody>,
     Has<crate::net::Embodied>,
     Has<crate::net::RemoteMotion>,
-    // Flight and swim opcodes change the flags without moving the unit; they write this too.
-    Option<Ref<'static, super::UnitMoveModes>>,
+    // Flight and swim opcodes change the flags without moving the unit; they write this too, and
+    // a stop of the decision clears its swim.
+    Option<Mut<'static, super::UnitMoveModes>>,
     Has<crate::transport::TransportRider>,
     // Out of view: the mark feeds only the swim clips, which a parked rig skips.
     Has<benilla_world::rig_anim::AnimParked>,
@@ -878,6 +879,13 @@ fn held_swim(flags: u32, flags2: u16) -> Option<bool> {
 
 /// Maintains [`CreatureSwimming`] on every [`ground_derived`] body from the liquid over its feet, magma
 /// and slime included (`0x730d3d`).
+///
+/// A unit with a movement block ([`super::UnitBody`]) is decided on its block's own swim bit, the
+/// word the reference reads (`0x730d96`), and its verdict moves the block
+/// ([`super::body::swim_decided`]): a stop starts a fall, which the next decisions follow until
+/// the unit is deep enough to swim again, at three quarters of its height. Since the block moves
+/// on it, that verdict waits for the unit's room and its descriptors, which the reference reads
+/// before it applies a create's movement (`0x4d6d3b` before `0x4d6d63`).
 pub(in crate::net) fn mark_swimming_creatures(
     mut commands: Commands,
     mut units: Query<SwimMarkQuery>,
@@ -898,10 +906,10 @@ pub(in crate::net) fn mark_swimming_creatures(
         marked,
         mut stamp,
         splined,
-        body,
+        mut body,
         embodied,
         relayed,
-        modes,
+        mut modes,
         aboard,
         parked,
     ) in &mut units
@@ -912,7 +920,7 @@ pub(in crate::net) fn mark_swimming_creatures(
         let due = !evaluated
             || t.is_changed()
             || store.as_ref().is_some_and(|s| s.is_changed())
-            || modes.is_some_and(|m| m.is_changed());
+            || modes.as_ref().is_some_and(|m| m.is_changed());
         let mut decided = None;
         if due {
             if parked && !embodied {
@@ -924,7 +932,9 @@ pub(in crate::net) fn mark_swimming_creatures(
                 // it; a player can join the set standing still, and stays unstamped. GameObjects
                 // don't swim; a relayed player's flag arrives on the wire.
                 set = !evaluated && !matches!(net.kind, EntityKind::Unit | EntityKind::Player);
-            } else if let Some(swims) = body.and_then(|b| held_swim(b.block.flags, b.block.flags2))
+            } else if let Some(swims) = body
+                .as_ref()
+                .and_then(|b| held_swim(b.block.flags, b.block.flags2))
             {
                 set = !evaluated;
                 decided = Some(swims);
@@ -935,18 +945,41 @@ pub(in crate::net) fn mark_swimming_creatures(
                 // The unit's own room decides whose liquid answers (an interior's, not the ADT
                 // water over it). An unsettled claim may not enter swim, but a stale mark may
                 // always clear; unstamped, it is retried until the claim lands.
-                let who = benilla_world::world_point::Subject::Unit(e);
-                if marked || world.room_settled(who) {
+                // The room is looked up once, for this test and the liquid query both.
+                let claim = world.claim(benilla_world::world_point::Subject::Unit(e));
+                let settled = claim != benilla_world::liquid::LiquidClaim::Unknown;
+                // A block's latch is its own swim bit (`0x730d96`), the server's included.
+                let was = body.as_ref().map_or(marked, |b| {
+                    b.block.flags & benilla_movement::flags::SWIMMING != 0
+                });
+                // A block moves on the verdict, so it waits, unstamped, for its room and its
+                // descriptors.
+                let ready = body.is_none() || (settled && store.is_some());
+                if ready && (was || settled) {
                     set = !evaluated;
                     let wow = bevy_to_wow(t.translation);
                     let depth = world
-                        .liquid_at(who, wow)
+                        .liquid_at_claimed(claim, wow)
                         .map_or(f32::MIN, |hit| hit.surface_z - wow[2]);
                     let boundary = swim_enter_depth(collision.copied().unwrap_or_default().0);
                     // Flags read 0 until the descriptor block lands; a changed `ObjectStore`
                     // re-asks then.
-                    let flags = store.map_or(0, |s| s.0.unit_flags());
-                    decided = Some(creature_swim_state(marked, depth, boundary, flags));
+                    let flags = store.as_ref().map_or(0, |s| s.0.unit_flags());
+                    let mut swims = creature_swim_state(was, depth, boundary, flags);
+                    if let Some(b) = body.as_mut() {
+                        // The start leg waits out a rising take-off (`0x730dd5`).
+                        swims &= was || !super::body::rising(&b.block);
+                        if swims != was {
+                            super::body::swim_decided(b, swims);
+                            // One word in the reference: the stop clears the granted swim too.
+                            if let Some(m) = modes.as_mut().filter(|_| !swims) {
+                                if m.0.intersects(crate::creature_anim::move_flags::SWIMMING) {
+                                    m.0.remove(crate::creature_anim::move_flags::SWIMMING);
+                                }
+                            }
+                        }
+                    }
+                    decided = Some(swims);
                 }
             }
         }
@@ -1872,6 +1905,132 @@ mod server_moved_players {
         assert!(swims_after(&mut app, unit, mark), "a flyer under water");
         lift(&mut app, unit, 10.0);
         assert!(!swims_after(&mut app, unit, mark), "and out of it");
+    }
+
+    /// The unit's feet `depth` yd under the test water's surface (3 yd over the rim).
+    fn at_depth(app: &mut App, unit: Entity, depth: f32) {
+        lift(app, unit, 3.0 - depth);
+    }
+
+    fn block(app: &App, unit: Entity) -> crate::net::UnitBody {
+        app.world()
+            .get::<crate::net::UnitBody>(unit)
+            .expect("the unit has a body")
+            .clone()
+    }
+
+    /// A still unit the server sent swimming, put in shallower than its stay line
+    /// (`0.75·h − 1/36`), stops swimming and falls from rest, listed, with the granted swim gone
+    /// (`0x730ead` -> `0x721290` -> `0x98bff0`); deep enough to swim, the next decision starts
+    /// its swim and ends the fall (`0x730de8` -> `0x721210` -> `0x989660`). One put in at or
+    /// under its stay line keeps swimming where it is.
+    #[test]
+    fn a_still_swimmer_put_in_too_shallow_sinks_to_its_swim_line() {
+        use crate::creature_anim::move_flags as mvf;
+        use benilla_movement::flags::{FALLING, SWIMMING};
+        let line = crate::player::swim_enter_depth(crate::player::DEFAULT_COLLISION_HEIGHT);
+        let stay = line - 1.0 / 36.0;
+
+        let (mut app, unit, mark) = submerged(SWIMMING, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::UnitMoveModes(mvf::SWIMMING));
+        at_depth(&mut app, unit, stay - 0.01);
+        assert!(!swims_after(&mut app, unit, mark), "too shallow");
+        let b = block(&app, unit);
+        assert_eq!(b.block.flags & (SWIMMING | FALLING), FALLING, "it falls");
+        assert!(b.listed, "on the movers list");
+        assert_eq!(b.block.fall_velocity, 0.0, "from rest");
+        let granted = app.world().get::<crate::net::UnitMoveModes>(unit).unwrap();
+        assert!(
+            !granted.0.intersects(mvf::SWIMMING),
+            "the word's swim is gone"
+        );
+
+        // The fall nears the line, then passes it.
+        at_depth(&mut app, unit, line - 0.002);
+        assert!(!swims_after(&mut app, unit, mark), "short of the line");
+        at_depth(&mut app, unit, line + 0.01);
+        assert!(swims_after(&mut app, unit, mark), "past it");
+        let b = block(&app, unit);
+        assert_eq!(
+            b.block.flags & (SWIMMING | FALLING),
+            SWIMMING,
+            "the fall ends"
+        );
+
+        let (mut app, unit, mark) = submerged(SWIMMING, 0);
+        at_depth(&mut app, unit, stay + 0.001);
+        assert!(swims_after(&mut app, unit, mark), "within the band");
+        let b = block(&app, unit);
+        assert_eq!(
+            b.block.flags & (SWIMMING | FALLING),
+            SWIMMING,
+            "it stays put"
+        );
+        assert!(!b.listed, "and still");
+    }
+
+    /// A body waits for its descriptors before its block moves on a verdict: with no
+    /// `UNIT_FIELD_FLAGS` yet it would read as barred from swimming and fall.
+    #[test]
+    fn a_swimmer_without_descriptors_keeps_its_swim_until_they_land() {
+        use benilla_movement::flags::SWIMMING;
+        let (mut app, unit, mark) = submerged(SWIMMING, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::net::ObjectStore>();
+        assert!(!swims_after(&mut app, unit, mark), "no mark yet");
+        assert_ne!(
+            block(&app, unit).block.flags & SWIMMING,
+            0,
+            "the block swims on"
+        );
+    }
+
+    /// A body still rising from a take-off doesn't start to swim however deep it is, and does
+    /// once past its apex (`0x986ea0` at `0x730dd5`).
+    #[test]
+    fn a_rising_body_starts_to_swim_past_its_apex() {
+        use benilla_movement::flags::{FALLING, SWIMMING};
+        let (mut app, unit, mark) = submerged(0, 0);
+        {
+            let mut entity = app.world_mut().entity_mut(unit);
+            let mut body = entity.get_mut::<crate::net::UnitBody>().unwrap();
+            assert!(body.block.start_falling(-7.0), "a jump");
+            body.block.fall_time_ms = 300;
+        }
+        assert!(!swims_after(&mut app, unit, mark), "rising");
+        app.world_mut()
+            .get_mut::<crate::net::UnitBody>(unit)
+            .unwrap()
+            .block
+            .fall_time_ms = 400;
+        lift(&mut app, unit, 0.0);
+        assert!(swims_after(&mut app, unit, mark), "past the apex");
+        let b = block(&app, unit);
+        assert_eq!(b.block.flags & (SWIMMING | FALLING), SWIMMING);
+    }
+
+    /// The rising test's bounds (`0x986ea0`): no fall, or a fall without a start speed, never
+    /// rises; a jump rises until `t = v·1/g`; a downward start never rises.
+    #[test]
+    fn the_rising_test() {
+        use super::super::body::rising;
+        let mut b = benilla_movement::block::MoveBlock::default();
+        assert!(!rising(&b), "no fall");
+        assert!(b.start_falling(0.0));
+        assert!(!rising(&b), "a fall from rest");
+        b.fall_velocity = -7.0; // apex at 0.3629 s
+        b.fall_time_ms = 362;
+        assert!(rising(&b));
+        b.fall_time_ms = 363;
+        assert!(!rising(&b));
+        b.fall_velocity = 7.0;
+        b.fall_time_ms = 0;
+        assert!(!rising(&b), "downward");
+        b.fall_velocity = f32::NAN;
+        assert!(!rising(&b), "NaN");
     }
 
     /// A GameObject is stamped on its first visit, so the mark's gate stops walking it each frame.
