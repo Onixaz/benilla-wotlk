@@ -1985,6 +1985,28 @@ mod tests {
             assert_eq!(acquire(world), None, "the fading model is not a candidate");
         }
 
+        /// The unit the pick is passed becomes the selection and the target (`0x72c183`), for the pet's Attack as for a cast (`0x80d661`).
+        #[test]
+        fn a_foe_passed_to_the_attack_pick_becomes_the_selection() {
+            let (mut app, _mob, rx) = client_with_selected_mob();
+            let world = app.world_mut();
+            *world.resource_mut::<Selection>() = Selection::default();
+            let picked = world
+                .run_system_once(
+                    |mut pick: AttackPick,
+                     mut sel: ResMut<Selection>,
+                     mut seam: crate::creature_anim::AttackSeam| {
+                        pick.target(Some(MOB), &mut sel, &mut seam, false, &mut Vec::new())
+                    },
+                )
+                .expect("the pick runs on the built client");
+            assert_eq!(picked, Some(MOB));
+            assert_eq!(world.resource::<Selection>().guid, Some(MOB));
+            assert!(rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::SetSelection { guid: MOB })));
+        }
+
         /// A respawn destroys and re-creates the guid in one tick: the create is a new object, and
         /// the fading model does not answer to the guid.
         #[test]

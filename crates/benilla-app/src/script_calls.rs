@@ -1179,8 +1179,9 @@ fn apply_one(
                             .bar
                             .get(index as usize)
                             .is_some_and(|w| !w.is_empty());
-                        let out =
-                            pet_press(&mut appliers.p6(), ui, |p, s| p.press_slot(index + 1, s));
+                        let out = pet_press(&mut appliers.p6(), ui, |p, s| {
+                            p.press_slot(index + 1, None, s)
+                        });
                         cast_as_pet(&mut appliers.p3(), out);
                         if held {
                             appliers.p3().ladder.press.defer(ui.0);
@@ -1264,9 +1265,14 @@ fn apply_one(
                 });
                 cast_as_pet(&mut appliers.p3(), out);
             }
-            ScriptCall::PetAction(slot) => {
-                let out = pet_press(&mut appliers.p6(), ui, |p, s| p.press_slot(slot, s));
-                cast_as_pet(&mut appliers.p3(), out);
+            ScriptCall::PetAction { slot, unit } => {
+                let at = unit.map(|u| appliers.p0().pet_action_guid(&u, script));
+                // A string that is no unit makes no press (`0x5d68d2`).
+                if at != Some(None) {
+                    let at = at.flatten();
+                    let out = pet_press(&mut appliers.p6(), ui, |p, s| p.press_slot(slot, at, s));
+                    cast_as_pet(&mut appliers.p3(), out);
+                }
             }
             ScriptCall::PetOrder(packed) => {
                 let out = pet_press(&mut appliers.p6(), ui, |p, s| p.order(packed, s));

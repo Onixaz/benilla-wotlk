@@ -217,7 +217,7 @@ impl Rig {
 
     /// `CastPetAction(slot)`, applied as the script call's applier applies it.
     pub(super) fn press(&mut self, slot: u32) -> super::PetCast {
-        self.apply(move |p, s| p.press_slot(slot, s))
+        self.apply(move |p, s| p.press_slot(slot, None, s))
     }
 
     /// `PetAttack` and the other one-shot orders, as their slot's packed word, applied.

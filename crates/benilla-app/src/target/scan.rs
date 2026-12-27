@@ -1005,7 +1005,8 @@ impl AttackPick<'_, '_> {
 
     /// The guid the swing, the pet's order or the cast goes at, or `None` once the refusal is
     /// raised. The candidate is the guid the caller passed, else the selection: `AttackTarget`
-    /// passes none, nor does the pet bar; the cast attempt passes the caster on a self-cast press.
+    /// passes none; `CastPetAction` passes its unit, the cast attempt the caster on a self-cast
+    /// press. A passed unit the actor is not friendly toward becomes the selection (`0x72c183`).
     /// An empty candidate or a unit the actor is friendly toward, the caster included, runs
     /// `TargetNearestEnemy`, which commits its pick before this returns, so a call after this one
     /// reads it. The target is then the selection as it stands: a fruitless scan leaves a friendly
@@ -1032,8 +1033,37 @@ impl AttackPick<'_, '_> {
                 engaged,
                 sink,
             );
+        } else if let Some(guid) = passed {
+            self.select(guid, selection, seam, sink);
         }
         self.gated(selection, check_range, sink)
+    }
+
+    /// The validator's select of the unit it was passed, held or not (`0x72c183` -> `0x524bf0`).
+    fn select(
+        &self,
+        guid: u64,
+        selection: &mut Selection,
+        seam: &mut crate::creature_anim::AttackSeam,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
+        let entity = self
+            .scan
+            .index
+            .as_ref()
+            .and_then(|index| index.0.get(&guid).copied());
+        let store = self.scan.store_of(guid);
+        commit_at(
+            selection,
+            seam,
+            entity,
+            guid,
+            store,
+            self.engaged(),
+            self.scan.setter.head(self.scan.self_guid(), store),
+            self.takes(guid),
+            sink,
+        );
     }
 
     /// The pick's tail, which an explicit target runs alone: the selection as it stands through
