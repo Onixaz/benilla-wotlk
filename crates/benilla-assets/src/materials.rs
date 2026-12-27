@@ -976,7 +976,7 @@ mod tests {
     /// too. Water keeps its colours, and the linear fog of its interior arm.
     #[test]
     fn magma_multiplies_its_vertex_colour_slides_and_fogs_by_the_rate() {
-        let src = include_str!("shaders/liquid.wgsl");
+        let src = include_str!("shaders/liquid.wgsl").replace('\r', "");
         let arm = &src[src.find("if (w.kind.x > 0.5) {").expect("the magma arm")..];
         let arm = &arm[..arm.find("\n    }").expect("closed")];
         assert!(arm.contains("let body = in.vcolor.rgb * detail.rgb;"));
@@ -1048,7 +1048,7 @@ mod tests {
     /// `0x820237`).
     #[test]
     fn a_black_batch_still_shows_the_highlight() {
-        let src = include_str!("shaders/wow_model.wgsl");
+        let src = include_str!("shaders/wow_model.wgsl").replace('\r', "");
         assert!(src.contains("return tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));"));
         assert!(
             !src.contains("wow_m2_unlit(base"),
