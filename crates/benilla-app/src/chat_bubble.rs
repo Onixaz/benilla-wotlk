@@ -569,7 +569,9 @@ fn draw_bubbles(
     };
     let cam_tf = GlobalTransform::from(*cam_pose);
     let scale = window.single().map_or(1.0, Window::scale_factor);
-    let trace = std::env::var("WOW_BUBBLE_TRACE").as_deref() == Ok("1");
+    static BUBBLE_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let trace =
+        *BUBBLE_TRACE.get_or_init(|| std::env::var("WOW_BUBBLE_TRACE").as_deref() == Ok("1"));
     let Some(rect) = view.on(cam) else {
         return; // no window: nothing draws
     };

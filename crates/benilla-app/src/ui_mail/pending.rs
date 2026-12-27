@@ -48,6 +48,16 @@ impl MailPending {
         near_zero(self.countdown)
     }
 
+    /// Whether any sender delivery delay or the next-mail countdown is ticking down this frame.
+    pub(super) fn has_active_countdown(&self) -> bool {
+        (self.countdown > 0.0 && !self.countdown.is_nan())
+            || self
+                .senders
+                .iter()
+                .flatten()
+                .any(|s| (s.guid != 0 || s.entry != 0) && s.delay > 0.0)
+    }
+
     /// Part `part` of the per-frame step (`0x56ded0`), the caller firing its signal before the next
     /// part runs: each named sender in turn, then the next-mail time, counts down while positive and
     /// floors at 0; whether it landed inside ε, which signals `UPDATE_PENDING_MAIL` (`0x56df1d`,
@@ -298,5 +308,29 @@ mod tests {
             ["UPDATE_PENDING_MAIL nil 1", "UPDATE_PENDING_MAIL 1 1"]
         );
         assert!(rig.frame(super::super::update_pending_mail).is_empty());
+    }
+
+    #[test]
+    fn has_active_countdown_matches_idle_and_active_timers() {
+        let mut p = MailPending::default();
+        assert!(!p.has_active_countdown(), "default no-mail state is idle");
+
+        p.apply_query_reply(0.0, &[sender(0xA, 0.0)]);
+        assert!(!p.has_active_countdown(), "delivered mail needs no tick");
+
+        p.apply_query_reply(f32::NAN, &[]);
+        assert!(!p.has_active_countdown(), "NaN countdown never ticks");
+
+        p.apply_query_reply(3.0, &[]);
+        assert!(p.has_active_countdown(), "positive countdown ticks");
+
+        p.apply_query_reply(-1.0, &[sender(0xA, 2.0)]);
+        assert!(p.has_active_countdown(), "pending sender delay ticks");
+
+        p.apply_query_reply(-1.0, &[sender(0, 2.0)]);
+        assert!(
+            !p.has_active_countdown(),
+            "unnamed sender slot does not tick"
+        );
     }
 }

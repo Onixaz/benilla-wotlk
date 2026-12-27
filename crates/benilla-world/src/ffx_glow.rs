@@ -257,14 +257,22 @@ fn sync_wave(
     mut wave: ResMut<FfxWave>,
     mut last_dump: Local<Option<u32>>,
 ) {
-    let ms = (time.elapsed_secs_f64() * 1000.0) as u64;
-    wave.phase1 = (ms % WAVE_PERIOD_MS[0]) as f32 / WAVE_PERIOD_MS[0] as f32;
-    wave.phase2 = (ms % WAVE_PERIOD_MS[1]) as f32 / WAVE_PERIOD_MS[1] as f32;
     let verdict = underwater.map(|u| u.0);
-    wave.active = live.0 && verdict.is_some_and(|v| v.any());
+    let active = live.0 && verdict.is_some_and(|v| v.any());
+    let ms = (time.elapsed_secs_f64() * 1000.0) as u64;
+    let phase1 = (ms % WAVE_PERIOD_MS[0]) as f32 / WAVE_PERIOD_MS[0] as f32;
+    let phase2 = (ms % WAVE_PERIOD_MS[1]) as f32 / WAVE_PERIOD_MS[1] as f32;
+    if active {
+        wave.phase1 = phase1;
+        wave.phase2 = phase2;
+        wave.active = true;
+    } else if wave.active {
+        wave.active = false;
+    }
 
     // `WOW_WAVE_DUMP`: a 1 Hz line, warping or not, naming why not.
-    if std::env::var_os("WOW_WAVE_DUMP").is_some() {
+    static WAVE_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *WAVE_DUMP.get_or_init(|| std::env::var_os("WOW_WAVE_DUMP").is_some()) {
         let sec = time.elapsed_secs() as u32;
         if last_dump.replace(sec) != Some(sec) {
             let why = match (live.0, verdict) {
@@ -275,7 +283,7 @@ fn sync_wave(
             };
             info!(
                 "glow-wave: {why} — verdict {verdict:?} phase {:.3}/{:.3} (periods {} / {} ms)",
-                wave.phase1, wave.phase2, WAVE_PERIOD_MS[0], WAVE_PERIOD_MS[1]
+                phase1, phase2, WAVE_PERIOD_MS[0], WAVE_PERIOD_MS[1]
             );
         }
     }

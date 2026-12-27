@@ -379,23 +379,35 @@ fn run_warm_pass(
 ) {
     if !cover.covering() {
         // No cover: a leftover menagerie despawns, and `done` keeps the gate open.
-        warm.done = true;
-        warm.spawned_at = None;
-        warm.effect_tex = None;
-        warm.showing.clear();
-        despawn_rigs(&mut commands, &rigs);
+        if !warm.done
+            || warm.spawned_at.is_some()
+            || warm.effect_tex.is_some()
+            || !warm.showing.is_empty()
+        {
+            warm.done = true;
+            warm.spawned_at = None;
+            warm.effect_tex = None;
+            warm.showing.clear();
+        }
+        if !rigs.is_empty() {
+            despawn_rigs(&mut commands, &rigs);
+        }
         return;
     }
     // No menagerie in a capture.
     if benilla_world::dev_state::deterministic_run() {
-        warm.done = true;
+        if !warm.done {
+            warm.done = true;
+        }
         return;
     }
     let now = time.elapsed_secs();
     // Already warmed at this view key: nothing to compile. A `gxMultisample` change is a new key,
     // warmed again under the next cover.
     if warm.covers(warm.world_view) {
-        warm.done = true;
+        if !warm.done {
+            warm.done = true;
+        }
         return;
     }
     let Some(spawned) = warm.spawned_at else {

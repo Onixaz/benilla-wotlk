@@ -317,7 +317,7 @@ impl WorldLoadProgress {
 /// lane. The ladder: a live attached avatar, else the picked character's entry row, else the
 /// camera, else [`SPAWN_XY`]. A detached eye streams from the camera but keeps the body, which the
 /// zone authority follows.
-#[derive(Resource, Default, Clone, Copy)]
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
 pub struct ViewFocus {
     /// The avatar's position in wow coords when one is live, even while detached.
     body: Option<[f32; 3]>,
@@ -484,7 +484,7 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 (
-                    finish_colliders,
+                    finish_colliders.run_if(collider::colliders_need_finish),
                     stream_terrain,
                     facets::feed_facet_map,
                     furnish_tile_cells,

@@ -9,7 +9,7 @@ use bevy::prelude::*;
 /// The viewer's own body, as the world needs it: the eye point for the WMO interior probe, a wading
 /// body for the water foam, the commanded speed for the precipitation tilt. Defaulted, it is no
 /// body at all, which is what the world viewer runs with.
-#[derive(Resource, Clone, Copy)]
+#[derive(Resource, Clone, Copy, PartialEq)]
 pub struct Viewer {
     /// The avatar's position in Bevy space; `None` with no live avatar or a detached eye.
     pub at: Option<Vec3>,

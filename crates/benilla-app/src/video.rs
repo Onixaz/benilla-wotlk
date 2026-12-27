@@ -614,12 +614,14 @@ impl Plugin for VideoPlugin {
                     validate_refresh,
                     apply_present_mode,
                     apply_window_mode,
-                    check_window_pinned,
                     apply_resize_lock,
                     apply_multisample,
                 )
                     .chain(),
             );
+        if requested_window_size().is_some() {
+            app.add_systems(Last, check_window_pinned.after(apply_window_mode));
+        }
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app
                 .init_resource::<FixLag>()

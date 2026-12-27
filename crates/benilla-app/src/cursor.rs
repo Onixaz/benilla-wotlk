@@ -395,13 +395,19 @@ impl Plugin for CursorPlugin {
     }
 }
 
+/// `WOW_CURSOR_TRACE=1`: cached once at first check.
+fn cursor_trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WOW_CURSOR_TRACE").is_some())
+}
+
 /// Non-macOS: winit's custom cursor, swapped on change; hide-on-look is in `player::control`. With
 /// `gxCursor` off the OS cursor is a transparent image and the cursor draws in the frame instead,
 /// at the pointer, as the reference's device draws its cursor texture over each frame it presents
 /// (`0x687a90`), so it moves at the frame rate.
 #[cfg(not(target_os = "macos"))]
 mod other {
-    use super::{cursor_path, payload_icon, CURSOR_STEMS};
+    use super::{cursor_path, cursor_trace_enabled, payload_icon, CURSOR_STEMS};
     use benilla_assets::{cursor_texture, WorldAssets};
     use bevy::platform::collections::{HashMap, HashSet};
     use bevy::prelude::*;
@@ -516,7 +522,7 @@ mod other {
         let pick = world.get_resource::<crate::target::WorldCursor>().copied();
         // `WOW_CURSOR_TRACE=1`: a line per change of the hit test's verdict and per cursor handed
         // to the window, each with its frame, so a verdict and its cursor read in one frame.
-        let tracing = std::env::var_os("WOW_CURSOR_TRACE").is_some();
+        let tracing = cursor_trace_enabled();
         if let Some(pick) =
             pick.filter(|p| tracing && world.resource::<CursorApplied>().last_pick != Some(*p))
         {
@@ -935,7 +941,7 @@ mod macos {
                         cursor.set();
                         *last_ptr = Retained::as_ptr(cursor) as usize;
                         // `WOW_CURSOR_TRACE=1`: the assert and drift timeline.
-                        if std::env::var_os("WOW_CURSOR_TRACE").is_some() {
+                        if super::cursor_trace_enabled() {
                             eprintln!(
                                 "[cursor-trace] set {key} ({:#x}){}",
                                 *last_ptr,

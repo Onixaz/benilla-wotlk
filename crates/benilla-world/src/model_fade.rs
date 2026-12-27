@@ -817,7 +817,8 @@ pub fn arm_appear_fade(
         }
     }
     // `WOW_INTERIOR_LOG=1`: the arming instant the `[interior]` lines are read against.
-    if armed > 0 && std::env::var_os("WOW_INTERIOR_LOG").is_some() {
+    static INTERIOR_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if armed > 0 && *INTERIOR_LOG.get_or_init(|| std::env::var_os("WOW_INTERIOR_LOG").is_some()) {
         eprintln!(
             "[fade-arm] t {now:.2} armed {armed} parts ({armed_cards} billboard cards) \
              (world shown: {shown})"

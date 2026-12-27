@@ -275,7 +275,9 @@ impl Plugin for UiMailPlugin {
             // The world frame's update, its last step (`0x4fa360`).
             .add_systems(
                 crate::game_loop::WorldFrameWork,
-                update_pending_mail.after(crate::ui_dialog_verbs::poll_area_spirit_healer),
+                update_pending_mail
+                    .run_if(|pending: Res<MailPending>| pending.has_active_countdown())
+                    .after(crate::ui_dialog_verbs::poll_area_spirit_healer),
             );
     }
 }

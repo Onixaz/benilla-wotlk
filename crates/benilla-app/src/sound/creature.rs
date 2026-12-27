@@ -462,9 +462,11 @@ fn creature_body_loops(
     mounts: Query<&NetEntity, With<MountBody>>,
     changed_mounts: Query<&MountBody, Changed<NetEntity>>,
     // The loop last armed per unit: a mount swap changes its kit, and the old loop must stop.
-    (mut armed, mut due, mut primed): (
+    (mut armed, mut due, mut swapped, mut playing, mut primed): (
         Local<EntityHashMap<ArmedLoop>>,
         Local<EntityHashSet>,
+        Local<EntityHashSet>,
+        Local<bevy::platform::collections::HashSet<(Entity, u32)>>,
         Local<bool>,
     ),
     voices: Option<Res<CreatureVoices>>,
@@ -475,7 +477,8 @@ fn creature_body_loops(
     listener: Res<AudioListener>,
 ) {
     // Read every run, so no swap is left to look like a forced update later.
-    let swapped: EntityHashSet = swaps.read().map(|s| s.entity).collect();
+    swapped.clear();
+    swapped.extend(swaps.read().map(|s| s.entity));
     let (Some(voices), Some(mut kits), Some(assets)) = (voices, kits, assets) else {
         // A change seen here is spent, so the first run with sound asks every unit.
         *primed = false;
@@ -497,11 +500,12 @@ fn creature_body_loops(
     }
     // What plays now, once: each unit asks about itself alone, and its own stop and play below
     // touch no other unit's answer (a per-unit channel scan was units × channels).
-    let playing: bevy::platform::collections::HashSet<(Entity, u32)> = out
-        .channels
-        .iter()
-        .filter_map(|c| c.source().map(|s| (s, c.kit)))
-        .collect();
+    playing.clear();
+    playing.extend(
+        out.channels
+            .iter()
+            .filter_map(|c| c.source().map(|s| (s, c.kit))),
+    );
     armed.retain(|&entity, _| units.contains(entity));
     for (entity, net, store, transform, mount_child) in units.iter_many(due.iter()) {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {

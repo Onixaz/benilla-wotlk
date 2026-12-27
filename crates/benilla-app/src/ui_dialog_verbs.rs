@@ -328,6 +328,15 @@ impl DialogView<'_, '_> {
     }
 }
 
+/// Non-exclusive gate for [`poll_area_spirit_healer`]: only runs when holding a spirit healer
+/// (which may need to be dropped on revive/range) or while the player is a ghost scanning for one.
+fn area_spirit_healer_poll_due(
+    spirit: NonSend<AreaSpiritHealer>,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
+) -> bool {
+    spirit.healer().is_some() || me.single().is_ok_and(|s| s.0.player_is_ghost())
+}
+
 /// The poll run every frame from the world frame's update: its drop's event fires with the
 /// `World` lent between the drop and the rest of the poll.
 pub(crate) fn poll_area_spirit_healer(world: &mut World) {
@@ -464,7 +473,7 @@ impl Plugin for UiDialogVerbsPlugin {
                 // `0x4fa34f`). Gating is safe: the poll is level-triggered and re-derives the
                 // cache every frame.
                 poll_area_spirit_healer
-                    .run_if(crate::ui_script::ingame_ui_up)
+                    .run_if(crate::ui_script::ingame_ui_up.and(area_spirit_healer_poll_due))
                     .after(crate::death::CorpseDistanceSet),
             )
             .add_systems(

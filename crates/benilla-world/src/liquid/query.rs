@@ -702,6 +702,7 @@ pub(super) fn detect_submersion(
     mut underwater: ResMut<Underwater>,
     camera: Query<(&Transform, &Projection), With<WorldCamera>>,
     water: Query<&WaterChunkInfo>,
+    index: Option<Res<super::WaterIndex>>,
     eye_claim: Res<crate::wmo_portal::CameraInteriorClaim>,
     placements: RoomPlacements,
     time: Res<Time>,
@@ -722,11 +723,27 @@ pub(super) fn detect_submersion(
         }
         _ => eye[2],
     };
-    let verdict = submersion_claim_at(water.iter(), [eye[0], eye[1], probe_z], claim);
-    underwater.0 = verdict.map(|(s, _)| s).unwrap_or_default();
+    let verdict = match index.as_deref() {
+        Some(index) => submersion_claim_at(
+            index
+                .over(eye[0], eye[1])
+                .iter()
+                .filter_map(|&e| water.get(e).ok()),
+            [eye[0], eye[1], probe_z],
+            claim,
+        ),
+        None => submersion_claim_at(water.iter(), [eye[0], eye[1], probe_z], claim),
+    };
+    let next_underwater = verdict.map(|(s, _)| s).unwrap_or_default();
+    if underwater.0 != next_underwater {
+        underwater.0 = next_underwater;
+    }
     // Depth from the probe, not the eye, so the fade agrees with the verdict.
-    submerged_eye.depth = verdict.map_or(0.0, |(_, z)| (z - probe_z).max(0.0));
-    submerged_eye.eye_z = eye[2];
+    let next_depth = verdict.map_or(0.0, |(_, z)| (z - probe_z).max(0.0));
+    if submerged_eye.depth != next_depth || submerged_eye.eye_z != eye[2] {
+        submerged_eye.depth = next_depth;
+        submerged_eye.eye_z = eye[2];
+    }
     // `WOW_FOG_DUMP`: once a second, the eye, the verdict and every surface over the eye's XY.
     static FOG_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *FOG_DUMP.get_or_init(|| std::env::var_os("WOW_FOG_DUMP").is_some()) {
@@ -1379,5 +1396,91 @@ mod tests {
             describe_at([&info].into_iter(), [0.0, 0.0, 0.0], LiquidClaim::Outdoors).is_empty(),
             "and `/liquid` lists no candidate for it"
         );
+    }
+
+    #[test]
+    fn detect_submersion_uses_water_index_and_avoids_spurious_change_ticks() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Underwater>()
+            .init_resource::<SubmergedEye>()
+            .init_resource::<super::super::WaterIndex>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+            .add_systems(PreUpdate, super::super::maintain_water_index)
+            .add_systems(Update, detect_submersion);
+
+        // Flat water pool covering WoW XY [0..10, 0..10] at z = 5.0.
+        let pool = WaterChunkInfo::new(
+            LiquidSource::AdtChunk,
+            LiquidKind::Still,
+            [2, 2],
+            vec![
+                [0.0, 0.0, 5.0],
+                [10.0, 0.0, 5.0],
+                [0.0, 10.0, 5.0],
+                [10.0, 10.0, 5.0],
+            ],
+            vec![true],
+        );
+        app.world_mut().spawn(pool);
+        // Camera dry at WoW (5, 5, 10).
+        let cam = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Transform::from_translation(benilla_assets::coords::wow_to_bevy([5.0, 5.0, 10.0])),
+                Projection::Orthographic(OrthographicProjection::default_3d()),
+            ))
+            .id();
+
+        #[derive(Resource, Default)]
+        struct ChangeCounts {
+            underwater: u32,
+            eye: u32,
+        }
+        app.init_resource::<ChangeCounts>().add_systems(
+            PostUpdate,
+            |u: Res<Underwater>, e: Res<SubmergedEye>, mut c: ResMut<ChangeCounts>| {
+                if u.is_changed() {
+                    c.underwater += 1;
+                }
+                if e.is_changed() {
+                    c.eye += 1;
+                }
+            },
+        );
+
+        app.update();
+        assert_eq!(
+            app.world().resource::<Underwater>().0,
+            benilla_formats::Submersion::Dry
+        );
+        // Reset counters after initial tick, then run two steady dry frames.
+        *app.world_mut().resource_mut::<ChangeCounts>() = ChangeCounts::default();
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<ChangeCounts>().underwater,
+            0,
+            "steady dry frames must not mark Underwater changed"
+        );
+        assert_eq!(
+            app.world().resource::<ChangeCounts>().eye,
+            0,
+            "steady dry frames must not mark SubmergedEye changed"
+        );
+
+        // Submerge the eye below z = 5.0 -> WaterIndex finds the pool and updates Underwater.
+        app.world_mut()
+            .entity_mut(cam)
+            .get_mut::<Transform>()
+            .unwrap()
+            .translation = benilla_assets::coords::wow_to_bevy([5.0, 5.0, 2.0]);
+        app.update();
+        assert_eq!(
+            app.world().resource::<Underwater>().0,
+            benilla_formats::Submersion::Water
+        );
+        assert_eq!(app.world().resource::<ChangeCounts>().underwater, 1);
     }
 }

@@ -59,6 +59,17 @@ impl PendingCollider {
     }
 }
 
+/// Whether [`finish_colliders`] has any pending collider task, deferred attach, or stale
+/// [`WorldLoadProgress::colliders_pending`] count to flush this frame.
+pub(super) fn colliders_need_finish(
+    pending: Query<(), With<PendingCollider>>,
+    welds: Option<Res<super::weld::HullWelds>>,
+    progress: Option<Res<super::WorldLoadProgress>>,
+) -> bool {
+    !pending.is_empty()
+        || progress.is_some_and(|p| p.colliders_pending != welds.map_or(0, |w| w.unflushed()))
+}
+
 /// Attaches off-thread-built colliders, at most [`ATTACH_BUDGET`] worth per frame. Exclusive, so
 /// the deadline can stop mid-burst where deferred commands would all apply in one block.
 pub(crate) fn finish_colliders(
@@ -89,9 +100,12 @@ pub(crate) fn finish_colliders(
     let weld_backlog = world
         .get_resource::<super::weld::HullWelds>()
         .map_or(0, |w| w.unflushed());
+    let total_pending = pending + weld_backlog;
     if let Some(mut progress) = world.get_resource_mut::<crate::terrain_stream::WorldLoadProgress>()
     {
-        progress.colliders_pending = pending + weld_backlog;
+        if progress.colliders_pending != total_pending {
+            progress.colliders_pending = total_pending;
+        }
     }
     if ready.is_empty() {
         // `get_`: the unit tests run without the perf layer.
@@ -636,5 +650,42 @@ mod tests {
             assert!(app.world().entity(*e).contains::<RigidBody>());
             assert!(!app.world().entity(*e).contains::<PendingCollider>());
         }
+    }
+
+    #[test]
+    fn colliders_need_finish_gates_idle_frames_and_flushes_stale_count() {
+        let mut app = test_app();
+        app.init_resource::<crate::terrain_stream::WorldLoadProgress>();
+        app.init_resource::<super::super::weld::HullWelds>();
+        let needs = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(colliders_need_finish)
+                .unwrap()
+        };
+        assert!(!needs(&mut app), "idle world skips finish_colliders");
+
+        let (verts, tris) = grid(4);
+        let collider = Collider::trimesh(verts, tris);
+        app.world_mut().spawn((
+            Transform::default(),
+            PendingCollider::ready(collider, None, true),
+        ));
+        assert!(needs(&mut app), "pending collider arms finish_colliders");
+
+        app.world_mut().run_system_once(finish_colliders).unwrap();
+        // `finish_colliders` recorded 1 pending before attaching it; next frame still runs once to
+        // publish `colliders_pending = 0`, then goes idle.
+        assert!(
+            needs(&mut app),
+            "stale colliders_pending count triggers one flush frame"
+        );
+        app.world_mut().run_system_once(finish_colliders).unwrap();
+        assert_eq!(
+            app.world()
+                .resource::<crate::terrain_stream::WorldLoadProgress>()
+                .colliders_pending,
+            0
+        );
+        assert!(!needs(&mut app), "back to idle once drained and published");
     }
 }

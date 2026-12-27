@@ -238,6 +238,11 @@ impl Mixer {
         }
     }
 
+    /// Whether the chosen device was lost for the system default since the last take.
+    pub(crate) fn fell_back(&self) -> bool {
+        self.fell_back
+    }
+
     /// Whether the chosen device was lost for the system default since the last call.
     pub(crate) fn take_fell_back(&mut self) -> bool {
         std::mem::take(&mut self.fell_back)

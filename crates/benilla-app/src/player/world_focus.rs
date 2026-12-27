@@ -41,7 +41,7 @@ pub(super) fn publish_viewer(
         },
         _ => Viewer::default(),
     };
-    *viewer = Viewer {
+    let next = Viewer {
         drunk,
         ghost,
         // The zoom feather alone: the mesh side folds in the aura factor, so it must not be here.
@@ -49,6 +49,7 @@ pub(super) fn publish_viewer(
         world_covered: screen.as_deref().is_some_and(|s| s.covering()),
         ..body
     };
+    viewer.set_if_neq(next);
 }
 
 /// Tells the world where to stream from each frame, before the stream stage; a cinematic, which
@@ -80,7 +81,7 @@ pub(super) fn publish_view_focus(
     *was_flying = flying;
     // Spawn caps pace only a live avatar in a settled world; under the loading cover (entry, a
     // teleport, a world swap) a cap would only lengthen the reveal.
-    *focus = match player.as_deref() {
+    let next = match player.as_deref() {
         Some(p) if p.active => {
             let wow = benilla_assets::coords::bevy_to_wow(p.pos);
             let paced = !p.settling && !p.world_stale;
@@ -97,6 +98,7 @@ pub(super) fn publish_view_focus(
             None => ViewFocus::camera(),
         },
     };
+    focus.set_if_neq(next);
 }
 
 /// Ends the settle hold when the destination's world has arrived, and with it starts the

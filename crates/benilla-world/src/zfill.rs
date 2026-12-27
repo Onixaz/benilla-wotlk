@@ -51,6 +51,14 @@ type ZfillParts<'w, 's> = Query<
     (
         Without<ZfillTwinOf>,
         Or<(With<FadeMaterials>, With<AlphaTwin>)>,
+        Or<(
+            Changed<MeshTag>,
+            Changed<crate::doodad_anim::MatAnim>,
+            Changed<Mesh3d>,
+            Added<FadeMaterials>,
+            Added<AlphaTwin>,
+            With<ZfillTwin>,
+        )>,
     ),
 >;
 
@@ -219,5 +227,57 @@ mod tests {
         assert!(mesh_tag::translucent(
             mesh_tag::with_alpha(0, 0.3) | mesh_tag::HIGHLIGHT_BIT
         ));
+    }
+
+    #[test]
+    fn change_filtered_parts_arm_and_retire_on_tag_transitions() {
+        let mut app = App::new();
+        app.add_systems(Update, sync_zfill_twins);
+        let part = app
+            .world_mut()
+            .spawn((
+                FadeMaterials {
+                    cutout: Handle::default(),
+                    blend: Handle::default(),
+                    bake_blend: None,
+                    zfill: Some(Handle::default()),
+                    always_transparent: false,
+                    instance_alpha: 1.0,
+                },
+                MeshTag(0),
+                Mesh3d(Handle::default()),
+            ))
+            .id();
+        let twins = |app: &mut App| {
+            app.world_mut()
+                .query::<&ZfillTwinOf>()
+                .iter(app.world())
+                .count()
+        };
+        app.update();
+        app.update();
+        assert_eq!(twins(&mut app), 0, "steady opaque part carries no twin");
+
+        // Transition opaque -> translucent arms a twin even after steady frames.
+        app.world_mut()
+            .entity_mut(part)
+            .get_mut::<MeshTag>()
+            .unwrap()
+            .0 = crate::mesh_tag::with_alpha(0, 0.5);
+        app.update();
+        assert_eq!(twins(&mut app), 1, "translucent tag change arms twin");
+
+        // Steady translucent keeps the twin in sync.
+        app.update();
+        assert_eq!(twins(&mut app), 1, "steady translucent keeps twin");
+
+        // Transition back to opaque retires the twin.
+        app.world_mut()
+            .entity_mut(part)
+            .get_mut::<MeshTag>()
+            .unwrap()
+            .0 = 0;
+        app.update();
+        assert_eq!(twins(&mut app), 0, "return to opaque retires twin");
     }
 }

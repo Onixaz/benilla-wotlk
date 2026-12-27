@@ -212,7 +212,7 @@ fn plate_click_step(
         guid.0,
         store,
         engaged,
-        setter.head(self_guid),
+        setter.head(self_guid, store),
         attack,
         &mut signals,
     );
@@ -304,14 +304,15 @@ fn world_click_step(
             // click fires it, so a re-click steps the variation.
             greeting.write(crate::sound::NpcGreetingRequest { npc: entity });
             // The cursor's Attack classification is the reference's new-target validation.
+            let target_store = stores.get(entity).ok();
             scan::commit(
                 &mut selection,
                 &mut seam,
                 entity,
                 guid,
-                stores.get(entity).ok(),
+                target_store,
                 engaged,
-                setter.head(self_guid),
+                setter.head(self_guid, target_store),
                 press.attack(),
                 &mut signals,
             );
@@ -1520,7 +1521,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         );
     }
     let me = dispatch.me();
-    let head = dispatch.setter.head(me.map(|(_, g, _)| g));
+    let head = dispatch.setter.head(me.map(|(_, g, _)| g), target);
     // A mid-combat click on a vendor or corpse switches and stops, never swings; the sword, not the
     // fork, as the re-swing also needs the player's own legs. Deref'd only where it commits: a leg
     // that does not select leaves the change tick alone.
@@ -1707,7 +1708,7 @@ pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
 
 /// A targeting cursor up, past the setter's reload and charm returns (`0x524c62`, `0x524cbb`).
 fn setter_takes_step(setter: scan::SetterInputs) -> bool {
-    let head = setter.head(None);
+    let head = setter.head(None, None);
     head.targeting && !head.reloading && !head.charming
 }
 
@@ -2302,14 +2303,15 @@ fn arrival_step(
         return false;
     };
     let swinging = !engaged.is_empty();
+    let target_store = enemies.get(ask.entity).ok();
     let outcome = scan::commit(
         &mut selection,
         &mut seam,
         ask.entity,
         ask.guid,
-        enemies.get(ask.entity).ok(),
+        target_store,
         swinging,
-        setter.head(me.single().ok().map(|g| g.0)),
+        setter.head(me.single().ok().map(|g| g.0), target_store),
         true,
         &mut signals,
     );
