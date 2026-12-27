@@ -94,6 +94,8 @@ pub(super) struct AdvancedSound {
     voiced: bool,
     /// The fade of a loop playing without a channel, past its range or refused a voice.
     away: Option<ChannelFade>,
+    /// The current take keeps its kit from doubling, until its stop (`0x4c63de`).
+    blocks: bool,
 }
 
 impl AdvancedSound {
@@ -105,6 +107,11 @@ impl AdvancedSound {
     /// Whether the sound is a loop of `kit` past its range at a place `near` picks.
     pub(super) fn away_at(&self, kit: u32, near: impl Fn(Vec3) -> bool) -> bool {
         self.away.is_some() && self.kit == kit && near(self.pos)
+    }
+
+    /// Whether the sound is a loop without a channel that keeps `kit` from doubling.
+    pub(super) fn away_blocks(&self, kit: u32) -> bool {
+        self.blocks && self.away_at(kit, |_| true)
     }
 
     fn placed(&self) -> bool {
@@ -405,6 +412,11 @@ impl AdvancedSounds {
         }
     }
 
+    /// Whether the play `take` keeps its kit from doubling.
+    pub(super) fn blocks(&self, take: Take) -> bool {
+        self.sound(take.id).is_none_or(|s| s.blocks)
+    }
+
     /// Whether a sound of the row `row` is listed beside `pos` (`0x4ca130`).
     pub(super) fn beside(&self, row: u32, pos: Vec3) -> bool {
         let mut sounds = self.sounds.iter();
@@ -470,6 +482,7 @@ impl AdvancedSounds {
             take: 0,
             voiced: false,
             away: None,
+            blocks: true,
             row,
         });
         Some(self.last_id)
@@ -591,6 +604,7 @@ fn start(out: &mut SoundOutput, player: &mut Player, id: u32) -> Result<bool> {
     };
     s.take += 1;
     s.voiced = false;
+    s.blocks = true;
     let looped = s.usage == USAGE_LOOP;
     let secs = match s.usage {
         USAGE_LOOP => LOOP_FADE_SECS,
@@ -674,6 +688,7 @@ fn stop_take(out: &mut SoundOutput, id: u32, stop: Stop) {
         return;
     };
     s.stopped = true;
+    s.blocks = false;
     match s.away.as_mut() {
         Some(fade) if stop == Stop::Fading => fade.fade_out(),
         _ => s.away = None,

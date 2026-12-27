@@ -1114,6 +1114,7 @@ fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32) {
             fade.fade_out_over(LOOP_FADE_SECS);
         }
         if !kept {
+            c.blocks = false; // `0x6f63b0`; the advanced stop leaves it (`0x4cb4bd`)
             c.detach();
         }
     }
@@ -1128,6 +1129,7 @@ fn orphan_sounds(out: &mut SoundOutput, owner: Entity) {
         if let Some(fade) = c.fade.as_mut() {
             fade.fade_out_over(LOOP_FADE_SECS);
         }
+        c.blocks = false;
         c.detach();
     }
     let_go(out, None, |t| t.effect.is_some() && t.source == Some(owner));

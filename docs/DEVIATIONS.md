@@ -682,6 +682,14 @@ means and records the difference here.
   part way up an hour slope jumps to full volume first.
 - **benilla:** keeps the last volume to the channel's end.
 
+### Sounds: a faded copy's end lets a kit double
+
+- **12340:** A kit of flag `0x20` is refused while its number stands in a list (`0x4c6c63`). A stop
+  takes the number out before the fade (`0x4c63de`), so the kit can play again at once, and the new
+  copy puts it back. The end of the faded copy then takes it out again (`0x4c6325`), and a third copy
+  sounds over the second.
+- **benilla:** refuses the third while the second sounds.
+
 ### Cast visuals: a cast that replaces another clears the wrong kit
 
 - **12340:** A timed start over another spell's running cast hands the clear the new cast

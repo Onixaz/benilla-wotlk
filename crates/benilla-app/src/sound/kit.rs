@@ -210,6 +210,8 @@ pub(crate) struct ActiveChannel {
     hrtf: Option<std::sync::Arc<super::hrtf::HrtfCutoff>>,
     /// The channel is its object effect's loop, whatever its loop mode.
     held: bool,
+    /// It keeps its kit from doubling, until a stop frees the kit at once (`0x4c63de`).
+    pub(super) blocks: bool,
     /// The advanced sound's play this channel sounds ([`super::advanced`]).
     take: Option<Take>,
     /// That sound's own mix, the last one once the sound is gone.
@@ -507,12 +509,6 @@ fn silence_crowded_loops(channels: &mut [ActiveChannel], dt: f32) {
     }
 }
 
-/// The reference's per-kit suppressor: kit flag 0x20 and a same-kit channel still live (lifts it
-/// into the flags word the pre-play gate reads).
-fn no_duplicates_blocks(flags: u32, live_same_kit: usize) -> bool {
-    flags & sound_kit_flags::NO_DUPLICATES != 0 && live_same_kit > 0
-}
-
 /// Whether a play loops: the caller's loop mode, else the kit's 0x200 flag (`0x4c6da7`).
 pub(super) fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
     force_loop || (!once && flags & sound_kit_flags::LOOPING != 0)
@@ -805,14 +801,13 @@ pub(super) fn play_kit_ext(
         return Ok(false);
     }
 
-    // Duplicate suppression, the gate's other arm: kit flag 0x20 and a same-kit channel still live
-    // drop the play (lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
+    // A kit of flag 0x20 is refused while a copy no stop has let go of sounds (`0x4c6c63`). By copy:
+    // in 12340 a faded one's end frees the kit under its new copy too (`0x4c6325`), a bug.
     if flags & sound_kit_flags::NO_DUPLICATES != 0 {
-        let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
         // A loop past its range holds no channel and still counts.
-        let away = || out.advanced.sounds().iter();
-        let away = take.is_none() && away().any(|s| s.away_at(id, |_| true));
-        if no_duplicates_blocks(flags, live_same_kit + usize::from(away)) {
+        let away = || out.advanced.sounds().iter().any(|s| s.away_blocks(id));
+        let sounds = |c: &ActiveChannel| c.kit == id && c.blocks;
+        if out.channels.iter().any(sounds) || (take.is_none() && away()) {
             return Ok(false);
         }
     }
@@ -988,6 +983,7 @@ pub(super) fn play_kit_ext(
         attached: follow.attach(pos, source, looping, effect),
         handle_of,
         held,
+        blocks: take.is_none_or(|t| out.advanced.blocks(t)),
         take,
         mix,
         handle,
@@ -1049,7 +1045,8 @@ pub(super) fn any_sound(out: &SoundOutput, is: impl Fn(&Tag) -> bool) -> bool {
 }
 
 /// Stop the sounds whose tag `ends` picks and let go of them (`0x4c6390`): each fades out over
-/// `secs`, or over its own fade (`0x87985b`), and one without a fade is cut (`0x879886`).
+/// `secs`, or over its own fade (`0x87985b`), and one without a fade is cut (`0x879886`). The kit
+/// may play again at once (`0x4c63de`).
 pub(super) fn let_go(out: &mut SoundOutput, secs: Option<f32>, ends: impl Fn(&Tag) -> bool) {
     out.advanced.remove(|s| ends(&s.tag));
     out.channels.retain_mut(|c| {
@@ -1063,6 +1060,7 @@ pub(super) fn let_go(out: &mut SoundOutput, secs: Option<f32>, ends: impl Fn(&Ta
             return false;
         }
         c.fade = Some(fade);
+        c.blocks = false;
         c.detach();
         true
     });
@@ -1216,8 +1214,9 @@ impl ActiveChannel {
         self.handle.stop(mixer::declick());
     }
 
-    /// Fade the channel out over its own fade.
+    /// Stop the channel over its own fade (`0x4c6390`).
     pub(super) fn fade_out(&mut self) {
+        self.blocks = false;
         if let Some(fade) = self.fade.as_mut() {
             fade.fade_out();
         }
@@ -1403,6 +1402,7 @@ pub(crate) fn play_file(
         attached: None,
         handle_of: None,
         held: false,
+        blocks: true,
         take: None,
         mix: Mix::default(),
         handle,
@@ -1451,6 +1451,7 @@ pub(super) fn silent_loop(
         attached: None,
         handle_of: None,
         held: true,
+        blocks: true,
         take: None,
         mix: Mix::default(),
         handle: manager.play(data.loop_region(..)).expect("play"),

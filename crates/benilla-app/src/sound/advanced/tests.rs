@@ -556,6 +556,36 @@ fn a_kit_that_does_not_double_holds_one_channel() {
     assert!(!second, "the first plays on out of range");
 }
 
+/// A stop frees such a kit before the fade is over (`0x4c63de`); a handle's end (`0x4c7440`) and an
+/// advanced stop that keeps the sound (`0x4cb4bd`) free it with the channel's end alone.
+#[test]
+fn a_stop_frees_a_kit_that_does_not_double() {
+    use crate::sound::kit::{drop_handles, let_go};
+    let stops: [(&dyn Fn(&mut SoundOutput), bool); 4] = [
+        (&|out| let_go(out, None, |_| true), true),
+        (&|out| stop_take(out, 1, Stop::Fading), true),
+        (&|out| drop_handles(out, |_| true), false),
+        (&|out| assert!(release(out, 0.5, |_| true)), false),
+    ];
+    for (i, (stop, frees)) in stops.iter().enumerate() {
+        for from in [5.0, 60.0] {
+            let single = SoundKit {
+                flags: sound_kit_flags::NO_DUPLICATES | sound_kit_flags::LOOPING,
+                ..hum(1)
+            };
+            let mut rig = Rig::with([single], [row(USAGE_LOOP)]);
+            rig.play(HUM, at(from), PlayExtras::default());
+            rig.frames(8, 0.5);
+            stop(rig.out());
+            let away = from > 50.0;
+            // Off the list, a loop without a channel is gone.
+            let gone = away && rig.out().advanced.sounds.is_empty();
+            let took = rig.play(HUM, at(15.0), PlayExtras::default());
+            assert_eq!(took, *frees || gone, "stop {i} from {from}");
+        }
+    }
+}
+
 /// A latch holds from the play on, before the first channel opens.
 #[test]
 fn a_listed_sound_holds_its_latch() {

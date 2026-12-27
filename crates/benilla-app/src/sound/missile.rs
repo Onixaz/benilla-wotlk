@@ -76,6 +76,53 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
+    /// A flight's end frees a kit that does not double at once, before its loop has faded
+    /// (`0x4c63de`): a flight that starts then sounds, and no third until that one ends too.
+    #[test]
+    fn a_flight_sounds_over_the_fading_one_of_its_kit() {
+        const KIT: u32 = 700;
+        for advanced_id in [0, 1] {
+            let row = benilla_formats::SoundAdvancedRow {
+                id: 1,
+                duck: [1.0; 3],
+                ..Default::default()
+            };
+            let whoosh = benilla_formats::SoundKit {
+                advanced_id,
+                flags: benilla_formats::sound_kit_flags::NO_DUPLICATES,
+                ..kit(KIT, 50.0)
+            };
+            let mut rig = Rig::with([whoosh], [row]);
+            rig.world.init_resource::<Messages<MissileSound>>();
+            let flights = [(); 3].map(|()| rig.world.spawn(Transform::default()).id());
+            let start = |at: usize| MissileSound::Start {
+                entity: flights[at],
+                kit_sound: KIT,
+                // Apart, so no advanced one is beside another.
+                pos: Vec3::X * 10.0 * at as f32,
+            };
+            let stop = |at: usize| MissileSound::Stop {
+                entity: flights[at],
+            };
+            let mut route = |msgs: &[MissileSound], secs: f32| {
+                for msg in msgs {
+                    rig.world.write_message(msg.clone());
+                }
+                let ran = rig.world.run_system_once(route_missile_sounds);
+                ran.expect("the router");
+                rig.world.resource_mut::<Messages<MissileSound>>().clear();
+                rig.frame(secs);
+                rig.out().channels.len()
+            };
+            assert_eq!(route(&[start(0)], 0.1), 1);
+            assert_eq!(route(&[], 3.0), 1, "at its full level: {advanced_id}");
+            assert_eq!(route(&[start(1)], 0.1), 1, "refused: {advanced_id}");
+            assert_eq!(route(&[stop(0), start(1)], 0.05), 2, "{advanced_id}");
+            assert_eq!(route(&[], 0.2), 1, "the first has faded: {advanced_id}");
+            assert_eq!(route(&[start(2)], 0.1), 1, "refused: {advanced_id}");
+        }
+    }
+
     /// A flight's end fades its loop over 0.15 s, whatever the row's own fade, with the missile gone
     /// (`0x70354c`, `0x702239`).
     #[test]
