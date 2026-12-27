@@ -1489,7 +1489,12 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             speed,
         }],
         ServerPacket::SplineSpeedChange { guid, kind, speed } => {
-            vec![SessionEvent::SpeedChanged { guid, kind, speed }]
+            vec![SessionEvent::SpeedChanged {
+                guid,
+                kind,
+                speed,
+                from_spline: true,
+            }]
         }
         // `MSG_MOVE_SET_*_SPEED` is a speed and a fresh pose: emit both, for the same drain.
         // Another unit takes the pose, then the speed (`0x6edbe0` for the run speed).
@@ -1516,14 +1521,19 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 pitch,
                 time,
                 // The opcode's meaning is the speed, carried by its own event.
-                verb: crate::messages::RelayVerb::Value,
+                verb: crate::messages::RelayVerb::Value(Some(kind)),
                 fall_time,
                 jump,
                 transport,
                 flags2,
                 spline_elevation,
             },
-            SessionEvent::SpeedChanged { guid, kind, speed },
+            SessionEvent::SpeedChanged {
+                guid,
+                kind,
+                speed,
+                from_spline: false,
+            },
         ],
         // Another unit takes the pose, then the height (`0x6ee810`).
         ServerPacket::MoveCollisionHeight {
@@ -1547,7 +1557,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 flags,
                 pitch,
                 time,
-                verb: crate::messages::RelayVerb::Value,
+                verb: crate::messages::RelayVerb::Value(None),
                 fall_time,
                 jump,
                 transport,

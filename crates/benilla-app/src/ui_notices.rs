@@ -92,7 +92,9 @@ impl Plugin for NoticesPlugin {
                 Update,
                 // The world update's last call (`0x5488f0` at `0x4fabbc`), ahead of the render whose
                 // impact keys raise `UNIT_COMBAT` (`0x81c9c0` at `0x79ac08`).
-                world_state_ui_timers.in_set(crate::game_loop::WorldStep::StateTimers),
+                world_state_ui_timers
+                    .run_if(world_state_ui_timers_due)
+                    .in_set(crate::game_loop::WorldStep::StateTimers),
             );
     }
 }
@@ -567,6 +569,21 @@ fn on_session_end(
             )
         });
     }
+}
+
+/// Non-exclusive gate for [`world_state_ui_timers`]: skips the exclusive world borrow on frames
+/// where neither the 20 s time-request timer nor the 1 s timer-row event is due.
+fn world_state_ui_timers_due(
+    clock: Res<UiClock>,
+    status: Res<NetStatus>,
+    self_guid: Res<SelfGuid>,
+) -> bool {
+    if !status.connected || self_guid.0.is_none() {
+        return false;
+    }
+    let now = Instant::now();
+    clock.next_request.is_none_or(|at| now >= at)
+        || clock.next_timer_event.is_none_or(|at| now >= at)
 }
 
 /// The world-state UI's two timers in world (`0x5488f0`): `CMSG_WORLD_STATE_UI_TIMER_UPDATE` every

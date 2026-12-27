@@ -366,7 +366,7 @@ fn a_speed_or_height_relay_marks_its_pose_value_only() {
         events.as_slice(),
         [
             SessionEvent::UnitMove {
-                verb: RelayVerb::Value,
+                verb: RelayVerb::Value(Some(benilla_protocol::messages::SpeedKind::Run)),
                 ..
             },
             SessionEvent::SpeedChanged { speed: 14.0, .. }
@@ -381,7 +381,7 @@ fn a_speed_or_height_relay_marks_its_pose_value_only() {
         events.as_slice(),
         [
             SessionEvent::UnitMove {
-                verb: RelayVerb::Value,
+                verb: RelayVerb::Value(None),
                 guid: CREATURE,
                 ..
             },

@@ -68,9 +68,9 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, the direct
-    // colour and the unit vector toward the light. Only this shader declares this tail; the other
-    // shaders bind the same buffer by its prefix.
+    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, its w 1 on a
+    // body outdoors; the direct colour; and the unit vector toward the light. Only this shader
+    // declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 24576>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from

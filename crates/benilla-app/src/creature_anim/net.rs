@@ -200,6 +200,7 @@ fn on_text_emote(
     mut out: MessageWriter<EmoteMessage>,
     mut chat_log: ResMut<crate::ui_script::live::UiEvents>,
     social: Option<Res<crate::ui_social::SocialState>>,
+    mut play_seq: ResMut<PlaySeq>,
 ) {
     if let SessionEvent::TextEmote {
         guid,
@@ -215,6 +216,7 @@ fn on_text_emote(
             text_emote,
             file_index,
             target_name,
+            play_seq.next(),
             &index,
             &mut out,
             (!ignored).then_some(&mut *chat_log),
@@ -222,9 +224,14 @@ fn on_text_emote(
     }
 }
 
-fn on_emote(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut out: MessageWriter<EmoteMessage>) {
+fn on_emote(
+    In(ev): In<SessionEvent>,
+    index: Res<GuidIndex>,
+    mut play_seq: ResMut<PlaySeq>,
+    mut out: MessageWriter<EmoteMessage>,
+) {
     if let SessionEvent::Emote { guid, emote_id } = ev {
-        emote(guid, emote_id, &index, &mut out);
+        emote(guid, emote_id, play_seq.next(), &index, &mut out);
     }
 }
 
@@ -359,7 +366,7 @@ fn attack_start(
     self_guid: &SelfGuid,
     ui: &mut crate::ui_script::live::UiEvents,
 ) {
-    // The Ready idle rides this window: the client's gate is the auto-attack target being set.
+    // The victim's guid alone (`0x754ff0`): the Ready stage reads it at the next re-pick (`0x71e0e3`).
     debug!("net: attack start {attacker:#x} → {victim:#x}");
     // An unstreamed attacker does nothing (`0x75686c`).
     let Some(&e) = index.0.get(&attacker) else {
@@ -405,8 +412,8 @@ fn attack_stop(
     let Some(&e) = index.0.get(&attacker) else {
         return;
     };
-    // The swing-sent target clears (`0x75677c`); the combat mode stays, so a hunter's auto-ranged
-    // mode outlives its melee leave's echo (`0x756770` calls no teardown).
+    // The victim's guid clears (`0x75677c`), read at the next re-pick. The combat
+    // mode stays, so a hunter's auto-ranged outlives its leave's echo.
     commands.entity(e).remove::<(Engaged, super::AttackSent)>();
     // A pending swing flushes as text only, its feedback signalled here (`0x756770` -> `0x756180`);
     // death and stun arrive as this packet.
@@ -550,6 +557,7 @@ fn text_emote(
     text_emote: u32,
     file_index: i32,
     target_name: String,
+    seq: u64,
     index: &GuidIndex,
     out: &mut MessageWriter<EmoteMessage>,
     chat_log: Option<&mut crate::ui_script::live::UiEvents>,
@@ -567,6 +575,7 @@ fn text_emote(
             text_id: text_emote,
             file_index,
         },
+        seq,
     });
     if let Some(chat_log) = chat_log {
         chat_log.push_text_emote(guid, text_emote, target_name);
@@ -575,11 +584,18 @@ fn text_emote(
 
 /// `SMSG_EMOTE` (`0x6cfe70`): an `Emotes.dbc` id to play on a unit (NPC scripts, a `/`-emote's
 /// animation).
-fn emote(guid: u64, emote_id: u32, index: &GuidIndex, out: &mut MessageWriter<EmoteMessage>) {
+fn emote(
+    guid: u64,
+    emote_id: u32,
+    seq: u64,
+    index: &GuidIndex,
+    out: &mut MessageWriter<EmoteMessage>,
+) {
     out.write(EmoteMessage {
         guid,
         source: index.0.get(&guid).copied(),
         kind: EmoteKind::Anim(emote_id),
+        seq,
     });
 }
 
@@ -810,6 +826,7 @@ mod tests {
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<PendingImpacts>();
+        world.init_resource::<PlaySeq>();
         world.resource_mut::<SelfGuid>().0 = Some(ME);
         let me = world.spawn(Transform::default()).id();
         let mob = world.spawn(Transform::default()).id();
@@ -926,6 +943,7 @@ mod tests {
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<PendingImpacts>();
+        world.init_resource::<PlaySeq>();
         world.resource_mut::<SelfGuid>().0 = Some(ME);
         let me = world
             .spawn((Transform::default(), crate::net::Guid(ME)))

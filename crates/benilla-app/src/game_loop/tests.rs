@@ -373,7 +373,7 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::go_anim::arm_loaded_collision",
         "World/Objects",
     ),
-    ("benilla_app::go_anim::arm_loaded_go", "World/Objects"),
+    ("benilla_app::go_anim::drive_go_anim", "World/Objects"),
     ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
     ("benilla_app::go_anim::seed_go_state", "World/Objects"),
     // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
@@ -414,6 +414,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::clutter::", "World/World"),
     ("benilla_world::doodad_anim::", "World/World"),
     ("benilla_world::entity_shade::", "World/World"),
+    // The objects' light step (`0x7a1e90` at `0x4faa74`), on the classifier's target and the
+    // shade's intensity target.
+    ("benilla_world::interior::fold_node_light", "World/World"),
     ("benilla_world::ffx_glow::", "World/World"),
     // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
     ("benilla_world::liquid::", "World/World"),
@@ -1782,6 +1785,11 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::wmo_portal::interior::track_current_interior",
             "::wmo_portal::compute_wmo_pvs",
         ),
+        // The draw commits the words an object's step left on its node (`0x7a1e90`, `0x7c1730`).
+        (
+            "::entity_shade::update_ground_shade",
+            "::interior::fold_node_light",
+        ),
         // The objects' shade sample (`0x7a06a0` at `0x7a1e44`) runs in the world update, ahead
         // of the scene render's visibility authority.
         (
@@ -2456,11 +2464,10 @@ fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
 }
 
 /// The systems that write a `Visibility` between the model walk and the views' fill, each on
-/// entities no model batch is or hangs under: the hidden liquid surfaces, the particles'
-/// model instances and the pipeline warm-up's own meshes.
-const WALK_TO_FILL_SHOWS: [&str; 4] = [
+/// entities no model batch is or hangs under: the particles' model instances and the pipeline
+/// warm-up's own meshes.
+const WALK_TO_FILL_SHOWS: [&str; 3] = [
     "benilla_app::pipe_warm::run_warm_pass",
-    "benilla_world::liquid::surface::hide_liquid_surfaces",
     "benilla_world::particles::model::update_model_particles",
     "benilla_world::particles::sim::simulate_particles",
 ];

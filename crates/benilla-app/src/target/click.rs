@@ -212,7 +212,7 @@ fn plate_click_step(
         guid.0,
         store,
         engaged,
-        setter.head(self_guid),
+        setter.head(self_guid, store),
         attack,
         &mut signals,
     );
@@ -304,14 +304,15 @@ fn world_click_step(
             // click fires it, so a re-click steps the variation.
             greeting.write(crate::sound::NpcGreetingRequest { npc: entity });
             // The cursor's Attack classification is the reference's new-target validation.
+            let target_store = stores.get(entity).ok();
             scan::commit(
                 &mut selection,
                 &mut seam,
                 entity,
                 guid,
-                stores.get(entity).ok(),
+                target_store,
                 engaged,
-                setter.head(self_guid),
+                setter.head(self_guid, target_store),
                 press.attack(),
                 &mut signals,
             );
@@ -379,6 +380,12 @@ impl Feedback<'_, '_> {
     /// Show `line` at the display (`0x5216f0`) in the click's turn, once its commands apply.
     fn line(&mut self, line: crate::ui_action::UiError) {
         crate::ui_action::show_in_turn(&mut self.ui, "click", line);
+        self.fire_raised();
+    }
+
+    /// Our base takes the armed loot's kneel, in the click's turn.
+    fn loot_repicks(&mut self) {
+        crate::ui_action::signals::SignalSink::loot_repicks(&mut *self.ui);
         self.fire_raised();
     }
 
@@ -1070,8 +1077,9 @@ impl Dispatch<'_, '_> {
         }
         debug!("right-click corpse loot: {guid:#x}");
         let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
-        // Predicted, as for a unit corpse (`[player+0x1d28]` armed at the send).
+        // Armed and knelt at the send (`0x6dad49`, `0x6dad5d`).
         self.seam.loot_latch.0 = Some(guid);
+        self.feedback.loot_repicks();
     }
 
     /// `CMSG_LOOT` at a dead unit (`0x6dad90`): the loot test, the walk, the moving test, the send.
@@ -1098,9 +1106,9 @@ impl Dispatch<'_, '_> {
         }
         debug!("right-click loot: {guid:#x}");
         let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
-        // Predicted at the send, as the reference's sender arms `[player+0x1d28]` and kneels before
-        // any reply; the anim driver reads the latch.
+        // Armed and knelt at the send, before any reply (`0x6daf1a`, `0x6daf2e`).
         self.seam.loot_latch.0 = Some(guid);
+        self.feedback.loot_repicks();
     }
 
     /// The skin cast at a body; out of reach the walk, to 0.9 of the spell's range (`0x71b4ee`).
@@ -1532,7 +1540,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         );
     }
     let me = dispatch.me();
-    let head = dispatch.setter.head(me.map(|(_, g, _)| g));
+    let head = dispatch.setter.head(me.map(|(_, g, _)| g), target);
     // A mid-combat click on a vendor or corpse switches and stops, never swings; the sword, not the
     // fork, as the re-swing also needs the player's own legs. Deref'd only where it commits: a leg
     // that does not select leaves the change tick alone.
@@ -1719,7 +1727,7 @@ pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
 
 /// A targeting cursor up, past the setter's reload and charm returns (`0x524c62`, `0x524cbb`).
 fn setter_takes_step(setter: scan::SetterInputs) -> bool {
-    let head = setter.head(None);
+    let head = setter.head(None, None);
     head.targeting && !head.reloading && !head.charming
 }
 
@@ -2314,14 +2322,15 @@ fn arrival_step(
         return false;
     };
     let swinging = !engaged.is_empty();
+    let target_store = enemies.get(ask.entity).ok();
     let outcome = scan::commit(
         &mut selection,
         &mut seam,
         ask.entity,
         ask.guid,
-        enemies.get(ask.entity).ok(),
+        target_store,
         swinging,
-        setter.head(me.single().ok().map(|g| g.0)),
+        setter.head(me.single().ok().map(|g| g.0), target_store),
         true,
         &mut signals,
     );
@@ -4572,9 +4581,15 @@ mod tests {
                     .try_iter()
                     .any(|c| matches!(c, ClientCommand::Loot { .. }));
                 let latched = world.resource::<crate::ui_loot::LootLatch>().0.is_some();
+                // The arm kneels our base in the click's turn (`0x6dad5d`, `0x6daf2e`).
+                let told = world
+                    .query_filtered::<(), (With<SelfPlayer>, With<crate::creature_anim::RepickCue>)>()
+                    .iter(&world)
+                    .count()
+                    == 1;
                 assert_eq!(
-                    (looted, latched),
-                    (loots, loots),
+                    (looted, latched, told),
+                    (loots, loots, loots),
                     "flags {flags:#x}, corpse {on_corpse}"
                 );
             }

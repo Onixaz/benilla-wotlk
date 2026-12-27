@@ -12,11 +12,13 @@ use bevy::prelude::*;
 
 use benilla_assets::AssetSet;
 
+/// The move events that re-pick the base (`0x73ed10`).
+pub(crate) mod move_event;
 /// The pure selection logic: the tables, the gait, swing and ready picks, the rate math.
 pub(crate) mod select;
 pub(crate) use select::{
     ease_strafe_yaw, ease_swim_pitch, ease_swim_roll, move_flags, smoothed_swim_rotation,
-    strafe_body_offset, swim_body_rotation, FallStart, MovementState,
+    strafe_body_offset, swim_body_rotation, AirState, FallStart, MovementState,
 };
 pub(crate) use select::{walks, DEFAULT_WALK_SPEED};
 use select::{Mode, Special};
@@ -419,6 +421,8 @@ pub(crate) fn start_attack_local(
             last.clear_auto_ranged_reason();
         }
     });
+    // Its tail re-picks our base (`0x6e286d`).
+    commands.queue(move |world: &mut World| RepickBy::ENTER.stamp(world, entity));
 }
 
 /// The attack icon (`0x72c2b0`), the Attack pseudo-spell: in combat mode (`in_mode`, the melee test
@@ -506,6 +510,10 @@ pub(crate) struct AttackSeam<'w, 's> {
     /// The spell rows and our channel the enter's cast test reads (`0x8038f0`).
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     own: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    /// `TargetLastEnemy`'s memory (`[0xbd07c0]`), stamped inside the setter (`0x524de5`).
+    pub(crate) last_enemy: Option<ResMut<'w, crate::target::LastEnemy>>,
+    /// `TargetLastFriend`'s memory (`[0xbd07c8]`), stamped inside the setter (`0x524e03`).
+    pub(crate) last_friend: Option<ResMut<'w, crate::target::LastFriend>>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -735,6 +743,118 @@ impl PlaySeq {
     }
 }
 
+/// The [`PlaySeq`] stamps of the unit's last re-picks of the base (`0x73ac30`) by what called them,
+/// 0 for none, which order each among the frame's kit plays.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RepickCue {
+    /// The stand state's write, whose handler picks only on a change (`0x73f0d1`).
+    pub(crate) stand: u64,
+    /// A handler that picks whatever the state is now.
+    pub(crate) always: u64,
+    /// Our melee enter, whose flag `0x40` spares a running swing (`0x6e286d`, `0x71e0ff`).
+    pub(crate) enter: u64,
+}
+
+/// What of a unit's change re-picks its base.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RepickBy {
+    pub(crate) stand: bool,
+    pub(crate) always: bool,
+    pub(crate) enter: bool,
+}
+
+impl RepickBy {
+    pub(crate) const STAND: Self = Self {
+        stand: true,
+        always: false,
+        enter: false,
+    };
+    pub(crate) const ENTER: Self = Self {
+        stand: false,
+        always: false,
+        enter: true,
+    };
+    pub(crate) const ALWAYS: Self = Self {
+        stand: false,
+        always: true,
+        enter: false,
+    };
+
+    pub(crate) fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// Stamps the unit's re-picks as the next play of the order.
+    pub(crate) fn stamp(self, world: &mut World, entity: Entity) {
+        if !self.any() || world.get_entity(entity).is_err() {
+            return;
+        }
+        let seq = world.get_resource_or_init::<PlaySeq>().next();
+        self.stamp_at(world, entity, seq);
+    }
+
+    /// Stamps them with `seq`, unless a later one stands.
+    pub(crate) fn stamp_at(self, world: &mut World, entity: Entity, seq: u64) {
+        let Ok(mut e) = world.get_entity_mut(entity) else {
+            return;
+        };
+        let mut cue = e.get::<RepickCue>().copied().unwrap_or_default();
+        for (hit, at) in [
+            (self.stand, &mut cue.stand),
+            (self.always, &mut cue.always),
+            (self.enter, &mut cue.enter),
+        ] {
+            if hit {
+                *at = seq.max(*at);
+            }
+        }
+        e.insert(cue);
+    }
+}
+
+/// Our own base re-picked by a handler or call at its step: our loot's plays and clears (`0x6dad5d`,
+/// `0x6daf2e`, `0x6d654b`, `0x6cede1`).
+pub(crate) fn repick_ours(world: &mut World) {
+    let me = world
+        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next();
+    if let Some(me) = me {
+        RepickBy::ALWAYS.stamp(world, me);
+    }
+}
+
+/// What of a unit's moved descriptor field re-picks its base: the stand state (`0x73f060`), the
+/// creep flag (`0x73c856`), the state emote (`0x73f4d9`), the loot flag (`0x73c391`) but on our own
+/// player (`0x73c35d`), the channel's end (`0x73ecdc`), the mount (`0x73d8f3`, `0x73d9fd`), the
+/// health back above 0 (`0x73d56a`) and the dead flag's clear (`0x73c64b`, its word is #2061).
+pub(crate) fn field_repicks(e: &crate::net::FieldChanged, own: bool) -> RepickBy {
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
+        FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID, FIELD_UNIT_NPC_EMOTESTATE, UNIT_DYNFLAG_DEAD,
+    };
+    if !e.is_unit() {
+        return RepickBy::default();
+    }
+    let moved = e.old ^ e.new;
+    let always = match e.index {
+        FIELD_UNIT_BYTES_1 => moved & 0x0002_0000 != 0,
+        FIELD_UNIT_FLAGS => !own && moved & select::UNIT_FLAG_LOOTING != 0,
+        FIELD_UNIT_NPC_EMOTESTATE | FIELD_UNIT_MOUNTDISPLAYID => moved != 0,
+        // A channel set runs its kit instead (`0x73ecf4`).
+        FIELD_UNIT_CHANNEL_SPELL => moved != 0 && e.new == 0,
+        // The value is signed (`0x73f401`-`0x73f434`).
+        FIELD_UNIT_HEALTH => (e.old as i32) <= 0 && (e.new as i32) > 0,
+        FIELD_UNIT_DYNAMIC_FLAGS => moved & e.old & UNIT_DYNFLAG_DEAD != 0,
+        _ => false,
+    };
+    RepickBy {
+        stand: e.index == FIELD_UNIT_BYTES_1 && moved & 0xff != 0,
+        always,
+        enter: false,
+    }
+}
+
 /// A cast lifecycle edge on a streamed unit, off the wire.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct CastEvent {
@@ -756,6 +876,9 @@ pub(crate) enum CastEventKind {
     /// A cast sent with visuals took the free cast state: its precast starts at the press, ahead
     /// of the server's start (`0x80b573`).
     Sent,
+    /// A start took the cast state of another cast, which it cleared first (`0x805392`, `0x80545c`);
+    /// its [`Self::Start`] follows.
+    Replaced,
     /// `SMSG_SPELL_GO`: reaps the precast, plays the cast kit; `ends_cast` when it ended the
     /// unit's cast state (`0x7fed81`).
     Go { ends_cast: bool },
@@ -793,10 +916,11 @@ pub(crate) enum CastEventKind {
     },
 }
 
-/// The anim held while a cast is in flight (`SpellVisualKit` field 2): full-body when standing
-/// (`[unit+0xb4]`), a looping masked overlay when moving; reaped by `spell_id`.
+/// The kit anims a cast or a channel offers the base's pick (`0x724330`), an instant's too (bit
+/// `0x400`, `0x7fa3b4`); its start plays apart ([`PrecastAnim`]). Reaped by `spell_id`.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct CastHold {
+    /// The kit's anim, 0 for none to offer (`0x722597`).
     pub(crate) anim_id: u16,
     pub(crate) spell_id: u32,
     /// A ranged wind-up (`Attributes & 0x2`): the reference brackets it with ranged snaps, so the
@@ -877,6 +1001,12 @@ impl AnimPlayFlags {
     /// Not a play flag: a cast kit's play (kit player type 0, `0x7453f2`), whose anim the unit
     /// latches after it (`0x73b38e`).
     pub(crate) const LATCHES: u8 = 0x10;
+    /// Not a play flag: a passenger's enter or exit anim on its vehicle, played past the base play
+    /// (`0x756fd7`).
+    pub(crate) const SEAT: u8 = 0x40;
+    /// Not a play flag: a play of the kit player, which ends the precast start's turn (`0x73b406`) and
+    /// lays a wound id as a flinch (`0x73b367`).
+    pub(crate) const KIT: u8 = 0x1;
     /// Not a play flag: kit flag `0x40`, which the hold's pick reads at the base anim's end
     /// (`0x7243d4`).
     pub(crate) const HOLD_REPICK: u8 = 0x80;
@@ -923,6 +1053,16 @@ impl AnimPlayFlags {
         self.0 & Self::KEEP_WEAPONS != 0
     }
 
+    /// The play is a seat's.
+    pub(crate) fn seat(self) -> bool {
+        self.0 & Self::SEAT != 0
+    }
+
+    /// The play is the kit player's.
+    pub(crate) fn kit(self) -> bool {
+        self.0 & Self::KIT != 0
+    }
+
     /// The play latches its anim as the unit's special idle.
     pub(crate) fn latches(self) -> bool {
         self.0 & Self::LATCHES != 0
@@ -948,13 +1088,26 @@ pub(crate) struct BaseAnimRecompute {
     pub(crate) play: AnimPlayFlags,
 }
 
-/// A cast's end re-picks the caster's base when its precast kit names a start or an anim
-/// (`0x7fec7a`), so the cast kit's anim after it arms from time 0 even when it is the one playing.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct BaseRearm {
+/// A cast start's own anim play (`0x73b140`): the precast kit's start anim whatever the cast time
+/// (`0x73b202`), else its anim under a cast time (`0x73b356`, `0x73b389`).
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PrecastAnim {
     pub(crate) entity: Entity,
-    /// `PlaySeq` stamp, the cast edge's: the cast kit's anim carries the same and comes after.
+    pub(crate) anim_id: u16,
+    /// `PlaySeq` stamp, the cast edge's.
     pub(crate) seq: u64,
+    pub(crate) play: AnimPlayFlags,
+    pub(crate) kind: PrecastKind,
+}
+
+/// Which of a precast kit's two anims a [`PrecastAnim`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PrecastKind {
+    /// The start anim, one pass.
+    Start,
+    /// The anim, held while the cast runs; the spell's cast kit's anim, when the unit plays it, keeps
+    /// it off (`0x73b220`-`0x73b263`).
+    Hold { cast_kit: Option<u16> },
 }
 
 /// A live kit effect's `AnimID` and the play flags its own kit flags give (`0x73e79d`).
@@ -1015,24 +1168,103 @@ pub(crate) struct AnimKitEffect {
 /// links a new effect at the head and `0x71e400` walks from the head.
 #[derive(Component, Default, Clone, Debug)]
 #[component(storage = "SparseSet")]
-pub(crate) struct AnimKitEffects(pub(crate) Vec<AnimKitEffect>);
+pub(crate) struct AnimKitEffects(pub(crate) Vec<AnimKitEffect>, KitPicks);
+
+/// Where a kit's play re-picks the unit's base (`0x73b34b`) about the add of its effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KitRepick {
+    /// Nowhere: the torso has the kit's anim already (`0x73b328`), or it is no state kit's.
+    #[default]
+    None,
+    /// Behind the add (`0x73b30d`).
+    After,
+    /// Ahead of it, over the anim of the spell's cast kit (`0x73b2bc`, `0x73b3fa`).
+    Before,
+}
+
+/// What of an effect list's changes re-picks the unit's base.
+#[derive(Default, Clone, Copy, Debug)]
+struct KitPicks {
+    /// The override the last re-pick of a kit's play (`0x73b34b`) or a spell's clear (`0x73c20b`) read.
+    asked: Option<AnimKitEffect>,
+    /// This frame's last such re-pick came ahead of its effect's add (`0x73b3fa`).
+    behind: bool,
+    /// The spell's clears so far that dropped an effect with an anim and `0x1000` (`0x73c1e1`,
+    /// `0x73c1e7`).
+    spell_clears: u64,
+}
 
 impl AnimKitEffects {
+    /// A unit's list as its kit plays left it.
+    #[cfg(test)]
+    pub(crate) fn of(effects: Vec<AnimKitEffect>) -> Self {
+        let mut list = Self(effects, KitPicks::default());
+        list.1.asked = list.override_anim();
+        list
+    }
+
     /// Link a new effect at the head of the list (`0x6f76c0`, `0x6f7fd0`), newest first.
-    pub(crate) fn add(&mut self, effect: AnimKitEffect) {
+    pub(crate) fn add(&mut self, effect: AnimKitEffect, repick: KitRepick) {
+        if repick == KitRepick::Before {
+            self.1.asked = self.override_anim();
+            self.1.behind = true;
+        }
         self.0.insert(0, effect);
+        if repick == KitRepick::After {
+            self.1.asked = self.override_anim();
+            self.1.behind = false;
+        }
+    }
+
+    /// The override as the last change that re-picks left it.
+    pub(crate) fn asked(&self) -> Option<AnimKitEffect> {
+        self.1.asked
+    }
+
+    /// The override this frame's picks read: ahead of an effect added behind its re-pick (`0x73b3fa`).
+    pub(crate) fn picked(&self) -> Option<AnimKitEffect> {
+        if self.1.behind {
+            self.1.asked
+        } else {
+            self.override_anim()
+        }
+    }
+
+    /// The last frame's picks are over: the next ones read every effect.
+    pub(crate) fn settle(&mut self) {
+        self.1.behind = false;
+    }
+
+    /// Whether [`Self::settle`] has something to do.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.1.behind
+    }
+
+    /// The spell's clears so far that re-pick the base (`0x73c20b`).
+    pub(crate) fn spell_clears(&self) -> u64 {
+        self.1.spell_clears
     }
 
     /// The spell-keyed clear (`0x743b40`, force 1): `0x743b60` compares the spell id and
     /// `0x743b7a` spares each effect whose flags carry `0x20`.
+    /// One that drops an effect with an anim and `0x1000` re-picks the base (`0x743b8b`, `0x73c20b`).
     pub(crate) fn clear_spell(&mut self, spell_id: u32) {
-        self.0
-            .retain(|e| e.spell_id != spell_id || e.flags & anim_kit_flag::ONCE != 0);
+        let mut re_picks = false;
+        self.0.retain(|e| {
+            let keeps = e.spell_id != spell_id || e.flags & anim_kit_flag::ONCE != 0;
+            re_picks |=
+                !keeps && e.anim.anim_id > 0 && e.flags & anim_kit_flag::STATE_OVERRIDE != 0;
+            keeps
+        });
+        if re_picks {
+            self.1.asked = self.override_anim();
+            self.1.spell_clears += 1;
+        }
     }
 
-    /// The kit-keyed clear (`0x744bd0`): drops each effect of `kit_id` (`0x744ca0`), optionally
-    /// only those of `spell_id` (`0x744cb3`-`0x744cbf`, when `Some`) and of the fade stamp `fade`
-    /// (`0x744cc1`-`0x744cce`, when `Some`).
+    /// The kit-keyed clear (`0x744bd0`), which re-picks nothing (`0x6f87da`): drops each effect of
+    /// `kit_id` (`0x744ca0`), optionally only those of `spell_id` (`0x744cb3`-`0x744cbf`, when `Some`)
+    /// and of the fade stamp `fade` (`0x744cc1`-`0x744cce`, when `Some`).
     pub(crate) fn clear_kit(&mut self, kit_id: u32, spell_id: Option<u32>, fade: Option<u32>) {
         self.0.retain(|e| {
             e.kit_id != kit_id
@@ -1041,7 +1273,8 @@ impl AnimKitEffects {
         });
     }
 
-    /// The effect-list clear (`0x744ac0`): drops each effect unless `keep` spares its spell.
+    /// The effect-list clear (`0x744ac0`), which re-picks nothing (`0x6f87da`): drops each effect
+    /// unless `keep` spares its spell.
     pub(crate) fn clear_list(&mut self, keep: impl Fn(u32) -> bool) {
         self.0.retain(|e| keep(e.spell_id));
     }
@@ -1066,6 +1299,7 @@ impl AnimKitEffects {
 pub(crate) struct AnimKitEffectAdd {
     pub(crate) entity: Entity,
     pub(crate) effect: AnimKitEffect,
+    pub(crate) repick: KitRepick,
 }
 
 /// What a display swap carries to the rebuilt driver (`0x73e410`): a dying anim under half played
@@ -1141,12 +1375,15 @@ fn flourish_to_anim(
     }
 }
 
-/// A spell-side wound flinch, the reference's wound play from the kit player, the instant-hit loop
-/// (harmful only) and the missile impact: CombatWound (9) or StandWound (8) by engagement, in the
-/// secondary-blend slot.
+/// A spell hit's wound flinch, severity 0: CombatWound (9) or StandWound (8) by engagement, in the
+/// secondary-blend slot. A kit's own wound id comes as its [`EmoteAnim`] or [`PrecastAnim`].
 #[derive(Message, Clone, Copy)]
 pub(crate) struct WoundAnim {
     pub(crate) entity: Entity,
+    /// `PlaySeq` stamp, the hit's.
+    pub(crate) seq: u64,
+    /// Laid behind the hit's kit, an instant's (`0x73b41d`), not ahead of it, a missile's (`0x702de9`).
+    pub(crate) after_kit: bool,
 }
 
 /// One `SMSG_SPELL_GO`'s target lists: impacts inline for `Spell.dbc` Speed 0, else missiles.
@@ -1295,6 +1532,20 @@ pub(crate) use spell_visual::{
     SpellVisuals, UnitEffectClear, UnitKitLanes,
 };
 
+/// The death play `e` runs as it stands (`0x73af80`), off its live movement ([`select::death_play`]).
+pub(crate) fn death_play_of(world: &World, e: Entity) -> u16 {
+    let path = world.get(e).and_then(crate::net::path_gait);
+    let view = select::unify(
+        world.get(e),
+        world.get(e),
+        world.get(e),
+        path,
+        world.get::<crate::net::CreatureSwimming>(e).is_some(),
+        world.get(e),
+    );
+    select::death_play(view.flags, world.get::<SplineDrowns>(e).is_some())
+}
+
 /// The unit's own variation stream ([`benilla_assets::AnimRng::stream`]), cut on its first frame
 /// from the session seed and the entity, so the driver's rolls do not depend on the unit order.
 #[derive(Component, Default)]
@@ -1321,16 +1572,18 @@ pub(crate) struct AnimDriver {
     mode: Mode,
     /// The targeted gait id, to cross-fade only on a change; `None` forces a fresh pick.
     gait: Option<u16>,
-    /// The movement flags the base was last armed for: the reference has no per-one-shot latch,
-    /// so a root landing with a cast one-shot (Ice Block) still lets the base overwrite bone 0.
-    gait_flags: move_flags::MoveFlags,
     /// The clear's re-pick runs while the reference's interact-NPC global still names the NPC, so
     /// it picks Stand; the global is zeroed after. The state returns at the next re-pick: the Stand
-    /// window's end, a movement-flag edge, or leaving Gait.
+    /// window's end, a move event, or leaving Gait.
     interact_hold: bool,
-    /// The reference's `[unit+0xa38] & 0xc0000`: while Knockdown, LiftOff or Land holds it, base
-    /// requests are refused, so a stun's knockdown survives the root's Stand recompute.
-    base_lock: driver::play::BaseAnimLock,
+    /// The word `[unit+0xa38]`'s lock and hold bits and the kit latch `[unit+0xfa4]`: a base play is
+    /// refused while a lock holds (`0x73869b`), so a stun's knockdown survives the root's Stand.
+    arm: driver::play::BaseArm,
+    /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
+    /// (`0x73ac30`); between events the pick holds. The [`RepickCue`] and the interact cue force one.
+    pick_key: Option<driver::mode::PickKey>,
+    /// The move events seen on the unit (`0x73ed10`), each a re-pick.
+    moves: move_event::MovesSeen,
     /// The committed sheath state `[unit+0xb5c]`: seeded from the descriptor, set by the setter.
     sheath_cur: Option<u8>,
     /// The state before it `[unit+0xb58]`, which a body clip's end restores after a queued emote.
@@ -1344,10 +1597,6 @@ pub(crate) struct AnimDriver {
     /// The state the manual toggle left, committed in its call, whose draw/stow the next display
     /// update plays (the setter's animate, `0x736b60`).
     sheath_animate_from: Option<u8>,
-    /// Whether any animation started this frame, for the weapon-trail latch: the reference reads
-    /// `unit+0xd1c` in the animation play call, its single entry point, locomotion included, so
-    /// starting to run starts Charge's trail.
-    started_anim: bool,
     /// A masked upper-body one-shot on the SpineLow overlay while the base drives the legs; a
     /// full-body one lives in `Mode::Swing` until locomotion transplants it here.
     overlay: Option<Overlay>,
@@ -1360,9 +1609,17 @@ pub(crate) struct AnimDriver {
     wound: Option<Wound>,
     /// What a wound a model's key raises later in the frame plays from; `None` while dead.
     flinch: Option<driver::wound::Flinch>,
-    /// What started last frame's fall, whose change marks a landing or a new jump inside the
-    /// frame.
+    /// What started last frame's fall, whose change to a jump is the jump event (`0x73ed7b`).
     fall: Option<select::FallStart>,
+    /// Bit `0x1000000` of `[unit+0xa38]`: the fall a seat exit started lands loud (`0x74b9f9`).
+    fall_loud: bool,
+    /// The fall stage's own Fall 40 (`0x724266`) is on the base, whatever Special the arc has.
+    fall_picked: bool,
+    /// Last frame's airborne Special, mounted or not, whose change is a direct play (`0x73ed7f`,
+    /// `0x73edab`).
+    last_arc: Option<Special>,
+    /// The move a halt's re-pick found still set ([`move_event::Found::walk`]), until that pick.
+    halted_walk: Option<(select::move_flags::MoveFlags, f32)>,
     /// The reference's `unit+0xb88`: a combat clip requested over another doubles the playing
     /// clip's rate and parks here until no one-shot is live; any normal arm clears it.
     deferred: Option<u16>,
@@ -1388,12 +1645,13 @@ pub(crate) struct AnimDriver {
     /// The main node, the base id requested for it and the direction mode its fallback gave it
     /// (`0x826350`), so the per-frame rate write re-resolves only on a change.
     base_dir: Option<(bevy::animation::graph::AnimationNodeIndex, u16, u16)>,
-    /// The special idle (`[unit+0xfa4]`): a type-0 kit's anim, latched after its play
-    /// (`0x73b38e`) until neither the key bone nor bone 0 plays it (`0x73bc81`). A model rebuild
-    /// drops it with the driver, as the display reset does (`0x73e702`).
-    special_idle: Option<u16>,
     /// The [`CastHold::seq`] whose start anim has played out, the cleared start latch.
     start_spent: Option<u64>,
+    /// The [`CastHold::seq`] whose start latch a later kit play cleared (`0x73b406`): its start plays on
+    /// where it runs and no pick offers it.
+    start_over: Option<u64>,
+    /// The [`CastHold::seq`] of the last pass, behind which any play of this pass comes.
+    hold_seen: Option<u64>,
     /// The seat anims last offered, whose change clears the start flags below (`0x7489c0`).
     seat: Option<crate::vehicle::SeatPose>,
     /// The stand state the last pick ran from (`[unit+0x9f8]`, stored at `0x73acf1`): the submerge
@@ -1402,19 +1660,78 @@ pub(crate) struct AnimDriver {
     /// The first observation is the create baseline, not a field-update edge (`0x73f460` fires
     /// nothing on a create block).
     anim_stand_seen: bool,
-    /// The seat's base start has played out (the passenger's flag `0x2`, `0x7484e0`).
+    /// The seat's base start has ended or been cut (the passenger's flag `0x2`, `0x7484e0`).
     seat_lower_spent: bool,
-    /// The seat's torso start has played out (flag `0x4`).
+    /// The seat's upper start has ended or been cut (flag `0x4`, `0x748535`).
     seat_upper_spent: bool,
+    /// The base re-pick of this pass, `None` with none.
+    repicked: Option<Repick>,
+    /// The base's anim ended and its re-pick is yet to come: the enable bit `0x20` is clear for that
+    /// one (`0x73bee8`).
+    base_ended: bool,
+    /// The [`RepickCue`] last seen.
+    repick_cue: RepickCue,
+    /// The spell's clears last seen of the effects ([`AnimKitEffects::spell_clears`]).
+    kit_clears: u64,
+    /// The base's anim when an anim-kit effect put it there (`0x738db0`), whose going leaves it playing.
+    kit_on_base: Option<u16>,
+    /// Read dead by a dying kit's effect alone on the last pass (`0x71f591`).
+    kit_lies: bool,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
     dead: bool,
-    /// A witnessed death's plays, which a finished clip or a landing moves on.
+    /// Whether a pass has run on this model.
+    passed: bool,
+    /// On a dead unit, whether its death play (`0x73af80`) is still to come.
+    death_owed: Option<bool>,
+    /// Killed seated without its death play (`0x729299`), which its seat's exit owes (`0x748cf2`).
+    dead_in_seat: bool,
+    /// Dead by the feign flag or stand state 7 on the last pass, whose plays ask for no seat.
+    lies_down: bool,
+    /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
+    load_anim: Option<u16>,
+    /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
+    rides: crate::vehicle::VehicleSeatLoop,
+    /// A death's plays, which a finished clip or a landing moves on.
     death: Option<DeathRun>,
 }
 
-/// What a witnessed death's next play reads.
+/// A base re-pick (`0x73ac30`).
+#[derive(Clone, Copy)]
+struct Repick {
+    /// The stand state before it.
+    prev: u8,
+    /// Whether an event asked for it, not the base's own end alone.
+    event: bool,
+}
+
+/// The last anim asked of a unit while its model loaded (`[unit+0xb8c]`, `0x738637`), for the base
+/// pick of the model's first pass, and the [`crate::net::MoveEventCue::stamp`] it was asked at.
+#[derive(Component, Clone, Copy, Debug)]
+struct LoadAnim(u16, u64);
+
+/// The [`crate::net::MoveEventCue::stamp`] a unit's model was asked for at, 0 for the one it came
+/// with: a loud landing after it is kept for the model's load (`0x7395a6`), one before it is not played.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct ModelAsked(u64);
+
+impl ModelAsked {
+    pub(crate) fn now() -> Self {
+        Self(crate::net::MoveEventCue::stamp())
+    }
+}
+
+/// The last seat anim asked of a vehicle while its model loaded, which the model queues
+/// (`0x832ae4`) and never `[unit+0xb8c]`: played by its first pass.
+#[derive(Component, Clone, Debug, Default)]
+pub(crate) struct LoadSeat {
+    anim: u16,
+    /// The ride loops already seated, which it plays over.
+    rides: crate::vehicle::VehicleSeatLoop,
+}
+
+/// What a death's next play reads.
 #[derive(Clone, Copy)]
 struct DeathRun {
     /// `[unit+0xa38] & 0x4000000`: the fall loop follows, and a landing plays the impact.
@@ -1438,23 +1755,29 @@ impl AnimDriver {
         let Some(clip) = self.torso_clip(tr, anims) else {
             return SwapReplay::default();
         };
-        let progress = player.animation(clip.node).map_or(1.0, |a| {
+        let node = self.overlay.map_or(clip.node, |ov| ov.node);
+        let progress = player.animation(node).map_or(1.0, |a| {
             if clip.duration > 0.0 {
                 a.seek_time().rem_euclid(clip.duration) / clip.duration
             } else {
                 1.0
             }
         });
+        // The model answers with the id asked for, not the clip it fell back to (`0x826862`).
+        let asked = match self.overlay {
+            Some(_) => self.arm.asked_key(),
+            None => self.arm.asked_base(),
+        }
+        .unwrap_or(clip.anim_id);
         // The requested id decides (`0x73e44c`): a corpse past its dying clip asks for a lying
         // pose, whatever clip holds it.
         let lying = self
             .gait
             .is_some_and(|g| select::is_dead_or_dying(g, catalog) && !select::is_dying(g, catalog));
-        let restart =
-            self.dead && !lying && select::is_dying(clip.anim_id, catalog) && progress < 0.5;
+        let restart = self.dead && !lying && select::is_dying(asked, catalog) && progress < 0.5;
         SwapReplay {
-            restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
-            torso: Some(clip.anim_id),
+            restart: restart.then(|| select::behavior_of(asked, catalog)),
+            torso: Some(asked),
         }
     }
 
@@ -1468,7 +1791,10 @@ impl AnimDriver {
             .overlay
             .map(|o| o.node)
             .or_else(|| tr.get_main_animation())?;
-        anims.clips.iter().find(|c| c.node == node)
+        anims
+            .clips
+            .iter()
+            .find(|c| c.node == node || c.upper_node == Some(node))
     }
 
     /// The unit's current torso anim id (`0x717260`); `None` with no clip on either.
@@ -1477,7 +1803,12 @@ impl AnimDriver {
         tr: &bevy::animation::transition::AnimationTransitions,
         anims: &ModelAnimations,
     ) -> Option<u16> {
-        self.torso_clip(tr, anims).map(|c| c.anim_id)
+        // By the id asked for, not its fallback (`0x826862`).
+        let asked = match self.overlay {
+            Some(ov) => Some(ov.id),
+            None => self.arm.asked_base(),
+        };
+        asked.or_else(|| Some(self.torso_clip(tr, anims)?.anim_id))
     }
 
     /// The requested `(base, masked overlay)` ids, for the inspector.
@@ -1486,7 +1817,6 @@ impl AnimDriver {
             Mode::Gait => self.gait,
             Mode::Entering(s) => Some(s.enter()),
             Mode::Looping(s) => Some(s.loop_id()),
-            Mode::Exiting(_, id) => Some(id),
             Mode::Land { id, .. } => Some(id),
             Mode::Swing { id, .. } => Some(id),
         };
@@ -1507,7 +1837,7 @@ impl AnimDriver {
     /// The latched special idle, which holds a caster's missiles (`0x73442f`) and refuses a
     /// trajectory press of the same kit anim (`0x809f80`).
     pub(crate) fn special_idle(&self) -> Option<u16> {
-        self.special_idle
+        self.arm.latch()
     }
 
     /// A driver whose key bone plays `id` on `node`, for a reader's test.
@@ -1518,6 +1848,10 @@ impl AnimDriver {
                 node,
                 id,
                 looping: false,
+                passes: 1,
+                picked: false,
+                kit: false,
+                lifted: false,
             }),
             ..Self::default()
         }
@@ -1526,10 +1860,9 @@ impl AnimDriver {
     /// A driver with `anim` latched, for a reader's test.
     #[cfg(test)]
     pub(crate) fn latched(anim: u16) -> Self {
-        Self {
-            special_idle: Some(anim),
-            ..Self::default()
-        }
+        let mut drv = Self::default();
+        drv.arm.set_latch(anim);
+        drv
     }
 }
 
@@ -1540,6 +1873,14 @@ struct Overlay {
     node: bevy::animation::graph::AnimationNodeIndex,
     id: u16,
     looping: bool,
+    /// The passes a looping play runs to its end, as rolled.
+    passes: u32,
+    /// The chooser's own pick over a seat's lower anim, which any other pick replaces.
+    picked: bool,
+    /// The anim-kit effect's anim, laid over a live torso's (`0x71e528`) or at one's end (`0x737ead`).
+    kit: bool,
+    /// Lifted off the base for a pick that is still to come, which found the torso free (`0x71e52c`).
+    lifted: bool,
 }
 
 /// A key-bone cross-fade: `out` holds the outgoing pose, `None` over the base; `left`/`total` span
@@ -1567,21 +1908,26 @@ impl Default for AnimDriver {
         Self {
             mode: Mode::Gait,
             gait: None,
-            gait_flags: move_flags::MoveFlags::empty(),
             interact_hold: false,
-            base_lock: driver::play::BaseAnimLock::default(),
+            arm: driver::play::BaseArm::default(),
+            pick_key: None,
+            kit_on_base: None,
+            moves: Default::default(),
             sheath_cur: None,
             sheath_prev: 0,
             sheath_restore: false,
             sheath_byte: None,
             sheath_swap: None,
             sheath_animate_from: None,
-            started_anim: false,
             overlay: None,
             overlay_fade: None,
             wound: None,
             flinch: None,
             fall: None,
+            fall_loud: false,
+            fall_picked: false,
+            last_arc: None,
+            halted_walk: None,
             deferred: None,
             loop_window: None,
             gait_rate: 1.0,
@@ -1590,15 +1936,27 @@ impl Default for AnimDriver {
             frozen: None,
             rate_clip: None,
             base_dir: None,
-            special_idle: None,
             start_spent: None,
+            start_over: None,
+            hold_seen: None,
             seat: None,
             anim_stand_state: 0,
             anim_stand_seen: false,
             seat_lower_spent: false,
             seat_upper_spent: false,
+            repicked: None,
+            base_ended: false,
+            repick_cue: RepickCue::default(),
+            kit_clears: 0,
+            kit_lies: false,
             seat_end: None,
             dead: false,
+            passed: false,
+            death_owed: None,
+            dead_in_seat: false,
+            lies_down: false,
+            load_anim: None,
+            rides: Default::default(),
             death: None,
         }
     }
@@ -1620,7 +1978,6 @@ impl AnimDriver {
             Mode::Gait => self.gait,
             Mode::Entering(sp) => Some(sp.enter()),
             Mode::Looping(sp) => Some(sp.loop_id()),
-            Mode::Exiting(_, exit) => Some(exit),
             Mode::Land { id, .. } => Some(id),
             Mode::Swing { id, .. } => Some(id),
         }
@@ -1660,15 +2017,13 @@ impl AnimDriver {
         self.sheath_prev = self.sheath_cur.unwrap_or(self.sheath_prev);
     }
 
-    /// Whether this unit started an animation this frame.
-    pub(crate) fn started_anim(&self) -> bool {
-        self.started_anim
-    }
-
-    /// Stands in for the driver's write in a consumer's test.
+    /// Stands in for the driver's sheath state in a consumer's test.
     #[cfg(test)]
-    pub(crate) fn set_started_anim(&mut self, played: bool) {
-        self.started_anim = played;
+    pub(crate) fn sheathed_as(state: u8) -> Self {
+        Self {
+            sheath_cur: Some(state),
+            ..Self::default()
+        }
     }
 
     /// A draw/stow ceremony is in flight, or set by a toggle and not yet played: the toggle's
@@ -1760,7 +2115,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<EmoteAnim>()
             .add_message::<QueueNpcEmotes>()
             .add_message::<BaseAnimRecompute>()
-            .add_message::<BaseRearm>()
+            .add_message::<PrecastAnim>()
             .add_message::<MountFlourish>()
             .add_message::<WoundAnim>()
             .add_message::<KeyWound>()
@@ -1836,7 +2191,7 @@ impl Plugin for CreatureAnimPlugin {
                     // The move's tier and its ToFly/ToGround one-shot, before the driver reads them.
                     (spline_tier::apply_spline_tiers, flourish_to_anim).chain(),
                     drive_animations,
-                    // Right after the driver, which rewrites `AnimDriver::started_anim` each pass.
+                    // Behind the driver, whose plays set the sheath state it tests (`0x715ba3`).
                     crate::weapon_trail::fire_weapon_trails,
                     drive_hand_grip,
                 )

@@ -18,7 +18,8 @@ mod spline;
 mod tests;
 
 pub(crate) use body::{
-    created_path, monster_move as body_monster_move, path_gait, PathGait, UnitBody,
+    created_path, gravity_state_changed, monster_move as body_monster_move, path_gait, PathGait,
+    UnitBody,
 };
 pub(super) use body::{mark_spline_drowns, move_spline_units};
 pub(crate) use facing::DisplayFacing;
@@ -42,7 +43,7 @@ pub(super) use spline::{
 };
 // Named by `NetEntity`'s `require`, which a streamed entity is born with.
 pub(super) use spline::SwimStamp;
-pub(crate) use spline::{CreatureSwimming, Spline, SplineStopped};
+pub(crate) use spline::{CreatureSwimming, MonsterMoveCue, MoveEventCue, Spline, SplineStopped};
 
 /// The Bevy rotation of a wire yaw (radians about WoW +Z): a Bevy +Y yaw with no 180° offset,
 /// unlike doodad and WMO placement.

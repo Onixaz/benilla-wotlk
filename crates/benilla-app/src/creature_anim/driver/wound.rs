@@ -13,11 +13,23 @@ use crate::aura_visual::AuraNodes;
 /// SitGroundUp (98), read as a clip's behavior.
 const SIT_GROUND_UP: u16 = 98;
 
-/// A wound trigger: a melee hit, severity its crit bit, or a spell, severity 0.
+/// A wound trigger: a melee hit, severity its crit bit, or a spell's.
 #[derive(Clone, Copy)]
 pub(super) enum WoundEdge {
     Melee(u32),
-    Spell,
+    Spell { crit: bool },
+}
+
+/// A flinch's turn in the frame: its `PlaySeq` stamp, then ahead of the kit's own, the kit's, behind it.
+pub(super) type WoundTurn = (u64, u8);
+
+impl WoundEdge {
+    /// A kit's wound id: CombatCritical alone is severe (`0x73b370`-`0x73b37b`).
+    pub(super) fn kit(anim_id: u16) -> Self {
+        Self::Spell {
+            crit: anim_id == 10,
+        }
+    }
 }
 
 /// What the unit's own pass left for a wound played on it later in the frame: its stand state and
@@ -196,7 +208,9 @@ pub(super) fn wound_evict(
 /// whatever plays (op4 `linkFlag=0`), with no mid-swing gate: the base track and the one-shot slot
 /// run on underneath. It calls op4, not the animation play call, so the sheath reconcile and event
 /// scan never see it; it is the frame's last write, as in the packet order. The caller holds the
-/// entry gates; the reference's attached-spell-effect gate is not built.
+/// entry gates; the reference's attached-spell-effect gate is not built. 12340 bug: the secondary's
+/// arm (`0x736714`) also ends the primary it leaves playing (`0x8269c0`), which drops a Knockdown's
+/// lock under a flinch; here the primary's bits stay until it ends.
 #[allow(clippy::too_many_arguments)]
 fn wound_trigger(
     entity: Entity,

@@ -1815,7 +1815,7 @@ struct CommitJob {
 pub(crate) struct OwnerMultipliers<'w, 's> {
     /// The per-model render alpha, composed along the attached-model chain.
     alphas: crate::model_fade::ModelAlphas<'w, 's>,
-    /// A lit emitter's room light node inside a WMO, never the sun; absent outdoors.
+    /// A lit emitter's light node, where its light is not the scene's own.
     lights: Query<'w, 's, &'static crate::interior::ParticleLight>,
 }
 

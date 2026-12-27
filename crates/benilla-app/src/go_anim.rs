@@ -995,12 +995,6 @@ fn arm_go_sequences(world: &mut World) {
     }
 }
 
-/// The model-loaded leg's arm (`0x713f50`): the state at `0x714015`, then the deferred one-shot
-/// at `0x71407a`.
-fn arm_loaded_go(world: &mut World) {
-    arm_go_sequences(world);
-}
-
 /// The packet handlers' legs, each inside its packet's handling at its place on the wire
 /// (`0x401fd0`): behind the object layer's handlers, whose merge writes the edges the values leg
 /// reads, and the spell go's, inside whose handling 12340 sets the open-lock state late
@@ -1029,14 +1023,14 @@ pub(crate) fn plugin(app: &mut App) {
             // `0x70d8da`), ahead of the movement idle that reads the door set; and the
             // despawn pin's release, which reads what the packets armed.
             (drive_go_collision, release_despawn_pin).in_set(crate::game_loop::NetStep::Handlers),
-            // The model-loaded leg, where the model attaches in the objects' display.
-            // The model-loaded leg's state set (`0x714015`) sets a door's solid bit
-            // (`0x70d8ec`) ahead of the deferred one-shot (`0x71407a`).
+            // The model-loaded leg, where the model attaches in the objects' display (`0x713f50`):
+            // its state set (`0x714015`) sets a door's solid bit (`0x70d8ec`) ahead of the
+            // deferred one-shot (`0x71407a`).
             (
                 seed_go_state,
                 arm_spawn_anim,
                 arm_loaded_collision,
-                arm_loaded_go,
+                drive_go_anim,
             )
                 .chain()
                 .after(crate::entities::EntityVisualsSet)

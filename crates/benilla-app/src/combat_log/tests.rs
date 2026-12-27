@@ -163,6 +163,8 @@ fn run(app: &mut App, f: impl FnOnce(&mut Log) + Send + Sync + 'static) {
 
 /// The entries the producers queued, each queued at its step as the handler's turn runs.
 fn entries(app: &mut App) -> Vec<CombatLogEntry> {
+    // A death's step queues its log as a step of its own.
+    crate::ui_script::live::UiEvents::run_steps(app.world_mut());
     crate::ui_script::live::UiEvents::run_steps(app.world_mut());
     app.world()
         .resource::<super::CombatLog>()
@@ -906,6 +908,47 @@ fn the_death_step_queues_its_entry() {
     let mut app = rig();
     super::unit_dead(app.world_mut(), ME);
     assert_eq!(events(&mut app), [CombatLogEvent::UnitDied]);
+}
+
+/// A dead passenger's seat exit runs the same death step (`0x748cf2`, `0x7561ed`), a living one's
+/// none.
+#[test]
+fn a_dead_passengers_seat_exit_queues_its_death() {
+    let mut app = rig();
+    crate::death::seat_left_dead(app.world_mut(), ME);
+    assert_eq!(events(&mut app), []);
+    let me = app.world().resource::<GuidIndex>().0[&ME];
+    let mut dead = unit(ObjectType::Player, 0);
+    dead.0.merge(ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_MAXHEALTH,
+        100,
+    )]));
+    app.world_mut().entity_mut(me).insert(dead);
+    crate::death::seat_left_dead(app.world_mut(), ME);
+    assert_eq!(events(&mut app), [CombatLogEvent::UnitDied]);
+}
+
+/// A dead passenger's seat exit cries and stops its loop with its log (`0x756220`, `0x756227`); a
+/// player with `PLAYER_FLAGS & 0x4000` stops the loop alone (`0x756218`).
+#[test]
+fn a_dead_passengers_seat_exit_cries() {
+    use crate::sound::DeathSound;
+    use benilla_protocol::field::{FIELD_PLAYER_FLAGS, FIELD_UNIT_MAXHEALTH};
+    for (flags, cries) in [(0, true), (0x4000, false)] {
+        let mut app = rig();
+        app.add_message::<DeathSound>();
+        let entity = app.world().resource::<GuidIndex>().0[&ME];
+        let mut dead = unit(ObjectType::Player, 0);
+        dead.0.merge(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_MAXHEALTH, 100),
+            (FIELD_PLAYER_FLAGS, flags),
+        ]));
+        app.world_mut().entity_mut(entity).insert(dead);
+        crate::death::seat_left_dead(app.world_mut(), ME);
+        let mut sounds = app.world_mut().resource_mut::<Messages<DeathSound>>();
+        let heard: Vec<_> = sounds.drain().collect();
+        assert_eq!(heard, [DeathSound { entity, cries }]);
+    }
 }
 
 /// An entry naming a creature whose record is not cached waits on it (`0x74f720` sets the mask)

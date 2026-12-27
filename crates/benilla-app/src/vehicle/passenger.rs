@@ -366,6 +366,18 @@ pub(crate) struct SeatRecord {
 }
 
 impl SeatRecord {
+    /// One seated in `seat` of `vehicle`, for a test.
+    #[cfg(test)]
+    pub(super) fn seated(vehicle: u64, seat: u8) -> Self {
+        Self {
+            vehicle,
+            old: Some((vehicle, seat)),
+            row: None,
+            posted: SEATED,
+            due: false,
+        }
+    }
+
     /// A record of a change that leaves the vehicle and slot `old`, on the seat row `row`.
     #[cfg(test)]
     pub(super) fn for_test(old: (u64, u8), row: (u32, u8)) -> Self {
@@ -761,6 +773,7 @@ fn set_state(
         record.vehicle,
         record.row
     );
+    let left = world.get::<Passenger>(unit).map_or(0, |p| p.state);
     let ride = world.get::<TransportRider>(unit).copied();
     let turned = world.get::<Transit>(unit).map(|t| t.facing);
     let transit = matches!(state, 1 | 2 | 4 | 5).then(|| {
@@ -811,6 +824,11 @@ fn set_state(
         if let Some(mut stop) = world.get_resource_mut::<super::SeatStop>() {
             stop.at = None;
         }
+    }
+    // A dead passenger's seat, ended or on its exit's motion, held its death anim back
+    // (`0x748cd6`-`0x748cf2`).
+    if left != 5 && matches!(state, 0 | 5) {
+        crate::death::seat_left_dead(world, guid);
     }
     // The slider update when the passenger or its vehicle is the mover (`0x748eae`), then the
     // mover sync of our own seated or cleared state (`0x748fd1`, `0x748ff4`).
@@ -893,6 +911,17 @@ pub(crate) fn hold_move(
          {fixed:?}) at {now:.3} s"
     );
     let _ = world.run_system_cached_with(play_vehicle_anim, (vehicle, anim, key_bone));
+    // An exit's anim on the ride loop's own bone takes it over (`0x7479e0`).
+    if !entering {
+        let mut commands = world.commands();
+        match key_bone {
+            None => super::ride::end_ride_loop(&mut commands, vehicle, slot),
+            Some(kb) => super::ride::key_bones(&mut commands, vehicle, move |k| {
+                k.forget_ride(unit, kb);
+            }),
+        }
+        world.flush();
+    }
     world.entity_mut(unit).insert(TransitWait {
         start_s: now,
         until_s: fixed.map(|f| now + f64::from(f)),
@@ -1050,9 +1079,11 @@ pub(super) struct VehicleWaits<'w, 's> {
             &'static AnimationPlayer,
             &'static AnimationTransitions,
             &'static benilla_assets::ModelAnimations,
-            Option<&'static mut benilla_world::rig_anim::KeyBoneAnims>,
+            Option<&'static benilla_world::rig_anim::KeyBoneAnims>,
         ),
     >,
+    /// The vehicles whose model queues the anim until it loads.
+    loading: Query<'w, 's, (), With<crate::creature_anim::LoadSeat>>,
     anim_data: Option<Res<'w, crate::creature_anim::AnimData>>,
     anim_events: Option<MessageReader<'w, 's, crate::creature_anim::AnimSoundEvent>>,
     seq: Option<ResMut<'w, crate::creature_anim::PlaySeq>>,
@@ -1065,19 +1096,15 @@ impl VehicleWaits<'_, '_> {
     fn play(&mut self, commands: &mut Commands, vehicle: Entity, anim: u16, key_bone: Option<u8>) {
         if let Some(kb) = key_bone {
             let catalog = self.anim_data.as_deref().map(|d| &d.0);
-            if let Ok((_, _, _, anims, mut bone_anims)) = self.anims.get_mut(vehicle) {
+            if let Ok((_, _, _, anims, _)) = self.anims.get(vehicle) {
                 if anims.pose.key_bone(kb).is_some() {
                     if let Some(clip) =
                         crate::creature_anim::resolved_clip_index(anims, anim, catalog)
                     {
                         let duration = anims.clips[clip].duration;
-                        if let Some(kba) = bone_anims.as_deref_mut() {
-                            kba.play(kb, clip, duration, false);
-                        } else {
-                            let mut kba = benilla_world::rig_anim::KeyBoneAnims::default();
-                            kba.play(kb, clip, duration, false);
-                            commands.entity(vehicle).insert(kba);
-                        }
+                        super::ride::key_bones(commands, vehicle, move |k| {
+                            k.play(kb, clip, duration, false);
+                        });
                     }
                 }
             }
@@ -1090,7 +1117,9 @@ impl VehicleWaits<'_, '_> {
                 anim_id: anim,
                 seq,
                 via_player: false,
-                play: Default::default(),
+                play: crate::creature_anim::AnimPlayFlags(
+                    crate::creature_anim::AnimPlayFlags::SEAT,
+                ),
             });
         }
     }
@@ -1120,7 +1149,8 @@ impl VehicleWaits<'_, '_> {
                         && ev.time <= slot.elapsed
                 })
             });
-            return fired || slot.finished;
+            // A ride loop on the bone cut the anim or followed its end (`0x748f91`, `0x757396`).
+            return fired || slot.finished || slot.looping;
         }
         if events
             .iter()
@@ -1135,8 +1165,8 @@ impl VehicleWaits<'_, '_> {
             .is_ok_and(|(drv, player, tr, anims, _)| {
                 crate::creature_anim::oneshot_is_live(drv, player, tr, anims, catalog)
             });
-        // The play lands a frame after it is sent.
-        !live && waited > 0.1
+        // The play lands a frame after it is sent, or as the model loads.
+        !live && !self.loading.contains(w.vehicle) && waited > 0.1
     }
 }
 
@@ -1607,6 +1637,36 @@ mod tests {
         );
     }
 
+    /// A dead passenger's death runs as its seat state goes to 5 or 0 (`0x748ce3`-`0x748cf2`), ahead
+    /// of the exit's signals: our own refresh is `PLAYER_DEAD` (`0x520fa2`), and nothing at any
+    /// other step or health.
+    #[test]
+    fn a_dead_passenger_dies_as_its_seat_ends() {
+        for (health, dies) in [(0, true), (5, false)] {
+            let (mut w, me, _) = world();
+            w.init_resource::<crate::ui_script::live::UiEvents>();
+            let died = |w: &mut World| {
+                let mut ui = w.resource_mut::<crate::ui_script::live::UiEvents>();
+                !ui.take_fired("PLAYER_DEAD").is_empty()
+            };
+            w.entity_mut(me).insert((
+                ObjectStore(
+                    ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
+                    ])
+                    .into_created(ObjectType::Player),
+                ),
+                rider(CART, 0),
+            ));
+            w.run_system_once(track_passengers).unwrap();
+            assert!(!died(&mut w), "seated at {health}");
+            w.entity_mut(me).remove::<TransportRider>();
+            w.run_system_once(track_passengers).unwrap();
+            assert_eq!(died(&mut w), dies, "at {health}");
+        }
+    }
+
     /// The party stats' seat arm: a seat id with a row enters it with no vehicle record, any other
     /// leaves.
     #[test]
@@ -2024,6 +2084,62 @@ mod tests {
         );
         let yaw = own.rotation.to_euler(EulerRot::YXZ).0;
         assert!((yaw - quarter - 0.25).abs() < 1.0e-5, "{yaw}");
+    }
+
+    /// A server's exit whose seat plays an anim on the whole vehicle: the play ends the seat's own
+    /// ride loop there (`0x7479e0`), and the wait lasts while the vehicle's model loads
+    /// (`0x832ae4`), at most 3 s (`0x748070`).
+    #[test]
+    fn an_exits_vehicle_anim_ends_its_ride_loop_and_waits_out_a_loading_model() {
+        use crate::creature_anim::LoadSeat;
+        use crate::vehicle::VehicleSeatLoop;
+        let advance = |w: &mut World, ms| {
+            w.resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            frame(w);
+        };
+        for loading in [false, true] {
+            let (mut w, me, cart) = world();
+            seat_row(&mut w, |seat| {
+                seat.flags |= 0x8_0000;
+                seat.vehicle_anims = [-1, 107, -1];
+                seat.vehicle_anim_bones = [-1; 3];
+            });
+            w.entity_mut(me).insert(rider(CART, 0));
+            frame(&mut w);
+            w.entity_mut(cart).insert((
+                VehicleSeatLoop(vec![(0, 111), (1, 112)]),
+                benilla_assets::ModelAnimations {
+                    graph: Handle::default(),
+                    clips: Vec::new(),
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: Default::default(),
+                },
+            ));
+            if loading {
+                w.entity_mut(cart).insert(LoadSeat::default());
+            }
+            assert!(hold_move(
+                &mut w,
+                me,
+                None,
+                -1,
+                &SessionEvent::ObjectUpdateEnd
+            ));
+            assert!(w.entity(me).contains::<TransitWait>());
+            assert_eq!(
+                w.entity(cart).get::<VehicleSeatLoop>().unwrap().0,
+                [(1, 112)]
+            );
+            advance(&mut w, 1000);
+            assert_eq!(w.entity(me).contains::<TransitWait>(), loading);
+            advance(&mut w, 2100);
+            assert!(!w.entity(me).contains::<TransitWait>());
+        }
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).

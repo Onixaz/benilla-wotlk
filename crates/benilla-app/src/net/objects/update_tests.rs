@@ -238,6 +238,298 @@ fn a_create_or_near_objects_revives_a_parked_object() {
     assert_eq!(health(w, MOB), Some(70), "with what it parked with");
 }
 
+/// `MOB` again with a creature record, whose death logs, and `health`.
+fn killable(health: u32) -> App {
+    use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_UNIT_MAXHEALTH};
+    let mut app = world();
+    let w = app.world_mut();
+    w.resource_mut::<crate::names::NameCache>()
+        .insert_creature(7, Some(Default::default()));
+    let fields = ObjectFields::from_pairs(&[
+        (FIELD_OBJECT_TYPE, 0x9),
+        (FIELD_OBJECT_ENTRY, 7),
+        (FIELD_UNIT_HEALTH, health),
+        (FIELD_UNIT_MAXHEALTH, 100),
+    ]);
+    let alive = SessionEvent::ObjectValues { guid: MOB, fields };
+    dispatch(w, vec![alive, SessionEvent::ObjectUpdateEnd]);
+    app
+}
+
+/// The death anims `w` ran since the last ask, as `(entity, cries)`, and every death logged.
+fn deaths(w: &mut World) -> (Vec<(Entity, bool)>, usize) {
+    let mut sounds = w.resource_mut::<Messages<crate::sound::DeathSound>>();
+    let heard = sounds.drain().map(|d| (d.entity, d.cries)).collect();
+    let log = &w.resource::<crate::combat_log::CombatLog>().store;
+    let died = |e: &&benilla_ui::script::CombatLogEntry| {
+        e.event == benilla_ui::script::CombatLogEvent::UnitDied && e.dest.guid == MOB
+    };
+    (heard, log.entries().filter(died).count())
+}
+
+/// A block that revives a parked unit runs its fields' type handlers as a live one's (`0x4d64be`,
+/// `0x4d715c`): at 0 health it dies whole (`0x73f3fa`), logging and crying once, its create's
+/// attack target cleared after the create set it (`0x4d649f`, `0x729241`).
+#[test]
+fn a_unit_revived_at_no_health_dies_once() {
+    use benilla_protocol::field::FIELD_UNIT_MAXHEALTH;
+    for by_create in [true, false] {
+        let mut app = killable(100);
+        let w = app.world_mut();
+        assert_eq!(deaths(w), (vec![], 0));
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+        let block = if by_create {
+            let dead = &[
+                (FIELD_OBJECT_TYPE, 0x9),
+                (benilla_protocol::field::FIELD_OBJECT_ENTRY, 7),
+                (FIELD_UNIT_MAXHEALTH, 100),
+            ];
+            with(
+                create(MOB, EntityKind::Unit, [20.0, 5.0, 0.0], dead),
+                |ev| {
+                    if let SessionEvent::ObjectCreate { attack_target, .. } = ev {
+                        *attack_target = Some(ME);
+                    }
+                },
+            )
+        } else {
+            SessionEvent::ObjectValues {
+                guid: MOB,
+                fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+            }
+        };
+        dispatch(w, vec![block, SessionEvent::ObjectUpdateEnd]);
+        let e = entity(w, MOB).expect("revived");
+        assert_eq!(deaths(w), (vec![(e, true)], 1), "create: {by_create}");
+        assert!(w.get::<crate::creature_anim::Engaged>(e).is_none());
+    }
+}
+
+/// A unit revived alive, or one parked dead, runs no death, and until the update's end its base
+/// takes no re-pick (`0x7385dd`); past it a values block re-picks again.
+#[test]
+fn a_revive_with_no_death_runs_none_and_re_picks_nothing() {
+    use benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE;
+    for (parked, revived) in [(100, 60), (0, 0)] {
+        let mut app = killable(parked);
+        let w = app.world_mut();
+        deaths(w);
+        let logged = deaths(w).1;
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+        let values = |emote| SessionEvent::ObjectValues {
+            guid: MOB,
+            fields: ObjectFields::from_pairs(&[
+                (FIELD_UNIT_HEALTH, revived),
+                (FIELD_UNIT_NPC_EMOTESTATE, emote),
+            ]),
+        };
+        dispatch(w, vec![values(7), values(8)]);
+        assert_eq!(deaths(w), (vec![], logged));
+        let e = entity(w, MOB).expect("revived");
+        let cued = |w: &World| w.get::<crate::creature_anim::RepickCue>(e).is_some();
+        assert!(!cued(w), "not in the reviving update");
+        dispatch(w, vec![SessionEvent::ObjectUpdateEnd, values(9)]);
+        assert!(cued(w), "past its re-enable");
+    }
+}
+
+/// A park frees the unit's script watches (`0x4d6fcb`), back at the update's end (`0x740329`): a
+/// block of the reviving update fires no `UNIT_HEALTH`, while its type handlers run (`UNIT_FACTION`).
+#[test]
+fn a_reviving_update_runs_no_script_watch() {
+    use crate::ui_script::live::UiEvents;
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = killable(100);
+    let w = app.world_mut();
+    let run = |w: &mut World, health: u32| {
+        let fields = ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, health),
+            (
+                benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE,
+                health + 1,
+            ),
+        ]);
+        w.resource_mut::<UiEvents>().set_aside();
+        w.run_system_once_with(
+            |In(fields): In<ObjectFields>, mut sc: super::Scene| {
+                let e = sc.index.0[&MOB];
+                let merged = super::merge_fields(
+                    &mut sc.commands,
+                    &mut sc.stores,
+                    &mut sc.field_changes,
+                    e,
+                    MOB,
+                    fields,
+                    false,
+                    None,
+                );
+                super::own_flags_watch(&mut sc, MOB, merged);
+            },
+            fields,
+        )
+        .unwrap();
+        let mut ui = w.resource_mut::<UiEvents>();
+        let mut fired = |event| ui.take_fired(event).len();
+        (fired("UNIT_HEALTH"), fired("UNIT_FACTION"))
+    };
+    let live = run(w, 90);
+    assert!(live.0 == 1 && live.1 > 1, "both: {live:?}");
+    let revive = vec![
+        SessionEvent::ObjectsRemoved(vec![MOB]),
+        SessionEvent::ObjectsNear(vec![MOB]),
+    ];
+    dispatch(w, revive);
+    assert_eq!(run(w, 80), (0, live.1 - 1), "the type handlers alone");
+    dispatch(w, vec![SessionEvent::ObjectUpdateEnd]);
+    assert_eq!(run(w, 70), live, "registered again");
+}
+
+/// An item its update revived runs its post-init at the update's end (`0x4d7202` -> `0x70afb0`), by
+/// a create or a values block alike: its record asked with the callback linked (`0x70af17`).
+#[test]
+fn a_revived_item_runs_its_post_init_at_the_updates_end() {
+    use crate::items::{RecordWait, RecordWaits};
+    use benilla_protocol::field::{FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY};
+    const ITEM: u64 = 0x4000_0000_0000_0042;
+    let create = || SessionEvent::ItemCreate {
+        guid: ITEM,
+        container: false,
+        fields: ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, 117)]),
+    };
+    let values = SessionEvent::ObjectValues {
+        guid: ITEM,
+        fields: ObjectFields::from_pairs(&[(FIELD_ITEM_STACK_COUNT, 2)]),
+    };
+    let mut app = world();
+    let w = app.world_mut();
+    let waits = |w: &mut World| w.non_send_resource_mut::<RecordWaits>().take(117);
+    dispatch(w, vec![create()]);
+    assert_eq!(waits(w), [RecordWait::PostInit(ITEM)], "a new one at once");
+    for block in [create(), values] {
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![ITEM])]);
+        dispatch(w, vec![block]);
+        assert_eq!(waits(w), []);
+        dispatch(w, vec![SessionEvent::ObjectUpdateEnd]);
+        assert_eq!(waits(w), [RecordWait::PostInit(ITEM)]);
+    }
+}
+
+/// A destroy with the death byte runs the death anim on a living unit (`0x4d7682`): it cries, and
+/// its fading model reads dead for the driver; one with no byte, or already dead, does neither.
+#[test]
+fn a_unit_destroyed_by_its_death_cries_and_fades_dying() {
+    for (health, byte, dies) in [(100, true, true), (100, false, false), (0, true, false)] {
+        let mut app = killable(health);
+        let w = app.world_mut();
+        let e = entity(w, MOB).unwrap();
+        deaths(w);
+        let mut packet = vec![SessionEvent::ObjectDestroyed(MOB)];
+        if byte {
+            packet.insert(0, SessionEvent::DestroyedOnDeath(MOB));
+        }
+        dispatch(w, packet);
+        let heard = deaths(w).0;
+        assert_eq!(heard, if dies { vec![(e, true)] } else { vec![] });
+        assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), dies);
+        let left = w.get::<ObjectStore>(e).unwrap().0.unit_health();
+        assert_eq!(left.unwrap_or(0) == 0, dies || health == 0);
+    }
+}
+
+/// The rest of the death a destroy runs is behind no seat gate (`0x729299` -> `0x7292a2`): the
+/// attack target cleared (`0x729241`), the effect list as a death's (`0x729362`), the greeting and
+/// emote voice cut (`0x72937c`, `0x729399`), all ahead of the disable's own (`0x7355a7`, `0x735068`,
+/// `0x735630`), which is all a destroy with no byte runs.
+#[test]
+fn a_destroys_death_runs_its_ungated_steps_for_a_seated_unit_too() {
+    use crate::creature_anim::{EffectListClear, Engaged, UnitEffectClear};
+    use crate::sound::UnitVoicesEnd;
+    for (byte, seated) in [(true, false), (true, true), (false, false)] {
+        let mut app = killable(100);
+        let w = app.world_mut();
+        let e = entity(w, MOB).unwrap();
+        w.entity_mut(e).insert(Engaged(ME));
+        if seated {
+            w.entity_mut(e).insert(crate::vehicle::Passenger {
+                vehicle: 0xF150_0000_0000_0001,
+                seat: 0,
+                state: crate::vehicle::SEATED,
+            });
+        }
+        deaths(w);
+        w.resource_mut::<Messages<UnitEffectClear>>().clear();
+        w.resource_mut::<Messages<UnitVoicesEnd>>().clear();
+        let mut packet = vec![SessionEvent::ObjectDestroyed(MOB)];
+        if byte {
+            packet.insert(0, SessionEvent::DestroyedOnDeath(MOB));
+        }
+        dispatch(w, packet);
+        let anim = byte && !seated;
+        assert_eq!(deaths(w).0.len(), usize::from(anim), "the gated cry");
+        assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), anim);
+        assert_eq!(w.get::<Engaged>(e).is_none(), byte);
+        let (mut modes, mut voices) = (vec![EffectListClear::Release], vec![false]);
+        if byte {
+            modes.insert(0, EffectListClear::Death);
+            voices.insert(0, true);
+        }
+        let mut clears = w.resource_mut::<Messages<UnitEffectClear>>();
+        let clears: Vec<_> = clears.drain().map(|c| (c.entity, c.mode)).collect();
+        let modes: Vec<_> = modes.into_iter().map(|m| (e, m)).collect();
+        assert_eq!(clears, modes, "byte {byte}, seated {seated}");
+        let mut stops = w.resource_mut::<Messages<UnitVoicesEnd>>();
+        let stops: Vec<_> = stops.drain().map(|s| (s.entity, s.death)).collect();
+        let voices: Vec<_> = voices.into_iter().map(|m| (e, m)).collect();
+        assert_eq!(stops, voices, "byte {byte}, seated {seated}");
+    }
+}
+
+/// The death a destroy runs picks its play ahead of the disable (`0x4d7682`, `0x4d76be`), off the
+/// live movement word (`0x73afab`): Drown for a swimming player, whose relay goes with the disable.
+#[test]
+fn a_swimming_player_destroyed_by_its_death_drowns() {
+    const PEER: u64 = 0x0000_0000_0000_0042;
+    const DEATH_START: u16 = 466;
+    const DROWN: u16 = 131;
+    for (flags, play) in [
+        (MoveFlags::empty(), DEATH_START),
+        (crate::creature_anim::move_flags::SWIMMING, DROWN),
+    ] {
+        let mut app = world();
+        let w = app.world_mut();
+        let fields = &[(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 50)];
+        let peer = create(PEER, EntityKind::Player, [5.0; 3], fields);
+        let relay = SessionEvent::UnitMove {
+            guid: PEER,
+            position: [5.0; 3],
+            orientation: 0.0,
+            flags,
+            pitch: 0.0,
+            time: 1_000,
+            verb: benilla_protocol::RelayVerb::Pose,
+            fall_time: 0,
+            jump: None,
+            transport: None,
+            flags2: 0,
+            spline_elevation: 0.0,
+        };
+        dispatch(w, vec![peer, SessionEvent::ObjectUpdateEnd, relay]);
+        let e = entity(w, PEER).unwrap();
+        let relayed = w.get::<crate::net::RemoteMotion>(e).expect("relayed");
+        assert_eq!(relayed.flags, flags);
+        dispatch(
+            w,
+            vec![
+                SessionEvent::DestroyedOnDeath(PEER),
+                SessionEvent::ObjectDestroyed(PEER),
+            ],
+        );
+        assert!(w.get::<crate::net::RemoteMotion>(e).is_none(), "disabled");
+        let dying = w.get::<crate::death::DestroyedDying>(e);
+        assert_eq!(dying, Some(&crate::death::DestroyedDying(play)));
+    }
+}
+
 /// A control update held for a parked unit (`0x72d11b`) is replayed when a block revives it, at
 /// the update's end after all its blocks (`0x4d7202` -> `0x74039f`); a parked unit's create takes
 /// no post-init replay (`0x4d64ae`), and a fresh unit's create replays at its block (`0x7401e6`).
@@ -544,4 +836,110 @@ fn the_name_and_creature_answers_release_the_plate() {
     crate::ui_tooltip::creature_landed(w, 7);
     crate::ui_script::live::fire_handler_events(w);
     assert_eq!(seen(w), 2, "the creature answer");
+}
+
+/// A values update that moves a field the base is picked from is stamped in its turn among the
+/// packets' plays (`0x73f060`, `0x73f4d9`), another field's is not.
+#[test]
+fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
+        FIELD_UNIT_MOUNTDISPLAYID, FIELD_UNIT_NPC_EMOTESTATE,
+    };
+    let mut app = world();
+    let w = app.world_mut();
+    let e = entity(w, MOB).unwrap();
+    let values = |field, value| SessionEvent::ObjectValues {
+        guid: MOB,
+        fields: ObjectFields::from_pairs(&[(field, value)]),
+    };
+    let wave = || SessionEvent::Emote {
+        guid: MOB,
+        emote_id: 3,
+    };
+    let cue = |w: &World| w.get::<crate::creature_anim::RepickCue>(e).copied();
+    dispatch(w, vec![values(FIELD_UNIT_LEVEL, 10)]);
+    dispatch(w, vec![values(FIELD_UNIT_FLAGS, 0x8)]);
+    assert_eq!(cue(w), None);
+    for (field, value) in [
+        (FIELD_UNIT_BYTES_1, 9),
+        (FIELD_UNIT_BYTES_1, 0x2_0009),
+        (FIELD_UNIT_NPC_EMOTESTATE, 7),
+        (FIELD_UNIT_FLAGS, 0x408),
+    ] {
+        dispatch(w, vec![wave(), values(field, value), wave()]);
+        let emotes = w.resource::<Messages<crate::net::EmoteMessage>>();
+        let seqs: Vec<u64> = emotes
+            .iter_current_update_messages()
+            .map(|m| m.seq)
+            .collect();
+        let [.., before, after] = seqs[..] else {
+            panic!("two waves");
+        };
+        let at = cue(w).expect("stamped");
+        let at = at.stand.max(at.always);
+        assert!(before < at && at < after, "{before} {at} {after}");
+    }
+    // Each value in its turn, and whether it re-picks.
+    for (field, value, re_picks) in [
+        // A channel set runs its kit (`0x73ecf4`), its end the re-pick (`0x73ec64`, `0x73ecdc`).
+        (FIELD_UNIT_CHANNEL_SPELL, 5, false),
+        (FIELD_UNIT_CHANNEL_SPELL, 6, false),
+        (FIELD_UNIT_CHANNEL_SPELL, 0, true),
+        (FIELD_UNIT_MOUNTDISPLAYID, 2404, true),
+        (FIELD_UNIT_MOUNTDISPLAYID, 0, true),
+        // The dead flag's clear alone (`0x73c64b`).
+        (FIELD_UNIT_DYNAMIC_FLAGS, 0x20, false),
+        (FIELD_UNIT_DYNAMIC_FLAGS, 0x24, false),
+        (FIELD_UNIT_DYNAMIC_FLAGS, 0, true),
+        // Health back above 0 alone (`0x73f401`-`0x73f434`, `0x73d56a`).
+        (FIELD_UNIT_HEALTH, 50, false),
+        (FIELD_UNIT_HEALTH, 0, false),
+        // The loot flag not at health 0 (`0x73c37c`-`0x73c380`).
+        (FIELD_UNIT_FLAGS, 0x8, false),
+        (FIELD_UNIT_FLAGS, 0x408, false),
+        (FIELD_UNIT_HEALTH, 50, true),
+        (FIELD_UNIT_FLAGS, 0x8, true),
+    ] {
+        let before = cue(w);
+        dispatch(w, vec![values(field, value)]);
+        assert_eq!(cue(w) != before, re_picks, "{field:#x} = {value:#x}");
+    }
+    // Our own loot flag re-picks nothing (`0x73c35d`-`0x73c374`), our other fields do.
+    let me = entity(w, ME).unwrap();
+    let mine = |field, value| SessionEvent::ObjectValues {
+        guid: ME,
+        fields: ObjectFields::from_pairs(&[(field, value)]),
+    };
+    let own = |w: &World| w.get::<crate::creature_anim::RepickCue>(me).copied();
+    dispatch(w, vec![mine(FIELD_UNIT_FLAGS, 0x408)]);
+    dispatch(w, vec![mine(FIELD_UNIT_FLAGS, 0x8)]);
+    assert_eq!(own(w), None);
+    dispatch(w, vec![mine(FIELD_UNIT_NPC_EMOTESTATE, 7)]);
+    assert!(own(w).is_some());
+}
+
+/// An attack start writes the victim's guid and an attack stop clears it (`0x754ff0`, `0x756770`);
+/// neither re-picks the base, our own packets neither.
+#[test]
+fn an_attack_start_and_an_attack_stop_re_pick_nothing() {
+    use crate::creature_anim::{Engaged, RepickCue};
+    let mut app = world();
+    let w = app.world_mut();
+    for (attacker, victim) in [(MOB, ME), (ME, MOB)] {
+        let e = entity(w, attacker).unwrap();
+        dispatch(w, vec![SessionEvent::AttackStart { attacker, victim }]);
+        assert_eq!(w.get::<Engaged>(e).map(|e| e.0), Some(victim));
+        assert_eq!(w.get::<RepickCue>(e), None, "a start");
+        dispatch(
+            w,
+            vec![SessionEvent::AttackStop {
+                attacker,
+                victim,
+                face_victim: false,
+            }],
+        );
+        assert!(w.get::<Engaged>(e).is_none());
+        assert_eq!(w.get::<RepickCue>(e), None, "a stop");
+    }
 }

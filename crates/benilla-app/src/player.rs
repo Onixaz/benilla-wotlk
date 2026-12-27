@@ -202,6 +202,8 @@ pub(super) type BodyQuery<'w, 's> = Query<
         Option<&'static crate::creature_anim::Wielded>,
         // The raw `OBJECT_FIELD_SCALE_X`, not the transform's 2 s-eased scale.
         Option<&'static crate::net::NetEntity>,
+        // Its move events' stamp, for the base re-pick.
+        Option<&'static mut crate::net::MoveEventCue>,
     ),
     (With<Embodied>, Without<FlyCam>),
 >;

@@ -616,6 +616,8 @@ impl LootState {
         let mut closed = None;
         if item_guid != 0 && latch.0 == Some(item_guid) {
             closed = close_interaction(self, latch, net, true, sink);
+            // With no window to close too (`0x6e3240`).
+            sink.loot_repicks();
         }
         if self.source.is_some() && self.auto_loot {
             sink.fire("LOOT_OPENED", vec![ScriptValue::Int(1)]);
@@ -1407,6 +1409,7 @@ pub(crate) fn close(
         sink.unlock_item(source);
     }
     latch.clear_for(source);
+    sink.loot_repicks(); // `0x6cede1`
     if flags.release {
         let _ = commands.0.send(ClientCommand::LootRelease { guid: source });
     }

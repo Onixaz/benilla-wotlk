@@ -647,6 +647,16 @@ fn setter_rest_step(
     seam.run_setter_rest(rest, at, false, &mut *ui);
 }
 
+/// Which target memory (`0xbd07c0` / `0xbd07c8`) a selection commit stamps inside `0x524bf0`
+/// (`0x524dd9` -> `0x524de5`, else `0x524df7` -> `0x524e03`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TargetMemory {
+    #[default]
+    None,
+    Enemy,
+    Friend,
+}
+
 /// What the setter's head reads before its write (`0x524bf0`), taken by every [`commit`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SetterHead {
@@ -660,6 +670,8 @@ pub(crate) struct SetterHead {
     pub(crate) charming: bool,
     /// A targeting cursor up (`0x524cdd` -> `0x7fd620`): a held unit becomes its click.
     pub(crate) targeting: bool,
+    /// The target memory slot stamped when the selection commits (`0x524de5`, `0x524e03`).
+    pub(crate) memory: TargetMemory,
 }
 
 impl SetterHead {
@@ -680,25 +692,86 @@ pub(crate) struct SetterInputs<'w, 's> {
     reload: Option<Res<'w, crate::ui_script::ReloadEntry>>,
     own: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     targeting: Option<Res<'w, crate::spell::SpellTargeting>>,
+    factions: Option<Res<'w, Factions>>,
+    reputations: Option<Res<'w, Reputations>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    names: Option<Res<'w, crate::names::NameCache>>,
+    player: Option<Res<'w, crate::player::Player>>,
+    auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
 }
 
 impl SetterInputs<'_, '_> {
-    /// The head for the active player `me`.
-    pub(crate) fn head(&self, me: Option<u64>) -> SetterHead {
+    /// The head for the active player `me` committing `target` (`None` on the unheld guid branch
+    /// at `0x524ed2`, which stamps neither `0xbd07c0` nor `0xbd07c8`).
+    pub(crate) fn head(&self, me: Option<u64>, target: Option<&ObjectStore>) -> SetterHead {
+        let me_store = self.own.iter().next();
+        let memory = self.classify_memory(me_store, target);
         SetterHead {
             me,
             pet: self.pets.as_deref().and_then(crate::ui_pet::PetList::head),
             reloading: self.reload.as_deref().is_some_and(|r| r.0),
-            charming: self
-                .own
-                .iter()
-                .next()
-                .is_some_and(|s| s.0.unit_charm().is_some()),
+            charming: me_store.is_some_and(|s| s.0.unit_charm().is_some()),
             targeting: self
                 .targeting
                 .as_deref()
                 .is_some_and(crate::spell::SpellTargeting::script_active),
+            memory,
         }
+    }
+
+    /// Classify `target` for `[0xbd07c0]` / `[0xbd07c8]` inside `0x524bf0` (`0x524dce`-`0x524e0f`):
+    /// a held unit checked first against `0x729a70` (`0x524dd9` -> `0x524de5`), else against
+    /// `0x7293d0` (`0x524df7` -> `0x524e03`).
+    fn classify_memory(
+        &self,
+        me: Option<&ObjectStore>,
+        target: Option<&ObjectStore>,
+    ) -> TargetMemory {
+        let (Some(me), Some(target)) = (me, target) else {
+            return TargetMemory::None;
+        };
+        // `0x524d45`-`0x524d47`: a non-unit never stamps target memory (an absent mask in minimal
+        // unit tests is treated as a unit, matching `ui_action::drop_item`).
+        let mask = target.0.type_mask();
+        if mask != 0 && mask & 0x8 == 0 {
+            return TargetMemory::None;
+        }
+        let default_reps = Reputations::default();
+        let reps = self.reputations.as_deref().unwrap_or(&default_reps);
+        let party = super::party_of(self.group.as_deref());
+        // `0x524dd9` -> `0x729a70`: player alive/not ghost, not refused for being mounted, target
+        // alive or feigning (`HEALTH > 0 || dynflag 0x20`), and attackable.
+        let mounted = crate::spell::validator::MountedGate::player(
+            self.player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
+            self.auto_dismount.as_deref(),
+        );
+        let can_attack_now = !me.0.is_dead_or_ghost()
+            && !mounted.refuses(me)
+            && (!target.0.unit_is_dead() || target.0.unit_dynflag_dead())
+            && can_attack(
+                Some(target),
+                self.factions.as_deref(),
+                reps,
+                party,
+                Some(me),
+            );
+        if can_attack_now {
+            return TargetMemory::Enemy;
+        }
+        // `0x524df7` -> `0x7293d0`: skipped when the attack branch stamped (`0x524df0`).
+        if can_assist(
+            Some(target),
+            self.factions.as_deref(),
+            reps,
+            party,
+            Some(me),
+            self.names.as_deref(),
+        ) {
+            return TargetMemory::Friend;
+        }
+        TargetMemory::None
     }
 }
 
@@ -766,6 +839,22 @@ pub(super) fn commit_at(
     }
     if selection.guid == Some(guid) {
         return CommitOutcome::default(); // the setter's dedup
+    }
+    // Stamp last-enemy (`0x524de5` -> `[0xbd07c0]`) or last-friend (`0x524e03` -> `[0xbd07c8]`)
+    // before tearing down the outgoing target (`0x524f2b`) and firing `PLAYER_TARGET_CHANGED`
+    // (`0x524f54`).
+    match head.memory {
+        TargetMemory::Enemy => {
+            if let Some(last) = seam.last_enemy.as_deref_mut() {
+                last.0 = Some(guid);
+            }
+        }
+        TargetMemory::Friend => {
+            if let Some(last) = seam.last_friend.as_deref_mut() {
+                last.0 = Some(guid);
+            }
+        }
+        TargetMemory::None => {}
     }
     let had_old = selection.guid.is_some();
     // The last-target stamp, past the two early outs.
@@ -860,14 +949,15 @@ pub(super) fn cycle(
     if let Some(old) = selection.guid {
         history.push(old, now);
     }
+    let target_store = scan.store_at(entity);
     let out = commit(
         selection,
         seam,
         entity,
         guid,
-        scan.store_at(entity),
+        target_store,
         engaged,
-        scan.setter.head(scan.self_guid()),
+        scan.setter.head(scan.self_guid(), target_store),
         // `Attack`'s validation, which a mode-2 pick fails (reaction >= 4 against the attack
         // check's < 4). A duelling friendly passes the attack check's duel arm, which reads no
         // reaction, so the reference's `Attack` would re-swing at it; here it gets none.
@@ -1041,65 +1131,14 @@ pub(super) fn attack_target_valid(
 #[derive(Message)]
 pub(crate) struct AttackNearestRequest;
 
-/// `TargetLastEnemy`'s memory (`[0xbd07c0]`), the reference's last-attackable guid, read and
-/// written in `SetSelection`; only the target break (`0x5243b0`) and the world leave (`0x528e6e`) forget it: an
-/// unresolved guid is a bare `ret` in the select helper, not a deselect.
+/// `TargetLastEnemy`'s memory (`[0xbd07c0]`), stamped inside `0x524bf0` (`0x524de5`); only the
+/// target break (`0x5243b0`) and the world leave (`0x528e6e`) forget it: an unresolved guid is a
+/// bare `ret` in the select helper, not a deselect.
 #[derive(Resource, Default)]
 pub(crate) struct LastEnemy(pub(crate) Option<u64>);
 
-/// Stamp [`LastEnemy`] behind the five-conjunct gate. Runs before `ring::update_ring`'s
-/// death-clear: a hostile that dies while selected stays remembered.
-///
-/// Deviation: sampled each frame, not stamped in `SetSelection`, so every selection writer is
-/// covered; a selected unit that turns hostile is remembered, where the reference's is not.
-pub(super) fn remember_last_enemy(
-    selection: Res<Selection>,
-    stores: Query<&ObjectStore>,
-    self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Option<Res<crate::ui_party::GroupState>>,
-    mut last: ResMut<LastEnemy>,
-    player: Option<Res<crate::player::Player>>,
-    auto_dismount: Option<Res<crate::spell::cast_target::AutoDismount>>,
-) {
-    let Some((entity, guid)) = selection.target.zip(selection.guid) else {
-        return;
-    };
-    // Conjunct 1: the player object resolves.
-    let Some(me) = self_store.iter().next() else {
-        return;
-    };
-    // Conjuncts 2 and 3: not dead or a ghost (a ghost's wire health is 1), and not refused for
-    // being mounted (`0x729a70`).
-    let mounted = crate::spell::validator::MountedGate::player(
-        player
-            .as_deref()
-            .map_or(MoveFlags::empty(), |p| p.move_flags()),
-        auto_dismount.as_deref(),
-    );
-    if me.0.is_dead_or_ghost() || mounted.refuses(me) {
-        return;
-    }
-    let store = stores.get(entity).ok();
-    // Conjunct 4: health, or the dead-looking flag, so a feigning target stays remembered.
-    let alive_enough = store.is_some_and(|s| !s.0.unit_is_dead() || s.0.unit_dynflag_dead());
-    if !alive_enough {
-        return;
-    }
-    // Conjunct 5: the attack check of the player on the new target.
-    if can_attack(
-        store,
-        factions.as_deref(),
-        &reputations,
-        super::party_of(group.as_deref()),
-        Some(me),
-    ) {
-        last.0 = Some(guid);
-    }
-}
-
-/// `TargetLastFriend`'s memory (`[0xbd07c8]`), set beside [`LastEnemy`].
+/// `TargetLastFriend`'s memory (`[0xbd07c8]`), stamped beside [`LastEnemy`] (`0x524e03`); only the
+/// target break (`0x5243cc`) and the world leave (`0x528e62`) forget it.
 #[derive(Resource, Default)]
 pub(crate) struct LastFriend(pub(crate) Option<u64>);
 
@@ -1365,46 +1404,13 @@ pub(super) fn target_direction(
             guid,
             store,
             engaged,
-            scan.setter.head(self_guid_val),
+            scan.setter.head(self_guid_val, store),
             attackable,
             sink,
         );
         if let Some(dir) = directional {
             dir.0 = Some(guid);
         }
-    }
-}
-
-/// Stamp [`LastFriend`]: a selected unit the player cannot attack but can assist (`0x524bf0`).
-pub(super) fn remember_last_friend(
-    selection: Res<Selection>,
-    stores: Query<&ObjectStore>,
-    self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    factions: Option<Res<Factions>>,
-    reputations: Res<Reputations>,
-    group: Option<Res<crate::ui_party::GroupState>>,
-    names: Res<crate::names::NameCache>,
-    mut last: ResMut<LastFriend>,
-) {
-    let Some((entity, guid)) = selection.target.zip(selection.guid) else {
-        return;
-    };
-    let Some(me) = self_store.iter().next() else {
-        return;
-    };
-    let store = stores.get(entity).ok();
-    let party = super::party_of(group.as_deref());
-    if !can_attack(store, factions.as_deref(), &reputations, party, Some(me))
-        && can_assist(
-            store,
-            factions.as_deref(),
-            &reputations,
-            super::party_of(group.as_deref()),
-            Some(me),
-            Some(&names),
-        )
-    {
-        last.0 = Some(guid);
     }
 }
 
@@ -1455,8 +1461,9 @@ fn select_round_attacker_step(
         .0
         .and_then(|g| index.0.get(&g))
         .and_then(|&e| stores.get(e).ok());
+    let target_store = stores.get(attacker).ok();
     let attackable = attack_target_valid(
-        stores.get(attacker).ok(),
+        target_store,
         factions.as_deref(),
         &reputations,
         super::party_of(group.as_deref()),
@@ -1467,9 +1474,9 @@ fn select_round_attacker_step(
         &mut seam,
         attacker,
         guid,
-        stores.get(attacker).ok(),
+        target_store,
         !engaged.is_empty(),
-        setter.head(self_guid.0),
+        setter.head(self_guid.0, target_store),
         attackable,
         &mut *ui,
     )
@@ -2428,18 +2435,30 @@ mod tests {
         assert_eq!(pool, [MOB]);
     }
 
-    /// It follows a hostile switch and survives a friendly selection and a clear.
+    /// `0x524bf0` (`0x524dd9` -> `0x524de5`, `0x524df7` -> `0x524e03`): `LastEnemy` and `LastFriend`
+    /// stamp inside the setter commit, survive clears, honour every `0x729a70` gate, and do not
+    /// stamp when an already-selected unit changes reaction later without a new select.
     #[test]
-    fn last_enemy_remembers_the_last_attackable_selection_across_a_clear() {
+    fn last_enemy_and_friend_stamp_inside_commit_across_a_clear() {
         use bevy::ecs::system::RunSystemOnce;
 
         const ARBITER: u32 = 7;
+        const ME_GUID: u64 = 0x1;
         let mut world = World::new();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
         world.init_resource::<Reputations>();
         world.init_resource::<Selection>();
         world.init_resource::<LastEnemy>();
+        world.init_resource::<LastFriend>();
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.init_resource::<crate::spell::AutoRepeatActive>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::ui_loot::LootLatch>();
+        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.spawn((
             SelfPlayer,
+            Guid(ME_GUID),
             store(&[
                 (F_TYPE, TYPE_PLAYER),
                 (F_FLAGS, CONTROLLED),
@@ -2456,7 +2475,8 @@ mod tests {
         };
         let a = mob(&mut world);
         let b = mob(&mut world);
-        // A same-team duel partner: friendly reaction, so the attack check's PvP arm refuses.
+        // A same-team duel partner: friendly reaction, so the attack check's PvP arm refuses and
+        // the assist branch (`0x524df7` -> `0x524e03`) stamps `LastFriend`.
         let friend = world
             .spawn(store(&[
                 (F_TYPE, TYPE_PLAYER),
@@ -2469,33 +2489,69 @@ mod tests {
             .id();
 
         let select = |world: &mut World, target: Option<(Entity, u64)>| {
-            let mut sel = world.resource_mut::<Selection>();
-            sel.target = target.map(|(e, _)| e);
-            sel.guid = target.map(|(_, g)| g);
-            world
-                .run_system_once(remember_last_enemy)
-                .expect("the sampler runs as a one-shot system");
-            world.resource::<LastEnemy>().0
+            match target {
+                Some((entity, guid)) => {
+                    world
+                        .run_system_once_with(
+                            |In((entity, guid)): In<(Entity, u64)>,
+                             mut selection: ResMut<Selection>,
+                             mut seam: crate::creature_anim::AttackSeam,
+                             stores: Query<&ObjectStore>,
+                             setter: SetterInputs| {
+                                let target_store = stores.get(entity).ok();
+                                let mut sink: Vec<&'static str> = Vec::new();
+                                commit(
+                                    &mut selection,
+                                    &mut seam,
+                                    entity,
+                                    guid,
+                                    target_store,
+                                    false,
+                                    setter.head(Some(ME_GUID), target_store),
+                                    false,
+                                    &mut sink,
+                                );
+                            },
+                            (entity, guid),
+                        )
+                        .expect("commit runs as a one-shot system");
+                }
+                None => {
+                    let mut sel = world.resource_mut::<Selection>();
+                    sel.target = None;
+                    sel.guid = None;
+                }
+            }
+            (
+                world.resource::<LastEnemy>().0,
+                world.resource::<LastFriend>().0,
+            )
         };
 
         assert_eq!(
-            world.resource::<LastEnemy>().0,
-            None,
-            "nothing hostile targeted yet"
+            (
+                world.resource::<LastEnemy>().0,
+                world.resource::<LastFriend>().0
+            ),
+            (None, None),
+            "nothing targeted yet"
         );
-        assert_eq!(select(&mut world, Some((a, 0xA))), Some(0xA));
-        assert_eq!(select(&mut world, Some((b, 0xB))), Some(0xB));
-        // A friendly selection: the memory holds at B.
-        assert_eq!(select(&mut world, Some((friend, 0xF))), Some(0xB));
+        assert_eq!(select(&mut world, Some((a, 0xA))), (Some(0xA), None));
+        assert_eq!(select(&mut world, Some((b, 0xB))), (Some(0xB), None));
+        // A friendly selection: `LastEnemy` holds at B and `LastFriend` stamps F.
+        assert_eq!(
+            select(&mut world, Some((friend, 0xF))),
+            (Some(0xB), Some(0xF))
+        );
         // So does a clear.
-        assert_eq!(select(&mut world, None), Some(0xB));
+        assert_eq!(select(&mut world, None), (Some(0xB), Some(0xF)));
 
         // The four conjuncts besides the attack check, one state at a time.
         let dead_mob = world
             .spawn(store(&[(F_HEALTH, 0), (F_MAXHEALTH, 100)]))
             .id();
         assert_eq!(
-            select(&mut world, Some((dead_mob, 0xD))),
+            select(&mut world, Some((dead_mob, 0xD))).0,
             Some(0xB),
             "a corpse is not remembered — the target's health leg"
         );
@@ -2508,7 +2564,7 @@ mod tests {
             ]))
             .id();
         assert_eq!(
-            select(&mut world, Some((feigner, 0xE))),
+            select(&mut world, Some((feigner, 0xE))).0,
             Some(0xE),
             "`HEALTH > 0 || dynflag 0x20` is an OR, transcribed not simplified"
         );
@@ -2536,36 +2592,55 @@ mod tests {
             crate::creature_anim::move_flags::FLYING,
         ));
         assert_eq!(
-            select(&mut world, Some((c, 0xC))),
+            select(&mut world, Some((c, 0xC))).0,
             Some(0xE),
             "airborne, autoDismountFlying off: the reference does not stamp"
         );
+        // Clear selection so the dedup does not short-circuit the next select of `c`.
+        select(&mut world, None);
         world.remove_resource::<crate::player::Player>();
         with_self(&mut world, &[(F_HEALTH, 0)]);
         assert_eq!(
-            select(&mut world, Some((c, 0xC))),
+            select(&mut world, Some((c, 0xC))).0,
             Some(0xE),
             "dead: the reference does not stamp"
         );
+        select(&mut world, None);
         with_self(&mut world, &[(F_PLAYER_FLAGS, 0x10)]);
         assert_eq!(
-            select(&mut world, Some((c, 0xC))),
+            select(&mut world, Some((c, 0xC))).0,
             Some(0xE),
             "ghost: a ghost's wire health is 1, so this needs its own leg"
         );
+        select(&mut world, None);
         // The control: put the body back and the same selection stamps.
         with_self(&mut world, &[]);
         assert_eq!(
-            select(&mut world, Some((c, 0xC))),
+            select(&mut world, Some((c, 0xC))).0,
             Some(0xC),
             "the gate is the three states, not the selection"
         );
         // A grounded mount auto-dismounts, so the gate passes it.
         with_self(&mut world, &[(F_MOUNTDISPLAYID, 1234)]);
         assert_eq!(
-            select(&mut world, Some((c, 0x1C))),
+            select(&mut world, Some((c, 0x1C))).0,
             Some(0x1C),
             "grounded and mounted: the reference stamps"
+        );
+        // A selected friendly that later turns hostile without a new selection is NOT stamped:
+        // `0x524bf0` stamps only at selection commit, never by per-frame polling.
+        with_self(&mut world, &[]);
+        assert_eq!(
+            select(&mut world, Some((friend, 0xF))),
+            (Some(0x1C), Some(0xF))
+        );
+        world
+            .entity_mut(friend)
+            .insert(store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]));
+        assert_eq!(
+            world.resource::<LastEnemy>().0,
+            Some(0x1C),
+            "turning hostile after selection does not overwrite LastEnemy without re-selecting"
         );
     }
 

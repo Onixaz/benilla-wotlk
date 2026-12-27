@@ -16815,7 +16815,8 @@ fn an_item_record_answer_sends_the_held_entry() {
 }
 
 /// A unit seated in a vehicle runs its death anim, and so logs `UNIT_DIED`, only under
-/// `UNIT_FIELD_FLAGS_2 & 0x20000` (`0x729277`-`0x729299`, else `0x7292a2`).
+/// `UNIT_FIELD_FLAGS_2 & 0x20000` (`0x729277`-`0x729299`, else `0x7292a2`); its cry goes with the log
+/// (`0x756220`).
 #[test]
 fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
     const OTHER: u64 = 0x0000_0000_0000_0043;
@@ -16825,15 +16826,37 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
     };
     rig.packets(vec![player_create(OTHER), name_answer(OTHER, "Othar")], 3);
     let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    // The seat holds through the death: leaving it logs one of its own (`0x748cf2`).
+    let world = rig.app.world_mut();
+    let cart = world
+        .spawn(crate::vehicle::Vehicle {
+            id: 36,
+            raw_facing: 0.0,
+        })
+        .id();
+    let mut index = world.resource_mut::<crate::net::GuidIndex>();
+    index.0.insert(CART, cart);
+    let world = rig.app.world_mut();
+    world.init_resource::<Messages<crate::sound::DeathSound>>();
+    let cries = |rig: &mut Rig| {
+        let world = rig.app.world_mut();
+        let mut sounds = world.resource_mut::<Messages<crate::sound::DeathSound>>();
+        sounds.drain().filter(|d| d.entity == other).count()
+    };
     let death = |rig: &mut Rig, flags2: u32, allow_move: bool| {
-        rig.app
-            .world_mut()
-            .entity_mut(other)
-            .insert(crate::vehicle::Passenger {
+        rig.app.world_mut().entity_mut(other).insert((
+            crate::vehicle::Passenger {
                 vehicle: CART,
                 seat: 0,
                 state: crate::vehicle::SEATED,
-            });
+            },
+            crate::transport::TransportRider {
+                transport_guid: CART,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat: 0,
+            },
+        ));
         let died = SessionEvent::ObjectValues {
             guid: OTHER,
             fields: ObjectFields::from_pairs(&[
@@ -16854,6 +16877,7 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
         )
     };
     assert_eq!(death(&mut rig, 0, false), vec!["PLAYER_CONTROL_LOST"]);
+    assert_eq!(cries(&mut rig), 0, "seated");
     assert_eq!(
         death(&mut rig, 0x2_0000, true),
         vec![
@@ -16861,6 +16885,7 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
             "PLAYER_CONTROL_GAINED",
         ]
     );
+    assert_eq!(cries(&mut rig), 1, "under the flag");
 }
 
 // ── The party and the raid (#1284) ────────────────────────────────────────────────────────────

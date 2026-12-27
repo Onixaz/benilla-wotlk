@@ -98,19 +98,12 @@ impl Plugin for UiChatPlugin {
                     channels::load_chat_channels,
                     feed::load_emote_texts,
                     broadcast::load_server_messages,
+                    language::load_language_words,
                 )
                     .after(benilla_assets::AssetSet::Open),
             )
             // The slash-command table needs the VM's globals and the emote catalog, both `Startup`.
             .add_systems(PostStartup, commands::build_slash_commands)
-            // The garble word pool, at the head of the frame: ahead of every call into Lua, whose
-            // item-text verbs read the tables at the call, and of the packets.
-            .add_systems(
-                Update,
-                language::load_language_words
-                    .in_set(crate::game_loop::GameLoop::Input)
-                    .before(crate::ui_script::UiPress),
-            )
             // The UI idle's logout, sit and AFK legs, after its unique signals (`0x52b273` after
             // `0x52b247`), in the world only.
             .add_systems(

@@ -1093,7 +1093,7 @@ fn world_area_step(
     let Some(areas) = areas else { return };
     if let (Some(current), Some(mut ambient)) = (current, ambient) {
         if let Some(row) = current.0.and_then(|id| areas.0.character_ambient_row(id)) {
-            // Written only on a change: the light packer and the interior refold watch it.
+            // Written only on a change.
             let mut next = *ambient;
             next.follow_area(row.ambient_multiplier, time.delta_secs());
             if next != *ambient {

@@ -73,6 +73,7 @@ fn response_step(
     };
     let seam = &mut select.seam;
     if !admit_response(guid, loot_type, &mut seam.loot_latch, &seam.net) {
+        ui.loot_repicks(); // `0x6d5804`
         let mut unlock = ItemUnlock {
             pending: &mut pending,
             ui: &mut ui,
@@ -111,6 +112,8 @@ fn on_error(In(ev): In<SessionEvent>, mut latch: ResMut<LootLatch>, mut ui: ResM
         }
         // The line shows at 0x6d558d, the unlock follows at 0x6d55b5: the line's listeners read the item still locked.
         if refused.unlock {
+            // The latch's clear re-picks our base ahead of the unlock (`0x6d55a8`).
+            ui.loot_repicks();
             ui.world(move |world| {
                 world.resource_scope(|world, mut pending: Mut<PendingItemOps>| {
                     let mut ui = world.resource_mut::<UiEvents>();
@@ -449,6 +452,7 @@ fn loot_release_response(
     }
     debug!("net: loot released {guid:#x}");
     latch.0 = None;
+    sink.loot_repicks(); // `0x6d5a39`, a window or none
     super::close_interaction(loot, latch, net, false, sink)
 }
 
@@ -862,6 +866,7 @@ mod tests {
             None,
             "A's latch is dropped by B's refusal"
         );
+        assert_eq!(repicks(&mut world), 1, "the clear's re-pick (`0x6d5804`)");
         assert!(
             matches!(rx.try_recv(), Ok(ClientCommand::LootRelease { guid }) if guid == CHEST),
             "…and it is B that gets released"
@@ -964,6 +969,62 @@ mod tests {
             .drain()
             .next()
             .is_none());
+    }
+
+    /// Each loot handler that clears the latch re-picks our base in its turn (`0x6d55a8`, `0x6d5a39`,
+    /// `0x6cede1`, `0x6e3240`), a window open or not; a refusal that keeps the latch and a release for
+    /// another guid do not.
+    #[test]
+    fn a_loot_latchs_clear_re_picks_our_base() {
+        use crate::creature_anim::RepickCue;
+        type Step = fn(&mut World);
+        let open: Step = |w| {
+            w.resource_mut::<LootState>()
+                .open_for_test(LOCKBOX, 1, 0, Vec::new());
+        };
+        let error = |w: &mut World, guid, error| {
+            w.run_system_once_with(on_error, SessionEvent::LootError { guid, error })
+                .unwrap();
+        };
+        let inventory = |w: &mut World| {
+            w.run_system_once(
+                |mut loot: ResMut<LootState>,
+                 mut latch: ResMut<LootLatch>,
+                 net: Res<NetCommands>,
+                 mut ui: ResMut<UiEvents>| {
+                    loot.inventory_failed(LOCKBOX, &mut latch, &net, &mut *ui);
+                },
+            )
+            .unwrap();
+        };
+        let mut keeps = 0;
+        for windowed in [false, true] {
+            let mut clears = |what: &str, step: &dyn Fn(&mut World)| {
+                let (net, _rx) = net();
+                let mut world = opened_lockbox_world();
+                world.insert_resource(net);
+                let me = world.spawn(crate::net::SelfPlayer).id();
+                if windowed {
+                    open(&mut world);
+                }
+                step(&mut world);
+                crate::ui_script::live::fire_handler_events(&mut world);
+                let told = world.get::<RepickCue>(me).is_some();
+                let cleared = world.resource::<LootLatch>().0.is_none();
+                // The inventory failure's own re-pick asks for no window (`0x6e3240`).
+                let want = cleared || what == "inventory";
+                assert_eq!(told, want, "{what}, window {windowed}");
+                keeps += u32::from(!cleared);
+            };
+            clears("release", &|w| release(w, LOCKBOX, 1));
+            clears("another's release", &|w| release(w, CORPSE, 1));
+            clears("inventory", &inventory);
+            for code in 0..=16 {
+                clears("error", &|w| error(w, LOCKBOX, code));
+            }
+            clears("another's error", &|w| error(w, CORPSE, 0));
+        }
+        assert!(keeps > 2, "a refusal kept the latch");
     }
 
     /// A live creature: `TYPEMASK_OBJECT | TYPEMASK_UNIT`, so it is the Tab target.
@@ -1071,6 +1132,12 @@ mod tests {
         rx
     }
 
+    /// How many units were told to re-pick their base.
+    fn repicks(world: &mut World) -> usize {
+        let mut told = world.query::<&crate::creature_anim::RepickCue>();
+        told.iter(world).count()
+    }
+
     /// A response for `guid` of `loot_type` with no rows, through the registered handler.
     fn respond(world: &mut World, guid: u64, loot_type: u8) {
         world
@@ -1094,6 +1161,7 @@ mod tests {
         world.resource_mut::<LootLatch>().0 = Some(CORPSE); // the `CMSG_LOOT` send
         respond(&mut world, CORPSE, 1);
         assert_eq!(world.resource::<LootState>().source(), Some(CORPSE));
+        assert_eq!(repicks(&mut world), 0, "an accepted one plays nothing");
         let selection = world.resource::<crate::target::Selection>();
         assert_eq!(
             selection.guid,
@@ -1660,11 +1728,11 @@ mod tests {
                 },
             )
             .expect("the handler runs as a one-shot system");
-        // Each error's line (0x6d558d), then the unlock as its own step (0x6d55b5): the line's listeners read the item still locked.
+        // Each error's line (0x6d558d), then the re-pick (0x6d55a8) and the unlock as their own steps (0x6d55b5): the line's listeners read the item still locked.
         assert!(world.resource::<PendingItemOps>().is_locked(LOCKBOX));
         assert_eq!(
             world.resource::<UiEvents>().names(),
-            ["<world>", "<world>", "<world>"]
+            ["<world>", "<world>", "<world>", "<world>"]
         );
         crate::ui_script::live::fire_handler_events(&mut world);
         assert!(!world.resource::<PendingItemOps>().is_locked(LOCKBOX));

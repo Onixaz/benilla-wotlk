@@ -8,6 +8,9 @@ use bevy::prelude::*;
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
 
+mod base_refusals;
+mod move_events;
+
 use super::super::{
     move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, FallStart, MovementState,
     SheathRequest, SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
@@ -44,6 +47,15 @@ fn clip(anim_id: u16, node: u32, looping: bool) -> AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+    }
+}
+
+/// A spell hit's flinch with no kit.
+fn flinch(entity: Entity) -> WoundAnim {
+    WoundAnim {
+        entity,
+        seq: 0,
+        after_kit: false,
     }
 }
 
@@ -115,6 +127,29 @@ fn catalog() -> AnimData {
     ]))
 }
 
+/// A timed cast's start: the hold it offers, and its precast's own play.
+fn starts(app: &mut App, unit: Entity, hold: CastHold) {
+    app.world_mut().entity_mut(unit).insert(hold);
+    let id = hold.start_anim.unwrap_or(hold.anim_id);
+    let mut play = precast_of(unit, id, hold.seq);
+    play.play = hold.play;
+    if hold.start_anim.is_some() {
+        play.kind = super::super::PrecastKind::Start;
+    }
+    app.world_mut().write_message(play);
+}
+
+/// The play of a timed precast's anim (`0x73b389`).
+fn precast_of(entity: Entity, anim_id: u16, seq: u64) -> super::super::PrecastAnim {
+    super::super::PrecastAnim {
+        entity,
+        anim_id,
+        seq,
+        play: Default::default(),
+        kind: super::super::PrecastKind::Hold { cast_kit: None },
+    }
+}
+
 /// A bare `app.update()`'s clock step: nonzero, since a zero delta never ticks a transition.
 const FRAME_STEP: std::time::Duration = std::time::Duration::from_millis(1);
 
@@ -154,18 +189,97 @@ fn app() -> App {
         .add_message::<crate::creature_anim::SwingSlowdown>()
         .add_message::<EmoteAnim>()
         .add_message::<super::super::BaseAnimRecompute>()
-        .add_message::<super::super::BaseRearm>()
+        .add_message::<super::super::PrecastAnim>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<WoundAnim>()
         .add_message::<SheathRequest>()
-        .add_message::<SheathSwapMessage>()
-        .add_message::<super::super::KitPush>();
+        .add_message::<SheathSwapMessage>();
     // A dead-letter net channel; the driver tolerates the dropped receiver.
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx));
     app.init_resource::<crate::names::NameCache>();
     app.insert_resource(catalog());
-    app.add_systems(Update, drive_animations);
+    app.init_resource::<Mover>();
+    app.add_systems(Update, (raise_move_events, drive_animations).chain());
     app
+}
+
+/// Whether [`raise_move_events`] stands in for the mover: off, a test stamps its own events.
+#[derive(Resource)]
+struct Mover(bool);
+
+impl Default for Mover {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// A body with its movement word, its own or relayed, and its event stamp.
+type Moved = (
+    Entity,
+    Option<&'static MovementState>,
+    Option<&'static crate::net::RemoteMotion>,
+    Option<&'static mut crate::net::MoveEventCue>,
+);
+
+/// The mover's side of a word a test writes: the event 12340 raises for a flag's change
+/// (`0x73ed10`), and the landing of a fall that ended (`0x73d2b0`), one a new jump follows in the
+/// same frame too.
+fn raise_move_events(
+    mover: Res<Mover>,
+    mut last: Local<bevy::platform::collections::HashMap<Entity, (MoveFlags, Option<FallStart>)>>,
+    mut q: Query<Moved>,
+    mut commands: Commands,
+) {
+    use crate::creature_anim::move_event::{Found, Landed};
+    // Both the start and the stop of these are events; of a root only the start is (`0x73ef06`).
+    let both = move_flags::DIRECTIONS
+        | move_flags::LEFT
+        | move_flags::RIGHT
+        | move_flags::SWIMMING
+        | move_flags::ASCENDING
+        | move_flags::DESCENDING
+        | move_flags::FLYING
+        | move_flags::DISABLE_GRAVITY;
+    for (e, own, relayed, cue) in &mut q {
+        let own = own.map(|m| (m.flags, m.fall, m.base_speed.unwrap_or(m.speed)));
+        let relayed = relayed.map(|r| (r.flags, r.fall, r.base_speed.unwrap_or(r.speed)));
+        let (now, fall, speed) = own.or(relayed).unwrap_or_default();
+        let Some((was, fell)) = last.insert(e, (now, fall)) else {
+            continue;
+        };
+        let changed = MoveFlags::from_bits(now.bits() ^ was.bits());
+        let walks = changed.intersects(move_flags::WALKING)
+            && super::super::move_event::run_mode_repicks(now.bits());
+        let roots = changed.intersects(move_flags::ROOT) && now.intersects(move_flags::ROOT);
+        let ends = !now.intersects(move_flags::FALLING) || (fell.is_some() && fall != fell);
+        let loud = fell.is_some() || was.intersects(move_flags::FALLING_FAR);
+        let landed = (was.intersects(move_flags::FALLING) && ends).then(|| Landed {
+            stamp: crate::net::MoveEventCue::stamp(),
+            flags: MoveFlags::from_bits(now.bits() & !move_flags::FALLING.bits()),
+            speed,
+            loud,
+            repicks: !loud && changed.bits() & 0x40f != 0,
+        });
+        let event = changed.intersects(both) || walks || roots;
+        if mover.0 && (event || landed.is_some()) {
+            let found = Found {
+                landed,
+                ..Default::default()
+            };
+            let told = if event {
+                crate::net::MoveEventCue::finding(found)
+            } else {
+                crate::net::MoveEventCue(0, found)
+            };
+            match cue {
+                Some(mut cue) => cue.tell(told),
+                None => {
+                    commands.entity(e).insert(told);
+                }
+            }
+        }
+    }
 }
 
 /// vmangos sets every creature's sheath to melee at spawn (`Creature.cpp:605`), so the hold clip's
@@ -202,14 +316,18 @@ fn stationary_cast_hold_stows_an_engaged_casters_weapon() {
     app.update();
     assert_eq!(sheath(&app), Some(1), "engaged Ready idle draws");
 
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20793,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        },
+    );
     app.update();
     assert_eq!(sheath(&app), Some(0), "the cast hold stows the staff");
 
@@ -299,14 +417,18 @@ fn moving_cast_hold_keeps_its_stow_between_plays() {
     app.update();
     assert_eq!(sheath(&app), Some(1), "engaged runner draws");
 
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20793,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        },
+    );
     app.update();
     assert_eq!(sheath(&app), Some(0), "the masked hold's retake stows");
 
@@ -497,14 +619,18 @@ fn cast_hold_stows_even_when_the_model_lacks_the_spell_anims() {
     app.update();
     assert_eq!(sheath(&app), Some(1), "engaged Ready draws");
 
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20792,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20792,
+        },
+    );
     app.update();
     assert_eq!(
         sheath(&app),
@@ -551,7 +677,7 @@ fn spell_impact_wound_rides_the_secondary_slot() {
     assert!(drv(&app, unit).wound.is_none());
     let gait_before = drv(&app, unit).gait;
 
-    app.world_mut().write_message(WoundAnim { entity: unit });
+    app.world_mut().write_message(flinch(unit));
     app.update();
     assert!(
         drv(&app, unit).wound.is_some(),
@@ -605,8 +731,8 @@ fn spell_flinch_picks_the_wound_by_engagement() {
         ))
         .id();
     app.update(); // settle both bases
-    app.world_mut().write_message(WoundAnim { entity: engaged });
-    app.world_mut().write_message(WoundAnim { entity: idle });
+    app.world_mut().write_message(flinch(engaged));
+    app.world_mut().write_message(flinch(idle));
     app.update();
     let node = |e: Entity| {
         app.world()
@@ -698,7 +824,7 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
         |app: &App| app.world().entity(child).get::<Visibility>() == Some(&Visibility::Hidden);
     app.update();
     assert!(!parked(&app) && !hidden(&app), "the base sequence shows");
-    app.world_mut().write_message(WoundAnim { entity: unit });
+    app.world_mut().write_message(flinch(unit));
     app.update();
     assert_eq!(
         app.world()
@@ -758,7 +884,7 @@ fn a_rate_override_node_refuses_the_wound() {
     let free = spawn(&mut app, None);
     app.update();
     for e in [frozen, held_at_one, free] {
-        app.world_mut().write_message(WoundAnim { entity: e });
+        app.world_mut().write_message(flinch(e));
     }
     app.update();
     let wounded = |e: Entity| {
@@ -1137,7 +1263,7 @@ fn deferred_combat_clip_plays_once_the_body_frees() {
     assert_eq!(speed, 1.0, "a consumed clip plays at normal rate");
 }
 
-/// A movement-flag change re-arms the base over a full-body one-shot; steady flags let it finish.
+/// A move event re-arms the base over a full-body one-shot; none lets it finish.
 #[test]
 fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
     let mut app = app();
@@ -1479,12 +1605,14 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
     app.world_mut()
         .resource_mut::<crate::ui_loot::LootKneel>()
         .0 = true;
+    crate::creature_anim::repick_ours(app.world_mut());
     app.update();
     assert_eq!(gait(&app), Some(50), "the armed latch kneels the self unit");
 
     app.world_mut()
         .resource_mut::<crate::ui_loot::LootKneel>()
         .0 = false;
+    crate::creature_anim::repick_ours(app.world_mut());
     app.update();
     assert_eq!(
         gait(&app),
@@ -1708,7 +1836,7 @@ fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {
     );
 }
 
-/// Only the jump event plays JumpStart (`0x73ed7b`), so a fall without one keeps its freeze whatever
+/// Only the jump event plays JumpStart (`0x73ed7b`), so a fall without one keeps its gait whatever
 /// its vertical speed.
 #[test]
 fn a_fall_with_no_jump_event_never_becomes_a_jump() {
@@ -1727,7 +1855,7 @@ fn a_fall_with_no_jump_event_never_becomes_a_jump() {
         assert_eq!(
             mode(&app),
             super::super::select::Mode::Gait,
-            "a step-off fall keeps its frozen gait at vz={vz}"
+            "a step-off fall keeps its gait at vz={vz}"
         );
     }
 }
@@ -1779,7 +1907,7 @@ fn a_rise_with_no_jump_event_plays_no_jump_start_and_lands() {
     use super::super::select::{Mode, Special};
     for (fall, flown) in [
         (FallStart::Speed, Mode::Gait),
-        (FallStart::Knockback, Mode::Looping(Special::Fall)),
+        (FallStart::Knockback(1), Mode::Looping(Special::Fall)),
     ] {
         let mut app = app();
         let unit = jumper(&mut app);
@@ -1799,6 +1927,82 @@ fn a_rise_with_no_jump_event_plays_no_jump_start_and_lands() {
             .insert(MovementState::default());
         app.update();
         assert!(matches!(mode(&app), Mode::Land { id: 39, .. }), "{fall:?}");
+    }
+}
+
+/// A model first loaded in mid-jump saw no jump event: its load's re-pick (`0x73e9a0`) takes Fall 40
+/// (`0x724266`), which plays on to the landing.
+#[test]
+fn a_model_loaded_in_mid_jump_falls() {
+    use super::super::select::{Mode, Special};
+    for fall in [
+        FallStart::Jump(3),
+        FallStart::Knockback(3),
+        FallStart::Speed,
+    ] {
+        let mut app = app();
+        let unit = jumper(&mut app);
+        let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(fall),
+            ..Default::default()
+        });
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(mode(&app), Mode::Looping(Special::Fall), "{fall:?}");
+        }
+        // A jump begun after the load plays its own.
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(FallStart::Jump(4)),
+            ..Default::default()
+        });
+        app.update();
+        assert_eq!(mode(&app), Mode::Entering(Special::Jump), "after {fall:?}");
+    }
+}
+
+/// A second knockback in the air plays Fall 40 again (`0x73edab`): over a kit's one-shot of the first
+/// one's fall, and over a Fall that plays on (`0x738000`).
+#[test]
+fn a_second_knockback_in_the_air_takes_the_base_again() {
+    use super::super::select::{Mode, Special};
+    // In the air, or behind a landing of the same update.
+    for (second, falls, lands) in [(2, true, false), (2, true, true), (1, false, false)] {
+        let mut app = app();
+        app.insert_resource(Mover(lands));
+        let unit = jumper(&mut app);
+        app.update(); // settle: Stand
+        let knocked = |id| MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(FallStart::Knockback(id)),
+            ..Default::default()
+        };
+        let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+        app.world_mut().entity_mut(unit).insert(knocked(1));
+        app.update();
+        assert_eq!(mode(&app), Mode::Looping(Special::Fall));
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: 57,
+            seq: 1,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert!(matches!(mode(&app), Mode::Swing { id: 57, .. }));
+        app.world_mut().entity_mut(unit).insert(knocked(second));
+        app.update();
+        let now = mode(&app);
+        assert_eq!(
+            now == Mode::Looping(Special::Fall),
+            falls,
+            "{second} {lands}: {now:?}"
+        );
     }
 }
 
@@ -1838,31 +2042,39 @@ fn a_landing_inside_the_frame_ends_the_jump() {
 }
 
 /// A slope's fall flicker leaves a playing landing alone: a fall start with no FALLING_FAR plays
-/// nothing (`0x73ad00`) and its landing re-picks only on a `0x40F` change (`0x73d2b0`).
+/// nothing (`0x73ad00`) and its quiet landing re-picks only on a `0x40F` flag change (`0x73d2b0`),
+/// so a `FALLING` or `SPLINE_ELEVATION` flicker keeps JumpLandRun (187). JumpLandRun sets no hold
+/// bit, so any other re-pick event cuts it: a walk-mode toggle (`0x740e77` -> `0x741096`), a root
+/// (`0x740ec9` -> `0x741096`), gravity off or a direction bit.
 #[test]
 fn a_fall_flicker_does_not_cut_the_landing() {
     let mut app = app();
     let unit = jumper(&mut app);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FALLING | move_flags::FORWARD,
-        speed: 7.0,
-        vertical_speed: 7.96,
-        fall: Some(FallStart::Jump(1)),
-        ..Default::default()
-    });
-    app.update();
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD,
-        speed: 7.0,
-        ..Default::default()
-    });
-    app.update();
-    assert!(matches!(
-        mode(&app),
-        super::super::select::Mode::Land { id: 187, .. }
-    ));
+    let land = |app: &mut App| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FORWARD,
+            speed: 7.0,
+            vertical_speed: 7.96,
+            fall: Some(FallStart::Jump(1)),
+            ..Default::default()
+        });
+        app.update();
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD,
+            speed: 7.0,
+            vertical_speed: -0.5,
+            ..Default::default()
+        });
+        app.update();
+        assert!(
+            matches!(mode(app), super::super::select::Mode::Land { id: 187, .. }),
+            "the forward landing plays JumpLandRun: {:?}",
+            mode(app)
+        );
+    };
+    land(&mut app);
     for flags in [
         move_flags::FALLING | move_flags::FORWARD,
         move_flags::FORWARD,
@@ -1881,14 +2093,459 @@ fn a_fall_flicker_does_not_cut_the_landing() {
             mode(&app)
         );
     }
-    // A key change still re-picks at once.
+    for flags in [
+        move_flags::FORWARD | move_flags::WALKING,
+        move_flags::FORWARD | move_flags::ROOT,
+        move_flags::FORWARD | move_flags::DISABLE_GRAVITY,
+        move_flags::FORWARD | move_flags::STRAFE_LEFT,
+    ] {
+        land(&mut app);
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            speed: 7.0,
+            vertical_speed: -0.5,
+            ..Default::default()
+        });
+        app.update();
+        assert_eq!(
+            mode(&app),
+            super::super::select::Mode::Gait,
+            "flags {flags:?} are a re-pick event that cuts JumpLandRun"
+        );
+    }
+}
+
+/// JumpEnd (39) survives flag changes outside `0x40F` as the approximation of its hold bit `0x4`
+/// (`0x7380c2`, `0x71e36a`, `0x71df13`; #2060): a walk-mode toggle or root alone picks an idle and
+/// leaves it playing, while a direction bit re-picks the gait over it.
+#[test]
+fn jump_end_holds_through_flag_changes_as_the_hold_bit_approximation() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    // A jump in place, then touchdown at rest: JumpEnd 39.
     app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD | move_flags::STRAFE_LEFT,
-        speed: 7.0,
+        flags: move_flags::FALLING,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
-    assert_eq!(mode(&app), super::super::select::Mode::Gait);
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: MoveFlags::empty(),
+        ..Default::default()
+    });
+    app.update();
+    assert!(matches!(
+        mode(&app),
+        super::super::select::Mode::Land { id: 39, .. }
+    ));
+    for flags in [move_flags::WALKING, move_flags::ROOT] {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            ..Default::default()
+        });
+        app.update();
+        assert!(
+            matches!(mode(&app), super::super::select::Mode::Land { id: 39, .. }),
+            "flags {flags:?} keep JumpEnd (hold bit 0x4 approximation): {:?}",
+            mode(&app)
+        );
+    }
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Gait,
+        "a direction bit re-picks the locomotion over JumpEnd"
+    );
+}
+
+/// The local player's movement events follow `0x73ed10`: pitch start, stop and set reach
+/// `0x73ef11`, and a run/walk toggle re-picks only while `[movement+0x44] & 0xc0100f` is set
+/// (`0x73edfb`-`0x73ee08`), so neither cuts an unheld Emerge (224).
+#[test]
+fn the_local_players_pitch_and_standing_walk_toggles_hold_an_unheld_one_shot() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.world_mut().entity_mut(unit).insert((
+        crate::net::SelfPlayer,
+        MovementState::default(),
+        crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            walk: 2.5,
+            ..Default::default()
+        }),
+    ));
+    let state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        });
+    };
+    app.update();
+    state(&mut app, MoveFlags::empty(), 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9: Submerge");
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerged");
+    state(&mut app, MoveFlags::empty(), 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    for flags in [
+        move_flags::WALKING,
+        move_flags::WALKING | move_flags::PITCH_UP,
+        move_flags::PITCH_UP | move_flags::PITCH_DOWN,
+        MoveFlags::empty(),
+    ] {
+        state(&mut app, flags, 0);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(224),
+            "flags {flags:?} are no local re-pick event"
+        );
+        assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+    }
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            walk: 4.0,
+            ..Default::default()
+        }));
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(224),
+        "a standing walk-speed change is gated by 0xc0100f"
+    );
+    assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+}
+
+/// The local player's `ROOT` rise re-picks (`0x73ef06`), while clearing it is the
+/// unroot ack `0xeb` or move-event unroot `0xed` at `0x73ef11` and re-picks nothing.
+#[test]
+fn the_local_players_root_rise_cuts_an_unheld_one_shot_and_its_clear_does_not() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert((crate::net::SelfPlayer, MovementState::default()));
+    let state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        });
+    };
+    state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    state(&mut app, move_flags::ROOT, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9: Submerge");
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerged");
+    state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    state(&mut app, MoveFlags::empty(), 0);
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(224),
+        "the unroot is no re-pick event"
+    );
+    assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+    state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "a root rise re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// The local player's landing follows `0x73ed10`: a pitch flag change is no event and holds
+/// JumpLandRun (187), while a walk-mode toggle with the direction bit set is a re-pick event
+/// (`0x73edfb`-`0x73ee08`) and cuts it to the gait.
+#[test]
+fn the_local_players_landing_cuts_on_a_walk_toggle_while_moving_not_on_a_pitch_change() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::SelfPlayer);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the forward landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD | move_flags::PITCH_UP,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "a pitch flag is no local re-pick event: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD | move_flags::PITCH_UP | move_flags::WALKING,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Gait,
+        "a walk toggle while moving re-picks and cuts JumpLandRun"
+    );
+}
+
+/// The local player's achieved speed is no re-pick input: `0x7406a0`'s active-mover branch
+/// returns before its `0x7409e8` re-pick, and the force-change ack is gated on `0xc0100f`
+/// (`0x73edfb`-`0x73ee08`). A running jump landing whose achieved speed drops 7.0 to 0.0 with
+/// the flags unchanged leaves JumpLandRun (187) playing.
+#[test]
+fn the_local_players_achieved_speed_drop_does_not_cut_jump_land_run() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::SelfPlayer);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the forward landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 0.0,
+        vertical_speed: 0.0,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the achieved-speed drop with unchanged flags is no re-pick event: {:?}",
+        mode(&app)
+    );
+}
+
+/// The steered body's achieved speed is no re-pick input either, whatever the body (a possessed
+/// unit or a mount child): `0x7406a0` keys on the active mover, so the same 7.0 to 0.0 drop with
+/// the flags unchanged leaves JumpLandRun (187) playing.
+#[test]
+fn a_steered_bodys_achieved_speed_drop_does_not_cut_jump_land_run() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::ActiveMover);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the forward landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 0.0,
+        vertical_speed: 0.0,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the steered body's achieved-speed drop is no re-pick event: {:?}",
+        mode(&app)
+    );
+}
+
+/// The local player's achieved speed is no event for an unheld Gait one-shot either: Emerge
+/// (224) keeps playing through a 7.0 to 0.0 achieved-speed drop with the flags unchanged.
+#[test]
+fn the_local_players_achieved_speed_drop_does_not_cut_emerge() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.world_mut().entity_mut(unit).insert((
+        crate::net::SelfPlayer,
+        MovementState {
+            flags: move_flags::FORWARD,
+            speed: 7.0,
+            stand_state: 0,
+            ..Default::default()
+        },
+    ));
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        stand_state: 9,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        stand_state: 0,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 0.0,
+        stand_state: 0,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(224),
+        "the achieved-speed drop is no re-pick event"
+    );
+    assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+}
+
+/// An applied `SMSG_MONSTER_MOVE` re-picks the base (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`):
+/// a flag-neutral move changes no flag, speed or flying bit and still cuts an unheld Emerge (224).
+#[test]
+fn a_flag_neutral_monster_move_cuts_an_unheld_emerge() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    assert!(playing(&app, 224));
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MonsterMoveCue::next());
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(0),
+        "the monster move re-picks Stand"
+    );
+    assert!(playing(&app, 0));
+    assert!(!playing(&app, 224), "Emerge cut");
+}
+
+/// An applied relayed move packet re-picks the base (`0x740d30` reaches `0x73ac30` at
+/// `0x741096`): a flag-neutral heartbeat's cue cuts JumpLandRun (187), which sets no hold bit.
+#[test]
+fn an_applied_move_packet_cue_cuts_jump_land_run() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        ..Default::default()
+    });
+    app.update();
+    assert!(matches!(
+        mode(&app),
+        super::super::select::Mode::Land { id: 187, .. }
+    ));
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "idle frames hold the landing"
+    );
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MoveEventCue::next());
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Gait,
+        "the applied move packet cuts JumpLandRun"
+    );
 }
 
 /// A cast id is in the upper set, so a jump in place splits it: the key bone plays it and the legs
@@ -2150,6 +2807,7 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
             },
         ))
         .id();
+    app.world_mut().write_message(precast_of(unit, 51, 1));
     app.update();
     assert!(
         app.world()
@@ -2462,9 +3120,11 @@ fn death_unsets_the_torso_overlay_and_its_fade() {
     }
 }
 
-/// On a step-off arc no pin swaps the gait mid-air; the cast pin applies at touchdown.
+/// A step-off starts its fall with no vertical speed (`0x98b720`), so it is none to the chooser
+/// (`0x723350`) until it is far, whatever its speed by then: with no event the gait holds, and an
+/// event picks the ordinary gait or pin at once.
 #[test]
-fn the_step_off_arc_freezes_the_gait_against_live_pins() {
+fn a_step_off_re_picks_as_on_the_ground_until_its_fall_is_far() {
     let mut app = app();
     let unit = app
         .world_mut()
@@ -2479,32 +3139,34 @@ fn the_step_off_arc_freezes_the_gait_against_live_pins() {
     app.update(); // settle: Stand
     let gait = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().gait;
     assert_eq!(gait(&app), Some(0));
-    // A step-off, no jump arc, with vz ≠ 0: the freeze holds.
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: -3.0,
         ..Default::default()
     });
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20793,
-    });
     app.update();
     app.update();
-    assert_eq!(
-        gait(&app),
-        Some(0),
-        "the selector never re-picks mid-air — the takeoff gait holds"
+    assert_eq!(gait(&app), Some(0), "the fall's start is no event");
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        },
     );
+    app.update();
+    app.update();
+    assert_eq!(gait(&app), Some(51), "the cast's own play");
     app.world_mut()
         .entity_mut(unit)
         .insert(MovementState::default());
     app.update();
-    assert_eq!(gait(&app), Some(51), "the pin lands with the unit");
+    assert_eq!(gait(&app), Some(51), "a quiet landing re-picks nothing");
 }
 
 /// The client clears the deferred cache only at plays, so a mid-air park lives until the land pick.
@@ -2566,7 +3228,7 @@ fn a_midair_deferred_park_survives_the_level_and_dies_at_the_landing_play() {
     );
 }
 
-/// The cache's consuming read sits below the airborne freeze, so a mid-air park never plays
+/// The cache's consuming read waits for the fall's end, so a mid-air park never plays
 /// mid-air, and the landing's play clears it.
 #[test]
 fn a_midair_park_is_not_consumed_before_landing() {
@@ -2593,7 +3255,7 @@ fn a_midair_park_is_not_consumed_before_landing() {
     assert_eq!(
         drv(&app, unit).deferred,
         Some(16),
-        "the freeze blocks the consuming read — the park waits mid-air"
+        "the fall blocks the consuming read — the park waits mid-air"
     );
     assert!(
         drv(&app, unit).overlay.is_none(),
@@ -3567,16 +4229,21 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
         "fire → re-pull → hold, once per shot"
     );
 
-    // The volley ends: the cancel's base recompute.
+    // The volley's cancel only clears the bit (`0x715ac0`): the hold plays to its own end.
     app.world_mut()
         .entity_mut(unit)
         .remove::<crate::creature_anim::AutoRepeatArmed>();
     app.update();
     app.update();
+    assert_eq!(gait(&app), Some(109), "the cancel re-picks nothing");
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MoveEventCue::next());
+    app.update();
     assert_eq!(
         gait(&app),
         Some(0),
-        "dropping the arm recomputes out of the hold and the shooter stands up"
+        "the next re-pick stands the shooter up"
     );
 }
 
@@ -4216,7 +4883,7 @@ fn a_no_wound_creature_takes_no_flinch() {
     app.update(); // settle every base on Stand
 
     for e in [skeleton, wolf, unqueried] {
-        app.world_mut().write_message(WoundAnim { entity: e });
+        app.world_mut().write_message(flinch(e));
     }
     app.update();
 
@@ -4336,67 +5003,11 @@ fn the_no_wound_flag_takes_the_parry_but_not_the_dodge() {
     );
 }
 
-/// Locomotion reaches the one entry point too, so a gait change raises the trail edge; Charge's kit
-/// has anim id −1 and waits on it. With no per-frame recompute, a steady unit raises nothing.
+/// A combat play over a live combat anim parks and leaves that anim on the base.
 #[test]
-fn a_gait_change_raises_the_anim_edge_and_a_steady_frame_does_not() {
-    let mut app = app();
-    let unit = app
-        .world_mut()
-        .spawn((
-            caster_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-            MovementState::default(),
-        ))
-        .id();
-    let edge = |app: &App| {
-        app.world()
-            .entity(unit)
-            .get::<AnimDriver>()
-            .unwrap()
-            .started_anim()
-    };
-    app.update(); // settle: Stand, itself a play
-    app.update();
-    assert!(!edge(&app), "a settled, motionless unit plays nothing");
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD,
-        speed: 7.0,
-        ..Default::default()
-    });
-    app.update();
-    assert!(edge(&app), "starting to run IS an animation play");
-    app.update();
-    assert!(
-        !edge(&app),
-        "…and holding that run is not — the reference has no per-frame recompute"
-    );
-    app.world_mut().write_message(EmoteAnim {
-        entity: unit,
-        anim_id: 57,
-        seq: 1,
-        via_player: false,
-        play: Default::default(),
-    });
-    app.update();
-    assert!(edge(&app), "and so does a one-shot");
-}
-
-/// The combat fast path returns before the trail latch's only read, so a pending trail arm (one
-/// slot) survives it: no anim edge rises.
-#[test]
-fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
+fn a_combat_over_combat_fast_path_parks_and_plays_nothing() {
     let mut app = app();
     let unit = jumper(&mut app);
-    let edge = |app: &App| {
-        app.world()
-            .entity(unit)
-            .get::<AnimDriver>()
-            .unwrap()
-            .started_anim()
-    };
     let parked = |app: &App| {
         app.world()
             .entity(unit)
@@ -4414,7 +5025,7 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
         play: Default::default(),
     });
     app.update();
-    assert!(edge(&app), "the first combat play arms normally");
+    let kit = base_anim_lock::main_node(&app, unit);
     // A second combat request, AttackUnarmed(16), while the first runs.
     app.world_mut().write_message(SwingMessage {
         attacker: unit,
@@ -4432,10 +5043,10 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
         Some(16),
         "the swing parks behind the kit clip — the fast path fired"
     );
-    assert!(
-        !edge(&app),
-        "…and it re-times rather than plays, so the play call returns before the latch read and a \
-         pending trail arm survives"
+    assert_eq!(
+        base_anim_lock::main_node(&app, unit),
+        kit,
+        "the kit clip runs on"
     );
 }
 
@@ -4443,6 +5054,7 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
 /// on `[unit+0xa38] & 0xc0000` refuses it, so a `Knockdown` (Lash, spell 6607) runs its 2000 ms.
 mod base_anim_lock {
     use super::*;
+    use crate::creature_anim::driver::play::{BaseArm, Bone};
     use crate::creature_anim::{BaseAnimRecompute, Mode};
 
     /// Nodes of Stand and the locking Knockdown; SpecialUnarmed, which takes no lock, is node 3.
@@ -4477,7 +5089,7 @@ mod base_anim_lock {
             .id()
     }
 
-    fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
+    pub(super) fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
         app.world()
             .entity(unit)
             .get::<AnimationTransitions>()
@@ -4627,15 +5239,6 @@ mod base_anim_lock {
             ..Default::default()
         });
         advance(&mut app, 16);
-        assert!(
-            !app.world()
-                .entity(unit)
-                .get::<AnimDriver>()
-                .unwrap()
-                .started_anim,
-            "the bracket's play was declined: nothing started for the flinch or the trail to read"
-        );
-        advance(&mut app, 16);
         assert_eq!(
             main_node(&app, unit),
             Some(knockdown),
@@ -4718,12 +5321,21 @@ mod base_anim_lock {
             "ToFly must not be cut by the takeoff's 0 -> FORWARD flag edge"
         );
 
-        // Once `ToFly` finishes, the lock releases and the moving gait takes over.
+        // Once `ToFly` finishes, the lock releases for Settle (`0x73b98c`), here a Stand, and its end
+        // for the default pick (`0x73ba51`); the moving gait takes over at the next move event.
         app.world_mut()
             .entity_mut(unit)
             .get_mut::<AnimationPlayer>()
             .unwrap()
             .stop(to_fly_node);
+        app.update();
+        let stand_node = AnimationNodeIndex::new(STAND_NODE as usize);
+        assert_eq!(main_node(&app, unit), Some(stand_node));
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD | move_flags::LEFT,
+            speed: 7.0,
+            ..Default::default()
+        });
         app.update();
         assert_eq!(main_node(&app, unit), Some(run_node));
 
@@ -4752,6 +5364,315 @@ mod base_anim_lock {
             main_node(&app, unit),
             Some(AnimationNodeIndex::new(STAND_NODE as usize))
         );
+    }
+
+    /// The refusals of `0x7385c0`: death and birth anims pass `0xc0000` (`0x7386a1`-`0x7386c1`) and
+    /// `0x2000` (`0x7386d3`-`0x7386f3`), nothing passes `0x2000000` (`0x7386c7`), and each lock goes
+    /// with its anim's end (`0x73bbd0`).
+    #[test]
+    fn each_lock_refuses_a_plain_anim_and_only_the_tier_lock_a_death_or_a_birth() {
+        let cat = death_catalog();
+        for catalog in [None, Some(&cat.0)] {
+            for (lock, bit, exempt) in [
+                (121, 0x8_0000, true),
+                (192, 0x4_0000, true),
+                (200, 0x4_0000, true),
+                (57, 0x2000, true), // a melee anim
+                (32, 0x2000, true), // a cast anim
+                (458, 0x200_0000, false),
+                (460, 0x200_0000, false),
+            ] {
+                let mut arm = BaseArm::default();
+                arm.set_display(Some(1), |_| true);
+                assert!(!arm.refuses(0, catalog));
+                arm.arm(Bone::Base, lock, catalog);
+                assert_eq!(arm.bits() & !0x40, 0x2_0000 | bit, "{lock}");
+                assert!(arm.refuses(0, catalog), "{lock} refuses Stand");
+                assert!(arm.refuses(lock, catalog), "{lock} refuses itself");
+                for id in [1, 6, 127, 201, 202] {
+                    assert_eq!(arm.refuses(id, catalog), !exempt, "{lock} over {id}");
+                }
+                arm.end(Bone::Base);
+                assert!(!arm.refuses(0, catalog), "{lock} ended");
+            }
+        }
+    }
+
+    /// `0x73813f`-`0x738169`: a melee or cast anim locks only under the model's `0x20000`, which a
+    /// display change re-reads, the locks and the latch going with it (`0x73e6f8`, `0x73e702`).
+    #[test]
+    fn a_melee_or_a_cast_anim_locks_only_a_whole_body_model() {
+        for id in [57, 32] {
+            let mut arm = BaseArm::default();
+            arm.arm(Bone::Base, id, None);
+            assert!(!arm.locked(), "{id} on an ordinary model");
+            arm.set_display(Some(1), |d| d == 1);
+            arm.arm(Bone::Base, id, None);
+            assert!(arm.locked(), "{id}");
+            arm.set_latch(id);
+            arm.set_display(Some(2), |d| d == 1);
+            assert!(!arm.locked() && !arm.whole_body(), "{id}: another display");
+            assert_eq!(arm.latch(), None);
+            arm.arm(Bone::Base, id, None);
+            assert!(!arm.locked(), "{id} on the new model");
+        }
+        let mut arm = BaseArm::default();
+        arm.set_display(Some(1), |_| true);
+        arm.arm(Bone::Base, 60, None);
+        assert!(!arm.locked(), "an emote takes no lock");
+    }
+
+    /// `0x73bc81`-`0x73bcfa`: the latch goes at an anim's end once no bone holds its anim.
+    #[test]
+    fn the_latch_goes_at_an_end_that_leaves_no_bone_on_its_anim() {
+        let mut arm = BaseArm::default();
+        arm.arm(Bone::Base, 0, None);
+        arm.arm(Bone::Key, 61, None);
+        arm.set_latch(61);
+        arm.arm(Bone::Base, 4, None);
+        assert_eq!(arm.latch(), Some(61), "the torso still plays it");
+        arm.end(Bone::Key);
+        assert_eq!(arm.latch(), None);
+        arm.set_latch(61);
+        assert_eq!(arm.latch(), Some(61), "a refused play's latch waits");
+        arm.end(Bone::Base);
+        assert_eq!(arm.latch(), None, "for the next end");
+    }
+
+    fn kit(app: &mut App, unit: Entity, anim_id: u16, seq: u64, latches: bool) {
+        use crate::creature_anim::AnimPlayFlags;
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id,
+            seq,
+            via_player: false,
+            play: AnimPlayFlags(if latches { AnimPlayFlags::LATCHES } else { 0 }),
+        });
+    }
+
+    fn drv(app: &App, unit: Entity) -> &AnimDriver {
+        app.world().entity(unit).get::<AnimDriver>().unwrap()
+    }
+
+    /// `0x73b38e`-`0x73b397`: a kit latches ahead of a later play, whose arm ends the latch
+    /// (`0x73bcfa`), whatever order the messages were written in, a wound's kit (`0x73b380`) too.
+    #[test]
+    fn two_kit_plays_in_a_frame_latch_in_arrival_order() {
+        for (first, second, want) in [
+            ((118, true), (121, false), None),
+            ((9, true), (118, false), None),
+            ((118, false), (121, true), Some(121)),
+            ((118, false), (9, true), Some(9)),
+            ((121, true), (118, true), Some(118)),
+        ] {
+            let mut app = app();
+            let unit = victim(&mut app);
+            app.update();
+            kit(&mut app, unit, second.0, 2, second.1);
+            kit(&mut app, unit, first.0, 1, first.1);
+            app.update();
+            assert_eq!(
+                drv(&app, unit).special_idle(),
+                want,
+                "{first:?} then {second:?}"
+            );
+        }
+    }
+
+    const ROWS: [(u16, f32, bool); 8] = [
+        (0, 4.0, true),
+        (1, 1.0, false),
+        (4, 1.0, true),
+        (8, 0.5, false),
+        (57, 1.0, false),
+        (32, 1.0, false),
+        (121, 2.0, false),
+        (458, 1.0, false),
+    ];
+
+    /// Lash (spell 6607): the Knockdown runs its 2000 ms under the stun's recompute, a flinch and a
+    /// move, and its end re-picks over what it refused (`0x73b510`).
+    #[test]
+    fn a_knockdown_runs_its_two_seconds_then_re_picks_what_it_refused() {
+        let mut app = app();
+        let (unit, nodes) = spawn_timed(&mut app, &ROWS);
+        app.update();
+        oneshot(&mut app, unit, 121);
+        recompute(&mut app, unit, 14);
+        app.world_mut().write_message(flinch(unit));
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD,
+            speed: 2.5,
+            ..Default::default()
+        });
+        for _ in 0..19 {
+            advance(&mut app, 100);
+            assert_eq!(main_node(&app, unit), Some(nodes[&121]));
+        }
+        advance(&mut app, 100);
+        app.update();
+        app.update();
+        assert_eq!(main_node(&app, unit), Some(nodes[&4]), "the walk");
+        assert!(!drv(&app, unit).arm.locked());
+    }
+
+    /// A jump refused under the lock picks the fall at the lock's end (`0x724266`), not the hang of
+    /// a jump that never played.
+    #[test]
+    fn a_jump_refused_under_the_lock_falls_at_its_end() {
+        let mut app = app();
+        let unit = knocked_jumper(&mut app);
+        app.update();
+        oneshot(&mut app, unit, 121);
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FALLING_FAR,
+            vertical_speed: 7.96,
+            fall: Some(FallStart::Jump(1)),
+            ..Default::default()
+        });
+        app.update();
+        app.update();
+        let knockdown = AnimationNodeIndex::new(KNOCKDOWN_NODE as usize);
+        assert_eq!(main_node(&app, unit), Some(knockdown));
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .stop(knockdown);
+        app.update();
+        app.update();
+        assert_eq!(main_node(&app, unit), Some(AnimationNodeIndex::new(6)));
+    }
+
+    /// A death cuts a Knockdown at once (`0x7386b4`) and clears its lock; under a tier transition it
+    /// waits for the transition's end (`0x7386c7`).
+    #[test]
+    fn a_death_passes_a_knockdown_and_waits_out_a_takeoff() {
+        for (lock, cuts) in [(121, true), (458, false)] {
+            let mut app = app();
+            let (unit, nodes) = spawn_timed(&mut app, &ROWS);
+            app.update();
+            oneshot(&mut app, unit, lock);
+            kill(&mut app, unit);
+            app.update();
+            let want = if cuts { 1 } else { lock };
+            assert_eq!(main_node(&app, unit), Some(nodes[&want]), "{lock}");
+            assert_eq!(drv(&app, unit).arm.locked(), !cuts, "{lock}");
+            advance(&mut app, 1100);
+            app.update();
+            assert_eq!(main_node(&app, unit), Some(nodes[&1]), "{lock}: dead");
+            assert!(!drv(&app, unit).arm.locked());
+        }
+    }
+
+    /// A whole-body model (`0x20000`): a cast on the move takes the base, not the torso
+    /// (`0x738aa8`), and holds it against the gait to its end; an ordinary one splits.
+    #[test]
+    fn a_whole_body_model_casts_on_the_base_and_holds_it_to_the_end() {
+        for whole in [true, false] {
+            let mut app = app();
+            let (unit, nodes) = spawn_timed(&mut app, &ROWS);
+            let mut e = app.world_mut().entity_mut(unit);
+            for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
+                c.upper_node = Some(AnimationNodeIndex::new(c.node.index() + 20));
+            }
+            let mut d = e.get_mut::<AnimDriver>().unwrap();
+            d.arm.set_display(Some(1), |_| whole);
+            e.insert(MovementState {
+                flags: move_flags::FORWARD,
+                speed: 2.5,
+                ..Default::default()
+            });
+            app.update();
+            oneshot(&mut app, unit, 32);
+            let at = |app: &App| (main_node(app, unit), drv(app, unit).overlay.is_some());
+            let want = if whole { 32 } else { 4 };
+            assert_eq!(at(&app), (Some(nodes[&want]), !whole), "{whole}");
+            app.world_mut().entity_mut(unit).insert(MovementState {
+                flags: move_flags::FORWARD | move_flags::STRAFE_LEFT,
+                speed: 2.5,
+                ..Default::default()
+            });
+            advance(&mut app, 100);
+            app.update();
+            assert_eq!(at(&app), (Some(nodes[&want]), !whole), "{whole}: a move");
+            advance(&mut app, 1000);
+            app.update();
+            app.update();
+            assert_eq!(main_node(&app, unit), Some(nodes[&4]), "{whole}: the end");
+            assert!(!drv(&app, unit).arm.locked());
+        }
+    }
+
+    /// A cast begun on the move by a whole-body model pins its hold on the base until the next move
+    /// event, which re-picks the gait; a cast anim's lock refuses that one, and its end re-picks
+    /// (`0x73b510`).
+    #[test]
+    fn a_whole_body_models_moving_hold_lasts_to_the_next_event() {
+        for (anim_id, locks) in [(51, false), (32, true)] {
+            let mut app = app();
+            let (unit, _) = spawn_timed(
+                &mut app,
+                &[(0, 4.0, true), (4, 1.0, true), (anim_id, 1.0, true)],
+            );
+            let walk = |flags| MovementState {
+                flags,
+                speed: 2.5,
+                ..Default::default()
+            };
+            let mut e = app.world_mut().entity_mut(unit);
+            let mut d = e.get_mut::<AnimDriver>().unwrap();
+            d.arm.set_display(Some(1), |_| true);
+            e.insert(walk(move_flags::FORWARD));
+            app.update();
+            assert_eq!(gait_of(&app, unit), Some(4));
+            starts(
+                &mut app,
+                unit,
+                CastHold {
+                    ranged: false,
+                    start_anim: None,
+                    seq: 0,
+                    play: Default::default(),
+                    anim_id,
+                    spell_id: 20793,
+                },
+            );
+            app.update();
+            app.update();
+            assert_eq!(gait_of(&app, unit), Some(anim_id), "the cast's own play");
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(walk(move_flags::FORWARD | move_flags::STRAFE_LEFT));
+            app.update();
+            app.update();
+            let want = if locks { anim_id } else { 4 };
+            assert_eq!(gait_of(&app, unit), Some(want), "{anim_id}: a move");
+            advance(&mut app, 1000);
+            app.update();
+            app.update();
+            assert_eq!(gait_of(&app, unit), Some(4), "{anim_id}: the end");
+        }
+    }
+
+    /// A display swap's rebuild drops the lock and the latch with the driver (`0x73e6f8`,
+    /// `0x73e702`), and the stopped clock with the model (`0x735dd0`).
+    #[test]
+    fn a_rebuilt_model_keeps_neither_lock_latch_nor_stopped_clock() {
+        use crate::aura_visual::AnimRateFreeze;
+        let mut app = app();
+        let unit = victim(&mut app);
+        kit(&mut app, unit, 121, 1, true);
+        app.update();
+        assert!(drv(&app, unit).arm.locked());
+        assert_eq!(drv(&app, unit).special_idle(), Some(121));
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(AnimRateFreeze::default());
+        crate::entities::rebuild_visual(&mut app.world_mut().commands(), unit);
+        app.world_mut().flush();
+        assert!(app.world().entity(unit).get::<AnimDriver>().is_none());
+        assert!(app.world().entity(unit).get::<AnimRateFreeze>().is_none());
     }
 }
 
@@ -4920,7 +5841,6 @@ mod routing {
     /// argument), not the clip a fallback plays: Stand runs on bone 0 while 68 is the requested id.
     #[test]
     fn the_armed_id_is_the_requested_one_not_the_fallback_clip() {
-        use super::super::super::select::Mode;
         let mut app = app();
         let unit = spawn(&mut app, model(vec![clip(0, 1, true)]), 0);
         app.update();
@@ -4938,10 +5858,8 @@ mod routing {
             .entity_mut(unit)
             .get_mut::<AnimDriver>()
             .unwrap()
-            .mode = Mode::Swing {
-            id: CHEER,
-            under: None,
-        };
+            .arm
+            .arm(super::super::play::Bone::Base, CHEER, None);
         assert_eq!(armed(&app), Some(CHEER), "the requested id, not clip 0");
     }
 
@@ -4992,10 +5910,8 @@ mod routing {
             .entity_mut(rider)
             .get_mut::<AnimDriver>()
             .unwrap()
-            .mode = Mode::Swing {
-            id: SHUFFLE,
-            under: None,
-        };
+            .arm
+            .arm(super::super::play::Bone::Base, SHUFFLE, None);
         send(&mut app, true);
         assert_eq!(child_mode(&app), Mode::Gait, "not forwarded to the mount");
     }
@@ -5261,10 +6177,10 @@ mod emote_state {
         );
     }
 
-    /// The re-pick of a seated unit goes to its pose, so the one-shot over it is left to finish and
-    /// the sit-down entry is not replayed.
+    /// The re-pick over a one-shot of a unit sitting on the ground picks the sit loop, the torso's
+    /// anim being no way down (`0x71e22a`-`0x71e23f`), and cuts it (`0x738c92`).
     #[test]
-    fn a_pose_under_the_one_shot_is_not_cut() {
+    fn a_re_pick_over_a_sitters_one_shot_goes_to_the_sit_loop() {
         use crate::creature_anim::select::Special;
         let mut app = app_with_rows();
         let npc = unit(&mut app, YIELDING);
@@ -5272,6 +6188,8 @@ mod emote_state {
             stand_state: 1,
             ..Default::default()
         });
+        app.update();
+        app.update();
         let swing = Mode::Swing {
             id: 118,
             under: Some(Special::Pose(1)),
@@ -5282,11 +6200,7 @@ mod emote_state {
             .unwrap()
             .mode = swing;
         interact(&mut app, Some(npc));
-        assert!(
-            !matches!(mode(&app, npc), Mode::Gait | Mode::Entering(_)),
-            "no forced Gait, so no replay of the entry: {:?}",
-            mode(&app, npc)
-        );
+        assert_eq!(mode(&app, npc), Mode::Looping(Special::Pose(1)));
     }
 
     #[test]
@@ -5498,8 +6412,7 @@ fn a_cast_end_rearm_restarts_the_running_cast_anim() {
         app.update(); // settle: Stand holds bone 0
         let go = |app: &mut App, seq: u64| {
             if rearm {
-                app.world_mut()
-                    .write_message(super::super::BaseRearm { entity: unit, seq });
+                super::super::RepickBy::ALWAYS.stamp_at(app.world_mut(), unit, seq);
             }
             app.world_mut().write_message(EmoteAnim {
                 entity: unit,
@@ -5684,20 +6597,6 @@ fn eater(app: &mut App) -> Entity {
         first_seq: None,
         pose: Default::default(),
     };
-    // Kit 900 plays EmoteEat, as a food aura's periodic visual does.
-    app.insert_resource(super::super::spell_visual::SpellVisuals(
-        benilla_formats::SpellVisualCatalog::from_tables(
-            Default::default(),
-            [(
-                900,
-                benilla_formats::VisualKit {
-                    anim_id: Some(61),
-                    ..Default::default()
-                },
-            )]
-            .into(),
-        ),
-    ));
     app.world_mut()
         .spawn((
             model,
@@ -5708,26 +6607,21 @@ fn eater(app: &mut App) -> Entity {
         .id()
 }
 
-/// The kit push and the anim play `route_cast_visuals` makes of it, in one frame.
+/// The anim play `route_cast_visuals` makes of a server-pushed kit.
 fn push_kit(app: &mut App, unit: Entity, stage: u8) {
-    app.world_mut().write_message(super::super::KitPush {
-        entity: unit,
-        kit_id: 900,
-        seq: 1,
-        stage,
-    });
+    let latches = (stage == 0) as u8 * super::super::AnimPlayFlags::LATCHES;
     app.world_mut().write_message(EmoteAnim {
         entity: unit,
         anim_id: 61,
         seq: 1,
         via_player: false,
-        play: Default::default(),
+        play: super::super::AnimPlayFlags(latches),
     });
 }
 
 /// `0x73b38e`: a stage-0 kit holds its anim as the special idle while either bone plays it, and
 /// it goes once neither does (`0x73bc81`): a full-body EmoteTalk leaves the torso eating, the eat
-/// loop's release on movement ends it.
+/// loop's own end (`0x73be95`) ends it.
 #[test]
 fn a_stage_0_kit_latches_its_anim_until_the_body_plays_another() {
     let mut app = app();
@@ -5758,11 +6652,9 @@ fn a_stage_0_kit_latches_its_anim_until_the_body_plays_another() {
         Some(61),
         "the torso still eats"
     );
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        speed: 2.5,
-        flags: move_flags::FORWARD,
-        ..Default::default()
-    });
+    let eats = drv_of(&app, unit).overlay.unwrap().node;
+    let mut e = app.world_mut().entity_mut(unit);
+    e.get_mut::<AnimationPlayer>().unwrap().stop(eats);
     for _ in 0..3 {
         app.update();
     }
@@ -5788,14 +6680,18 @@ fn a_cast_during_the_latch_does_not_pick_its_kit_anim() {
     let pick = |stage: u8| {
         let mut app = app();
         let unit = eater(&mut app);
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: 51,
-            spell_id: 20793,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: 51,
+                spell_id: 20793,
+            },
+        );
         app.update();
         assert_eq!(
             drv_of(&app, unit).gait,
@@ -5869,11 +6765,10 @@ fn a_create2_creature_streams_in_on_its_birth() {
     let mode = |app: &App, e: Entity| app.world().entity(e).get::<AnimDriver>().unwrap().mode;
     assert_eq!(
         mode(&app, born),
-        Mode::Swing {
-            id: 127,
-            under: None
-        }
+        Mode::Gait,
+        "Birth is the pick, held on its bit"
     );
+    assert_eq!(gait_of(&app, born), Some(127));
     assert!(app
         .world()
         .entity(born)
@@ -6077,7 +6972,7 @@ fn a_tiered_hold_resolves_unless_kit_flag_0x8_and_runs_on_at_its_end() {
     }
 }
 
-/// The dead-pose rows: Stand, Death, Dead, Fall, Drowned, and FlyDeath on the fly tier.
+/// The dead-pose rows: Stand, Death, Dead, Fall, Drowned, and FlyDeath and FlyDead on the fly tier.
 fn death_catalog() -> AnimData {
     let row = |behavior: u16, tier: u8| AnimEntry {
         weapon_flags: 0,
@@ -6090,17 +6985,25 @@ fn death_catalog() -> AnimData {
         fallback,
         ..row(behavior, tier)
     };
+    let holds = |fallback: u16, behavior: u16, flags: u32| AnimEntry {
+        flags,
+        ..falls_to(fallback, behavior, 0)
+    };
     // DeathStart and Drown fall back to Death; FlyDeathStart to DeathStart.
     AnimData(AnimDataCatalog::from_rows([
         (0, row(0, 0)),
         (1, row(1, 0)),
-        (6, row(6, 0)),
+        (6, holds(1, 6, 43)),
         (40, row(40, 0)),
         (131, falls_to(1, 131, 0)),
         (132, row(132, 0)),
         (230, row(1, 1)),
+        (235, falls_to(6, 6, 1)),
         (466, falls_to(1, 466, 0)),
+        (467, holds(1, 467, 10)),
+        (468, holds(6, 468, 10)),
         (469, falls_to(466, 466, 1)),
+        (472, holds(468, 472, 43)),
     ]))
 }
 
@@ -6122,6 +7025,7 @@ fn spawn_mortal(
         (40, 4.0, true),
         (132, 4.0, true),
         (230, 1.0, false),
+        (235, 4.0, true),
         (131, 1.0, false),
         (14, 4.0, true),
         (193, 4.0, true),
@@ -6197,7 +7101,7 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::AnimKitEffects {
     } else {
         0
     };
-    AnimKitEffects(vec![AnimKitEffect {
+    AnimKitEffects::of(vec![AnimKitEffect {
         spell_id: 1,
         kit_id: 1,
         anim: KitAnim {
@@ -6207,6 +7111,13 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::AnimKitEffects {
         fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED | raw,
     }])
+}
+
+/// The clear of a [`state_kit`]'s spell (`0x743b40`).
+fn end_kit(app: &mut App, unit: Entity) {
+    let mut unit = app.world_mut().entity_mut(unit);
+    let mut effects = unit.get_mut::<super::super::AnimKitEffects>().unwrap();
+    effects.clear_spell(1);
 }
 
 /// The death play reads the movement (`0x73af80`): a swimmer plays Drown, any other unit
@@ -6613,9 +7524,10 @@ fn drown_ends_in_drowned() {
     assert_eq!(seen, [(131, 131), (132, 132)]);
 }
 
-/// A unit that comes into view dead settles on Death and runs nothing on.
+/// A flyer that comes into view dead and falling takes DeathStart (`0x724194`), whose end asks only
+/// whether it is dead (`0x73b9a4`): it loops its fall and hits the ground as a witnessed one does.
 #[test]
-fn a_streamed_in_corpse_plays_no_death_run() {
+fn a_corpse_streamed_in_falling_runs_its_death_on() {
     let mut app = app();
     let (unit, ids) = spawn_dier(&mut app, &DRAKE, 3);
     app.world_mut()
@@ -6627,7 +7539,7 @@ fn a_streamed_in_corpse_plays_no_death_run() {
     watch_death(&mut app, unit, &ids, &mut seen);
     set_flags(&mut app, unit, MoveFlags::empty());
     watch_death(&mut app, unit, &ids, &mut seen);
-    assert_eq!(seen, [(1, 1)]);
+    assert_eq!(seen, [(466, 469), (467, 470), (468, 471), (472, 471)]);
 }
 
 /// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's
@@ -6641,9 +7553,7 @@ fn a_state_kits_anim_overrides_the_base_pick_until_it_ends() {
     app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14), "the kit's Stun");
-    app.world_mut()
-        .entity_mut(unit)
-        .remove::<super::super::AnimKitEffects>();
+    end_kit(&mut app, unit);
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
@@ -6661,7 +7571,7 @@ fn the_newest_state_kit_overrides_the_base() {
     older.spell_id = 1;
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![newest, older]));
+        .insert(AnimKitEffects::of(vec![newest, older]));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
     // A leading effect carrying only the aura stage's 0x20000, not 0x1000, is skipped.
@@ -6679,7 +7589,7 @@ fn the_newest_state_kit_overrides_the_base() {
     qualifier.spell_id = 1;
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![skipped, qualifier]));
+        .insert(AnimKitEffects::of(vec![skipped, qualifier]));
     app.update();
     assert_eq!(
         gait_of(&app, unit),
@@ -6700,9 +7610,7 @@ fn a_dying_state_kit_lays_a_living_unit_down_until_it_ends() {
     app.update();
     assert_eq!(gait_of(&app, unit), Some(6), "the kit lays it in Dead");
     assert!(app.world().entity(unit).get::<AnimDriver>().unwrap().dead);
-    app.world_mut()
-        .entity_mut(unit)
-        .remove::<super::super::AnimKitEffects>();
+    end_kit(&mut app, unit);
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
@@ -6753,15 +7661,15 @@ fn a_state_kits_dying_anim_plays_with_its_flags_when_it_arms() {
 }
 
 /// A display swap's rebuilt model replays the dead pose with the dying kits' flags (`0x73e7e7`):
-/// a kit flagged `0x8` keeps a fly-tier corpse off FlyDeath only through the swap, as the death
+/// a kit flagged `0x8` keeps a fly-tier corpse off FlyDead only through the swap, as the death
 /// pick passes `0x4` alone.
 #[test]
 fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
     use super::super::{AnimPlayFlags as P, SwapReplay};
     for (swap, play, node_id) in [
-        (false, P::NO_TIER, 230),
-        (true, P::NO_TIER, 1),
-        (true, 0, 230),
+        (false, P::NO_TIER, 235),
+        (true, P::NO_TIER, 6),
+        (true, 0, 235),
     ] {
         let mut app = app();
         let (unit, nodes) = spawn_mortal(&mut app, true, 1);
@@ -6775,7 +7683,7 @@ fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
             });
         }
         app.update();
-        assert_eq!(gait_of(&app, unit), Some(1));
+        assert_eq!(gait_of(&app, unit), Some(6));
         let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
         assert!(
             player.animation(nodes[&node_id]).is_some(),
@@ -6789,7 +7697,7 @@ fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
 }
 
 /// A display swap under half through a dying anim plays it again from its start on the rebuilt
-/// model (`0x73e496`); without it a dead unit's first pass settles at the end.
+/// model (`0x73e496`); without it a dead unit's first pass takes the dead pose (`0x73e9a0`).
 #[test]
 fn a_swap_mid_death_restarts_the_death_anim() {
     use super::super::SwapReplay;
@@ -6804,11 +7712,11 @@ fn a_swap_mid_death_restarts_the_death_anim() {
         }
         app.update();
         let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-        let t = player.animation(nodes[&1]).unwrap().seek_time();
+        let death = player.animation(nodes[&1]).map(|a| a.seek_time());
         if restart {
-            assert!(t < 0.5, "replayed from its start: {t}");
+            assert!(death.unwrap() < 0.5, "replayed from its start: {death:?}");
         } else {
-            assert!(t >= 1.0, "settled at its end: {t}");
+            assert!(death.is_none() && player.is_playing_animation(nodes[&6]));
         }
     }
 }
@@ -6842,20 +7750,50 @@ fn a_swap_carries_a_death_under_half_played() {
         advance(&mut app, 100);
     }
     let early = carried(&app);
-    assert_eq!(early.restart, Some(1), "under half: {early:?}");
-    assert_eq!(early.torso, Some(1));
+    // The model has Death alone, but DeathStart is what it was asked for (`0x826862`).
+    assert_eq!(early.restart, Some(466), "under half: {early:?}");
+    assert_eq!(early.torso, Some(466));
     for _ in 0..4 {
         advance(&mut app, 100);
     }
     assert_eq!(carried(&app).restart, None, "past half");
 }
 
-/// A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which the
-/// step-off freeze then holds; a grounded swap picks afresh.
+/// A swap mid-jump off a model with no jump clip carries the jump it was asked for, not the Stand it
+/// fell back to (`0x832d75`, `0x826862`).
+#[test]
+fn a_swap_carries_the_anim_asked_for_not_its_fallback() {
+    let mut app = app();
+    let catalog = fallback_catalog(&[(0, 0, 0), (37, 0, 0), (39, 0, 0)]);
+    let (unit, nodes) = spawn_on_clips(&mut app, catalog, &[(0, true)]);
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING,
+        vertical_speed: 7.0,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    advance(&mut app, 50);
+    let e = app.world().entity(unit);
+    let tr = e.get::<AnimationTransitions>().unwrap();
+    assert_eq!(tr.get_main_animation(), Some(nodes[&0]), "no jump clip");
+    let replay = e.get::<AnimDriver>().unwrap().swap_replay(
+        e.get::<AnimationPlayer>().unwrap(),
+        tr,
+        e.get::<ModelAnimations>().unwrap(),
+        Some(&app.world().resource::<AnimData>().0),
+    );
+    assert_eq!(replay.torso, Some(37));
+}
+
+/// A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which holds
+/// with no event; a grounded swap picks afresh, as does one on a step-off, no fall yet
+/// (`0x73e75a` through `0x723350`).
 #[test]
 fn a_swap_mid_fall_keeps_the_torso_anim() {
     use super::super::SwapReplay;
-    for falling in [false, true] {
+    let far = move_flags::FALLING | move_flags::FALLING_FAR;
+    for (flags, want) in [(MoveFlags::empty(), 0), (move_flags::FALLING, 0), (far, 6)] {
         let mut app = app();
         let (unit, _) = spawn_mortal(&mut app, false, 0);
         app.world_mut().entity_mut(unit).insert((
@@ -6864,19 +7802,14 @@ fn a_swap_mid_fall_keeps_the_torso_anim() {
                 torso: Some(6),
             },
             MovementState {
-                flags: if falling {
-                    move_flags::FALLING
-                } else {
-                    MoveFlags::empty()
-                },
+                flags,
                 vertical_speed: -3.0,
                 ..Default::default()
             },
         ));
         app.update();
         app.update();
-        let want = if falling { 6 } else { 0 };
-        assert_eq!(gait_of(&app, unit), Some(want), "falling {falling}");
+        assert_eq!(gait_of(&app, unit), Some(want), "{flags:?}");
     }
 }
 
@@ -7367,6 +8300,8 @@ fn an_exit_leaving_its_anims_plays_its_end() {
         speed: 7.0,
         ..Default::default()
     });
+    // The run's start came ahead of the exit's end, or its event would pick over it (`0x73ede4`).
+    app.update();
     app.world_mut()
         .entity_mut(running)
         .remove::<crate::vehicle::SeatPose>();
@@ -7393,7 +8328,8 @@ fn a_looping_seat_upper_start_plays_once_then_hands_the_torso_to_its_loop() {
             AnimDriver::default(),
             MovementState::default(),
             crate::vehicle::SeatPose {
-                lower: [None, Some(121)],
+                // Stand: a Knockdown's lock would refuse the torso's loop (`0x7386a1`).
+                lower: [None, Some(0)],
                 upper: [Some(139), Some(140)],
                 ..Default::default()
             },
@@ -7637,7 +8573,7 @@ fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
     let unit = thrower(&mut app, 0x1_0000);
     throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
     assert_eq!(driver(&app, unit).mode, THROWING);
-    assert_eq!(driver(&app, unit).special_idle, Some(THROW), "latched");
+    assert_eq!(driver(&app, unit).special_idle(), Some(THROW), "latched");
 
     drive(&mut app, unit);
     for _ in 0..4 {
@@ -7648,7 +8584,11 @@ fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
     for _ in 0..12 {
         advance(&mut app, 100);
     }
-    assert_eq!(driver(&app, unit).special_idle, None, "released at its end");
+    assert_eq!(
+        driver(&app, unit).special_idle(),
+        None,
+        "released at its end"
+    );
     assert_eq!(driver(&app, unit).mode, super::super::select::Mode::Gait);
     assert_eq!(driver(&app, unit).playing(), (Some(5), None), "and it runs");
 }
@@ -7694,14 +8634,18 @@ fn an_outranking_vehicle_keeps_its_precast_over_movement() {
     for (vehicle, want) in [(0x1_0000, PRECAST), (0, 5)] {
         let mut app = app();
         let unit = thrower(&mut app, vehicle);
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: PRECAST,
-            spell_id: 66456,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: PRECAST,
+                spell_id: 66456,
+            },
+        );
         app.update();
         assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
         drive(&mut app, unit);
@@ -7737,7 +8681,7 @@ fn every_unit_latches_its_cast_kit_anim() {
         throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
         assert_eq!(driver(&app, unit).mode, THROWING);
         assert_eq!(
-            driver(&app, unit).special_idle,
+            driver(&app, unit).special_idle(),
             Some(THROW),
             "player {self_player}: latched"
         );
@@ -7745,7 +8689,7 @@ fn every_unit_latches_its_cast_kit_anim() {
             advance(&mut app, 100);
         }
         assert_eq!(
-            driver(&app, unit).special_idle,
+            driver(&app, unit).special_idle(),
             None,
             "player {self_player}: released at its end"
         );
@@ -7760,18 +8704,22 @@ fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
     for self_player in [false, true] {
         let mut app = app();
         let unit = plain_caster(&mut app, self_player);
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: PRECAST,
-            spell_id: 66456,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: PRECAST,
+                spell_id: 66456,
+            },
+        );
         app.update();
         assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
         throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
-        assert_eq!(driver(&app, unit).special_idle, Some(THROW));
+        assert_eq!(driver(&app, unit).special_idle(), Some(THROW));
         let mut seen = Vec::new();
         for _ in 0..15 {
             advance(&mut app, 100);
@@ -7787,7 +8735,7 @@ fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
             vec![THROW, PRECAST],
             "player {self_player}: the throw, then the hold"
         );
-        assert_eq!(driver(&app, unit).special_idle, None);
+        assert_eq!(driver(&app, unit).special_idle(), None);
     }
 }
 
@@ -7817,16 +8765,18 @@ fn the_override_skips_a_mount_auras_effect_and_takes_the_first_qualifying() {
     let mount = anim_kit_effect(193, state | anim_kit_flag::MOUNT_AURA);
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![mount]));
+        .insert(AnimKitEffects::of(vec![mount]));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "only a mount aura: Stand");
     let no_bit = anim_kit_effect(193, anim_kit_flag::ADDED);
     let anim_zero = anim_kit_effect(0, state);
     let winner = anim_kit_effect(14, state);
     let older = anim_kit_effect(193, state);
-    app.world_mut().entity_mut(unit).insert(AnimKitEffects(vec![
-        mount, no_bit, anim_zero, winner, older,
-    ]));
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimKitEffects::of(vec![
+            mount, no_bit, anim_zero, winner, older,
+        ]));
     app.update();
     assert_eq!(
         gait_of(&app, unit),
@@ -7844,7 +8794,7 @@ fn an_effect_with_only_0x20000_does_not_override_the_body() {
     let (unit, _) = spawn_mortal(&mut app, false, 0);
     app.world_mut()
         .entity_mut(unit)
-        .insert(AnimKitEffects(vec![anim_kit_effect(
+        .insert(AnimKitEffects::of(vec![anim_kit_effect(
             14,
             super::super::anim_kit_flag::ADDED | 0x22800,
         )]));
@@ -7906,7 +8856,7 @@ fn a_state_kit_effect_plays_raw_under_0x1000000_and_resolves_otherwise() {
 fn the_override_picks_the_first_qualifying_effect_in_list_order() {
     use super::super::{anim_kit_flag, AnimKitEffects};
     let state = anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED;
-    let effects = AnimKitEffects(vec![
+    let effects = AnimKitEffects::of(vec![
         anim_kit_effect(193, state | anim_kit_flag::MOUNT_AURA),
         anim_kit_effect(193, anim_kit_flag::ADDED),
         anim_kit_effect(0, state),
@@ -7931,13 +8881,13 @@ fn anim_kit_effects_clear_by_spell_kit_and_list() {
         fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
     };
-    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
+    let mut effects = AnimKitEffects::of(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
     effects.clear_spell(1);
     assert_eq!(effects.0, vec![entry(2, 20)]);
-    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
+    let mut effects = AnimKitEffects::of(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
     effects.clear_kit(30, None, None);
     assert_eq!(effects.0, vec![entry(1, 10), entry(2, 20)]);
-    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20)]);
+    let mut effects = AnimKitEffects::of(vec![entry(1, 10), entry(2, 20)]);
     effects.clear_list(|spell| spell == 2);
     assert_eq!(effects.0, vec![entry(2, 20)]);
 }
@@ -7957,7 +8907,7 @@ fn the_kit_clear_filters_by_spell_and_fade() {
         fade,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
     };
-    let mut effects = AnimKitEffects(vec![
+    let mut effects = AnimKitEffects::of(vec![
         entry(1, 10, 100),
         entry(2, 10, 100),
         entry(1, 10, 200),
@@ -8136,6 +9086,55 @@ fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
     advance(&mut app, 2000);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "Emerge ended: Stand");
+}
+
+/// The unroot packets re-pick the base: 12340 re-picks on an unroot even
+/// though the move-event switch `0x73ed10` has no unroot case. `SMSG_SPLINE_MOVE_UNROOT` (0x304)
+/// is handled by `0x741c30` into `0x740ba0`: `0x740bf9` calls the unroot `0x6eba20`, `0x740cba`
+/// calls `0x73ed10` (plain return) and `0x740cc5` calls `0x73ac30` unconditionally. `MSG_MOVE_UNROOT`
+/// (0xed) is handled by `0x741b60` into `0x740d30`: `0x740ee5` calls `0x7188f0` (its `0x6ee620`
+/// returns 1 when the status update applies), then `0x74108b` calls `0x73ed10` and `0x741096`
+/// calls `0x73ac30`. Emerge (224) arms no hold bit (`0x7380ad` sets 0x8 for Birth 127, `0x7380e7`
+/// sets 0x400000 for Submerge 201), so the chooser picks Stand and cuts it.
+#[test]
+fn an_unroot_re_picks_the_base_and_cuts_an_unheld_emerge() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.update();
+    let set_state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        });
+    };
+    // Submerge (201) while rooted, then Submerged (202).
+    set_state(&mut app, move_flags::ROOT, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9: Submerge");
+    assert_eq!(hold_bits(&app, unit) & 0x40_0000, 0x40_0000);
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerge ended: Submerged");
+    // Leaving 9 for 0 plays Emerge (224) directly; it arms no hold bit.
+    set_state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    assert!(plays_node(&app, unit, nodes[&224]));
+    assert_eq!(
+        hold_bits(&app, unit) & 0x40_0008,
+        0,
+        "Emerge arms no hold bit"
+    );
+    // The unroot's handler alone, with every other input unchanged, re-picks Stand (`0x740cc5`).
+    set_state(&mut app, MoveFlags::empty(), 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MoveEventCue::next());
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the unroot re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+    assert!(!plays_node(&app, unit, nodes[&224]), "Emerge cut");
 }
 
 /// Registers the aura-state kit's production systems and messages on the driver's test app.
@@ -8325,9 +9324,7 @@ fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
     app.update();
     assert_eq!(gait_of(&app, held), Some(ANIM));
     assert_eq!(gait_of(&app, idle), Some(0));
-    app.world_mut()
-        .entity_mut(held)
-        .remove::<crate::creature_anim::AnimKitEffects>();
+    end_kit(&mut app, held);
     for unit in [held, idle] {
         app.world_mut()
             .entity_mut(unit)
@@ -8587,7 +9584,8 @@ fn a_raw_flagged_state_kit_keeps_its_id_and_another_resolves_through_the_tier() 
 }
 
 /// The channel hold (`0x73b298`): a state play while the spell's cast kit anim plays on the torso
-/// skips the first add (`0x73b2b9`) and adds the effect in the hold branch (`0x73b3fa`), once.
+/// skips the first add (`0x73b2b9`) and adds the effect in the hold branch (`0x73b3fa`), once, behind
+/// its re-pick (`0x73b34b`).
 #[test]
 fn a_channel_held_state_play_adds_its_effect_once() {
     const STUN: u32 = 7922;
@@ -8614,7 +9612,15 @@ fn a_channel_held_state_play_adds_its_effect_once() {
         vec![CHANNEL, STUN],
         "the held play's effect, once, at the head"
     );
-    assert_eq!(gait_of(&app, unit), Some(40));
+    assert_eq!(gait_of(&app, unit), Some(14), "re-picked ahead of it");
+    let always = super::super::RepickBy {
+        stand: false,
+        always: true,
+        enter: false,
+    };
+    always.stamp_at(app.world_mut(), unit, u64::MAX);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(40), "the next pick reads it");
 }
 
 /// A state play re-picks the base only when the torso plays another anim (`0x73b326`): a kit
@@ -8668,10 +9674,6 @@ fn spawn_submerger(
     has_birth: bool,
     has_emerge: bool,
 ) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
-    app.insert_resource(death_catalog());
     let mut rows: Vec<(u16, f32, bool)> =
         vec![(0, 4.0, true), (201, 2.367, false), (202, 2.0, true)];
     if has_birth {
@@ -8680,6 +9682,18 @@ fn spawn_submerger(
     if has_emerge {
         rows.push((224, 2.433, false));
     }
+    spawn_timed(app, &rows)
+}
+
+/// A living unit with these `(anim, seconds, looping)` clips on a real graph, so they play out.
+fn spawn_timed(
+    app: &mut App,
+    rows: &[(u16, f32, bool)],
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
     let handles: Vec<_> = rows
         .iter()
         .map(|&(_, d, _)| {
@@ -8820,6 +9834,172 @@ fn leaving_stand_state_9_for_another_pose_picks_emerge_then_birth() {
             "the new state is stored after the pick"
         );
     }
+}
+
+/// A held Birth (`0x8`, set by the arm at `0x7380ad`) makes the submerge stage claim every pick
+/// with no id (`0x71dffc`), so a movement event mid-clip re-picks nothing; its end clears the bit
+/// and re-picks (`0x73b971`).
+#[test]
+fn a_held_birth_survives_a_re_pick_event_until_its_end_re_picks() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, true, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::FreshSpawn);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
+    assert!(playing(&app, 127));
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        ..Default::default()
+    });
+    advance(&mut app, 200);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(127),
+        "the move event re-picks nothing"
+    );
+    assert!(playing(&app, 127));
+    advance(&mut app, 1000);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(4), "the end re-picks the walk");
+    assert!(!playing(&app, 127));
+}
+
+/// A held Submerge (`0x400000`, `0x7380e7`) survives a re-pick event and a stand change out of 9
+/// (`0x73f1a0`, claimed at `0x71dffc`), and its end plays Submerged (202) directly (`0x73b934`)
+/// whatever the movement and the stand state, where a re-pick would walk.
+#[test]
+fn a_held_submerge_survives_a_re_pick_event_and_its_end_plays_submerged() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        stand_state: 9,
+        ..Default::default()
+    });
+    advance(&mut app, 500);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(201),
+        "the move event re-picks nothing"
+    );
+    assert!(playing(&app, 201));
+    set_stand_state(&mut app, unit, 2);
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        stand_state: 2,
+        ..Default::default()
+    });
+    advance(&mut app, 200);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(201),
+        "the stand change's re-pick is claimed"
+    );
+    assert!(playing(&app, 201));
+    advance(&mut app, 1800);
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(202),
+        "the end plays Submerged out of stand state 9"
+    );
+    assert!(playing(&app, 202));
+    advance(&mut app, 500);
+    assert_eq!(gait_of(&app, unit), Some(202), "no event, no pick");
+}
+
+/// Emerge (224) sets no hold bit (`0x737ef0` sets bits for behaviours 127 and 201 only): with no
+/// event it plays on, since nothing re-runs the chooser between events, and the first event
+/// re-picks over it (`0x73ac30` from the move event, `0x73edf1`).
+#[test]
+fn an_emerge_plays_on_between_events_and_the_next_event_re_picks_over_it() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving: Emerge");
+    for _ in 0..5 {
+        advance(&mut app, 100);
+        assert_eq!(gait_of(&app, unit), Some(224), "no event, no pick");
+        assert!(playing(&app, 224));
+    }
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(4),
+        "the move event re-picks the walk"
+    );
+}
+
+/// A base arm over a held Birth interrupts it: the bit clears with no re-pick (`0x73be5d`), so
+/// the next event picks normally.
+#[test]
+fn an_arm_over_a_held_birth_clears_its_bit() {
+    let mut app = app();
+    let (unit, _) = spawn_submerger(&mut app, true, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::FreshSpawn);
+    let bits = |app: &App| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .arm
+            .bits()
+    };
+    assert_eq!(bits(&app), 0x40, "seeded with 0x40 (0x73f882)");
+    app.update();
+    assert_eq!(bits(&app), 0x40 | 0x8, "Birth sets 0x8");
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(201),
+        "the stand edge plays Submerge directly"
+    );
+    assert_eq!(
+        bits(&app),
+        0x40 | 0x40_0000,
+        "the arm cleared 0x8; Submerge sets 0x400000"
+    );
 }
 
 /// `0x73f088`-`0x73f0ba`: an observed unit with a drawn weapon stows it for any stand state but 0
@@ -9131,14 +10311,18 @@ fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
         app.update();
         assert_eq!(sheath(&app), Some(1), "drawn while standing");
         // ReadySpellDirected (51) carries WeaponFlags `&4`: the play's reconcile force-stows.
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: 51,
-            spell_id: 20793,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: 51,
+                spell_id: 20793,
+            },
+        );
         app.update();
         let want = if flagged { 1 } else { 0 };
         assert_eq!(
@@ -9149,13 +10333,12 @@ fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
     }
 }
 
-/// `0x71e400` compares the playing base sequence's id with the kit's raw anim
-/// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
-/// (`0x71e4da`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on
-/// every base play.
+/// The bone keeps the id asked for (`0x832d6e`-`0x832d75`), which the override and the play compare
+/// (`0x82673c`, `0x71e4d5`, `0x738000`), so a kit whose anim the model lacks starts its fallback once
+/// and no base play starts it again, one for the torso (EmoteEat) neither.
 #[test]
-fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
-    for event in ["swing", "special", "stand_state"] {
+fn a_missing_kit_anim_runs_its_fallback_on_through_every_base_play() {
+    for event in ["swing", "torso", "special", "stand_state"] {
         let mut app = app();
         let (unit, nodes) = spawn_anim_probe(&mut app, 0);
         // Kit anim 126 is non-raw; the model lacks it, so it plays its Stand fallback.
@@ -9176,6 +10359,15 @@ fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
         assert!(before > 0.2, "{event}: the fallback played ({before})");
         match event {
             "swing" => probe_swing(&mut app, unit, 1),
+            "torso" => {
+                app.world_mut().write_message(EmoteAnim {
+                    entity: unit,
+                    anim_id: 61,
+                    seq: 1,
+                    via_player: false,
+                    play: Default::default(),
+                });
+            }
             "special" => {
                 app.world_mut().entity_mut(unit).insert(MovementState {
                     flags: move_flags::FALLING | move_flags::FALLING_FAR,
@@ -9187,9 +10379,12 @@ fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
         app.update();
         let after = seek(&app);
         assert!(
-            after < before,
-            "{event}: the base play restarts the fallback at 0 ({before} -> {after})"
+            after >= before,
+            "{event}: the fallback runs on ({before} -> {after})"
         );
+        if event == "torso" {
+            assert_eq!(driver(&app, unit).overlay.map(|ov| ov.id), Some(61));
+        }
     }
 }
 
@@ -9294,7 +10489,9 @@ fn probe_swing(app: &mut App, unit: Entity, seq: u64) {
 
 /// A live state-kit override replaces a submerge-stage pick: entering 9 plays the kit's anim
 /// over Submerge (201), holding 9 keeps it over Submerged (202), and the chooser picks Submerged
-/// again once the effect leaves (`0x7385c0` through `0x71e400` after `0x71dff0`).
+/// again once the effect leaves (`0x7385c0` through `0x71e400` after `0x71dff0`). A unit already
+/// playing 202 has the stage claim the kit's re-pick with no id (`0x71e08f`), which plays nothing
+/// (`0x73ac62`), so 202 holds.
 #[test]
 fn a_live_state_kit_replaces_the_submerge_pick() {
     let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
@@ -9322,15 +10519,13 @@ fn a_live_state_kit_replaces_the_submerge_pick() {
         );
         assert!(!playing(&app, unit, nodes[&202]));
         // The effect leaves: the chooser picks Submerged (202) from `0x73acf1`'s stored state.
-        app.world_mut()
-            .entity_mut(unit)
-            .remove::<super::super::AnimKitEffects>();
+        end_kit(&mut app, unit);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(202));
         assert!(playing(&app, unit, nodes[&202]));
     }
 
-    // A unit already holding 202 takes the live effect with no re-pick to ask for it.
+    // A unit already playing 202: the kit's re-pick is claimed with no id and plays nothing.
     let mut held = app();
     let (unit, nodes) = spawn_anim_probe(&mut held, 9);
     held.update();
@@ -9343,10 +10538,11 @@ fn a_live_state_kit_replaces_the_submerge_pick() {
     held.update();
     assert_eq!(
         gait_of(&held, unit),
-        Some(14),
-        "the live override replaces the held 202"
+        Some(202),
+        "the claim with no id keeps 202"
     );
-    assert!(playing(&held, unit, nodes[&14]));
+    assert!(playing(&held, unit, nodes[&202]));
+    assert!(!playing(&held, unit, nodes[&14]));
 }
 
 /// A stand state arriving mid-swing acts at once (`0x73f060`, `0x73f112`): the swing is replaced
@@ -9461,11 +10657,10 @@ fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
     );
 }
 
-/// A cleared effect leaves the overridden sequence playing: 12340's clears (`0x743b40`,
-/// `0x744bd0`) only unlink the effect, and the base sequence stays until the next base play
-/// (`0x7385c0` runs `0x71e400` then).
+/// The spell's clear (`0x743b40`) of an effect the base plays through re-picks it at once
+/// (`0x73c1e7`, `0x73c20b`), a swing's play of the effect's anim too.
 #[test]
-fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_play() {
+fn a_swings_override_gives_way_as_the_effect_leaves() {
     let mut app = app();
     app.add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::super::SpellEffectClear>()
@@ -9484,7 +10679,7 @@ fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_pl
         app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
         super::super::select::Mode::Swing { id: 14, .. }
     ));
-    // The aura's spell-keyed clear (`0x743b40`) drops the effect; the sequence stays.
+    // The aura's spell-keyed clear (`0x743b40`) drops the effect.
     app.world_mut()
         .write_message(super::super::SpellEffectClear {
             entity: unit,
@@ -9500,35 +10695,8 @@ fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_pl
             .is_empty(),
         "the production clear drops the effect"
     );
-    assert!(matches!(
-        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
-        super::super::select::Mode::Swing { id: 14, .. }
-    ));
-    let playing = |app: &App, node: AnimationNodeIndex| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(node)
-    };
-    assert!(
-        playing(&app, nodes[&14]),
-        "the overridden sequence keeps playing"
-    );
-    app.update();
-    assert!(
-        playing(&app, nodes[&14]),
-        "still playing until the next base play"
-    );
-
-    // The next base play takes the request: a new swing replaces the cleared override.
-    probe_swing(&mut app, unit, 2);
-    app.update();
-    assert!(
-        playing(&app, nodes[&16]),
-        "the next base play takes the swing"
-    );
-    assert!(!playing(&app, nodes[&14]));
+    assert_eq!(gait_of(&app, unit), Some(0));
+    assert!(plays_node(&app, unit, nodes[&0]));
 }
 
 /// A base play that first arms a looping override anim loops it instead of playing one pass as a
@@ -9562,10 +10730,10 @@ fn a_swing_that_first_arms_a_looping_override_loops_it() {
     );
 }
 
-/// A masked key-bone one-shot takes the override's anim too (`0x737bd0`): EmoteEat's request
-/// plays Stun (14) on the torso, its SpineLow node, over the base.
+/// A masked one-shot has a free torso (`0x71e52c`) and the override's anim takes a live one
+/// (`0x71e528`-`0x71e58c`): EmoteEat's request, then the next one's Stun (14) on its SpineLow node.
 #[test]
-fn a_live_override_takes_a_masked_torso_overlay() {
+fn a_live_override_takes_a_live_torso() {
     let mut app = app();
     let (unit, _) = spawn_anim_probe(&mut app, 0);
     app.world_mut()
@@ -9573,14 +10741,17 @@ fn a_live_override_takes_a_masked_torso_overlay() {
         .insert((state_kit(14, 0), crate::net::FacingStep(0.3)));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
-    app.world_mut().write_message(EmoteAnim {
-        entity: unit,
-        anim_id: 61,
-        seq: 2,
-        via_player: false,
-        play: Default::default(),
-    });
-    app.update();
+    for (seq, want) in [(2, 61), (3, 14)] {
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: 61,
+            seq,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert_eq!(driver(&app, unit).overlay.map(|ov| ov.id), Some(want));
+    }
     let overlay = app
         .world()
         .entity(unit)
@@ -9588,24 +10759,13 @@ fn a_live_override_takes_a_masked_torso_overlay() {
         .unwrap()
         .overlay
         .expect("a masked key-bone play");
-    assert_eq!(overlay.id, 14, "the override replaces EmoteEat (61)");
     assert_eq!(
         overlay.node,
         AnimationNodeIndex::new(20),
         "Stun's SpineLow node, not EmoteEat's"
     );
-    let active = app
-        .world()
-        .entity(unit)
-        .get::<AnimationPlayer>()
-        .unwrap()
-        .animation(AnimationNodeIndex::new(20))
-        .expect("the masked override plays");
-    assert_eq!(
-        active.repeat_mode(),
-        bevy::animation::RepeatAnimation::Forever,
-        "the looping kit anim keeps its own loop on the spine"
-    );
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(overlay.node));
 }
 
 /// A mount aura's state-kit `AnimID` becomes the mounted rider's animation: 91 by default
@@ -10301,6 +11461,891 @@ mod mount_anim_pins {
     }
 }
 
+/// The hold bits of the animation-state word `[unit+0xa38]` a unit carries.
+fn hold_bits(app: &App, unit: Entity) -> u32 {
+    app.world()
+        .entity(unit)
+        .get::<AnimDriver>()
+        .unwrap()
+        .arm
+        .bits()
+}
+
+/// Whether `unit` plays `node`.
+fn plays_node(app: &App, unit: Entity, node: AnimationNodeIndex) -> bool {
+    app.world()
+        .entity(unit)
+        .get::<AnimationPlayer>()
+        .unwrap()
+        .is_playing_animation(node)
+}
+
+/// A base one-shot that sets no hold bit, Emerge (224) played on leaving stand state 9
+/// (`0x73f194`), runs through idle frames untouched since no event re-picks (`0x73ac30` runs only
+/// from its callers), and its end re-picks Stand (`0x73b510`, `0x73ba72`).
+#[test]
+fn an_unheld_one_shot_runs_through_idle_frames_and_its_end_re_picks() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224));
+    assert_eq!(
+        hold_bits(&app, unit) & 0x40_0008,
+        0,
+        "Emerge sets no hold bit"
+    );
+    for frame in 0..20 {
+        advance(&mut app, 100);
+        assert_eq!(gait_of(&app, unit), Some(224), "idle frame {frame}");
+        assert!(plays_node(&app, unit, nodes[&224]));
+    }
+    advance(&mut app, 600);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the end re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// A Birth (127) the chooser picks on leaving stand state 9 for a pose without Emerge
+/// (`0x71e053`) arms bit `0x8` (`0x7380ad`); a move event mid-clip re-picks, the submerge stage
+/// claims it with no id (`0x71dffc`) and Birth plays on; its end clears `0x8` and re-picks
+/// (`0x73b971`).
+#[test]
+fn a_chosen_birth_holds_through_a_move_event_until_its_end() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerge_unit(&mut app, true, false, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 2);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(127), "the chooser's Birth");
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        stand_state: 2,
+        ..Default::default()
+    });
+    advance(&mut app, 300);
+    assert_eq!(gait_of(&app, unit), Some(127), "the move event is claimed");
+    assert!(plays_node(&app, unit, nodes[&127]));
+    advance(&mut app, 300);
+    assert!(plays_node(&app, unit, nodes[&127]), "still Birth at 600 ms");
+    advance(&mut app, 600);
+    app.update();
+    let after = gait_of(&app, unit);
+    assert!(
+        after.is_some_and(|g| g != 127),
+        "the end re-picked: {after:?}"
+    );
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the end cleared 0x8");
+}
+
+/// Leaving stand state 9 for 0 plays Birth (127), or Emerge (224) on a model without it, directly
+/// (`0x73f17a`-`0x73f199`), so a held Submerge (`0x400000`, `0x7380e7`) is cut at once and its bit
+/// cleared by the interrupt (`0x73be6d`); a re-pick there would have been claimed (`0x71dffc`).
+#[test]
+fn leaving_stand_state_9_plays_its_anim_over_a_held_submerge() {
+    for (has_birth, want) in [(true, 127u16), (false, 224)] {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, has_birth, true);
+        app.update();
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201));
+        assert_eq!(
+            hold_bits(&app, unit) & 0x40_0000,
+            0x40_0000,
+            "Submerge arms"
+        );
+        advance(&mut app, 500);
+        assert!(plays_node(&app, unit, nodes[&201]), "Submerge mid-clip");
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(want), "birth {has_birth}");
+        assert!(plays_node(&app, unit, nodes[&want]));
+        assert!(!plays_node(&app, unit, nodes[&201]), "Submerge cut");
+        let bits = hold_bits(&app, unit);
+        assert_eq!(bits & 0x40_0000, 0, "the cut cleared 0x400000");
+        assert_eq!(bits & 0x8, if want == 127 { 0x8 } else { 0 });
+    }
+}
+
+/// Entering stand state 9 plays Submerge (201) directly (`0x73f112`), cutting a fresh spawn's held
+/// Birth (`0x8`, `0x7380ad`) that a re-pick would leave playing (`0x71dffc`).
+#[test]
+fn entering_stand_state_9_plays_submerge_over_a_held_birth() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, true, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::FreshSpawn);
+    app.update();
+    assert!(plays_node(&app, unit, nodes[&127]), "streamed in on Birth");
+    advance(&mut app, 200);
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    assert!(plays_node(&app, unit, nodes[&201]));
+    assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+}
+
+/// A stand change that is neither into nor out of 9 (here 0 to the low chair, 4) sets `0x40` and
+/// re-picks (`0x73f1a0`) with no other input changing: the chair loop (102) is picked at once.
+#[test]
+fn a_chair_stand_change_re_picks_on_its_own() {
+    let mut app = app();
+    let (unit, nodes) = spawn_on_clips(
+        &mut app,
+        fallback_catalog(&[(0, 0, 0), (102, 0, 0)]),
+        &[(0, true), (102, true)],
+    );
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+    set_stand_state(&mut app, unit, 4);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(102), "the stand change re-picks");
+    assert!(plays_node(&app, unit, nodes[&102]));
+}
+
+/// A state kit arriving on a standing unit re-picks the base (`0x73b34b`), which plays the kit's
+/// anim; between events it holds; its effect leaving re-picks again (`0x73c20b`).
+#[test]
+fn a_kit_arriving_and_leaving_each_re_pick_the_base() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14), "the kit play re-picks");
+    assert!(plays_node(&app, unit, nodes[&14]));
+    for _ in 0..3 {
+        advance(&mut app, 100);
+        assert_eq!(gait_of(&app, unit), Some(14));
+    }
+    end_kit(&mut app, unit);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the effect leaving re-picks");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// The death play interrupts a held Birth: the interrupted end clears `0x8` with no re-pick
+/// (`0x73be5d`), and the life change re-picks (`0x73d56a`), so life picks Stand unclaimed.
+#[test]
+fn a_death_over_a_held_birth_clears_its_bit() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, true, false);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::FreshSpawn);
+    app.update();
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth held");
+    kill(&mut app, unit);
+    app.update();
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the death arm cleared 0x8");
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "life re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// A living unit's descriptor store with the given extra fields.
+fn alive_store(extra: &[(u16, u32)]) -> crate::net::ObjectStore {
+    let mut pairs = vec![
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+    ];
+    pairs.extend_from_slice(extra);
+    crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+}
+
+/// Each pick input of `PickKey` is a caller of the re-pick `0x73ac30`: changing it alone re-picks a
+/// settled loop, and the new pick then holds while the input stands still.
+#[test]
+fn each_pick_event_re_picks_a_settled_loop_and_holds() {
+    type Edit = Box<dyn Fn(&mut App, Entity)>;
+    let rows: &[(u16, bool)] = &[
+        (0, true),    // Stand
+        (4, true),    // Walk
+        (5, true),    // Run
+        (14, true),   // a state-kit anim
+        (25, true),   // ReadyUnarmed
+        (26, true),   // Ready1H
+        (32, true),   // a cast hold anim
+        (33, false),  // a precast start anim
+        (34, false),  // another precast start anim
+        (50, false),  // Loot
+        (91, true),   // Mount
+        (97, true),   // another mount animation
+        (105, false), // LoadBow
+        (120, true),  // StealthStand
+        (121, true),  // a seat loop
+        (135, true),  // Fly
+        (235, true),  // a state-emote loop
+    ];
+    let cat_rows: Vec<(u16, u16, u32)> = rows.iter().map(|&(id, _)| (id, 0, 0)).collect();
+    let cast = |start_anim: Option<u16>| CastHold {
+        anim_id: 32,
+        spell_id: 1,
+        ranged: false,
+        start_anim,
+        seq: 1,
+        play: Default::default(),
+    };
+    let cases: Vec<(&str, Option<Edit>, Edit, u16, u16)> = vec![
+        (
+            "move flags (0x740d30, 0x73ed10, 0x73d2b0, 0x73e3d1)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FORWARD,
+                    speed: 0.0,
+                    ..Default::default()
+                });
+            }),
+            0,
+            4,
+        ),
+        (
+            "a speed packet (0x7409e8, 0x740b73)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FORWARD,
+                    speed: 3.0,
+                    ..Default::default()
+                });
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    MovementState {
+                        flags: move_flags::FORWARD,
+                        speed: 8.0,
+                        ..Default::default()
+                    },
+                    crate::net::MoveEventCue::next(),
+                ));
+            }),
+            4,
+            5,
+        ),
+        (
+            "a walk speed packet (0x7409e8, 0x740b73)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    MovementState {
+                        flags: move_flags::FORWARD,
+                        speed: 6.0,
+                        ..Default::default()
+                    },
+                    crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                        walk: 2.5,
+                        ..Default::default()
+                    }),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                        walk: 4.0,
+                        ..Default::default()
+                    }),
+                    crate::net::MoveEventCue::next(),
+                ));
+            }),
+            5,
+            4,
+        ),
+        (
+            "flying spline (0x740ba0, 0x73c8e0, 0x740cc5)",
+            None,
+            Box::new(|app, unit| {
+                // Fly takes a move (`0x71705d`), which a path of some length sets.
+                app.world_mut().entity_mut(unit).insert(crate::net::Spline {
+                    points: vec![[0.0; 3], [7.0, 0.0, 0.0]],
+                    start: std::time::Instant::now(),
+                    duration: std::time::Duration::from_secs(1),
+                    id: 1,
+                    grounded: false,
+                    deck: None,
+                    arc: None,
+                    facing_fixed: false,
+                    fall_from: None,
+                    catmull_rom: false,
+                    end_facing: benilla_protocol::MonsterMoveFacing::None,
+                    cycle: None,
+                });
+            }),
+            0,
+            135,
+        ),
+        (
+            "creep vis flag (0x73c856)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_BYTES_1,
+                    0x2_0000,
+                )]));
+            }),
+            0,
+            120,
+        ),
+        (
+            "our melee enter (0x6e286d)",
+            None,
+            Box::new(|app, unit| {
+                let world = app.world_mut();
+                world.entity_mut(unit).insert(super::super::AttackSent);
+                super::super::RepickBy::ENTER.stamp(world, unit);
+            }),
+            0,
+            25,
+        ),
+        (
+            "wielded ranged (0x6e2142)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::creature_anim::AutoRepeatArmed,
+                    Wielded {
+                        ranged: None,
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 2)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Wielded {
+                    ranged: Some((2, 0x2)),
+                    ..Default::default()
+                });
+            }),
+            25,
+            105,
+        ),
+        (
+            "loot flag (0x73c391)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_FLAGS,
+                    0x400,
+                )]));
+            }),
+            0,
+            50,
+        ),
+        (
+            "state emote (0x73f4d9)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE,
+                    29,
+                )]));
+            }),
+            0,
+            235,
+        ),
+        (
+            "a channel's hold (0x73eb50, 0x73b34b)",
+            None,
+            Box::new(move |app, unit| {
+                let channel = benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert((alive_store(&[(channel, 1)]), cast(None)));
+            }),
+            0,
+            32,
+        ),
+        (
+            "a precast start's own play (0x73b202)",
+            Some(Box::new(move |app, unit| {
+                starts(app, unit, cast(Some(33)));
+            })),
+            Box::new(move |app, unit| {
+                starts(app, unit, cast(Some(34)));
+            }),
+            33,
+            34,
+        ),
+        (
+            "mount display (0x73d8f3, 0x73d9fd)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID,
+                    25871,
+                )]));
+            }),
+            0,
+            91,
+        ),
+        (
+            "mount animation, with its state kit (0x73b34b)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 25871)]),
+                    crate::entities::mount::MountAnim(91),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::entities::mount::MountAnim(97));
+            }),
+            91,
+            97,
+        ),
+        (
+            "seat pose (0x748e58)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::vehicle::SeatPose {
+                        lower: [None, Some(121)],
+                        ..Default::default()
+                    });
+            }),
+            0,
+            121,
+        ),
+        (
+            "state kit effect (0x73b34b, 0x73c20b)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+            }),
+            0,
+            14,
+        ),
+    ];
+    for (name, init, change, from, to) in cases {
+        let mut app = app();
+        app.insert_resource(crate::sound::EmoteSounds(
+            benilla_formats::EmoteSoundCatalog::default().with_row(29, 235, 0),
+        ));
+        let (unit, nodes) = spawn_on_clips(&mut app, fallback_catalog(&cat_rows), rows);
+        if let Some(init) = init {
+            init(&mut app, unit);
+        }
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(from), "{name}: settled");
+        change(&mut app, unit);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(to), "{name}: the change re-picks");
+        assert!(plays_node(&app, unit, nodes[&to]), "{name}: plays {to}");
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(to), "{name}: holds with no event");
+    }
+}
+
+/// The inputs no handler re-picks for: the base plays on through the change, and the next re-pick
+/// reads it (`0x71e0e3`, `0x714f93`-`0x714fa6`).
+#[test]
+fn a_change_with_no_event_waits_for_the_next_re_pick() {
+    let rows: &[(u16, bool)] = &[(0, true), (25, true), (26, true), (105, false)];
+    let cat_rows: Vec<(u16, u16, u32)> = rows.iter().map(|&(id, ..)| (id, 0, 0)).collect();
+    type Step = Box<dyn Fn(&mut App, Entity)>;
+    let cases: Vec<(&str, Option<Step>, Step, u16, u16)> = vec![
+        (
+            "attack start (0x754ff0)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Engaged(0));
+            }),
+            0,
+            25,
+        ),
+        (
+            "attack stop (0x756770)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Engaged(0));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).remove::<Engaged>();
+            }),
+            25,
+            0,
+        ),
+        (
+            "main hand (0x6e2142 is the ranged slot's)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    Engaged(0),
+                    Wielded {
+                        main: None,
+                        ..Default::default()
+                    },
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Wielded {
+                    main: Some((2, 0x7)),
+                    ..Default::default()
+                });
+            }),
+            25,
+            26,
+        ),
+        (
+            "auto-repeat bit (0x715ac0)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    Wielded {
+                        ranged: Some((2, 0x2)),
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 2)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::creature_anim::AutoRepeatArmed);
+            }),
+            0,
+            105,
+        ),
+        (
+            "sheath state (0x736d30)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::creature_anim::AutoRepeatArmed,
+                    Wielded {
+                        ranged: Some((2, 0x2)),
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 0)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_BYTES_2,
+                    2,
+                )]));
+            }),
+            0,
+            105,
+        ),
+    ];
+    for (name, init, change, from, to) in cases {
+        let mut app = app();
+        let (unit, _) = spawn_on_clips(&mut app, fallback_catalog(&cat_rows), rows);
+        if let Some(init) = init {
+            init(&mut app, unit);
+        }
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(from), "{name}: settled");
+        change(&mut app, unit);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(from), "{name}: no event");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::MoveEventCue::next());
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(to), "{name}: the next re-pick");
+    }
+}
+
+/// The interact target's set (`0x51fdaf`) and clear (`0x518db0`) both call the re-pick `0x73ac30`
+/// for a creature whatever its state emote does: with no emote state to change, each cuts a
+/// playing Emerge (224, which sets no hold bit) to Stand.
+#[test]
+fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
+    const GUID: u64 = 0xF130_0000_0000_0042;
+    let prepare = |app: &mut App, unit: Entity| {
+        app.init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<crate::ui_session::InteractRange>()
+            .init_resource::<crate::net::GuidIndex>();
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(GUID, unit);
+    };
+    let to_emerge = |app: &mut App, unit: Entity| {
+        app.update();
+        set_stand_state(app, unit, 9);
+        app.update();
+        advance(app, 2500);
+        app.update();
+        assert_eq!(gait_of(app, unit), Some(202));
+        set_stand_state(app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(app, unit), Some(224), "leaving 9 plays Emerge");
+    };
+
+    // The set at once.
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, false, true);
+        prepare(&mut app, unit);
+        to_emerge(&mut app, unit);
+        crate::ui_session::set_interact_target(app.world_mut(), GUID);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "the set re-pick cuts Emerge");
+        assert!(plays_node(&app, unit, nodes[&0]));
+    }
+
+    // The clear at once, with the target held while the unit emerges.
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, false, true);
+        prepare(&mut app, unit);
+        app.update();
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202));
+        crate::ui_session::set_interact_target(app.world_mut(), GUID);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202), "holding 9 claims the set");
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(224), "leaving 9 plays Emerge");
+        crate::ui_session::clear_interact_target(app.world_mut(), GUID);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(0),
+            "the clear re-pick cuts Emerge"
+        );
+        assert!(plays_node(&app, unit, nodes[&0]));
+    }
+}
+
+/// A living unit on real clips `rows` (id, duration, looping) with the authored-id table `owns`
+/// reads (`0x825ee0`), in `stand_state` (`UNIT_FIELD_BYTES_1` byte 0).
+fn spawn_lookup_unit(
+    app: &mut App,
+    rows: &[(u16, f32, bool)],
+    stand_state: u32,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d, _)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    for (slot, &(id, _, _)) in rows.iter().enumerate() {
+        animation_lookup[id as usize] = slot as u16;
+    }
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips: rows
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, d, looping))| AnimClip {
+                anim_id: id,
+                node: nodes[i],
+                duration: d,
+                blend_time: 0.0,
+                ..clip(id, 0, looping)
+            })
+            .collect(),
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    (unit, by_id)
+}
+
+/// The move events play JumpStart (37) and Fall (40) directly through `0x7385c0`
+/// (`0x73ed7f`, `0x73edab`, `0x73eedd`), not the chooser: a jump or fall during a held Birth
+/// (`0x8`, `0x7380ad`) cuts it and clears the bit (`0x73be5d`), where the submerge stage's
+/// claim (`0x71dffc`) would keep it.
+#[test]
+fn a_jump_or_fall_during_a_held_birth_cuts_it_and_clears_0x8() {
+    use super::super::select::{Mode, Special};
+    let rows = [
+        (0u16, 4.0f32, true),
+        (127, 1.0, false),
+        (37, 1.0, false),
+        (38, 4.0, true),
+        (40, 4.0, true),
+    ];
+    // An upward launch enters JumpStart (37).
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::FreshSpawn);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FORWARD,
+            vertical_speed: 9.0,
+            fall: Some(FallStart::Jump(1)),
+            speed: 4.7,
+            ..Default::default()
+        });
+        advance(&mut app, 100);
+        assert_eq!(
+            drv_of(&app, unit).mode,
+            Mode::Entering(Special::Jump),
+            "the jump enters JumpStart"
+        );
+        assert!(plays_node(&app, unit, nodes[&37]), "JumpStart plays");
+        assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the jump cleared 0x8");
+    }
+
+    // FALLING_FAR latches Fall (40).
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::FreshSpawn);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FALLING_FAR,
+            speed: 4.7,
+            ..Default::default()
+        });
+        advance(&mut app, 100);
+        assert!(plays_node(&app, unit, nodes[&40]), "Fall plays");
+        assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the fall cleared 0x8");
+    }
+}
+
+/// The mount build plays the unit's mount animation directly (`0x73d7d5`, through `0x735820`),
+/// interrupting a held Birth or Submerge (`0x73be5d`, `0x73be6d`) before the mount edge's re-pick
+/// (`0x73d8f3`): both hand the base to Mount (91) and clear their bit.
+#[test]
+fn mounting_during_a_held_birth_or_submerge_interrupts_it() {
+    let mount_it = |app: &mut App, unit: Entity, state: u32| {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
+                (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 2404),
+            ])));
+    };
+    // Birth (127) held on 0x8.
+    {
+        let mut app = app();
+        let rows = [(0u16, 4.0f32, true), (127, 1.0, false), (91, 4.0, true)];
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::FreshSpawn);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(127));
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth held");
+        mount_it(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(91), "the mount build plays Mount");
+        assert!(plays_node(&app, unit, nodes[&91]));
+        assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0, "0x8 cleared");
+    }
+    // Submerge (201) held on 0x400000.
+    {
+        let mut app = app();
+        let rows = [(0u16, 4.0f32, true), (201, 2.0, false), (91, 4.0, true)];
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "entered Submerge");
+        assert_eq!(
+            hold_bits(&app, unit) & 0x40_0000,
+            0x40_0000,
+            "Submerge held"
+        );
+        mount_it(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(91), "the mount build plays Mount");
+        assert!(plays_node(&app, unit, nodes[&91]));
+        assert!(!plays_node(&app, unit, nodes[&201]), "Submerge cut");
+        assert_eq!(hold_bits(&app, unit) & 0x40_0000, 0, "0x400000 cleared");
+    }
+}
+
+/// The cast clear's re-pick (`0x7fec7a`) is an unconditional call to `0x73ac30` under the precast
+/// kit's columns (`0x7fec68`): a kit with `rearms_base` and no CastHold (its start -1 and no
+/// anim) still re-picks, cutting an unheld one-shot such as Emerge (224) to Stand.
+#[test]
+fn a_cast_clear_kit_with_no_casting_hold_re_picks_over_the_one_shot() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9 plays Emerge");
+    assert_eq!(hold_bits(&app, unit) & 0x40_0008, 0, "Emerge holds nothing");
+    assert!(
+        app.world().entity(unit).get::<CastHold>().is_none(),
+        "no cast hold"
+    );
+    super::super::RepickBy::ALWAYS.stamp_at(app.world_mut(), unit, 1);
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(0),
+        "the cast clear re-picks Stand"
+    );
+    assert!(plays_node(&app, unit, nodes[&0]));
+    assert!(!plays_node(&app, unit, nodes[&224]), "Emerge cut");
+}
+
 /// Stand, Run, a cast with its torso twin and a looping dance, each 1 s, on a real graph.
 fn stand_kit_unit(app: &mut App) -> Entity {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
@@ -10385,7 +12430,7 @@ fn a_kits_stand_leaves_a_standing_or_running_unit_on_its_clock() {
     kit_anim(&mut app, unit, 0, super::super::AnimPlayFlags::LATCHES);
     let (id, at) = base_clip(&app, unit);
     assert!(id == 0 && at > 0.3, "Stand at {at}");
-    assert_eq!(driver(&app, unit).special_idle, None, "no latch stays");
+    assert_eq!(driver(&app, unit).special_idle(), None, "no latch stays");
 
     drive(&mut app, unit);
     app.update();
@@ -10410,12 +12455,12 @@ fn a_latched_stand_goes_with_its_own_play() {
     let unit = stand_kit_unit(&mut app);
     kit_anim(&mut app, unit, 54, 0);
     kit_anim(&mut app, unit, 0, super::super::AnimPlayFlags::LATCHES);
-    assert_eq!(driver(&app, unit).special_idle, Some(0));
+    assert_eq!(driver(&app, unit).special_idle(), Some(0));
     for _ in 0..5 {
         advance(&mut app, 300);
     }
     assert_eq!(base_clip(&app, unit).0, 0);
-    assert_eq!(driver(&app, unit).special_idle, None);
+    assert_eq!(driver(&app, unit).special_idle(), None);
 }
 
 /// Stand over a cast on the torso does not play: the cast moves down to bone 0 where it was
@@ -10439,7 +12484,8 @@ fn a_kits_stand_moves_a_torso_cast_down_to_the_base() {
     let player = e.get::<AnimationPlayer>().unwrap();
     let at = player.animation(node.unwrap()).unwrap().seek_time();
     assert!(id == 54 && at > 0.4, "the cast at {at}");
-    assert!(driver(&app, unit).overlay.is_none());
+    // The torso plays on beside it (`0x73908f`, `0x73804b`).
+    assert!(driver(&app, unit).overlay.is_some_and(|ov| ov.id == 54));
 }
 
 /// A passenger whose seat has a lower anim keeps it under a kit's Stand (`0x738ee2`).

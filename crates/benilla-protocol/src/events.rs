@@ -1341,6 +1341,9 @@ pub enum SessionEvent {
         guid: u64,
         kind: crate::messages::SpeedKind,
         speed: f32,
+        /// `SMSG_MOVE_SPLINE_SET_*` (`0x740a60`, unconditional) rather than
+        /// `MSG_MOVE_SET_*` (`0x7406a0`, skipped for the active mover).
+        from_spline: bool,
     },
     /// `SMSG_MOUNTRESULT` (or `_DISMOUNTRESULT` if not `mount`): OK is 10 mounting, 3 dismounting.
     MountResult { mount: bool, code: u32 },
