@@ -18,7 +18,7 @@
 //!
 //! the local player's tick:
 //!             this is the active player          else out
-//!             [this+0xc48] != 0                  else out   ; an attack target is set
+//!             [this+0xa20] != 0                  else out   ; an attack target is set
 //!             now - due >= 0                     else out
 //!             code == 1 -> error 0xd8 | == 2 -> error 0xd7 | else out
 //!             due = now + 0xfa0                             ; re-arm, 4000 ms
@@ -116,7 +116,7 @@ fn apply_swing_refusals(
 }
 
 /// The reference's per-player tick (`0x6d5eb0`), gated in its order: an attack target set
-/// ([`Engaged`] is `[+0xc48]`), the cooldown, then the code; it re-arms only when a line shows. It
+/// ([`Engaged`] is `[+0xa20]`), the cooldown, then the code; it re-arms only when a line shows. It
 /// runs once per rendered frame, as an `Update` system does.
 fn show_swing_refusal(world: &mut World) {
     crate::script_calls::raising_step(world, show_swing_refusal_body);
@@ -133,7 +133,7 @@ fn show_swing_refusal_body(
         return;
     };
     if engaged.is_empty() {
-        return; // `[+0xc48] == 0`: no attack target
+        return; // `[+0xa20] == 0`: no attack target
     }
     let now = time.elapsed();
     if now < due {
