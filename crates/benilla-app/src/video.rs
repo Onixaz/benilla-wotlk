@@ -915,8 +915,8 @@ fn display_session() -> String {
 /// boot format against the monitor (`0x769e10`) and writes it back (`0x769950`): a rate no mode
 /// offers (the refresh callback's `0x76a580` test) becomes the monitor's current one. Deviation:
 /// the reference takes the size's lowest rate over the 60 its first-run hwDetect writes; benilla
-/// runs no hwDetect, and the lowest (50 Hz on a common 144 Hz panel) is not among the first size's
-/// rates the stock dropdown lists, so it would read blank.
+/// leaves the refresh out of its first-run pass, and the lowest (50 Hz on a common 144 Hz panel) is
+/// not among the first size's rates the stock dropdown lists, so it would read blank.
 fn validate_refresh(
     mut cfg: ResMut<VideoConfig>,
     cvars: Option<ResMut<crate::cvars::Cvars>>,

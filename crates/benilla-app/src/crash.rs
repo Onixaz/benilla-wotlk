@@ -26,6 +26,7 @@ pub(crate) fn install(build: BuildId) {
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
         report(info, build, started.elapsed());
+        crate::startup_box::report_graphics_panic(&payload(info));
     }));
 }
 
@@ -36,6 +37,16 @@ pub(crate) fn install(build: BuildId) {
 /// first report is kept.
 static REPORTING: AtomicBool = AtomicBool::new(false);
 
+fn payload(info: &PanicHookInfo<'_>) -> String {
+    if let Some(s) = info.payload().downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "<non-string panic payload>".to_owned()
+    }
+}
+
 fn report(info: &PanicHookInfo<'_>, build: BuildId, uptime: Duration) {
     if REPORTING.swap(true, Ordering::SeqCst) {
         return;
@@ -44,13 +55,6 @@ fn report(info: &PanicHookInfo<'_>, build: BuildId, uptime: Duration) {
         return;
     };
     let now = crate::ui_chat::logging::local_now();
-    let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = info.payload().downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "<non-string panic payload>".to_owned()
-    };
     let location = info
         .location()
         .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -65,7 +69,7 @@ fn report(info: &PanicHookInfo<'_>, build: BuildId, uptime: Duration) {
         uptime,
         thread: thread.name().unwrap_or("<unnamed>"),
         location: &location,
-        payload: &payload,
+        payload: &payload(info),
         backtrace: &std::backtrace::Backtrace::force_capture().to_string(),
         log: &benilla_world::log_ring::recent(),
     });

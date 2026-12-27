@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 
+use benilla_protocol::messages::AddonReply;
 use benilla_ui::script::{EnableHash, EnableLists, ScriptValue, UiScript};
 use benilla_ui::status::{self, Status};
 use benilla_ui::toc::Toc;
@@ -496,6 +497,16 @@ fn info_for(addon: &Addon) -> benilla_ui::script::AddOnInfo {
     info
 }
 
+/// [`info_for`] once the server has replied: an addon it bans is marked, any addon, stock or not
+/// (`0x5f79a0`).
+fn info_under(addon: &Addon, reply: Option<&AddonReply>) -> benilla_ui::script::AddOnInfo {
+    let mut info = info_for(addon);
+    info.banned = reply.is_some_and(|reply| {
+        crate::banned_addons::refuses(reply, &addon.name, addon.toc.directive("Version"))
+    });
+    info
+}
+
 /// [`info_for`]'s body, shared with `addon_harness` so its survey seats the registry row
 /// production does.
 pub(crate) fn info_from_toc(name: &str, toc: &Toc) -> benilla_ui::script::AddOnInfo {
@@ -523,6 +534,7 @@ pub(crate) fn info_from_toc(name: &str, toc: &Toc) -> benilla_ui::script::AddOnI
         // Visible to `GetAddOnInfo(index)` until `SMSG_ADDON_INFO` hides it: the server's verdict
         // on a `## Secure:` record, not a directive.
         hidden: false,
+        banned: false,       // `info_under`'s
         enabled: true,       // until the enable state says otherwise
         saved_enabled: true, // re-stamped from `enabled` at registration
         loaded: false,
@@ -745,16 +757,16 @@ pub(super) fn register_for_glue(
     script: &mut UiScript,
     realm: &str,
     roster: &[String],
-    reply: Option<&[String]>,
+    reply: Option<&AddonReply>,
 ) {
     let addons = discover();
-    let infos: Vec<_> = addons.iter().map(info_for).collect();
+    let infos: Vec<_> = addons.iter().map(|a| info_under(a, reply)).collect();
     let defaults = addons.iter().map(|a| a.toc.default_state()).collect();
     script.register_addons(infos, root(), None, None);
     // Seats each registry enable bit from the lists too, as the glue's loadable test asks them.
     script.set_glue_addon_enable(EnableStore::load(realm, roster).into_lists(), defaults);
     if let Some(reply) = reply {
-        script.note_addon_info_reply(reply);
+        script.note_addon_info_reply(&reply.hidden);
     }
 }
 
@@ -778,7 +790,7 @@ pub(super) fn load_third_party(
     roster: &[String],
     version_check: bool,
 ) -> Vec<String> {
-    let mut walk = AddonWalk::plan(identity, roster, version_check);
+    let mut walk = AddonWalk::plan(identity, roster, version_check, None);
     walk.register(script);
     while walk.step(script) {}
     walk.into_failures()
@@ -838,11 +850,12 @@ impl AddonWalk {
         identity: Option<&(String, String)>,
         roster: &[String],
         version_check: bool,
+        reply: Option<&AddonReply>,
     ) -> Self {
         let addons = discover();
         // Registered even when empty: `GetNumAddOns()` must answer 0, not a previous session's
         // list.
-        let mut infos: Vec<_> = addons.iter().map(info_for).collect();
+        let mut infos: Vec<_> = addons.iter().map(|a| info_under(a, reply)).collect();
         // Each enable bit through the reference's query: the character's explicit row, else what
         // the realm's other characters agree on, else the manifest's `## DefaultState`.
         let store = EnableStore::load(
@@ -860,6 +873,11 @@ impl AddonWalk {
             .filter(|i| !i.enabled)
             .map(|i| i.name.to_ascii_lowercase())
             .collect();
+        let banned: HashSet<String> = infos
+            .iter()
+            .filter(|i| i.banned)
+            .map(|i| i.name.to_ascii_lowercase())
+            .collect();
         Self {
             addons,
             infos: Some(infos),
@@ -867,6 +885,7 @@ impl AddonWalk {
             identity: identity.cloned(),
             state: Walk {
                 disabled,
+                banned,
                 version_check,
                 ..Walk::default()
             },
@@ -886,6 +905,7 @@ impl AddonWalk {
             .filter(|a| {
                 !a.toc.load_on_demand()
                     && !self.state.disabled.contains(&a.name.to_ascii_lowercase())
+                    && !self.state.banned.contains(&a.name.to_ascii_lowercase())
                     && benilla_ui::script::addon_gate::version_reason(
                         a.toc.interface_version(),
                         self.state.version_check,
@@ -1116,6 +1136,8 @@ struct Walk {
     failures: Vec<String>,
     /// Addons the player turned off, lowercased; empty means every addon is enabled.
     disabled: HashSet<String>,
+    /// Addons the server's reply bans, lowercased.
+    banned: HashSet<String>,
     /// `checkAddonVersion`: when on, an addon whose `## Interface` is not exactly the client's is
     /// skipped like a disabled one, and a dependent gets `Err` (`DEP_INTERFACE_VERSION`); one below
     /// 20000 is skipped either way (`INCOMPATIBLE`).
@@ -1171,6 +1193,12 @@ impl Walk {
         // dependent still gets `Err` (the reference's `DEP_DISABLED`).
         if self.disabled.contains(&key.to_ascii_lowercase()) {
             info!("ui_script: {key} is disabled — not loaded");
+            self.failed.insert(addon.name.clone());
+            return Some(Err(()));
+        }
+        // Banned next (`0x5f7e90`), silent as a disabled one is; a dependent reads `DEP_BANNED`.
+        if self.banned.contains(&key.to_ascii_lowercase()) {
+            info!("ui_script: {key} is banned — not loaded");
             self.failed.insert(addon.name.clone());
             return Some(Err(()));
         }
@@ -2732,7 +2760,7 @@ mod tests {
         let all = "return GetAddOnEnableState(nil, 1)";
 
         let mut s = UiScript::new_glue().unwrap();
-        register_for_glue(&mut s, "Realm", &roster, Some(&[]));
+        register_for_glue(&mut s, "Realm", &roster, Some(&AddonReply::default()));
         assert_eq!(s.eval::<f64>(all).unwrap(), 2.0);
         s.run("DisableAddOn('Bob', 1)").unwrap();
         assert_eq!(
@@ -2754,11 +2782,78 @@ mod tests {
         assert!(!file("Ann").exists(), "a clean node writes nothing");
 
         let mut again = UiScript::new_glue().unwrap();
-        register_for_glue(&mut again, "Realm", &roster, Some(&[]));
+        register_for_glue(&mut again, "Realm", &roster, Some(&AddonReply::default()));
         assert_eq!(
             again.eval::<f64>(all).unwrap(),
             0.0,
             "the same after a reseat"
+        );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// A ban on one version refuses that addon and its dependent, in the world and on the glue's
+    /// list, and leaves another version of it alone.
+    #[test]
+    fn an_addon_the_reply_bans_does_not_load_and_says_so() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("banned");
+        for (name, toc) in [
+            ("Cheat", "## Version: 1.0\n## URL: here\n"),
+            ("Leaner", "## Dependencies: Cheat\n"),
+            ("Mended", "## Version: 1.1\n"),
+        ] {
+            write_addon(
+                &home,
+                name,
+                &format!("## Interface: 30300\n{toc}ran.lua\n"),
+                &[("ran.lua", &format!("{name}Ran = true"))],
+            );
+        }
+        let reply = AddonReply {
+            ban_list: vec![
+                crate::banned_addons::ban_of(1, "Cheat", "1.0", 1),
+                crate::banned_addons::ban_of(2, "Mended", "1.0", 1),
+            ],
+            ..Default::default()
+        };
+
+        let mut s = UiScript::new().unwrap();
+        let mut walk = AddonWalk::plan(None, &[], true, Some(&reply));
+        walk.register(&mut s);
+        while walk.step(&mut s) {}
+        assert_eq!(
+            walk.into_failures(),
+            ["Leaner: required dependency Cheat is missing or failed"],
+            "the ban itself is no load error"
+        );
+        let ran: (bool, bool, bool) = s
+            .eval("return CheatRan ~= nil, LeanerRan ~= nil, MendedRan ~= nil")
+            .unwrap();
+        assert_eq!(ran, (false, false, true));
+        let of = |name: &str| -> (Option<String>, String) {
+            s.eval(&format!("return select(6, GetAddOnInfo('{name}'))"))
+                .unwrap()
+        };
+        assert_eq!(of("Cheat"), (Some("BANNED".into()), "BANNED".into()));
+        assert_eq!(of("Leaner"), (Some("DEP_BANNED".into()), "INSECURE".into()));
+        assert_eq!(of("Mended"), (None, "INSECURE".into()));
+
+        let mut glue = UiScript::new_glue().unwrap();
+        register_for_glue(&mut glue, "Realm", &[], Some(&reply));
+        let shown: (String, Option<String>, Option<String>, String) = glue
+            .eval(
+                "for i = 1, GetNumAddOns() do\n\
+                 local name, _, _, url, _, reason, security = GetAddOnInfo(i)\n\
+                 if name == 'Cheat' then return name, url, reason, security end\n\
+                 end",
+            )
+            .unwrap();
+        assert_eq!(
+            shown,
+            ("Cheat".into(), None, Some("BANNED".into()), "BANNED".into())
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }

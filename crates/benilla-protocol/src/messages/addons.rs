@@ -18,10 +18,20 @@ pub const STANDARD_MODULUS_CRC: u32 = 0x4C1C_776D;
 /// The addons `SMSG_ADDON_INFO` hides: record i answers `sent[i]` (the reply carries no names), and
 /// status 2 makes the reference set `[rec+0x29] = 1`, dropping it from Lua.
 pub fn hidden_from_reply(statuses: &[u8], sent: &[SecureAddon]) -> Vec<String> {
+    with_status(statuses, sent, 2)
+}
+
+/// The addons `SMSG_ADDON_INFO` bans by their own record, status 0, paired as
+/// [`hidden_from_reply`] pairs them.
+pub fn banned_from_reply(statuses: &[u8], sent: &[SecureAddon]) -> Vec<String> {
+    with_status(statuses, sent, 0)
+}
+
+fn with_status(statuses: &[u8], sent: &[SecureAddon], wanted: u8) -> Vec<String> {
     statuses
         .iter()
         .zip(sent)
-        .filter(|(status, _)| **status == 2)
+        .filter(|(status, _)| **status == wanted)
         .map(|(_, addon)| addon.name.to_string())
         .collect()
 }
@@ -110,14 +120,23 @@ pub struct AddonInfoRecord {
 }
 
 /// One `SMSG_ADDON_INFO` banned-addon entry (`0x5f7bb1`-`0x5f7bea`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BannedAddon {
     pub id: u32,
     pub name_md5: [u8; 16],
     pub version_md5: [u8; 16],
     pub timestamp: u32,
-    /// 1 for a banned addon on AzerothCore.
+    /// Flags; bit 0 is the ban (`0x5f3b10`). 1 for a banned addon on AzerothCore.
     pub banned: u32,
+}
+
+/// What `SMSG_ADDON_INFO` made of the addons: the ones it hides from the Lua index, the ones it
+/// bans by their own record, and the ban list as it stands with the reply's entries in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddonReply {
+    pub hidden: Vec<String>,
+    pub banned: Vec<String>,
+    pub ban_list: Vec<BannedAddon>,
 }
 
 /// The uncompressed addon buffer: the records concatenated, nothing else.
@@ -215,6 +234,14 @@ mod tests {
     #[test]
     fn no_secure_addons_appends_nothing() {
         assert!(addon_tail(&[]).is_empty());
+    }
+
+    /// Record i answers the i-th addon sent: 0 bans it, 2 hides it.
+    #[test]
+    fn a_reply_pairs_by_position() {
+        let sent = &STOCK_SECURE_ADDONS_WOTLK[..3];
+        assert_eq!(banned_from_reply(&[1, 0, 2], sent), [sent[1].name]);
+        assert_eq!(hidden_from_reply(&[1, 0, 2], sent), [sent[2].name]);
     }
 
     /// Inflated, the 3.3.5a block is count, the 1.12.1 record shape, then the trailing time.

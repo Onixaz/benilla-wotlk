@@ -1046,7 +1046,11 @@ impl GlueMgr {
     }
 
     /// The glue VM's AddOn registry over the realm's characters.
-    fn register_addons(&self, s: &mut UiScript, reply: Option<&[String]>) {
+    fn register_addons(
+        &self,
+        s: &mut UiScript,
+        reply: Option<&benilla_protocol::messages::AddonReply>,
+    ) {
         let realm = s
             .cvar(crate::realm_select::CVAR_REALM_NAME)
             .unwrap_or_default();
@@ -2100,7 +2104,7 @@ fn head(
         // The AddOn registry as the server's reply lands; a new VM had it at its seat.
         if let Some(reply) = addon_reply.as_ref() {
             if fresh_vm || reply.is_changed() || std::mem::take(&mut mgr.addons_stale) {
-                mgr.register_addons(s, reply.0.as_deref());
+                mgr.register_addons(s, reply.0.as_ref());
             }
             // The reply's arrival, and nothing else, fires `ADDON_LIST_UPDATE` (`0x6b1b70`); the
             // world entry's own rewrite of it is not an arrival.
@@ -2677,7 +2681,7 @@ pub(super) fn seat_glue_vm(world: &mut World, script: &mut UiScript) {
     let reply = world
         .get_resource::<crate::net::AddonInfoReply>()
         .and_then(|r| r.0.clone());
-    mgr.register_addons(script, reply.as_deref());
+    mgr.register_addons(script, reply.as_ref());
     seed(
         &mut mgr,
         script,

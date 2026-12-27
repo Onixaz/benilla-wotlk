@@ -166,9 +166,9 @@ pub enum SessionEvent {
     /// `CHAR_LIST_FAILED`); the session ends after it. Emitted by the IO thread, never
     /// wire-decoded.
     RosterFailed { epoch: u64 },
-    /// The link's `SMSG_ADDON_INFO`, read at the character park: the addons it hides from the Lua
-    /// index space. Emitted by the IO thread once per link, never wire-decoded.
-    AddonReply { hidden: Vec<String> },
+    /// The link's `SMSG_ADDON_INFO`, read at the character park. Emitted by the IO thread once per
+    /// link, never wire-decoded.
+    AddonReply(crate::messages::AddonReply),
     /// Queued for a full realm (`AUTH_WAIT_QUEUE`), per queue packet: a wait, not an outcome.
     LoginQueued {
         position: Option<u32>,
@@ -206,9 +206,9 @@ pub enum SessionEvent {
         expansion: u8,
         /// `SMSG_TUTORIAL_FLAGS` if it came during the handshake; `None` if it comes in-world.
         tutorial_flags: Option<Vec<u8>>,
-        /// The addons `SMSG_ADDON_INFO` hid. `None` is no reply at all, where the reference's
-        /// `GetNumAddOns()` answers 0; an empty list is a reply that hid nothing.
-        addon_info: Option<Vec<String>>,
+        /// What `SMSG_ADDON_INFO` said of the addons. `None` is no reply at all, where the
+        /// reference's `GetNumAddOns()` answers 0.
+        addon_info: Option<crate::messages::AddonReply>,
     },
     /// Our pick was refused (`SMSG_CHARACTER_LOGIN_FAILED`) after [`Self::Connected`] was sent;
     /// `result` is a 1-based index into the reference's six `CHAR_LOGIN_*` strings.

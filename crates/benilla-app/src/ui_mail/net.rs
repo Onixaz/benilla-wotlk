@@ -484,6 +484,64 @@ mod tests {
         }
     }
 
+    /// A template mail shows its `MailTemplate.dbc` row's text: the subject over the wire's, the
+    /// body only where the wire carries none. An id with no row leaves the mail as it came.
+    #[test]
+    fn a_template_mail_takes_its_subject_and_body_from_the_table() {
+        use crate::names::NameCache;
+        use crate::ui_mail::{MailLive, MailTemplates};
+        use benilla_ui::script::MailRead;
+        use bevy::ecs::system::RunSystemOnce;
+
+        let of = |template: u32, body: &str| {
+            let mut e = entry(1, 3, 0, body, &[]);
+            e.mail_template_id = template;
+            e
+        };
+        let mut world = World::new();
+        world.insert_resource(commands().0);
+        world.init_resource::<MailPending>();
+        world.init_resource::<Items>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.insert_resource(crate::world_state::WorldStates::default());
+        world.insert_resource(MailTemplates(
+            [(
+                171,
+                benilla_formats::MailTemplate {
+                    subject: "Your Reward".into(),
+                    body: "Well fought.$BBrave one.".into(),
+                },
+            )]
+            .into(),
+        ));
+        world.insert_resource(open_with(vec![
+            of(171, ""),
+            of(171, "wire"),
+            of(172, ""),
+            of(0, ""),
+        ]));
+        let shown = world
+            .run_system_once(|mut mail: MailLive| {
+                (0..4)
+                    .map(|i| {
+                        let row = mail
+                            .row(i, MailRead::Text, &|_| None, false, None, None, None)
+                            .expect("a row");
+                        (row.subject, row.body)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        let text = |s: &str| Some(s.to_string());
+        assert_eq!(shown[0].0, "Your Reward");
+        assert_eq!(shown[0].1, text("Well fought.\nBrave one."));
+        assert_eq!(shown[1], ("Your Reward".into(), text("wire")));
+        assert_eq!(shown[2], ("s".into(), None));
+        assert_eq!(shown[3], ("s".into(), None));
+    }
+
     fn open_with(rows: Vec<MailListEntry>) -> MailOpen {
         let mut mail = MailOpen::default();
         mail.mailbox = Some(0x42);

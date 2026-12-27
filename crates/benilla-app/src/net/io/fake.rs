@@ -349,10 +349,17 @@ pub(crate) struct World {
     refuse: Arc<AtomicBool>,
     /// Packets sent right behind `SMSG_LOGOUT_COMPLETE`, as the world session leaves them in flight.
     trail: Trail,
+    /// The `SMSG_ADDON_INFO` body sent behind each authentication, once set.
+    addon_info: Arc<Mutex<Option<Vec<u8>>>>,
     open: Arc<AtomicUsize>,
 }
 
 impl World {
+    /// Answer the addon block with this `SMSG_ADDON_INFO` from now on.
+    pub(crate) fn answer_addons_with(&self, body: Vec<u8>) {
+        *self.addon_info.lock().unwrap() = Some(body);
+    }
+
     /// The characters the account holds from now on.
     pub(crate) fn set_roster(&self, characters: &[benilla_protocol::Character]) {
         *self.rosters.lock().unwrap() = vec![char_enum_body(characters)];
@@ -450,6 +457,8 @@ pub(crate) fn world(listener: TcpListener, keys: Receiver<Key>) -> World {
     let refuse_flag = Arc::clone(&refuse);
     let trail: Trail = Arc::default();
     let trailing = Arc::clone(&trail);
+    let addon_info: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+    let addon_reply = Arc::clone(&addon_info);
     let open = Arc::new(AtomicUsize::new(0));
     let sessions = Arc::clone(&open);
     thread::spawn(move || {
@@ -480,6 +489,9 @@ pub(crate) fn world(listener: TcpListener, keys: Receiver<Key>) -> World {
             let mut ok = vec![messages::AUTH_OK];
             ok.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
             send(&mut s, Some(&mut crypto), opcode::SMSG_AUTH_RESPONSE, &ok);
+            if let Some(body) = addon_reply.lock().unwrap().as_ref() {
+                send(&mut s, Some(&mut crypto), opcode::SMSG_ADDON_INFO, body);
+            }
             let log = Arc::clone(&log);
             let packet_log = Arc::clone(&packet_log);
             let roster_bodies = Arc::clone(&roster_bodies);
@@ -568,6 +580,7 @@ pub(crate) fn world(listener: TcpListener, keys: Receiver<Key>) -> World {
         cut,
         refuse,
         trail,
+        addon_info,
         open,
     }
 }

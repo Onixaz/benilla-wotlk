@@ -317,7 +317,7 @@ pub(super) fn load_ingame_ui_with(
     version_check: bool,
     layer: bool,
 ) -> Vec<String> {
-    let mut load = UiLoad::begin(script, identity, roster, version_check, layer);
+    let mut load = UiLoad::begin(script, identity, roster, version_check, None, layer);
     while load.step(script) {}
     load.into_failures()
 }
@@ -362,6 +362,7 @@ impl UiLoad {
         identity: Option<&(String, String)>,
         roster: &[String],
         version_check: bool,
+        reply: Option<&benilla_protocol::messages::AddonReply>,
         layer: bool,
     ) -> Self {
         // Bounded, addons included: a chunk that never returns fails as a load error instead of
@@ -372,7 +373,7 @@ impl UiLoad {
             Err(failures) => (None, failures),
         };
         let layer = layer.then(Addon::layer);
-        let walk = super::addons::AddonWalk::plan(identity, roster, version_check);
+        let walk = super::addons::AddonWalk::plan(identity, roster, version_check, reply);
         let files_planned = core.as_ref().map_or(0, |c| c.core.toc.files.len())
             + layer.as_ref().map_or(0, |l| l.toc.files.len())
             + walk.planned_files();

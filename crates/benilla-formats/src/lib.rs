@@ -98,6 +98,17 @@ mod cfg_categories;
 pub use cfg_categories::{load_realm_categories, RealmCategory};
 mod cfg_configs;
 pub use cfg_configs::{load_realm_configs, RealmConfig};
+mod mail_templates;
+mod string_lookups;
+pub use mail_templates::{load_mail_templates, MailTemplate};
+mod banned_addons;
+pub use banned_addons::{load_banned_addons, BannedAddonRow};
+mod startup_strings;
+pub use startup_strings::{load_startup_strings, startup_string};
+mod video_hardware;
+pub use video_hardware::{
+    load_video_hardware, match_video_hardware, VideoHardware, FALLBACK_SHADER_CARD, FALLBACK_VENDOR,
+};
 mod wow_ini;
 pub use wow_ini::client_region;
 mod itembagfamily;

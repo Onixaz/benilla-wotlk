@@ -43,6 +43,7 @@ mod asset_churn;
 mod async_clock;
 mod aura_visual;
 mod auto_combat;
+mod banned_addons;
 mod bindings;
 mod blob_shadow;
 mod bowstring;
@@ -135,6 +136,7 @@ mod sound;
 /// The two talent spell-modifier tables (`SMSG_SET_FLAT_/PCT_SPELL_MODIFIER`) and the read that
 /// puts them on a number.
 mod spell;
+mod startup_box;
 /// The melee swing refusal's latch + 4 s repeat (`SMSG_ATTACKSWING_*`).
 mod swing_refusal;
 mod target;
@@ -239,6 +241,7 @@ mod unit_auras;
 mod unit_liquid;
 mod vehicle;
 mod video;
+mod video_hardware;
 mod vplates;
 mod warden;
 mod wdb;

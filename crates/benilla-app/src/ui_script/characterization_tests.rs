@@ -678,7 +678,7 @@ impl Rig {
             billing_time_rested: 0,
             expansion: 2,
             tutorial_flags: None,
-            addon_info: Some(Vec::new()),
+            addon_info: Some(Default::default()),
         });
         rig.send(SessionEvent::AccountDataTimes(
             benilla_protocol::messages::AccountDataTimes {
