@@ -1,11 +1,8 @@
-//! The advanced sounds: a kit whose `SoundEntries` row names a `SoundEntriesAdvanced` one does not
-//! play itself (`0x4c6e3e`). It joins this list (`0x4cb580`), and each frame the list plays, stops
-//! and mixes its sounds as their rows say (`0x4ca7b0`): a loop that changes its take, a one-shot
-//! that comes again, the hours a sound keeps, how far it is 2D, and what it ducks while it is near.
+//! The advanced sounds: a kit with a `SoundEntriesAdvanced` row joins this list instead of playing
+//! (`0x4c6e3e`, `0x4cb580`), and the list plays, stops and mixes it by the row (`0x4ca7b0`).
 //!
-//! Deviation, for the voices it saves: a loop past its range or refused a voice holds no channel,
-//! only its fade ([`AdvancedSound::away`]), and a one-shot neither heard nor ducking as it starts is not opened;
-//! the reference plays both in silence.
+//! Deviation, for the voices it saves: a loop out of range or refused a voice holds no channel, only
+//! its fade, and a one-shot neither heard nor ducking is not opened; the reference plays both silent.
 
 use anyhow::Result;
 use bevy::prelude::*;
@@ -14,8 +11,8 @@ use benilla_assets::WorldAssets;
 use benilla_formats::SoundAdvancedRow;
 
 use super::kit::{
-    play_kit_ext, within, ActiveChannel, ChannelFade, Follow, KitRef, PlayExtras, SoundCategory,
-    SoundKits, Tag, NEAR_SQ,
+    copy_blocks, play_kit_ext, within, ActiveChannel, ChannelFade, Follow, KitRef, PlayExtras,
+    SoundCategory, SoundKits, Tag, NEAR_SQ,
 };
 use super::{math, SoundConfig, SoundOutput};
 
@@ -112,6 +109,11 @@ impl AdvancedSound {
     /// Whether the sound is a loop without a channel that keeps `kit` from doubling.
     pub(super) fn away_blocks(&self, kit: u32) -> bool {
         self.blocks && self.away_at(kit, |_| true)
+    }
+
+    /// Whether the sound is the one `id` names.
+    pub(super) fn is(&self, id: Option<u32>) -> bool {
+        id == Some(self.id)
     }
 
     fn placed(&self) -> bool {
@@ -344,9 +346,8 @@ impl AdvancedSounds {
         before - sounds.len()
     }
 
-    /// Drop the sounds on the handle of a kit effect that is gone, its root no longer `alive`
-    /// (`0x6fa590` -> `0x4c744b`), a one-shot let go of counting as ended (`0x4cab2b`); what they
-    /// play is the pump's to stop or let ring (`0x6f8843`).
+    /// Drop the sounds on the handle of a kit effect whose root is no longer `alive` (`0x4c744b`,
+    /// `0x4cab2b`); the pump stops their channels or lets them ring (`0x6f8843`).
     pub(super) fn end_with_effects(&mut self, alive: impl Fn(Entity) -> bool) {
         self.remove(|s| s.tag.handle_of.is_some_and(|root| !alive(root)));
     }
@@ -612,12 +613,19 @@ fn start(out: &mut SoundOutput, player: &mut Player, id: u32) -> Result<bool> {
         _ => return Ok(false),
     };
     let fade = ChannelFade::from_silence(secs, secs);
-    if looped && !s.heard_from(listener) {
+    let (kit, heard) = (s.kit, s.heard_from(listener));
+    if looped && player.kits.single(kit) && copy_blocks(out, kit, Some(id)) {
+        return Ok(false); // refused at any distance, and asked again with a new fade (`0x4cab55`)
+    }
+    let Some(s) = out.advanced.sound_mut(id) else {
+        return Ok(false);
+    };
+    if looped && !heard {
         s.away = Some(fade);
         return Ok(true);
     }
     s.away = None;
-    let silent = s.placed() && !s.heard_from(listener);
+    let silent = s.placed() && !heard;
     if silent && !(s.ducks() && s.ducks_at(listener)) {
         return Ok(false);
     }

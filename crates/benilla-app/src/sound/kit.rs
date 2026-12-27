@@ -832,10 +832,7 @@ pub(super) fn play_kit_ext(
 
     // Refused beside a copy not stopped (`0x4c6c63`); a faded one's end frees no other (`0x4c6325`).
     if flags & sound_kit_flags::NO_DUPLICATES != 0 {
-        // A loop past its range holds no channel and still counts.
-        let away = || out.advanced.sounds().iter().any(|s| s.away_blocks(id));
-        let sounds = |c: &ActiveChannel| c.kit == id && c.blocks;
-        if out.channels.iter().any(sounds) || (take.is_none() && away()) {
+        if copy_blocks(out, id, take.map(|t| t.id)) {
             return Ok(false);
         }
     }
@@ -855,12 +852,17 @@ pub(super) fn play_kit_ext(
     if let Some(handle) = handle_of.filter(|_| take.is_none()) {
         stop_handle(out, handle);
     }
+    if let Some(unit) = source.filter(|_| latch == Latch::EmoteVoice && take.is_none()) {
+        stop_emote_voice(out, unit); // `0x746fc3`, the unit's one emote voice
+    }
     // A kit with an advanced row joins the advanced sounds and does not play here (`0x4c6e3e`).
     if take.is_none() && advanced_id != 0 {
         if out.mixer.is_none() {
             return Ok(false);
         }
-        kits.pick_variation(id); // `0x4c6cd1`: this play's own pick is spent
+        if variant.is_none() {
+            kits.pick_variation(id); // `0x4c6cd1`: this play's own pick is spent, a named file none (`0x4cbb05`)
+        }
         let Some(row) = kits.advanced.get(advanced_id).copied() else {
             return Ok(false); // `0x4cb58c`
         };
@@ -891,7 +893,7 @@ pub(super) fn play_kit_ext(
         return Ok(false);
     }
 
-    // Per-shot volume variation, flag 0x800. No 1.12 kit sets it.
+    // Per-shot volume variation, flag 0x800.
     let v = if flags & sound_kit_flags::VARY_VOLUME != 0 {
         let draw = math::variation_draw(kits.rng.next());
         math::variation_volume(Some(draw), volume, mult)
@@ -1038,6 +1040,14 @@ pub(super) fn play_kit_ext(
     Ok(true)
 }
 
+/// Whether a copy of `kit` other than the advanced sound `own`'s keeps it from doubling (`0x4c6c63`):
+/// a loop without a channel counts too.
+pub(super) fn copy_blocks(out: &SoundOutput, kit: u32, own: Option<u32>) -> bool {
+    let sounds = |c: &ActiveChannel| c.kit == kit && c.blocks;
+    out.channels.iter().any(sounds)
+        || (out.advanced.sounds().iter()).any(|s| s.away_blocks(kit) && !s.is(own))
+}
+
 /// Stop the sound on a kit effect's handle at once (`0x4c6390`).
 fn stop_handle(out: &mut SoundOutput, handle: Entity) {
     stop_where(out, mixer::DECLICK_MS, |t| t.handle_of == Some(handle));
@@ -1072,9 +1082,7 @@ pub(super) fn any_sound(out: &SoundOutput, is: impl Fn(&Tag) -> bool) -> bool {
     out.channels.iter().any(|c| is(&c.tag())) || out.advanced.sounds().iter().any(|s| is(&s.tag))
 }
 
-/// Stop the sounds whose tag `ends` picks and let go of them (`0x4c6390`): each fades out over
-/// `secs`, or over its own fade (`0x87985b`), and one without a fade is cut (`0x879886`). The kit
-/// may play again at once (`0x4c63de`).
+/// Fade the sounds `ends` picks out over `secs` or their own fade (`0x87985b`), or cut them (`0x879886`).
 pub(super) fn let_go(out: &mut SoundOutput, secs: Option<f32>, ends: impl Fn(&Tag) -> bool) {
     out.advanced.remove(|s| ends(&s.tag));
     out.channels.retain_mut(|c| {
@@ -1088,7 +1096,7 @@ pub(super) fn let_go(out: &mut SoundOutput, secs: Option<f32>, ends: impl Fn(&Ta
             return false;
         }
         c.fade = Some(fade);
-        c.blocks = false;
+        c.blocks = false; // `0x4c63de`: the kit may play again at once
         c.detach();
         true
     });
@@ -1161,20 +1169,6 @@ pub(super) fn stop_emote_voice(out: &mut SoundOutput, unit: Entity) {
     });
 }
 
-/// Stop every emote voice of `unit` but the newest channel.
-pub(super) fn stop_older_emote_voices(out: &mut SoundOutput, unit: Entity) {
-    let newest = out.channels.len().saturating_sub(1);
-    let mut i = 0;
-    out.channels.retain_mut(|c| {
-        let stop = i != newest && occupies_emote_slot(c.source, c.latch, unit);
-        i += 1;
-        if stop {
-            c.handle.stop(mixer::declick());
-        }
-        !stop
-    });
-}
-
 /// Does this channel hold `unit`'s emote-voice slot (`[unit+0xb28]`)?
 pub(super) fn occupies_emote_slot(source: Option<Entity>, latch: Latch, unit: Entity) -> bool {
     source == Some(unit) && latch == Latch::EmoteVoice
@@ -1199,12 +1193,16 @@ pub(super) fn source_playing(out: &SoundOutput, source: Entity) -> bool {
     any_sound(out, |t| occupies_greeting_latch(t.source, t.latch, source))
 }
 
-/// Is `source` playing kit `kit_id`? The creature body loop's not-already-playing gate; kit-scoped
-/// so a greeting or spell hold never masks it.
 impl ActiveChannel {
     /// The entity this channel belongs to, if any.
     pub(super) fn source(&self) -> Option<Entity> {
         self.source
+    }
+
+    /// The volume the shot was opened at, its caller's share in.
+    #[cfg(test)]
+    pub(super) fn shot_volume(&self) -> f32 {
+        self.v
     }
 
     /// Whose sound the channel is.
@@ -1536,14 +1534,19 @@ impl SoundKits {
         }
     }
 
-    /// A kit's variation count (0 for unknown or file-less); the NPC greeting cycler uses it to
-    /// know when repeat interacts reach the pissed line.
+    /// Whether `kit` refuses to play beside a copy of itself (flag 0x20, `0x4c6c43`).
+    pub(super) fn single(&self, kit: u32) -> bool {
+        (self.catalog.get(kit)).is_some_and(|k| k.flags & sound_kit_flags::NO_DUPLICATES != 0)
+    }
+
     /// The plays left in `kit`'s shuffle, `None` before its first pick.
     #[cfg(test)]
     pub(super) fn picks_left(&self, kit: u32) -> Option<u32> {
         Some(self.pick.get(&kit)?.remaining.iter().sum())
     }
 
+    /// A kit's variation count (0 for unknown or file-less); the NPC greeting cycler uses it to
+    /// know when repeat interacts reach the pissed line.
     pub(super) fn variations(&self, kit: u32) -> usize {
         self.catalog.get(kit).map_or(0, |k| k.files.len())
     }
@@ -1666,9 +1669,8 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     }
 }
 
-/// The per-frame channel pump: reap finished channels, step fades and drop a faded-out one, follow
-/// attached objects, cull positional ones beyond cutoff, recompute each volume. The advanced sounds
-/// step ahead of it, on the game's clock (`0x4ca7b0`).
+/// The per-frame channel pump, after the advanced sounds' step (`0x4ca7b0`): reap finished and
+/// faded-out channels, follow attached objects, cull those beyond cutoff, recompute each volume.
 pub(super) fn pump_channels(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,

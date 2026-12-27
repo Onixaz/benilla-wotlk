@@ -1,6 +1,5 @@
-//! The sounds the map places in its chunks (`0x7c6060`): each plays from the load of its tile to
-//! the unload (`0x7c3370`), at its place, facing its own way. A plain
-//! kit loops whatever its flags (`0x7c6114`); one with a row plays by it ([`super::advanced`]).
+//! The sounds the map places in its chunks (`0x7c6060`): each plays from its tile's load to
+//! the unload (`0x7c3370`), a loop whatever its kit's flags (`0x7c6114`) unless it has a row.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;

@@ -930,9 +930,8 @@ fn two_owners_loops_of_a_row_sound_side_by_side() {
     assert_eq!(rig.out().channels.len(), 2);
 }
 
-/// The exit fades an advanced loop out over 0.7 s, not its row's 3 s, and keeps it the effect's
-/// (`0x6f6394`); an enter meanwhile brings the same sound back (`0x6f6420`), and without one it
-/// leaves the list.
+/// The exit fades an advanced loop out over 0.7 s, not its row's 3 s, and off the list (`0x6f6394`);
+/// an enter meanwhile brings the same sound back (`0x6f6420`).
 #[test]
 fn an_exit_cue_fades_the_loop_and_an_enter_brings_it_back() {
     let (mut rig, unit) = cued(Some(0));

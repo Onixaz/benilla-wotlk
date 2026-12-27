@@ -1,11 +1,7 @@
-//! Spell-visual kit sounds: [`SpellKitSound`] (the kit's `SoundEntries.dbc` id, `SpellVisualKit`
-//! column 15) played at the casting unit, split as the reference's looping test splits it. A plain
-//! kit is a positioned one-shot; a looping kit (Fireball's buildup 702, Arcane Missiles' hum 3136)
-//! is a channel tracked to the caster and owned by the spell effect that plays it, as the effect
-//! holds its sound (`effect+0x34`), and stops when that effect ends (`0x6f87c0`). A kit whose
-//! advanced row is no one-shot is its effect's too. An effect with a model ends with it, so a
-//! spell's clear leaves the sound on while the model plays its `Decay` out (`0x743250`); one with
-//! none ends with its unit's effect list.
+//! Spell-visual kit sounds: [`SpellKitSound`] (`SpellVisualKit` column 15) played at the casting
+//! unit. A plain kit is a one-shot there; a looping one, or one whose advanced row is no one-shot, is
+//! its spell effect's (`effect+0x34`) and stops with it (`0x6f87c0`): with the effect's model, its
+//! `Decay` played out (`0x743250`), or, with no model, with the unit's effect list.
 
 use bevy::prelude::*;
 
@@ -974,6 +970,96 @@ mod tests {
             };
             let left = usize::from(flags == 0);
             assert_eq!(route(&mut rig, [end], 0.4), (0, left), "{case}");
+        }
+    }
+
+    /// A DynamicObject's kit loops in place whatever its row's usage (`0x7050b9`, `0x4cb6b1`), and
+    /// fades out over 3 s, off the list, once the object is gone (`0x704980`).
+    #[test]
+    fn an_areas_advanced_sound_loops_in_place_until_its_object_is_gone() {
+        use super::super::greeting::stop_on_despawn;
+        for usage in [
+            advanced::USAGE_LOOP,
+            advanced::USAGE_REPEAT,
+            advanced::USAGE_ONCE,
+        ] {
+            let mut rig = advanced_rig(usage);
+            let place = Transform::from_xyz(5.0, 0.0, 0.0);
+            let net = crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::DynamicObject,
+                display_id: None,
+                scale: 1.0,
+            };
+            let object = rig.world.spawn((place, net)).id();
+            let gone = |rig: &mut crate::sound::test_rig::Rig| {
+                let ran = rig.world.run_system_cached(stop_on_despawn);
+                ran.expect("the object's end");
+            };
+            gone(&mut rig);
+            let area = play(object, 1, LoopHold::Area);
+            assert_eq!(route(&mut rig, [area], 4.0), (1, 1), "{usage}: it loops");
+            rig.world
+                .get_mut::<Transform>(object)
+                .unwrap()
+                .translation
+                .x = 9.0;
+            assert_eq!(route(&mut rig, [], 1.0), (1, 1));
+            let at = rig.out().channels[0].pos();
+            assert_eq!(at, Some(place.translation), "{usage}: it stays");
+            rig.world.despawn(object);
+            gone(&mut rig);
+            assert_eq!(route(&mut rig, [], 1.5), (0, 1), "{usage}: off the list");
+            let level = rig.out().channels[0].fade.expect("it fades").level();
+            assert!((level - 0.5).abs() < 0.05, "{usage}: {level}");
+            assert_eq!(route(&mut rig, [], 1.7), (0, 0), "{usage}: silent");
+        }
+    }
+
+    /// Our own unit's one-shot kit sound on an advanced row has no place (`0x6f9bc5`), and its 0.65
+    /// does not reach the list (`0x4cb580`).
+    #[test]
+    fn our_own_advanced_kit_sound_has_no_position() {
+        let mut rig = advanced_rig(advanced::USAGE_ONCE);
+        rig.world
+            .insert_resource(crate::ui_action::Spells::empty_for_tests());
+        rig.world.insert_resource(visuals(Some(10)));
+        let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let once = SpellKitSound::Play {
+            entity: unit,
+            kit_sound: HUM,
+            spell_id: 1,
+            kit_id: 5,
+            hold: None,
+        };
+        let heard = |rig: &mut crate::sound::test_rig::Rig| {
+            assert_eq!(route(rig, [once], 0.2), (1, 1));
+            let sound = &rig.out().channels[0];
+            let heard = (sound.pos(), sound.shot_volume());
+            assert_eq!(route(rig, [], 2.0), (0, 0));
+            heard
+        };
+        let placed = (Some(Vec3::new(5.0, 0.0, 0.0)), 1.0);
+        assert_eq!(heard(&mut rig), placed, "another unit's");
+        rig.world.entity_mut(unit).insert(ActiveMover);
+        rig.world
+            .resource_mut::<SoundConfig>()
+            .listener_at_character = true;
+        assert_eq!(heard(&mut rig), (None, 1.0));
+    }
+
+    /// A cinematic keeps the advanced sound a kit's model plays off the list (`0x6f9bee`), and lets
+    /// one with no model on it.
+    #[test]
+    fn a_cinematic_lists_no_models_advanced_sound() {
+        for (visuals, listed) in [(visuals(Some(10)), 0), (visuals(None), 1)] {
+            let mut rig = advanced_rig(advanced::USAGE_LOOP);
+            rig.world
+                .insert_resource(crate::ui_action::Spells::empty_for_tests());
+            rig.world.insert_resource(visuals);
+            rig.world.resource_mut::<SoundConfig>().music_suppressed = true;
+            let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+            let state = play(unit, 1, LoopHold::State);
+            assert_eq!(route(&mut rig, [state], 1.0).0, listed);
         }
     }
 

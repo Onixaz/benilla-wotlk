@@ -15,15 +15,9 @@
 //! `0x6f39b0`); an effect with a modifier sets its pitch from the owner's speed, a transport's
 //! distance over its frame, anything else's -1 (`0x6f1790`).
 //!
-//! A loop fades. One whose kit has a `SoundEntriesAdvanced` row, as 74 of the 80 loop effects'
-//! kits do, the engines' among them, is an advanced sound ([`super::advanced`]): it fades out over
-//! 0.7 s (`0x6f61d0`), and an enter during the fade-out takes the same sound back (`0x6f6420`). A
-//! loop whose kit has no row fades in and out over 0.7 s (`0x6f1ef0`), its stop lets go of the
-//! sound (`0x879840`), and an enter starts a second copy beside it.
-//!
-//! Deviation: an enter in the very frame of the exit also starts the loop where the reference's
-//! handle is gone or its sound not yet begun, and leaves it silent until the next exit: that is a
-//! bug.
+//! A loop fades out over 0.7 s (`0x6f61d0`); an enter meanwhile takes an advanced one back
+//! (`0x6f6420`) and starts a second copy beside a plain one. Deviation: an enter in the very frame
+//! of the exit also starts a loop, where the reference leaves it silent until the next exit, a bug.
 
 use crate::creature_anim::move_flags::MoveFlags;
 use bevy::animation::graph::AnimationNodeIndex;

@@ -161,9 +161,8 @@ fn a_loop_of_several_files_changes_its_take() {
     assert_eq!(one.out().channels[0].mixed().0.map(|t| t.number), Some(1));
 }
 
-/// The take a next one plays over keeps its 2D part and its place through its fade, the next alone
-/// following the sound (`0x4ca94d`, `0x4caa17`); its cone still turns with the listener
-/// (`0x8dcf80`).
+/// A take played over keeps its 2D part and place through its fade (`0x4ca94d`, `0x4caa17`), while
+/// its cone still turns with the listener (`0x8dcf80`).
 #[test]
 fn an_old_take_keeps_its_2d_part_and_its_place() {
     let row = SoundAdvancedRow {
@@ -554,6 +553,75 @@ fn a_kit_that_does_not_double_holds_one_channel() {
     rig.frame(0.1);
     let second = rig.play(HUM, at(5.0), PlayExtras::default());
     assert!(!second, "the first plays on out of range");
+}
+
+/// A loop refused beside a plain copy of its kit waits in silence, near or far, and fades in from
+/// nothing once the copy is stopped (`0x4c6c63`, `0x4cab55`).
+#[test]
+fn a_loop_refused_beside_a_copy_fades_in_anew() {
+    use crate::sound::kit::let_go;
+    for from in [5.0, 60.0] {
+        let single = SoundKit {
+            flags: sound_kit_flags::NO_DUPLICATES,
+            ..hum(1)
+        };
+        let mut rig = Rig::with([single], [row(USAGE_LOOP)]);
+        rig.play(HUM, at(from), PlayExtras::default());
+        rig.play(HUM, at(from + 9.0), PlayExtras::default());
+        rig.frames(40, 0.1);
+        let away = |rig: &mut Rig| {
+            let sounds = rig.out().advanced.sounds.iter();
+            sounds.map(|s| s.away.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(away(&mut rig), [from > 50.0, false], "one loop from {from}");
+        rig.listen_at(Vec3::X * from);
+        let_go(rig.out(), Some(0.0), |_| true);
+        assert_eq!(listed(&mut rig), 0);
+        rig.play(HUM, at(from), PlayExtras::default());
+        rig.play(HUM, at(from + 9.0), PlayExtras::default());
+        rig.frames(40, 0.1);
+        assert_eq!(levels(&mut rig), [1.0]);
+        stop_take(rig.out(), 3, Stop::AtOnce);
+        rig.frame(0.1);
+        assert!(
+            levels(&mut rig)[0] < 0.1,
+            "the second fades in from silence"
+        );
+    }
+}
+
+/// A play that names its file spends no pick (`0x4cbb05`), any other its own beside the list's
+/// (`0x4c6cd1`).
+#[test]
+fn a_named_file_spends_no_pick() {
+    for (variant, picked) in [(Some(1), false), (None, true)] {
+        let mut rig = Rig::with([hum(3)], [row(USAGE_LOOP)]);
+        let named = PlayExtras {
+            variant,
+            ..default()
+        };
+        rig.play(HUM, at(5.0), named);
+        let left = rig.world.resource::<SoundKits>().picks_left(HUM);
+        assert_eq!(left.is_some(), picked);
+    }
+}
+
+/// An emote voice takes its unit's last one's place, on the list as on a channel (`0x746fc3`).
+#[test]
+fn an_emote_voice_replaces_a_listed_one() {
+    let mut rig = Rig::with([hum(1), kit(2, 50.0)], [row(USAGE_REPEAT)]);
+    let unit = rig.world.spawn(Transform::default()).id();
+    let voice = PlayExtras {
+        source: Some(unit),
+        latch: Latch::EmoteVoice,
+        ..default()
+    };
+    rig.play(2, at(5.0), voice);
+    rig.play(HUM, at(5.0), voice);
+    assert!(rig.out().channels.is_empty(), "the plain one stops");
+    assert_eq!(listed(&mut rig), 1);
+    rig.play(2, at(5.0), voice);
+    assert_eq!((listed(&mut rig), rig.out().channels.len()), (0, 1));
 }
 
 /// A stop frees such a kit before its fade (`0x4c63de`), a handle's end only after it (`0x4c7440`).

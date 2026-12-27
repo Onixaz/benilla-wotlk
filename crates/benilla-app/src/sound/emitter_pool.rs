@@ -1,12 +1,7 @@
 //! The loops of placed models: a doodad's or a GameObject's `$DSL`, and a GameObject's looping
-//! display slot. Each owner holds one sound (doodad `+0x158`), started by its key while none plays,
-//! at the key's place. A GameObject then takes its loop to its own place each frame (`0x70b24e`),
-//! and a map object that moves takes its doodads' to theirs (`0x7c15dc`); any other stays put. A
-//! key beside a sounding copy of its kit starts nothing, so a row of torches that touch is one fire
-//! (`0x4cfe00`).
-//!
-//! A loop past its range stops here and starts again in range; the reference mutes it
-//! ([`super::kit`]).
+//! display slot. Each owner holds one sound (doodad `+0x158`), started at its key's place while none
+//! plays and no copy sounds beside it (`0x4cfe00`), and moved with a GameObject (`0x70b24e`) or a
+//! moving map object (`0x7c15dc`). Out of range it stops here, where the reference mutes it.
 
 use std::collections::HashSet;
 
@@ -377,9 +372,8 @@ mod tests {
         rig.world.entity_mut(entity).insert(placed(pos));
     }
 
-    /// A GameObject's loop starts at its key and is at the object from the next frame on, wherever
-    /// it goes and in range again once it comes back (`0x70b24e`); both kinds of kit
-    /// (`0x4c5ba4`).
+    /// A GameObject's loop starts at its key and is at the object from the next frame on, in range
+    /// again once it comes back (`0x70b24e`), on both kinds of kit (`0x4c5ba4`).
     #[test]
     fn a_gameobjects_loop_rides_the_object() {
         for (kit, lane) in [
@@ -551,9 +545,8 @@ mod tests {
         }
     }
 
-    /// The `$DSL` of a doodad on a kit whose row plays once: the caller's loop mode makes it a loop
-    /// (`0x4c6e4e`), and its `$DSE` fades it out over its own 3 s and takes it off the list
-    /// (`0x7bd5f2`).
+    /// A doodad's `$DSL` on a kit whose row plays once is a loop all the same (`0x4c6e4e`), and its
+    /// `$DSE` fades it out over 3 s, off the list (`0x7bd5f2`).
     #[test]
     fn a_doodads_advanced_loop_fades_out_over_its_own_three_seconds() {
         let torch = benilla_formats::SoundKit {
