@@ -67,7 +67,7 @@ use bevy::prelude::*;
 use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate, ObjectProp};
 use benilla_world::ext_shadow::EntityCasts;
 use benilla_world::interact::WorldObject;
-use benilla_world::model_fade::ParentModel;
+use benilla_world::model_fade::{DespawnFade, ParentModel};
 use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNodes};
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
@@ -85,6 +85,7 @@ use crate::creature_anim::{
     advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
 };
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
+use crate::entities::mount::MountBody;
 use crate::entities::spell_fx::FxAttached;
 use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::go_anim::{GoAnim, ScannedGo};
@@ -121,6 +122,8 @@ type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 type CullGo = (ScannedGo, PlacedGo, (Has<ObjectHidden>, Has<MovedObject>));
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
+/// The keyed objects whose keys still find an object; a transport's go to the map's callback.
+type HeardGo = (KeyedGo, Or<(Without<DespawnFade>, With<Transport>)>);
 /// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
 /// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (
@@ -624,8 +627,11 @@ pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     doodads: Query<ScannedDoodad>,
-    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
-    units: Query<ScannedUnit>,
+    // A key's callback finds its object by guid and drops one whose object is gone, its model still
+    // fading (`0x734a58`, `0x70cad7`, `0x704f37`).
+    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
+    units: Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+    gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
     mut list: ResMut<AnimateList>,
@@ -639,8 +645,8 @@ pub(crate) fn fire_scene_anim_keys(
     if camera.single().is_err() {
         list.last.clear();
         list.walked_last.clear();
-        for (entity, anims, player, drv, parked, world, pose, _) in &units {
-            if parked {
+        for ((entity, anims, player, drv, parked, world, pose, _), mount) in &units {
+            if parked || mount.is_some_and(|m| gone.contains(m.host)) {
                 list.units.forget(entity);
                 continue;
             }
@@ -694,6 +700,9 @@ pub(crate) fn fire_scene_anim_keys(
                     map_models.models.get(entity),
                     map_models.parents.get(entity),
                 ) {
+                    if gone.contains(object.parent()) {
+                        continue;
+                    }
                     let keys = &mut AreaKeys {
                         object: object.parent(),
                         out: fired,
@@ -702,7 +711,13 @@ pub(crate) fn fire_scene_anim_keys(
                 }
             }
             Model::Unit => {
-                if let Ok((entity, anims, player, drv, _, world, pose, _)) = units.get(entity) {
+                if let Ok(((entity, anims, player, drv, _, world, pose, _), mount)) =
+                    units.get(entity)
+                {
+                    // A mount's keys are its rider's.
+                    if mount.is_some_and(|m| gone.contains(m.host)) {
+                        continue;
+                    }
                     let unit = (entity, anims, player, drv, world, pose);
                     let back = relisted(entity);
                     fire_unit_keys(unit, &placed, catalog, unit_tracks, back, fired);
@@ -2081,6 +2096,39 @@ mod tests {
             "the sorted-models pass sets a after the bucket cull, so a links at the head"
         );
         assert_eq!(app.world().resource::<AnimateList>().walked(), [a, p]);
+    }
+
+    /// A model whose object is gone fades on and fires no key (`0x734a58`, `0x70cad7`), a mount's
+    /// with its rider; a transport's own keys go to the map's callback (`0x7bd5a0`).
+    #[test]
+    fn a_gone_objects_fading_model_fires_no_key() {
+        for unit in [true, false] {
+            for (case, fires) in [("gone", 0), ("transport", 1), ("mount", 0)] {
+                if unit == (case == "transport") && case != "gone" {
+                    continue;
+                }
+                let mut app = key_app();
+                let model = spawn_walker(&mut app, unit);
+                let host = app.world_mut().spawn_empty().id();
+                if case == "transport" {
+                    app.world_mut()
+                        .entity_mut(model)
+                        .insert(Transport::parked());
+                }
+                if case == "mount" {
+                    app.world_mut().entity_mut(model).insert(MountBody { host });
+                }
+                app.update();
+                keys_at(&mut app, model, 0.1);
+                assert_eq!(keys_at(&mut app, model, 0.7), 1, "{case}, unit={unit}");
+                keys_at(&mut app, model, 0.1);
+                let object = if case == "mount" { host } else { model };
+                app.world_mut()
+                    .entity_mut(object)
+                    .insert(DespawnFade::default());
+                assert_eq!(keys_at(&mut app, model, 0.7), fires, "{case}, unit={unit}");
+            }
+        }
     }
 
     /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked
