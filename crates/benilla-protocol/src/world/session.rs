@@ -101,6 +101,8 @@ pub(super) struct LinkFacts {
     addon_info: Option<Vec<u8>>,
     /// Full `SMSG_ADDON_INFO` records (keys + URLs) for `.pub` / `.url` persistence (`0x5f79a0`).
     addon_records: Option<Vec<messages::AddonInfoRecord>>,
+    /// The same reply's banned-addon entries.
+    banned_addons: Vec<messages::BannedAddon>,
 }
 
 /// The server seed of `SMSG_AUTH_CHALLENGE`, whose body is `u32 1`, the seed, then 32 bytes of
@@ -134,18 +136,19 @@ impl WorldSession {
         session_key: [u8; SESSION_KEY_LENGTH],
         realm_id: u8,
     ) -> Result<Self> {
-        Self::connect_queued(addr, username, session_key, realm_id, &mut |_| true)
+        Self::connect_queued(addr, username, session_key, realm_id, 0, &mut |_| true)
     }
 
-    /// [`Self::connect`], calling `on_event` once the socket connects and with each queue position;
-    /// `false` abandons the connect.
-    /// Deviation: checked per queue packet where the reference checks each tick, so a cancel can
-    /// lag one server update.
+    /// [`Self::connect`], telling the server `last_banned_addon_time`, the newest time in the
+    /// client's addon ban list, and calling `on_event` once the socket connects and with each queue
+    /// position; `false` abandons the connect. Deviation: checked per queue packet where the
+    /// reference checks each tick, so a cancel can lag one server update.
     pub fn connect_queued(
         addr: impl ToSocketAddrs,
         username: &str,
         session_key: [u8; SESSION_KEY_LENGTH],
         realm_id: u8,
+        last_banned_addon_time: u32,
         on_event: &mut dyn FnMut(WorldConnectEvent) -> bool,
     ) -> Result<Self> {
         let mut queued = false;
@@ -184,6 +187,7 @@ impl WorldSession {
             u32::from(realm_id),
             &client_proof,
             &messages::STOCK_SECURE_ADDONS_WOTLK,
+            last_banned_addon_time,
         );
         let crypto = Crypto::from(WotlkHeaderCrypto::client(&session_key));
         send_packet(&mut stream, None, opcode::CMSG_AUTH_SESSION, &body)
@@ -415,11 +419,14 @@ impl WorldSession {
             // Kept for every login on the link; a body that does not parse is skipped.
             opcode::SMSG_ADDON_INFO => {
                 if let Ok(ServerPacket::AddonInfo {
-                    statuses, records, ..
+                    statuses,
+                    records,
+                    banned,
                 }) = messages::parse_server(opcode, &body)
                 {
                     self.link.addon_info = Some(statuses);
                     self.link.addon_records = Some(records);
+                    self.link.banned_addons = banned;
                 }
                 Ok(ServerPacket::Other { opcode })
             }
@@ -449,11 +456,14 @@ impl WorldSession {
         self.keep_glue(&packet);
         // `SMSG_ADDON_INFO` can reach any of the handshake's read loops, so it is caught here.
         if let ServerPacket::AddonInfo {
-            statuses, records, ..
+            statuses,
+            records,
+            banned,
         } = &packet
         {
             self.link.addon_info = Some(statuses.clone());
             self.link.addon_records = Some(records.clone());
+            self.link.banned_addons.clone_from(banned);
         }
         Ok(packet)
     }
@@ -474,6 +484,11 @@ impl WorldSession {
     /// real, as vmangos stays silent when it rejects the addon block (`WorldSocket.cpp:447`).
     pub fn addon_info(&self) -> Option<&[u8]> {
         self.link.addon_info.as_deref()
+    }
+
+    /// The banned-addon entries of the `SMSG_ADDON_INFO` this connection received.
+    pub fn banned_addons(&self) -> &[messages::BannedAddon] {
+        &self.link.banned_addons
     }
 
     /// Full `SMSG_ADDON_INFO` records received on this connection, for `.pub` / `.url` persistence.

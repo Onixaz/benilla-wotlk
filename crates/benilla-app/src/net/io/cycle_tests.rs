@@ -165,6 +165,46 @@ fn the_stock_policy_enumerates_only_when_asked() {
     cycles.pick.send(CharRequest::Abandon).unwrap();
 }
 
+/// The link's `SMSG_ADDON_INFO` is announced at the park with the server's bans in the list, and
+/// the addon it hides, record by record of the block we sent.
+#[test]
+fn the_parks_addon_reply_carries_the_servers_bans() {
+    let (realmd, world) = fake::servers(|world| vec![FakeRealm::new(REALM, world)]);
+    let sent = &benilla_protocol::messages::STOCK_SECURE_ADDONS_WOTLK;
+    let ban = crate::banned_addons::ban_of(7, "Cheater", "1.0", 1_234);
+    let mut body = Vec::new();
+    for i in 0..sent.len() {
+        // The first addon's record bans it, the rest hide theirs; no key, no URL.
+        body.extend([if i == 0 { 0 } else { 2 }, 0, 0]);
+    }
+    body.extend(1u32.to_le_bytes());
+    body.extend(ban.id.to_le_bytes());
+    body.extend(ban.name_md5);
+    body.extend(ban.version_md5);
+    body.extend(ban.timestamp.to_le_bytes());
+    body.extend(ban.banned.to_le_bytes());
+    world.answer_addons_with(body);
+
+    let cycles = fake::spawn_cycles_asking();
+    fake::login(&cycles, &realmd.addr);
+    let (realms, _) = next_list(&cycles.events);
+    cycles.realm.send(enter(realms[0].clone())).unwrap();
+    assert!(matches!(
+        next_event(&cycles.events),
+        SessionEvent::WorldAuthenticated { .. }
+    ));
+    cycles.pick.send(CharRequest::Enumerate).unwrap();
+    match next_event(&cycles.events) {
+        SessionEvent::AddonReply(reply) => {
+            assert_eq!(reply.banned, [sent[0].name]);
+            assert_eq!(reply.hidden.len(), sent.len() - 1);
+            assert!(reply.ban_list.contains(&ban), "{:?}", reply.ban_list);
+        }
+        other => panic!("expected the addon reply, got {other:?}"),
+    }
+    cycles.pick.send(CharRequest::Abandon).unwrap();
+}
+
 /// The logon park takes the next login (#833): closing the list ends the logon and the thread
 /// parks for credentials; a login while the list stands supersedes it. Either way the next login
 /// reaches realmd and its list.

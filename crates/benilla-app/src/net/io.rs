@@ -747,12 +747,14 @@ fn world(
             }
             !canceled()
         };
+        let mut bans = crate::banned_addons::BanList::load();
         let mut session = match WorldSession::connect_queued(
             &world_addr,
             &req.user,
             logon.session_key,
             // The realm list's id, which `CMSG_AUTH_SESSION` names; the server refuses another.
             realm.id,
+            bans.newest(),
             &mut on_queue,
         ) {
             Ok(s) => s,
@@ -972,14 +974,16 @@ fn world(
                     Parked::Acted(action, code) => (action, code),
                     Parked::Listed => {
                         if !reply_announced {
-                            if let Some(hidden) = hidden_addons(&session) {
+                            if let Some(reply) = bans.reply(&session) {
                                 reply_announced = true;
                                 persist_addon_info_files(session.addon_records());
+                                bans.save();
                                 bevy::log::info!(
-                                    "net: SMSG_ADDON_INFO at the park — {} hidden from the AddOn index space",
-                                    hidden.len()
+                                    "net: SMSG_ADDON_INFO at the park — {} hidden from the AddOn index space, {} in the ban list",
+                                    reply.hidden.len(),
+                                    reply.ban_list.len()
                                 );
-                                let _ = events_tx.send(SessionEvent::AddonReply { hidden });
+                                let _ = events_tx.send(SessionEvent::AddonReply(reply));
                             }
                         }
                         if events_tx
@@ -1045,15 +1049,19 @@ fn world(
             // reply means no AddOn index space at all, carried as `None`. The link's one reply
             // answers every login on it.
             let statuses = session.addon_info().map(<[u8]>::to_vec);
-            let addon_info = hidden_addons(&session);
+            let addon_info = bans.reply(&session);
             if !reply_announced {
                 persist_addon_info_files(session.addon_records());
+                if addon_info.is_some() {
+                    bans.save();
+                }
             }
             match (&statuses, &addon_info) {
-                (Some(statuses), Some(hidden)) => bevy::log::info!(
-                    "net: SMSG_ADDON_INFO — {} record(s), {} hidden from the AddOn index space",
+                (Some(statuses), Some(reply)) => bevy::log::info!(
+                    "net: SMSG_ADDON_INFO — {} record(s), {} hidden from the AddOn index space, {} in the ban list",
                     statuses.len(),
-                    hidden.len()
+                    reply.hidden.len(),
+                    reply.ban_list.len()
                 ),
                 _ => bevy::log::warn!(
                     "net: no SMSG_ADDON_INFO — GetNumAddOns() stays 0, as the reference's would"
@@ -2445,17 +2453,6 @@ fn trace_out(opcode: u16, len: usize) {
             benilla_protocol::messages::opcode_name(opcode).unwrap_or("?")
         ),
     );
-}
-
-/// The addons the link's `SMSG_ADDON_INFO` hides from the Lua index space, paired back against
-/// the block we sent; `None` with no reply, which leaves no index space at all.
-fn hidden_addons(session: &benilla_protocol::world::WorldSession) -> Option<Vec<String>> {
-    session.addon_info().map(|statuses| {
-        benilla_protocol::messages::hidden_from_reply(
-            statuses,
-            &benilla_protocol::messages::STOCK_SECURE_ADDONS_WOTLK,
-        )
-    })
 }
 
 /// Persist `.pub` (`0x5f4aa0`, `0x5f4f10`) and `.url` (`0x5f4b80`, `0x5f7a9c`) files under

@@ -14,6 +14,7 @@ use benilla_dbc::{FieldType, RecordSet, Schema, SchemaField};
 
 use crate::dbc::{parse, str_at, u32_at};
 use crate::models::model_path;
+use crate::string_lookups::{load_icon_folder, IconFolder};
 
 const ITEM_DISPLAY_INFO: &str = "DBFilesClient\\ItemDisplayInfo.dbc";
 const ITEM_DBC: &str = "DBFilesClient\\Item.dbc";
@@ -35,7 +36,8 @@ pub struct ItemDisplay {
     /// A helm's `HelmetGeosetVisData` rows, `[male, female]`, 0 for none (the reference reads
     /// `+0x30 + sex * 4`).
     pub helmet_vis: [u32; 2],
-    /// The inventory icon as an extensionless `Interface\Icons\…` path, ready to load.
+    /// The inventory icon as an extensionless path under `StringLookups.dbc`'s icon folder, ready to
+    /// load.
     pub icon: Option<String>,
     /// The second inventory icon (column 6), the same path shape; see [`Self::inventory_icon`].
     pub icon_low_violence: Option<String>,
@@ -168,6 +170,7 @@ fn catalog_from_records(
     rs: RecordSet,
     l: &dbc_layout::ItemDisplayInfo,
     colors: &crate::ParticleColorTable,
+    icons: &IconFolder,
 ) -> ItemDisplayCatalog {
     let mut displays = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
@@ -180,8 +183,8 @@ fn catalog_from_records(
         let geoset_groups = std::array::from_fn(|i| u32_at(r, l.geoset_group + i).unwrap_or(0));
         let region_textures = std::array::from_fn(|i| str_at(&rs, r, l.textures + i));
         let helmet_vis = std::array::from_fn(|i| u32_at(r, l.helmet_geoset_vis + i).unwrap_or(0));
-        let icon = str_at(&rs, r, 5).map(|i| format!("Interface\\Icons\\{i}"));
-        let icon_low_violence = str_at(&rs, r, 6).map(|i| format!("Interface\\Icons\\{i}"));
+        let icon = str_at(&rs, r, 5).map(|i| icons.join(&i));
+        let icon_low_violence = str_at(&rs, r, 6).map(|i| icons.join(&i));
         let group_sounds = u32_at(r, l.group_sound).unwrap_or(0);
         let spell_visual = u32_at(r, l.spell_visual).unwrap_or(0);
         let flags = u32_at(r, l.flags).unwrap_or(0);
@@ -274,7 +277,8 @@ pub fn load_item_display_catalog(chain: &mut Chain) -> Result<ItemDisplayCatalog
     let rs = parse(&bytes, item_display_info_schema(l), "ItemDisplayInfo")?;
     // Best-effort: without it every override resolves as a missing row.
     let colors = crate::load_particle_colors(chain).unwrap_or_default();
-    Ok(catalog_from_records(rs, l, &colors))
+    let icons = load_icon_folder(chain)?;
+    Ok(catalog_from_records(rs, l, &colors, &icons))
 }
 
 #[cfg(test)]
@@ -397,7 +401,8 @@ mod tests {
         let bytes = build_wdbc(1, FIELD_COUNT, RECORD_SIZE, &rec, &strings.0);
         let rs = parse(&bytes, item_display_info_schema(l), "test").expect("synthetic DBC parses");
         let colors = crate::ParticleColorTable::default();
-        let d = catalog_from_records(rs, l, &colors)
+        let icons = IconFolder("Interface\\Icons".into());
+        let d = catalog_from_records(rs, l, &colors, &icons)
             .get(222)
             .cloned()
             .expect("row");
@@ -423,7 +428,9 @@ mod tests {
         let bytes = build_wdbc(1, FIELD_COUNT, RECORD_SIZE, &rec, &StringBlock::new().0);
         let rs = parse(&bytes, item_display_info_schema(layout()), "test")
             .expect("synthetic DBC parses");
-        let catalog = catalog_from_records(rs, layout(), &crate::ParticleColorTable::default());
+        let icons = IconFolder(String::new());
+        let colors = crate::ParticleColorTable::default();
+        let catalog = catalog_from_records(rs, layout(), &colors, &icons);
         assert_eq!(catalog.len(), 1);
         assert!(catalog.get(999).is_none());
     }

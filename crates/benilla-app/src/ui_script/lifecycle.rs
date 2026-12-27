@@ -737,11 +737,11 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // The addon array before any addon file runs: `SMSG_ADDON_INFO` lands during the handshake, so
     // the reference has it before the UI init's addon walk and `GetNumAddOns()` at file scope sees
     // it. A server that never answered leaves it empty for the session, as in the reference.
-    if let Some(reply) = world
+    let reply = world
         .get_resource::<crate::net::AddonInfoReply>()
-        .and_then(|r| r.0.clone())
-    {
-        script.note_addon_info_reply(&reply);
+        .and_then(|r| r.0.clone());
+    if let Some(reply) = &reply {
+        script.note_addon_info_reply(&reply.hidden);
     }
     // The CVar table goes in before the UI loads: stock `UIOptionsFrame.xml`'s camera dropdowns
     // read `cameraSmoothStyle` and `cameraSmoothTrackingStyle` in their `OnLoad`, where a nil is a
@@ -816,6 +816,7 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
                 identity.as_ref(),
                 &roster,
                 version_check,
+                reply.as_ref(),
                 super::manifest::layer_enabled(),
             )
         })
