@@ -1276,8 +1276,10 @@ mod env_damage;
 pub(crate) mod net;
 pub(crate) mod spell_visual;
 use blood::{blood_spurts, load_blood_tables};
-use env_damage::{hard_landing_dust, load_env_damage_table};
-pub(crate) use env_damage::{lands_hard, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
+use env_damage::{bump_flight_ceiling, hard_landing_dust, load_env_damage_table};
+pub(crate) use env_damage::{
+    lands_hard, CeilingBump, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT,
+};
 use spell_visual::{
     apply_anim_kit_effects, arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch,
     arm_mount_poof_fx, arm_unit_edge_fx, load_spell_visuals, play_delayed_area_kits,
@@ -1787,6 +1789,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<crate::aura_visual::AuraProc>()
             .add_message::<crate::aura_visual::BodyProcPlay>()
             .add_message::<HardLanding>()
+            .add_message::<CeilingBump>()
             // The pending-morph latch, the reference's per-unit `[+0xd54]`.
             .init_resource::<MorphLatch>()
             // The kit plays waiting on a beam, held and played by the cast router.
@@ -1827,7 +1830,7 @@ impl Plugin for CreatureAnimPlugin {
                     // burst.
                     (arm_morph_latch, replay_morph_kit).chain(),
                     blood_spurts,
-                    hard_landing_dust,
+                    (hard_landing_dust, bump_flight_ceiling).chain(),
                     emote_to_anim,
                     gesture::drive_gestures,
                     emote_queue::set_emote_queues,

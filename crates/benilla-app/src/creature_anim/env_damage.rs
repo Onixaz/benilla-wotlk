@@ -78,6 +78,77 @@ pub(super) fn hard_landing_dust(
     }
 }
 
+/// A flyer bumps the map's flight ceiling: its cry ([`crate::sound`]).
+#[derive(Message, Clone, Copy)]
+pub(crate) struct CeilingBump(pub(crate) Entity);
+
+/// How far under the ceiling the top of a flyer bumps it (`0xa4040c`), in yards.
+const CEILING_CLEARANCE: f32 = 2.0;
+/// The one wait of every unit's bumps (`0x73a8cc`, `0x73aa45`).
+const BUMP_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// What moves a unit, as [`super::select::unify`] reads it, and its height.
+type Flyer = (
+    Entity,
+    &'static Transform,
+    Option<&'static super::MovementState>,
+    Option<&'static crate::net::RemoteMotion>,
+    Option<&'static crate::net::Spline>,
+    Option<&'static crate::net::UnitMoveModes>,
+    Option<&'static crate::entities::CollisionHeight>,
+);
+
+/// The flight ceiling's bump (`0x73a890`, from a moving unit's update at `0x73ab75`): the anim 45
+/// (`0x73a959`), a wound flinch (`0x73a962`) and the cry (`0x73a98c`).
+pub(super) fn bump_flight_ceiling(
+    time: Res<Time>,
+    map: Option<Res<benilla_world::terrain_stream::FacetMap>>,
+    flyers: Query<Flyer, With<crate::net::NetEntity>>,
+    mut next: Local<Option<std::time::Duration>>,
+    mut seq: ResMut<super::PlaySeq>,
+    mut out: (
+        MessageWriter<super::EmoteAnim>,
+        MessageWriter<super::KeyWound>,
+        MessageWriter<CeilingBump>,
+    ),
+) {
+    use super::move_flags::{CAN_FLY, FLYING, INTEGRATED};
+    let Some(map) = map else { return };
+    let now = time.elapsed();
+    if next.is_some_and(|next| now < next) {
+        return;
+    }
+    for (entity, at, movement, remote, spline, modes, height) in &flyers {
+        let flags = super::select::unify(movement, remote, spline, None, false, modes).flags;
+        let moves = spline.is_some() || flags.intersects(INTEGRATED);
+        if !flags.contains(CAN_FLY | FLYING) || !moves {
+            continue;
+        }
+        // The first flyer starts the wait (`0x73a8b9`).
+        if next.is_none() {
+            *next = Some(now + BUMP_WAIT);
+            return;
+        }
+        let [x, y, z] = benilla_assets::coords::bevy_to_wow(at.translation);
+        let top = z + height.copied().unwrap_or_default().0;
+        let ceiling = benilla_movement::map::flight_ceiling(&*map, x, y);
+        if !ceiling.is_some_and(|c| c - CEILING_CLEARANCE < top) {
+            continue;
+        }
+        out.0.write(super::EmoteAnim {
+            entity,
+            anim_id: 45,
+            seq: seq.next(),
+            via_player: false,
+            play: default(),
+        });
+        out.1.write(super::KeyWound { entity });
+        out.2.write(CeilingBump(entity));
+        *next = Some(now + BUMP_WAIT);
+        return;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::lands_hard;
@@ -92,5 +163,66 @@ mod tests {
         );
         assert!(lands_hard(70.0, false, true), "and hard from 70 yd");
         assert!(!lands_hard(500.0, true, false), "a soft landing never is");
+    }
+    /// A moving flyer whose top is within 2 yd of the ceiling bumps it (`0x73a926`), the first 2 s
+    /// after any flyer's first update (`0x73a8cc`) and then once in 2 s (`0x73aa45`).
+    #[test]
+    fn a_flyer_bumps_the_flight_ceiling_every_two_seconds() {
+        use super::*;
+        use crate::creature_anim::{move_flags as f, EmoteAnim, KeyWound, MovementState, PlaySeq};
+        use benilla_world::terrain_stream::{FacetMap, FacetModels};
+        use std::time::Duration;
+        struct NoModels;
+        impl FacetModels for NoModels {
+            fn m2(&self, _: &str) -> Option<std::sync::Arc<benilla_movement::doodad::Model>> {
+                None
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+        let flies = f::CAN_FLY | f::FLYING;
+        for (flags, z, bumps) in [
+            (flies | f::FORWARD, 97.0, true),
+            (flies | f::FORWARD, 95.0, false),
+            (flies, 97.0, false),
+            (f::CAN_FLY | f::FORWARD, 97.0, false),
+        ] {
+            let mut world = World::new();
+            let mut map = FacetMap::new(false, |_, _| true);
+            let bounds = Some([[100; 9], [0; 9]]);
+            map.insert_tile(31, 31, &[], &[], &[], bounds, &NoModels);
+            world.insert_resource(map);
+            world.init_resource::<PlaySeq>();
+            world.init_resource::<Messages<EmoteAnim>>();
+            world.init_resource::<Messages<KeyWound>>();
+            world.init_resource::<Messages<CeilingBump>>();
+            let net = crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Player,
+                display_id: None,
+                scale: 1.0,
+            };
+            let at = benilla_assets::coords::wow_to_bevy([100.0, 100.0, z]);
+            let movement = MovementState { flags, ..default() };
+            let height = crate::entities::CollisionHeight(2.0);
+            world.spawn((net, Transform::from_translation(at), movement, height));
+            let bump = world.register_system(bump_flight_ceiling);
+            let mut got = Vec::new();
+            for ms in [0, 1999, 2000, 3999, 4000] {
+                let mut time = Time::<()>::default();
+                time.advance_by(Duration::from_millis(ms));
+                world.insert_resource(time);
+                world.run_system(bump).unwrap();
+                let anims = world.resource_mut::<Messages<EmoteAnim>>().drain().count();
+                let wounds = world.resource_mut::<Messages<KeyWound>>().drain().count();
+                let cries = world
+                    .resource_mut::<Messages<CeilingBump>>()
+                    .drain()
+                    .count();
+                assert_eq!([anims, wounds], [cries; 2]);
+                got.push(cries == 1);
+            }
+            assert_eq!(got, [false, false, bumps, false, bumps], "{flags:?} at {z}");
+        }
     }
 }

@@ -27,9 +27,8 @@ pub(crate) struct SwingImpact {
     pub(crate) swing: SwingMessage,
     /// A supersede or attack-stop flush (the `0x14a` overwrite): floating text only.
     pub(crate) text_only: bool,
-    /// The `$AH0`-`$AH3` digit: picks the attacker's `CreatureSoundData.CustomAttack` column and
-    /// latches `SWINGNOHITSOUND` in place of the weapon-impact sound. `None` for `$CAH`, the
-    /// receive-time fallback and flushes.
+    /// The `$AH0`-`$AH3` digit: picks the attacker's `CreatureSoundData.CustomAttack` column
+    /// (`0x756319`-`0x7563c4`). `None` for `$CAH`, the receive-time fallback and flushes.
     pub(crate) natural: Option<u8>,
     /// The firing tag's world point, which the reference carries from the tag handler into both
     /// weapon-sound legs; `None` when no tag fired.

@@ -31,6 +31,7 @@ use crate::query_cache::QueryCache;
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x1000000` | [`NO_DEATH_CRY`] |
 /// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
 ///
@@ -60,6 +61,9 @@ pub(crate) mod type_flags {
     /// The same create flag leaves the unit without a liquid row's flags
     /// ([`crate::entities::NoLiquidFlags`]).
     pub(crate) const HEADS_MAP_ENTITY_LIST: u32 = 0x40_0000;
+
+    /// `0x1000000`: the creature plays no death cry (`0x7474cf`).
+    pub(crate) const NO_DEATH_CRY: u32 = 0x100_0000;
 
     /// `0x2000000`: the unit's map entity is made without the blob shadow's flag (`0x715db0`, read
     /// at `0x743863`).
