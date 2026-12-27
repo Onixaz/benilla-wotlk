@@ -379,8 +379,17 @@ pub(crate) fn type_name(kind: ChatEventKind) -> &'static str {
     }
 }
 
-/// The kind's row in the shipped default colour table (`0x9fa558`), which the chat bubble and the
-/// edit box header tint with; the window's line colour is `ChatTypeInfo`'s.
+/// The kind's colour as the player has it (`0x4fb9c0`): the live table (`0xb746e8`)
+/// `ChangeChatColor` writes, which the chat bubble tints with; its shipped one with no VM.
+pub(crate) fn type_color(
+    vm: Option<&benilla_ui::script::UiScript>,
+    kind: ChatEventKind,
+) -> [u8; 3] {
+    vm.and_then(|vm| vm.chat_color(type_name(kind)))
+        .unwrap_or_else(|| default_color(kind))
+}
+
+/// The kind's row in the shipped default colour table (`0x9fa558`).
 pub(crate) fn default_color(kind: ChatEventKind) -> [u8; 3] {
     let key = type_name(kind);
     benilla_ui::script::default_chat_color(key)

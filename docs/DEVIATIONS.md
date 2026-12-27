@@ -349,7 +349,7 @@ means and records the difference here.
 
 ### Animation: a flinch over a Knockdown
 
-- **12340:** A wound's flinch is blended in over the bone's running anim (`0x736714`), which plays on
+- **12340:** A creature's flinch is blended in over the bone's running anim (`0x736714`), which plays on
   under it. The play still reports that anim as cut (`0x832ab0` calls `0x8269c0` at `0x832d32`,
   whichever of the bone's two slots it fills), and the report drops the lock the anim held
   (`0x73bd3c`, `0x73bd4b`). On a model with no torso bone, where the flinch goes to the base
@@ -363,6 +363,19 @@ means and records the difference here.
   a dead one (`0x73864f`-`0x738661`), so the transition's own successor is refused as well and the unit
   dies with no death anim.
 - **benilla:** plays the death at the transition's end.
+
+### Profanity filter: a second match on a line
+
+- **12340:** The masker leaves a word inside a colour run alone, so a link keeps its name, and ends
+  that pattern's walk there (`0x509b23`-`0x509b2d`). It searches for each later match from the end of
+  the one before (`0x509b7d`), which gives an offset from that point (`0x509b17`), but hands the
+  colour test that offset with the start of the line (`0x509b1e`). So it asks about an earlier place
+  than the match's own. A line that starts with a link and then has a word twice keeps the second
+  one unmasked, as the place asked about is inside the link. A line with enough text ahead of a
+  masked word and a link after it has the link's name masked, as the place is ahead of the link. The
+  chat add's own copy of the walk does the same (`0x50a7ee`).
+- **benilla:** asks about the match's own place, so every match outside a colour run is masked up to
+  the first one inside.
 
 ### Duel countdown: a zero count
 

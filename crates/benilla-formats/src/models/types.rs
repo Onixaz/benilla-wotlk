@@ -326,6 +326,11 @@ pub struct ShadowRule {
     pub moves: bool,
     /// The model's authored bounding-sphere radius, before the placement's scale.
     pub radius: f32,
+    /// It casts cut by its texture's alpha key though it draws opaque: a WMO TRANS batch of an
+    /// alpha-key material. The map-object caster (`0x7ab760`) draws every batch of a casting group
+    /// and keys its alpha reference on the MOMT blend alone (`0x7ab96f`), not on the TRANS draw's
+    /// two passes. Never on M2.
+    pub cutout: bool,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each
@@ -397,6 +402,10 @@ pub enum WmoEffect {
     /// `P.a·lerp(tex1, tex0, w).a`, `w` the second MOCV's alpha and stage 1 on the second MOTV
     /// (`MapObjUDiffuse_Comp`, `MapObjComposite`).
     Composite,
+    /// Diffuse named outright, for a TRANS batch of a material that is not opaque: its alpha,
+    /// `P.a·tex.a`, weights the two passes. An opaque material's is `P.a` alone, as 12340 draws a
+    /// Diffuse texture with alpha by Opaque there (`0x7a94e4`-`0x7a94f3`, `0x7acb5c`-`0x7acb6e`).
+    Diffuse,
 }
 
 /// A texture stage's op, the shader word's 3-bit field (`0xaf5a08`).
@@ -461,6 +470,7 @@ impl CombinerShader {
             CombinerShader::Wmo(WmoEffect::Env) => 81,
             CombinerShader::Wmo(WmoEffect::EnvMetal) => 82,
             CombinerShader::Wmo(WmoEffect::Composite) => 83,
+            CombinerShader::Wmo(WmoEffect::Diffuse) => 84,
         }
     }
 
@@ -468,7 +478,7 @@ impl CombinerShader {
     pub fn two_stages(self) -> bool {
         !matches!(
             self,
-            CombinerShader::One(_) | CombinerShader::Wmo(WmoEffect::Opaque)
+            CombinerShader::One(_) | CombinerShader::Wmo(WmoEffect::Opaque | WmoEffect::Diffuse)
         )
     }
 }

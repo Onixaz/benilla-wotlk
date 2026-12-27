@@ -1,6 +1,6 @@
 //! The ranged weapon prop's own animation: a bow's limbs bend, a gun fires its muzzle blast.
 //!
-//! The reference keeps the equipped ranged weapon's M2 instance in the unit at `[+0xd24]` and arms
+//! The reference keeps the equipped ranged weapon's M2 instance in the unit at `[+0xb40]` and arms
 //! that model's own animation from two keys on the body clip:
 //!
 //! - `$BWP` (LoadBow 105 at 0.434 s, LoadRifle 106 at 0.433 s): if the prop owns 160 BowPull (a
@@ -18,7 +18,7 @@
 //! aiming the blast down the barrel. 21 of the 22 firearms author 161, 25 bows and crossbows author
 //! 160 and 161, and no other weapon model authors either.
 //!
-//! Only four sites arm `[+0xd24]`: those three and the un-nock reset. Thrown and wand (107, 111,
+//! Only four sites arm `[+0xb40]`: those three and the un-nock reset. Thrown and wand (107, 111,
 //! 112) match neither `$BWR` arm, so they get no prop animation.
 //!
 //! Both `$BWR` arms are gated by the unit's `[+0xac]`, the queue of missiles awaiting release
@@ -128,7 +128,7 @@ pub(crate) fn torso_playing(id: u16) -> impl Bundle {
     )
 }
 
-/// The unit's equipped ranged weapon prop, benilla's unit `[+0xd24]`: on the prop root when the
+/// The unit's equipped ranged weapon prop, benilla's unit `[+0xb40]`: on the prop root when the
 /// ranged display's model authors 160 or 161, absent for every other held item.
 #[derive(Component)]
 pub(crate) struct RangedProp {
@@ -171,7 +171,7 @@ pub(crate) fn flex_ranged_props(
             _ => continue,
         };
         let Some(want) = want else { continue };
-        // Found from the wearer, as `[+0xd24]` is: one ranged prop per unit.
+        // Found from the wearer, as `[+0xb40]` is: one ranged prop per unit.
         let Some((prop, _)) = props.iter().find(|(_, p)| p.owner == ev.entity) else {
             continue;
         };
@@ -292,7 +292,8 @@ pub(crate) fn reset_ranged_props_on_unnock(
     }
 }
 
-/// Seconds left in the wearer's playing clip for `anim_id`, the `$BWP` rate's denominator.
+/// Seconds left in the wearer's playing clip for `anim_id`, the `$BWP` rate's denominator
+/// (`0x756040`).
 fn remaining(player: &AnimationPlayer, anims: &ModelAnimations, anim_id: u16) -> Option<f32> {
     let clip = anims
         .clips

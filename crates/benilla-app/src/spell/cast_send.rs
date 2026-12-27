@@ -3467,7 +3467,7 @@ mod tests {
     }
 
     /// [`world`] plus the catalog and the self player; `engaged` mirrors the attack lock
-    /// `[+0xc48]`.
+    /// `[+0xa20]`.
     fn combat_world(engaged: bool) -> (World, Receiver<ClientCommand>) {
         let (mut world, rx) = world();
         world.insert_resource(combat_catalog());

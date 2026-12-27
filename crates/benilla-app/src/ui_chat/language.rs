@@ -43,6 +43,7 @@ impl ChatLanguages {
                 skill,
                 text,
                 benilla_formats::Garble::ITEM_TEXT,
+                benilla_ui::locale::index(),
             ),
             None => text.to_string(),
         }
@@ -53,7 +54,7 @@ impl ChatLanguages {
         let Some(words) = self.words.as_ref() else {
             return text.to_string();
         };
-        benilla_formats::garble_chat(words, language, skill, text)
+        benilla_formats::garble_chat(words, language, skill, text, benilla_ui::locale::index())
     }
 }
 

@@ -1208,7 +1208,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
     assert_eq!(speed(&app, swing_last, 2), 2.0, "the spin doubles");
 }
 
-/// The base recompute's `+0xd60` read plays a parked clip, at normal rate, once no one-shot is
+/// The base recompute's `+0xb88` read plays a parked clip, at normal rate, once no one-shot is
 /// live. The cache is set by hand: these stand-in clips never complete.
 #[test]
 fn deferred_combat_clip_plays_once_the_body_frees() {
@@ -3709,7 +3709,7 @@ fn a_scaled_creatures_walk_cycles_slower_than_an_unscaled_ones() {
     );
 }
 
-/// The divisor reads the mount model (`[unit+0xdc] ?: [unit+0xd8]`), scaled by the rider's
+/// The divisor reads the mount model (`[unit+0x98c] ?: [unit+0xb4]`), scaled by the rider's
 /// `OBJECT_FIELD_SCALE_X` times its own display column: 1.5 under 2.0 divides by 3.0.
 #[test]
 fn a_mounts_gait_rate_composes_the_riders_scale_with_the_mounts() {
@@ -4561,9 +4561,9 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
 }
 
 /// Disarm has no selector case: the weapon getter's held read hands the swing and the Ready idle a
-/// null hand, and their unarmed legs do the rest.
+/// null hand. The swing is then unarmed, and the idle is the off hand's (`0x714ded`).
 #[test]
-fn a_disarmed_attacker_swings_and_stands_unarmed() {
+fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
     fn model() -> ModelAnimations {
         ModelAnimations {
             graph: Handle::default(),
@@ -4584,8 +4584,9 @@ fn a_disarmed_attacker_swings_and_stands_unarmed() {
             pose: Default::default(),
         }
     }
-    // Sword and dagger, engaged; only the disarm bit differs.
-    fn fighter(app: &mut App, disarmed: bool) -> Entity {
+    const DAGGER: Option<(u8, u8)> = Some((2, 0xf));
+    // A sword, engaged; the disarm bit and the off hand differ.
+    fn fighter(app: &mut App, disarmed: bool, off: Option<(u8, u8)>) -> Entity {
         app.world_mut()
             .spawn((
                 model(),
@@ -4595,7 +4596,7 @@ fn a_disarmed_attacker_swings_and_stands_unarmed() {
                 Engaged(0),
                 Wielded {
                     main: Some((2, 0x7)), // 1H sword
-                    off: Some((2, 0xf)),  // dagger
+                    off,
                     main_sheath: 3,
                     off_sheath: 3,
                     disarmed,
@@ -4615,21 +4616,23 @@ fn a_disarmed_attacker_swings_and_stands_unarmed() {
     };
 
     let mut stand = app();
-    let armed = fighter(&mut stand, false);
-    let disarmed = fighter(&mut stand, true);
+    let armed = fighter(&mut stand, false, DAGGER);
+    let disarmed = fighter(&mut stand, true, DAGGER);
+    let empty = fighter(&mut stand, true, None);
     stand.update();
     assert_eq!(gait(&stand, armed), Some(26), "the sword stands Ready1H");
+    assert_eq!(gait(&stand, disarmed), Some(26), "the dagger stands it too");
     assert_eq!(
-        gait(&stand, disarmed),
+        gait(&stand, empty),
         Some(25),
-        "the disarmed hand stands ReadyUnarmed, sword or no sword"
+        "with no off hand, ReadyUnarmed"
     );
 
     // A fresh pair per hand: a second swing over a live one would park.
     let swings = |hit_info: u32| {
         let mut app = app();
-        let armed = fighter(&mut app, false);
-        let disarmed = fighter(&mut app, true);
+        let armed = fighter(&mut app, false, DAGGER);
+        let disarmed = fighter(&mut app, true, DAGGER);
         app.update();
         for (unit, seq) in [(armed, 1u64), (disarmed, 2)] {
             app.world_mut().write_message(SwingMessage {

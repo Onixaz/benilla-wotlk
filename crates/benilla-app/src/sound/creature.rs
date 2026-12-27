@@ -680,8 +680,8 @@ fn creature_body_loops(
     }
 }
 
-/// Routes the CreatureSoundData anim tags. A mounted unit's tags fire on the mount child, which
-/// carries the mount's display, so they resolve the mount's voice.
+/// Routes the CreatureSoundData anim tags (`0x7471a0`, `0x7461e0`). A mounted unit's tags fire on
+/// the mount child, which carries the mount's display, so they resolve the mount's voice.
 ///
 /// - `$FD1..$FD4`: fidget columns 1 to 4, ungated; the reference reads `row[+0x38 + 4*(n-1)]`, and
 ///   a zero column is silent. `$FD5..$FD9` are silent in the reference too, which reads only four
@@ -1365,18 +1365,14 @@ mod tests {
     /// The active mover's barks are our own unit's (`0x7474b0`).
     #[test]
     fn the_active_movers_barks_have_no_position() {
-        use benilla_protocol::messages::{ObjectType, PET_TALK_ORDER};
+        use benilla_protocol::messages::PET_TALK_ORDER;
         const IMP: u32 = 268;
         let data = benilla_formats::wow_data_or_skip!();
         for (kind, case, own, _) in super::super::OWN_CASES {
             let death = heard(&data, (kind, case), GRYPHON, 1376, |world, entity| {
-                world.write_message(FieldChanged {
+                world.write_message(DeathSound {
                     entity,
-                    guid: 7,
-                    kind: ObjectType::Unit,
-                    index: benilla_protocol::field::FIELD_UNIT_HEALTH,
-                    old: 10,
-                    new: 0,
+                    cries: true,
                 });
             });
             let aggro = heard(&data, (kind, case), GRYPHON, 1378, |world, unit| {

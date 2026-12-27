@@ -274,7 +274,13 @@ pub(super) fn seated_pick(
         return TorsoPick::Hold;
     }
     if f.engaged {
-        return play(ready_anim(f.wielded.and_then(|w| w.armed_main())), false);
+        return play(
+            ready_anim(
+                f.wielded.and_then(|w| w.armed_main()),
+                f.wielded.and_then(|w| w.armed_off()),
+            ),
+            false,
+        );
     }
     let turns = f.mv.flags & (move_flags::LEFT | move_flags::RIGHT);
     let behavior = playing.map(|id| select::behavior_of(id, f.catalog));
@@ -1219,8 +1225,12 @@ pub(super) fn run(
                 // cross-fades.
                 //
                 // Ready pick (visFlag 0): a disarmed unit stands in ReadyUnarmed(25).
-                let ready =
-                    (engaged && !moving).then(|| ready_anim(wielded.and_then(|w| w.armed_main())));
+                let ready = (engaged && !moving).then(|| {
+                    ready_anim(
+                        wielded.and_then(|w| w.armed_main()),
+                        wielded.and_then(|w| w.armed_off()),
+                    )
+                });
                 // The ranged idle, entered on the drawn ranged sheath and the local auto-repeat bit
                 // `0x200` (`select::ranged_idle_gate`): the Load plays once and its completion arms
                 // the Hold, 105/106/112 → 109/110/111.

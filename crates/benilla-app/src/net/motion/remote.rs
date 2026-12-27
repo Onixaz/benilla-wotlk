@@ -1028,7 +1028,7 @@ pub(in crate::net) fn move_remote_units(
             ride_with(r, b);
         }
         // A mouse-turning mover sends no turn flag, only facings, so a standing, grounded mover's
-        // turn latches the shuffle (the display-facing latch, `+0xd58` `0x800`/`0x1000`).
+        // turn latches the shuffle (the display-facing latch, `+0xa38` `0x800`/`0x1000`).
         let grounded_still = !rm.flags.intersects(
             move_flags::ANY_MOVE
                 | move_flags::LEFT
@@ -1073,7 +1073,7 @@ pub(in crate::net) fn move_remote_units(
             .flags
             .intersects(move_flags::SWIMMING | move_flags::FLYING);
         // The strafe body pose, as our own avatar's; swimming or flying snaps the display facing to
-        // the aim (the reference's `mov [esi+0xc94],[esi+0xc98]`).
+        // the aim (`[unit+0xa94]` takes `[unit+0xaa0]`, `0x73dea5`).
         let offset = if afloat {
             0.0
         } else {

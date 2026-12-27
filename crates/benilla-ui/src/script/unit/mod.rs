@@ -482,14 +482,14 @@ impl super::UiScript {
         set_field!(self, account_expansion, expansion);
     }
 
-    /// Enter the UI-load sound-suppression scope: a depth every name-keyed `PlaySound` reads, so
-    /// scopes nest and only the outermost exit re-enables sound.
+    /// Enter the UI-load sound-suppression scope (`0x4cfb80`): a depth every interface kit reads,
+    /// so scopes nest and only the outermost exit re-enables sound.
     pub fn push_sound_suppression(&self) {
         let mut model = self.model_mut();
         model.sound_suppression = model.sound_suppression.saturating_add(1);
     }
 
-    /// Leave it, saturating so an unbalanced pop cannot wrap to a muted UI.
+    /// Leave it (`0x4cfb90`), saturating so an unbalanced pop cannot wrap to a muted UI.
     pub fn pop_sound_suppression(&self) {
         let mut model = self.model_mut();
         model.sound_suppression = model.sound_suppression.saturating_sub(1);

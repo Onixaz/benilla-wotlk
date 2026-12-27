@@ -1,11 +1,12 @@
-//! The chat language scramble, as the reference does it: the server sends foreign speech in
-//! plaintext beside a language id, and the client garbles it.
+//! The chat language scramble (`0x505930`): the server sends foreign speech in plaintext beside a
+//! language id, and the client garbles it.
 //!
-//! The line alternates separator runs and words. Each word is hashed once with the case-folded
-//! string hash; it is understood when `hash % 300 < skill`, and otherwise the same hash picks a
-//! substitute of its byte length from `LanguageWords.dbc`, which takes the source's case letter by
-//! letter. The result is a pure function of the word's bytes. The three call sites differ only in
-//! [`Garble`]'s flags and cap: chat, the gossip greeting, item text.
+//! The line loses its markup ([`plain_text`], `0x5059bf`), then alternates separator runs and
+//! words. Each word is hashed once with the case-folded string hash (`0x505baa`); it is understood
+//! when `hash % 300 < skill` (`0x505bc5`), and otherwise the same hash picks a substitute of its
+//! byte length from `LanguageWords.dbc` (`0x505cf8`), which takes the source's case letter by
+//! letter (`0x4fb410`). The result is a pure function of the word's bytes. The three call sites
+//! differ only in [`Garble`]'s flags and cap: chat, the gossip greeting, item text.
 
 use crate::LanguageWords;
 
@@ -22,11 +23,14 @@ pub const FLUENT_SKILL: u32 = 300;
 /// The per-word test's modulus, so a line keeps about `skill / 300` of its words.
 const UNDERSTAND_MODULUS: u32 = 300;
 
-/// The bytes of a word copied into the reference's scratch buffer and hashed.
-const MAX_HASHED_BYTES: usize = 0x100;
+/// The bytes of a word copied into the reference's scratch buffer and hashed (`0x505b81`).
+const MAX_HASHED_BYTES: usize = 0x400;
 
-/// The lookup length's clamp, apart from [`MAX_HASHED_BYTES`]: a 45-byte word hashes all 45 bytes
-/// and is looked up at length 18.
+/// The line's buffer once its markup is off, its NUL included (`0x5059b2`).
+const LINE_BUFFER: usize = 3000;
+
+/// The lookup length's clamp (`0x505c90`), apart from [`MAX_HASHED_BYTES`]: a 45-byte word hashes
+/// all 45 bytes and is looked up at length 18.
 const MAX_LENGTH_KEY: usize = 0x12;
 
 /// The flags and destination cap takes, one set per call site.
@@ -42,21 +46,21 @@ pub struct Garble {
 }
 
 impl Garble {
-    /// Chat.
+    /// Chat (`0x50a47d`-`0x50a48e`).
     pub const CHAT: Self = Self {
         keep_angle: false,
         keep_punct: false,
-        dst_size: 0x800,
+        dst_size: 3000,
     };
 
-    /// The NPC gossip greeting (then `GOSSIP_SHOW`).
+    /// The NPC gossip greeting (then `GOSSIP_SHOW`, `0x58aed3`-`0x58aeea`).
     pub const GOSSIP: Self = Self {
         keep_angle: false,
         keep_punct: true,
         dst_size: 0x800,
     };
 
-    /// Readable item text, letters and books (then `ITEM_TEXT_READY`).
+    /// Readable item text, letters and books (then `ITEM_TEXT_READY`, `0x58a0cf`-`0x58a0e6`).
     pub const ITEM_TEXT: Self = Self {
         keep_angle: true,
         keep_punct: true,
@@ -103,8 +107,8 @@ fn sstr_hash_folded(bytes: &[u8]) -> u32 {
 /// The reference's malformed-byte sentinel; above 0xff, so a malformed run stays inside its word.
 const MALFORMED: u32 = 0x8000_0000;
 
-/// The reference's UTF-8 decoder, which accepts 1 to 6 byte forms; returns the codepoint and the
-/// bytes consumed, one when malformed.
+/// The reference's UTF-8 decoder (`0x47bd40`), which accepts 1 to 6 byte forms; returns the
+/// codepoint and the bytes consumed, one when malformed.
 fn decode(bytes: &[u8]) -> (u32, usize) {
     let b0 = bytes[0];
     let (mut cp, n) = match b0 {
@@ -128,23 +132,81 @@ fn decode(bytes: &[u8]) -> (u32, usize) {
     (cp, n)
 }
 
-/// A Latin-1 letter as the reference's table classifies one, which leaves out `0xDE` (thorn).
+/// A Latin-1 letter as the reference classifies one (`0x7e0f30`), which leaves out thorn in both
+/// cases (`0xde`, `0xfe`).
 fn is_latin1_letter(cp: u32) -> bool {
     matches!(cp, 0x41..=0x5a | 0x61..=0x7a)
         || matches!(cp, 0xc0..=0xdd if cp != 0xd7)
         || cp == 0xdf
-        || matches!(cp, 0xe0..=0xff if cp != 0xf7)
+        || matches!(cp, 0xe0..=0xff if cp != 0xf7 && cp != 0xfe)
 }
 
-/// The word-character predicate: digits, the apostrophe and every codepoint above Latin-1 are word
-/// characters.
+/// The word-character predicate (`0x505b24`-`0x505b49`): digits (`0x7e0f10`), the apostrophe and
+/// every codepoint above Latin-1 are word characters.
 fn is_word_char(cp: u32) -> bool {
     is_latin1_letter(cp) || (0x30..=0x39).contains(&cp) || cp == 0x27 || cp > 0xff
 }
 
+/// A line without its markup (`0x7e1680`): `|c` and its eight digits, `|r`, a link's `|H…|h` and
+/// closing `|h`, and a `|T…|t` texture drop, and between a link's openers and closer so do its
+/// brackets; any other `|` stays with the byte after it. At most `size - 1` bytes, cut on a
+/// codepoint.
+pub fn plain_text(text: &str, size: usize) -> String {
+    let b = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len().min(size));
+    let mut in_link = false;
+    let mut i = 0;
+    // Past a `|H` or `|T` run's closing `|` and `close`, or the text's end.
+    let past = |from: usize, close: u8| {
+        b[from..]
+            .windows(2)
+            .position(|w| w == [b'|', close])
+            .map_or(b.len(), |at| from + at + 2)
+    };
+    while i < b.len() {
+        if b[i] != b'|' {
+            if !(in_link && matches!(b[i], b'[' | b']')) {
+                out.push(b[i]);
+            }
+            i += 1;
+            continue;
+        }
+        i += 1;
+        match b.get(i) {
+            Some(b'c' | b'C') => i += 9,
+            Some(b'r') => i += 1,
+            Some(b'H') => {
+                i = past(i, b'h');
+                in_link = true;
+            }
+            Some(b'h') => {
+                i += 1;
+                in_link = false;
+            }
+            Some(b'T') => i = past(i, b't'),
+            other => {
+                out.push(b'|');
+                out.extend(other);
+                i += 1;
+            }
+        }
+    }
+    // Only a colour run over a multi-byte character can leave a split codepoint.
+    let plain = String::from_utf8_lossy(&out);
+    truncate_utf8(&plain, size.saturating_sub(1)).to_string()
+}
+
 /// `src` as `language` sounds to a listener with `skill` in it; unchanged for language 0
-/// (Universal) or full skill. The addon, chat-type and GM gates are the caller's.
-pub fn garble(words: &LanguageWords, language: u32, skill: u32, src: &str, mode: Garble) -> String {
+/// (Universal, `0x505951`) or full skill (`0x505998`). The addon, chat-type and GM gates are the
+/// caller's. `locale` is the running locale's string slot (`0xc5de9c`).
+pub fn garble(
+    words: &LanguageWords,
+    language: u32,
+    skill: u32,
+    src: &str,
+    mode: Garble,
+    locale: usize,
+) -> String {
     let cap = mode.dst_size.saturating_sub(1);
     if language == 0 || skill >= FLUENT_SKILL {
         // A plain string copy: untokenized, so separator runs stay as they are.
@@ -156,8 +218,12 @@ pub fn garble(words: &LanguageWords, language: u32, skill: u32, src: &str, mode:
         return truncate_utf8(src, cap).to_string();
     };
 
-    let bytes = src.as_bytes();
+    let plain = plain_text(src, LINE_BUFFER);
+    let bytes = plain.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    // zhCN and zhTW write no spaces, so their words are cut at 2, 3, 4 and 5 characters in turn,
+    // each cut with a space ahead of the word (`0x5059c4`-`0x5059dd`, `0x505c60`-`0x505c84`).
+    let mut cut = if matches!(locale, 4 | 5) { 2 } else { 0 };
     let mut i = 0;
     while i < bytes.len() {
         // --- separator run ---------------------------------------------------------------
@@ -196,12 +262,19 @@ pub fn garble(words: &LanguageWords, language: u32, skill: u32, src: &str, mode:
 
         // --- word ------------------------------------------------------------------------
         let word_start = i;
+        let mut letters = 0;
         while i < bytes.len() {
             let (cp, n) = decode(&bytes[i..]);
             if !is_word_char(cp) {
                 break;
             }
             i += n;
+            letters += 1;
+            if cut > 0 && letters >= cut {
+                push(&mut out, b" ", cap);
+                cut = if cut < 5 { cut + 1 } else { 2 };
+                break;
+            }
         }
         let word = &bytes[word_start..i.min(word_start + MAX_HASHED_BYTES)];
         let hash = sstr_hash_folded(word);
@@ -226,15 +299,21 @@ pub fn garble(words: &LanguageWords, language: u32, skill: u32, src: &str, mode:
         let Some(substitute) = substitute else {
             continue;
         };
-        stamp_case(&mut out, word, substitute.as_bytes(), cap);
+        stamp_case(&mut out, word, substitute.as_bytes(), cap, locale);
     }
     // Only the reference's own cuts, the hash clamp and the cap, can split a codepoint here.
     String::from_utf8_lossy(&out).into_owned()
 }
 
 /// [`garble`] on the chat path.
-pub fn garble_chat(words: &LanguageWords, language: u32, skill: u32, src: &str) -> String {
-    garble(words, language, skill, src, Garble::CHAT)
+pub fn garble_chat(
+    words: &LanguageWords,
+    language: u32,
+    skill: u32,
+    src: &str,
+    locale: usize,
+) -> String {
+    garble(words, language, skill, src, Garble::CHAT, locale)
 }
 
 /// Append, honouring the destination cap (`dstSize - 1` usable bytes).
@@ -243,19 +322,42 @@ fn push(out: &mut Vec<u8>, bytes: &[u8], cap: usize) {
     out.extend_from_slice(&bytes[..room.min(bytes.len())]);
 }
 
-/// Each character takes the case of the source's at the same position (`hEllO` to `kAzuM`), a
-/// non-letter forcing lowercase, for the shorter of the two words.
-fn stamp_case(out: &mut Vec<u8>, source: &[u8], substitute: &[u8], cap: usize) {
-    for (i, &s) in source.iter().enumerate() {
-        if i >= substitute.len() || out.len() >= cap {
+/// The substitute in the source's case (`0x4fb410`), one source character to each of its bytes, for
+/// the shorter of the two: `hEllO` to `kAzuM`, `été` to three letters. A character that is no
+/// lowercase letter raises its byte, a digit and an apostrophe included (`0x7e10f0`). Under koKR,
+/// zhCN and zhTW (`0x4fb444`-`0x4fb455`) only an ASCII capital raises one, a source byte to each,
+/// and the rest keep the substitute's own case.
+fn stamp_case(out: &mut Vec<u8>, source: &[u8], substitute: &[u8], cap: usize, locale: usize) {
+    let room = cap.saturating_sub(out.len());
+    if matches!(locale, 1 | 4 | 5) {
+        out.extend(source.iter().zip(substitute).take(room).map(|(s, &b)| {
+            if s.is_ascii_uppercase() {
+                b.to_ascii_uppercase()
+            } else {
+                b
+            }
+        }));
+        return;
+    }
+    let mut at = 0;
+    for &b in substitute.iter().take(room) {
+        if at >= source.len() {
             break;
         }
-        out.push(if s.is_ascii_uppercase() {
-            substitute[i].to_ascii_uppercase()
+        let (cp, n) = decode(&source[at..]);
+        at += n;
+        out.push(if is_lower(cp) {
+            b.to_ascii_lowercase()
         } else {
-            substitute[i].to_ascii_lowercase()
+            b.to_ascii_uppercase()
         });
     }
+}
+
+/// A lowercase letter to the case rule (`0x7e10f0`), read as 16 bits: ASCII, Latin-1 up to thorn
+/// and Cyrillic.
+fn is_lower(cp: u32) -> bool {
+    matches!(cp as u16, 0x61..=0x7a | 0xe0..=0xfe | 0x430..=0x44f | 0x451)
 }
 
 /// The verbatim paths' string copy, at most `cap` bytes. Deviation: it stops at a codepoint
@@ -277,7 +379,7 @@ mod tests {
     use crate::{load_language_words, Chain};
 
     /// `(language, skill, input, expected)`: the reference's output, emulated over the shipped
-    /// `LanguageWords.dbc`.
+    /// `LanguageWords.dbc`, the case of a digit's and an apostrophe's letter by `0x7e10f0`.
     const GOLDEN: &[(u32, u32, &str, &str)] = &[
         (1, 0, "hello", "kazum"),
         (1, 0, "h", "o"),
@@ -297,9 +399,9 @@ mod tests {
         ),
         (1, 0, "hello hello", "kazum kazum"),
         (1, 0, "hello, world.", "kazum magan "),
-        (1, 0, "don't", "re'ka"),
-        (1, 0, "abc123", "moguna"),
-        (1, 0, "12345", "regas"),
+        (1, 0, "don't", "re'Ka"),
+        (1, 0, "abc123", "mogUNA"),
+        (1, 0, "12345", "REGAS"),
         (1, 0, "hello    world", "kazum magan"),
         (1, 0, "  hello  ", " kazum "),
         (1, 0, "hello\tworld", "kazum magan"),
@@ -337,7 +439,7 @@ mod tests {
         let mut chain = Chain::open(&data).expect("open patch chain");
         let words = load_language_words(&mut chain).expect("load");
         for &(lang, skill, input, want) in GOLDEN {
-            let got = garble_chat(&words, lang, skill, input);
+            let got = garble_chat(&words, lang, skill, input, 0);
             assert_eq!(got, want, "lang={lang} skill={skill} input={input:?}");
         }
     }
@@ -349,17 +451,17 @@ mod tests {
         let words = load_language_words(&mut chain).expect("load");
         let first: Vec<String> = GOLDEN
             .iter()
-            .map(|&(l, s, i, _)| garble_chat(&words, l, s, i))
+            .map(|&(l, s, i, _)| garble_chat(&words, l, s, i, 0))
             .collect();
         let again: Vec<String> = GOLDEN
             .iter()
-            .map(|&(l, s, i, _)| garble_chat(&words, l, s, i))
+            .map(|&(l, s, i, _)| garble_chat(&words, l, s, i, 0))
             .collect();
         assert_eq!(first, again);
         // The same word keeps its substitute in another sentence.
-        let alone = garble_chat(&words, 1, 0, "hello");
+        let alone = garble_chat(&words, 1, 0, "hello", 0);
         assert_eq!(alone, "kazum", "the golden vector still anchors it");
-        let in_sentence = garble_chat(&words, 1, 0, "well hello there");
+        let in_sentence = garble_chat(&words, 1, 0, "well hello there", 0);
         assert_eq!(in_sentence.split(' ').nth(1), Some(alone.as_str()));
     }
 
@@ -388,23 +490,91 @@ mod tests {
         assert!(!is_word_char(u32::from(b'.')));
     }
 
+    /// The markup strip's jump table (`0x7e17bc`): `c` and `C`, `H`, `T`, `h` and `r`, every other
+    /// `|` kept with its byte, and a link's brackets gone (`0x7e177d`-`0x7e1785`).
+    #[test]
+    fn the_strip_drops_markup_and_a_links_brackets() {
+        let plain = |t: &str| plain_text(t, 3000);
+        assert_eq!(plain("hello [there]"), "hello [there]");
+        assert_eq!(plain("a||b |x"), "a||b |x");
+        assert_eq!(plain("|cffff0000red|r plain"), "red plain");
+        assert_eq!(
+            plain("look |cffff8000|Hitem:19019:0|h[Thunderfury]|h|r [now]"),
+            "look Thunderfury [now]"
+        );
+        assert_eq!(plain("|TInterface\\Icons\\x:0|t gold |Tcut"), " gold ");
+        assert_eq!(plain("cut |cff00"), "cut ");
+        assert_eq!(
+            plain_text("h\u{e9}llo", 3),
+            "h",
+            "the cut keeps a codepoint whole"
+        );
+    }
+
+    /// A link garbles as its name alone, not its colour digits and its payload (`0x5059bf`).
+    #[test]
+    fn a_links_payload_never_garbles() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = Chain::open(&data).expect("open patch chain");
+        let words = load_language_words(&mut chain).expect("load");
+        assert_eq!(
+            garble_chat(&words, 1, 0, "|cff9d9d9d|Hitem:1:0|h[Hello]|h|r world", 0),
+            garble_chat(&words, 1, 0, "Hello world", 0),
+        );
+    }
+
+    /// `0x4fb410`: a source character to each substitute byte, so an accented word of five bytes
+    /// and three letters gives three, and an accented capital raises its letter.
+    #[test]
+    fn the_case_walks_the_sources_characters() {
+        let stamp = |source: &str, locale| {
+            let mut out = Vec::new();
+            stamp_case(&mut out, source.as_bytes(), b"kazum", 100, locale);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(stamp("\u{e9}t\u{e9}", 0), "kaz");
+        assert_eq!(stamp("\u{c9}t\u{e9}", 0), "Kaz");
+        assert_eq!(stamp("\u{41f}\u{440}\u{438}", 8), "Kaz", "Cyrillic");
+        assert_eq!(stamp("a1'B", 0), "kAZU", "no lowercase letter raises");
+        // koKR, zhCN and zhTW: a source byte to each, only an ASCII capital raising.
+        assert_eq!(stamp("a1'B", 4), "kazU");
+        assert_eq!(stamp("\u{4f60}\u{597d}", 1), "kazum");
+    }
+
+    /// `0x505c60`-`0x505c84`: zhCN and zhTW cut words at 2, 3, 4, 5, then 2 characters again, each
+    /// cut with a space ahead of its word.
+    #[test]
+    fn a_chinese_line_is_cut_into_words() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = Chain::open(&data).expect("open patch chain");
+        let words = load_language_words(&mut chain).expect("load");
+        let line = "\u{4f60}".repeat(16);
+        let cuts = |locale| garble_chat(&words, 1, 0, &line, locale).split(' ').count();
+        assert_eq!(cuts(0), 1);
+        assert_eq!(cuts(4), 6);
+        assert_eq!(cuts(5), 6);
+    }
+
     #[test]
     fn the_gossip_and_item_text_flags_change_the_separators_only() {
         let data = crate::wow_data_or_skip!();
         let mut chain = Chain::open(&data).expect("open patch chain");
         let words = load_language_words(&mut chain).expect("load");
-        assert_eq!(garble_chat(&words, 1, 0, "hello, world."), "kazum magan ");
         assert_eq!(
-            garble(&words, 1, 0, "hello, world.", Garble::GOSSIP),
+            garble_chat(&words, 1, 0, "hello, world.", 0),
+            "kazum magan "
+        );
+        assert_eq!(
+            garble(&words, 1, 0, "hello, world.", Garble::GOSSIP, 0),
             "kazum, magan."
         );
         assert_eq!(
-            garble(&words, 1, 0, "hello <Name> world", Garble::ITEM_TEXT),
+            garble(&words, 1, 0, "hello <Name> world", Garble::ITEM_TEXT, 0),
             "kazum <Name> magan"
         );
         // Without `keep_angle` the name garbles too.
         assert_ne!(
-            garble(&words, 1, 0, "hello <Name> world", Garble::GOSSIP),
+            garble(&words, 1, 0, "hello <Name> world", Garble::GOSSIP, 0),
             "kazum <Name> magan"
         );
     }
@@ -418,8 +588,8 @@ mod tests {
             dst_size: 4,
             ..Garble::CHAT
         };
-        assert_eq!(garble(&words, 1, 0, "hello hello hello", tiny), "kaz");
+        assert_eq!(garble(&words, 1, 0, "hello hello hello", tiny, 0), "kaz");
         // The verbatim paths honour it too.
-        assert_eq!(garble(&words, 0, 0, "hello hello", tiny), "hel");
+        assert_eq!(garble(&words, 0, 0, "hello hello", tiny, 0), "hel");
     }
 }

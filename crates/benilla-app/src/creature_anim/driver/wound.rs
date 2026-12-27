@@ -7,8 +7,11 @@ use bevy::prelude::*;
 
 use super::super::Engaged;
 use super::super::{find_resolved, AnimDriver, UnitAnimRng, Wound};
-use super::select::{self, move_flags::MoveFlags, STAND};
+use super::select::{self, STAND};
 use crate::aura_visual::AuraNodes;
+
+/// SitGroundUp (98), read as a clip's behavior.
+const SIT_GROUND_UP: u16 = 98;
 
 /// A wound trigger: a melee hit, severity its crit bit, or a spell's.
 #[derive(Clone, Copy)]
@@ -29,14 +32,14 @@ impl WoundEdge {
     }
 }
 
-/// What the unit's own pass left for a wound played on it later in the frame: its movement flags
-/// and stand state as the pass read them, and its template's refusal. A dead unit takes none.
+/// What the unit's own pass left for a wound played on it later in the frame: its stand state and
+/// stance as the pass read them, and the refusal. A dead unit takes none.
 #[derive(Clone, Copy)]
 pub(in super::super) struct Flinch {
-    pub(super) flags: MoveFlags,
     pub(super) stand_state: u8,
-    pub(super) mounted: bool,
-    /// The template carries `DO_NOT_PLAY_WOUND_ANIM`.
+    /// [`select::wound_stands`].
+    pub(super) stands: bool,
+    /// The template carries `DO_NOT_PLAY_WOUND_ANIM`, or a player is knocked down.
     pub(super) refused: bool,
 }
 
@@ -123,7 +126,7 @@ pub(super) fn wound_play(
     nodes: Option<&AuraNodes>,
 ) {
     let refusal = if flinch.refused {
-        "the template carries DO_NOT_PLAY_WOUND_ANIM"
+        "the template carries DO_NOT_PLAY_WOUND_ANIM, or a knockdown plays"
     } else if nodes.is_some_and(|n| n.head_anim_rate().is_some()) {
         "a proc-11 rate node is attached"
     } else {
@@ -222,7 +225,11 @@ fn wound_trigger(
     // The reference's third dead-test clause, stand state 7; the dead branch took the other two.
     if flinch.stand_state != 7 {
         let base = drv.resolved_anim(anims, catalog).unwrap_or(STAND);
-        let full = select::wound_full_body(id, base, flinch.flags, flinch.mounted);
+        // Getting up from the ground keeps StandWound on the upper body (`0x736791`-`0x73679d`).
+        let rising = drv
+            .sheath_anim()
+            .is_some_and(|t| catalog.and_then(|c| c.behavior(t)).unwrap_or(t) == SIT_GROUND_UP);
+        let full = select::wound_full_body(id, base, flinch.stands && !rising);
         // Rolls its variation (op4's `variationIdx −1`). A zero span expires on arrival
         // (`end = clock`) and no clip at all is the asset-presence abort: both skip.
         let clip = find_resolved(anims, id, catalog)

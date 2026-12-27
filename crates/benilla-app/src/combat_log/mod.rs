@@ -9,9 +9,11 @@
 //! the round's handler, which registers it (`0x756800` -> `0x7512b0`).
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
+use benilla_ui::script::MissType;
 use bevy::prelude::*;
 
 use crate::combat_text::CombatTextSpawn;
+use crate::creature_anim::{defends, DefenseAnim, SpellClang};
 use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, ServerSoundMessage};
 use crate::ui_chat::ChatSink as _;
 
@@ -305,7 +307,7 @@ pub(crate) fn queue_spell_go(ui: &mut crate::ui_script::live::UiEvents, go: Spel
     ui.world(move |world| run_log(world, log_spell_go, go));
 }
 
-fn log_spell_go(In(go): In<SpellGoLog>, mut log: Log) {
+fn log_spell_go(In(go): In<SpellGoLog>, mut log: Log, mut defenses: CastDefenses) {
     log.spell_go(
         go.caster,
         go.item_caster,
@@ -315,6 +317,54 @@ fn log_spell_go(In(go): In<SpellGoLog>, mut log: Log) {
         &go.misses,
         &go.reflects,
     );
+    if log.words_misses(go.spell_id) {
+        let source = log.go_source(go.caster, go.item_caster);
+        defenses.play(source, &go.misses);
+    }
+}
+
+/// What a cast with no travel time plays on the units that dodged, parried or blocked it
+/// (`0x80ebc7` -> `0x755850`): the clip, and for a parry or a block the clang.
+#[derive(bevy::ecs::system::SystemParam)]
+struct CastDefenses<'w, 's> {
+    index: Res<'w, GuidIndex>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    clips: Option<ResMut<'w, Messages<DefenseAnim>>>,
+    clangs: Option<ResMut<'w, Messages<SpellClang>>>,
+}
+
+impl CastDefenses<'_, '_> {
+    fn play(&mut self, source: u64, misses: &[(u64, u8)]) {
+        let attacker = self.index.0.get(&source).copied();
+        for &(guid, code) in misses {
+            // The victim states of the melee round's own clips.
+            let victim_state = match MissType::from_code(code) {
+                Some(MissType::Dodge) => 2,
+                Some(MissType::Parry) => 3,
+                Some(MissType::Block) => 5,
+                _ => continue,
+            };
+            let Some(&victim) = self.index.0.get(&guid) else {
+                continue;
+            };
+            if !self.stores.get(victim).is_ok_and(defends) {
+                continue;
+            }
+            if let Some(clips) = self.clips.as_mut() {
+                clips.write(DefenseAnim {
+                    victim,
+                    victim_state,
+                });
+            }
+            if let Some(clangs) = self.clangs.as_mut().filter(|_| victim_state != 2) {
+                clangs.write(SpellClang {
+                    attacker,
+                    victim,
+                    block: victim_state == 5,
+                });
+            }
+        }
+    }
 }
 
 /// Runs a log step where the combat log is built; a world without it (a handler test) logs nothing.

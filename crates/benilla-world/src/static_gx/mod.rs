@@ -474,6 +474,11 @@ impl StaticGx {
             self.declined[1] += 1;
             return false;
         }
+        // Cut in the shadow maps alone (`ShadowRule::cutout`, a WMO TRANS batch of an alpha-key
+        // material): an item's cutout is one bit for both passes here.
+        if b.geometry.shadow.cutout {
+            return false;
+        }
         if b.wmo.is_some() && wmo_lane_disabled() {
             return false;
         }
@@ -808,6 +813,19 @@ pub(crate) mod testkit {
 mod tests {
     use super::testkit::{batch, batch_of, object, tri};
     use super::*;
+
+    /// A batch cut in the shadow maps alone (a WMO TRANS batch of an alpha-key material) stays on
+    /// the entity path, whose caster keys the cut apart from the drawing; here one bit serves both.
+    #[test]
+    fn a_caster_only_cutout_is_not_diverted() {
+        let mut sub = RenderSubmesh::clone(&tri([0.0; 3]));
+        sub.shadow.cutout = true;
+        let cut = Arc::new(sub);
+        let plain = tri([0.0; 3]);
+        let mut gx = StaticGx::default();
+        assert!(!gx.divert(batch(&cut, Vec3::ZERO, None, ModelBlend::Opaque)));
+        assert!(gx.divert(batch(&plain, Vec3::ZERO, None, ModelBlend::Opaque)));
+    }
 
     /// A tile's release leaves no shell behind once its cell bakes empty: travel does not pile up
     /// cells for every frame's walks.

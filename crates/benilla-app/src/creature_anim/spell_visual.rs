@@ -4313,10 +4313,10 @@ pub(crate) fn arm_aura_state_fx(
     state.all_seen.retain(|e, _| units.contains(*e));
 }
 
-/// Arm and reap the loot sparkle on a dead lootable unit and on a corpse object with
-/// `CORPSE_FIELD_DYNAMIC_FLAGS` bit 0: the `"HARDCODED Loot Art"` row at `0x13`. Edge-driven with
-/// no viewer or distance logic, since the server strips the flag per viewer; the falling edge reaps
-/// with no fade.
+/// Arm (`0x717ba0`) and reap (`0x717c20`) the loot sparkle on a dead lootable unit and on a corpse
+/// object with `CORPSE_FIELD_DYNAMIC_FLAGS` bit 0: the `"HARDCODED Loot Art"` row at `0x13`.
+/// Edge-driven with no viewer or distance logic, since the server strips the flag per viewer; the
+/// falling edge reaps with no fade.
 pub(super) fn arm_loot_fx(
     // Re-read on an edge of any of the four fields and on first sight (armed at build).
     units: Query<(Entity, &ObjectStore, &crate::net::NetEntity)>,

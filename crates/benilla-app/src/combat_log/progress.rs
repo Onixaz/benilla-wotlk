@@ -11,9 +11,9 @@ use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::ui_chat::{XpLine, REST_STATE_KEYS};
 use crate::ui_unit::RestStates;
 
-/// `SMSG_LOG_XPGAIN`: `"XP: %d"` over self, category 4, the one emitter that skips Gate A, for kill
-/// and quest XP alike (`0x50b337`), then the chat line. A loss on our own player shows the line
-/// alone (`0x50c7bc`).
+/// `SMSG_LOG_XPGAIN` (`0x7191a0`): `"XP: %d"` over self, category 4, the one emitter that skips
+/// Gate A, for kill and quest XP alike (`0x50b337`), then the chat line. A loss on our own player
+/// shows the line alone (`0x50c7bc`).
 pub(super) fn xp_gain(
     x: XpGain,
     me: Option<Entity>,

@@ -31,6 +31,7 @@ use crate::query_cache::QueryCache;
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x200000` | [`NO_DEFENSE_ANIM`] |
 /// | `0x1000000` | [`NO_DEATH_CRY`] |
 /// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
@@ -55,6 +56,10 @@ pub(crate) mod type_flags {
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;
+
+    /// `0x200000`: a swing the unit parries, blocks or dodges plays no clip on it (`0x7564fd`,
+    /// `0x75653e`, `0x75656c`); a cast's does.
+    pub(crate) const NO_DEFENSE_ANIM: u32 = 0x20_0000;
 
     /// `0x1000000`: the creature dies with no cry (`0x7474c9`-`0x7474d6`).
     pub(crate) const NO_DEATH_CRY: u32 = 0x100_0000;

@@ -782,13 +782,31 @@ fn a_mount_and_a_dismount_cut_any_lock() {
 /// A flinch is laid in past the base play (`0x736714`): it shows over a Knockdown.
 #[test]
 fn a_flinch_shows_over_a_knockdown() {
-    let mut rig = Rig::new();
-    rig.play(KNOCKDOWN);
-    let entity = rig.unit;
-    rig.app.world_mut().write_message(flinch(entity));
-    rig.app.update();
-    assert!(rig.drv().wound.is_some());
-    assert_eq!(rig.base(), Some(KNOCKDOWN));
+    // A unit with no template, a player, takes none (`0x7221b5`-`0x7221bf`).
+    for creature in [true, false] {
+        let mut rig = Rig::new();
+        if creature {
+            const ENTRY: u32 = 69;
+            let row = Some(crate::names::CreatureRecord::default());
+            let mut names = rig
+                .app
+                .world_mut()
+                .resource_mut::<crate::names::NameCache>();
+            names.insert_creature(ENTRY, row);
+            rig.insert(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (3, ENTRY),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                ]),
+            ));
+        }
+        rig.play(KNOCKDOWN);
+        let entity = rig.unit;
+        rig.app.world_mut().write_message(flinch(entity));
+        rig.app.update();
+        assert_eq!(rig.drv().wound.is_some(), creature);
+        assert_eq!(rig.base(), Some(KNOCKDOWN));
+    }
 }
 
 /// `0x73b397` after `0x73b389`: a later play that cuts the latched anim ends the latch
@@ -1831,7 +1849,7 @@ fn a_seated_passengers_fighting_torso_outlasts_a_ready_idle() {
     rig.engages();
     assert_eq!(rig.torso(), Some(READY), "over an emote");
     // Another weapon's Ready waits for the end of this one's pass.
-    let ready = super::super::select::ready_anim(Some((2, 7)));
+    let ready = super::super::select::ready_anim(Some((2, 7)), None);
     assert_ne!(ready, READY);
     rig.insert(Wielded {
         main: Some((2, 7)),

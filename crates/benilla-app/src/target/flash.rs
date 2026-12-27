@@ -3,7 +3,7 @@
 //!
 //! The reference recomputes the flag, `[unit+0xc58]` bit `0x10`, every frame in the unit's
 //! per-frame update, and no packet touches it: set iff the unit is the current target, the local
-//! player is auto-attacking (`[player+0xc48]`, here the server-echoed [`Engaged`]) and the attack
+//! player is auto-attacking (`[player+0xa20]`, here the server-echoed [`Engaged`]) and the attack
 //! check passes. The pulse is one global phase that advances only while a unit qualifies. Only the
 //! ring and the overhead name read it, through the selection circle's colour lookup; the V-key
 //! nameplate never does.
@@ -72,7 +72,7 @@ pub(super) fn drive_flash(
     flash.unit = (|| {
         // The current target.
         let target = selection.target?;
-        // Auto-attacking: `[player+0xc48]` is nonzero.
+        // Auto-attacking: `[player+0xa20]` is nonzero.
         if engaged.is_empty() {
             return None;
         }

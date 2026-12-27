@@ -135,7 +135,7 @@ impl Wielded {
 #[derive(Component)]
 pub(crate) struct Engaged(pub(crate) u64);
 
-/// The local player's auto-repeat is armed: the reference's `[+0xd58] & 0x200`, set only by the
+/// The local player's auto-repeat is armed: the reference's `[+0xa38] & 0x200`, set only by the
 /// local cast-send; with the ranged sheath drawn a standing unit idles on the Load clip. Cleared
 /// by the auto-repeat cancel, and by `SMSG_CANCEL_AUTO_REPEAT` for the unit it names. A remote shooter plays LoadBow once
 /// at its `SMSG_SPELL_START` (`CastHold`), then the fire clip per GO; the reference holds HoldBow
@@ -143,7 +143,7 @@ pub(crate) struct Engaged(pub(crate) u64);
 #[derive(Component)]
 pub(crate) struct AutoRepeatArmed;
 
-/// The ranged weapon-visual hold, `[+0xd58] & 0x400`, set for any caster whose ranged visual plays;
+/// The ranged weapon-visual hold, `[+0xa38] & 0x400`, set for any caster whose ranged visual plays;
 /// cleared by a non-ranged visual, the local cancel, melee attack-start or a spline move, never by
 /// a sheath change or volley end. It gates nothing here: the reference re-arms the Hold at each
 /// completion while it holds, ours loops the Hold once armed. It is no entry into the drawn idle:
@@ -1499,7 +1499,9 @@ use breath::{classify_breath, fire_breath};
 
 mod impact;
 pub(crate) use impact::route_swing_impacts;
-pub(crate) use impact::{DefenseAnim, PendingImpacts, SwingImpact, SwingSlowdown};
+pub(crate) use impact::{
+    defends, DefenseAnim, PendingImpacts, SpellClang, SwingImpact, SwingSlowdown,
+};
 
 /// The melee blood spurt.
 mod blood;
@@ -1614,7 +1616,7 @@ pub(crate) struct AnimDriver {
     last_arc: Option<Special>,
     /// The move a halt's re-pick found still set ([`move_event::Found::walk`]), until that pick.
     halted_walk: Option<(select::move_flags::MoveFlags, f32)>,
-    /// The reference's `unit+0xd60`: a combat clip requested over another doubles the playing
+    /// The reference's `unit+0xb88`: a combat clip requested over another doubles the playing
     /// clip's rate and parks here until no one-shot is live; any normal arm clears it.
     deferred: Option<u16>,
     /// The looping arm's node and rolled budget `R` (`block+0xbc`): the watchdog re-picks after `R`
@@ -2096,6 +2098,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
             .add_message::<DefenseAnim>()
+            .add_message::<SpellClang>()
             .add_message::<SwingSlowdown>()
             .init_resource::<PendingImpacts>()
             .init_resource::<PlaySeq>()
@@ -2449,7 +2452,7 @@ mod disarm_tests {
         assert_eq!(worn.disarmed_hands(), [false; 3]);
         assert_eq!(select::swing_anim_main(worn.armed_main()), 17); // Attack1H
         assert_eq!(select::swing_anim_off(worn.armed_off()), 88); // AttackOffPierce
-        assert_eq!(select::ready_anim(worn.armed_main()), 26); // Ready1H
+        assert_eq!(select::ready_anim(worn.armed_main(), worn.armed_off()), 26); // Ready1H
 
         // The main hand's claim skips the off-hand probe.
         assert_eq!(disarmed.disarmed_hands(), [true, false, false]);
@@ -2457,7 +2460,12 @@ mod disarm_tests {
         assert_eq!(disarmed.armed_off(), Some((2, 0xf)), "the off hand is KEPT");
         assert_eq!(select::swing_anim_main(disarmed.armed_main()), 16); // AttackUnarmed
         assert_eq!(select::swing_anim_off(disarmed.armed_off()), 88); // still the dagger
-        assert_eq!(select::ready_anim(disarmed.armed_main()), 25); // ReadyUnarmed
+
+        // The Ready idle falls to the off-hand dagger.
+        assert_eq!(
+            select::ready_anim(disarmed.armed_main(), disarmed.armed_off()),
+            26
+        );
 
         // The main flag leaves the ranged slot alone (`0x718fc8`).
         assert_eq!(disarmed.armed_ranged(), Some((2, 0x2)));
