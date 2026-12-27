@@ -484,9 +484,10 @@ pub(crate) fn node_for(proc: benilla_formats::CharProc) -> Option<AuraNode> {
             proc.params[0],
             (proc.params[2] * 1000.0).trunc() / 1000.0,
         )),
-        // A float holding an integral `0x00RRGGBB`, rounded: the ghost's 9222653.0 is `0x8CB9FD`.
+        // A float holding an integral `0x00RRGGBB`, truncated (`0x7266ec`-`0x7266fe`): the ghost's
+        // 9222653.0 is `0x8CB9FD`.
         ty::TINT => {
-            let packed = proc.params[0].round().clamp(0.0, 0xff_ffff as f32) as u32;
+            let packed = proc.params[0].clamp(0.0, 0xff_ffff as f32) as u32;
             Some(AuraNode::Tint([
                 (packed >> 16) as u8,
                 (packed >> 8) as u8,
@@ -515,7 +516,11 @@ pub(crate) fn drain_aura_procs(
     time: Res<Time>,
     mut commands: Commands,
     mut nodes: Query<&mut AuraNodes>,
-    units: Query<&crate::net::NetEntity>,
+    (units, stores, names): (
+        Query<&crate::net::NetEntity>,
+        Query<&crate::net::ObjectStore>,
+        Option<Res<crate::names::NameCache>>,
+    ),
     creatures: Option<Res<crate::entities::Creatures>>,
 ) {
     let now = time.elapsed_secs();
@@ -529,12 +534,32 @@ pub(crate) fn drain_aura_procs(
                 kit_id,
                 body_only,
             } => {
+                // A harmful spell's tint passes a shielded creature by before it releases the
+                // spell's older tint (`0x72668c`-`0x7266a8`), so that one stays.
+                let shielded = units.get(*entity).is_ok_and(|net| {
+                    skips_harmful_body_colour(
+                        net,
+                        stores.get(*entity).ok(),
+                        names.as_deref(),
+                        spells.as_deref(),
+                        *spell_id,
+                    )
+                });
+                let procs: std::borrow::Cow<[AuraNode]> = if shielded {
+                    procs
+                        .iter()
+                        .copied()
+                        .filter(|p| !matches!(p, AuraNode::Tint(_)))
+                        .collect()
+                } else {
+                    procs.into()
+                };
                 // The item swap is the equipment resolve's, and alone builds no node set.
                 if procs.iter().all(|p| matches!(p, AuraNode::ItemSwap(_))) {
                     continue;
                 }
                 if let Ok(mut n) = nodes.get_mut(*entity) {
-                    install_kit(&mut n, *spell_id, *kit_id, procs, *body_only, now);
+                    install_kit(&mut n, *spell_id, *kit_id, &procs, *body_only, now);
                     trace_edge("arm", *entity, *spell_id, &n);
                 } else {
                     // Staged, not inserted: `Commands` apply at the end of the system, so a second
@@ -542,7 +567,7 @@ pub(crate) fn drain_aura_procs(
                     let n = fresh.entry(*entity).or_insert_with(|| {
                         AuraNodes::new(base_alpha(*entity, &units, creatures.as_deref()))
                     });
-                    install_kit(n, *spell_id, *kit_id, procs, *body_only, now);
+                    install_kit(n, *spell_id, *kit_id, &procs, *body_only, now);
                     trace_edge("arm", *entity, *spell_id, n);
                 }
             }
@@ -601,22 +626,26 @@ fn reap(n: &mut AuraNodes, spell_id: u32, now: f32) {
     n.retarget(now);
 }
 
-/// Install one play's nodes at the head of each list. Alpha and tint replace the spell's own, as
-/// their cases release by spell first (`0x7265c0`); an anim-rate effect replaces only one of its
-/// own spell and kit, so a replayed aura does not stack.
+/// Install one play's nodes at the head of each list. Each alpha and each tint node releases the
+/// spell's own before it links, in its own case alone (`0x7267b7`, `0x7266b4`), so a kit without
+/// one keeps it; an anim-rate effect replaces only one of its own spell and kit, so a replayed aura
+/// does not stack.
 fn install(n: &mut AuraNodes, spell_id: u32, kit_id: u32, procs: &[AuraNode], now: f32) {
-    n.alpha.retain(|(s, ..)| *s != spell_id);
-    n.tint.retain(|(s, _)| *s != spell_id);
     n.rate
         .retain(|r| (r.spell_id, r.kit_id) != (spell_id, kit_id));
     for node in procs {
         match *node {
-            // A proc-14 alpha outside 0..=1 releases the spell's alpha and installs none (`0x7265c0`).
-            AuraNode::Alpha(f, secs) if (0.0..=1.0).contains(&f) => {
-                n.alpha.insert(0, (spell_id, f, secs))
+            AuraNode::Alpha(f, secs) => {
+                n.alpha.retain(|(s, ..)| *s != spell_id);
+                // One outside 0..=1 installs none (`0x7267bc`-`0x7267d4`).
+                if (0.0..=1.0).contains(&f) {
+                    n.alpha.insert(0, (spell_id, f, secs));
+                }
             }
-            AuraNode::Alpha(..) => {}
-            AuraNode::Tint(rgb) => n.tint.insert(0, (spell_id, rgb)),
+            AuraNode::Tint(rgb) => {
+                n.tint.retain(|(s, _)| *s != spell_id);
+                n.tint.insert(0, (spell_id, rgb));
+            }
             AuraNode::AnimRate(rate) => n.rate.insert(
                 0,
                 RateNode {
@@ -648,7 +677,9 @@ fn install_kit(
     if released && n.alpha.iter().any(|&(s, ..)| s == spell_id) {
         n.body_only = n.body_only_spells.contains(&spell_id);
     }
-    n.body_only_spells.retain(|&s| s != spell_id);
+    if released {
+        n.body_only_spells.retain(|&s| s != spell_id);
+    }
     if installed {
         n.body_only = body_only;
         if body_only {
@@ -1031,6 +1062,30 @@ pub(crate) fn is_body_proc(proc: &benilla_formats::CharProc) -> bool {
     matches!(proc.ty, PROC_FLASH | PROC_FADE)
 }
 
+/// Whether a kit's tint (proc 1) and flash (proc 13) pass this unit by: its creature record's type
+/// flags hold `0x40` and the spell record classes harmful (`0x7fe1b0` answers 2), tested as the
+/// kit plays (`0x72668c`-`0x7266a8`, `0x72671d`-`0x726739`). Only a plain unit (object type 9)
+/// takes a record (`0x72db11`), and a unit whose query has not answered has none, so players and
+/// unqueried creatures are coloured.
+fn skips_harmful_body_colour(
+    net: &crate::net::NetEntity,
+    store: Option<&crate::net::ObjectStore>,
+    names: Option<&crate::names::NameCache>,
+    spells: Option<&crate::ui_action::Spells>,
+    spell_id: u32,
+) -> bool {
+    use crate::names::type_flags::NO_HARMFUL_BODY_COLOUR;
+    net.kind == EntityKind::Unit
+        && store
+            .and_then(|s| s.0.object_entry())
+            .zip(names)
+            .and_then(|(entry, n)| n.creature_record(entry))
+            .is_some_and(|r| r.type_flags & NO_HARMFUL_BODY_COLOUR != 0)
+        && spells
+            .and_then(|s| s.catalog.get(spell_id))
+            .is_some_and(|d| d.is_harmful())
+}
+
 /// Start each [`BodyProcPlay`] on its unit's node set: the flash replaces any running one, and the
 /// fade goes out over 500 ms, holds, then returns to `baseAlpha` (`0x71a940`).
 pub(crate) fn play_body_procs(
@@ -1076,20 +1131,16 @@ pub(crate) fn play_body_procs(
                 }
             }
         };
-        // A harmful flash skips a creature whose template has type flag `0x40` (`0x726727`).
-        if play.proc.ty == PROC_FLASH {
-            let shielded = store
-                .and_then(|s| s.0.object_entry())
-                .zip(names.as_deref())
-                .and_then(|(entry, n)| n.creature_record(entry))
-                .is_some_and(|r| r.type_flags & 0x40 != 0);
-            let harmful = spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(play.spell_id))
-                .is_some_and(|d| d.is_harmful());
-            if shielded && harmful {
-                continue;
-            }
+        if play.proc.ty == PROC_FLASH
+            && skips_harmful_body_colour(
+                net,
+                store,
+                names.as_deref(),
+                spells.as_deref(),
+                play.spell_id,
+            )
+        {
+            continue;
         }
         if let Ok(mut n) = nodes.get_mut(play.entity) {
             edit(&mut n);
