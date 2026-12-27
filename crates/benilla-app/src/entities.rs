@@ -628,9 +628,10 @@ pub(crate) struct Arrival(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
 
-/// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is given no
-/// liquid row's flags (`0x7a1c44`): its template's `type_flags` had `0x400000` as it was created
-/// (`0x743853`). It still finds the liquid itself, but no step of it splashes and it leaves no foam.
+/// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is linked
+/// into every room its box overlaps (`0x7c2fc4`) and given no liquid row's flags (`0x7a1c44`): its
+/// template's `type_flags` had `0x400000` as it was created (`0x743853`). It still finds the liquid
+/// itself, but no step of it splashes and it leaves no foam.
 #[derive(Component)]
 pub(crate) struct NoLiquidFlags;
 
@@ -880,6 +881,10 @@ type WireBody = (
     Option<&'static collision_height::CollisionHeight>,
     Option<&'static ModelBound>,
     Option<&'static LinkAnchor>,
+    (
+        Has<NoLiquidFlags>,
+        Option<&'static benilla_world::scene_list::SceneBounds>,
+    ),
     Has<crate::transport::TransportAnchor>,
     Option<&'static benilla_world::world_unit::WorldUnit>,
 );
@@ -901,6 +906,11 @@ type WireBodyMoved = Or<(
     Changed<collision_height::CollisionHeight>,
     Changed<ModelBound>,
     Changed<LinkAnchor>,
+    Added<NoLiquidFlags>,
+    (
+        With<NoLiquidFlags>,
+        Changed<benilla_world::scene_list::SceneBounds>,
+    ),
     Added<crate::transport::TransportAnchor>,
 )>;
 
@@ -920,15 +930,16 @@ fn publish_world_units(
     let due = bodies
         .iter()
         .chain(freed.iter().filter_map(|&e| all_bodies.get(e).ok()));
-    for (entity, net, height, bound, link, anchored, current) in due {
+    for (entity, net, height, bound, link, (all_rooms, scene), anchored, current) in due {
+        // The client's constructor default until the display resolves, never 0.0, at which every
+        // depth line collapses.
+        let height = height.copied().unwrap_or_default().0;
         let want = benilla_world::world_unit::WorldUnit {
             // A live body wades; a GameObject or dynamic object standing in a lake makes no ripple.
             wades: matches!(net.kind, EntityKind::Unit | EntityKind::Player),
             character_light: matches!(net.kind, EntityKind::Unit | EntityKind::Player),
             scale: net.scale,
-            // The client's constructor default until the display resolves, never 0.0, at which
-            // every depth line collapses.
-            height: height.copied().unwrap_or_default().0,
+            height,
             // The box the exterior cull elects this body by. A transport answers `None`, as
             // `transport::tick_transports` alone writes its `Visibility`. Every other body is
             // elected from its first frame, on a point box at its origin until the model
@@ -939,7 +950,15 @@ fn publish_world_units(
                     |b| b.0,
                 )
             }),
-            link: link.map(|l| l.0),
+            // A unit made with the flag `0x2000` links as a GameObject does (`0x7c2fc4`), from its
+            // own point, half its collision height (`0x7370d0`).
+            link: match link {
+                Some(link) => Some(link.0),
+                None => all_rooms.then(|| benilla_world::world_unit::ObjectLink {
+                    anchor: Vec3::Y * (height * 0.5),
+                    bbox: scene.map_or([Vec3::ZERO; 2], |b| b.bbox),
+                }),
+            },
             head_links: net.kind == EntityKind::GameObject,
         };
         // Written only on a real change: its readers are change-detected.
@@ -2090,6 +2109,40 @@ mod world_unit_tests {
                 .is_none(),
             "…and nothing else is"
         );
+    }
+
+    /// A unit made with the static flag `0x2000` links into every room its model's box overlaps
+    /// (`0x7c2fc4`), from half its collision height, and is published again when that box lands; a
+    /// plain unit takes the one room under it.
+    #[test]
+    fn a_unit_flagged_for_all_rooms_carries_its_models_link_box() {
+        use benilla_world::{scene_list::SceneBounds, world_unit::WorldUnit};
+        let mut app = App::new();
+        app.add_systems(Update, publish_world_units);
+        let bounds = SceneBounds {
+            bbox: [Vec3::splat(-2.0), Vec3::splat(3.0)],
+            radius: 3.0,
+        };
+        let height = collision_height::CollisionHeight(4.0);
+        let flagged = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), height, NoLiquidFlags))
+            .id();
+        let plain = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), height, bounds))
+            .id();
+        app.update();
+        let link = |app: &App, e| app.world().get::<WorldUnit>(e).unwrap().link;
+        assert_eq!(link(&app, flagged).unwrap().bbox, [Vec3::ZERO; 2]);
+
+        app.world_mut().entity_mut(flagged).insert(bounds);
+        app.update();
+        let linked = link(&app, flagged).unwrap();
+        assert_eq!(linked.anchor, Vec3::new(0.0, 2.0, 0.0));
+        assert_eq!(linked.bbox, bounds.bbox);
+        assert!(!app.world().get::<WorldUnit>(flagged).unwrap().head_links);
+        assert_eq!(link(&app, plain), None);
     }
 
     #[test]

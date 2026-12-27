@@ -28,6 +28,25 @@ impl GroupJudge<'_, '_> {
         Some((SortView::of_camera(camera), cull))
     }
 
+    /// Whether the cull kept an exterior group, and so walks the portals from it (`0x7b3a10`).
+    pub fn keeps(
+        &self,
+        groups: &mut GroupCulls,
+        frame: &(SortView, SceneCull),
+        instance: Entity,
+        group: u16,
+    ) -> bool {
+        let frame = CullFrame {
+            view: &frame.0,
+            cull: &frame.1,
+            occlusion: &self.occlusion,
+        };
+        matches!(
+            self.rooms.verdict(instance, group, frame, groups),
+            GroupCull::Kept(_) | GroupCull::Late
+        )
+    }
+
     /// Whether the scene draws a building batch of `of`'s groups, 12340 drawing the listed groups
     /// alone (`0x7964a0` over `0xcdb080`): `None` leaves it to its box, for an interior group a
     /// walk lists (`0x799366`), one from the viewer's groups or from an exterior group the cull
