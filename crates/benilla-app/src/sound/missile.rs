@@ -1,6 +1,6 @@
 //! Projectile flight sound: the `SpellVisual` field 10 loop a missile carries in flight. The
 //! reference's first flight step starts it (handle at the missile's `+0x44`), each later step moves
-//! it, and arrival kills it. Here it is a channel tagged to the missile entity from
+//! it, and arrival fades it out. Here it is a channel tagged to the missile entity from
 //! [`MissileSound::Start`] to [`MissileSound::Stop`]. Force-looped: the loop handle makes it loop,
 //! not the kit's `0x200` flag.
 
@@ -10,8 +10,11 @@ use crate::entities::MissileSound;
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{play_kit_ext, stop_source, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{let_go, play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
+
+/// The fade a flight's loop ends with (`0x9f23d4`).
+const STOP_FADE_SECS: f32 = 0.15;
 
 fn route_missile_sounds(
     mut events: MessageReader<MissileSound>,
@@ -54,9 +57,9 @@ fn route_missile_sounds(
                     warn!("missile flight sound {kit_sound}: {e:#}");
                 }
             }
-            // The missile carries only this one channel.
+            // `0x70354c` at the target, `0x702239` at the missile's end.
             MissileSound::Stop { entity } => {
-                stop_source(&mut out, entity);
+                let_go(&mut out, Some(STOP_FADE_SECS), |t| t.source == Some(entity));
             }
         }
     }
@@ -65,4 +68,56 @@ fn route_missile_sounds(
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(PostUpdate, route_missile_sounds.in_set(WorldStage::Present));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_rig::{kit, Rig};
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A flight's end fades its loop over 0.15 s, whatever the row's own fade, with the missile gone
+    /// (`0x70354c`, `0x702239`).
+    #[test]
+    fn a_flights_end_fades_its_loop() {
+        const KIT: u32 = 700;
+        for advanced in [false, true] {
+            let row = benilla_formats::SoundAdvancedRow {
+                id: 1,
+                duck: [1.0; 3],
+                ..Default::default()
+            };
+            let whoosh = benilla_formats::SoundKit {
+                advanced_id: u32::from(advanced),
+                ..kit(KIT, 50.0)
+            };
+            let mut rig = Rig::with([whoosh], [row]);
+            rig.world.init_resource::<Messages<MissileSound>>();
+            let missile = rig.world.spawn(Transform::default()).id();
+            let route = |rig: &mut Rig, msg| {
+                rig.world.write_message(msg);
+                let ran = rig.world.run_system_once(route_missile_sounds);
+                ran.expect("the router");
+                rig.world.resource_mut::<Messages<MissileSound>>().clear();
+            };
+            let start = MissileSound::Start {
+                entity: missile,
+                kit_sound: KIT,
+                pos: Vec3::ZERO,
+            };
+            route(&mut rig, start);
+            rig.frames(4, 1.0);
+            assert_eq!(rig.out().channels.len(), 1);
+            route(&mut rig, MissileSound::Stop { entity: missile });
+            rig.world.despawn(missile);
+            assert!(rig.out().advanced.sounds().is_empty());
+            rig.frame(0.075);
+            let channels = &rig.out().channels;
+            assert_eq!(channels.len(), 1, "advanced: {advanced}");
+            let level = channels[0].fade.expect("it fades").level();
+            assert!((level - 0.5).abs() < 1e-3, "{level}");
+            rig.frame(0.08);
+            assert!(rig.out().channels.is_empty());
+        }
+    }
 }
