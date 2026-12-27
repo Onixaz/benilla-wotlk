@@ -1997,7 +1997,6 @@ mod tests {
             // ── The stock `UIParent.lua`'s listeners first, then the other files' ──
             ("FRIENDLIST_SHOW", R_1),
             ("MAIL_LOCK_SEND_ITEMS", R_1),
-            ("MODIFIER_STATE_CHANGED", R_1),
             ("PET_BAR_HIDE", R_1),
             ("PET_SPELL_POWER_UPDATE", R_1),
             ("UPDATE_STEALTH", R_1),

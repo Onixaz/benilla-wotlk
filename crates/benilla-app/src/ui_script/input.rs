@@ -644,8 +644,12 @@ fn arbitrate(p: &mut UiInputParams) {
     p.over.0 = over_ui(p.egui.as_ref().is_some_and(|e| e.0), p.pointer.hover.0);
 }
 
-/// The editing keys a keyboard frame gets by name before their chord runs.
+/// The keys a keyboard frame gets by name before their chord runs: the editing keys, and the six
+/// modifiers, which it takes from the world frame (`0x4943c0`).
 fn frame_key_name(code: KeyCode) -> Option<&'static str> {
+    if let Some(name) = crate::bindings::chord::modifier_name(code) {
+        return Some(name);
+    }
     Some(match code {
         KeyCode::Backspace => "BACKSPACE",
         KeyCode::Delete => "DELETE",

@@ -255,8 +255,8 @@ pub(crate) fn in_local_control(world: &World, guid: u64) -> bool {
     unit_entity(world, guid).is_some_and(|e| world.get::<LocalControl>(e).is_some())
 }
 
-/// The active camera's target (`[camera+0x88]`): the far-sight toggle's object, else our player
-/// (`0x5186a0`).
+/// The active camera's target (`[camera+0x88]`, set at `0x4f6f50`): the far-sight toggle's
+/// object, else our player (`0x5186a0`).
 fn camera_target(world: &World) -> Option<u64> {
     world
         .get_resource::<crate::far_sight::FarSightCamera>()

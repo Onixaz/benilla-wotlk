@@ -42,8 +42,9 @@ pub struct FfxGlow {
     pub(crate) state: FfxState,
 }
 
-/// Which of the reference's two FFX pass pairs a view runs. The reference keeps the painting
-/// screen's pair in one active-pass slot; our views coexist, so it is per view.
+/// Which of the reference's two FFX pass pairs a view runs: the glow's (`0x8bfe80`) and the
+/// death's (`0x7ea260`). The reference keeps the painting screen's pair in one active-pass slot;
+/// our views coexist, so it is per view.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FfxState {
     /// The WorldFrame pair: the ghost death combine ([`FfxDeathFade`]) and the drunk/underwater
@@ -183,7 +184,8 @@ impl GlueFfx {
     }
 }
 
-/// The haze mix `z`, the combine's cross-fade toward the blur, packed per frame from the player:
+/// The haze mix `z`, the combine's cross-fade toward the blur (its colour bytes, `0x8bfde0`),
+/// packed per frame from the player:
 /// `max(min(drunkByte, 100)/100, submerged ? 84/255 : 0)`, submerged being the camera eye in any
 /// liquid (its liquid byte not `0xf`).
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -212,9 +214,9 @@ fn sync_haze(
 }
 
 /// The underwater screen warp's inputs. With the camera eye in liquid, the glow pass's render walks
-/// a second pass list ending in FFXGlowWave, which displaces the combine's two samples through a
-/// sine bump map. The guard compares the eye-liquid byte with `0xf` (dry) alone: lava and slime
-/// warp too.
+/// a second pass list (`0x8bfd90`) ending in FFXGlowWave, which displaces the combine's two samples
+/// through a sine bump map. The guard compares the eye-liquid byte with `0xf` (dry) alone: lava
+/// and slime warp too.
 #[derive(Resource, Clone, Copy, Default, ExtractResource)]
 pub struct FfxWave {
     /// `(t mod 3174)/3174`, the u-axis phase.

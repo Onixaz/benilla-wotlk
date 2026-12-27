@@ -102,7 +102,7 @@ fn combine_body(uv: vec2<f32>, frag_coord: vec2<f32>) -> vec4<f32> {
     let bg = max(textureSample(blur_tex, in_samp, uv).rgb, vec3<f32>(0.0));
     // Scene alpha passes through; only the transparent-clear create booth reads it.
     if ffx.lane.y > 0.0 {
-        // FFXDeath replaces the glow while a ghost, unhazed (one pass slot). The
+        // FFXDeath (`0x7e87b0`) replaces the glow while a ghost, unhazed (one pass slot). The
         // 0.144 blue weight is as shipped; the tint is packed.
         let glowed = sg + ffx.lane.x * bg * bg;
         let luma = clamp(dot(glowed, vec3<f32>(0.299, 0.587, 0.144)), 0.0, 1.0);

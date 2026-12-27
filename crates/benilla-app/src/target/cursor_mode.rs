@@ -629,8 +629,8 @@ fn go_lock_cursor(
     cursor_kind_from_lock_name(name)
 }
 
-/// A highlightable GameObject's cursor: TEXT and the Mail types by type, any other its lock's
-/// data-named cursor or the gear.
+/// A highlightable GameObject's cursor (`0x4f59f0`): TEXT and the Mail types by type, any other
+/// its lock's data-named cursor or the gear.
 fn go_cursor_kind(type_id: i32, lock_cursor: Option<CursorKind>) -> CursorKind {
     match type_id {
         GO_TYPE_TEXT => CursorKind::Inspect,
