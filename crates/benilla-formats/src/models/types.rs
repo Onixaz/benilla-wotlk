@@ -256,8 +256,9 @@ pub struct RenderSubmesh {
     /// The UV loop per file sequence slot, only when the slots disagree (BRM's lava bubbles key
     /// their flipbook in variation 1, leaving slot 0 a dead hold).
     pub uv_seq: Option<SeqLoops<[f32; 2]>>,
-    /// The texture transform's rotation per slot, for lanes owning a material per instance (the UI
-    /// model tiles, the cooldown sweep).
+    /// The texture transform's rotation per slot, which every lane draws, on slot 0 where the
+    /// material is shared (the placed rune crystal, the Coilfang lights) and on the slot playing
+    /// where it is an instance's own (the UI model tiles, the cooldown sweep).
     pub uv_rot_seq: Option<SeqLoops<[f32; 4]>>,
     /// The scaling loop per slot, as [`Self::uv_rot_seq`].
     pub uv_scale_seq: Option<SeqLoops<[f32; 2]>>,

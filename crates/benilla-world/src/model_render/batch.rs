@@ -191,6 +191,7 @@ impl M2BatchMaterials<'_> {
                 ShadeSel::Lit, // unread: every shipped sky batch is UNLIT (0x01)
                 order,
                 None, // the lane writes stage 0's transform via MatAnimTable
+                None, // …its turn and scale too, on a clone
                 None, // …and the tint via MatAnimTable
                 None, // M2: no MOBA class, no SIDN, no WINDOW
                 None,
@@ -413,6 +414,7 @@ impl M2BatchMaterials<'_> {
                 shade,
                 0,     // a composite is one sheet, not a batch in an authored order
                 None,  // …with no texture transform
+                None,  // no turning or scaling texture transform
                 None,  // …and no animated M2Color tint
                 None,  // worn/held part: light selection anchors at the instance origin
                 None,  // M2 carries no MOMT SIDN colour
@@ -509,6 +511,7 @@ impl M2BatchMaterials<'_> {
             shade,
             order,
             play_uv.then_some(sub.uv_anim.as_ref()).flatten(),
+            play_uv.then(|| super::uv_turn_key(sub)).flatten(),
             sub.rgb_anim.as_ref(),
             sub.wmo_batch,
             sub.sidn,
@@ -534,5 +537,66 @@ fn shade_for(sub: &ModelSubmesh) -> ShadeSel {
         ShadeSel::Matte
     } else {
         ShadeSel::Lit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A unit's or GameObject's batch whose texture transform turns takes a material of its own:
+    /// a still batch that matched it in every other key would otherwise read its rotation row.
+    #[test]
+    fn an_entity_batch_that_turns_keeps_its_material_apart() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light = Buffer::from(device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }));
+        let still = crate::model_forms::tests::sub(3);
+        let mut turning = crate::model_forms::tests::sub(3);
+        turning.uv_rot_seq = Some(std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::KeyAnim {
+                period: 2.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (2.0, [0.0, 0.0, 1.0, 0.0])],
+            })])
+            .expect("one animating slot"),
+        ));
+        let mut world = World::new();
+        world.insert_resource(crate::model_render::tests::materials_with_own_ids());
+        world.insert_resource(ModelMaterials::default());
+        world.insert_resource(SharedLightBuffer(light));
+        world.insert_resource(crate::doodad_anim::UvAnimMaterials::default());
+        world.insert_resource(crate::mat_anim_table::MatAnimTable::default());
+        let (still, turning) = world
+            .run_system_once(
+                move |mut mats: M2BatchMaterials,
+                      mut reg: ResMut<crate::doodad_anim::UvAnimMaterials>,
+                      mut table: ResMut<crate::mat_anim_table::MatAnimTable>| {
+                    let mut lane = EntityUvLane {
+                        reg: &mut reg,
+                        table: &mut table,
+                        instance: None,
+                    };
+                    let a = mats.entity_variants(&still, None, 1, &mut lane).unwrap();
+                    let b = mats.entity_variants(&turning, None, 1, &mut lane).unwrap();
+                    (a.steady, b.steady)
+                },
+            )
+            .unwrap();
+        assert_ne!(still.id(), turning.id());
+        let materials = world.resource::<Assets<WowModelMaterial>>();
+        let slot = |h: &Handle<WowModelMaterial>| {
+            super::super::lazy::with_material(materials, h.id(), |m| m.extension.anim_slots.z)
+                .expect("built")
+        };
+        assert_eq!(slot(&still), 0.0, "the still batch reads no rotation row");
+        assert!(slot(&turning) > 0.0, "the turning one does");
     }
 }

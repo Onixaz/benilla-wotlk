@@ -91,6 +91,7 @@ pub(super) fn update_model_particles(
                         ShadeSel::Lit,
                         0,
                         None,
+                        None, // no turning or scaling texture transform
                         None, // the over-life tint owns the colour, never the M2Color loop
                         None,
                         None,
