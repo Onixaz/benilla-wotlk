@@ -113,7 +113,9 @@ fn stats_for(
     let (happiness, damage_percentage) = tables
         .and_then(|t| t.personalities.for_pet(None))
         .map(|p| {
-            let h = p.happiness(fields.unit_power(POWER_HAPPINESS).unwrap_or(0));
+            // The field, never the predicted copy (`0x71f414`).
+            let power = fields.unit_power_read(POWER_HAPPINESS, false);
+            let h = p.happiness(power.unwrap_or(0));
             (Some(h.bucket), h.damage_percentage)
         })
         // No DBC: the binding's gate-failure numbers and a nil bucket.
@@ -332,6 +334,16 @@ mod tests {
         assert_eq!(at(0), (Some(1), 75.0), "an unhappy pet deals 75%");
         assert_eq!(at(500_000), (Some(2), 100.0));
         assert_eq!(at(1_000_000), (Some(3), 125.0));
+    }
+
+    /// `SMSG_POWER_UPDATE`'s predicted copy leaves the bucket on the field (`0x71f414`).
+    #[test]
+    fn happiness_reads_the_field_under_a_prediction() {
+        let Some(t) = tables() else { return };
+        let mut store = boar();
+        assert!(store.0.set_predicted_power(POWER_HAPPINESS, 0));
+        let (_, s) = stats_for(Some(&store.0), Some(&hunter().0), Some(&t), no_family());
+        assert_eq!((s.happiness, s.damage_percentage), (Some(3), 125.0));
     }
 
     /// A warlock's imp has a pet number, so `HasPetUI`'s first return holds, and no stats.
