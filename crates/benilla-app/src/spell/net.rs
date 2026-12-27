@@ -2016,13 +2016,12 @@ fn spell_start(
                 .is_none_or(|d| {
                     crate::ui_cast::raises_events(d, self_guid.0 == Some(caster), false)
                 });
-        // Our sent trajectory cast sets no state and plays no precast at its start: `0x8053cd`
-        // skips a trajectory-marked cast, whose visuals played at the press.
+        // Our sent trajectory cast's visuals played at the press (`0x8053dd`).
         let trajectory = local_trajectory.is_some_and(|l| l.has(e, spell_id));
         // Whether this start sets the state, and with it plays the precast.
         let held = casting.get(e).ok().copied();
+        let mut cleared = false;
         let visuals = match held {
-            _ if trajectory => false,
             // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
             // keeps the state and plays nothing again.
             Some(held) if held.hidden && held.spell_id == spell_id => {
@@ -2030,10 +2029,17 @@ fn spell_start(
                 false
             }
             // Set when none is held (`0x8053cd`), or over another sent cast's, cleared first
-            // (`0x805392`).
-            None | Some(Casting { hidden: true, .. }) => {
+            // (`0x805392`); a trajectory cast sets it only with a shown bar (`0x80544e`).
+            None | Some(Casting { hidden: true, .. }) if !trajectory || shows_bar => {
                 commands.entity(e).insert(fresh);
                 true
+            }
+            None => false,
+            // The clear comes before the trajectory test (`0x805392`, `0x8053dd`).
+            Some(Casting { hidden: true, .. }) => {
+                commands.entity(e).remove::<Casting>();
+                cleared = true;
+                false
             }
             // A timed start with a shown bar replaces another spell's (`0x80544e`).
             Some(held) if shows_bar && held.spell_id != spell_id => {
@@ -2059,7 +2065,7 @@ fn spell_start(
             );
         }
         // The last cast's visuals go first (`0x805392`), in a timed replace too (`0x80545a`, a bug).
-        if let Some(last) = held.filter(|_| visuals) {
+        if let Some(last) = held.filter(|_| visuals || cleared) {
             cast_events.write(CastEvent {
                 entity: e,
                 spell_id: last.spell_id,
@@ -4123,7 +4129,7 @@ mod tests {
             .0
             .insert(VEHICLE, vehicle);
         app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
-        let start = |app: &mut App| {
+        let start = |app: &mut App, cast_ms: u32| {
             app.world_mut()
                 .run_system_once(
                     move |mut commands: Commands,
@@ -4138,7 +4144,7 @@ mod tests {
                             3,
                             THROW,
                             0,
-                            0,
+                            cast_ms,
                             None,
                             0,
                             None,
@@ -4170,7 +4176,7 @@ mod tests {
             .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
             .record(vehicle, THROW, 0.0, 0);
         assert_eq!(
-            start(&mut app),
+            start(&mut app, 0),
             (false, vec![CastEventKind::Start { visuals: false }]),
             "our sent throw"
         );
@@ -4178,9 +4184,32 @@ mod tests {
             .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
             .take(vehicle, THROW);
         assert_eq!(
-            start(&mut app),
+            start(&mut app, 0),
             (true, vec![CastEventKind::Start { visuals: true }]),
             "a start with no local trajectory cast"
+        );
+
+        // Over another sent cast's state it plays nothing and still clears it (`0x805392`, `0x8053dd`).
+        app.world_mut()
+            .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
+            .record(vehicle, THROW, 0.0, 0);
+        app.world_mut().entity_mut(vehicle).insert(Casting {
+            spell_id: 133,
+            cast_count: 0,
+            until: None,
+            listed: true,
+            hidden: true,
+        });
+        let cleared = vec![
+            CastEventKind::Replaced,
+            CastEventKind::Start { visuals: false },
+        ];
+        assert_eq!(start(&mut app, 0), (false, cleared), "over a sent cast");
+        // With a shown bar it sets the state and plays, trajectory or not (`0x80544e`).
+        assert_eq!(
+            start(&mut app, 2500),
+            (true, vec![CastEventKind::Start { visuals: true }]),
+            "a timed throw"
         );
     }
 
