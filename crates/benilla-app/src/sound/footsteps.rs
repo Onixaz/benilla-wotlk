@@ -50,7 +50,7 @@ use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
-use super::creature::CreatureVoices;
+use super::creature::{unit_voice, CreatureVoices};
 use super::kit::{play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -128,7 +128,7 @@ fn footstep_sounds(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: a mount's steps fire on the mount child, whose local Transform is
     // seat-relative.
-    units: Query<(&NetEntity, &GlobalTransform)>,
+    units: Query<(&NetEntity, &GlobalTransform, Option<&ObjectStore>)>,
     // The state gates read the root unit: the reference's `this` is the unit the mount model's
     // events are registered against, the rider.
     parents: Query<&ChildOf>,
@@ -161,7 +161,7 @@ fn footstep_sounds(
         if !is_footstep_sound(&ev.ident) {
             continue;
         }
-        let Ok((net, transform)) = units.get(ev.entity) else {
+        let Ok((net, transform, unit_store)) = units.get(ev.entity) else {
             continue;
         };
         // The state gates on the root unit: hover, stealth, a vehicle's seat, player ghost.
@@ -221,7 +221,7 @@ fn footstep_sounds(
             }
         }
         // The voice row's class; zero or no row is silent, with no default.
-        let class = match net.display_id.and_then(|d| voices.0.for_display(d)) {
+        let class = match unit_voice(&voices, None, net, unit_store) {
             Some(v) if v.footstep_class != 0 => v.footstep_class,
             _ => continue,
         };

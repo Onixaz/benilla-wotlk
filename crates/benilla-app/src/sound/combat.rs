@@ -357,6 +357,11 @@ fn combat_sounds(
         }
     };
 
+    let voice = |unit: Entity, net: &NetEntity, store: Option<&crate::net::ObjectStore>| {
+        let mount = mounted.get(unit).and_then(|m| mounts.get(m.0)).ok();
+        unit_voice(&voices, mount, net, store)
+    };
+
     // `force = 0`, so the class roll applies: class 0 is 70 for a creature and 35 for a player,
     // class 1 (a crit) 100.
     for (attacker, crit) in exertions {
@@ -377,9 +382,7 @@ fn combat_sounds(
                 continue;
             }
         }
-        let vocal = net
-            .display_id
-            .and_then(|d| voices.0.for_display(d))
+        let vocal = voice(attacker, net, store)
             .map(|v| v.exertion[usize::from(crit)])
             .unwrap_or(0);
         let voice_filter = player_voice_filter(&out, net, store);
@@ -399,7 +402,7 @@ fn combat_sounds(
     }
 
     for UnansweredHit { unit, pos } in unanswered.read().copied() {
-        let Ok((tr, _, net, ..)) = units.get(unit) else {
+        let Ok((tr, _, net, _, store, _)) = units.get(unit) else {
             continue;
         };
         if net.kind == EntityKind::Player {
@@ -408,8 +411,6 @@ fn combat_sounds(
                 play(&mut kits, &mut out, kit, at, extras, "strike"); // `0x763655`
             }
         } else if net.kind == EntityKind::Unit {
-            let mount = mounted.get(unit).and_then(|m| mounts.get(m.0)).ok();
-            let voice = unit_voice(&voices, mount, net);
             // No handle and no near test, the pushes at `0x756407`-`0x756411`.
             let extras = PlayExtras {
                 once: true,
@@ -417,7 +418,7 @@ fn combat_sounds(
                 ..default()
             };
             let (kit, at) = (
-                voice.map_or(0, |v| v.exertion[0]),
+                voice(unit, net, store).map_or(0, |v| v.exertion[0]),
                 pos.unwrap_or(tr.translation),
             );
             play(&mut kits, &mut out, kit, at, extras, "hit key"); // `0x756404`
@@ -658,9 +659,8 @@ fn combat_sounds(
                 }
                 // A zero column plays nothing, with no fallback to another class: the reference
                 // tests the id once, as does the player twin.
-                let vocal = net
-                    .display_id
-                    .and_then(|d| voices.0.for_display(d))
+                let vocal = (swing.victim)
+                    .and_then(|v| voice(v, net, store))
                     .map(|v| v.injury[if crushing { 2 } else { usize::from(crit) }])
                     .unwrap_or(0);
                 // Your own wounds take bus 12 (cap 1), everyone else's bus 11 (cap 2).
@@ -1011,7 +1011,7 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         let unit = EntityKind::Unit;
         let player = EntityKind::Player;
-        // The kind, a mount, a running cast; the gnoll's exertion, the wolf's, the strike.
+        // The kind, a mount, a running cast; the gnoll's exertion, the mount's, the strike.
         for (kind, mounted, casts, heard) in [
             (unit, false, true, [true, false, false]),
             (unit, true, false, [false, true, false]),

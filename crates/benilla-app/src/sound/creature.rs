@@ -416,14 +416,22 @@ fn pet_dismiss_sounds(
 /// The fade a rebuild or a death stops the body loop with (`0x746340`, `0x7468da`).
 const BODY_LOOP_FADE_SECS: f32 = 0.5;
 
-/// The voice of a unit's mount, else its own (`0x71a3f0`).
+/// The voice of a unit's mount, else its own, a pet's by its own column (`0x71a3f0`).
 pub(super) fn unit_voice<'a>(
     voices: &'a CreatureVoices,
     mount: Option<&NetEntity>,
     net: &NetEntity,
+    store: Option<&ObjectStore>,
 ) -> Option<&'a benilla_formats::CreatureVoice> {
-    let of = |n: &NetEntity| voices.0.for_display(n.display_id?);
-    mount.and_then(of).or_else(|| of(net))
+    let mounted = mount.and_then(|m| voices.0.for_display(m.display_id?));
+    mounted.or_else(|| {
+        let display = net.display_id?;
+        if store.is_some_and(|s| s.0.unit_pet_number() != 0) {
+            voices.0.for_pet(display)
+        } else {
+            voices.0.for_display(display)
+        }
+    })
 }
 
 /// `UNIT_FIELD_FLAGS_2`'s feign-death bit, which silences the body loop (`0x746815`).
@@ -517,7 +525,7 @@ fn creature_body_loops(
         }
         // The mount-preferred row (`+0xb44 ?: +0xb40`): a mechanostrider's engine.
         let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
-        let kit = unit_voice(&voices, mount, net)
+        let kit = unit_voice(&voices, mount, net, Some(store))
             .map(|v| v.loop_sound)
             // A kit absent from SoundEntries is silent, as `0x4c6a40` returns 5 on it.
             .filter(|&k| kits.catalog().get(k).is_some())
@@ -622,6 +630,7 @@ fn creature_anim_vocals(
     units: Query<(
         &NetEntity,
         &GlobalTransform,
+        Option<&ObjectStore>,
         Has<SelfPlayer>,
         Has<ActiveMover>,
     )>,
@@ -645,10 +654,10 @@ fn creature_anim_vocals(
     let listener = listener.pos;
     let now = time.elapsed();
     for ev in events.read() {
-        let Ok((net, transform, is_self, _)) = units.get(ev.entity) else {
+        let Ok((net, transform, store, is_self, _)) = units.get(ev.entity) else {
             continue;
         };
-        let Some(voice) = net.display_id.and_then(|d| voices.0.for_display(d)) else {
+        let Some(voice) = unit_voice(&voices, None, net, store) else {
             continue;
         };
         // `$FDX`'s gates run before the zero-column bail, and any allowed attempt stamps the
@@ -685,7 +694,7 @@ fn creature_anim_vocals(
         let own = class_vocal
             && units
                 .get(unit)
-                .is_ok_and(|(net, _, is_you, moved)| own_vocal(net.kind, is_you, moved));
+                .is_ok_and(|(net, _, _, is_you, moved)| own_vocal(net.kind, is_you, moved));
         if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
@@ -708,7 +717,13 @@ fn creature_anim_vocals(
 /// [`crate::creature_anim::HardLanding`], which the landing decides ([`crate::creature_anim::lands_hard`]).
 fn fall_landing_vocals(
     mut landings: MessageReader<crate::creature_anim::HardLanding>,
-    units: Query<(&NetEntity, &Transform, Has<SelfPlayer>, Has<ActiveMover>)>,
+    units: Query<(
+        &NetEntity,
+        &Transform,
+        Option<&ObjectStore>,
+        Has<SelfPlayer>,
+        Has<ActiveMover>,
+    )>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -727,12 +742,10 @@ fn fall_landing_vocals(
         if !l.voiced {
             continue;
         }
-        let Ok((net, transform, is_you, moved)) = units.get(l.entity) else {
+        let Ok((net, transform, store, is_you, moved)) = units.get(l.entity) else {
             continue;
         };
-        let kit = net
-            .display_id
-            .and_then(|d| voices.0.for_display(d))
+        let kit = unit_voice(&voices, None, net, store)
             .map(|v| v.injury[0])
             .unwrap_or(0);
         if kit == 0 {
@@ -937,6 +950,7 @@ mod tests {
             pet_attack: 9097,
             pet_order: 9098,
             pet_dismiss: 9096,
+            pet_row: 0,
         };
         assert_eq!(bark_kit(&voice, BARK_AGGRO), 694);
         assert_eq!(bark_kit(&voice, BARK_PET_ORDER), 9098);
@@ -1001,6 +1015,35 @@ mod tests {
         }
         assert_eq!(frames(&mut rig, 3), (1, 0), "it fades");
         assert_eq!(frames(&mut rig, 4), (0, 0));
+    }
+
+    /// A pet takes the voice its own row names for one, its mount's first (`0x71a3f0`).
+    #[test]
+    fn a_pet_takes_its_rows_pet_voice() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let voices = CreatureVoices(voices);
+        let named = |&d: &u32| voices.0.for_display(d).is_some_and(|v| v.pet_row != 0);
+        let display = (1..40_000).find(named).expect("a voice with a pet's");
+        let net = |display| NetEntity {
+            kind: EntityKind::Unit,
+            display_id: Some(display),
+            scale: 1.0,
+        };
+        let store = |pet| {
+            let number = (benilla_protocol::field::FIELD_UNIT_PETNUMBER, pet);
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[number]))
+        };
+        let mount = net(69);
+        for (pet, mount, voice) in [
+            (0, None, voices.0.for_display(display)),
+            (7, None, voices.0.for_pet(display)),
+            (7, Some(&mount), voices.0.for_display(69)),
+        ] {
+            let got = unit_voice(&voices, mount, &net(display), Some(&store(pet)));
+            assert!(std::ptr::eq(got.unwrap(), voice.unwrap()), "pet {pet}");
+        }
     }
 
     /// A unit refused beside a neighbour's loop (`0x746871`) stays silent once that is gone, until a

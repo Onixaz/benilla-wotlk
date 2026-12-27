@@ -2,7 +2,7 @@
 //! per-display voice kits in 12340, whose names are the community's, since a DBC carries none.
 //! `SoundFidget` holds five kits (14-18), so the columns after it sit one later than 5875's; column
 //! 23 (`NPCSoundID`) is empty on every row and unread, and the two fidget-delay floats, birth,
-//! directed-cast, submerge and pet-sound-data columns (31-37) are unread. A display whose own `SoundID` is 0, nearly
+//! directed-cast and submerge columns (31-36) are unread. A display whose own `SoundID` is 0, nearly
 //! every one, resolves through `CreatureModelData.SoundID` (col 13), as the client does.
 
 use std::collections::HashMap;
@@ -51,6 +51,8 @@ pub struct CreatureVoice {
     /// Column 30, `SMSG_PET_DISMISS_SOUND`'s parting line: 5875's handler reads `[row+0x74]` and
     /// plays it at a bare world position, since the pet is gone.
     pub pet_dismiss: u32,
+    /// Column 37, the row a pet of this voice takes instead (`0x71a413`); 0 for none.
+    pub pet_row: u32,
 }
 
 /// The `CreatureDisplayInfo` columns a display rebuild compares.
@@ -73,6 +75,15 @@ impl CreatureVoiceCatalog {
     /// The voice set for a creature display id (`UNIT_FIELD_DISPLAYID`).
     pub fn for_display(&self, display_id: u32) -> Option<&CreatureVoice> {
         self.rows.get(self.display_to_sound.get(&display_id)?)
+    }
+
+    /// [`Self::for_display`] of a pet: the row its voice names for one (`0x71a3f0`).
+    pub fn for_pet(&self, display_id: u32) -> Option<&CreatureVoice> {
+        let voice = self.for_display(display_id)?;
+        if voice.pet_row == 0 {
+            return Some(voice);
+        }
+        self.rows.get(&voice.pet_row)
     }
 
     /// Whether a unit built with display `built` rebuilds for `new` (`0x72a480`): the extra row
@@ -151,6 +162,7 @@ pub fn load_creature_voice_catalog(chain: &mut Chain) -> Result<CreatureVoiceCat
                 pet_attack: g(28),
                 pet_order: g(29),
                 pet_dismiss: g(30),
+                pet_row: g(37),
             },
         );
     }
@@ -256,6 +268,25 @@ mod tests {
             .expect("human male resolves via the model");
         assert_eq!(human.footstep_class, 7);
     }
+    /// A voice that names another for a pet gives it that row; every other pet keeps its own.
+    #[test]
+    fn a_pets_voice_is_the_one_its_row_names() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_voice_catalog(&mut chain).expect("load creature voices");
+        let mut named = 0;
+        for (&display, sound) in &cat.display_to_sound {
+            let (Some(own), Some(pet)) = (cat.for_display(display), cat.for_pet(display)) else {
+                assert!(!cat.rows.contains_key(sound), "display {display}");
+                continue;
+            };
+            let other = own.pet_row != 0;
+            named += usize::from(other);
+            assert_eq!(!std::ptr::eq(own, pet), other, "display {display}");
+        }
+        assert!(named > 0);
+    }
+
     /// Only the demon voices (and one test row) carry columns 28-30, and their kits are named
     /// `_KILL`, `_ORDER` and `_DISMISS` in column order; a hunter pet's are 0, so it is silent,
     /// as in the reference.
