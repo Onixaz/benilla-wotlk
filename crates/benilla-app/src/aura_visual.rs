@@ -484,9 +484,10 @@ pub(crate) fn node_for(proc: benilla_formats::CharProc) -> Option<AuraNode> {
             proc.params[0],
             (proc.params[2] * 1000.0).trunc() / 1000.0,
         )),
-        // A float holding an integral `0x00RRGGBB`, rounded: the ghost's 9222653.0 is `0x8CB9FD`.
+        // A float holding an integral `0x00RRGGBB`, truncated (`0x7266ec`-`0x7266fe`): the ghost's
+        // 9222653.0 is `0x8CB9FD`.
         ty::TINT => {
-            let packed = proc.params[0].round().clamp(0.0, 0xff_ffff as f32) as u32;
+            let packed = proc.params[0].clamp(0.0, 0xff_ffff as f32) as u32;
             Some(AuraNode::Tint([
                 (packed >> 16) as u8,
                 (packed >> 8) as u8,
@@ -625,21 +626,22 @@ fn reap(n: &mut AuraNodes, spell_id: u32, now: f32) {
     n.retarget(now);
 }
 
-/// Install one play's nodes at the head of each list. Alpha replaces the spell's own, as its case
-/// releases by spell first (`0x7265c0`); each tint node releases the spell's tint before it links,
-/// in the tint case alone (`0x7266b4`), so a kit without one keeps it; an anim-rate effect
-/// replaces only one of its own spell and kit, so a replayed aura does not stack.
+/// Install one play's nodes at the head of each list. Each alpha and each tint node releases the
+/// spell's own before it links, in its own case alone (`0x7267b7`, `0x7266b4`), so a kit without
+/// one keeps it; an anim-rate effect replaces only one of its own spell and kit, so a replayed aura
+/// does not stack.
 fn install(n: &mut AuraNodes, spell_id: u32, kit_id: u32, procs: &[AuraNode], now: f32) {
-    n.alpha.retain(|(s, ..)| *s != spell_id);
     n.rate
         .retain(|r| (r.spell_id, r.kit_id) != (spell_id, kit_id));
     for node in procs {
         match *node {
-            // A proc-14 alpha outside 0..=1 releases the spell's alpha and installs none (`0x7265c0`).
-            AuraNode::Alpha(f, secs) if (0.0..=1.0).contains(&f) => {
-                n.alpha.insert(0, (spell_id, f, secs))
+            AuraNode::Alpha(f, secs) => {
+                n.alpha.retain(|(s, ..)| *s != spell_id);
+                // One outside 0..=1 installs none (`0x7267bc`-`0x7267d4`).
+                if (0.0..=1.0).contains(&f) {
+                    n.alpha.insert(0, (spell_id, f, secs));
+                }
             }
-            AuraNode::Alpha(..) => {}
             AuraNode::Tint(rgb) => {
                 n.tint.retain(|(s, _)| *s != spell_id);
                 n.tint.insert(0, (spell_id, rgb));
@@ -675,7 +677,9 @@ fn install_kit(
     if released && n.alpha.iter().any(|&(s, ..)| s == spell_id) {
         n.body_only = n.body_only_spells.contains(&spell_id);
     }
-    n.body_only_spells.retain(|&s| s != spell_id);
+    if released {
+        n.body_only_spells.retain(|&s| s != spell_id);
+    }
     if installed {
         n.body_only = body_only;
         if body_only {

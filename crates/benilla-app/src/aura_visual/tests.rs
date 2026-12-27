@@ -2207,6 +2207,36 @@ fn a_kit_without_a_tint_keeps_the_spells_tint() {
     );
 }
 
+/// Only the alpha case releases the spell's alpha, and with it the kit's body-only bit
+/// (`0x7267b7`): a kit of the same spell without an alpha keeps both.
+#[test]
+fn a_kit_without_an_alpha_keeps_the_spells_alpha() {
+    let mut n = AuraNodes::new(1.0);
+    install_kit(&mut n, GHOST, 1, &[AuraNode::Alpha(0.3, 0.0)], true, 0.0);
+    install_kit(&mut n, GHOST, 2, &[AuraNode::Tint(BLUE)], false, 1.0);
+    assert_eq!(n.alpha, vec![(GHOST, 0.3, 0.0)], "the tint kit keeps it");
+    assert_eq!(n.head_tint(), Some(BLUE));
+    assert!(n.body_only, "nothing was released, so the latch stands");
+    install_kit(&mut n, STEALTH, 3, &[AuraNode::Alpha(0.5, 0.0)], false, 2.0);
+    reap(&mut n, GHOST, 3.0);
+    assert!(n.body_only, "the kept node still latches its own bit");
+    install_kit(&mut n, STEALTH, 3, &[AuraNode::Alpha(1.5, 0.0)], false, 4.0);
+    assert!(
+        n.alpha.is_empty(),
+        "one out of range releases and installs none"
+    );
+}
+
+/// The tint's float is truncated, not rounded (`0x7266ec`-`0x7266fe`).
+#[test]
+fn a_tints_colour_is_truncated() {
+    let proc = CharProc {
+        ty: 1,
+        params: [255.75, 0.0, 0.0, 0.0],
+    };
+    assert_eq!(node_for(proc), Some(AuraNode::Tint([0, 0, 255])));
+}
+
 /// Each tint node releases the spell's tint right before it links (`0x7266b4`, per proc), so of two
 /// tints in one kit only the second stays; another spell's tint is untouched.
 #[test]
