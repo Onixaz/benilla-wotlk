@@ -14,8 +14,9 @@ use crate::ui_script::VmMemo;
 pub(crate) struct WorldFrameSeat(VmMemo<Option<Rect>>);
 
 /// The world's rect at this frame's window, read where the reference reads the frame's own copy of
-/// it: at the hit test's head (`0x4f9e6f`), and behind the layer update ahead of the lens
-/// (`0x4fa800`), which the render's viewport and the overlays share (`0x4f905a`, `0x4f6e22`).
+/// it: at the hit test's head (`0x4f9e6f`), and behind the layer update ahead of the camera's trace
+/// (`0x605c34`) and of the lens (`0x4fa800`), which the render's viewport and the overlays share
+/// (`0x4f905a`, `0x4f6e22`).
 ///
 /// A world frame never laid out has the constructor's empty rect (`0x4facd7`-`0x4fad07`) and draws
 /// no world. The reference has no world view without its world frame; ours, with no VM (the

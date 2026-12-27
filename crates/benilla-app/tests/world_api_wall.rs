@@ -314,7 +314,7 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("terrain_stream::point_light", "CLOSE/absorb"),
     ("terrain_stream::spawn_model_entities", "CLOSE/move-engine"),
     ("view::CAM_FOVY", "CLOSE/absorb"),
-    ("view::NEARCLIP_DEFAULT", "CLOSE/absorb"),
+    ("view::NEAR_CLIP", "CLOSE/absorb"),
     ("wmo_portal::UnitWmoRoom", "CLOSE/absorb"),
     ("wmo_portal::WmoPortalInstance", "CLOSE/absorb"),
     ("wmo_portal::WmoPvsSet", "CLOSE/absorb"),

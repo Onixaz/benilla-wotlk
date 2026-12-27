@@ -148,7 +148,6 @@ pub(super) struct DynamicsInput {
     /// `cameraSmoothTrackingStyle`, read only by the pivot release's third conjunct.
     pub(super) tracking_style: super::camera::FollowStyle,
     pub(super) subject: SubjectState,
-    pub(super) nearclip: f32,
     /// The surface (Bevy Y) of the liquid the followed unit is in, and the unit's height, asked at the
     /// seat ([`super::view_subject::FollowedUnit::water`]).
     pub(super) water: Option<(f32, f32)>,

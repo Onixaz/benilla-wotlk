@@ -17,7 +17,6 @@ fn step_app() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin));
     app.init_asset::<Image>()
-        .init_resource::<ViewDistance>()
         .init_resource::<bevy::render::texture::ManualTextureViews>()
         .add_message::<WindowResized>()
         .add_message::<WindowCreated>()
@@ -154,7 +153,7 @@ fn the_window_cameras_steps_match_the_camera_and_frustum_passes() {
     app.update();
     let mut last = assert_set(&mut app, cam, "at rest");
     type Change = fn(&mut App, Entity);
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 8] = [
         ("a resize through the event", |app, _| {
             window(app).resolution.set(1200.0, 700.0);
             let world = app.world_mut();
@@ -180,9 +179,6 @@ fn the_window_cameras_steps_match_the_camera_and_frustum_passes() {
             {
                 p.fov = 0.4;
             }
-        }),
-        ("a near plane", |app, _| {
-            app.world_mut().resource_mut::<ViewDistance>().nearclip = 0.3;
         }),
         ("a viewport past the target", |app, cam| {
             app.world_mut().get_mut::<Camera>(cam).unwrap().viewport = Some(Viewport {
@@ -295,7 +291,6 @@ fn a_reader_after_the_pose_set_sees_this_frames_camera() {
         .add_systems(Update, snap_the_camera.in_set(WorldStage::Input))
         .add_systems(Update, read_the_camera.after(CameraPoseSet));
     world_camera(&mut app);
-    app.world_mut().resource_mut::<ViewDistance>().nearclip = 0.25;
     app.world_mut().resource_mut::<WorldViewRect>().0 = Some(WorldRect::whole(&RenderTargetInfo {
         physical_size: UVec2::new(800, 200),
         scale_factor: 1.0,
@@ -305,12 +300,12 @@ fn a_reader_after_the_pose_set_sees_this_frames_camera() {
     assert_eq!(seen.0, Vec3::new(500.0, 0.0, 0.0), "the snapped pose");
     assert_eq!(
         seen.1,
-        Mat4::perspective_infinite_reverse_rh(0.5, 4.0, 0.25),
+        Mat4::perspective_infinite_reverse_rh(0.5, 4.0, NEAR_CLIP),
         "the lens at the world's size"
     );
 }
 
-/// The near plane follows the `nearclip` CVar, and a camera at rest has nothing marked changed.
+/// The near plane is stamped on the lens, and a camera at rest has nothing marked changed.
 #[test]
 fn a_camera_at_rest_is_not_marked_changed() {
     #[derive(Resource, Default)]
@@ -332,13 +327,12 @@ fn a_camera_at_rest_is_not_marked_changed() {
     let mut app = step_app();
     app.init_resource::<Marked>().add_systems(Last, mark);
     let cam = world_camera(&mut app);
-    app.world_mut().resource_mut::<ViewDistance>().nearclip = 0.3;
     app.update();
     let near = match app.world().get::<Projection>(cam).unwrap() {
         Projection::Perspective(p) => p.near,
         _ => unreachable!("spawned perspective"),
     };
-    assert_eq!(near, 0.3, "the stamp is the reference's, every frame");
+    assert_eq!(near, 0.2, "the stamp is the reference's");
     app.update();
     assert_eq!(app.world().resource::<Marked>().0, [0; 4], "at rest");
     window(&mut app).resolution.set(1000.0, 500.0);

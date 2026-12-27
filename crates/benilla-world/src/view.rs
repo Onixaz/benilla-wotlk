@@ -1,8 +1,8 @@
 //! The view: the camera the scene renders through ([`WorldCamera`]), its optic ([`CAM_FOVY`]),
-//! and how far the detailed world draws ([`ViewDistance`], the reference's `nearclip` and
-//! `farclip` pair). `farclip` bounds the per-pixel wall, the CPU cull ([`within_farclip`]) and
-//! the terrain residency window (`terrain_stream::window`), which derives its reach from it as the
-//! reference does.
+//! its near plane ([`NEAR_CLIP`]), and how far the detailed world draws ([`ViewDistance`], the
+//! reference's `farclip`). `farclip` bounds the per-pixel wall, the CPU cull ([`within_farclip`])
+//! and the terrain residency window (`terrain_stream::window`), which derives its reach from it as
+//! the reference does.
 
 use bevy::prelude::*;
 
@@ -62,18 +62,13 @@ impl Viewer {
 
 /// View distance in yards. `farclip` is the one view distance: the detailed world's far wall and
 /// the reach of terrain residency, the `farclip` CVar ([`ViewDistance::setting`]) as the current
-/// map admits it ([`validate_farclip`]). `nearclip` shares the resource because the reference
-/// stamps both onto the camera every frame, the `nearclip` record's float to `[cam+0x38]` and the
-/// `farclip` one's to `[cam+0x3c]`.
+/// map admits it ([`validate_farclip`]).
 #[derive(Resource, Clone, Copy)]
 pub struct ViewDistance {
     /// The far wall in use, [`Self::setting`] validated for the current map.
     pub farclip: f32,
     /// The `farclip` CVar as written.
     pub setting: f32,
-    /// The camera near plane in yards, the `nearclip` CVar, stamped on the world camera each
-    /// frame ([`crate::camera_step::set_world_camera`]).
-    pub nearclip: f32,
     /// The horizon's reach as a multiple of [`Self::farclip`], the `horizonFarclipScale` CVar
     /// ([`Self::set_horizon_scale`]).
     pub horizon_scale: f32,
@@ -106,13 +101,6 @@ pub fn validate_farclip(setting: f32, map_id: u32) -> f32 {
         setting.min(cap)
     }
 }
-
-/// The settable range of [`ViewDistance::nearclip`]: the bounds in the reference's `nearclip`
-/// change callback, 0.01 and 0.33.
-///
-/// Deviation: the reference refuses a value outside them, echoing "NearClip must be in range 0.01 -
-/// 0.33"; ours clamps, as every CVar consumer here clamps at its own edge.
-pub const NEARCLIP_RANGE: std::ops::RangeInclusive<f32> = 0.01..=0.33;
 
 /// The world camera's multisampling, the `gxMultisample` CVar: a sample count in [`MSAA_RANGE`], 1
 /// meaning none, as both reference backends read it. Its default, 1, is the reference's:
@@ -281,11 +269,6 @@ impl ViewDistance {
         self.farclip = validate_farclip(setting, map_id);
     }
 
-    /// Set the near plane from a `nearclip` write, clamped to [`NEARCLIP_RANGE`].
-    pub fn set_nearclip(&mut self, v: f32) {
-        self.nearclip = v.clamp(*NEARCLIP_RANGE.start(), *NEARCLIP_RANGE.end());
-    }
-
     /// Take a `horizonFarclipScale` write, clamped to [`HORIZON_SCALE_RANGE`] (`0x78d7c0`). A NaN,
     /// which the reference's string parse never yields and ours does, takes the floor.
     pub fn set_horizon_scale(&mut self, v: f32) {
@@ -324,7 +307,6 @@ impl Default for ViewDistance {
         Self {
             farclip: validate_farclip(setting, 0),
             setting,
-            nearclip: NEARCLIP_DEFAULT,
             horizon_scale: HORIZON_SCALE_DEFAULT,
         }
     }
@@ -378,12 +360,12 @@ pub fn msaa_from_env() -> bevy::render::view::Msaa {
     }
 }
 
-/// The `nearclip` CVar's registered default, 0.2 (`0xa3f6dc`); the camera ctor's 1/9 is overwritten
-/// from the record in the first frame, before it renders. The small near keeps the
-/// waterline-crossing band inches tall (`liquid::detect_submersion`), and the self-avatar fade
-/// completes over it ([`crate::model_fade::self_model_fade_alpha`]), as in the reference, where both
-/// are `[cam+0x38]`.
-pub const NEARCLIP_DEFAULT: f32 = 0.2;
+/// The world camera's near plane in yards. The reference stores this constant wherever it sets one
+/// (`0x77f490`, `0x78083c`, `0x781452`), whatever `nearclip` holds, and stamps it on the camera each
+/// update (`0x607b1f`). The small near keeps the waterline-crossing band inches tall
+/// (`liquid::detect_submersion`), and the self-avatar fade completes over it
+/// ([`crate::model_fade::self_model_fade_alpha`]), as in the reference, where both are `[cam+0x38]`.
+pub const NEAR_CLIP: f32 = 0.2;
 
 /// The vertical field of view in radians, shared by the projection and every consumer of the near
 /// rectangle: 54° at any aspect, the reference's. Its world projection (`0x607cb0`) takes the game

@@ -648,10 +648,10 @@ pub fn floor_self_fade(alpha: f32) -> f32 {
 }
 
 /// The player's own body alpha by camera distance: `(1 − cos(π·D/window)) / 2` for
-/// `D = dist − nearclip`, 0 at or below [`SELF_FADE_HIDE`]. Pass the live `nearclip`
-/// ([`crate::view::ViewDistance::nearclip`]): the fade is measured from the near plane.
-pub fn self_model_fade_alpha(dist: f32, nearclip: f32, window: f32) -> f32 {
-    let d = dist - nearclip;
+/// `D = dist − near`, 0 at or below [`SELF_FADE_HIDE`]: the fade is measured from the near plane
+/// ([`crate::view::NEAR_CLIP`]).
+pub fn self_model_fade_alpha(dist: f32, near: f32, window: f32) -> f32 {
+    let d = dist - near;
     if d <= SELF_FADE_HIDE {
         return 0.0;
     }
