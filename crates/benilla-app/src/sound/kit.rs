@@ -831,10 +831,8 @@ pub(super) fn play_kit_ext(
     }
 
     // Refused beside a copy not stopped (`0x4c6c63`); a faded one's end frees no other (`0x4c6325`).
-    if flags & sound_kit_flags::NO_DUPLICATES != 0 {
-        if copy_blocks(out, id, take.map(|t| t.id)) {
-            return Ok(false);
-        }
+    if flags & sound_kit_flags::NO_DUPLICATES != 0 && copy_blocks(out, id, take.map(|t| t.id)) {
+        return Ok(false);
     }
 
     let looping = loops(force_loop, once, flags);

@@ -612,6 +612,15 @@ fn creature_body_loops(
     }
 }
 
+/// What a unit's vocal reads of it: its voice, its place `T` and whose it is ([`own_vocal`]).
+type VocalUnit<T> = (
+    &'static NetEntity,
+    &'static T,
+    Option<&'static ObjectStore>,
+    Has<SelfPlayer>,
+    Has<ActiveMover>,
+);
+
 /// Routes the CreatureSoundData anim tags. A mounted unit's tags fire on the mount child, which
 /// carries the mount's display, so they resolve the mount's voice.
 ///
@@ -627,13 +636,7 @@ fn creature_body_loops(
 fn creature_anim_vocals(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: the mount child's local Transform is seat-relative.
-    units: Query<(
-        &NetEntity,
-        &GlobalTransform,
-        Option<&ObjectStore>,
-        Has<SelfPlayer>,
-        Has<ActiveMover>,
-    )>,
+    units: Query<VocalUnit<GlobalTransform>>,
     mounts: Query<&MountBody>,
     // The class-5 window: one timestamp for the whole world, as in the reference.
     mut stand_window: Local<Option<std::time::Duration>>,
@@ -717,13 +720,7 @@ fn creature_anim_vocals(
 /// [`crate::creature_anim::HardLanding`], which the landing decides ([`crate::creature_anim::lands_hard`]).
 fn fall_landing_vocals(
     mut landings: MessageReader<crate::creature_anim::HardLanding>,
-    units: Query<(
-        &NetEntity,
-        &Transform,
-        Option<&ObjectStore>,
-        Has<SelfPlayer>,
-        Has<ActiveMover>,
-    )>,
+    units: Query<VocalUnit<Transform>>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
