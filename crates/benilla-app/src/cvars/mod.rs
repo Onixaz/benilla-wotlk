@@ -476,60 +476,16 @@ impl Cvars {
         self.file = file;
     }
 
-    /// The detected card's row in the table, before the file is read: what the first-run pass and
-    /// the Effects page's Defaults write (`0x78e1a0`), and the defaults `gxMultisample` and
-    /// `gxFixLag` are registered at (`0x76a630`). `gxFixLag` keeps benilla's own default.
-    fn take_video_hardware(&mut self, card: &benilla_formats::VideoHardware) {
-        let flag = |on: bool| if on { "1" } else { "0" }.to_string();
-        for (name, value) in [
-            ("farclip", card.farclip().map(|v| v.to_string())),
-            (
-                "groundEffectDensity",
-                card.doodad_density().map(|v| v.to_string()),
-            ),
-            ("specular", Some(flag(card.specular))),
-            ("shadowLevel", Some(card.terrain_shadow_lod.to_string())),
-            ("baseMip", Some(card.base_mip.to_string())),
-        ] {
-            let (Some(i), Some(value)) = (self.slot(name), value) else {
-                continue;
-            };
-            let row = &mut self.rows[i];
-            row.first_run |= value != row.archive_default;
-            row.default = value;
-        }
-        if let Some(i) = self.slot("gxFixLag") {
-            self.rows[i].archive_default = card.fix_lag.to_string();
-        }
-        if let Some(i) = self.slot("gxMultisample") {
-            let owned = self.is_session_owned("gxMultisample");
-            let row = &mut self.rows[i];
-            // The callback takes 0 for 1 (`0x769610`).
-            let value = card.multisample.max(1).to_string();
-            row.default.clone_from(&value);
-            row.archive_default.clone_from(&value);
-            if !owned && row.value != value {
-                let old = std::mem::replace(&mut row.value, value.clone());
-                self.events.push(CvarChanged {
-                    name: row.name.clone(),
-                    old,
-                    new: value,
-                    from_vm: false,
-                });
-            }
-        }
-    }
-
     /// The first-run pass, once the file and the `RunOnce*.wtf` files are in. While `hwDetect` is
-    /// set (`0x76abdf`), or on `reload`, the player's Yes to a changed card's defaults, the device's
-    /// init clears it and the client's and the world parameters' defaults callbacks run
-    /// (`0x4048cc`, `0x78e90a`), each row at the value the device defaults write; while the loaded
-    /// `videoOptionsVersion` is below 2 the two shader rows are written again (`0x78e939`). The
-    /// device's init then stages version 3 (`0x76b265`), saved at exit. A session-owned row keeps
-    /// the env's value.
-    fn first_run_defaults(&mut self, reload: bool) {
+    /// set (`0x76abdf`), the device's init clears it and the client's and the world parameters'
+    /// defaults callbacks run (`0x4048cc`, `0x78e90a`), each row at the value the device defaults
+    /// write; while the loaded `videoOptionsVersion` is below 2 the two shader rows are written
+    /// again (`0x78e939`). The device's init then stages version 3 (`0x76b265`), saved at exit.
+    /// benilla's hardware is one fixed row, so the reference's changed-hardware arm never fires.
+    /// A session-owned row keeps the env's value.
+    fn first_run_defaults(&mut self) {
         let mut rows: Vec<&str> = Vec::new();
-        if reload || self.flag("hwDetect").unwrap_or(true) {
+        if self.flag("hwDetect").unwrap_or(true) {
             self.set("hwDetect", "0");
             rows.extend(FIRST_RUN_ROWS);
             rows.extend(benilla_ui::script::VIDEO_EFFECTS_DEFAULT_CVARS);
@@ -826,7 +782,6 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
 fn load_config(world: &mut World) {
     let session = session_values(world);
     let stored = stored_config();
-    let hardware = crate::video_hardware::detect(world);
     // A test app leaves the install's realmlist out without blanking `$WOW_DATA` for the tests beside it.
     #[cfg(test)]
     let install = !world.contains_resource::<tests::NoInstallRealmlist>();
@@ -841,9 +796,6 @@ fn load_config(world: &mut World) {
         // `gxApi` is the render backend, a fact about the machine that `fire_cvar_changes` sets live, so
         // it is never persisted.
         cvars.own_for_session("gxApi", None);
-        if let Some(hardware) = &hardware {
-            cvars.take_video_hardware(&hardware.card);
-        }
         match stored {
             StoredConfig::Absent => {} // no file, hermetic capture, or no install
             StoredConfig::Bad(msg) => {
@@ -881,7 +833,7 @@ fn load_config(world: &mut World) {
                 cvars.touch();
             }
         }
-        cvars.first_run_defaults(hardware.is_some_and(|h| h.reload_defaults));
+        cvars.first_run_defaults();
         cvars.take_events()
     };
     for event in events {
@@ -2498,7 +2450,7 @@ mod tests {
         let boot = |file: Vec<(String, String)>| {
             let mut cvars = Cvars::default();
             cvars.load_file(file);
-            cvars.first_run_defaults(false);
+            cvars.first_run_defaults();
             cvars
         };
         let mut first = boot(Vec::new());
@@ -2551,110 +2503,12 @@ mod tests {
         assert_eq!(old.get("projectedTextures"), Some("1"));
     }
 
-    /// The first-run pass and the Effects page's Defaults write the detected card's row
-    /// (`0x78e1a0`), its `gxMultisample` is a registered default, and the file wins over both. A
-    /// changed card's reload reruns the pass over the file.
-    #[test]
-    fn a_detected_card_sets_the_defaults_the_file_overrides() {
-        // `VideoHardware.dbc` ships no row like this one; every column is off the fallback's.
-        let card = benilla_formats::VideoHardware::for_tests(1, 2, false, 0, 1, 4);
-        let boot = |file: &[(&str, &str)], reload| {
-            let mut cvars = Cvars::default();
-            cvars.take_video_hardware(&card);
-            cvars.load_file(
-                file.iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect(),
-            );
-            cvars.first_run_defaults(reload);
-            cvars
-        };
-        let detected = [
-            ("farclip", "350"),
-            ("groundEffectDensity", "16"),
-            ("specular", "0"),
-            ("shadowLevel", "0"),
-            ("baseMip", "1"),
-            ("gxMultisample", "4"),
-        ];
-        let first = boot(&[], false);
-        for (name, value) in detected {
-            assert_eq!(first.get(name), Some(value), "{name}");
-        }
-        assert!(!composed(&first).contains_key("gxMultisample"));
-        assert_eq!(
-            composed(&first).get("baseMip").map(String::as_str),
-            Some("1")
-        );
-
-        let s = UiScript::new().unwrap();
-        s.seed_cvars(first.vm_seed());
-        for (name, registered) in [
-            ("shadowLevel", "1"),
-            ("baseMip", "0"),
-            ("gxMultisample", "4"),
-        ] {
-            let default: String = s.eval(&format!("return GetCVarDefault({name:?})")).unwrap();
-            assert_eq!(default, registered, "{name}");
-        }
-        s.run(r#"SetCVar("baseMip", "0") RestoreVideoEffectsDefaults()"#)
-            .unwrap();
-        assert_eq!(s.cvar("baseMip").as_deref(), Some("1"));
-
-        let file = [
-            ("hwDetect", "0"),
-            ("farclip", "600"),
-            ("gxMultisample", "2"),
-        ];
-        let later = boot(&file, false);
-        assert_eq!(later.get("farclip"), Some("600"));
-        assert_eq!(later.get("gxMultisample"), Some("2"));
-        assert_eq!(later.get("specular"), Some("0"), "off the file, registered");
-        let reloaded = boot(&file, true);
-        assert_eq!(reloaded.get("farclip"), Some("350"));
-        assert_eq!(
-            reloaded.get("gxMultisample"),
-            Some("2"),
-            "no pass writes it"
-        );
-    }
-
-    /// The table's constants are the fallback card's, so a run with no card detected boots as a
-    /// modern one does.
-    #[test]
-    fn the_shipped_fallback_card_is_the_table() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let rows = benilla_formats::load_video_hardware(&mut chain).expect("VideoHardware.dbc");
-        let card = benilla_formats::match_video_hardware(&rows, 0, 0).expect("the fallback row");
-        let (table, mut cvars) = (Cvars::default(), Cvars::default());
-        cvars.take_video_hardware(card);
-        for (ours, detected) in table.rows().zip(cvars.rows()) {
-            assert_eq!(
-                (
-                    &ours.default,
-                    &ours.archive_default,
-                    &ours.value,
-                    ours.first_run
-                ),
-                (
-                    &detected.default,
-                    &detected.archive_default,
-                    &detected.value,
-                    detected.first_run
-                ),
-                "{}",
-                ours.name
-            );
-        }
-    }
-
     /// A row the first-run pass moves answers `GetCVarDefault` with its registered string
     /// (`0x51019b`), and the Effects page's Defaults writes the hardware row's value (`0x78e1a0`).
     #[test]
     fn a_first_run_row_answers_the_registered_default_and_restores_the_detected_one() {
         let mut cvars = Cvars::default();
-        cvars.first_run_defaults(false);
+        cvars.first_run_defaults();
         let s = UiScript::new().unwrap();
         s.seed_cvars(cvars.vm_seed());
         for (name, registered, detected) in [

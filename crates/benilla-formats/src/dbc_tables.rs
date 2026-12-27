@@ -252,7 +252,6 @@ tables! {
         "TransportRotation" => elevators::transport_rotation_schema(),
         "UnitBlood" => unit_blood::unit_blood_schema(),
         "UnitBloodLevels" => unit_blood::unit_blood_levels_schema(),
-        "VideoHardware" => video_hardware::schema(),
         "VocalUISounds" => vocal_ui_sounds::schema(),
         "WeaponImpactSounds" => weapon_impact::schema(),
         "WeaponSwingSounds2" => weapon_swing::schema(),

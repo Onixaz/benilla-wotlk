@@ -18,8 +18,6 @@ pub mod startup_string {
     /// The graphics device could not start: the text for every interface but Direct3D 9, which has
     /// row 2.
     pub const NO_ACCELERATION: u32 = 3;
-    /// The graphics card changed since the last run; asks whether to reload the defaults.
-    pub const HARDWARE_CHANGED: u32 = 5;
     /// No display device to start on.
     pub const NO_DISPLAY_DEVICE: u32 = 11;
 }
@@ -48,7 +46,6 @@ mod tests {
         for id in [
             startup_string::TITLE,
             startup_string::NO_ACCELERATION,
-            startup_string::HARDWARE_CHANGED,
             startup_string::NO_DISPLAY_DEVICE,
         ] {
             assert!(

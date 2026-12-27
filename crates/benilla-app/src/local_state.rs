@@ -111,12 +111,6 @@ pub(crate) fn config_path() -> Option<PathBuf> {
     client_root().map(|r| r.join("WTF").join("Config.wtf"))
 }
 
-/// The last run's `VideoHardware.dbc` row ([`crate::video_hardware`]), which the reference keeps in
-/// the registry (`0x76b620`) and so has no file for.
-pub(crate) fn video_hardware_path() -> Option<PathBuf> {
-    home().map(|h| h.join("video-hardware.txt"))
-}
-
 /// `WTF\RunOnce*.wtf`, names sorted case-blind (`0x406740`): run once after `Config.wtf` at
 /// startup, deleted at exit.
 pub(crate) fn run_once_files() -> Vec<PathBuf> {

@@ -2820,6 +2820,11 @@ mod tests {
             ..Default::default()
         };
 
+        // As in [`load_bare`]: this VM has no FrameXML for the chain's startup addon.
+        let _hidden = super::super::reference_ui::fixture::lay(&[(
+            "Interface/AddOns/Blizzard_TokenUI/Blizzard_TokenUI.toc",
+            None,
+        )]);
         let mut s = UiScript::new().unwrap();
         let mut walk = AddonWalk::plan(None, &[], true, Some(&reply));
         walk.register(&mut s);

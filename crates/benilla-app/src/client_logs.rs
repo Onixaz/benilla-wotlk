@@ -280,25 +280,6 @@ pub(crate) fn log_gx_init(
     }
 }
 
-/// The detected hardware's lines in `Logs\gx.log` (`0x76ba30`): the CPU over 1500 MHz, the
-/// `VideoHardware.dbc` row, and the sound and memory indexes the reference always writes 0.
-pub(crate) fn log_video_hardware(card: u32) {
-    let Some(dir) = session_logs_dir() else {
-        return;
-    };
-    let mut log = GX_LOG
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for line in [
-        "\tcpuIdx: 1".to_owned(),
-        format!("\tvideoID: {card}"),
-        "\tsoundIdx: 0".to_owned(),
-        "\tmemIdx: 0".to_owned(),
-    ] {
-        log.write_line(&dir, &line);
-    }
-}
-
 /// Write `Logs\SESound.log` on sound init and delete any legacy `Logs\Sound.log` (`0x87c710`,
 /// `0x87c7a4`).
 pub(crate) fn log_sound_init(detail: &str) {

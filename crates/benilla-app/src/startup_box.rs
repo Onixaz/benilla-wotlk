@@ -5,7 +5,7 @@
 use benilla_formats::startup_string;
 
 /// Whether anyone is there to answer a box.
-pub(crate) fn attended() -> bool {
+fn attended() -> bool {
     !cfg!(test) && !crate::run_mode::unattended() && !benilla_world::bgwin::background_run()
 }
 
@@ -53,48 +53,28 @@ const NO_ADAPTER: &str = "Unable to find a GPU";
 const NO_SURFACE: &str = "Failed to create wgpu surface";
 const NO_DEVICE: &str = "RequestDeviceError";
 
-/// Row 5, asked with Yes and No (`0x76b620`): whether to put a changed card's settings back to its
-/// defaults. No where nothing can ask.
-pub(crate) fn ask_reload_defaults() -> bool {
-    let (title, message) = texts(
-        startup_string::HARDWARE_CHANGED,
-        "Hardware changed.  Reload default settings?",
-    );
-    native::ask(&title, &message)
-}
-
 #[cfg(windows)]
 mod native {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
-        MB_YESNO,
+        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
     };
 
-    pub(super) fn error(title: &str, message: &str) {
-        show(title, message, MB_OK | MB_ICONERROR);
-    }
-
-    pub(super) fn ask(title: &str, message: &str) -> bool {
-        show(title, message, MB_YESNO | MB_ICONQUESTION) == IDYES
-    }
-
     /// On a thread of its own, so the box's message loop never re-enters the window's.
-    fn show(title: &str, message: &str, style: u32) -> i32 {
+    pub(super) fn error(title: &str, message: &str) {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (title, message) = (wide(title), wide(message));
-        std::thread::spawn(move || {
+        let shown = std::thread::spawn(move || {
             // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
             unsafe {
                 MessageBoxW(
                     std::ptr::null_mut(),
                     message.as_ptr(),
                     title.as_ptr(),
-                    style | MB_TOPMOST | MB_SETFOREGROUND,
-                )
+                    MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND,
+                );
             }
-        })
-        .join()
-        .unwrap_or(0)
+        });
+        let _ = shown.join();
     }
 }
 
@@ -103,30 +83,12 @@ mod native {
     use std::process::Command;
 
     /// The strings go in as arguments, never into the script's text.
-    fn run(script: &str, title: &str, message: &str) -> bool {
-        Command::new("osascript")
-            .args(["-e", script, title, message])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    }
-
     pub(super) fn error(title: &str, message: &str) {
-        run(
-            "on run argv\ndisplay dialog (item 2 of argv) with title (item 1 of argv) \
-             buttons {\"OK\"} default button 1 with icon stop\nend run",
-            title,
-            message,
-        );
-    }
-
-    /// The No button is the cancel button, which ends the script with an error status.
-    pub(super) fn ask(title: &str, message: &str) -> bool {
-        run(
-            "on run argv\ndisplay dialog (item 2 of argv) with title (item 1 of argv) \
-             buttons {\"No\", \"Yes\"} default button 2 cancel button 1 with icon caution\nend run",
-            title,
-            message,
-        )
+        let script = "on run argv\ndisplay dialog (item 2 of argv) with title (item 1 of argv) \
+                      buttons {\"OK\"} default button 1 with icon stop\nend run";
+        let _ = Command::new("osascript")
+            .args(["-e", script, title, message])
+            .output();
     }
 }
 
@@ -134,29 +96,21 @@ mod native {
 mod native {
     use std::process::Command;
 
-    /// The first of the desktops' two box programs that is installed, by its exit status; `None`
-    /// with neither.
-    fn run(zenity: &str, kdialog: &str, title: &str, message: &str) -> Option<bool> {
-        let title = format!("--title={title}");
+    /// The first of the desktops' two box programs that is installed, else the terminal.
+    pub(super) fn error(title: &str, message: &str) {
+        let titled = format!("--title={title}");
         let shown = Command::new("zenity")
-            .args([zenity, "--no-markup", &title, &format!("--text={message}")])
+            .args(["--error", "--no-markup", &titled])
+            .arg(format!("--text={message}"))
             .output()
             .or_else(|_| {
                 Command::new("kdialog")
-                    .args([&title, kdialog, message])
+                    .args([&titled, "--error", message])
                     .output()
             });
-        shown.ok().map(|o| o.status.success())
-    }
-
-    pub(super) fn error(title: &str, message: &str) {
-        if run("--error", "--error", title, message).is_none() {
+        if shown.is_err() {
             eprintln!("{title}: {message}");
         }
-    }
-
-    pub(super) fn ask(title: &str, message: &str) -> bool {
-        run("--question", "--yesno", title, message).unwrap_or(false)
     }
 }
 

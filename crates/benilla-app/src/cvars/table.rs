@@ -111,8 +111,7 @@ pub(crate) enum Reference {
     /// The reference registers `registered`, and only its first-run pass writes `default`: while
     /// `hwDetect` is set (`0x769d10`) or, for the two shader rows, while `videoOptionsVersion` is
     /// below 2 (`0x78e939`). After that a row missing from the file reads `registered`. `why` is
-    /// where the pass takes `default` from. A row of `VideoHardware.dbc`'s holds the fallback
-    /// card's value here, until the card is detected ([`super::Cvars::take_video_hardware`]).
+    /// where the pass takes `default` from.
     FirstRun {
         registered: &'static str,
         why: &'static str,
@@ -716,7 +715,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "the first-run defaults pass (`0x78e1a0`) writes the far-clip table's entry \
          `2 × idx + cpu` (`0xadbf00`) of the matched `VideoHardware.dbc` row, and the \
          fallback row a modern GPU reaches (693 on the reference install's `Logs/gx.log`, index 4) \
-         with a CPU over 1500 MHz gives 777",
+         on a multi-core CPU gives 777",
     ),
     // `nearclip` (`0x78e53f`, flags 1) changes nothing: its callback (`0x78d7a0`) hands the value to
     // `0x77f490`, which stores 0.2 whatever it is given ([`benilla_world::view::NEAR_CLIP`]).
@@ -1058,10 +1057,9 @@ pub(crate) const REGISTERED: &[Registered] = &[
     )
     .latched(),
     // `gxMultisample` (flags 3). The reference formats its default from field 21 of the
-    // `VideoHardware.dbc` row the hardware detection matches
-    // ([`super::Cvars::take_video_hardware`]), which is 1, no multisampling, on every fallback row
-    // a modern GPU reaches. The knob is [`benilla_world::view::MsaaSetting`], read once at the
-    // camera's spawn; `$WOW_MSAA` overrides it for the session.
+    // `VideoHardware.dbc` row the hardware detection matches, which is 1, no multisampling, on
+    // every fallback row a modern GPU reaches. The knob is [`benilla_world::view::MsaaSetting`],
+    // read once at the camera's spawn; `$WOW_MSAA` overrides it for the session.
     same("gxMultisample", "1").latched(),
     // `GetCurrentMultisampleFormat` looks up all three of the Video dropdown's values by name, so
     // these must exist. They describe the swapchain's own pair and steer nothing;

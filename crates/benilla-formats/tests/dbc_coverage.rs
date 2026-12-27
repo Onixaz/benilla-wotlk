@@ -25,6 +25,10 @@ const NOT_READ: &[(&str, &str)] = &[
     ("NamesReserved", "#242 character name checks"),
     ("SoundEntriesAdvanced", "#244 sound entry extensions"),
     (
+        "VideoHardware",
+        "graphics defaults by video card: every card benilla runs on takes one row (docs/DEVIATIONS.md)",
+    ),
+    (
         "WorldChunkSounds",
         "per-chunk zone sounds: the 3.3.5a table has no rows (docs/DEVIATIONS.md)",
     ),
