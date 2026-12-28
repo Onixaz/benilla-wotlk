@@ -390,6 +390,33 @@ impl HeldAttached {
 }
 
 impl HeldAttached {
+    /// Whether an item model hangs at the right hand, attachment 1, or the left, 2.
+    pub(crate) fn hangs_at_hand(&self, offhand: bool) -> bool {
+        let hand = if offhand {
+            attach_id::HAND_LEFT
+        } else {
+            attach_id::HAND_RIGHT
+        };
+        self.applied
+            .slots
+            .iter()
+            .zip(&self.spawned)
+            .any(|(slot, root)| slot.is_some_and(|s| s.attach == hand) && root.is_some())
+    }
+
+    /// A weapon model `root` hung at `attach`, for a test.
+    #[cfg(test)]
+    pub(crate) fn hung_at(attach: u16, root: Entity) -> Self {
+        let mut held = Self::hung(root);
+        held.applied.slots[0] = Some(HeldSlot {
+            display: 1,
+            kind: ItemModelKind::Weapon,
+            attach,
+            visual: NO_GLOW,
+        });
+        held
+    }
+
     /// The spawned item model on the right hand, attachment 1, as the effect walk finds it
     /// (`0x71a8a3`).
     fn right_hand(&self) -> Option<(u32, ItemModelKind)> {
