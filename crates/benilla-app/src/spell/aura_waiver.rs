@@ -8,7 +8,7 @@ use crate::unit_auras::UnitAuras;
 /// `SPELL_AURA_MOD_IGNORE_SHAPESHIFT` (`0x113`): the waiver the form and stealth checks ask.
 pub(crate) const SPELL_AURA_MOD_IGNORE_SHAPESHIFT: u32 = 275;
 
-/// `SPELL_AURA_ABILITY_IGNORE_AURASTATE` (`0x106`): the waiver the aura-state legs ask.
+/// `0x106`: waives the aura-state, combat (`0x73a185`, `0x80b8ba`) and combo-point (`0x80d56a`, `0x80b818`) legs.
 pub(crate) const SPELL_AURA_ABILITY_IGNORE_AURASTATE: u32 = 262;
 
 /// `0x7283a0`: whether an applied effect of type `aura_type` on the unit names `spell` (`0x7fdec0`).
@@ -46,22 +46,67 @@ pub(crate) fn ignores_shapeshift(
     affected_by_aura(unit_auras, catalog, SPELL_AURA_MOD_IGNORE_SHAPESHIFT, spell)
 }
 
-/// `0x72aaf0`'s creator walk (`0x72aafc`-`0x72ab46`): from `start` up `UNIT_FIELD_CREATEDBY`
-/// while the creator resolves to a known unit, stopping at the last unit found.
+/// `0x72aaf0`'s creator walk (`0x72aafc`-`0x72ab46`) up `UNIT_FIELD_CREATEDBY`, stopping at the first unit already walked (docs/DEVIATIONS.md).
 pub(crate) fn created_by_owner<'a>(
     start: (&'a ObjectStore, Option<&'a UnitAuras>),
     unit: impl Fn(u64) -> Option<(&'a ObjectStore, Option<&'a UnitAuras>)>,
 ) -> (&'a ObjectStore, Option<&'a UnitAuras>) {
-    let mut current = start;
-    while let Some(guid) = current.0 .0.unit_created_by() {
-        let Some(next) = unit(guid) else { break };
-        current = next;
+    type Spot<'a> = (&'a ObjectStore, Option<&'a UnitAuras>);
+    let next = |node: Spot<'a>| -> Option<Spot<'a>> {
+        let guid = node.0 .0.unit_created_by()?;
+        unit(guid)
+    };
+    let same = |a: &Spot<'a>, b: &Spot<'a>| std::ptr::eq(a.0, b.0);
+    let (mut slow, mut fast, mut cycled) = (start, start, false);
+    loop {
+        let Some(s) = next(slow) else { break };
+        slow = s;
+        let Some(f) = next(fast).and_then(next) else {
+            break;
+        };
+        fast = f;
+        if same(&slow, &fast) {
+            cycled = true;
+            break;
+        }
     }
-    current
+    if !cycled {
+        let mut current = start;
+        while let Some(node) = next(current) {
+            current = node;
+        }
+        return current;
+    }
+    let mut entry = start;
+    let mut probe = fast;
+    while !same(&entry, &probe) {
+        entry = next(entry).expect("the creator chain cycles");
+        probe = next(probe).expect("the creator chain cycles");
+    }
+    let mut last = entry;
+    let mut walker = next(entry).expect("the creator chain cycles");
+    while !same(&walker, &entry) {
+        last = walker;
+        walker = next(walker).expect("the creator chain cycles");
+    }
+    last
 }
 
-/// `0x72aaf0`: the aura-262 waiver for `spell` on the last unit of `start`'s creator chain, asked
-/// through [`affected_by_aura`] (`0x72ab53`).
+/// `0x72aaf0`: whether `owner_auras`'s type-262 effect waives `spell`.
+pub(crate) fn aura_state_waived(
+    owner_auras: Option<&UnitAuras>,
+    catalog: &SpellCatalog,
+    spell: &SpellDisplay,
+) -> bool {
+    affected_by_aura(
+        owner_auras,
+        catalog,
+        SPELL_AURA_ABILITY_IGNORE_AURASTATE,
+        spell,
+    )
+}
+
+/// `0x72aaf0`: the aura-262 waiver for `spell` on the last unit of `start`'s creator chain (`0x72ab53`).
 pub(crate) fn waives_aura_state<'a>(
     start: (&'a ObjectStore, Option<&'a UnitAuras>),
     unit: impl Fn(u64) -> Option<(&'a ObjectStore, Option<&'a UnitAuras>)>,
@@ -142,8 +187,7 @@ mod tests {
         ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
     }
 
-    /// `0x72aaf0`: a pet's or totem's cast asks its creator's auras, walking
-    /// `UNIT_FIELD_CREATEDBY` to the last known unit and stopping where the creator is unknown.
+    /// `0x72aaf0`: a pet's cast asks its creator's auras up `UNIT_FIELD_CREATEDBY`, stopping at the last known unit.
     #[test]
     fn the_owner_of_a_created_unit_answers_the_262_waiver() {
         let cat = catalog(aura_spell(262, 0), asked());
@@ -183,6 +227,32 @@ mod tests {
         assert!(!waives_aura_state((&pet, None), lookup, &cat, &disjoint));
         // An unknown creator stops the walk at the unit it was asked on.
         assert!(!waives_aura_state((&pet, None), |_| None, &cat, &asked()));
+    }
+
+    /// `0x72aaf0`: a creator loop stops at the first unit already walked, keeping the last unit found.
+    #[test]
+    fn a_creator_loop_stops_at_the_first_unit_already_walked() {
+        let cat = catalog(aura_spell(262, 0), asked());
+        let held = UnitAuras::of(1, &[(0, AURA, 1)]);
+        // Self-created: the walk keeps the unit itself.
+        let lonely = store(Some(0x11));
+        let self_units: [(u64, &ObjectStore, Option<&UnitAuras>); 1] =
+            [(0x11, &lonely, Some(&held))];
+        let self_lookup = |guid: u64| self_units.iter().find(|u| u.0 == guid).map(|u| (u.1, u.2));
+        assert!(waives_aura_state(
+            (&lonely, Some(&held)),
+            self_lookup,
+            &cat,
+            &asked()
+        ));
+        // Two units naming each other: from B the walk ends at A, from A at B.
+        let a = store(Some(0x22));
+        let b = store(Some(0x21));
+        let two: [(u64, &ObjectStore, Option<&UnitAuras>); 2] =
+            [(0x21, &a, Some(&held)), (0x22, &b, None)];
+        let two_lookup = |guid: u64| two.iter().find(|u| u.0 == guid).map(|u| (u.1, u.2));
+        assert!(waives_aura_state((&b, None), two_lookup, &cat, &asked()));
+        assert!(!waives_aura_state((&a, None), two_lookup, &cat, &asked()));
     }
 
     /// The asked type, the spell family and the effect class mask must all match.
