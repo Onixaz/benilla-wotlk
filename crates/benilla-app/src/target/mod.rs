@@ -537,6 +537,8 @@ impl Plugin for TargetPlugin {
                     // `AttackTarget` as script calls.
                     flash::drive_flash,
                     ring::update_ring,
+                    // The pet's target's ring off this frame's stamps (`0x716900`, `0x725bf0`).
+                    (ring::stamp_target_moves, ring::update_pet_ring).chain(),
                 )
                     .chain()
                     .in_set(TargetUpdate),
