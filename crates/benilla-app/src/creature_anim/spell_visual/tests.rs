@@ -4404,6 +4404,62 @@ fn our_send_holds_and_our_start_releases_without_a_second_precast() {
     );
 }
 
+/// The sheath snap tests `Attributes & 0x2` alone (`0x7fa301`); `AttributesEx2 & 0x20` is the
+/// auto-repeat arming (`0x7fa314`), not the sheath.
+#[test]
+fn only_the_ranged_attribute_snaps_the_sheath_on_a_sent() {
+    const AUTO_ONLY: u32 = 19435;
+    let mut app = app();
+    app.world_mut()
+        .resource_mut::<crate::ui_action::Spells>()
+        .catalog = SpellCatalog::from_displays(HashMap::from([
+        (
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                ..Default::default()
+            },
+        ),
+        (
+            RANGED_SPELL,
+            SpellDisplay {
+                visual: RANGED_VISUAL,
+                attributes: 0x2,
+                ..Default::default()
+            },
+        ),
+        (
+            AUTO_ONLY,
+            SpellDisplay {
+                visual: RANGED_VISUAL,
+                attributes_ex2: 0x20,
+                ..Default::default()
+            },
+        ),
+    ]));
+    let unit = app.world_mut().spawn_empty().id();
+    let sheaths = |app: &mut App| -> Vec<u8> {
+        app.world_mut()
+            .resource_mut::<Messages<SheathRequest>>()
+            .drain()
+            .filter(|s| s.entity == unit)
+            .map(|s| s.state)
+            .collect()
+    };
+    app.world_mut()
+        .write_message(cast_event(unit, RANGED_SPELL, CastEventKind::Sent));
+    app.update();
+    assert_eq!(sheaths(&mut app), [2], "the ranged attribute snaps it");
+    app.world_mut()
+        .write_message(cast_event(unit, AUTO_ONLY, CastEventKind::Sent));
+    app.update();
+    assert!(sheaths(&mut app).is_empty(), "auto-repeat alone does not");
+    app.world_mut()
+        .write_message(cast_event(unit, SPELL, CastEventKind::Sent));
+    app.update();
+    assert!(sheaths(&mut app).is_empty(), "a plain spell does not");
+}
+
 /// A failure: `SMSG_SPELL_FAILURE` naming the running cast launches and drops (`0x72ed80`); the
 /// end-cast drops only a numbered cast's hold of a flag-1 missile, not on wire result 187 alone
 /// (`0x7feeb0`).

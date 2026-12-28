@@ -289,10 +289,20 @@ impl Rig {
 
     /// The targeting cursor's click that sends `spell` at `unit`.
     pub(super) fn click(&mut self, spell: u32, unit: u64) -> (Vec<Sent>, Vec<CastFail>) {
+        self.click_commit(spell, CastCommit::Spell, unit)
+    }
+
+    /// The cursor's click with `commit` as its caster.
+    pub(super) fn click_commit(
+        &mut self,
+        spell: u32,
+        commit: CastCommit,
+        unit: u64,
+    ) -> (Vec<Sent>, Vec<CastFail>) {
         self.app
             .world_mut()
             .run_system_once(move |mut ladder: CastLadder| {
-                ladder.commit_targeted(spell, CastCommit::Spell, TargetedBind::Unit(unit));
+                ladder.commit_targeted(spell, commit, TargetedBind::Unit(unit));
             })
             .expect("the click runs");
         self.outcome()

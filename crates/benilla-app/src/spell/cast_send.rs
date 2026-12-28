@@ -362,8 +362,12 @@ impl CastLadder<'_, '_> {
     fn target_refusal(&self, spell_id: u32, commit: CastCommit, target: Option<u64>) -> Option<u8> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id)?;
+        // `0x80cd3e`: `AttributesEx6 & 0x40000` casts as the pet's owner, the player (`pet_context`'s `owner_casts`).
+        let owner_casts = d.attributes_ex6 & 0x4_0000 != 0;
         let (caster_store, caster_auras) = match commit {
-            CastCommit::Pet { caster } => (self.objects.store(caster)?, self.auras_of(caster)),
+            CastCommit::Pet { caster } if !owner_casts => {
+                (self.objects.store(caster)?, self.auras_of(caster))
+            }
             _ => self.own.single().ok()?,
         };
         let unit = |guid: u64| -> Option<(&crate::net::ObjectStore, Option<&UnitAuras>)> {
@@ -791,6 +795,22 @@ impl CastLadder<'_, '_> {
                 "ui_pet: pet cast {spell_id} refused locally — the target aura legs ({reason:#x})"
             );
             self.press.push_local(spell_id, reason);
+            // The refused send still returns true (`0x80c8ad`), so the attempt tail runs (`0x80d8ef`).
+            self.pending.mark_went(count);
+            let tail = SendTail {
+                spell_id,
+                caster: Some(pet),
+                visuals: false,
+                attack_at: target,
+                now,
+                attempt: true,
+                count,
+            };
+            if self.press.raises_at_step() {
+                self.press.tail(tail);
+            } else {
+                self.finish_send(tail);
+            }
             return;
         }
         let target = target.map_or(UseItemTarget::SelfImplicit, UseItemTarget::Unit);
@@ -1446,16 +1466,6 @@ fn send_spell_cast(
         }
         return;
     }
-    if let Some(d) = def {
-        if let Ok((e, ..)) = self_player.single() {
-            if d.ranged_attack() {
-                sheath.write(crate::creature_anim::SheathRequest {
-                    entity: e,
-                    state: 2,
-                });
-            }
-        }
-    }
     // The send's rank pick (`0x53d9d0`), first in the send: a cast at a unit the caster may assist
     // goes out at the rank the unit can take, and everything from here names that rank.
     let pressed = spell_id;
@@ -1480,13 +1490,45 @@ fn send_spell_cast(
     if spell_id != pressed {
         debug!("ui_action: cast {pressed} goes out as {spell_id}, the rank its target takes");
     }
-    // The send's bound-target check (`0x803500`, `0x80ae35`), ahead of stand, dismount and form.
-    // The send appends the object target guid whatever its type (`0x80adc0`-`0x80ae1b`).
+    // The send's bound-target check (`0x803500`, `0x80ae35`), ahead of the visuals' sheath snap (`0x7fa301`) and stand; it appends the target guid whatever its type (`0x80adc0`-`0x80ae1b`).
     let object_target = explicit_object.or(target);
     let send_def = spells.and_then(|s| s.catalog.get(spell_id));
     if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
         debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
         press.push_local(spell_id, reason);
+        // `0x80c8a3` ignores the send's refusal and returns true (`0x80c8ad`), so `0x80d72f` runs the attempt tail (`0x80d8ef`-`0x80d9fa`).
+        pending.mark_went(count);
+        let tail = SendTail {
+            spell_id,
+            caster: match commit {
+                CastCommit::Pet { caster } => Some(caster),
+                _ => None,
+            },
+            visuals: false,
+            attack_at: target,
+            now,
+            attempt: true,
+            count,
+        };
+        if press.raises_at_step() {
+            press.tail(tail);
+        } else {
+            finish_send(
+                tail,
+                spells,
+                objects,
+                (self_player, &*pending, swing),
+                (modal, mode_auto, ground.script_active()),
+                ecs,
+                commands,
+                sheath,
+                auto_repeat,
+                queued_melee,
+                cooldowns,
+                spell_mods,
+                press,
+            );
+        }
         return;
     }
     // The pending send's stand, dismount and unshift go out ahead of the cast.
@@ -4145,6 +4187,150 @@ mod tests {
             run(&need_spell, Some(held)),
             Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6f))
         );
+    }
+
+    /// A send refused at `0x803500` leaves the attempt true (`0x80c8ad`), so its tail still starts
+    /// auto-attack at the bound unit and its count reads went (`0x80d8ef`-`0x80d9b0`).
+    #[test]
+    fn a_send_target_refusal_still_runs_the_attack_tail() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const STRIKE: u32 = 9103;
+        const TARGET: u64 = 0xF130_0000_0000_00F1;
+        let (mut world, rx, _me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [(
+                STRIKE,
+                SpellDisplay {
+                    targets: 0x2,
+                    attributes: 0x404,
+                    target_aura_state: 1,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        let count = world.resource::<crate::spell::PendingCast>().next_count();
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                ]));
+                let rel = cast_target::TargetRelations {
+                    target_store: Some(&target),
+                    ..cast_target::TargetRelations {
+                        target_store: None,
+                        target_owner_store: None,
+                        self_store: None,
+                        factions: None,
+                        reputations: &EMPTY_REPUTATIONS,
+                        types: Default::default(),
+                        group: Default::default(),
+                    }
+                };
+                let ctx = cast_target::CastContext {
+                    selection_guid: Some(TARGET),
+                    rel,
+                    ..ctx()
+                };
+                ladder.send(STRIKE, &ctx, CastCommit::Spell);
+            })
+            .expect("the ladder runs as a one-shot system");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            [CastFail::local(
+                STRIKE,
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
+            )]
+        );
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "no packet: {sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { guid } if *guid == TARGET)),
+            "the attempt tail still starts the swing: {sent:?}"
+        );
+        assert!(world.resource::<crate::spell::PendingCast>().went(count));
+    }
+
+    /// A ranged spell refused at `0x803500` never reaches the visuals' sheath snap (`0x7fa301`):
+    /// no `SheathRequest` and no packet.
+    #[test]
+    fn a_refused_ranged_spell_writes_no_sheath_request() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const SHOT: u32 = 9104;
+        const TARGET: u64 = 0xF130_0000_0000_00F1;
+        let (mut world, rx, me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [(
+                SHOT,
+                SpellDisplay {
+                    targets: 0x2,
+                    attributes: 0x2,
+                    target_aura_state: 1,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                ]));
+                let rel = cast_target::TargetRelations {
+                    target_store: Some(&target),
+                    ..cast_target::TargetRelations {
+                        target_store: None,
+                        target_owner_store: None,
+                        self_store: None,
+                        factions: None,
+                        reputations: &EMPTY_REPUTATIONS,
+                        types: Default::default(),
+                        group: Default::default(),
+                    }
+                };
+                let ctx = cast_target::CastContext {
+                    selection_guid: Some(TARGET),
+                    rel,
+                    ..ctx()
+                };
+                ladder.send(SHOT, &ctx, CastCommit::Spell);
+            })
+            .expect("the ladder runs as a one-shot system");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            [CastFail::local(
+                SHOT,
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
+            )]
+        );
+        assert!(!rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
+        let sheaths: Vec<_> = world
+            .resource_mut::<Messages<crate::creature_anim::SheathRequest>>()
+            .drain()
+            .filter(|s| s.entity == me)
+            .map(|s| s.state)
+            .collect();
+        assert!(sheaths.is_empty(), "{sheaths:?}");
     }
 
     /// `0x80adc0`-`0x80ae1b`: the send appends the object target guid whatever its type and looks it

@@ -589,6 +589,57 @@ fn a_pets_finisher_is_waived_at_the_cast_and_not_in_the_usable_walk() {
     }
 }
 
+/// `AttributesEx6 & 0x40000` swaps the caster to the pet's owner (`0x80cd3e`) on the cursor's
+/// click too: the 262 waiver and the 0x100 caster entry read the player, not the pet.
+#[test]
+fn an_owner_cast_click_reads_the_players_auras_and_combat_state() {
+    let pet = super::CastCommit::Pet { caster: PET };
+    let state = SpellDisplay {
+        targets: 0x2,
+        target_aura_state: 3,
+        attributes_ex6: 0x4_0000,
+        ..asked()
+    };
+    let mut r = rig(state, waiver());
+    r.pet(0);
+    set_unit(&mut r, ME, (&[], false));
+    set_unit(&mut r, PET, (&[], false));
+    select_foe(&mut r, (&[], false));
+    assert_eq!(r.click_commit(ASKED, pet, FOE), refused(TARGET_AURASTATE));
+    r.aura(PET, 5, Some((WAIVER, APPLIED)));
+    assert_eq!(
+        r.click_commit(ASKED, pet, FOE),
+        refused(TARGET_AURASTATE),
+        "the pet's aura does not waive the owner's cast"
+    );
+    r.aura(PET, 5, None);
+    r.aura(ME, 5, Some((WAIVER, APPLIED)));
+    assert_eq!(
+        r.click_commit(ASKED, pet, FOE),
+        cast(),
+        "the owner's aura waives"
+    );
+    r.aura(ME, 5, None);
+
+    let combat = SpellDisplay {
+        targets: 0x2,
+        attributes_ex: 0x100,
+        effect_implicit_target_a: [1, 0, 0],
+        attributes_ex6: 0x4_0000,
+        ..asked()
+    };
+    let mut r = rig(combat, waiver());
+    r.pet(0);
+    set_unit(&mut r, ME, (&[], false));
+    set_unit(&mut r, PET, (&[IN_COMBAT], false));
+    select_foe(&mut r, (&[IN_COMBAT], false));
+    assert_eq!(
+        r.click_commit(ASKED, pet, FOE),
+        cast(),
+        "the owner, counted as the caster, is out of combat"
+    );
+}
+
 /// The attempt's and the send's aura spells go through the map's difficulty (`0x73a218`,
 /// `0x73a260`, `0x80351e`, `0x80352c`), and a variant of 0 asks nothing.
 #[test]
