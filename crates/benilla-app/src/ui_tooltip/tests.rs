@@ -410,6 +410,7 @@ fn fireball_view_on_real_data() {
 /// (`0x7283a0`), and not on a mask that misses it, another spell family or an unapplied effect.
 #[test]
 fn a_275_aura_marks_the_form_line_met() {
+    benilla_formats::wow_data_or_skip!();
     use crate::unit_auras::UnitAuras;
     use benilla_formats::SpellDisplay;
     const SPELL: u32 = 100;
