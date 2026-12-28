@@ -24,7 +24,7 @@ use crate::ui_script::live::UiEvents;
 /// local cancel.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CastBarEdge {
-    /// Our `CMSG_CAST_SPELL` went out (`UNIT_SPELLCAST_SENT`, `0x80b556`), at a unit or none.
+    /// Our `CMSG_CAST_SPELL` went out (`UNIT_SPELLCAST_SENT`, `0x80b556`), at the bound target or none.
     Sent { spell_id: u32, target: Option<u64> },
     /// `SMSG_SPELL_START`; an instant (`cast_time_ms == 0`) opens no cast (`0x805409`).
     Start {
@@ -802,10 +802,46 @@ pub(crate) struct SentTarget<'w, 's> {
     names: Res<'w, crate::names::NameCache>,
     commands: Res<'w, NetCommands>,
     stores: Query<'w, 's, &'static ObjectStore>,
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
+    script: Option<NonSend<'w, UiScript>>,
 }
 
 impl SentTarget<'_, '_> {
-    /// `("player", name, rank, target)`, the target's name or `""` (`0x80b533`).
+    /// `0x74d750`'s object name: a GameObject from its template (`0x74d856`), a unit from the name
+    /// cache, `None` for a corpse or an uncached name (`0x74d8ef`).
+    fn object_name(&self, guid: u64, index: &GuidIndex) -> Option<String> {
+        use benilla_protocol::guid;
+        if guid::is_gameobject(guid) {
+            let name = self
+                .go_templates
+                .as_deref()?
+                .name_by_entry(guid::entry(guid)?, &self.commands)?;
+            return (!name.is_empty()).then(|| name.to_owned());
+        }
+        let is_player = guid::is_player(guid);
+        if !is_player && !guid::is_creature_or_pet(guid) {
+            return None;
+        }
+        let store = index.0.get(&guid).and_then(|&e| self.stores.get(e).ok());
+        let name = self.names.resolve_unit(guid, store, &self.commands)?;
+        if name.is_empty() {
+            return None;
+        }
+        Some(match self.names.player_realm(guid) {
+            Some(realm) if is_player => format!("{name}-{realm}"),
+            _ => name.to_owned(),
+        })
+    }
+
+    /// The `UNKNOWNOBJECT` text, else the literal (`0x74d8ef`-`0x74d90b`).
+    fn unknown_object(&self) -> String {
+        self.script
+            .as_deref()
+            .and_then(|s| crate::ui_chat::combat::global_string(s, "UNKNOWNOBJECT"))
+            .unwrap_or_else(|| "UKNOWNOBJECT".to_owned())
+    }
+
+    /// `("player", name, rank, target)`, the target's name (`0x74d750`) or `""` (`0x80b533`).
     fn args(
         &self,
         index: &GuidIndex,
@@ -813,13 +849,12 @@ impl SentTarget<'_, '_> {
         spell_id: u32,
         target: Option<u64>,
     ) -> Vec<ScriptValue> {
-        let target = target
-            .and_then(|g| {
-                let store = index.0.get(&g).and_then(|&e| self.stores.get(e).ok());
-                self.names.resolve_unit(g, store, &self.commands)
-            })
-            .unwrap_or_default()
-            .to_string();
+        let target = match target.filter(|&g| g != 0) {
+            Some(g) => self
+                .object_name(g, index)
+                .unwrap_or_else(|| self.unknown_object()),
+            None => String::new(),
+        };
         let (name, rank) = name_rank(spells, spell_id);
         vec![
             ScriptValue::Str("player".into()),
@@ -1798,6 +1833,53 @@ mod tests {
             end_event(shared("SPELL_FAILED_BAD_TARGETS")),
             "UNIT_SPELLCAST_FAILED"
         );
+    }
+
+    /// `0x74d750` names `UNIT_SPELLCAST_SENT`'s target: a GameObject from its template cache
+    /// (`0x74d856`), `UNKNOWNOBJECT` for a corpse or an uncached name (`0x74d8ef`), else the
+    /// literal (`0x74d90b`), and `""` with no object target (`0x80b533`).
+    #[test]
+    fn unit_spellcast_sent_names_its_target() {
+        use benilla_protocol::guid;
+        const CORPSE: u64 = 0xF101_0000_0000_002A;
+        const CREATURE: u64 = 0xF130_0000_0000_0042;
+        let mut app = feed_app();
+        let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (7u64 << 24) | 1;
+        let mut templates = crate::go_templates::GameObjectTemplates::default();
+        templates.insert(7, 5, 0, "Chest".into(), &[0; 24]);
+        app.insert_resource(templates);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "SENT_TARGETS = {} UNKNOWNOBJECT = 'Unknown' \
+                 local s = CreateFrame('Frame') \
+                 s:RegisterEvent('UNIT_SPELLCAST_SENT') \
+                 s:SetScript('OnEvent', function(_, event, unit, name, rank, target) \
+                     SENT_TARGETS[#SENT_TARGETS + 1] = target \
+                 end)",
+            )
+            .unwrap();
+        let sent = |app: &mut App, target: Option<u64>| -> String {
+            let mut ui = app.world_mut().resource_mut::<UiEvents>();
+            ui.cast_edge(CastBarEdge::Sent {
+                spell_id: HEAL,
+                target,
+            });
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            app.world_mut()
+                .non_send_resource::<UiScript>()
+                .eval::<String>("local t = SENT_TARGETS[#SENT_TARGETS] SENT_TARGETS = {} return t")
+                .unwrap()
+        };
+        assert_eq!(sent(&mut app, Some(go)), "Chest");
+        assert_eq!(sent(&mut app, Some(CORPSE)), "Unknown");
+        assert_eq!(sent(&mut app, Some(CREATURE)), "Unknown");
+        assert_eq!(sent(&mut app, None), "", "no object target");
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("UNKNOWNOBJECT = ''")
+            .unwrap();
+        assert_eq!(sent(&mut app, Some(CORPSE)), "UKNOWNOBJECT");
     }
 
     /// Kick: an interrupt (effect 68) of the physical school.
