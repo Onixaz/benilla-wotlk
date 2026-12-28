@@ -100,7 +100,11 @@ fn play_now(
             return;
         }
     };
-    if let Err(e) = kit::play_kit(
+    let extras = kit::PlayExtras {
+        bus: ui_bus(kits.catalog(), &kit_ref),
+        ..default()
+    };
+    if let Err(e) = kit::play_kit_ext(
         &mut kits,
         &assets,
         &mut out,
@@ -109,8 +113,23 @@ fn play_now(
         kit_ref,
         None,
         kit::SoundCategory::Sfx,
+        extras,
     ) {
         debug!("sound(ui): {req:?} — {e:#}");
+    }
+}
+
+/// The bus of a UI sound: the voice chat chimes' own (`0x4c901b`, `0x4c9023`), else the effects'.
+fn ui_bus(kits: &benilla_formats::SoundKitCatalog, kit: &KitRef) -> kit::Bus {
+    let id = match *kit {
+        KitRef::Id(id) => Some(id),
+        KitRef::Name(name) => kits.by_name(name).map(|k| k.id),
+    };
+    let chime = |name| kits.by_name(name).is_some_and(|k| Some(k.id) == id);
+    if ["VoiceChatOn", "VoiceChatOff"].into_iter().any(chime) {
+        kit::Bus::CINEMATIC
+    } else {
+        kit::Bus::DEFAULT
     }
 }
 
@@ -266,5 +285,28 @@ pub(crate) mod played {
     /// Everything noted since the last take.
     pub(crate) fn take() -> Vec<String> {
         LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The voice chat chimes play on the cinematics' bus, by name or id, and no other sound does.
+    #[test]
+    fn the_voice_chat_chimes_have_their_own_bus() {
+        let kit = |id, name: &str| benilla_formats::SoundKit {
+            name: name.into(),
+            ..super::super::test_rig::kit(id, 0.0)
+        };
+        let kits = benilla_formats::SoundKitCatalog::from_rows([
+            kit(1, "VoiceChatOn"),
+            kit(2, "VoiceChatOff"),
+            kit(3, "igMainMenuOpen"),
+        ]);
+        let bus = |kit| ui_bus(&kits, &kit).0;
+        assert_eq!([1, 2, 3, 4].map(|id| bus(KitRef::Id(id))), [3, 3, 0, 0]);
+        assert_eq!(bus(KitRef::Name("VoiceChatOff")), 3);
+        assert_eq!(bus(KitRef::Name("missing")), 0);
     }
 }

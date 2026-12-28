@@ -183,17 +183,6 @@ impl super::UiScript {
     }
 }
 
-/// `UseAction`'s flag test: `nil`, `false` and `0` are false, unlike Lua, where `0` is true.
-pub(super) fn truthy_nonzero(v: &Value) -> bool {
-    match v {
-        Value::Nil => false,
-        Value::Boolean(b) => *b,
-        Value::Integer(i) => *i != 0,
-        Value::Number(n) => *n != 0.0,
-        _ => true,
-    }
-}
-
 /// Register the action globals.
 /// The temporary bar's owners `[0xc1e5a0]` at the call: the app's, or the stand-in.
 pub(crate) fn temp_action_bar(model: &Model) -> u32 {

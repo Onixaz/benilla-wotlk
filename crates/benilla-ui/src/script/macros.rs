@@ -463,13 +463,6 @@ fn opt_string(v: Option<&Value>) -> Option<String> {
     }
 }
 
-/// The `local` and `perCharacter` flags: `nil`, `false` and `0` are false, as in `UseAction`. The
-/// reference reads them with its boolean-or-default read, which also takes `"0"` and any number
-/// that truncates to 0 as false; the stock popup passes a Lua boolean and never `local`.
-fn flag(v: Option<&Value>) -> bool {
-    v.is_some_and(super::action::truthy_nonzero)
-}
-
 /// Register the macro globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -552,7 +545,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // CreateMacro(name, iconIndex, body, perCharacter) (`0x568160`) stores `iconIndex`, an index
-    // into the chooser list, as its path.
+    // into the chooser list, as its path; `perCharacter` is the boolean argument (`0x815500`, an
+    // absent one off, `0x568231`).
     g.set(
         "CreateMacro",
         lua.create_function(|lua, args: MultiValue| {
@@ -561,7 +555,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut model = crate::script::model_mut_of(lua);
             let texture = icon_path(&model, a.get(1));
             let body = opt_string(a.get(2)).unwrap_or_default();
-            let per_character = flag(a.get(3));
+            let per_character = super::binding_abi::bool_or_default(a.get(3), false);
             let made = create_macro(&mut model, &name, texture, &body, per_character);
             drop(model);
             let Some(i) = made else {

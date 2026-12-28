@@ -28,12 +28,17 @@ pub(crate) struct SwingImpact {
     pub(crate) swing: SwingMessage,
     /// A supersede or attack-stop flush (the `0x14a` overwrite): floating text only.
     pub(crate) text_only: bool,
-    /// The `$AH0`-`$AH3` digit: picks the attacker's `CreatureSoundData.CustomAttack` column and
-    /// latches `SWINGNOHITSOUND` in place of the weapon-impact sound. `None` for `$CAH`, the
-    /// receive-time fallback and flushes.
+    /// The `$AH0`-`$AH3` digit, the attacker's `CustomAttack` column (`0x756319`); `None` for any other hit.
     pub(crate) natural: Option<u8>,
     /// The firing tag's world point, which the reference carries from the tag handler into both
     /// weapon-sound legs; `None` when no tag fired.
+    pub(crate) pos: Option<Vec3>,
+}
+
+/// An attack-hit key of a unit with no round waiting (`0x7563dd`), at the key's point.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UnansweredHit {
+    pub(crate) unit: Entity,
     pub(crate) pos: Option<Vec3>,
 }
 
@@ -156,30 +161,33 @@ fn route_swing_impacts_body(
     entities: Query<(), With<crate::net::NetEntity>>,
     stores: Query<&ObjectStore>,
     guids: Query<&crate::net::Guid>,
-    mut out: MessageWriter<SwingImpact>,
+    mounts: Query<&crate::entities::mount::MountBody>,
+    (mut out, mut unanswered): (MessageWriter<SwingImpact>, MessageWriter<UnansweredHit>),
     mut defenses: MessageWriter<DefenseAnim>,
     mut slows: MessageWriter<SwingSlowdown>,
     mut ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
     names: Option<Res<crate::names::NameCache>>,
 ) {
     for ev in events.read() {
+        // A mount model's keys are its rider's (`0x734a40`).
+        let unit = mounts.get(ev.entity).map_or(ev.entity, |m| m.host);
         if let Some(natural) = impact_tag(&ev.ident) {
             // The key consumes the record.
-            if let Some(p) = pending.0.remove(&ev.entity) {
+            if let Some(p) = pending.0.remove(&unit) {
                 if benilla_assets::trace::enabled() {
                     benilla_assets::trace::line(
                         "fct",
                         &format!(
                             "impact tag={} atk={:?} dmg={}",
                             String::from_utf8_lossy(&ev.ident),
-                            ev.entity,
+                            unit,
                             p.swing.damage
                         ),
                     );
                 }
                 if is_whiff(p.swing.victim_state) {
                     // Not behind the lootable gate: the slow-down is outside the dispatcher.
-                    slows.write(SwingSlowdown(ev.entity));
+                    slows.write(SwingSlowdown(unit));
                 }
                 // A lootable victim takes nothing, not even the number; the record is consumed all
                 // the same, as the reference's tag handler clears it whatever the dispatcher does.
@@ -198,19 +206,22 @@ fn route_swing_impacts_body(
                     natural,
                     pos: ev.pos,
                 });
-            } else if benilla_assets::trace::enabled() {
-                benilla_assets::trace::line(
-                    "fct",
-                    &format!(
-                        "impact tag={} atk={:?} NO-PENDING",
-                        String::from_utf8_lossy(&ev.ident),
-                        ev.entity
-                    ),
-                );
+            } else {
+                unanswered.write(UnansweredHit { unit, pos: ev.pos });
+                if benilla_assets::trace::enabled() {
+                    benilla_assets::trace::line(
+                        "fct",
+                        &format!(
+                            "impact tag={} atk={:?} NO-PENDING",
+                            String::from_utf8_lossy(&ev.ident),
+                            unit
+                        ),
+                    );
+                }
             }
         } else if &ev.ident == b"$CPP" {
             // The defense edits the cached record and never consumes it.
-            if let Some(p) = pending.0.get_mut(&ev.entity) {
+            if let Some(p) = pending.0.get_mut(&unit) {
                 let store = p.swing.victim.and_then(|v| stores.get(v).ok());
                 if !p.defended && store.is_none_or(defends) {
                     p.defended = true;
@@ -266,6 +277,7 @@ mod tests {
         app.add_message::<SwingMessage>();
         app.add_message::<AnimSoundEvent>();
         app.add_message::<SwingImpact>();
+        app.add_message::<UnansweredHit>();
         app.add_message::<DefenseAnim>();
         app.add_message::<SwingSlowdown>();
         app.add_systems(Update, route_swing_impacts);
@@ -396,6 +408,35 @@ mod tests {
 
         tag(&mut app, attacker, *b"$CAH");
         assert_eq!(drain(&mut app, &mut cursor), vec![(0x2, 1, false, None)]);
+    }
+
+    /// A hit key with no round waiting asks for the unit's own sound, a mount's its rider's (`0x7563dd`); one that takes a round asks none.
+    #[test]
+    fn a_hit_key_without_a_round_is_unanswered() {
+        let mut app = app();
+        let (attacker, victim) = (unit(&mut app), unit(&mut app));
+        let body = crate::entities::mount::MountBody { host: attacker };
+        let mount = app.world_mut().spawn(body).id();
+        let mut cursor = MessageCursor::<SwingImpact>::default();
+        let mut asked = MessageCursor::<UnansweredHit>::default();
+        for model in [attacker, mount] {
+            for (pending, natural) in [(true, None), (false, Some(1))] {
+                if pending {
+                    send(&mut app, swing(attacker, Some(victim), 1));
+                }
+                let ident = if natural.is_some() { b"$AH1" } else { b"$CAH" };
+                tag(&mut app, model, *ident);
+                let impacts = drain(&mut app, &mut cursor).len();
+                assert_eq!(impacts, usize::from(pending));
+                let messages = app.world().resource::<Messages<UnansweredHit>>();
+                let units: Vec<_> = asked.read(messages).map(|h| h.unit).collect();
+                let expected: &[Entity] = if pending { &[] } else { &[attacker] };
+                assert_eq!(units, expected, "pending {pending}");
+            }
+        }
+        tag(&mut app, attacker, *b"$HIT");
+        let messages = app.world().resource::<Messages<UnansweredHit>>();
+        assert_eq!(asked.read(messages).count(), 0, "no attack-hit key");
     }
 
     /// The flushes call the number emitter directly.

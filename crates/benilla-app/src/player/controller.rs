@@ -175,7 +175,7 @@ fn relative_move(
     let held = rig.look.is_some() && camera::look_holds_cursor(&rig, window.focused);
     let any = binds.control_word() != 0 || rig.world_mouse.scripted();
     if held && any {
-        camera::charge_click_tests(&mut tests, m.delta, *look_cfg);
+        camera::charge_click_tests(&mut tests, m.delta, *look_cfg, window.size());
     }
     // The mouse bits as this pass's bindings leave them: the clear that lets go the last one puts
     // the mouse back to the cursor (`0x512dc0` at `0x5fa569`), so later motion is the cursor's and

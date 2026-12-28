@@ -83,19 +83,14 @@ pub(crate) enum SpellKitSound {
         kit_id: u32,
         hold: Option<LoopHold>,
     },
-    /// The unit's precast effects end, of `spell_id` or of any spell (`0x7fec2f`).
-    EndPrecast {
-        entity: Entity,
-        spell_id: Option<u32>,
-    },
+    /// The precast effects of `spell_id` on the unit end (`0x7fec2f`).
+    EndPrecast { entity: Entity, spell_id: u32 },
     /// Every effect of the spell on the unit ends (`0x743b40` with force 1).
     EndSpell { entity: Entity, spell_id: u32 },
     /// Every effect of the kit on the unit ends, of any spell (`0x744ca0`): the old channel
     /// object's (`0x73a557`).
     EndKit { entity: Entity, kit_id: u32 },
-    /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
-    /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound; a flight's targeting
-    /// kit loops (`0x745454`) as `hold`'s effect, by unit, spell and kit, until it ends.
+    /// Ring this kit at a world point: once (`0x7453f8`), or a flight's targeting kit as `hold`'s loop (`0x745454`).
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
@@ -118,6 +113,28 @@ pub(crate) enum LoopHold {
     Area,
     /// A missile's targeting kit, by its flight's fade stamp (`0x6ff410`).
     Targeting(u32),
+    /// A kit played once, which no spell's clear ends (`0x743b7a`).
+    OneShot,
+}
+
+/// An effect's place in the order a kit's are made in, the first carrying the sound (`0x745230`).
+pub(crate) fn effect_order(tag: u16, row: bool) -> usize {
+    const ORDER: [u16; 12] = [
+        0x14,
+        benilla_formats::WORLD_EFFECT_TAG,
+        0x13,
+        0x15,
+        0x16,
+        0x11,
+        0x22,
+        2,
+        1,
+        0x17,
+        0x18,
+        0x19,
+    ];
+    let slot = ORDER.iter().position(|&t| t == tag && !row);
+    slot.unwrap_or(ORDER.len())
 }
 
 /// A kit's camera shake (kit field 14 → `SpellEffectCameraShakes.dbc`), consumed by
@@ -716,14 +733,33 @@ fn resolve_kit_traced(
     kit
 }
 
-/// The in-flight cast's strike sound for the `$TRD` event: `SpellVisual` dword 14 (Mining's 1143
-/// "Mining Impact"). No ranged fallback: `$TRD` rides work animations only.
+/// A cast's strike sound, `SpellVisual` dword 14, the ranged weapon's filled in (`0x763600`).
 pub(crate) fn held_strike_sound(
     spells: &crate::ui_action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
+    weapon_visual: impl FnOnce() -> Option<u32>,
 ) -> Option<u32> {
-    resolve_stages(spells, visuals, spell_id, || None)?.strike_sound
+    resolve_stages(spells, visuals, spell_id, weapon_visual)?.strike_sound
+}
+
+/// The strike sound of a unit's running cast (`0x763570`): a work key's and an unanswered hit key's.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct StrikeSounds<'w, 's> {
+    casting: Query<'w, 's, &'static super::Casting>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    visuals: Option<Res<'w, SpellVisuals>>,
+    weapon: WeaponVisualSrc<'w, 's>,
+}
+
+impl StrikeSounds<'_, '_> {
+    /// The kit `unit`'s cast strikes with, `None` with no cast running (`0x76357c`).
+    pub(crate) fn of(&mut self, unit: Entity) -> Option<u32> {
+        let spell_id = self.casting.get(unit).ok()?.spell_id;
+        let (spells, visuals) = (self.spells.as_deref()?, self.visuals.as_deref()?);
+        let weapon = &mut self.weapon;
+        held_strike_sound(spells, &visuals.0, spell_id, || weapon.caster(unit))
+    }
 }
 
 /// A reached ground-aim targeting kit at its point: its area-subset models loop there while the
@@ -737,7 +773,7 @@ fn play_point_targeting_kit(
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
     let mut by_model = false;
-    for (path, attach, scale) in area_kit_models(visuals, kit) {
+    for (path, attach, scale, first) in area_kit_models(visuals, kit) {
         by_model = true;
         bursts.write(crate::entities::dest_fx::GroundBurst {
             path: path.to_string(),
@@ -749,6 +785,7 @@ fn play_point_targeting_kit(
             kit_id: kit.id,
             looping: true,
             ride: deck_ride(deck, caster),
+            voice: kit.sound.filter(|_| first),
         });
     }
     if let Some(kit_sound) = kit.sound {
@@ -802,11 +839,23 @@ fn resolve_kit_effects(visuals: &SpellVisualCatalog, kit: &VisualKit) -> Vec<FxS
         let tag = u16::try_from(a.attachment).unwrap_or(benilla_formats::WORLD_EFFECT_TAG);
         slot(tag, a.effect, Some(*a))
     });
+    // A weapon effect may carry the sound; 12340 then sounds it again after (`0x745942`, a bug).
     kit.effects()
         .chain(kit.weapon_effects())
         .filter_map(|(tag, effect)| slot(tag, effect, None))
         .chain(rows)
         .collect()
+}
+
+/// Whether kit `id` makes no model on a unit, or `at_point`, its sound then an effect of its own (`0x6f7e40`).
+pub(crate) fn kit_makes_no_model(visuals: &SpellVisualCatalog, id: u32, at_point: bool) -> bool {
+    visuals.kit(id).is_some_and(|kit| {
+        if at_point {
+            area_kit_models(visuals, kit).next().is_none()
+        } else {
+            resolve_kit_effects(visuals, kit).is_empty()
+        }
+    })
 }
 
 /// The held missile model of a flagged row: column 8's file at column 16's attachment, `None`
@@ -1626,13 +1675,13 @@ fn play_kit_at(
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let slots = kit.effects().map(|(_, e)| e);
+    let slots = kit.effects();
     play_models_at(
         kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
     );
 }
 
-/// An area kit at a point: only its head, world and base slots and its attach rows (`0x745230`).
+/// An area kit at a point: its head, world, base and attach models (`0x745230`), with no caster base and world alone (`0x802385`).
 #[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_area_kit_at(
     kit: &VisualKit,
@@ -1644,35 +1693,37 @@ fn play_area_kit_at(
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let slots = area_slots(kit);
+    let slots = area_slots(kit).filter(|&(tag, _)| owner.is_some() || tag != AREA_PLAY_TAGS[0]);
     play_models_at(
         kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
     );
 }
 
 /// The slots an area or targeting kit plays at a point.
-fn area_slots(kit: &VisualKit) -> impl Iterator<Item = u32> + '_ {
+fn area_slots(kit: &VisualKit) -> impl Iterator<Item = (u16, u32)> + '_ {
     kit.effects()
         .filter(|(tag, _)| AREA_PLAY_TAGS.contains(tag))
-        .map(|(_, e)| e)
 }
 
-/// The models a kit held at a point plants: `(path, attach row, scale)` in the area subset.
+/// The models a kit held at a point plants, `(path, attach row, scale)`, and whether it is the first, which sounds (`0x745230`).
 pub(crate) fn area_kit_models<'a>(
     visuals: &'a SpellVisualCatalog,
-    kit: &'a VisualKit,
-) -> impl Iterator<Item = (&'a str, Option<benilla_formats::ModelAttach>, f32)> + 'a {
-    let rows = visuals
-        .model_attachments(kit.id)
-        .iter()
-        .map(|a| (a.effect, Some(*a)));
-    area_slots(kit)
-        .map(|e| (e, None))
+    kit: &VisualKit,
+) -> impl Iterator<Item = (&'a str, Option<benilla_formats::ModelAttach>, f32, bool)> {
+    let rows = visuals.model_attachments(kit.id).iter();
+    let rows = rows.map(|a| (0, a.effect, Some(*a)));
+    let models: Vec<_> = area_slots(kit)
+        .map(|(tag, e)| (tag, e, None))
         .chain(rows)
-        .filter_map(|(effect, attach)| {
-            let path = visuals.effect_path(effect)?;
-            Some((path, attach, point_scale(visuals, effect)))
-        })
+        .filter_map(|(tag, e, row)| Some((tag, e, row, visuals.effect_path(e)?)))
+        .collect();
+    let order = |i: &usize| effect_order(models[*i].0, models[*i].2.is_some());
+    let first = (0..models.len()).min_by_key(order);
+    let models = models.into_iter().enumerate();
+    models.map(move |(i, (_, effect, attach, path))| {
+        let scale = point_scale(visuals, effect);
+        (path, attach, scale, first == Some(i))
+    })
 }
 
 /// A model placed at a point: its row's scale from 1 (`0x6f8ae0`).
@@ -1686,7 +1737,7 @@ fn point_scale(visuals: &SpellVisualCatalog, effect: u32) -> f32 {
 #[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_models_at(
     kit: &VisualKit,
-    slots: impl Iterator<Item = u32>,
+    slots: impl Iterator<Item = (u16, u32)>,
     pos: Vec3,
     owner: Option<(Entity, u32)>,
     ride: Option<crate::transport::DeckRide>,
@@ -1695,34 +1746,44 @@ fn play_models_at(
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let rows = visuals
-        .model_attachments(kit.id)
-        .iter()
-        .map(|a| (a.effect, Some(*a)));
-    let mut by_model = false;
-    for (effect, attach) in slots.map(|e| (e, None)).chain(rows) {
-        if let Some(path) = visuals.effect_path(effect) {
-            by_model = true;
-            bursts.write(crate::entities::dest_fx::GroundBurst {
-                path: path.to_string(),
-                pos,
-                attach,
-                scale: point_scale(visuals, effect),
-                turn: Quat::IDENTITY,
-                owner,
-                kit_id: kit.id,
-                looping: false,
-                ride,
-            });
-        }
+    let rows = visuals.model_attachments(kit.id).iter();
+    let rows = rows
+        .filter(|_| owner.is_some())
+        .map(|a| (0, a.effect, Some(*a)));
+    let models: Vec<_> = slots
+        .map(|(tag, e)| (tag, e, None))
+        .chain(rows)
+        .filter_map(|(tag, e, row)| Some((tag, e, row, visuals.effect_path(e)?)))
+        .collect();
+    // With no model the sound is an effect of its unit's list (`0x6f7e60`); with no caster only a model sounds (`0x802374`).
+    let carried = !models.is_empty();
+    let order = |i: &usize| effect_order(models[*i].0, models[*i].2.is_some());
+    let first = match owner {
+        Some(_) => (0..models.len()).min_by_key(order),
+        None => carried.then_some(0),
+    };
+    for (i, (_, effect, attach, path)) in models.into_iter().enumerate() {
+        bursts.write(crate::entities::dest_fx::GroundBurst {
+            path: path.to_string(),
+            pos,
+            attach,
+            scale: point_scale(visuals, effect),
+            turn: Quat::IDENTITY,
+            owner,
+            kit_id: kit.id,
+            looping: false,
+            ride,
+            voice: kit.sound.filter(|_| first == Some(i)),
+        });
     }
-    if let Some(kit_sound) = kit.sound {
+    if let Some(kit_sound) = kit.sound.filter(|_| carried || owner.is_some()) {
         // Impacts and area plays with a spell clear the loop bit (`0x7453f8`, `0x745467`).
+        let own = owner.filter(|_| !carried);
         sounds.write(SpellKitSound::PlayAt {
             pos,
             kit_sound,
-            by_model,
-            hold: None,
+            by_model: carried,
+            hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot)),
         });
     }
     if let Some(group) = kit.shake {
@@ -2403,10 +2464,8 @@ fn clear_cast_state(
     }
     repick_base(commands, spells, visuals, ev);
     // Whatever the hold: a precast kit with no anim still starts a loop.
-    out.sounds.write(SpellKitSound::EndPrecast {
-        entity,
-        spell_id: Some(spell_id),
-    });
+    out.sounds
+        .write(SpellKitSound::EndPrecast { entity, spell_id });
     out.fx.write(SpellKitFx::Reap {
         entity,
         spell_id,
@@ -3053,8 +3112,9 @@ pub(super) fn route_cast_visuals(
                     }
                     out.sounds.write(SpellKitSound::EndPrecast {
                         entity: ev.entity,
-                        spell_id: Some(prior),
+                        spell_id: prior,
                     });
+                    // The kit clear lands before the frame's plays: this ends one played in it.
                     out.fx.write(SpellKitFx::Reap {
                         entity: ev.entity,
                         spell_id: prior,
@@ -3069,22 +3129,10 @@ pub(super) fn route_cast_visuals(
                     );
                     clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
                 }
+                commands.entity(ev.entity).try_remove::<super::RangedHold>(); // `0x72e44c`
                 repick_base(&mut commands, spells, &visuals.0, ev);
             }
             CastEventKind::Start { visuals: true } | CastEventKind::Sent => {
-                // A replacing cast reaps the prior cast's precast loop (`0x805392`) and persistent
-                // models first.
-                out.sounds.write(SpellKitSound::EndPrecast {
-                    entity: ev.entity,
-                    spell_id: None,
-                });
-                if let Some(prior) = held_spell(&pending, ev.entity) {
-                    out.fx.write(SpellKitFx::Reap {
-                        entity: ev.entity,
-                        spell_id: prior,
-                        class: FxClass::Hold,
-                    });
-                }
                 // A ranged-attribute START draws the ranged weapon (`0x7fa301`, Attributes & 0x2).
                 if spells
                     .catalog
@@ -4658,8 +4706,7 @@ pub(super) fn arm_unit_edge_fx(
 }
 
 /// The mount poof: a `UNIT_FIELD_MOUNTDISPLAYID` change to nonzero on any unit spawns
-/// [`MOUNT_POOF_EFFECT`] on the rider as a one-shot. The same-record, same-tag replace is not
-/// built, so a mount swap within 2.8 s would show two clouds.
+/// [`MOUNT_POOF_EFFECT`] on the rider as a one-shot (`0x740528`), over a running one's slot.
 pub(super) fn arm_mount_poof_fx(
     mut edges: MessageReader<FieldChanged>,
     visuals: Option<Res<SpellVisuals>>,

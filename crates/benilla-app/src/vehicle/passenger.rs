@@ -2287,4 +2287,61 @@ mod tests {
         assert_eq!(event_bits(4, 5), 0);
         assert_eq!(event_bits(0, 1), 1);
     }
+
+    /// A unit that died seated runs its death anim's log, cry and our refresh once, as it leaves (`0x748cd6`-`0x748cf2`).
+    #[test]
+    fn a_dead_passenger_runs_its_death_as_it_leaves() {
+        use crate::sound::DeathSound;
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
+        for (health, animated, states) in [
+            (0, false, vec![0]),
+            (0, true, vec![5, 0]),
+            (9, true, vec![5, 0]),
+        ] {
+            let (mut w, me, _) = world();
+            w.init_resource::<Messages<DeathSound>>();
+            w.init_resource::<crate::ui_script::live::UiEvents>();
+            if animated {
+                seat_row(&mut w, |s| {
+                    s.flags |= 0x8000;
+                    s.exit_speed = 2.0;
+                });
+            }
+            set_ride(&mut w, me, Some(rider(CART, 0)), true);
+            frame(&mut w);
+            assert_eq!(state(&w, me), SEATED);
+            let pairs = [
+                (FIELD_OBJECT_TYPE, 0x9),
+                (FIELD_UNIT_MAXHEALTH, 100),
+                (FIELD_UNIT_HEALTH, health),
+            ];
+            let fields = ObjectFields::from_pairs(&pairs).into_created(ObjectType::Unit);
+            w.entity_mut(me).insert(ObjectStore(fields));
+            set_ride(&mut w, me, None, true);
+            let mut seen = vec![state(&w, me)];
+            let mut cries = vec![w.resource_mut::<Messages<DeathSound>>().drain().count()];
+            let deaths = |w: &mut World| {
+                let mut ui = w.resource_mut::<crate::ui_script::live::UiEvents>();
+                ui.take_fired("PLAYER_DEAD").len()
+            };
+            let mut told = deaths(&mut w);
+            for _ in 0..2 {
+                // No motion runs here to end the exit.
+                if let Some(mut exit) = w.get_mut::<Transit>(me) {
+                    exit.end_s = Some(1.0);
+                }
+                w.resource_mut::<Time<Real>>()
+                    .advance_by(std::time::Duration::from_secs(2));
+                frame(&mut w);
+                seen.push(state(&w, me));
+                cries.push(w.resource_mut::<Messages<DeathSound>>().drain().count());
+                told += deaths(&mut w);
+            }
+            seen.dedup();
+            assert_eq!(seen, states, "{health} {animated}");
+            let once = usize::from(health == 0);
+            assert_eq!(cries, [once, 0, 0], "{health} {animated}");
+            assert_eq!(told, once, "{health} {animated}");
+        }
+    }
 }

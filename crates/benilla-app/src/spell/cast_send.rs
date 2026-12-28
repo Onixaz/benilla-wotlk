@@ -2091,6 +2091,7 @@ fn attempt_tail(
                                 channel,
                                 spells,
                             ),
+                            ranged_cast: crate::spell::ranged_cast_pending(Some(pending), spells),
                         };
                         crate::creature_anim::start_attack_local(
                             e,
@@ -2164,7 +2165,7 @@ fn attempt_tail(
                     .into_iter()
                     .map(|r| (r, me))
                     .collect();
-                crate::spell::cancel_records(world, &records, WAND_END_REASON);
+                crate::spell::cancel_records(world, &records, WAND_END_REASON, true);
             });
         }
     }

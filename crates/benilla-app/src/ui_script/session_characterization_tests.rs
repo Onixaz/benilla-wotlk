@@ -217,6 +217,8 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
 /// as it does at the stock `1024x768` (`0x518765`).
 #[test]
 fn a_movie_plays_in_the_trigger_s_turn() {
+    // The movie's `.avi` lies loose in the install's locale folder.
+    let _loose = crate::loose_files::lay_install();
     let Some((mut rig, rx)) = logged_in() else {
         return;
     };

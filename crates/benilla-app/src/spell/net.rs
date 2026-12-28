@@ -2369,6 +2369,7 @@ fn spell_go(
                         channel,
                         spells,
                     ),
+                    ranged_cast: crate::spell::ranged_cast_pending(Some(&*pending), spells),
                 };
                 crate::creature_anim::start_attack_local(
                     me,

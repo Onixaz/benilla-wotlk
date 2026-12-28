@@ -23,7 +23,6 @@ const NOT_READ: &[(&str, &str)] = &[
     ("DanceMoves", "#243 dance studio emotes"),
     ("NamesProfanity", "#242 character name checks"),
     ("NamesReserved", "#242 character name checks"),
-    ("SoundEntriesAdvanced", "#244 sound entry extensions"),
     (
         "VideoHardware",
         "graphics defaults by video card: every card benilla runs on takes one row (docs/DEVIATIONS.md)",

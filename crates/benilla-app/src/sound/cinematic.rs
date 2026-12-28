@@ -10,8 +10,10 @@ use bevy::prelude::*;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
+use super::advanced::{self, AdvancedSounds};
+use super::kit::{SoundCategory, SoundKits};
 use super::mixer::{self, StreamingSoundHandle};
-use super::{kit::SoundKits, SoundOutput};
+use super::{SoundConfig, SoundOutput};
 use crate::cinematic::Cinematic;
 
 /// A stopped narration is cut with no fade: every release in the reference is plain. The 0.25 s
@@ -25,6 +27,8 @@ pub(super) struct CinematicVoice {
     /// re-triggering the sequence on screen restarts the picture and must restart the voice.
     shot: Option<(u64, usize)>,
     handle: Option<StreamingSoundHandle<kira::sound::FromFileError>>,
+    /// The kit's volume, and the slider its advanced row plays it under.
+    level: (f32, Option<SoundCategory>),
 }
 
 impl CinematicVoice {
@@ -34,6 +38,12 @@ impl CinematicVoice {
         self.handle
             .as_ref()
             .is_some_and(|h| !matches!(h.state(), kira::sound::PlaybackState::Stopped))
+    }
+
+    /// The narration's amplitude, on no slider but where its advanced row names one (`0x4c6e3e`).
+    fn amp(&self, config: &SoundConfig, advanced: &AdvancedSounds) -> f32 {
+        let (volume, slider) = self.level;
+        volume * slider.map_or(1.0, |c| config.category_amp(c) * advanced.duck(c, None))
     }
 
     fn stop(&mut self) {
@@ -64,9 +74,15 @@ fn drive_narration(
     out: NonSendMut<SoundOutput>,
     kits: ResMut<SoundKits>,
     assets: Option<Res<WorldAssets>>,
+    config: Res<SoundConfig>,
 ) {
     let (mut voice, mut out, mut kits) = (voice, out, kits);
-    narrate(&cine, &mut voice, &mut out, &mut kits, &assets);
+    narrate(&cine, &mut voice, &mut out, &mut kits, &assets, &config);
+    let amp = voice.amp(&config, &out.advanced);
+    let moves = voice.level.1.is_some();
+    if let Some(h) = voice.handle.as_mut().filter(|_| moves) {
+        h.set_volume(mixer::amp_to_db(amp), mixer::glide());
+    }
     out.cinematic_streams = usize::from(voice.is_live());
 }
 
@@ -76,6 +92,7 @@ fn narrate(
     out: &mut SoundOutput,
     kits: &mut SoundKits,
     assets: &Option<Res<WorldAssets>>,
+    config: &SoundConfig,
 ) {
     let playing = cine.as_deref().and_then(Cinematic::playing_shot);
     let Some((run, index, sound_id)) = playing else {
@@ -110,16 +127,88 @@ fn narrate(
             return;
         }
     };
-    // No category slider applies: the narration opens with flags `0x15`, and bit `0x10` skips the
-    // category multiply, so its gain is the kit volume flat. Only bit `0x2` bypasses the
-    // `Sound_EnableAllSound` gate, so "Enable Sound Effects" still silences it; that gate rides the
-    // master track, which re-reads `SoundConfig::enabled` every frame, never this starting amp.
-    let amp = kit_vol;
+    // "Enable Sound" silences it on the master track, never on this starting amp.
+    voice.level = (kit_vol, kits.row(sound_id).map(advanced::category));
+    let amp = voice.amp(config, &out.advanced);
     match mixer_ref.play_stream(data.volume(mixer::amp_to_db(amp))) {
         Ok(h) => {
             info!("cinematic voice: {path}");
             voice.handle = Some(h);
         }
         Err(e) => warn!("cinematic voice: {path} — {e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plain narration has no slider; one whose advanced row names one follows it.
+    #[test]
+    fn a_narration_with_an_advanced_row_takes_its_slider() {
+        let config = SoundConfig {
+            ambience: 0.25,
+            ..default()
+        };
+        let amp = |slider| {
+            let voice = CinematicVoice {
+                level: (0.8, slider),
+                ..default()
+            };
+            voice.amp(&config, &AdvancedSounds::default())
+        };
+        assert_eq!(amp(None), 0.8);
+        assert_eq!(amp(Some(SoundCategory::Ambience)), 0.2);
+    }
+
+    /// The ducking of a narration's slider lowers it (`0x4cb2a9`), and one without a slider stays whole (`0x4cb2a3`).
+    #[test]
+    fn a_ducking_sound_lowers_a_narration_on_its_slider() {
+        use super::super::test_rig::{kit, Rig};
+        let ducker = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..kit(1, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            usage: advanced::USAGE_ONCE,
+            duck: [0.0, 0.0, 0.25],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([ducker], [row]);
+        rig.play(1, None, Default::default());
+        rig.frame(0.1);
+        for (slider, level) in [(None, 1.0), (Some(SoundCategory::Ambience), 0.25)] {
+            let voice = CinematicVoice {
+                level: (1.0, slider),
+                ..default()
+            };
+            let config = SoundConfig {
+                ambience: 1.0,
+                ..default()
+            };
+            assert_eq!(voice.amp(&config, &rig.out().advanced), level);
+        }
+    }
+
+    /// A narration's advanced row is a one-shot in 2D that ducks nothing, so the stream is the whole of it.
+    #[test]
+    fn the_installs_narrations_need_nothing_else_of_their_rows() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let kits = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+        let rows = benilla_formats::load_sound_advanced(&mut chain).expect("the rows");
+        let mut named = 0;
+        // 31 is a narration.
+        for kit in kits
+            .iter()
+            .filter(|k| k.sound_type == 31 && k.advanced_id != 0)
+        {
+            let row = rows.get(kit.advanced_id).expect("a row");
+            named += 1;
+            assert_eq!(row.usage, advanced::USAGE_ONCE, "{}", kit.id);
+            assert_eq!((row.duck, row.times), ([1.0; 3], [0; 4]), "{}", kit.id);
+        }
+        assert!(named > 0);
     }
 }

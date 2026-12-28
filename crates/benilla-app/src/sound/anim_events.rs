@@ -5,9 +5,8 @@
 //! - `$DSL`/`$DSE`: register and release an ambient loop in [`super::emitter_pool`].
 //! - `$CSD`: an emote clip's voice; the payload is a literal SoundEntries id, e.g. HumanMale
 //!   EmoteLaugh's `$CSD 6923` `HumanMaleEmoteLaugh`.
-//! - `$TRD`: the held spell's SpellVisual field-14 strike sound (the mining pick, the smithing
-//!   hammer). The held spell is the unit's cast hold, cached client-side from the local GO
-//!   interaction (unit `+0xc8c`).
+//! - `$TRD`: the strike sound of a player's running cast (`0x732b9b`): the mining pick, the smithing
+//!   hammer.
 //! - `$ESD`: the unit's `UNIT_NPC_EMOTESTATE` → `Emotes.dbc` `EventSoundID`, gated on
 //!   `EmoteSpecProc == 2`.
 //!
@@ -18,35 +17,31 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{
-    held_strike_sound, AnimSoundEvent, CastHold, EffectSound, SpellVisuals,
-};
+use crate::creature_anim::{AnimSoundEvent, EffectSound, StrikeSounds};
 use crate::entities::mount::MountBody;
 use crate::net::{ActiveMover, NetEntity, ObjectStore};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 
-use super::emitter_pool::AmbientEmitterPool;
+use super::emitter_pool::{AmbientEmitterPool, Lane};
 use super::emote::{play_emote_voice, EmoteSounds, EmoteVoice, VoiceOwners, VOICE_ATTACH};
 use super::kit::{
     placement, play_kit_ext, Follow, KitRef, PlayExtras, SoundCategory, SoundKits, Volume,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
-/// `$TRD`'s height above the unit's origin, a constant the arm adds; the arm is handed no point.
-const TRD_HEIGHT: f32 = 1.0;
+/// How a cast's strike sound plays from its unit's `origin`, 1 yd up (`0x763638`), once for want of a handle (`0x763655`).
+pub(super) fn strike_play(origin: Vec3) -> (Vec3, PlayExtras) {
+    let extras = PlayExtras {
+        once: true,
+        ..default()
+    };
+    (origin + Vec3::Y, extras)
+}
 
-/// What the router reads of a key's unit: its store, its cast hold and whether it is the mover.
-type KeyUnits<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Option<&'static ObjectStore>,
-        Option<&'static CastHold>,
-        Has<ActiveMover>,
-    ),
->;
+/// What the router reads of a key's unit: its store and whether it is the mover.
+type KeyUnits<'w, 's> = Query<'w, 's, (Option<&'static ObjectStore>, Has<ActiveMover>)>;
 
 type DoodadKeys = Or<(
     With<benilla_world::doodad_anim::DoodadAnimHost>,
@@ -61,6 +56,13 @@ fn voice_unit(entity: Entity, bodies: &Bodies) -> Option<Entity> {
         return Some(mount.host);
     }
     matches!(net.kind, EntityKind::Player | EntityKind::Unit).then_some(entity)
+}
+
+/// The unit whose cast a `$TRD` key strikes for: a player's alone (`0x732b90`).
+fn striker(entity: Entity, bodies: &Bodies) -> Option<Entity> {
+    let unit = voice_unit(entity, bodies)?;
+    let (net, _) = bodies.get(unit).ok()?;
+    (net.kind == EntityKind::Player).then_some(unit)
 }
 
 /// What [`voice_unit`] reads of a key's model.
@@ -123,8 +125,7 @@ pub(super) fn route_anim_events(
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     emotes: Option<Res<EmoteSounds>>,
-    spells: Option<Res<crate::ui_action::Spells>>,
-    visuals: Option<Res<SpellVisuals>>,
+    mut strikes: StrikeSounds,
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
@@ -134,7 +135,7 @@ pub(super) fn route_anim_events(
     mut complained: Local<std::collections::HashSet<u32>>,
     mut pool: ResMut<AmbientEmitterPool>,
 ) {
-    go_lane.release(&mut pool);
+    go_lane.release(&mut pool, &mut out);
     if events.is_empty() {
         return;
     }
@@ -170,36 +171,24 @@ pub(super) fn route_anim_events(
     };
     for ev in events.read() {
         match &ev.ident {
-            // `$DSL` starts no sound: it registers the doodad as one emitter of its id in the pool.
-            // Re-crossing the marker only repositions the registration, so a wrap never retriggers;
-            // a different id releases the old one and registers the new. The pool always loops,
-            // whatever the kit's flags; the `0x200` bit is a lane select.
+            // `$DSL` starts the model's one loop unless one plays (`0x7bd6fc`): no wrap or other marker takes its place.
             b"$DSL" if ev.data != 0 => {
-                // The emitter sits at the marker, not the model: both lanes pass the event's world
-                // point to the pool (via `[ebp+0x10]`, the GameObject arm its `p3`). `$DSL` markers
-                // sit up to 67.6 yd off their model's origin.
+                // The loop starts at the marker's own point, up to 67.6 yd off its model's origin.
                 if let Some(at) = ev
                     .pos
                     .or_else(|| transforms.get(ev.entity).ok().map(|t| t.translation()))
                 {
-                    // The placed-M2 arm swaps on a new id; the GameObject arm never compares it and
-                    // only repositions a live handle, so Onyxia's lava trap keeps its Stand
-                    // `$DSL(8681)` over Custom0's `$DSL(8682)`.
-                    if go_lane.animated(ev.entity) {
-                        super::emitter_pool::register_keeping_first(
-                            &mut pool, ev.entity, ev.data, at, listener,
-                        );
+                    let lane = if go_lane.animated(ev.entity) {
+                        Lane::GameObject
                     } else {
-                        super::emitter_pool::register(&mut pool, ev.entity, ev.data, at, listener);
-                    }
+                        Lane::Doodad
+                    };
+                    pool.start(&out, &kits, ev.entity, ev.data, at, lane);
                 }
             }
-            // `$DSE` releases the doodad's registration, ending a lift's or a machine's loop; the
-            // id keeps sounding while another doodad names it. The GameObject dispatcher has no
-            // `$DSE` arm: there the registration drops with the state dispatch
-            // ([`crate::go_anim::GoStateDispatch`]).
+            // `$DSE` ends a doodad's, a lift's or a machine's loop (`0x7bd5f2`); a GameObject's ends with its state dispatch.
             b"$DSE" if !go_lane.animated(ev.entity) => {
-                super::emitter_pool::release(&mut pool, ev.entity);
+                pool.release(&mut out, ev.entity);
             }
             // `$SND`/`$DSO` at the fired key: both lanes pass the event's point unchanged to the
             // positioned kit play, `(id, pos, -1, 1.0f)`.
@@ -258,19 +247,13 @@ pub(super) fn route_anim_events(
                 }
             }
             b"$TRD" => {
-                let (Some(spells), Some(visuals)) = (spells.as_deref(), visuals.as_deref()) else {
-                    continue;
-                };
-                let hold = units.get(ev.entity).ok().and_then(|(_, h, _)| h);
-                let kit = hold.and_then(|h| held_strike_sound(spells, &visuals.0, h.spell_id));
-                if let Some(kit) = kit {
-                    // At the unit's origin + 1.0 z: the strike handler is handed no point and reads
-                    // the position itself.
-                    let at = transforms
-                        .get(ev.entity)
-                        .map(|t| t.translation() + Vec3::Y * TRD_HEIGHT)
-                        .ok();
-                    ring(&mut kits, &mut out, kit, (at, default()), &mut complained);
+                let unit = striker(ev.entity, &bodies);
+                let strike = unit.and_then(|unit| Some((strikes.of(unit)?, unit)));
+                if let Some((kit, unit)) = strike {
+                    let origin = transforms.get(unit).map(|t| t.translation());
+                    let (at, extras) = strike_play(origin.unwrap_or_default());
+                    let play = (Some(at), extras);
+                    ring(&mut kits, &mut out, kit, play, &mut complained);
                 }
             }
             _ if go_lane.play(
@@ -458,5 +441,12 @@ mod tests {
             })
             .expect("the read");
         assert_eq!(followed, [Some(rider), Some(rider), None, None]);
+        let creature = world.spawn(model(EntityKind::Unit)).id();
+        let struck = world
+            .run_system_once(move |bodies: Bodies| {
+                [rider, mount, creature, go].map(|e| striker(e, &bodies))
+            })
+            .expect("the read");
+        assert_eq!(struck, [Some(rider), Some(rider), None, None]);
     }
 }

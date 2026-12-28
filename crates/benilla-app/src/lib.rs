@@ -93,6 +93,7 @@ mod loading_screen;
 mod local_state;
 mod locale_names;
 mod login;
+mod loose_files;
 mod minimap;
 mod model_frame;
 mod nameplates;

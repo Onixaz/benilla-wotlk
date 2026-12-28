@@ -472,9 +472,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     // SetDesaturated(flag), Texture only, answers shaderSupported, which stock
     // `ItemButtonTemplate.lua:69` reads to fall back to a grey tint; the renderer greys the texel,
-    // so this answers 1. The flag is the bool-or-default read (default 1): no argument is on, hence
-    // the `MultiValue`, nil is off, a number truncating to 0 is off, and a table, function or
-    // userdata is on. Every string is on here; the reference's string arm is not.
+    // so this answers 1. The flag is the boolean argument (`0x815500`, an absent one on,
+    // `0x48c9d0`).
     m.set(
         "SetDesaturated",
         lua.create_function(|lua, args: MultiValue| {
@@ -483,14 +482,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 Some(Value::Table(t)) => t,
                 _ => return Ok(Value::Nil),
             };
-            let on = match args.next() {
-                None => true,
-                Some(Value::Nil) => false,
-                Some(Value::Boolean(b)) => b,
-                Some(Value::Integer(i)) => i != 0,
-                Some(Value::Number(n)) => n.trunc() != 0.0,
-                Some(_) => true,
-            };
+            let on = crate::script::binding_abi::bool_or_default(args.next().as_ref(), true);
             let rh = region_handle_of(lua, &this)?;
             let mut model = crate::script::model_mut_of(lua);
             model.region_data.entry(rh).or_default().desaturated = on;

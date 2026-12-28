@@ -1518,3 +1518,135 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
         ]
     );
 }
+
+/// A world past its entry whose VM records each `CHAT_MSG_CHANNEL_LIST` as `channel:text`.
+fn roster_world() -> (
+    World,
+    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+) {
+    let (mut world, sent) = world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(
+            r#"
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("CHAT_MSG_CHANNEL_LIST")
+            f:SetScript("OnEvent", function(_, _, a1, _, _, a4)
+                Seen[#Seen + 1] = a4 .. ":" .. a1
+            end)
+        "#,
+        )
+        .unwrap();
+    let mut channels = world.resource_mut::<crate::ui_chat::ChannelState>();
+    channels.claim_slot("General");
+    channels.claim_slot("Trade");
+    enter_world(&mut world);
+    (world, sent)
+}
+
+fn name(world: &mut World, guid: u64, name: &str) {
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(guid, name.into(), None);
+    super::feed::land_cached(world);
+}
+
+/// `/chatlist` prints once, after the last name answer (`0x5029c0`), each member by name behind
+/// the prefix of its flags, another realm's as `name-realm`.
+#[test]
+fn chatlist_waits_for_every_name_and_prefixes_the_flags() {
+    let (mut world, sent) = roster_world();
+    name(&mut world, ANN, "Ann");
+    // Owner and moderator; moderator alone; muted; neither.
+    let members = vec![(ANN, 0x03), (0x12, 0x02), (0x13, 0x00), (0x14, 0x04)];
+    super::feed::list_channel(&mut world, "General".into(), members);
+    assert_eq!(
+        sent.try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::NameQuery { .. }))
+            .count(),
+        3
+    );
+    name(&mut world, 0x12, "Bob");
+    name(&mut world, 0x13, "Cid");
+    assert!(seen(&world).is_empty(), "one name is still out");
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(0x14, "Dee".into(), None);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .set_player_realm(0x14, "Far".into());
+    super::feed::land_cached(&mut world);
+    assert_eq!(seen(&world), ["1. General:*Ann, @Bob, #Cid, Dee-Far"]);
+    super::feed::land_cached(&mut world);
+    assert_eq!(seen(&world).len(), 1, "printed once");
+}
+
+/// A member that does not fit the 256-byte line starts the next one without its `", "`
+/// (`0x502bd2`).
+#[test]
+fn chatlist_splits_a_line_at_256_bytes() {
+    let (mut world, _sent) = roster_world();
+    // Ten bytes of name, so a line holds 21 of them: 10 + 20 * 12 = 250.
+    let members: Vec<(u64, u8)> = (0..23).map(|i| (0x100 + i, 0x04)).collect();
+    for &(guid, _) in &members {
+        name(&mut world, guid, &format!("Member{:04}", guid - 0x100));
+    }
+    super::feed::list_channel(&mut world, "Trade".into(), members);
+    let line = |from: u64, to: u64| {
+        let names: Vec<_> = (from..to).map(|i| format!("Member{i:04}")).collect();
+        format!("2. Trade:{}", names.join(", "))
+    };
+    assert_eq!(seen(&world), [line(0, 21), line(21, 23)]);
+}
+
+/// A member whose name query is denied leaves the roster, and the rest still print (`0x503f01`).
+#[test]
+fn chatlist_drops_a_member_whose_name_is_denied() {
+    let (mut world, _sent) = roster_world();
+    super::feed::list_channel(
+        &mut world,
+        "General".into(),
+        vec![(ANN, 0x04), (0x12, 0x04)],
+    );
+    name(&mut world, 0x12, "Bob");
+    name(&mut world, ANN, "");
+    assert_eq!(seen(&world), ["1. General:Bob"]);
+}
+
+/// Two rosters waiting at once both print, the second after the first has (`docs/DEVIATIONS.md`,
+/// "Chat: two channel lists at once").
+#[test]
+fn chatlist_prints_a_second_roster_still_waiting_when_the_first_prints() {
+    let (mut world, _sent) = roster_world();
+    super::feed::list_channel(&mut world, "General".into(), vec![(ANN, 0x04)]);
+    super::feed::list_channel(&mut world, "Trade".into(), vec![(0x12, 0x04)]);
+    name(&mut world, ANN, "Ann");
+    assert_eq!(seen(&world), ["1. General:Ann"]);
+    name(&mut world, 0x12, "Bob");
+    assert_eq!(seen(&world), ["1. General:Ann", "2. Trade:Bob"]);
+}
+
+/// The roster waits on its channel's record, so it prints under the name the record holds then
+/// (`0x502a1c`): the new one after a rename, none once the channel is left (`0x507a5d`).
+#[test]
+fn chatlist_prints_under_the_name_its_record_holds_then() {
+    let (mut world, _sent) = roster_world();
+    super::feed::list_channel(&mut world, "General".into(), vec![(ANN, 0x04)]);
+    super::feed::list_channel(&mut world, "Trade".into(), vec![(0x12, 0x04)]);
+    let mut channels = world.resource_mut::<crate::ui_chat::ChannelState>();
+    channels.rename_slot("General", "General - Elwynn Forest");
+    channels.free_slot("Trade");
+    name(&mut world, ANN, "Ann");
+    name(&mut world, 0x12, "Bob");
+    assert_eq!(seen(&world), ["1. General - Elwynn Forest:Ann", ":Bob"]);
+}
+
+/// A reply for a channel we hold no record of is dropped whole, no name asked (`0x505e20`).
+#[test]
+fn chatlist_drops_a_reply_for_a_channel_we_are_not_in() {
+    let (mut world, sent) = roster_world();
+    super::feed::list_channel(&mut world, "Elsewhere".into(), vec![(ANN, 0x04)]);
+    assert!(sent.try_recv().is_err(), "no name is asked");
+    name(&mut world, ANN, "Ann");
+    assert!(seen(&world).is_empty());
+}

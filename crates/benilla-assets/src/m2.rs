@@ -83,8 +83,8 @@ pub struct M2Model {
     /// The whole camera table by raw index, for `SetCamera(n)`; an index past its end leaves the
     /// pane on the orthographic leg.
     pub cameras: Vec<PaneCamera>,
-    /// A bow's `$WTT`/`$WTB` string ends `[top, bottom]` as (bone, Bevy-space point), for the
-    /// string drawer.
+    /// A bow's `$WTT`/`$WTB` string ends `[top, bottom]` as (bone, Bevy model-space point),
+    /// the bone's pivot still in it, for the string drawer and the melee swing trail.
     pub string_anchors: Option<[(u16, Vec3); 2]>,
     /// The fishing pole's `$CCH` rod tip, Bevy space, where the line draw starts.
     pub cch_marker: Option<Vec3>,

@@ -227,6 +227,9 @@ pub(crate) struct ChatLog {
     /// The text emotes waiting on their performer's name, in queue order: their own list
     /// (`0x504107`), walked by their own callback (`0x503fb0`).
     emotes: Vec<ChatLine>,
+    /// The `/chatlist` members waiting on their names, by their channel record's number (`+0x84`,
+    /// `0x505e87`): a rename, a leave or a join in the freed slot leaves them there (`0x507a30`).
+    rosters: std::collections::BTreeMap<u32, Vec<(u64, u8)>>,
     /// The add queues every line (`[0xac7a38]`): set from the start and at the world exit
     /// (`0x4fb190`), cleared at the UI's world entry (`0x50dfbd`).
     queue_chat: bool,
@@ -243,6 +246,7 @@ impl Default for ChatLog {
         Self {
             pending: Vec::new(),
             emotes: Vec::new(),
+            rosters: std::collections::BTreeMap::new(),
             queue_chat: true,
             invite_waiting: false,
             whisper_sources: Vec::new(),
@@ -305,6 +309,7 @@ impl ChatLog {
     pub(crate) fn clear_session(&mut self, waits: Option<&mut crate::names::NameWaits>) {
         self.pending.clear();
         self.emotes.clear();
+        self.rosters.clear();
         if let Some(waits) = waits {
             waits.cancel(|w| matches!(w, crate::names::NameWait::Chat(_)));
         }
@@ -2183,6 +2188,96 @@ fn chat_callback(world: &mut World, key: NameKey) {
         }
     }
     restore(world, kept);
+    // A member whose name came back denied leaves its roster, then each is printed (`0x503f01`).
+    if let NameKey::Player(guid) = key {
+        if world
+            .get_resource::<NameCache>()
+            .is_some_and(|names| names.chat_denied(guid))
+        {
+            for members in world.resource_mut::<ChatLog>().rosters.values_mut() {
+                members.retain(|&(g, _)| g != guid);
+            }
+        }
+    }
+    print_rosters(world);
+}
+
+/// A `/chatlist` reply (`0x505dc0`): its members join the channel's, each uncached name asked
+/// with the chat callback. With no record of the channel it is dropped (`0x505e20`).
+pub(super) fn list_channel(world: &mut World, channel: String, members: Vec<(u64, u8)>) {
+    // The record by name, in whatever state it is (`0x4fdfc0`).
+    let Some(number) = world
+        .get_resource::<ChannelState>()
+        .and_then(|channels| channels.number_of(&channel))
+    else {
+        return;
+    };
+    for &(guid, _) in &members {
+        let _ = ask_with(world, guid, NameWait::Chat);
+    }
+    let rosters = &mut world.resource_mut::<ChatLog>().rosters;
+    rosters.entry(number).or_default().extend(members);
+    print_rosters(world);
+}
+
+/// Print and drop each roster whose names are all cached (`0x5029c0`), under the name its record
+/// holds now (`0x502a1c`), none for a freed one.
+/// Deviation: each prints, where the reference's one waiting flag (`0x502a27`) loses a second roster.
+fn print_rosters(world: &mut World) {
+    let held = std::mem::take(&mut world.resource_mut::<ChatLog>().rosters);
+    for (number, members) in held {
+        let lines = world
+            .get_resource::<NameCache>()
+            .and_then(|names| roster_lines(names, &members));
+        let Some(lines) = lines else {
+            world
+                .resource_mut::<ChatLog>()
+                .rosters
+                .insert(number, members);
+            continue;
+        };
+        let channel = world
+            .get_resource::<ChannelState>()
+            .and_then(|channels| channels.slot(number))
+            .map_or_else(String::new, |slot| slot.name.clone());
+        for line in lines {
+            let mut event = ChatEvent::text_only(ChatEventKind::ChannelList, line);
+            event.channel.clone_from(&channel);
+            add(world, event.into());
+        }
+    }
+}
+
+/// A roster's lines (`0x5029c0`): each member `*` for flag `0x1`, else `@` for `0x2`, else `#`
+/// without `0x4`, then the name, cut at 50 bytes with its `", "`, in lines of at most 255; `None`
+/// while a name is not cached.
+fn roster_lines(names: &NameCache, members: &[(u64, u8)]) -> Option<Vec<String>> {
+    let named = members
+        .iter()
+        .map(|&(guid, flags)| Some((flags, names.peek_full_name(guid)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for (flags, name) in named {
+        let prefix = match flags {
+            f if f & 0x1 != 0 => "*",
+            f if f & 0x2 != 0 => "@",
+            f if f & 0x4 == 0 => "#",
+            _ => "",
+        };
+        let separator = if line.is_empty() { "" } else { ", " };
+        let mut entry = format!("{separator}{prefix}{name}");
+        entry.truncate(entry.floor_char_boundary(50));
+        if line.len() + entry.len() >= 256 {
+            lines.push(std::mem::take(&mut line));
+            entry.drain(..separator.len());
+        }
+        line.push_str(&entry);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    Some(lines)
 }
 
 /// The text emotes' callback over their own list (`0x503fb0`): each unqueued emote by `key`'s
