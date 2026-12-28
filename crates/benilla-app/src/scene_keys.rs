@@ -259,7 +259,7 @@ impl AnimateList {
 /// A linked model's place in the walk from the head: the reverse of set order (`0x823f10` links at
 /// the head), ties carried by [`SetStep`] and entity.
 fn walk_key(step: SetStep, entity: Entity) -> std::cmp::Reverse<(SetStep, Entity)> {
-    std::cmp::Reverse((step, entity))
+    scene_list::walk_key(step, entity)
 }
 
 /// The verdicts a cull leaves on a model: kept for the draw, and reaching a shadow map.
@@ -273,12 +273,14 @@ type CullMarks<'w, 's> = (
     Stalkers<'w, 's>,
 );
 
-/// What the culls keep from frame to frame.
+/// What the culls keep from frame to frame, and the list's steps for the readers outside the key
+/// walk (the lamp grid's filing order).
 type CullState<'w> = (
     ResMut<'w, AnimateList>,
     ResMut<'w, scene_list::GroupCulls>,
     ResMut<'w, SceneDoodads>,
     Res<'w, EntityCasts>,
+    Option<ResMut<'w, scene_list::AnimateSteps>>,
 );
 
 /// The culls' half of the scene render's animate list: sets, stops and links the models this
@@ -302,11 +304,15 @@ pub(crate) fn cull_scene_anim_list(
     map_orders: Query<&'static MapLinkOrder>,
     placed: benilla_world::rig_anim::AskedPlace,
     mut commands: Commands,
-    (mut list, mut groups, mut scene_doodads, casts): CullState<'_>,
+    (mut list, mut groups, mut scene_doodads, casts, mut steps): CullState<'_>,
     mut gone: KeyedGone,
 ) {
     // A model that despawned or lost its clips leaves the list with its track memory.
     gone.forget(&mut list);
+    // The animate drained the list at the last frame's end (`0x821c09`-`0x821c28`).
+    if let Some(steps) = steps.as_deref_mut() {
+        steps.clear();
+    }
     // The stalker model with no model hung on it goes to the left-out list ahead of every test
     // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
     // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
@@ -528,6 +534,10 @@ pub(crate) fn cull_scene_anim_list(
         let step = as_stalker(entity, step);
         // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
         write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
+        // Its lights are filed at its place in the list, keyed or not.
+        if let (Some(steps), Some(step)) = (steps.as_deref_mut(), step.set()) {
+            steps.link(entity, step);
+        }
         if area {
             match step.set() {
                 Some(step) => list.linked.push((step, entity, Model::Area)),
@@ -552,6 +562,12 @@ pub(crate) fn cull_scene_anim_list(
             bounds.is_none() || step.kept(),
             !hidden && !emits && casts.takes_object(eye, at.centre, at.radius, moved),
         );
+    }
+    // The keyed models' steps for the readers outside the key walk.
+    if let Some(steps) = steps.as_deref_mut() {
+        for &(step, entity, _) in &list.linked {
+            steps.link(entity, step);
+        }
     }
     let (queries, volume_hits, buffer_hits) = occlusion.query_counts();
     trace!(
@@ -955,6 +971,7 @@ fn slot_shown(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
+    app.init_resource::<scene_list::AnimateSteps>();
     app.init_resource::<benilla_world::rig_anim::MovedModels>();
     app.init_resource::<scene_list::GroupCulls>();
     app.init_resource::<benilla_world::occlusion::OcclusionQueries>();

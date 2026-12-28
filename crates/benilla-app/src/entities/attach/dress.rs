@@ -367,10 +367,21 @@ pub(super) fn spawn_part(
     }
     // Every part gets a tag, the instance slot and the live alpha: the slot is the instance's
     // identity (the tint reads it), not a skinning detail.
-    child.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
-        dress.inst_slot,
-        tag_alpha,
-    )));
+    // A WMO display's batch lights with its group's four lamps, whose slot its tag carries
+    // (`0x7964a0`), shared by the group's parts under the display (each at the identity under
+    // it); an M2 batch has no group sphere and takes none.
+    let tag = benilla_world::mesh_tag::spawn_tag(dress.inst_slot, tag_alpha);
+    match benilla_world::lighting::WmoLampSlot::for_batch(
+        benilla_world::lighting::LampScope::Under(dress.unit),
+        &part.geometry,
+    ) {
+        Some(lamps) => {
+            child.insert((MeshTag(lamps.tag(tag)), lamps));
+        }
+        None => {
+            child.insert(MeshTag(tag));
+        }
+    }
     // The picker's skinned ray test links through `RigPart`, so only a skinned part takes it.
     if skinned {
         child.insert(benilla_world::rig_palette::RigPart(dress.unit));

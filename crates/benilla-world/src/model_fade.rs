@@ -275,9 +275,32 @@ pub struct ModelAnimatedFullAlpha;
 pub struct ModelFade(pub f32);
 
 /// The model this one is attached to, the reference's `[model+0x1cc]` (set by the child attach). A
-/// spawn site names only its immediate parent.
+/// spawn site names only its immediate parent. Every insert, a reattach included, stamps the
+/// model's [`AttachSeq`].
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[require(AttachSeq)]
+#[component(on_insert = stamp_attach)]
 pub struct ParentModel(pub Entity);
+
+/// When a model was last attached, counted over the process: higher is later. 12340 head-links the
+/// child into its parent's list at each attach (`0x8316d9`-`0x8316ea`), so the list holds the last
+/// attached first, and the model update walks it in that order (`0x828f30`-`0x828f68`).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[component(storage = "SparseSet")]
+pub struct AttachSeq(pub u64);
+
+static ATTACHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Stamps an attach with the next [`AttachSeq`] (the required one is in place by the hook).
+fn stamp_attach(
+    mut world: bevy::ecs::world::DeferredWorld,
+    bevy::ecs::lifecycle::HookContext { entity, .. }: bevy::ecs::lifecycle::HookContext,
+) {
+    let seq = ATTACHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(mut stamp) = world.get_mut::<AttachSeq>(entity) {
+        stamp.0 = seq;
+    }
+}
 
 /// A model whose particles and ribbons keep its own alpha and take none of its parent's: its
 /// [`ParentModel`] walk stops here (model flag `0x100000`, read at `0x82e2a9`).

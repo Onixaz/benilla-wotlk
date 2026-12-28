@@ -23,6 +23,9 @@ mod cull;
 mod pick;
 mod pool;
 mod render;
+// The record's flag column, which the group-lamp tests read back through `static_gx.wgsl`.
+#[cfg(test)]
+pub(crate) use render::{record_flags, RECORD_FOG_BIT};
 
 /// The doodad spatial cell, a quarter ADT tile (133⅓ yd), as `terrain_stream::merge::CELL`.
 const CELL: f32 = 533.333_3 / 4.0;
@@ -37,7 +40,8 @@ const MAX_DIRTY_FRAMES: u32 = 600;
 /// Per-vertex word: the item index in bits 0..16, flag bits above, as `static_gx.wgsl` reads it.
 pub const ATTRIBUTE_GX_WORD: MeshVertexAttribute =
     MeshVertexAttribute::new("Gx_Word", 988_101, VertexFormat::Uint32);
-/// Per-vertex point-light anchor: the placement's world origin, as in `wow_model.wgsl`.
+/// Per-vertex point-light anchor: the placement's world origin, as in `wow_model.wgsl`. A WMO item
+/// takes its group's lamps by its record's slot instead ([`crate::lighting::group_lamps`]).
 pub const ATTRIBUTE_GX_ANCHOR: MeshVertexAttribute =
     MeshVertexAttribute::new("Gx_Anchor", 988_102, VertexFormat::Float32x3);
 
@@ -412,6 +416,12 @@ pub struct GxWmoBatch {
 }
 
 impl StaticGx {
+    /// Whether a WMO instance has a published region: its groups' lamp slots
+    /// ([`crate::lighting::group_lamps`]) live as long as it does.
+    pub(crate) fn has_wmo_region(&self, instance: Entity) -> bool {
+        self.world.wmos.contains_key(&instance)
+    }
+
     /// Regions whose first bake has not published: diverted geometry that nothing draws yet, which
     /// the reveal gate ([`crate::terrain_stream::WorldLoadProgress`]) waits on. A published region
     /// re-baking still draws its previous bake and does not count.
@@ -709,6 +719,11 @@ impl StaticGx {
 
 pub struct StaticGxPlugin;
 
+/// The retained pass's bake, walk and publish, which the WMO groups' lamp pick follows
+/// ([`crate::lighting::group_lamps`]): the bake claims each region's group slots.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StaticGxBake;
+
 impl Plugin for StaticGxPlugin {
     fn build(&self, app: &mut App) {
         if !enabled() {
@@ -729,6 +744,7 @@ impl Plugin for StaticGxPlugin {
                 render::publish_gx_world,
             )
                 .chain_ignore_deferred()
+                .in_set(StaticGxBake)
                 // The render's static world pass (`0x4f8ea0`).
                 .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)

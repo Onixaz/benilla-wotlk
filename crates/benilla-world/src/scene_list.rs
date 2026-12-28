@@ -755,6 +755,39 @@ impl ModelStep {
     }
 }
 
+/// A linked model's place in the walk of the animate list from its head, ascending: the reverse of
+/// the set order, since `0x823f10` links at the head (`0x823f3b`-`0x823f4b`), ties carried by
+/// [`SetStep`] and entity. The time advance (`0x81c9f1`-`0x81c9fd`) and the animate
+/// (`0x821bee`-`0x821c07`) walk the one list `[scene+0x28]` in this order.
+pub fn walk_key(step: SetStep, entity: Entity) -> Reverse<(SetStep, Entity)> {
+    Reverse((step, entity))
+}
+
+/// This frame's animate list as its readers outside the key walk see it: each model the culls set
+/// animating, by its [`SetStep`]. Rebuilt by every frame's culls, as the animate drains the list at
+/// the frame's end (`0x821c09`-`0x821c28`). The animate updates each listed root in walk order
+/// ([`walk_key`]), which re-files its lights in the scene's lamp grid (`0x821bfd` -> `0x828a00`,
+/// `0x828af4` -> `0x835690`): the order [`crate::lighting`]'s group pick offers a cell's lamps in.
+#[derive(Resource, Default, Debug)]
+pub struct AnimateSteps(bevy::ecs::entity::EntityHashMap<SetStep>);
+
+impl AnimateSteps {
+    /// Empties the list for a new frame's culls.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The culls set `model` animating at `step`.
+    pub fn link(&mut self, model: Entity, step: SetStep) {
+        self.0.insert(model, step);
+    }
+
+    /// The step `model` was set animating at this frame, `None` when it is not on the list.
+    pub fn step(&self, model: Entity) -> Option<SetStep> {
+        self.0.get(&model).copied()
+    }
+}
+
 /// Whether any cull can set a placed doodad animating or keep it this frame, before the walk that
 /// finds which: a rejected one past 10 yd is stopped (`0x799a8c`, `0x79890f`, `0x799c2f`), a kept
 /// one whose distance fade is out is not set (`0x791e8b`), and a map one is kept by the sort

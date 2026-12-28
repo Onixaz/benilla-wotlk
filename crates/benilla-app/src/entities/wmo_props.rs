@@ -578,7 +578,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 // directional light feeds an ambient term, and a light no sequence shows is dark;
                 // an animated one samples slot 0 on its spawn clock, as a placed doodad's does. Each
                 // is in the scene while its model is on the animate list (`0x821bfd`, `0x828b83`).
-                for light in &m.lights {
+                for (index, light) in m.lights.iter().enumerate() {
                     if !light.spawns() {
                         continue;
                     }
@@ -591,6 +591,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             ),
                             Visibility::default(),
                             benilla_world::lighting::LightOwner::carried(link_root),
+                            benilla_world::lighting::ModelLightIndex(index as u16),
                         ))
                         .id();
                     if let Some(anim) = &light.anim {
