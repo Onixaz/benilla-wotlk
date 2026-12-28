@@ -1135,8 +1135,8 @@ mod tests {
         assert!(!asked.is_affected_by(&modifier, 2));
     }
 
-    /// `0x72bbad`: a form with no `SpellShapeshiftForm` row (flags 0) falls through to the
-    /// `Stances` test at `0x72bbe1`, while `Attributes` bit 16 still refuses a true shapeshift.
+    /// A form with no `SpellShapeshiftForm` row reads as flags 0, where 12340 faults on the null row
+    /// (`0x721cda`, `0x721ce5`).
     #[test]
     fn a_form_with_no_row_falls_through_to_the_stances_test() {
         assert_eq!(SpellDisplay::default().form_refusal(2, 0), None);

@@ -1,7 +1,4 @@
-//! The unit-aura class-mask test (`0x7283a0`): a unit has an aura with an effect of the asked
-//! aura type, that effect is applied, and the effect's class mask and the aura spell's family name
-//! the asked spell (`0x7fdec0`). Aura type 275 lifts the stance, form and stealth requirements;
-//! type 262 waives the aura-state legs.
+//! The unit-aura class-mask test (`0x7283a0`) and the cast requirements it lifts.
 
 use benilla_formats::{SpellCatalog, SpellDisplay};
 
@@ -10,10 +7,7 @@ use crate::unit_auras::UnitAuras;
 /// `SPELL_AURA_MOD_IGNORE_SHAPESHIFT` (`0x113`): the waiver the form and stealth checks ask.
 pub(crate) const SPELL_AURA_MOD_IGNORE_SHAPESHIFT: u32 = 275;
 
-/// `0x7283a0`: whether `spell` is named by one of the unit's live auras with an effect of
-/// `aura_type`: the aura spell's `EffectApplyAuraName[effect]` is `aura_type`, the aura's flags
-/// carry bit `1 << effect`, and [`SpellDisplay::is_affected_by`] holds (`0x7fdec0`). The unit's
-/// live auras are the table's slots carrying an effect bit, in slot order.
+/// `0x7283a0`: whether an applied effect of type `aura_type` on the unit names `spell` (`0x7fdec0`).
 pub(crate) fn affected_by_aura(
     unit_auras: Option<&UnitAuras>,
     catalog: &SpellCatalog,

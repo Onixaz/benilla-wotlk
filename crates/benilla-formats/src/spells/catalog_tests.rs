@@ -1520,7 +1520,7 @@ fn real_effect_class_masks_carry_the_waiver_spells() {
     assert_eq!(
         carriers,
         [51713, 54879, 57499],
-        "the type-275 aura carriers (Metamorphosis, Shadow Dance, Warbringer)"
+        "the type-275 aura carriers (Shadow Dance, Metamorphosis, Warbringer)"
     );
     let find = |id: u32| {
         let d = cat.get(id).unwrap_or_else(|| panic!("spell {id}"));

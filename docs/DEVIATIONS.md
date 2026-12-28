@@ -314,6 +314,14 @@ means and records the difference here.
   table (`0x65c2ae`), so 12340 faults writing that log line.
 - **benilla:** writes an empty name. Every language a server sends in chat has its record.
 
+### Spells: a shapeshift form with no record
+
+- **12340:** The stance and form check (`0x72bac0`) asks whether the caster's form is a true
+  shapeshift (`0x721ca0`), which reads the form's `SpellShapeshiftForm.dbc` flags at `0x721cda` and
+  `0x721ce5` without testing the record, so a form with no record faults. The check's own test for
+  the missing record (`0x72bbad`) comes after that call.
+- **benilla:** reads a missing record as no flags. Every form a server sends has its record.
+
 ### Vehicle: the ride loop after another passenger's anim
 
 - **12340:** A seat's looping ride anim listens on the vehicle bone it plays on (`0x748fb5`). When

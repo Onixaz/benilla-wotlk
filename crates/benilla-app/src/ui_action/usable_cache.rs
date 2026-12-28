@@ -22,6 +22,7 @@ use benilla_ui::script::ScriptValue;
 
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::spell::aura_waiver::SPELL_AURA_MOD_IGNORE_SHAPESHIFT;
 use crate::spell::{usable, Cooldowns};
 
 use super::{PlayerActions, Spells};
@@ -977,7 +978,6 @@ pub(crate) fn moves_usability(d: &benilla_formats::SpellDisplay) -> bool {
 }
 
 const SPELL_AURA_ABILITY_IGNORE_AURASTATE: u32 = 262;
-const SPELL_AURA_MOD_IGNORE_SHAPESHIFT: u32 = 275;
 
 /// The aura reader's site (`0x72fbfb`): a table that changed on us, a unit we charm, our charm or
 /// creation, the target or the focus, or any read of an arena opponent's, runs the usable update.

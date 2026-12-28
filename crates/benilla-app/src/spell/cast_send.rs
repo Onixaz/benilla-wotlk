@@ -499,8 +499,8 @@ impl CastLadder<'_, '_> {
     /// [`cast_target::CastContext`]: a passive never casts, the dead rung, the per-caster pending
     /// bail (`0x80d34b`), the targeting abort, the target bind and its range, the arena legs,
     /// cooldown, power, crowd control, then [`inhibit_legs`] (mounted, seated, water, moving, form,
-    /// aura spells, area), then the targeting cursor or the send. The player's own state (bags, combo points,
-    /// auto-repeat, the swing) is not the pet's and is not asked.
+    /// stealth, aura spells, area), then the targeting cursor or the send. The player's own state
+    /// (bags, combo points, auto-repeat, the swing) is not the pet's and is not asked.
     pub(crate) fn send_pet(&mut self, spell_id: u32, ctx: &cast_target::CastContext, pet: u64) {
         self.send_pet_from(spell_id, ctx, pet, None);
     }
@@ -2028,8 +2028,8 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 type Refusal = (u8, Option<u32>);
 
 /// The cast attempt's legs after crowd control (`0x739650`), on `ctx`'s caster, ours or the pet's:
-/// mounted, seated, water, moving, form, the aura spells and the area, the first refusal ending
-/// it, else what the send does first.
+/// mounted, seated, water, moving, form, stealth, the aura spells and the area, the first
+/// refusal ending it, else what the send does first.
 #[allow(clippy::too_many_arguments)] // the caster's facts and the tables the legs read
 fn inhibit_legs(
     spell_id: u32,
@@ -2079,9 +2079,7 @@ fn inhibit_legs(
         spells,
     )
     .map_err(|reason| (reason, None))?;
-    // The stealth leg (`0x72bc20`, the inhibit check's `0x73a13e`): only-stealthed spells need the
-    // CREEP vis flag or an aura of type 275 naming the spell (`0x72bc44`), else
-    // `SPELL_FAILED_ONLY_STEALTHED` (12340's 95, shared 0x57).
+    // The stealth leg (`0x73a13e` to `0x72bc20`), which a type-275 aura lifts (`0x72bc44`).
     if let Some(d) = def {
         let stealthed = ctx.rel.self_store.is_some_and(|s| s.0.unit_is_stealthed());
         if d.attributes & benilla_formats::ATTR_ONLY_STEALTHED != 0
