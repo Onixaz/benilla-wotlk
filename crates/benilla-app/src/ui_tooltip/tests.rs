@@ -94,6 +94,7 @@ impl TestCtx {
             get: self.get.as_ref(),
             known: &NO_SPELLS,
             auras: None,
+            caster_auras: None,
             operands: &crate::spell::text_caster::Operands::ZERO,
         }
     }
@@ -403,6 +404,72 @@ fn fireball_view_on_real_data() {
         let v = spell_tooltip_view(id, &spells, &mut t.ctx(&objects, 0, None)).expect(name);
         assert_eq!(v.requires_form, None, "{name} demands no form");
     }
+}
+
+/// The form line's colour passes when the caster's auras hold a type-275 aura naming the spell
+/// (`0x7283a0`), and not on a mask that misses it, another spell family or an unapplied effect.
+#[test]
+fn a_275_aura_marks_the_form_line_met() {
+    use crate::unit_auras::UnitAuras;
+    use benilla_formats::SpellDisplay;
+    const SPELL: u32 = 100;
+    const AURA: u32 = 57499;
+
+    // The asked spell needs form 17 (Battle Stance) and sits in family 7, flag 5.
+    let spells_with = |aura_family: u32, mask: u32| {
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    SPELL,
+                    SpellDisplay {
+                        stances: 1 << 16,
+                        spell_family: 7,
+                        spell_family_flags: 1 << 5,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    AURA,
+                    SpellDisplay {
+                        spell_family: aura_family,
+                        effect_apply_aura: [275, 0, 0],
+                        effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        spells
+    };
+
+    let held = UnitAuras::of(1, &[(0, AURA, 1)]);
+    let unapplied = UnitAuras::of(1, &[(0, AURA, 2)]);
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let mut ctx = t.ctx(&objects, 0, None);
+    let spells = spells_with(7, 1 << 5);
+    let form_met = |ctx: &mut ViewCtx, spells: &Spells| {
+        spell_tooltip_view(SPELL, spells, ctx)
+            .expect("the synthetic spell's view")
+            .form_met
+    };
+    assert!(!form_met(&mut ctx, &spells), "unshifted and no aura");
+    ctx.caster_auras = Some(&held);
+    assert!(form_met(&mut ctx, &spells), "the matching aura passes");
+    ctx.caster_auras = Some(&unapplied);
+    assert!(!form_met(&mut ctx, &spells), "the effect bit is clear");
+    ctx.caster_auras = Some(&held);
+    let missed = spells_with(7, 1 << 6);
+    assert!(!form_met(&mut ctx, &missed), "the mask misses the spell");
+    let other_family = spells_with(8, 1 << 5);
+    assert!(
+        !form_met(&mut ctx, &other_family),
+        "another spell family does not name it"
+    );
 }
 
 /// Improved Devotion Aura's +25% on op 8 reaches the spell's description, 55 armor to 68; the aura

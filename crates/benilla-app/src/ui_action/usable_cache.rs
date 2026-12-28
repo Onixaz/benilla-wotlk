@@ -1458,4 +1458,77 @@ pub(crate) mod tests {
         assert!(list.contains(&OVERPOWER));
         assert!(list.contains(&REVENGE_9), "the higher rank: {list:?}");
     }
+
+    /// The aura handler repaints the bar for the two waiving aura types, 262 and 275, on any
+    /// effect slot (`0x724a20`, `0x71ea1e`).
+    #[test]
+    fn the_waiving_auras_move_usability() {
+        let with = |aura| SpellDisplay {
+            effect_apply_aura: [0, aura, 0],
+            ..Default::default()
+        };
+        assert!(moves_usability(&with(275)));
+        assert!(moves_usability(&with(262)));
+        assert!(!moves_usability(&with(36)));
+    }
+
+    /// A type-275 aura arriving or leaving repaints the bar: it names the spell, lifting the form
+    /// refusal, and the full update signals `ACTIONBAR_UPDATE_USABLE` on the change.
+    #[test]
+    fn a_275_aura_moves_the_bar_usable_byte() {
+        use crate::unit_auras::UnitAuras;
+        const ASKED: u32 = 100;
+        const AURA: u32 = 57499;
+        let asked = SpellDisplay {
+            stances: 1 << 16,
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let aura = SpellDisplay {
+            spell_family: 7,
+            effect_apply_aura: [275, 0, 0],
+            effect_spell_class_mask: [[1 << 5, 0, 0], [0; 3], [0; 3]],
+            ..Default::default()
+        };
+        let mut world = world(
+            vec![(ASKED, asked), (AURA, aura)],
+            &[ASKED],
+            &[(FIELD_UNIT_HEALTH, 100)],
+        );
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: ASKED,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+        // No aura: the form requirement refuses, so the slot is unusable.
+        step(Pass::Full)(&mut world);
+        assert!(!world.resource::<UsableCaches>().slots[0].ready());
+        fired(&mut world);
+        // The aura arrives: the walk passes and the bar repaints.
+        world
+            .entity_mut(me)
+            .insert(UnitAuras::of(1, &[(0, AURA, 1)]));
+        step(Pass::Full)(&mut world);
+        assert!(world.resource::<UsableCaches>().slots[0].ready());
+        assert_eq!(
+            fired(&mut world),
+            ["ACTIONBAR_UPDATE_USABLE", "SPELL_UPDATE_USABLE"]
+        );
+        // It leaves: the refusal returns and the bar repaints again.
+        world.entity_mut(me).insert(UnitAuras::of(1, &[]));
+        step(Pass::Full)(&mut world);
+        assert!(!world.resource::<UsableCaches>().slots[0].ready());
+        assert_eq!(
+            fired(&mut world),
+            ["ACTIONBAR_UPDATE_USABLE", "SPELL_UPDATE_USABLE"]
+        );
+    }
 }

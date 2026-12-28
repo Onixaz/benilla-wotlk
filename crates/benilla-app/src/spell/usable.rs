@@ -761,17 +761,25 @@ pub(crate) fn spell_usable(
         return (false, false);
     }
     // Leg 6, the form check (`0x72bac0`): the form's `SpellShapeshiftForm.dbc` flags decide whether
-    // it counts as shapeshifted and whether it refuses every unnamed spell.
+    // it counts as shapeshifted and whether it refuses every unnamed spell; each of its four
+    // refusals passes on an aura of type 275 naming the spell (`0x7283a0`).
     let form = ctx.store.0.unit_shapeshift_form();
     let form_flags = spells.forms.get(&u32::from(form)).map_or(0, |f| f.flags);
-    if d.form_refusal(form, form_flags).is_some_and(|r| {
-        matches!(r, benilla_formats::FormRefusal::OnlyShapeshift) || !ctx.auto_unshift
-    }) {
-        return (false, false);
+    if let Some(refusal) = d.form_refusal(form, form_flags) {
+        let waived = super::aura_waiver::ignores_shapeshift(ctx.self_auras, &spells.catalog, d);
+        if !waived
+            && (matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift)
+                || !ctx.auto_unshift)
+        {
+            return (false, false);
+        }
     }
-    // Leg 7 (`0x72bc20`): only-stealthed spells need the CREEP vis flag. Not built: aura 275, which
-    // lifts it for the spells it names (`0x72bc44`).
-    if d.attributes & ATTR_ONLY_STEALTHED != 0 && !ctx.store.0.unit_is_stealthed() {
+    // Leg 7 (`0x72bc20`): only-stealthed spells need the CREEP vis flag or an aura of type 275
+    // naming the spell (`0x72bc44`).
+    if d.attributes & ATTR_ONLY_STEALTHED != 0
+        && !ctx.store.0.unit_is_stealthed()
+        && !super::aura_waiver::ignores_shapeshift(ctx.self_auras, &spells.catalog, d)
+    {
         return (false, false);
     }
     // Leg 8: not-in-combat spells grey under `UNIT_FLAG_IN_COMBAT`.
@@ -2248,6 +2256,170 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(walk(&tradeskill, &dead), (true, false));
+    }
+
+    /// The walk with a spell table and the caster's auras, for the waiver legs.
+    fn walk_auras(
+        spells: &Spells,
+        self_auras: Option<&crate::unit_auras::UnitAuras>,
+        d: &SpellDisplay,
+        store: &ObjectStore,
+    ) -> (bool, bool) {
+        let cooldowns = Cooldowns::default();
+        let reputations = Reputations(Vec::new(), Vec::new());
+        let items = Items::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut objs = crate::ui_items::TestObjects::new();
+        let objects = objs.get();
+        let carried = crate::ui_items::carried_counts(&store.0, &objects);
+        let spell_mods = SpellModifiers::default();
+        let mut ctx = ctx(store, &cooldowns, &reputations, &carried, &spell_mods);
+        ctx.self_auras = self_auras;
+        spell_usable(1, d, spells, &ctx, &objects, &items, &commands)
+    }
+
+    /// A catalog with the type-275 aura `AURA`: its effect 0 has `mask` as family-flag word 0 and
+    /// its spell family is `family`.
+    fn waiver_spells(family: u32, mask: u32) -> Spells {
+        const AURA: u32 = 2750;
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                AURA,
+                SpellDisplay {
+                    spell_family: family,
+                    effect_apply_aura: [275, 0, 0],
+                    effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        // Form 1 is a true shapeshift that refuses every unnamed spell (`0x400`).
+        spells.forms.insert(
+            1,
+            benilla_formats::ShapeshiftForm {
+                flags: 0x400,
+                ..Default::default()
+            },
+        );
+        spells
+    }
+
+    /// `0x7283a0`: a type-275 aura naming the spell lifts each of the form check's four refusals
+    /// (`0x72bac0`) and the stealth check's refusal (`0x72bc20`); without the aura, with a mask
+    /// that misses the spell, with another spell family or with the effect bit clear, the refusal
+    /// stands.
+    #[test]
+    fn aura_275_waives_the_form_and_stealth_refusals() {
+        use crate::unit_auras::UnitAuras;
+        use benilla_formats::FormRefusal;
+        const AURA: u32 = 2750;
+        // (name, spell, form, the refusal `form_refusal` must give)
+        let cases = [
+            (
+                "StancesNot",
+                SpellDisplay {
+                    stances_not: 0x1,
+                    ..Default::default()
+                },
+                1u8,
+                FormRefusal::NotShapeshift,
+            ),
+            (
+                "Attributes bit 16 in a shapeshift",
+                SpellDisplay {
+                    attributes: 0x0001_0000,
+                    ..Default::default()
+                },
+                1,
+                FormRefusal::NotShapeshift,
+            ),
+            (
+                "form flag 0x400",
+                SpellDisplay::default(),
+                1,
+                FormRefusal::NotShapeshift,
+            ),
+            (
+                "Stances unshifted",
+                SpellDisplay {
+                    stances: 0x1,
+                    ..Default::default()
+                },
+                0,
+                FormRefusal::OnlyShapeshift,
+            ),
+        ];
+        for (name, base, form, refusal) in cases {
+            assert_eq!(
+                base.form_refusal(form, if form == 1 { 0x400 } else { 0 }),
+                Some(refusal),
+                "{name}: the case exercises the intended refusal"
+            );
+            let asked = SpellDisplay {
+                spell_family: 7,
+                spell_family_flags: 1 << 5,
+                ..base
+            };
+            let store = player(&[(
+                benilla_protocol::field::FIELD_UNIT_BYTES_2,
+                u32::from(form) << 24,
+            )]);
+            let spells = waiver_spells(7, 1 << 5);
+            // The matching aura: family 7, mask word flag 5, effect 0 applied.
+            let matching = UnitAuras::of(1, &[(0, AURA, 1)]);
+            assert!(
+                walk_auras(&spells, Some(&matching), &asked, &store).0,
+                "{name}: the aura waives the refusal"
+            );
+            assert!(
+                !walk_auras(&spells, None, &asked, &store).0,
+                "{name}: no aura refuses"
+            );
+            // The aura is present but effect 0's bit is clear.
+            let unapplied = UnitAuras::of(1, &[(0, AURA, 2)]);
+            assert!(
+                !walk_auras(&spells, Some(&unapplied), &asked, &store).0,
+                "{name}: an unapplied effect does not waive"
+            );
+            // Another family with the same bit.
+            let other_family = waiver_spells(8, 1 << 5);
+            assert!(
+                !walk_auras(&other_family, Some(&matching), &asked, &store).0,
+                "{name}: another spell family does not waive"
+            );
+            // The same family with a mask that misses the spell.
+            let missed = waiver_spells(7, 1 << 6);
+            assert!(
+                !walk_auras(&missed, Some(&matching), &asked, &store).0,
+                "{name}: a mask that misses the spell does not waive"
+            );
+        }
+
+        // The only-in-stealth refusal (`0x72bc20`), on an unshifted caster.
+        let ambush = SpellDisplay {
+            attributes: ATTR_ONLY_STEALTHED,
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let store = player(&[]);
+        let spells = waiver_spells(7, 1 << 5);
+        assert!(!walk_auras(&spells, None, &ambush, &store).0);
+        let matching = UnitAuras::of(1, &[(0, AURA, 1)]);
+        assert!(walk_auras(&spells, Some(&matching), &ambush, &store).0);
+        let unapplied = UnitAuras::of(1, &[(0, AURA, 2)]);
+        assert!(!walk_auras(&spells, Some(&unapplied), &ambush, &store).0);
+        let other_family = waiver_spells(8, 1 << 5);
+        assert!(!walk_auras(&other_family, Some(&matching), &ambush, &store).0);
+        let missed = waiver_spells(7, 1 << 6);
+        assert!(!walk_auras(&missed, Some(&matching), &ambush, &store).0);
+        // Stealthed needs no aura.
+        let sneaking = player(&[(benilla_protocol::field::FIELD_UNIT_BYTES_1, 0x2 << 16)]);
+        assert!(walk_auras(&spells, None, &ambush, &sneaking).0);
     }
 
     /// Leg 10: the aura-state bit gates, and the attack check passes on the default neutral
