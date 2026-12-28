@@ -1480,9 +1480,13 @@ mod tests {
     fn an_adt_layers_cull_box_and_sphere_use_its_stored_height_range() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.add_plugins(bevy::asset::AssetPlugin::default())
-            .init_asset::<Mesh>()
-            .init_asset::<LiquidMaterial>();
+        // `spawn_liquids` builds each sheet's collider on the async compute pool.
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<LiquidMaterial>();
         let mut sheet = one_sheet([100.0, 100.0, 5.0]);
         sheet.height_range = Some([-4.0, 30.0]);
         let sheets = [sheet];
@@ -1671,9 +1675,13 @@ mod tests {
     fn an_adt_liquid_surface_is_tagged_exterior_scene() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.add_plugins(bevy::asset::AssetPlugin::default())
-            .init_asset::<Mesh>()
-            .init_asset::<LiquidMaterial>();
+        // `spawn_liquids` builds each sheet's collider on the async compute pool.
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<LiquidMaterial>();
         let sheets = [one_sheet([100.0, 100.0, 5.0])];
         let assets = adt_assets();
         let mut spawned = Vec::new();
