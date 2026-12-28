@@ -145,6 +145,7 @@ pub(crate) fn build_view(
             store,
             known: vctx.known,
             auras: vctx.auras,
+            catalog: Some(&spells.catalog),
             operands: vctx.operands,
             mods: vctx.spell_mods,
             skill: &skill,

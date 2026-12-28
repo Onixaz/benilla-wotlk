@@ -150,6 +150,8 @@ pub(crate) struct TextCaster<'a> {
     /// The known spells (`SMSG_INITIAL_SPELLS` and its learns).
     pub(crate) known: &'a BTreeSet<u32>,
     pub(crate) auras: Option<&'a UnitAuras>,
+    /// The spell catalog, for the duration read's aura test (`0x800b51`).
+    pub(crate) catalog: Option<&'a benilla_formats::SpellCatalog>,
     pub(crate) operands: &'a Operands,
     pub(crate) mods: &'a SpellModifiers,
     /// The player's skill in a spell's line, the per-level cost term's level.
@@ -193,12 +195,19 @@ impl benilla_formats::Caster for TextCaster<'_> {
     fn cast_speed(&self) -> f32 {
         self.store.0.unit_mod_cast_speed().unwrap_or(1.0)
     }
+
+    fn affected_by_aura(&self, aura_type: u32, d: &SpellDisplay) -> bool {
+        self.catalog.is_some_and(|catalog| {
+            super::aura_waiver::affected_by_aura(self.auras, catalog, aura_type, d)
+        })
+    }
 }
 
 /// A [`TextCaster`] that tracks nothing, its cost the player's own.
 pub(crate) fn untracked<'a>(
     store: &'a ObjectStore,
     sources: (&'a BTreeSet<u32>, Option<&'a UnitAuras>),
+    catalog: Option<&'a benilla_formats::SpellCatalog>,
     operands: &'a Operands,
     mods: &'a SpellModifiers,
     skill: &'a dyn Fn(u32) -> u32,
@@ -208,9 +217,63 @@ pub(crate) fn untracked<'a>(
         store,
         known: sources.0,
         auras: sources.1,
+        catalog,
         operands,
         mods,
         skill,
         power_cost,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_formats::SpellCatalog;
+
+    /// `TextCaster` answers the duration read's aura test through [`affected_by_aura`]
+    /// (`0x800b51`): present, absent, and a mask that does not name the spell.
+    #[test]
+    fn the_caster_context_answers_the_aura_316_duration_haste_test() {
+        const AURA: u32 = 500;
+        let asked = SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let aura = |mask: u32| {
+            let mut d = SpellDisplay {
+                spell_family: 7,
+                ..Default::default()
+            };
+            d.effect_apply_aura[0] = 316;
+            d.effect_spell_class_mask[0] = [mask, 0, 0];
+            d
+        };
+        let catalog = SpellCatalog::from_displays([(AURA, aura(1 << 5))].into_iter().collect());
+        let disjoint = SpellCatalog::from_displays([(AURA, aura(1 << 6))].into_iter().collect());
+        let held = UnitAuras::of(1, &[(0, AURA, 1)]);
+        let store = ObjectStore(benilla_protocol::ObjectFields::default());
+        let known = BTreeSet::new();
+        let operands = Operands::ZERO;
+        let mods = SpellModifiers::default();
+        let skill = |_: u32| 0;
+        let cost = |d: &SpellDisplay| d.mana_cost as i32;
+        let answers = |catalog: Option<&SpellCatalog>, auras: Option<&UnitAuras>| {
+            let caster = TextCaster {
+                store: &store,
+                known: &known,
+                auras,
+                catalog,
+                operands: &operands,
+                mods: &mods,
+                skill: &skill,
+                power_cost: &cost,
+            };
+            benilla_formats::Caster::affected_by_aura(&caster, 316, &asked)
+        };
+        assert!(answers(Some(&catalog), Some(&held)));
+        assert!(!answers(Some(&catalog), None));
+        assert!(!answers(Some(&disjoint), Some(&held)));
+        assert!(!answers(None, Some(&held)));
     }
 }
