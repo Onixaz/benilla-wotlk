@@ -244,6 +244,19 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
   `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
+## Mouse look
+
+- **12340:** A look turns by the Windows pointer: each move message reads how far the pointer is from
+  the window's centre and puts it back (`0x86a627`-`0x86a661`), so the Windows pointer speed and
+  acceleration scale the turn. The `mouseSpeed` slider sets that pointer speed for the whole system
+  (`0x86a070`), and leaving the client restores the saved one (`0x869760`).
+- **benilla:** on Windows and Linux takes the mouse's raw counts, which the pointer speed and
+  acceleration do not touch, and `mouseSpeed` multiplies them inside the client. The turn is the
+  same at the default Windows pointer speed with acceleration off and `mouseSpeed` at 1. The window
+  library holds the pointer still during a look, so reading it needs a patched copy of the library
+  for Windows alone, and a system-wide setting is not the client's to change. On macOS the turn
+  follows the system pointer.
+
 ## File names
 
 Benilla runs on several platforms, so a file name takes `/` and `\` alike wherever it is looked
