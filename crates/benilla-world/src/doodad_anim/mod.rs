@@ -566,10 +566,9 @@ impl DoodadAnimHost {
         Some((node, seek))
     }
 
-    /// Whether the armed clip has played past its end once, so its seek has wrapped.
-    pub fn lapped(&self, now: f32) -> bool {
-        self.clip
-            .is_some_and(|(_, duration)| now - self.armed_at >= duration)
+    /// How long the armed clip has played, over its wraps.
+    pub fn play_time(&self, now: f32) -> f32 {
+        now - self.armed_at
     }
 }
 

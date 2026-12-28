@@ -12781,8 +12781,8 @@ fn keyed_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     (unit, nodes)
 }
 
-/// A loop whose window's end re-picks the variation it was playing fires each key once a pass: the
-/// ended pass its last keys (`0x8323bf`), the new arm its own from the start (`0x826bf4`).
+/// A loop whose window's end re-picks the variation it was playing fires each key clear of the end
+/// once a pass, the new arm's from its start (`0x826bf4`).
 #[test]
 fn a_loop_repicked_to_the_same_variation_fires_each_key_once_a_pass() {
     // Even steps, and steps whose wrap lands past the next frame's, which reads as a wrap again.
@@ -12807,6 +12807,96 @@ fn a_loop_repicked_to_the_same_variation_fires_each_key_once_a_pass() {
             assert!(pair.len() < 2 || pair[1] == *b"$CAH", "then its hit key");
         }
         assert!(count(b"$CSS").abs_diff(arms as usize) <= 1, "one a pass");
+    }
+}
+
+/// Gives the keyed unit's Stand the keys `times`, `$CSS` at 0 and `$CAH` elsewhere.
+fn rekey(app: &mut App, unit: Entity, times: &[f32]) {
+    let mut anims = app.world_mut().get_mut::<ModelAnimations>(unit).unwrap();
+    let keys = times
+        .iter()
+        .map(|&t| key(t, if t == 0.0 { b"$CSS" } else { b"$CAH" }));
+    anims.clips[0].events = keys.collect::<Vec<_>>().into();
+}
+
+/// The frame a loop's pass ends drops the keys queued before the end (`0x82e7ce`-`0x82e7e8`), but
+/// one on the end's own millisecond (`0x832384`); an earlier frame's have fired.
+#[test]
+fn a_pass_end_drops_the_keys_of_its_frame() {
+    for (time, kept) in [(0.95, false), (0.999, true), (0.89, true)] {
+        let mut app = app();
+        walk_keys(&mut app);
+        let (unit, _) = keyed_unit(&mut app);
+        rekey(&mut app, unit, &[time]);
+        app.update();
+        let fired: usize = (0..50)
+            .map(|_| {
+                advance(&mut app, 100);
+                keys_fired(&mut app).len()
+            })
+            .sum();
+        assert_eq!(fired > 0, kept, "a key at {time}: {fired}");
+        assert!(!kept || fired >= 4, "one a pass at {time}: {fired}");
+    }
+}
+
+/// A re-picked loop's head key fires in the frame its new arm plays from (`0x826bde`), and a clip
+/// shorter than the frame fires it each frame.
+#[test]
+fn a_repicked_loop_fires_its_head_key_in_its_arms_frame() {
+    for (step, short) in [(100, false), (1200, true)] {
+        let mut app = app();
+        walk_keys(&mut app);
+        let (unit, nodes) = keyed_unit(&mut app);
+        rekey(&mut app, unit, &[0.0]);
+        app.update();
+        app.update();
+        keys_fired(&mut app);
+        let (mut arms, mut last) = (0, f32::MAX);
+        for frame in 0..30 {
+            advance(&mut app, step);
+            let player = app.world().get::<AnimationPlayer>(unit).unwrap();
+            let elapsed = player.animation(nodes[0]).unwrap().elapsed();
+            let armed = short || elapsed < last;
+            last = elapsed;
+            let heads = keys_fired(&mut app).len();
+            if frame > 0 {
+                assert_eq!(heads, usize::from(armed), "frame {frame} of {step} ms");
+                arms += u32::from(armed);
+            }
+        }
+        assert!(arms > 1, "{arms} arms");
+    }
+}
+
+/// A loop played reversed (`0x826b00` mode 1) fires each key once a pass, over its window's end too.
+#[test]
+fn a_reversed_loop_fires_each_key_once_a_pass() {
+    use super::super::AnimPlayFlags as P;
+    let mut app = app();
+    walk_keys(&mut app);
+    let catalog = fallback_catalog(&[(0, 0, 0), (50, 0, 0), (189, 50, 0x10)]);
+    let (unit, nodes) = spawn_on_clips(&mut app, catalog, &[(0, true), (50, true)]);
+    let mut anims = app.world_mut().get_mut::<ModelAnimations>(unit).unwrap();
+    anims.clips[1].events = vec![key(0.3, b"$CAH"), key(0.6, b"$CSS")].into();
+    app.world_mut().entity_mut(unit).insert((
+        state_kit(189, P::RAW | P::NO_TIER),
+        GlobalTransform::default(),
+    ));
+    app.update();
+    app.update();
+    keys_fired(&mut app);
+    let mut fired = Vec::new();
+    for _ in 0..300 {
+        advance(&mut app, 16);
+        fired.extend(keys_fired(&mut app));
+    }
+    let (speed, _) = speed_and_time(&app, unit, nodes[&50]).expect("the fallback plays");
+    assert!(speed < 0.0, "reversed: {speed}");
+    assert!(fired.len() >= 8, "{fired:?}");
+    for pair in fired.chunks(2) {
+        assert_eq!(pair[0], *b"$CSS", "{fired:?}");
+        assert!(pair.len() < 2 || pair[1] == *b"$CAH", "{fired:?}");
     }
 }
 

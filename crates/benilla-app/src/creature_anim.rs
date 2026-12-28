@@ -1498,8 +1498,8 @@ pub(crate) use spline_tier::{
 /// The model event-keyframe scanner.
 pub(crate) mod events;
 pub(crate) use events::{
-    advance_track, footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound,
-    scan_events, AnimSoundEvent, EffectSound, EventFrame, TrackMemory,
+    footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound, AnimSoundEvent,
+    EffectSound, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.

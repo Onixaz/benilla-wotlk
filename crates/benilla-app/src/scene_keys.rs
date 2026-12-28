@@ -57,7 +57,7 @@
 //! whether or not the model is linked, with no persisted cursor: markers crossed while unlinked are
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped, and on its first walk back any model scans this frame's step alone
-//! ([`crate::creature_anim::events::relisted_track`]).
+//! ([`crate::creature_anim::events::scan_clip`]).
 
 use bevy::animation::transition::AnimationTransitions;
 use bevy::app::AnimationSystems;
@@ -81,11 +81,9 @@ use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
 use benilla_world::world_unit::{MovedObject, ObjectHidden};
 
 use crate::creature_anim::events::{
-    fire_unit_keys, relisted_track, KeyOut, ScanStep, ScannedUnit, UnitTracks,
+    fire_unit_keys, scan_doodad, DoodadArm, KeyOut, ScanStep, ScannedUnit, UnitTracks,
 };
-use crate::creature_anim::{
-    advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
-};
+use crate::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
 use crate::entities::mount::MountBody;
 use crate::entities::spell_fx::FxAttached;
@@ -803,8 +801,7 @@ impl KeyOut for AreaKeys<'_> {
     }
 }
 
-/// Fires the event keys a doodad host's armed clip crossed this frame. A variation re-roll changes
-/// the node, so [`advance_track`] sees a fresh arm and never scans across it.
+/// Fires the event keys a doodad host's armed clip crossed this frame.
 #[allow(clippy::too_many_arguments)] // one key walk's scan of one doodad
 fn fire_doodad(
     host: &DoodadAnimHost,
@@ -823,25 +820,9 @@ fn fire_doodad(
         return;
     };
     // A clock-only host has no rig, so its keys resolve at the placement.
-    let ScanStep { delta, relisted } = step;
-    let prev = if relisted {
-        // A zero-length clip's walk is skipped (`0x832341`-`0x832343`).
-        let step = if clip.duration > 0.0 { delta } else { 0.0 };
-        let lap = host.lapped(time.elapsed_secs()).then_some(clip.duration);
-        relisted_track(last, entity, node, cur, step, lap)
-    } else {
-        // The clip that ended this frame fires its last keys before the re-roll (`0x8323bf`, `0x8323dc`).
-        if let Some(was) = last.get(&entity).filter(|t| t.node != node) {
-            let ended = anims.clips.iter().find(|c| c.node == was.node);
-            if let Some(old) = ended.filter(|c| was.open.max(0.0) + delta >= c.duration) {
-                scan_events(old, entity, was.open, old.duration + 1.0, frame, out);
-            }
-        }
-        advance_track(last, entity, node, cur)
-    };
-    if let Some(prev) = prev {
-        scan_events(clip, entity, prev, cur, frame, out);
-    }
+    let elapsed = host.play_time(time.elapsed_secs());
+    let arm = DoodadArm { clip, cur, elapsed };
+    scan_doodad(last, entity, anims, arm, step, frame, out);
 }
 
 /// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
@@ -1573,13 +1554,93 @@ mod tests {
         assert_eq!(fired, [0, 0, 0, 1, 0, 0]);
     }
 
-    /// A doodad whose window's end picks another variation fires the ended one's last keys
-    /// (`0x8323bf` ahead of `0x8323dc`); one whose sequence is replaced mid-clip does not.
+    /// An object's ended sequence drops its frame's keys but one on its end (`0x82e7ce`-`0x82e7e8`),
+    /// and the sequence armed behind the scan fires its head key in the next advance (`0x826bde`).
     #[test]
-    fn a_doodads_ended_clip_fires_its_last_keys_before_the_next() {
+    fn an_objects_ended_sequence_drops_its_last_keys_and_the_next_fires_its_head() {
+        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+        use bevy::animation::{AnimationClip, RepeatAnimation};
+        for (tail, kept) in [(0.95_f32, 0), (0.999, 1)] {
+            let mut app = key_app();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ));
+            app.init_asset::<AnimationClip>()
+                .init_asset::<AnimationGraph>()
+                .add_systems(
+                    PostUpdate,
+                    bevy::animation::advance_animations.before(crate::go_anim::AnimKeyFire),
+                );
+            let mut clip = AnimationClip::default();
+            clip.set_duration(1.0);
+            let clip = app.world_mut().resource_mut::<Assets<_>>().add(clip);
+            let (graph, node) = AnimationGraph::from_clip(clip);
+            let graph = app.world_mut().resource_mut::<Assets<_>>().add(graph);
+            let mut anims = clip_anims(node.index(), 0.0);
+            let next = clip_anims(node.index(), tail).clips.remove(0);
+            anims.clips[0].events = [&anims.clips[0].events[..], &next.events[..]]
+                .concat()
+                .into();
+            let arm = |player: &mut AnimationPlayer| {
+                player.start(node).set_repeat(RepeatAnimation::Never);
+            };
+            let mut player = AnimationPlayer::default();
+            arm(&mut player);
+            let object = app
+                .world_mut()
+                .spawn((
+                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    anims,
+                    player,
+                    AnimationGraphHandle(graph),
+                    GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
+                        40.0, 0.0, 0.0,
+                    ])),
+                    MapLinkOrder(-1),
+                ))
+                .id();
+            let mut cursor = app
+                .world()
+                .resource::<Messages<AnimSoundEvent>>()
+                .get_cursor_current();
+            app.update(); // the clock's first update has no delta
+            let mut fired = Vec::new();
+            for _ in 0..12 {
+                app.update();
+                let mut player = app.world_mut().get_mut::<AnimationPlayer>(object).unwrap();
+                if player.animation(node).unwrap().is_finished() {
+                    arm(&mut player);
+                }
+                let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+                fired.push(cursor.read(messages).count());
+            }
+            let ended = fired.iter().rposition(|&n| n > 0).unwrap();
+            assert_eq!(fired[0], 1, "the arm's own frame: {fired:?}");
+            assert_eq!(fired[ended], 1, "the next arm's: {fired:?}");
+            assert_eq!(fired[ended - 1], kept, "a key at {tail}: {fired:?}");
+            assert_eq!(fired.iter().sum::<usize>(), 2 + kept, "{fired:?}");
+        }
+    }
+
+    /// A doodad whose window ends drops the keys queued before the end (`0x82e7ce`-`0x82e7e8`) but
+    /// one on it, and the variation it picks at that end never fires its head (`0x8310de`); one with
+    /// a single variation loops on through its head, and one replaced mid-clip opens its new head.
+    #[test]
+    fn a_doodads_pass_end_drops_its_last_keys_and_a_picked_head() {
         use bevy::animation::graph::AnimationNodeIndex;
-        let mut anims = clip_anims(0, 0.95);
-        anims.clips.push(clip_anims(1, 0.5).clips.remove(0));
+        let anims_of = |tail: f32, node: usize, id: u16| {
+            let mut anims = clip_anims(0, tail);
+            let mut next = clip_anims(node, 0.0).clips.remove(0);
+            next.anim_id = id;
+            if node == 0 {
+                anims.clips[0].events = [&anims.clips[0].events[..], &next.events[..]]
+                    .concat()
+                    .into();
+            } else {
+                anims.clips.push(next);
+            }
+            anims
+        };
         let host = |node, armed_at| {
             let clip = Some((AnimationNodeIndex::new(node), 1.0));
             DoodadAnimHost::staged(
@@ -1592,8 +1653,14 @@ mod tests {
                 true,
             )
         };
-        // The last scan's time, the re-roll's, and the keys the ended clip still owes.
-        for (seen, now, owed) in [(0.9_f32, 1.02_f32, 1), (0.97, 1.02, 0), (0.5, 0.6, 0)] {
+        // The first clip's key, the next clip's node and id, the last scan's time, the re-roll's, and the keys fired there and a frame on.
+        for (tail, (node, id), seen, now, owed) in [
+            (0.95_f32, (1, 7), 0.9_f32, 1.02_f32, 0),
+            (0.999, (1, 7), 0.9, 1.02, 1),
+            (0.95, (0, 7), 0.9, 1.02, 1),
+            (0.95, (1, 5), 0.5, 0.6, 1),
+        ] {
+            let anims = anims_of(tail, node, id);
             let entity = Entity::from_raw_u32(1).unwrap();
             let world = GlobalTransform::IDENTITY;
             let frame = EventFrame {
@@ -1615,8 +1682,10 @@ mod tests {
             scan(&first, 0.3, &mut out);
             scan(&first, seen, &mut out);
             out.clear();
-            scan(&host(1, now), now, &mut out);
-            assert_eq!(out.len(), owed, "seen at {seen}, re-rolled at {now}");
+            let next = host(node, now);
+            scan(&next, now, &mut out);
+            scan(&next, now + 0.016, &mut out);
+            assert_eq!(out.len(), owed, "{tail} into {node}/{id}, at {now}");
         }
     }
 
