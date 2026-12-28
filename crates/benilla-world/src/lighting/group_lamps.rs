@@ -9,7 +9,7 @@
 //! buffer by the group's slot ([`region_offset`]). The camera's packed lamp table, which the models'
 //! own selection reads, is capped by distance and count and is not used for WMO groups.
 //!
-//! The rule, read in `Wow.exe` 12340:
+//! 12340's rule:
 //! - A point light is filed in a 64 × 64 grid of 20-yard cells, `(floor(y·0.05) & 63, floor(x·0.05)
 //!   & 63)`, at the head of its cell's list (`0x834c70`). Each model update moves its lights and so
 //!   files them again (`0x828af4` → `0x835690`), which puts the lights updated last first.
@@ -755,6 +755,10 @@ struct SceneLamp {
 pub struct GroupLamps {
     alloc: &'static std::sync::Mutex<SlotAlloc>,
     receivers: Vec<Option<Receiver>>,
+    /// One past the highest slot placed so far, so a frame reads no slot above it.
+    placed_end: usize,
+    /// A receiver is new or moved since the last pick.
+    any_fresh: bool,
     /// The retained regions' slots by group.
     by_key: HashMap<LampKey, u16>,
     regions: HashMap<Entity, Vec<u16>>,
@@ -801,6 +805,8 @@ impl GroupLamps {
         Self {
             alloc,
             receivers,
+            placed_end: 0,
+            any_fresh: false,
             by_key: HashMap::new(),
             regions: HashMap::new(),
             parts: HashMap::new(),
@@ -835,6 +841,7 @@ impl GroupLamps {
                     r.centre = centre;
                     r.radius = radius;
                     r.fresh = true;
+                    self.any_fresh = true;
                 }
             }
             _ => {
@@ -848,6 +855,8 @@ impl GroupLamps {
                     far: f32::NAN,
                     fresh: true,
                 });
+                self.placed_end = self.placed_end.max(slot as usize + 1);
+                self.any_fresh = true;
             }
         }
     }
@@ -1057,8 +1066,17 @@ impl GroupLamps {
             }
         }
         let any_dirty = dirty_cells.iter().any(|&r| r != 0);
+        // With the lamps, their cells and the receivers as they were, every slot's rows stand.
+        if !std::mem::take(&mut self.any_fresh)
+            && !any_dirty
+            && same_lamps
+            && !self.touched.contains(&true)
+        {
+            return;
+        }
         let Self {
             receivers,
+            placed_end,
             scene,
             spare,
             touched,
@@ -1071,7 +1089,7 @@ impl GroupLamps {
         let (scene, spare, touched) = (scene.as_slice(), spare.as_slice(), touched.as_slice());
         let (grid, old_grid) = (&*grid, &*old_grid);
         let mut picks = 0u64;
-        for (slot, receiver) in receivers.iter_mut().enumerate() {
+        for (slot, receiver) in receivers[..*placed_end].iter_mut().enumerate() {
             let Some(r) = receiver else {
                 continue;
             };
