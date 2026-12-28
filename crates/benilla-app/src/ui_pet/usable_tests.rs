@@ -1154,6 +1154,36 @@ fn cast_pet_action_attack_selects_its_unit() {
     assert!(selected.is_some() && selected < attacked, "{sent:?}");
 }
 
+/// The Attack slot at a unit we hold no object of selects it with the select sound (`0x524eef`), once, and sends nothing (`0x72c1c3`).
+#[test]
+fn cast_pet_action_attack_sounds_a_new_selection_it_does_not_hold() {
+    let mut rig = two_foes();
+    let mut heard = |chunk: &str| {
+        crate::sound::ui::played::take();
+        let waiting = ui(&mut rig, |s| {
+            s.run(chunk).unwrap();
+            s.take_sounds()
+        });
+        let selection = rig.app.world().resource::<crate::target::Selection>().guid;
+        let mut kits = crate::sound::ui::played::take();
+        kits.extend(waiting.iter().map(|s| format!("{s:?}")));
+        let orders = rig
+            .sent()
+            .iter()
+            .filter(|c| matches!(c, ClientCommand::PetAction { .. }))
+            .count();
+        (selection, kits, orders)
+    };
+    let select = vec![r#"KitName("igCharacterSelect")"#.to_string()];
+    let nobody = Some(u64::MAX - 1);
+    let at_focus = "CastPetAction(3, 'focus')";
+    assert_eq!(heard(at_focus), (nobody, select, 0));
+    assert_eq!(heard(at_focus), (nobody, Vec::new(), 0), "already selected");
+    let (selection, kits, _) = heard("CastPetAction(3, 'mouseover')");
+    assert_eq!(selection, Some(NAMED));
+    assert!(kits.is_empty(), "a held unit: {kits:?}");
+}
+
 /// The Attack slot at a friendly unit goes at the selection the pick leaves (`0x72c11f`-`0x72c13e`), also when that is refused and the pet already attacks (`0x5d451e`).
 #[test]
 fn cast_pet_action_attack_at_a_friend_goes_at_the_selection() {

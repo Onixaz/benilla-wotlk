@@ -37,6 +37,11 @@ pub(crate) trait SignalSink {
     /// no body to pose drops it.
     fn loot_repicks(&mut self) {}
 
+    /// Play `kit` here, in turn with the rest; a sink no passed attack pick runs on drops it.
+    fn sound(&mut self, kit: &'static str) {
+        let _ = kit;
+    }
+
     /// Show `line` here: its sound, then its event or its chat line.
     fn line(&mut self, line: UiError);
 
@@ -67,6 +72,10 @@ impl SignalSink for UiEvents {
 
     fn loot_repicks(&mut self) {
         self.world(crate::creature_anim::repick_ours);
+    }
+
+    fn sound(&mut self, kit: &'static str) {
+        self.write(move |script| script.play_sound_kit(kit));
     }
 
     fn line(&mut self, line: UiError) {
@@ -109,6 +118,10 @@ impl SignalSink for UiScript {
 
     fn loot_repicks(&mut self) {
         crate::ui_script::safe_world::with_world(crate::creature_anim::repick_ours);
+    }
+
+    fn sound(&mut self, kit: &'static str) {
+        self.play_sound_kit(kit);
     }
 
     fn line(&mut self, line: UiError) {

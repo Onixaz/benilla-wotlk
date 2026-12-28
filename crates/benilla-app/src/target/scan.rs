@@ -1053,7 +1053,7 @@ impl AttackPick<'_, '_> {
             .as_ref()
             .and_then(|index| index.0.get(&guid).copied());
         let store = self.scan.store_of(guid);
-        commit_at(
+        let out = commit_at(
             selection,
             seam,
             entity,
@@ -1064,6 +1064,10 @@ impl AttackPick<'_, '_> {
             self.takes(guid),
             sink,
         );
+        // The setter's no-object arm sounds a new selection (`0x524eef`).
+        if out.changed && entity.is_none() {
+            sink.sound("igCharacterSelect");
+        }
     }
 
     /// The pick's tail, which an explicit target runs alone: the selection as it stands through
