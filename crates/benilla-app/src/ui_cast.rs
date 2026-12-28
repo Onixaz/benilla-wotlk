@@ -802,35 +802,35 @@ pub(crate) struct SentTarget<'w, 's> {
     names: Res<'w, crate::names::NameCache>,
     commands: Res<'w, NetCommands>,
     stores: Query<'w, 's, &'static ObjectStore>,
+    auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
+    spells: Option<Res<'w, Spells>>,
     go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     script: Option<NonSend<'w, UiScript>>,
 }
 
 impl SentTarget<'_, '_> {
-    /// `0x74d750`'s object name: a GameObject from its template (`0x74d856`), a unit from the name
-    /// cache, `None` for a corpse or an uncached name (`0x74d8ef`).
+    /// `0x74d750`'s object name: a GameObject from its template (`0x74d856`), a unit from its name
+    /// cache, following an applied aura-279 image caster in view (`0x74d891` -> `0x72a000`), `None`
+    /// for a corpse or an uncached name (`0x74d8ef`).
     fn object_name(&self, guid: u64, index: &GuidIndex) -> Option<String> {
-        use benilla_protocol::guid;
-        if guid::is_gameobject(guid) {
-            let name = self
-                .go_templates
-                .as_deref()?
-                .name_by_entry(guid::entry(guid)?, &self.commands)?;
-            return (!name.is_empty()).then(|| name.to_owned());
-        }
-        let is_player = guid::is_player(guid);
-        if !is_player && !guid::is_creature_or_pet(guid) {
-            return None;
-        }
-        let store = index.0.get(&guid).and_then(|&e| self.stores.get(e).ok());
-        let name = self.names.resolve_unit(guid, store, &self.commands)?;
-        if name.is_empty() {
-            return None;
-        }
-        Some(match self.names.player_realm(guid) {
-            Some(realm) if is_player => format!("{name}-{realm}"),
-            _ => name.to_owned(),
-        })
+        let held = |g: u64| index.0.get(&g).and_then(|&e| self.stores.get(e).ok());
+        let held_auras = |g: u64| index.0.get(&g).and_then(|&e| self.auras.get(e).ok());
+        let effect_auras = |id: u32| {
+            self.spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(id))
+                .map(|d| d.effect_apply_aura)
+        };
+        crate::nameplates::OwnerName::resolve(
+            guid,
+            held,
+            held_auras,
+            effect_auras,
+            &self.names,
+            self.go_templates.as_deref(),
+            &self.commands,
+        )
+        .text_or_none()
     }
 
     /// The `UNKNOWNOBJECT` text, else the literal (`0x74d8ef`-`0x74d90b`).
@@ -1836,18 +1836,63 @@ mod tests {
     }
 
     /// `0x74d750` names `UNIT_SPELLCAST_SENT`'s target: a GameObject from its template cache
-    /// (`0x74d856`), `UNKNOWNOBJECT` for a corpse or an uncached name (`0x74d8ef`), else the
-    /// literal (`0x74d90b`), and `""` with no object target (`0x80b533`).
+    /// (`0x74d856`), a unit in view by its applied aura-279 image caster (`0x74d891` -> `0x72a000`),
+    /// `UNKNOWNOBJECT` for a corpse or an uncached name (`0x74d8ef`), else the literal (`0x74d90b`),
+    /// and `""` with no object target (`0x80b533`).
     #[test]
     fn unit_spellcast_sent_names_its_target() {
         use benilla_protocol::guid;
         const CORPSE: u64 = 0xF101_0000_0000_002A;
         const CREATURE: u64 = 0xF130_0000_0000_0042;
+        const IMAGE: u64 = 0xF130_0000_0000_0088;
+        const MAGE: u64 = 0x1234;
+        const MIRROR_SPELL: u32 = 58836;
         let mut app = feed_app();
         let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (7u64 << 24) | 1;
         let mut templates = crate::go_templates::GameObjectTemplates::default();
         templates.insert(7, 5, 0, "Chest".into(), &[0; 24]);
         app.insert_resource(templates);
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .insert_player(MAGE, "Jaina".into(), None);
+        {
+            let mut spells = app.world_mut().resource_mut::<Spells>();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [
+                    (
+                        HEAL,
+                        SpellDisplay {
+                            name: "Lesser Heal".into(),
+                            rank: Some("Rank 1".into()),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        MIRROR_SPELL,
+                        SpellDisplay {
+                            effect_apply_aura: [279, 0, 0],
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+        }
+        let image = app
+            .world_mut()
+            .spawn((
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x19,
+                )])),
+                crate::unit_auras::UnitAuras::of(MAGE, &[(0, MIRROR_SPELL, 1)]),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(IMAGE, image);
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
             .run(
@@ -1872,6 +1917,11 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(sent(&mut app, Some(go)), "Chest");
+        assert_eq!(
+            sent(&mut app, Some(IMAGE)),
+            "Jaina",
+            "an aura-279 holder is its caster"
+        );
         assert_eq!(sent(&mut app, Some(CORPSE)), "Unknown");
         assert_eq!(sent(&mut app, Some(CREATURE)), "Unknown");
         assert_eq!(sent(&mut app, None), "", "no object target");

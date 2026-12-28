@@ -767,8 +767,24 @@ impl CastLadder<'_, '_> {
                 .as_mut()
                 .enter(spell_id, CastCommit::Pet { caster: pet }, word);
             self.ground.count_at_commit(count);
+            self.pending.mark_went(count);
             self.press.selection();
             self.press.targeting_repick();
+            // The cursor's arm runs the attempt's tail (`0x80d8e5` -> `0x80d8ef`).
+            let tail = SendTail {
+                spell_id,
+                caster: ctx.self_guid.filter(|&g| g == pet),
+                visuals: false,
+                attack_at: None,
+                now,
+                attempt: true,
+                count,
+            };
+            if self.press.raises_at_step() {
+                self.press.tail(tail);
+            } else {
+                self.finish_send(tail);
+            }
             return;
         }
         // The send's rank pick (`0x53d9d0`); with `owner_casts` the player is the caster.
@@ -799,7 +815,8 @@ impl CastLadder<'_, '_> {
             self.pending.mark_went(count);
             let tail = SendTail {
                 spell_id,
-                caster: Some(pet),
+                // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
+                caster: ctx.self_guid.filter(|&g| g == pet),
                 visuals: false,
                 attack_at: target,
                 now,
@@ -813,8 +830,25 @@ impl CastLadder<'_, '_> {
             }
             return;
         }
+        let attack_at = target;
         let target = target.map_or(UseItemTarget::SelfImplicit, UseItemTarget::Unit);
         self.commit_pet(spell_id, pet, target, count);
+        self.pending.mark_went(count);
+        // The sent cast runs the attempt tail after its GCD start (`0x80c8ad` -> `0x80d8ef`).
+        let tail = SendTail {
+            spell_id,
+            caster: ctx.self_guid.filter(|&g| g == pet),
+            visuals: false,
+            attack_at,
+            now,
+            attempt: true,
+            count,
+        };
+        if self.press.raises_at_step() {
+            self.press.tail(tail);
+        } else {
+            self.finish_send(tail);
+        }
     }
 
     /// The pending send's pet arm (`0x80b315`): `CMSG_PET_CAST_SPELL`, no `UNIT_SPELLCAST_SENT`
@@ -1501,7 +1535,8 @@ fn send_spell_cast(
         let tail = SendTail {
             spell_id,
             caster: match commit {
-                CastCommit::Pet { caster } => Some(caster),
+                // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
+                CastCommit::Pet { caster } if ctx.self_guid == Some(caster) => Some(caster),
                 _ => None,
             },
             visuals: false,
@@ -4331,6 +4366,230 @@ mod tests {
             .map(|s| s.state)
             .collect();
         assert!(sheaths.is_empty(), "{sheaths:?}");
+    }
+
+    /// `0x80cd3e`: an owner-cast pet spell (`AttributesEx6 0x40000`) refused at `0x803500` runs the
+    /// attempt tail as the owner, so the player's auto-attack leg fires (`0x80d90f`); a pet's own
+    /// refused cast starts no swing.
+    #[test]
+    fn an_owner_cast_pet_refusal_runs_the_players_attack_tail() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const OWNER: u32 = 9105;
+        const PET_SPELL: u32 = 9106;
+        const TARGET: u64 = 0xF130_0000_0000_00F1;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        let run = |spell: u32, self_guid: u64| {
+            let (mut world, rx, _me) = sender_world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = SpellCatalog::from_displays(
+                [
+                    (
+                        OWNER,
+                        SpellDisplay {
+                            targets: 0x2,
+                            attributes: 0x404,
+                            attributes_ex6: 0x4_0000,
+                            target_aura_state: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        PET_SPELL,
+                        SpellDisplay {
+                            targets: 0x2,
+                            attributes: 0x404,
+                            target_aura_state: 1,
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            let count = world.resource::<crate::spell::PendingCast>().next_count();
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    ]));
+                    let rel = cast_target::TargetRelations {
+                        target_store: Some(&target),
+                        ..cast_target::TargetRelations {
+                            target_store: None,
+                            target_owner_store: None,
+                            self_store: None,
+                            factions: None,
+                            reputations: &EMPTY_REPUTATIONS,
+                            types: Default::default(),
+                            group: Default::default(),
+                        }
+                    };
+                    let ctx = cast_target::CastContext {
+                        selection_guid: Some(TARGET),
+                        self_guid: Some(self_guid),
+                        rel,
+                        ..ctx()
+                    };
+                    ladder.send_pet(spell, &ctx, PET);
+                })
+                .expect("the ladder runs as a one-shot system");
+            crate::ui_cast::PressEdges::run_tails(&mut world);
+            let sent: Vec<_> = rx.try_iter().collect();
+            let refusals = crate::ui_action::take_refusals(&mut world);
+            let went = world.resource::<crate::spell::PendingCast>().went(count);
+            (sent, refusals, went)
+        };
+        let reason = CastFail::local(
+            OWNER,
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x6f),
+        );
+        let (sent, refusals, went) = run(OWNER, SENDER);
+        assert_eq!(refusals, [reason]);
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { guid } if *guid == TARGET)),
+            "the owner's tail starts the swing: {sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
+            "{sent:?}"
+        );
+        assert!(went);
+        let reason = CastFail::local(
+            PET_SPELL,
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x6f),
+        );
+        let (sent, refusals, went) = run(PET_SPELL, PET);
+        assert_eq!(refusals, [reason]);
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
+            "a pet's own cast starts no player swing: {sent:?}"
+        );
+        assert!(went);
+    }
+
+    /// `0x80d8ef`, `0x80d9fa`: a sent pet cast cancels a running wand repeat, with no active-player
+    /// test on that leg.
+    #[test]
+    fn a_sent_pet_cast_cancels_a_running_wand_repeat() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        const SHOUT: u32 = 9110;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        let (mut world, rx, _me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [
+                (SHOUT, SpellDisplay::default()),
+                (
+                    SHOOT,
+                    SpellDisplay {
+                        targets: 0x2,
+                        attributes: 0x2,
+                        attributes_ex2: 0x20,
+                        equipped_item_class: 2,
+                        equipped_item_subclass_mask: 1 << 19,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world.resource_mut::<AutoRepeatActive>().0 = Some(SHOOT);
+        let count = world.resource::<crate::spell::PendingCast>().next_count();
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let ctx = cast_target::CastContext {
+                    self_guid: Some(PET),
+                    ..ctx()
+                };
+                ladder.send_pet(SHOUT, &ctx, PET);
+            })
+            .expect("the ladder runs as a one-shot system");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(sent.first(), Some(ClientCommand::PetCastSpell { spell_id, .. }) if *spell_id == SHOUT),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CancelAutoRepeat)),
+            "{sent:?}"
+        );
+        assert_eq!(world.resource::<AutoRepeatActive>().0, None);
+        assert!(world.resource::<crate::spell::PendingCast>().went(count));
+    }
+
+    /// `0x80d8e5` -> `0x80d8ef`: a pet cast that raises the targeting cursor runs the attempt tail,
+    /// which cancels a running wand repeat.
+    #[test]
+    fn a_pet_cursor_cast_cancels_a_running_wand_repeat() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        const AIM: u32 = 9111;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        let (mut world, rx, _me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [
+                (
+                    AIM,
+                    SpellDisplay {
+                        targets: 0x40,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    SHOOT,
+                    SpellDisplay {
+                        targets: 0x2,
+                        attributes: 0x2,
+                        attributes_ex2: 0x20,
+                        equipped_item_class: 2,
+                        equipped_item_subclass_mask: 1 << 19,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world.resource_mut::<AutoRepeatActive>().0 = Some(SHOOT);
+        let count = world.resource::<crate::spell::PendingCast>().next_count();
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let ctx = cast_target::CastContext {
+                    self_guid: Some(PET),
+                    ..ctx()
+                };
+                ladder.send_pet(AIM, &ctx, PET);
+            })
+            .expect("the ladder runs as a one-shot system");
+        assert!(world.resource::<crate::spell::SpellTargeting>().active());
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
+            "the cursor parks the cast: {sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CancelAutoRepeat)),
+            "{sent:?}"
+        );
+        assert_eq!(world.resource::<AutoRepeatActive>().0, None);
+        assert!(world.resource::<crate::spell::PendingCast>().went(count));
     }
 
     /// `0x80adc0`-`0x80ae1b`: the send appends the object target guid whatever its type and looks it
