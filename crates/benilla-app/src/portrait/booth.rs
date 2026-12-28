@@ -160,6 +160,9 @@ pub(super) struct BoothRider {
     pub(super) mat_anim: bool,
     /// As [`BoothPart::sort`].
     pub(super) sort: Option<benilla_formats::BatchSort>,
+    /// A posed item's skinned twin and rig ([`super::PortraitRider::pose`]); `None` seats
+    /// [`Self::mesh`] at the item's bind pose.
+    pub(super) pose: Option<super::PosedRider>,
 }
 
 /// One camera-facing batch headed into a booth bake: the undead or night-elf eye glow, or an
@@ -224,6 +227,8 @@ pub(super) struct BoothRig {
     /// The palette slot this bake allocated (0 for a boneless bake or a full pool), also its index
     /// into the per-instance tint table ([`benilla_world::instance_tint`]).
     slot: u16,
+    /// The posed items' roots and palette slots ([`spawn_booth_item`]), parked with the stage.
+    items: Vec<(Entity, u16)>,
 }
 
 impl BoothRig {
@@ -244,6 +249,12 @@ impl BoothRig {
         self.slot
     }
 
+    /// The posed items' own palette and tint slots, which take the whole-model tint with
+    /// [`Self::slot`].
+    pub(super) fn item_slots(&self) -> impl Iterator<Item = u16> + '_ {
+        self.items.iter().map(|&(_, slot)| slot)
+    }
+
     /// Commits the pose buffer onto the booth root with `StageRig`, together, so the world-view
     /// parker never sees a booth `RigPose` without the marker that exempts it.
     /// The bake draws in this paint (`0x4a8720`), after Bevy's passes: its subtree takes its
@@ -252,11 +263,21 @@ impl BoothRig {
         if let Some(rig) = self.rig {
             commands.entity(self.root).insert((rig, super::StageRig));
         }
+        if !self.items.is_empty() {
+            commands.entity(self.root).insert(StageItems(
+                self.items.iter().map(|&(item, _)| item).collect(),
+            ));
+        }
         commands
             .entity(self.root)
             .queue(crate::model_frame::pose_scene);
     }
 }
+
+/// The posed items of a booth stage ([`spawn_booth_item`]), on its root: each is a rig of its own,
+/// so [`super::gate_booth_cameras`] parks and wakes them with the stage's.
+#[derive(Component)]
+pub(super) struct StageItems(pub(super) Vec<Entity>);
 
 /// Strips a booth root's rig state. Every empty or re-bake arm must run it: the child despawn
 /// reaps meshes and anchors, but the pose buffer, player, palette slot and park marker live on the
@@ -271,6 +292,7 @@ pub(super) fn clear_booth_rig(commands: &mut Commands, root: Entity) {
         benilla_world::rig_anim::AnimParked,
         super::StageRig,
         benilla_world::rig_palette::RigSkin,
+        StageItems,
     )>();
 }
 
@@ -592,6 +614,146 @@ pub(crate) fn stand_stage(
     hung
 }
 
+/// A still's global-sequence bones at t = 0, written into the bind-pose `locals`, so untouched
+/// properties keep the rest transform.
+fn freeze_global_bones(
+    pose: &mut benilla_world::rig_anim::RigPose,
+    anims: &benilla_assets::ModelAnimations,
+) {
+    for gb in &anims.global_bones {
+        let Some(tf) = pose.locals.get_mut(gb.bone as usize) else {
+            continue;
+        };
+        if let Some(c) = &gb.translation {
+            tf.translation = c.sample(0.0);
+        }
+        if let Some(c) = &gb.rotation {
+            tf.rotation = c.sample(0.0);
+        }
+        if let Some(c) = &gb.scale {
+            tf.scale = c.sample(0.0);
+        }
+    }
+}
+
+/// Spawns a posed item's root at `offset` under its seat's `anchor`: a rig of its own, as a model
+/// frame's attachment pass animates each child on its own sequence and the frame's scene clock
+/// (`0x82e550`, `0x82f0f0`), never the wearer's. It loops its idle (`Loop`) or holds its t = 0
+/// (`Frozen`), with its global-sequence bones, as the body does in the same bake. Either way it
+/// plays a variation of its idle rolled by frequency, as its own load arm does. Returns the root
+/// and its palette slot; `None` when the palette is full, and the caller seats the bind-pose mesh.
+fn spawn_booth_item(
+    commands: &mut Commands,
+    palettes: &mut benilla_world::rig_palette::RigPalettes,
+    anchor: Entity,
+    offset: Vec3,
+    layer: &RenderLayers,
+    rig: &super::RiderPose,
+    motion: BoothMotion,
+) -> Option<(Entity, u16)> {
+    let anims = &rig.animations;
+    let idle = anims.idle_clip()?;
+    let skin = benilla_world::rig_palette::RigSkin::allocate_bones(
+        palettes,
+        rig.skeleton.joints.len() as u32,
+        rig.inverse_bindposes.clone(),
+    )?;
+    let slot = skin.slot;
+    // Booth materials bind a studio light buffer, as the body's rig does.
+    palettes.mark_mirrored(slot);
+    let root = commands
+        .spawn((
+            Transform::from_translation(offset),
+            Visibility::default(),
+            layer.clone(),
+            ChildOf(anchor),
+        ))
+        .id();
+    let mut pose =
+        benilla_world::rig_anim::RigPose::new(root, &rig.skeleton).without_camera_billboards();
+    let mut player = AnimationPlayer::default();
+    let active = player.play(idle.node);
+    match motion {
+        BoothMotion::Frozen => {
+            active.pause();
+            freeze_global_bones(&mut pose, anims);
+        }
+        BoothMotion::Loop => {
+            active.repeat();
+            if let Some(drive) = benilla_world::rig_anim::GlobalSeqDrive::new_rig(
+                &anims.global_bones,
+                pose.locals.len(),
+            ) {
+                commands.entity(root).insert(drive);
+            }
+        }
+    }
+    commands.entity(root).insert((
+        skin,
+        pose,
+        super::StageRig,
+        player,
+        AnimationGraphHandle(anims.graph.clone()),
+        anims.clone(),
+    ));
+    // A still holds t = 0, but of a variation its own load arm rolled by frequency (variation −1,
+    // `0x8342e9` → `0x832cdf`): the portrait's arm (`0x61982c`) pins variation 0 on the body
+    // alone. Queued after the insert, so the roll replaces the head the player was given.
+    if matches!(motion, BoothMotion::Frozen) && anims.idle_variations().nth(1).is_some() {
+        let anim_id = idle.anim_id;
+        commands
+            .entity(root)
+            .queue(move |mut item: EntityWorldMut| {
+                let Some(roll) = item.world_scope(|world| {
+                    world
+                        .get_resource_mut::<benilla_assets::AnimRng>()
+                        .map(|mut rng| rng.draw())
+                }) else {
+                    return;
+                };
+                let Some(node) = item
+                    .get::<benilla_assets::ModelAnimations>()
+                    .and_then(|a| a.pick_variation(anim_id, roll))
+                    .map(|c| c.node)
+                else {
+                    return;
+                };
+                if let Some(mut player) = item.get_mut::<AnimationPlayer>() {
+                    player.stop_all();
+                    player.play(node).pause();
+                }
+            });
+    }
+    // A live item's idle id with several variations rolls one by frequency at the arm and at each
+    // loop's end, as in the world (`0x832cdf`, `0x8320f6`). The arm's roll is taken here, before
+    // the bake's first pose, as the reference's set-up rolls before the first draw; the loop-end
+    // rolls are `roll_item_idle`'s.
+    if matches!(motion, BoothMotion::Loop) && anims.idle_variations().nth(1).is_some() {
+        let anim_id = idle.anim_id;
+        commands
+            .entity(root)
+            .queue(move |mut item: EntityWorldMut| {
+                let now = item
+                    .world()
+                    .get_resource::<Time>()
+                    .map_or(0.0, Time::elapsed_secs);
+                let mut roll = crate::entities::ItemIdleRoll::new(anim_id, now);
+                let id = item.id();
+                item.world_scope(|world| {
+                    world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                        let mut q = world
+                            .query::<(&benilla_assets::ModelAnimations, &mut AnimationPlayer)>();
+                        if let Ok((anims, mut player)) = q.get_mut(world, id) {
+                            roll.roll(now, &mut rng, anims, &mut player);
+                        }
+                    });
+                });
+                item.insert(roll);
+            });
+    }
+    Some((root, slot))
+}
+
 /// Spawns a booth bake under `root`: a fresh throwaway instance posed at Stand, never the unit's
 /// live pose.
 ///
@@ -663,6 +825,7 @@ pub(super) fn spawn_booth_model(
             root,
             rig: None,
             slot: 0,
+            items: Vec::new(),
         };
     };
     // The pose buffer, bind-pose composed; its camera billboards are dropped because the booth's
@@ -696,24 +859,7 @@ pub(super) fn spawn_booth_model(
                     commands.entity(root).insert(drive);
                 }
             }
-            BoothMotion::Frozen => {
-                for gb in &anims.global_bones {
-                    // `locals` are seeded at bind pose, so untouched properties keep the rest
-                    // transform.
-                    let Some(tf) = pose.locals.get_mut(gb.bone as usize) else {
-                        continue;
-                    };
-                    if let Some(c) = &gb.translation {
-                        tf.translation = c.sample(0.0);
-                    }
-                    if let Some(c) = &gb.rotation {
-                        tf.rotation = c.sample(0.0);
-                    }
-                    if let Some(c) = &gb.scale {
-                        tf.scale = c.sample(0.0);
-                    }
-                }
-            }
+            BoothMotion::Frozen => freeze_global_bones(&mut pose, anims),
         }
     }
     for p in parts {
@@ -773,18 +919,50 @@ pub(super) fn spawn_booth_model(
         root,
         rig: Some(pose),
         slot: rig_slot,
+        items: Vec::new(),
     };
+    // The posed items met so far, by model and seat: a model's parts share its one rig.
+    let mut seated: Vec<(*const super::RiderPose, u16, Vec3, Entity, u16)> = Vec::new();
     for r in riders {
         let Some(anchor) = booth_rig.anchor(commands, r.bone) else {
             continue; // bad bone index: bake the body without this rider
         };
-        let mut child = commands.spawn((
-            Mesh3d(r.mesh.clone()),
-            MeshMaterial3d(instance.material(&r.material, &r.twins)),
-            Transform::from_translation(r.offset),
-            layer.clone(),
-            ChildOf(anchor),
-        ));
+        let item = r.pose.as_ref().and_then(|posed| {
+            let model = std::sync::Arc::as_ptr(&posed.rig);
+            if let Some(&(.., item, slot)) = seated
+                .iter()
+                .find(|s| s.0 == model && s.1 == r.bone && s.2 == r.offset)
+            {
+                return Some((item, slot, posed.skinned.clone()));
+            }
+            let (item, slot) = spawn_booth_item(
+                commands, palettes, anchor, r.offset, &layer, &posed.rig, motion,
+            )?;
+            seated.push((model, r.bone, r.offset, item, slot));
+            booth_rig.items.push((item, slot));
+            Some((item, slot, posed.skinned.clone()))
+        });
+        let mut child = match &item {
+            // The skinned twin under the item's root, drawn through its own slot.
+            Some((item, _, skinned)) => commands.spawn((
+                Mesh3d(skinned.clone()),
+                MeshMaterial3d(instance.material(&r.material, &r.twins)),
+                Transform::IDENTITY,
+                layer.clone(),
+                ChildOf(*item),
+                benilla_world::rig_palette::RigPart(*item),
+                // As a skinned body part: its bound is the bind-pose box.
+                bevy::camera::visibility::NoFrustumCulling,
+            )),
+            None => commands.spawn((
+                Mesh3d(r.mesh.clone()),
+                MeshMaterial3d(instance.material(&r.material, &r.twins)),
+                Transform::from_translation(r.offset),
+                layer.clone(),
+                ChildOf(anchor),
+            )),
+        };
+        let tag_slot = item.as_ref().map_or(rig_slot, |&(_, slot, _)| slot);
         insert_sort(&mut child, r.sort, root, SortOrigin::Host(root));
         if r.mat_anim {
             child.insert(benilla_world::doodad_anim::AnimMatPart);
@@ -792,7 +970,7 @@ pub(super) fn spawn_booth_model(
         // An attached model composes onto its parent's colour and alpha.
         let (base, tag_alpha, mat_anim) = attached_alpha(r.alpha_anim.as_ref(), instance, motion);
         child.insert((
-            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(tag_slot, tag_alpha)),
             BoothMatAlpha {
                 base,
                 slot: pane_slot,
@@ -1427,6 +1605,7 @@ mod tests {
             root,
             rig: None,
             slot: 0,
+            items: Vec::new(),
         };
         let mut queue = bevy::ecs::world::CommandQueue::default();
         let spawned = spawn_pane_effects(
@@ -1703,6 +1882,389 @@ mod tests {
         );
     }
 
+    /// A worn item whose own bones move poses on a rig of its own in a booth, as a model frame's
+    /// attachment pass animates each child on its own sequence and the frame's scene clock
+    /// (`0x82e550`, `0x82f0f0`; the frame advances its own scene at `0x960313`): its parts share one
+    /// root on the seat, with its own palette slot, a pose and a player on its idle, looping live
+    /// and held at t = 0 in a still, its global-sequence bones too: driven live, sampled at t = 0
+    /// in a still, as the body's. A resting item keeps the bind-pose mesh on the body's slot, and
+    /// so does a posed one when the palette has no slot left for it.
+    #[test]
+    fn a_booth_poses_a_worn_item_whose_bones_move_on_its_own_rig() {
+        use std::sync::Arc;
+        let joint = |parent| benilla_assets::ModelJoint {
+            parent,
+            local_translation: Vec3::ZERO,
+            billboard: None,
+            parent_arm: None,
+        };
+        let skeleton = |n: usize| benilla_assets::ModelSkeleton {
+            joints: (0..n).map(|i| joint(i as i16 - 1)).collect(),
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        // The helm's one sequence, Stand, which keys its root down onto the head.
+        let mut anims = turning_model();
+        anims.clips.truncate(1);
+        anims.first_seq = Some(0);
+        // A bone on a global sequence (a lens that turns), whose t = 0 key is off its rest.
+        let lens_at_zero = Vec3::new(0.0, 0.25, 0.0);
+        anims.global_bones = vec![benilla_assets::GlobalBone {
+            bone: 1,
+            translation: Some(benilla_assets::GlobalSeqChannel {
+                period: 1.0,
+                keys: vec![(0.0, lens_at_zero), (0.5, Vec3::new(0.0, 0.5, 0.0))],
+            }),
+            rotation: None,
+            scale: None,
+        }];
+        let helm = Arc::new(super::super::RiderPose {
+            skeleton: skeleton(2),
+            inverse_bindposes: Handle::default(),
+            animations: anims,
+        });
+        let seat = Vec3::new(0.0, 1.7, 0.1);
+        let rider = |pose: Option<super::super::PosedRider>| BoothRider {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            bone: 1,
+            offset: seat,
+            twins: BoothTwins::default(),
+            alpha_anim: None,
+            mat_anim: false,
+            sort: None,
+            pose,
+        };
+        let posed = || {
+            Some(super::super::PosedRider {
+                skinned: Handle::default(),
+                rig: helm.clone(),
+            })
+        };
+        let bake = |motion, full: bool| {
+            let mut app = App::new();
+            benilla_world::rig_anim::place_plugin(&mut app);
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut palettes = app
+                .world_mut()
+                .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+                .expect("just inserted");
+            if full {
+                // Every slot taken but one, which the body takes.
+                let mut taken = Vec::new();
+                while let Some(skin) = benilla_world::rig_palette::RigSkin::allocate_bones(
+                    &mut palettes,
+                    1,
+                    Handle::default(),
+                ) {
+                    taken.push(skin.slot);
+                }
+                palettes.free(taken.pop().expect("a fresh palette has slots"));
+            }
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            let body_slot;
+            {
+                let mut commands = Commands::new(&mut queue, app.world());
+                // Two parts of the posed helm and one resting item at the same seat.
+                let rig = spawn_booth_model(
+                    &mut commands,
+                    &mut palettes,
+                    root,
+                    RenderLayers::layer(9),
+                    &[],
+                    &[rider(posed()), rider(posed()), rider(None)],
+                    Some((&skeleton(3), &Handle::default(), None)),
+                    None,
+                    motion,
+                    [false, false],
+                    &[],
+                    BoothInstance::default(),
+                );
+                body_slot = rig.slot();
+                assert_eq!(
+                    rig.item_slots().count(),
+                    usize::from(!full),
+                    "one rig for the helm's two parts, none from a full palette"
+                );
+                rig.finish(&mut commands);
+            }
+            app.world_mut().insert_resource(palettes);
+            queue.apply(app.world_mut());
+            (app, root, body_slot)
+        };
+
+        for motion in [BoothMotion::Loop, BoothMotion::Frozen] {
+            let (mut app, root, body_slot) = bake(motion, false);
+            let items = app
+                .world()
+                .get::<StageItems>(root)
+                .expect("the stage lists its posed items, to park them with it")
+                .0
+                .clone();
+            assert_eq!(items.len(), 1);
+            let item = app.world().entity(items[0]);
+            let skin = item
+                .get::<benilla_world::rig_palette::RigSkin>()
+                .expect("the helm has a palette slot of its own");
+            let item_slot = skin.slot;
+            assert!(item_slot != 0 && item_slot != body_slot);
+            assert!(
+                item.contains::<benilla_world::rig_anim::RigPose>()
+                    && item.contains::<super::super::StageRig>(),
+                "…a pose, on a stage the world's parker leaves alone"
+            );
+            assert_eq!(item.get::<Transform>().unwrap().translation, seat);
+            let player = item.get::<AnimationPlayer>().expect("…and its own clock");
+            let idle = player.animation(node(1)).expect("playing its idle");
+            match motion {
+                BoothMotion::Loop => assert!(
+                    !idle.is_paused() && idle.repeat_mode() == RepeatAnimation::Forever,
+                    "a live pane loops the helm's idle"
+                ),
+                BoothMotion::Frozen => assert!(idle.is_paused(), "a still holds its t = 0"),
+            }
+            let lens = item
+                .get::<benilla_world::rig_anim::RigPose>()
+                .expect("checked above")
+                .locals[1]
+                .translation;
+            match motion {
+                BoothMotion::Loop => assert!(
+                    item.contains::<benilla_world::rig_anim::GlobalSeqDrive>(),
+                    "a live pane drives the helm's global-sequence bone on its clock"
+                ),
+                BoothMotion::Frozen => assert!(
+                    !item.contains::<benilla_world::rig_anim::GlobalSeqDrive>()
+                        && lens == lens_at_zero,
+                    "a still holds the helm's global-sequence bone at its t = 0 key, got {lens}"
+                ),
+            }
+            let mut parts = app.world_mut().query::<(&ChildOf, &bevy::mesh::MeshTag)>();
+            let tags: Vec<(Entity, u16)> = parts
+                .iter(app.world())
+                .map(|(up, tag)| (up.parent(), benilla_world::mesh_tag::rig_of(tag.0)))
+                .collect();
+            let on_item: Vec<_> = tags.iter().filter(|(up, _)| *up == items[0]).collect();
+            assert_eq!(on_item.len(), 2, "both helm parts hang on its root");
+            assert!(on_item.iter().all(|&&(_, slot)| slot == item_slot));
+            let resting: Vec<_> = tags.iter().filter(|(up, _)| *up != items[0]).collect();
+            assert_eq!(
+                resting.len(),
+                1,
+                "a resting item keeps the bind-pose mesh on the seat"
+            );
+            assert_eq!(resting[0].1, body_slot, "…on the body's slot");
+        }
+
+        // A palette with no slot for the helm seats its parts at their bind pose on the body's
+        // slot, as before.
+        let (mut app, root, body_slot) = bake(BoothMotion::Loop, true);
+        assert_ne!(body_slot, 0, "the body took the last slot");
+        assert!(
+            app.world().get::<StageItems>(root).is_none(),
+            "no posed item to park"
+        );
+        let mut parts = app.world_mut().query::<(
+            &bevy::mesh::MeshTag,
+            Has<benilla_world::rig_palette::RigPart>,
+        )>();
+        let tags: Vec<(u16, bool)> = parts
+            .iter(app.world())
+            .map(|(tag, skinned)| (benilla_world::mesh_tag::rig_of(tag.0), skinned))
+            .collect();
+        assert_eq!(tags.len(), 3, "all three parts are drawn");
+        assert!(
+            tags.iter()
+                .all(|&(slot, skinned)| slot == body_slot && !skinned),
+            "each as the bind-pose mesh on the body's slot, got {tags:?}"
+        );
+    }
+
+    /// A booth rolls a posed item's idle variations as the world does: a live one at the arm (in
+    /// the bake, so its first frame shows the pick) and at each loop's end (`0x832cdf`,
+    /// `0x8320f6`), a still once at the bake, since the portrait's arm (`0x61982c`, variation 0)
+    /// pins the body alone and each item's load arm rolls with variation −1 (`0x8342e9`). One
+    /// Stand has nothing to roll.
+    #[test]
+    fn a_booth_rolls_a_posed_items_idle_variations() {
+        use bevy::ecs::system::RunSystemOnce;
+        // Where each Stand keys the helm's bone 1 at t = 0: the head, and the one a roll lands on.
+        const HEAD_STAND_Y: f32 = -0.2;
+        const ROLLED_STAND_Y: f32 = 0.3;
+
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: (0..2)
+                .map(|i| benilla_assets::ModelJoint {
+                    parent: i - 1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                })
+                .collect(),
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let rolls = |stands: usize, motion| {
+            // `turning_model`'s first two clips are both Stand.
+            let mut anims = turning_model();
+            anims.clips.truncate(stands);
+            // Each Stand keys the helm's bone 1 to a place of its own, so the bake's pose tells
+            // which one it sampled.
+            let mut pose = benilla_assets::PoseSource::default();
+            for (clip, y) in [HEAD_STAND_Y, ROLLED_STAND_Y].into_iter().enumerate() {
+                let node = node(clip + 1);
+                pose.set_node(node, clip as u32, 0);
+                pose.set_node_seq(node, clip);
+                let mut keys = benilla_assets::PoseClip::default();
+                keys.push(benilla_assets::PoseBone {
+                    bone: 1,
+                    translation: benilla_assets::PoseTrack::new(&[(0.0, Vec3::new(0.0, y, 0.0))]),
+                    rotation: benilla_assets::PoseTrack::default(),
+                    scale: benilla_assets::PoseTrack::default(),
+                });
+                pose.clips.push(keys);
+            }
+            anims.pose = std::sync::Arc::new(pose);
+            let helm = std::sync::Arc::new(super::super::RiderPose {
+                skeleton: skeleton.clone(),
+                inverse_bindposes: Handle::default(),
+                animations: anims,
+            });
+            let mut app = App::new();
+            benilla_world::rig_anim::place_plugin(&mut app);
+            app.init_resource::<benilla_assets::AnimRng>();
+            // The seat stays where it is spawned through the bake and the paint below: 12340
+            // poses an attached model whether or not its bone moved (`0x8324c2`, `0x82e550`).
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut palettes = app
+                .world_mut()
+                .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+                .expect("just inserted");
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            {
+                let mut commands = Commands::new(&mut queue, app.world());
+                let rider = BoothRider {
+                    mesh: Handle::default(),
+                    material: Handle::default(),
+                    bone: 1,
+                    offset: Vec3::ZERO,
+                    twins: BoothTwins::default(),
+                    alpha_anim: None,
+                    mat_anim: false,
+                    sort: None,
+                    pose: Some(super::super::PosedRider {
+                        skinned: Handle::default(),
+                        rig: helm,
+                    }),
+                };
+                let rig = spawn_booth_model(
+                    &mut commands,
+                    &mut palettes,
+                    root,
+                    RenderLayers::layer(9),
+                    &[],
+                    &[rider],
+                    Some((&skeleton, &Handle::default(), None)),
+                    None,
+                    motion,
+                    [false, false],
+                    &[],
+                    BoothInstance::default(),
+                );
+                rig.finish(&mut commands);
+            }
+            app.world_mut().insert_resource(palettes);
+            queue.apply(app.world_mut());
+            let items = app
+                .world()
+                .get::<StageItems>(root)
+                .expect("the helm is posed")
+                .0
+                .clone();
+            // What the bake's first pose sees, then what the roll system leaves a frame later.
+            let seen = |app: &App| {
+                let item = app.world().entity(items[0]);
+                let player = item.get::<AnimationPlayer>().expect("the helm's player");
+                let mut playing = player.playing_animations();
+                let (node, active) = playing.next().expect("the helm plays its idle");
+                assert!(playing.next().is_none(), "one Stand at a time");
+                (
+                    item.contains::<crate::entities::ItemIdleRoll>(),
+                    *node,
+                    active.is_paused(),
+                )
+            };
+            let baked = seen(&app);
+            // The pose the bake's own `pose_scene` wrote: a roll taken after it would leave the
+            // player on the rolled Stand but this bone where the head keys it.
+            let posed = app
+                .world()
+                .get::<benilla_world::rig_anim::RigPose>(items[0])
+                .expect("the helm's pose")
+                .locals[1]
+                .translation
+                .y;
+            app.init_resource::<Time>();
+            app.world_mut()
+                .run_system_once(crate::entities::roll_item_idle)
+                .expect("the roll runs");
+            assert_eq!(seen(&app), baked, "the next frame keeps the bake's roll");
+            if stands == 2 {
+                // A later pane paint, the seat still: the helm's player switched to the head's
+                // Stand is posed in that paint, as the frame's animate poses it each time.
+                {
+                    let mut item = app.world_mut().entity_mut(items[0]);
+                    let mut player = item
+                        .get_mut::<AnimationPlayer>()
+                        .expect("the helm's player");
+                    player.stop_all();
+                    player.play(node(1)).pause();
+                }
+                benilla_world::rig_anim::animate_trees(app.world_mut(), &[root]);
+                let painted = app
+                    .world()
+                    .get::<benilla_world::rig_anim::RigPose>(items[0])
+                    .expect("the helm's pose")
+                    .locals[1]
+                    .translation
+                    .y;
+                assert_eq!(
+                    painted, HEAD_STAND_Y,
+                    "a pane paint poses the helm, its seat still"
+                );
+            }
+            (baked, posed)
+        };
+        // Every live booth (dressing room, character pane, inspect, character select) bakes
+        // through this `Loop` path. The arm's roll is taken before the bake's first pose, so the
+        // first frame already shows the rolled Stand: the default stream's first draw (41) lands
+        // on the second (node 2).
+        assert_eq!(
+            rolls(2, BoothMotion::Loop),
+            ((true, node(2), false), ROLLED_STAND_Y),
+            "a live pane's first frame plays the rolled Stand of the helm's two"
+        );
+        assert_eq!(
+            rolls(1, BoothMotion::Loop),
+            ((false, node(1), false), HEAD_STAND_Y),
+            "…and has nothing to roll with one Stand"
+        );
+        // The first draw of the default stream (41) passes the head (frequency 1) and lands on
+        // the second Stand (node 2), as the item's load arm rolls it in a still too.
+        assert_eq!(
+            rolls(2, BoothMotion::Frozen),
+            ((false, node(2), true), ROLLED_STAND_Y),
+            "a still holds t = 0 of the rolled Stand, rolled once at the bake"
+        );
+        assert_eq!(
+            rolls(1, BoothMotion::Frozen),
+            ((false, node(1), true), HEAD_STAND_Y),
+            "…and the only Stand with one"
+        );
+    }
+
     /// Every see-through batch reaches the sort with its key (`0x81ef30`): the body's and a worn
     /// item's mesh, card and emitters alike by the booth root (`0x82e371`), or a helm's glow and
     /// the hair would rank at two depths and never by plane.
@@ -1746,6 +2308,7 @@ mod tests {
             alpha_anim: None,
             mat_anim: false,
             sort: Some(key(2)),
+            pose: None,
         };
         let card = |attached, plane| BoothBillboardSpec {
             mesh: Handle::default(),

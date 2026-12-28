@@ -140,33 +140,47 @@ pub(crate) fn roll_item_idle(
 ) {
     let now = time.elapsed_secs();
     for (mut roll, anims, mut player) in &mut items {
-        if roll.held {
-            continue;
+        roll.roll(now, &mut rng, anims, &mut player);
+    }
+}
+
+impl ItemIdleRoll {
+    /// [`roll_item_idle`]'s step for one item at `now`; a booth bake also takes it at once, so its
+    /// first image poses the variation the arm rolled.
+    pub(crate) fn roll(
+        &mut self,
+        now: f32,
+        rng: &mut AnimRng,
+        anims: &ModelAnimations,
+        player: &mut AnimationPlayer,
+    ) {
+        if self.held {
+            return;
         }
-        let (mut start, blend_on) = match roll.armed {
-            None => (roll.armed_at, roll.blend_in),
+        let (mut start, blend_on) = match self.armed {
+            None => (self.armed_at, self.blend_in),
             Some(a) if a.ended(now) => (a.start + a.duration, true),
             Some(_) => {
-                weigh_fade(&mut roll, &mut player, now);
-                continue;
+                weigh_fade(self, player, now);
+                return;
             }
         };
         // The clip that plays before this arm: the rolled variation, or for a re-arm what another
         // arm left on the player, the heaviest that is not fading out.
-        let mut playing = roll.armed.map(|a| a.node).or_else(|| {
-            let fading = roll.fade.map(|f| f.node());
+        let mut playing = self.armed.map(|a| a.node).or_else(|| {
+            let fading = self.fade.map(|f| f.node());
             player
                 .playing_animations()
                 .filter(|(n, _)| Some(**n) != fading)
                 .max_by(|a, b| a.1.weight().total_cmp(&b.1.weight()))
                 .map(|(n, _)| *n)
         });
-        let mut fade = roll.fade;
+        let mut fade = self.fade;
         let mut armed = None;
         // A frame longer than a variation passes several ends, each with its own roll and its own
         // pass through the blend. Bounded, so a long stall costs a few rolls, not one per loop.
         for _ in 0..64 {
-            let Some(clip) = anims.pick_variation(roll.anim_id, rng.draw()) else {
+            let Some(clip) = anims.pick_variation(self.anim_id, rng.draw()) else {
                 break;
             };
             let next = ArmedVariation {
@@ -186,20 +200,20 @@ pub(crate) fn roll_item_idle(
         let Some(mut next) = armed else {
             // No clip for the id (never at spawn, which counts its variations): the player keeps
             // what it plays, and a still entry asks no more.
-            roll.armed = Some(ArmedVariation {
+            self.armed = Some(ArmedVariation {
                 node: AnimationNodeIndex::new(0),
                 start: now,
                 duration: 0.0,
                 looping: false,
             });
-            continue;
+            return;
         };
         if next.ended(now) {
             // The bound ran out: carry on from the last end before `now`.
             next.start = now - (now - next.start).rem_euclid(next.duration);
         }
-        roll.armed = Some(next);
-        roll.blend_in = false;
+        self.armed = Some(next);
+        self.blend_in = false;
         // Everything but the fading clip stops; the fading one keeps its own clock, as the
         // reference's secondary sequence goes on advancing (`0x82f60c`-`0x82f62b`).
         let keep = fade.map(|f| f.node());
@@ -216,13 +230,13 @@ pub(crate) fn roll_item_idle(
             active.repeat();
         }
         active.seek_to(now - next.start);
-        roll.fade = fade;
-        if roll.fade.is_none() {
+        self.fade = fade;
+        if self.fade.is_none() {
             if let Some(a) = player.animation_mut(next.node) {
                 a.set_weight(1.0);
             }
         }
-        weigh_fade(&mut roll, &mut player, now);
+        weigh_fade(self, player, now);
     }
 }
 
