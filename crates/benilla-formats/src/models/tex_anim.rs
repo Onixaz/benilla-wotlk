@@ -1,9 +1,9 @@
 //! The texture-transform (UV animation) bake: a batch's `textureTransformComboIndex` (texUnit
 //! `+0x16`) goes through texAnimLookup (header `0xac`, `0xffff` for none) to a transform whose
-//! tracks bake on the material-alpha bake's clocks. Translation feeds the world's shared-material
-//! lane; rotation and scaling, authored only by UI, spell-effect and gameobject models, bake per
-//! file sequence slot for lanes that own a material per instance (the UI cooldown indicator's
-//! four quadrants). The values stay raw; [`uv_transform`] composes them.
+//! tracks bake on the material-alpha bake's clocks. Translation bakes one loop for the shared
+//! materials, and per slot where the slots disagree; rotation and scaling bake per file sequence
+//! slot, which a shared material reads at slot 0 (placed doodads such as the rune crystal and the
+//! Coilfang lights turn too). The values stay raw; [`uv_transform`] composes them.
 
 use benilla_m2::M2Model;
 

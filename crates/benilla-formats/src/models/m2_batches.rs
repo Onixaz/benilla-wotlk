@@ -501,7 +501,7 @@ pub fn parse_m2_render_submeshes(
         // Per sequence only when the slots disagree: the shared registry cannot key on one.
         let uv_seq = tex_anim::bake_uv_seqs(model, batch.texture_transform_combo_index, &seq_slots)
             .filter(|set| set.uniform().is_none());
-        // Rotation and scaling per slot, for lanes owning a material per instance (UI model tiles).
+        // Rotation and scaling per slot, for every lane: slot 0 on a shared material.
         let uv_rot_seq =
             tex_anim::bake_uv_rot_seqs(model, batch.texture_transform_combo_index, &seq_slots);
         let uv_scale_seq =

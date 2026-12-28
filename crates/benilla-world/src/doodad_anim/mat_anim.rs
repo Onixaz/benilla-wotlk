@@ -531,7 +531,7 @@ fn attach_stage1(
 /// Attach the rotation and scaling half, if any, to the entry [`register_uv`] just made: a second
 /// row, its slot in `anim_slots.z`, encoded `[cos − 1, sin, sx − 1, sy − 1]` so the zero row is
 /// the identity. A rotate- or scale-only transform still owns a translation row.
-fn attach_affine(
+pub(crate) fn attach_affine(
     reg: &mut UvAnimMaterials,
     table: &mut crate::mat_anim_table::MatAnimTable,
     materials: &mut bevy::asset::Assets<benilla_assets::materials::WowModelMaterial>,
