@@ -379,19 +379,19 @@ pub use models::{
     shipped_glue_art_extent, skin_path, skin_point, sky_band_time, sync_sky_anim, uv_transform,
     wmo_group_antiportal_segments, wmo_group_doodad_refs, wmo_group_fixed_colors,
     wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header, wmo_group_liquid_mesh,
-    wmo_group_raw_colors, wmo_group_submeshes, wmo_root_bbox, wmo_root_convex_volume, wmo_root_id,
-    AlphaAnim, AlphaMap, AlphaSeq, AnimEvent, AnimFiles, ArtExtent, AttachmentVisibility,
-    BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys, BoneMatrix, BoneScaleAnim,
-    CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader, Coverage, CoverageReader,
-    EmitterBoneLink, EventMarker, FogPolicy, FootprintTris, GlobalSeqBone, GlobalSeqChannel,
-    GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds, M2CameraPick, M2CameraTracks,
-    M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation, ModelBlend, ParentArm,
-    ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops, ShippedGlueScene,
-    Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim, UvRotAnim,
-    WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader, WmoGroupInfo,
-    WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals, WmoRoot,
-    ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES,
-    VERSION_264,
+    wmo_group_raw_colors, wmo_group_submeshes, wmo_group_submeshes_in, wmo_root_bbox,
+    wmo_root_convex_volume, wmo_root_id, AlphaAnim, AlphaMap, AlphaSeq, AnimEvent, AnimFiles,
+    ArtExtent, AttachmentVisibility, BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys,
+    BoneMatrix, BoneScaleAnim, CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader,
+    Coverage, CoverageReader, EmitterBoneLink, EventMarker, FogPolicy, FootprintTris,
+    GlobalSeqBone, GlobalSeqChannel, GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds,
+    M2CameraPick, M2CameraTracks, M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation,
+    ModelBlend, ParentArm, ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops,
+    ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim,
+    UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader,
+    WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals,
+    WmoRoot, ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
+    SHIPPED_GLUE_SCENES, VERSION_264,
 };
 pub use models::{batch_draws, MIN_BATCH_ALPHA};
 mod terrain;
@@ -655,10 +655,19 @@ impl BlpMipChain {
     }
 
     /// Every `Rgba8Unorm` level encoded to BC1 blocks, opaque; a block chain is returned as is.
+    /// The chain ends at the first level whose shorter side is 4 or less, where the reference's
+    /// D3D9 device ends a DXT texture's levels (`0x6a5f7c`..`0x6a5faa`): its bake also encodes the
+    /// 2×2 level (`0x4e9ba0`), but that level never reaches the texture.
     pub fn into_bc1_opaque(mut self) -> Self {
         if !self.is_rgba8() {
             return self;
         }
+        let (mut side, mut levels) = (self.width.min(self.height), 1);
+        while side > 4 {
+            side >>= 1;
+            levels += 1;
+        }
+        self.mips.truncate(levels);
         for (i, level) in self.mips.iter_mut().enumerate() {
             let (w, h) = ((self.width >> i).max(1), (self.height >> i).max(1));
             for a in level.iter_mut().skip(3).step_by(4) {
@@ -800,22 +809,54 @@ mod tests {
     use super::*;
 
     /// A decoded chain encodes to BC1 level by level, opaque whatever its alpha, and decodes back.
+    /// It ends where its shorter side reaches 4, here at 8×4, as the reference's D3D9 device ends a
+    /// DXT texture: by the longer side it would run to 4×2.
     #[test]
     fn a_decoded_chain_encodes_to_opaque_bc1() {
         let red = [255, 0, 0, 0];
         let chain = BlpMipChain {
-            width: 8,
-            height: 4,
+            width: 16,
+            height: 8,
             texels: BlpTexels::Rgba8Unorm,
-            mips: vec![red.repeat(32), red.repeat(8), red.repeat(2), red.to_vec()],
+            mips: vec![
+                red.repeat(128),
+                red.repeat(32),
+                red.repeat(8),
+                red.repeat(2),
+                red.to_vec(),
+            ],
         };
         let bc1 = chain.into_bc1_opaque();
         assert_eq!(bc1.texels, BlpTexels::Bc1);
         let sizes: Vec<usize> = bc1.mips.iter().map(Vec::len).collect();
-        assert_eq!(sizes, [16, 8, 8, 8], "one 8-byte block per started 4x4");
+        assert_eq!(sizes, [64, 16], "a block per started 4x4, to 8x4");
         let back = bc1.into_rgba8();
         assert_eq!(&back.mips[0][..4], &[255, 0, 0, 255]);
-        assert_eq!(&back.mips[3][..4], &[255, 0, 0, 255]);
+        assert_eq!(&back.mips[1][..4], &[255, 0, 0, 255]);
+    }
+
+    /// A square chain, as the bake's, ends at its 4×4 level, which is encoded from its own pixels:
+    /// G 40, 90, 140, 190 across, R 100 and 140 down. The 2×2 and 1×1 levels are dropped.
+    #[test]
+    fn a_square_chain_ends_at_4x4() {
+        let four: Vec<u8> = (0..16u8)
+            .flat_map(|i| [100 + 40 * (i / 4 % 2), 40 + 50 * (i % 4), 0, 255])
+            .collect();
+        let chain = BlpMipChain {
+            width: 8,
+            height: 8,
+            texels: BlpTexels::Rgba8Unorm,
+            mips: vec![
+                [0, 0, 0, 255].repeat(64),
+                four,
+                [0, 0, 255, 255].repeat(4),
+                vec![0, 255, 0, 255],
+            ],
+        };
+        let bc1 = chain.into_bc1_opaque();
+        let block = [0xe0, 0x7d, 0x40, 0x79, 0x2d, 0x2d, 0x2d, 0x2d];
+        assert_eq!(bc1.mips.len(), 2, "8x8 and 4x4 only");
+        assert_eq!(bc1.mips[1], block);
     }
 
     /// A complete 148-byte BLP2 header, magic through `mip_sizes[16]`.

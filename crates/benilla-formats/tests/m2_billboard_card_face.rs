@@ -98,6 +98,7 @@ fn the_shape_ignores_edge_on_correct_and_degenerate_batches() {
         sidn: None,
         window: false,
         wmo_unified: None,
+        wmo_sphere: None,
         additive: false,
         no_depth_write: false,
         no_depth_test: false,

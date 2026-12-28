@@ -8,6 +8,8 @@
 
 use benilla_bytes::ByteExt;
 
+mod bc1;
+
 /// A BLP decode error: anything outside the 1.12 BLP2 envelope.
 #[derive(Debug)]
 pub enum Error {
@@ -363,16 +365,10 @@ pub fn decode_level(texels: BlpTexels, width: u32, height: u32, bytes: &[u8]) ->
     out
 }
 
-/// Encode one RGBA8 level as BC1 blocks with the fast range fit; a partial edge block pads.
+/// Encode one RGBA8 level as BC1 blocks in row order, each as the reference's character bake
+/// encodes it (`0x4e7030`, the `bc1` module); a partial edge block repeats the last column or row.
 pub fn encode_bc1_level(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let fmt = texpresso::Format::Bc1;
-    let mut out = vec![0u8; fmt.compressed_size(width as usize, height as usize)];
-    let params = texpresso::Params {
-        algorithm: texpresso::Algorithm::RangeFit,
-        ..Default::default()
-    };
-    fmt.compress(rgba, width as usize, height as usize, params, &mut out);
-    out
+    bc1::encode_level(width, height, rgba)
 }
 
 /// `data` zero-padded or truncated to exactly `need` bytes. A zero BC block is black at alpha 0,

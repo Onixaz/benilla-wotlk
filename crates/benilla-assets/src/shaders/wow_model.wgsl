@@ -91,6 +91,9 @@ struct WowLight {
     // body outdoors; the direct colour; and the unit vector toward the light. Only this shader
     // declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 24576>,
+    // The WMO groups' lamps (`lighting::group_lamps`), 8 rows per slot (`MAX_LAMP_SLOTS` = 8192): per
+    // lamp `[pos.xyz, count on the first]`, `[rgb, 0]`.
+    wmo_lamps: array<vec4<f32>, 65536>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
     // the rig's own origin.
@@ -139,6 +142,9 @@ struct WowVsOut {
     // The lit primary colour ([`wow_lit_primary`]), per vertex as the reference's vertex programs
     // write `result.color`; a unified WMO batch's lit-pass V.
     @location(8) lit_primary: vec3<f32>,
+    // A unified WMO batch's lamps in its MOHD-ambient pass (`0x7a8b10` mode 3): clamp(ambient +
+    // lamps) − ambient per vertex, zero without lamps.
+    @location(13) wmo_amb_lamps: vec3<f32>,
     // The combiner's stage-1 coordinate: the second UV set or the sphere map.
     @location(11) uv2: vec2<f32>,
 #ifdef WOW_MERGED_FADE
@@ -221,6 +227,58 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>, slots: u32) ->
         sum += wow_light.points[2u * sel[s] + 1u].rgb * (atten * nl);
     }
     return sum;
+}
+
+// The lamps a WMO batch's group keeps, at P: up to four, picked on the CPU from every lamp in the
+// scene as 12340 picks them for each group it draws (`0x7964a0`, `lighting::group_lamps`), and
+// summed in the order kept, as c17-c27 (`0x7a9160`). Slot 0 keeps none. Each falls off and lights
+// as a model's lamp does (`point_light_sum`).
+fn wmo_lamp_sum(P: vec3<f32>, N: vec3<f32>, slot: u32) -> vec3<f32> {
+    let base = slot * 8u;
+    let count = min(u32(wow_light.wmo_lamps[base].w), 4u);
+    var sum = vec3<f32>(0.0);
+    for (var s = 0u; s < count; s = s + 1u) {
+        let to_light = wow_light.wmo_lamps[base + 2u * s].xyz - P;
+        let d = length(to_light);
+        let atten = 1.0 / (0.7 * d + 0.03 * d * d);
+        let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
+        sum += wow_light.wmo_lamps[base + 2u * s + 1u].rgb * (atten * nl);
+    }
+    return sum;
+}
+
+// The light of a classic WMO section (`0x7a8b10`; `MapObjDiffuse_T1.bls`): every lit one takes the
+// group's lamps inside its clamp, `clamp(c10 + N·L·c11 + Σ)`; the unlit ones none. 12340 picks the
+// drawer by MOCV (`0x7abfdb`). The exterior drawer's batch is lit (mode 1, UNLIT the caller's
+// fullbright); the interior drawer's EXT batch too, its WINDOW batch by the window light (mode 2),
+// its INT batch unlit (mode 0, the light 1), and its TRANS batch both, its lit pass weighted by
+// MOCV alpha (`0x7acc95`; the baked pass `[0xcfbeac] = 0`). `interior` is the submesh's class,
+// MOGP `& 0x48 == 0`, which is the drawer on every classic stock group but ten of the test WMO
+// `light_test.wmo`. `world` and `window` are the two lights before the lamps; static_gx.wgsl
+// has the same function.
+fn wmo_section_light(
+    world: vec3<f32>,
+    window: vec3<f32>,
+    lamps: vec3<f32>,
+    interior: bool,
+    is_window: bool,
+    class_int: bool,
+    class_trans: bool,
+    trans_a: f32,
+) -> vec3<f32> {
+    let lit_world = clamp(world + lamps, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lit_window = clamp(window + lamps, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lit_base = select(lit_world, lit_window, is_window);
+    let lit_trans = mix(vec3<f32>(1.0), lit_base, trans_a);
+    let lit_interior = select(select(lit_base, vec3<f32>(1.0), class_int), lit_trans, class_trans);
+    return select(lit_world, lit_interior, interior);
+}
+
+// What the lamps add to the unified drawer's MOHD-ambient pass, a lit one (`0x7a8b10` mode 3: c10
+// the ambient, c11 zero): `clamp(ambient + Σ) − ambient`, per vertex. Zero without lamps, so a room
+// without any keeps its ambient exactly. static_gx.wgsl has the same function.
+fn wmo_amb_lamps(ambient: vec3<f32>, lamps: vec3<f32>) -> vec3<f32> {
+    return clamp(ambient + lamps, vec3<f32>(0.0), vec3<f32>(1.0)) - ambient;
 }
 
 // The centre of the MCNK chunk under P, the light anchor for world-merged clutter, since the
@@ -409,7 +467,8 @@ fn wow_lit_primary(
     let ndotl = max(dot(n_lit, L), 0.0);
     // A unit's part (exterior payload bit 14) takes the character ambient, row 0 `.w`: its ambient
     // times the area's factor, each channel held at 1 (`0x7c1968`).
-    let unit_lit = !interior_prop && (fade_tag & 0x4000u) != 0u;
+    // A WMO batch's bits 6..=18 are its lamp slot, not a shade byte and unit bit.
+    let unit_lit = !interior_prop && m.model_flags.x < 0.5 && (fade_tag & 0x4000u) != 0u;
     let character_ambient = select(1.0, wow_light.light_ambient.w, unit_lit);
     let ambient_nl = min(wow_light.light_ambient.rgb * character_ambient, vec3<f32>(1.0));
     let lit_nl = clamp(ambient_nl + wow_light.light_diffuse.rgb * ndotl, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -450,22 +509,24 @@ fn wow_lit_primary(
     // WMO interior groups (`groupFlags & 0x48 == 0`) by batch class (`tint.w`): INT (1) is unlit
     // `tex × MOCV`; TRANS (2) is the reference's two passes, lit × MOCV.a + unlit × (1 − MOCV.a),
     // as one lerp; EXT (0) is `lit_nl`. A WINDOW batch (MOMT 0x20) on the interior drawer lights
-    // with ambient = diffuse = the Direct/Ambient midpoint, ambient +16/255.
+    // with ambient = diffuse = the Direct/Ambient midpoint, ambient +16/255. Every lit WMO light
+    // (`0x7a8b10` modes 1-3) takes the group's lamps inside its clamp, `clamp(c10 + N·L·c11 + Σ)`
+    // (`MapObj(U)Diffuse_T1.bls`); the unlit ones (mode 0: INT, a TRANS batch's baked pass, UNLIT
+    // on an exterior batch) take none. `lit_nl` is ≥ 0 and the lamps too, so adding them after its
+    // own clamp is the one clamp.
     let trans_a = vc.a;
     let window_mid = 0.5 * (wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb);
-    let lit_window = clamp(
-        window_mid + vec3<f32>(16.0 / 255.0) + window_mid * ndotl,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
+    let window_light = window_mid + vec3<f32>(16.0 / 255.0) + window_mid * ndotl;
+    let lit = wmo_section_light(
+        lit_nl,
+        window_light,
+        point_diffuse,
+        is_interior,
+        m.sidn.w > 0.5,
+        m.tint.w >= 0.5 && m.tint.w <= 1.5,
+        m.tint.w > 1.5,
+        trans_a,
     );
-    let lit_int_base = select(lit_nl, lit_window, m.sidn.w > 0.5);
-    var lit_wmo_interior = vec3<f32>(1.0);
-    if (m.tint.w > 1.5) {
-        lit_wmo_interior = mix(vec3<f32>(1.0), lit_int_base, trans_a);
-    } else if (m.tint.w < 0.5) {
-        lit_wmo_interior = lit_int_base;
-    }
-    let lit = select(lit_nl, lit_wmo_interior, is_interior);
     // SIDN night glow: the emissive × the night fraction (ramping 20:30→21:30, 06:00→07:00), a
     // GL_EMISSION term inside the clamped lit sum.
     var sidn_w = 1.0;
@@ -483,8 +544,12 @@ fn wow_lit_primary(
         // No MOCV adds no light: the unified vertex default is black (`0x7c86f7`).
         let mocv = select(vec3<f32>(0.0), vc.rgb, has_vc);
         let e = 0.5 * clamp(m.sidn.rgb * wow_light.grade.x + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
-        let lit_dn = clamp(lit_nl + point_diffuse, vec3<f32>(0.0), vec3<f32>(1.0));
-        let lit_a = select(lit_dn, lit_window, m.sidn.w > 0.5);
+        // The lit pass: a lit light, the lamps inside its clamp.
+        let lit_a = clamp(
+            select(lit_nl, window_light, m.sidn.w > 0.5) + point_diffuse,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
         return clamp(lit_a * (127.0 / 255.0) + mocv + e, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     // A WMO's combine is the FFP one: the light sum clamps, `clamp(C·sum + emission)`, with C the
@@ -493,7 +558,7 @@ fn wow_lit_primary(
     if (is_wmo) {
         let c = select(inst_tint, vc.rgb, has_vc);
         return clamp(
-            c * (lit + point_diffuse) + clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
+            c * lit + clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
@@ -628,11 +693,16 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     out.instance_index = vertex.instance_index;
 #endif
 
-    // Point lights: none on WMO surfaces, else the four nearest to the instance origin in its cells
-    // (clutter: the three nearest to its MCNK chunk). Every model gathers from the one scene list,
-    // indoors as out (`0x831b58`), so a room's props and units take the lamps an outdoor model would.
+    // Point lights: a WMO batch's its group's four, picked on the CPU and read by the slot in its
+    // tag (`0x7964a0`, `lighting::group_lamps`); else the four nearest to the instance origin in its
+    // cells (clutter: the three nearest to its MCNK chunk). Every model gathers from the one scene
+    // list, indoors as out (`0x831b58`), so a room's props and units take the lamps an outdoor model
+    // would.
     var point_lit = vec3<f32>(0.0);
-    if (m.model_flags.x < 0.5) {
+    if (m.model_flags.x > 0.5) {
+        let lamp_slot = (mesh_functions::get_tag(vertex.instance_index) >> 6u) & 0x1fffu;
+        point_lit = wmo_lamp_sum(out.world_position.xyz, out.world_normal, lamp_slot);
+    } else {
         var anchor = mesh_world_from_local[3].xyz;
 #ifdef WOW_MERGED_FADE
         // A merged blob's origin is the blob's middle: each placement chooses from its own.
@@ -645,6 +715,9 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
         }
         point_lit = point_light_sum(out.world_position.xyz, out.world_normal, anchor, slots);
     }
+    // The unified drawer's MOHD-ambient pass is a lit one too: c10 the ambient, c11 zero, and the
+    // lamps inside the light's clamp (`0x7a8b10` mode 3, `MapObjUDiffuse_T1.bls`).
+    out.wmo_amb_lamps = wmo_amb_lamps(m.wmo_unified.rgb, point_lit);
     var vc = vec4<f32>(1.0);
     var has_vc = false;
 #ifdef VERTEX_COLORS
@@ -1068,7 +1141,12 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         // The emission byte-saturates before the drawer halves it (`0x7a9547`).
         let e = 0.5 * clamp(m.sidn.rgb * wow_light.grade.x + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
         let v_unlit = clamp(mocv.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        let v_amb = clamp(m.wmo_unified.rgb * k + mocv.rgb + e, vec3<f32>(0.0), vec3<f32>(1.0));
+        // The MOHD-ambient pass's light, its lamps added inside the clamp per vertex.
+        let v_amb = clamp(
+            (m.wmo_unified.rgb + in.wmo_amb_lamps) * k + mocv.rgb + e,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
         let v_lit = in.lit_primary;
         if (m.tint.w > 1.5) {
             // Each pass writes its own clamped colour; the blend sums them.

@@ -237,6 +237,10 @@ pub struct RenderSubmesh {
     /// (RGB bytes) its interior light is, its [`Self::vertex_colors`] light added rather than a
     /// multiplier. `None` on the 1.12-derived law and on M2.
     pub wmo_unified: Option<[u8; 3]>,
+    /// A WMO batch's group sphere in WMO model space, WoW axes: `[x, y, z, radius]`, the centre and
+    /// half-diagonal of the group's MOGI box (`0x7ae670`). The reference gathers the M2 point lights
+    /// for each drawn group around it (`0x7964a0`); `None` on M2.
+    pub wmo_sphere: Option<[f32; 4]>,
     /// M2 blend mode 3 or 4 (glow cards); alpha-blended instead, the background mutes the hue.
     pub additive: bool,
     /// M2 render flag `0x10`; without it the reference writes depth for every batch.
@@ -547,6 +551,7 @@ impl Default for RenderSubmesh {
             sidn: None,
             window: false,
             wmo_unified: None,
+            wmo_sphere: None,
             additive: false,
             no_depth_write: false,
             no_depth_test: false,

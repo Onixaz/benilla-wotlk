@@ -206,6 +206,8 @@ pub fn spawn_model_entities(
             .map(|s| s.geometry.section)
             .collect::<Vec<_>>(),
     );
+    // The scope a WMO group's batches share their lamp slot in, taken at its first batch.
+    let mut lamp_scope: Option<crate::lighting::LampScope> = None;
     for (batch_idx, sub) in submeshes.iter().enumerate() {
         // A missing form is a broken caller contract: skip the batch rather than panic.
         let Some((stat_mesh, stat_aabb)) = forms.stat.get(batch_idx) else {
@@ -739,6 +741,20 @@ pub fn spawn_model_entities(
             let skinned_mesh = animated
                 .then(|| forms.skin.and_then(|s| s.get(batch_idx)).cloned())
                 .flatten();
+            // A WMO batch on the entity path lights with its group's four lamps, whose slot its
+            // tag carries (`0x7964a0`); the batches of one group here, at the one transform, share
+            // it.
+            let lamps = is_wmo
+                .then(|| {
+                    let scope =
+                        *lamp_scope.get_or_insert_with(crate::lighting::WmoLampSlot::spawn_scope);
+                    crate::lighting::WmoLampSlot::for_batch(scope, &sub.geometry)
+                })
+                .flatten();
+            let mesh_tag = match &lamps {
+                Some(l) => MeshTag(l.tag(mesh_tag.0)),
+                None => mesh_tag,
+            };
             let mut part_entity = commands.spawn((
                 Mesh3d(stat_mesh.clone()),
                 MeshMaterial3d(cutout.clone()),
@@ -751,6 +767,9 @@ pub fn spawn_model_entities(
                 crate::interact::PickMesh(sub.geometry.clone()),
                 mesh_tag,
             ));
+            if let Some(lamps) = lamps {
+                part_entity.insert(lamps);
+            }
             if let Some(sort) = crate::model_render::M2BatchSort::of(&sub.geometry, sort_group) {
                 part_entity.insert(sort);
             }
