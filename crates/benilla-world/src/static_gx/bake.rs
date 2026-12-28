@@ -51,7 +51,11 @@ const CENSUS_SETTLE_FRAMES: u32 = 60;
 const CENSUS_MAX_HOLD_FRAMES: u32 = 600;
 
 /// Bake dirty-and-quiet cells into retained draw data; publish into [`render::GxWorld`].
-pub(super) fn flush_static_gx(mut gx: ResMut<StaticGx>, mut meshes: ResMut<Assets<Mesh>>) {
+pub(super) fn flush_static_gx(
+    mut gx: ResMut<StaticGx>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut lamps: Option<ResMut<crate::lighting::group_lamps::GroupLamps>>,
+) {
     let _t = super::gx_perf_guard(0);
     gx.frame = gx.frame.wrapping_add(1);
     let frame = gx.frame;
@@ -114,7 +118,10 @@ pub(super) fn flush_static_gx(mut gx: ResMut<StaticGx>, mut meshes: ResMut<Asset
                 i.wmo.as_ref().map_or(0, |w| w.group),
             )
         });
-        let baked = bake_cell(&state.items, &mut meshes);
+        let mut baked = bake_cell(&state.items, &mut meshes);
+        if let Some(lamps) = lamps.as_deref_mut() {
+            claim_group_lamps(lamps, instance, &state.items, &mut baked);
+        }
         debug!(
             "static-gx: wmo {instance} baked — {} item(s), {} group(s), {} vert(s)",
             state.items.len(),
@@ -150,6 +157,36 @@ pub(super) fn flush_static_gx(mut gx: ResMut<StaticGx>, mut meshes: ResMut<Asset
             baked.draws.last().map_or(0, |d| d.vertex_range.end),
         );
         world.props.insert(instance, std::sync::Arc::new(baked));
+    }
+}
+
+/// Gives a baked WMO region's groups their lamp slots ([`crate::lighting::group_lamps`]), each
+/// group's sphere carried through its placement (`0x7bdf5d`-`0x7bdf6e`), and writes each item's
+/// group slot where a prop item keeps its probe slot (record column w bits 1..=13): `static_gx.wgsl`
+/// reads it as the lamp slot on a WMO item, the probe slot on an interior prop.
+fn claim_group_lamps(
+    lamps: &mut crate::lighting::group_lamps::GroupLamps,
+    instance: Entity,
+    items: &[GxItem],
+    baked: &mut render::GxCellDraw,
+) {
+    let mut spheres: Vec<(u16, [f32; 4])> = Vec::new();
+    for item in items {
+        let (Some(w), Some(sphere)) = (&item.wmo, item.geometry.wmo_sphere) else {
+            continue;
+        };
+        if !spheres.iter().any(|(g, _)| *g == w.group) {
+            spheres.push((
+                w.group,
+                crate::lighting::group_lamps::world_sphere(&item.transform, sphere),
+            ));
+        }
+    }
+    let slots = lamps.claim_region(instance, &spheres);
+    for draw in &mut baked.draws {
+        if let Some(slot) = draw.group.and_then(|g| slots.get(&g)) {
+            draw.slot = *slot;
+        }
     }
 }
 
@@ -645,6 +682,70 @@ mod tests {
         assert_eq!(colors[0], [1.0, 1.0, 1.0, 1.0]);
         gx.clear();
         assert!(gx.wmos.is_empty());
+    }
+
+    /// A baked WMO region gives each group a lamp slot round its sphere carried through the
+    /// placement, every item of the group the same one, and the pick lights each group with the
+    /// lamps of its own cells (`0x7964a0`).
+    #[test]
+    fn a_wmo_region_gives_each_group_its_lamp_slot() {
+        let mut gx = StaticGx::default();
+        let with_sphere = |sphere: [f32; 4]| {
+            Arc::new(RenderSubmesh {
+                wmo_sphere: Some(sphere),
+                ..(*tri([0.0; 3])).clone()
+            })
+        };
+        // Group 1's sphere 400 yards along WoW x from its placement, group 2's at it.
+        let (g1, g2) = (
+            with_sphere([400.0, 0.0, 0.0, 5.0]),
+            with_sphere([0.0, 0.0, 0.0, 5.0]),
+        );
+        let instance = Entity::PLACEHOLDER;
+        let wmo = |group: u16, class| GxWmoBatch {
+            instance,
+            group,
+            interior: true,
+            class: Some(class),
+            sidn: None,
+            window: false,
+            unified: None,
+            batch_order: 0,
+        };
+        // Group 1 is one TRANS batch, static as an opaque material's is, whose lit pass takes the
+        // lamps. Bevy (0, 0, −100) is WoW (100, 0, 0).
+        let (trans, int) = (WmoBatchClass::Trans, WmoBatchClass::Int);
+        for (g, group, class) in [(&g1, 1, trans), (&g2, 2, trans), (&g2, 2, int)] {
+            let mut b = batch(g, Vec3::new(0.0, 0.0, -100.0), None, ModelBlend::Opaque);
+            b.wmo = Some(wmo(group, class));
+            assert!(gx.divert(b));
+        }
+        let state = gx.wmos.get_mut(&instance).expect("the instance's region");
+        let mut meshes = Assets::<Mesh>::default();
+        let mut baked = bake_cell(&state.items, &mut meshes);
+        let mut lamps = crate::lighting::group_lamps::GroupLamps::for_tests();
+        claim_group_lamps(&mut lamps, instance, &state.items, &mut baked);
+        let slot_of = |group: u16| {
+            let slots: Vec<u16> = baked
+                .draws
+                .iter()
+                .filter(|d| d.group == Some(group))
+                .map(|d| d.slot)
+                .collect();
+            assert!(slots.iter().all(|&s| s == slots[0] && s != 0), "{slots:?}");
+            slots[0]
+        };
+        let (s1, s2) = (slot_of(1), slot_of(2));
+        assert_ne!(s1, s2);
+        // A lamp at WoW (501, 0, 0), a yard from group 1's centre (500, 0, 0) and 400 from group
+        // 2's (100, 0, 0): group 1 takes it, group 2 walks other cells, and so would group 1 round
+        // its model-space centre (400, 0, 0).
+        let lamp = benilla_assets::coords::wow_to_bevy([501.0, 0.0, 0.0]);
+        let e = Entity::from_raw_u32(9).unwrap();
+        let filing = crate::lighting::group_lamps::Filing::unlisted(e);
+        lamps.update([(e, lamp, [1.0; 3], filing)]);
+        assert_eq!(lamps.lamp_count(s1), 1.0);
+        assert_eq!(lamps.lamp_count(s2), 0.0);
     }
 
     #[test]

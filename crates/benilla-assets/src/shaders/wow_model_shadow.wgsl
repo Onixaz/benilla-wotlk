@@ -72,6 +72,9 @@ struct WowLight {
     // body outdoors; the direct colour; and the unit vector toward the light. Only this shader
     // declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 24576>,
+    // The WMO groups' lamps (`lighting::group_lamps`), 8 rows per slot (`MAX_LAMP_SLOTS` = 8192): per
+    // lamp `[pos.xyz, count on the first]`, `[rgb, 0]`.
+    wmo_lamps: array<vec4<f32>, 65536>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
     // the rig's own origin.

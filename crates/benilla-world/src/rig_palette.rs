@@ -38,10 +38,10 @@ const TABLE_BASE_MASK: u32 = (1 << TABLE_BASE_BITS) - 1;
 /// room the other lanes leave.
 pub const BODY_RESERVE: usize = 128;
 
-/// Byte offset of the rig slot table (a base bone index a slot), after the prop-probe region.
+/// Byte offset of the rig slot table (a base bone index a slot), after the prop-probe region and
+/// the WMO groups' lamp region.
 pub(crate) fn rig_table_region_offset() -> u64 {
-    crate::lighting::prop_probe_region_offset()
-        + (crate::lighting::PROBE_ROWS * crate::lighting::MAX_PROP_PROBES * 16) as u64
+    crate::lighting::group_lamps::region_offset() + crate::lighting::group_lamps::region_bytes()
 }
 
 /// Byte offset of the rig origin table (a `vec4` a slot), after the tint table, as in the shader.

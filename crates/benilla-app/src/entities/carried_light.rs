@@ -24,7 +24,7 @@ pub(super) fn spawn_carried_lights(
     host: Option<Entity>,
     joint: impl Fn(i16) -> Option<Entity>,
 ) {
-    for l in lights {
+    for (index, l) in lights.iter().enumerate() {
         if !l.spawns() {
             continue; // directionals feed an ambient term; a light no sequence shows is dark
         }
@@ -44,6 +44,8 @@ pub(super) fn spawn_carried_lights(
                 point_light(l.def.diffuse_color, l.def.diffuse_intensity),
                 Transform::from_translation(wow_to_bevy(local)),
                 Visibility::default(),
+                // Its model's update files it by this index (`0x828a90`).
+                benilla_world::lighting::ModelLightIndex(index as u16),
             ))
             .id();
         if let Some(anim) = &l.anim {

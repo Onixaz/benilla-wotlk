@@ -11,7 +11,7 @@ use benilla_formats::{
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
     accumulate_wmo_group_pick_collision, parse_wmo_root, wmo_group_antiportal_segments,
     wmo_group_doodad_refs, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
-    wmo_group_liquid_mesh, wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh,
+    wmo_group_liquid_mesh, wmo_group_submeshes_in, Chain, CollisionMesh, FootprintTris, LiquidMesh,
     RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLiquidRule, WmoPortalInfo,
     WmoPortalRef, WmoRoot,
 };
@@ -515,6 +515,7 @@ struct ParsedWmoGroup {
 
 fn parse_wmo_group(
     gbytes: &[u8],
+    gi: usize,
     root: &WmoRoot,
     material_blended: &[bool],
     liquid_rule: WmoLiquidRule,
@@ -569,7 +570,7 @@ fn parse_wmo_group(
             detail_tris.push([a, b, c]);
         }
     }
-    let subs = wmo_group_submeshes(gbytes, root).map_err(to_io)?;
+    let subs = wmo_group_submeshes_in(gbytes, root, gi).map_err(to_io)?;
     let doodad_refs = wmo_group_doodad_refs(gbytes);
     let footprints = wmo_group_footprint_tris(gbytes, root);
     let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
@@ -650,7 +651,8 @@ impl AssetLoader for WmoModelLoader {
                             let Ok(gbytes) = chain.read(&internal) else {
                                 return Ok(None); // a missing or unreadable group is skipped
                             };
-                            parse_wmo_group(&gbytes, root, material_blended, liquid_rule).map(Some)
+                            parse_wmo_group(&gbytes, gi, root, material_blended, liquid_rule)
+                                .map(Some)
                         });
                     }
                 }),
@@ -663,7 +665,7 @@ impl AssetLoader for WmoModelLoader {
                             continue;
                         };
                         out.push(
-                            parse_wmo_group(&gbytes, &root, &material_blended, liquid_rule)
+                            parse_wmo_group(&gbytes, gi, &root, &material_blended, liquid_rule)
                                 .map(Some),
                         );
                     }
@@ -1194,11 +1196,11 @@ mod antiportal_tests {
         root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
         let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
         let rule = benilla_formats::WmoLiquidRule::for_root(&root);
-        let anti = parse_wmo_group(&group_named(5), &root, &[], rule)
+        let anti = parse_wmo_group(&group_named(5), 0, &root, &[], rule)
             .expect("the antiportal group parses")
             .occluder_segments;
         assert_eq!(anti, vec![([1.0, 0.0, 10.0], [2.0, 0.0, 8.0])]);
-        let plain = parse_wmo_group(&group_named(0), &root, &[], rule)
+        let plain = parse_wmo_group(&group_named(0), 0, &root, &[], rule)
             .expect("the room group parses")
             .occluder_segments;
         assert!(plain.is_empty(), "a group named room yields no occluders");

@@ -131,11 +131,17 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
     true
 }
 
+/// How often [`release_if_engaged`] ended far sight. Each time, the camera takes its vehicle camera
+/// anew past the toggle (`0x6e2b1e`), as the toggle alone doesn't.
+#[derive(Resource, Default, Debug)]
+pub(crate) struct Releases(pub(crate) u64);
+
 /// The immediate clear (`0x6e2b00`): the toggle with 0 only while the bit is set (`0x6e2b03`,
 /// `0x6e2b0a`), so a view never engaged stops nothing.
 pub(crate) fn release_if_engaged(world: &mut World) {
     if engaged(world) {
         switch_view(world, false);
+        world.get_resource_or_init::<Releases>().0 += 1;
     }
 }
 
