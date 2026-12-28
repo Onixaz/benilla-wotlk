@@ -1636,6 +1636,30 @@ mod tests {
         assert_eq!((rec.pet_guid, rec.auras.clone()), (None, Some(vec![])));
     }
 
+    /// The record takes the power and health fields, not `SMSG_POWER_UPDATE`'s and
+    /// `SMSG_HEALTH_UPDATE`'s predicted copies (`0x6e13d1`, `0x6e139c`).
+    #[test]
+    fn a_members_despawn_snapshots_the_fields_under_a_prediction() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let guid = 0x1234;
+        let mut group = grouped(&[member(guid, "Brisca")]);
+        let mut store = ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
+            (HEALTH, 2400),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, 1500),
+        ]));
+        assert!(store.0.set_predicted_power(0, 900));
+        assert!(store.0.set_predicted_health(2000));
+        assert!(member_deactivated(
+            guid,
+            &mut group,
+            Some((&store, None)),
+            &net
+        ));
+        let rec = group.stats.get(&guid).expect("the member has a record");
+        assert_eq!((rec.cur_hp, rec.cur_power), (Some(2400), Some(1500)));
+    }
+
     #[test]
     fn a_despawn_that_is_not_a_party_member_asks_nothing() {
         let (tx, rx) = crossbeam_channel::unbounded();
