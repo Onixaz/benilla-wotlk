@@ -2297,7 +2297,8 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        // Form 1 is a true shapeshift that refuses every unnamed spell (`0x400`).
+        // Form 1 is a true shapeshift that refuses every unnamed spell (`0x400`); form 2's row
+        // carries no flag, so only `StancesNot` or bit 16 can refuse a spell there.
         spells.forms.insert(
             1,
             benilla_formats::ShapeshiftForm {
@@ -2305,6 +2306,9 @@ mod tests {
                 ..Default::default()
             },
         );
+        spells
+            .forms
+            .insert(2, benilla_formats::ShapeshiftForm::default());
         spells
     }
 
@@ -2322,10 +2326,10 @@ mod tests {
             (
                 "StancesNot",
                 SpellDisplay {
-                    stances_not: 0x1,
+                    stances_not: 0x2,
                     ..Default::default()
                 },
-                1u8,
+                2u8,
                 FormRefusal::NotShapeshift,
             ),
             (
@@ -2334,7 +2338,7 @@ mod tests {
                     attributes: 0x0001_0000,
                     ..Default::default()
                 },
-                1,
+                2,
                 FormRefusal::NotShapeshift,
             ),
             (

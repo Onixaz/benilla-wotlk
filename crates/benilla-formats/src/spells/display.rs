@@ -1135,6 +1135,29 @@ mod tests {
         assert!(!asked.is_affected_by(&modifier, 2));
     }
 
+    /// `0x72bbad`: a form with no `SpellShapeshiftForm` row (flags 0) falls through to the
+    /// `Stances` test at `0x72bbe1`, while `Attributes` bit 16 still refuses a true shapeshift.
+    #[test]
+    fn a_form_with_no_row_falls_through_to_the_stances_test() {
+        assert_eq!(SpellDisplay::default().form_refusal(2, 0), None);
+        let needs_form = SpellDisplay {
+            stances: 0x1,
+            ..SpellDisplay::default()
+        };
+        assert_eq!(
+            needs_form.form_refusal(2, 0),
+            Some(FormRefusal::OnlyShapeshift)
+        );
+        let shapeshift_only = SpellDisplay {
+            attributes: 0x0001_0000,
+            ..SpellDisplay::default()
+        };
+        assert_eq!(
+            shapeshift_only.form_refusal(2, 0),
+            Some(FormRefusal::NotShapeshift)
+        );
+    }
+
     /// The reference tests the subtext's first byte, so an empty rank is no rank.
     #[test]
     fn ranked_name_appends_the_subtext_only_when_there_is_one() {

@@ -2878,6 +2878,10 @@ mod tests {
                     ..Default::default()
                 },
             );
+            // Form 2's row carries no flag: only `StancesNot` or bit 16 can refuse there.
+            spells
+                .forms
+                .insert(2, benilla_formats::ShapeshiftForm::default());
             world.insert_resource(spells);
             let store: &'static ObjectStore =
                 Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
@@ -2915,13 +2919,13 @@ mod tests {
 
         // (name, attributes, StancesNot, Stances, form, shared refusal reason)
         let cases = [
-            ("StancesNot", 0, 0x1, 0, 1u8, 0x3d),
+            ("StancesNot", 0, 0x2, 0, 2u8, 0x3d),
             (
                 "Attributes bit 16 in a shapeshift",
                 0x0001_0000,
                 0,
                 0,
-                1,
+                2,
                 0x3d,
             ),
             ("form flag 0x400", 0, 0, 0, 1, 0x3d),

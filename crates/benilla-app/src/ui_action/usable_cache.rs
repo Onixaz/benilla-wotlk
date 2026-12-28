@@ -1139,6 +1139,17 @@ pub(crate) mod tests {
         fields: &[(u16, u32)],
     ) -> World {
         let mut world = World::new();
+        populate(&mut world, rows, known, fields);
+        world
+    }
+
+    /// Install the walk's resources and our player of `fields` into `world`.
+    fn populate(
+        world: &mut World,
+        rows: Vec<(u32, SpellDisplay)>,
+        known: &[u32],
+        fields: &[(u16, u32)],
+    ) {
         let (tx, rx) = crossbeam_channel::unbounded();
         std::mem::forget(rx);
         let mut actions = PlayerActions::default();
@@ -1174,7 +1185,6 @@ pub(crate) mod tests {
         let mut index = crate::net::GuidIndex::default();
         index.0.insert(ME, me);
         world.insert_resource(index);
-        world
     }
 
     /// The events the queue holds, emptied.
@@ -1472,11 +1482,11 @@ pub(crate) mod tests {
         assert!(!moves_usability(&with(36)));
     }
 
-    /// A type-275 aura arriving or leaving repaints the bar: it names the spell, lifting the form
-    /// refusal, and the full update signals `ACTIONBAR_UPDATE_USABLE` on the change.
+    /// A type-275 aura arriving or leaving through its packet runs its own full update
+    /// (`0x724a20`) ahead of the aura reader's (`0x72fbfb`): the slot's byte flips and both full
+    /// updates fire their events.
     #[test]
     fn a_275_aura_moves_the_bar_usable_byte() {
-        use crate::unit_auras::UnitAuras;
         const ASKED: u32 = 100;
         const AURA: u32 = 57499;
         let asked = SpellDisplay {
@@ -1491,44 +1501,89 @@ pub(crate) mod tests {
             effect_spell_class_mask: [[1 << 5, 0, 0], [0; 3], [0; 3]],
             ..Default::default()
         };
-        let mut world = world(
+        let mut app = App::new();
+        populate(
+            app.world_mut(),
             vec![(ASKED, asked), (AURA, aura)],
             &[ASKED],
-            &[(FIELD_UNIT_HEALTH, 100)],
+            &[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (FIELD_UNIT_HEALTH, 100),
+            ],
         );
-        world
-            .resource_mut::<crate::ui_action::ActionSlots>()
-            .buttons
-            .insert(
-                0,
-                benilla_protocol::messages::ActionButton {
-                    slot: 0,
-                    action: ASKED,
-                    kind: ACTION_KIND_SPELL,
-                },
-            );
-        let me = world.resource::<crate::net::GuidIndex>().0[&ME];
-        // No aura: the form requirement refuses, so the slot is unusable.
-        step(Pass::Full)(&mut world);
-        assert!(!world.resource::<UsableCaches>().slots[0].ready());
-        fired(&mut world);
-        // The aura arrives: the walk passes and the bar repaints.
-        world
-            .entity_mut(me)
-            .insert(UnitAuras::of(1, &[(0, AURA, 1)]));
-        step(Pass::Full)(&mut world);
-        assert!(world.resource::<UsableCaches>().slots[0].ready());
+        app.world_mut().init_resource::<Time<Real>>();
+        app.world_mut()
+            .insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.world_mut()
+            .insert_resource(crate::ui_cast::UnitCasts::default());
+        app.add_plugins(crate::unit_auras::UnitAurasPlugin);
+        {
+            let world = app.world_mut();
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    benilla_protocol::messages::ActionButton {
+                        slot: 0,
+                        action: ASKED,
+                        kind: ACTION_KIND_SPELL,
+                    },
+                );
+            let script = benilla_ui::script::UiScript::new().expect("VM");
+            script
+                .run(
+                    "seen = '' \
+                     local f = CreateFrame('Frame') \
+                     f:RegisterEvent('ACTIONBAR_UPDATE_USABLE') \
+                     f:RegisterEvent('SPELL_UPDATE_USABLE') \
+                     f:SetScript('OnEvent', function(self, event) \
+                         seen = seen .. event .. ' ' \
+                     end)",
+                )
+                .expect("the listener");
+            world.insert_non_send_resource(script);
+            // No aura: the form requirement refuses, so the slot is unusable.
+            assert!(!world.resource::<UsableCaches>().slots[0].ready());
+        }
+        let seen = |app: &mut App| -> String {
+            let script = app
+                .world()
+                .non_send_resource::<benilla_ui::script::UiScript>();
+            let seen: String = script.eval("return seen").expect("the record");
+            script.run("seen = ''").expect("the reset");
+            seen
+        };
+        let update = |slot: u8, aura: Option<(u32, u8)>| {
+            benilla_protocol::SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
+                unit: ME,
+                all: false,
+                slots: vec![(
+                    slot,
+                    aura.map(|(spell_id, flags)| benilla_protocol::messages::AuraRecord {
+                        spell_id,
+                        flags,
+                        level: 80,
+                        stacks: 1,
+                        caster: Some(ME),
+                        duration_ms: None,
+                    }),
+                )],
+            })
+        };
+        // The aura arrives: its own update runs, then the reader's, and the slot turns ready.
+        crate::net::handlers::dispatch(app.world_mut(), vec![update(5, Some((AURA, 1)))]);
+        assert!(app.world().resource::<UsableCaches>().slots[0].ready());
         assert_eq!(
-            fired(&mut world),
-            ["ACTIONBAR_UPDATE_USABLE", "SPELL_UPDATE_USABLE"]
+            seen(&mut app),
+            "ACTIONBAR_UPDATE_USABLE SPELL_UPDATE_USABLE SPELL_UPDATE_USABLE "
         );
-        // It leaves: the refusal returns and the bar repaints again.
-        world.entity_mut(me).insert(UnitAuras::of(1, &[]));
-        step(Pass::Full)(&mut world);
-        assert!(!world.resource::<UsableCaches>().slots[0].ready());
+        // It leaves: the owner's update and the reader's run again, and the refusal returns.
+        crate::net::handlers::dispatch(app.world_mut(), vec![update(5, None)]);
+        assert!(!app.world().resource::<UsableCaches>().slots[0].ready());
         assert_eq!(
-            fired(&mut world),
-            ["ACTIONBAR_UPDATE_USABLE", "SPELL_UPDATE_USABLE"]
+            seen(&mut app),
+            "ACTIONBAR_UPDATE_USABLE SPELL_UPDATE_USABLE SPELL_UPDATE_USABLE "
         );
     }
 }
