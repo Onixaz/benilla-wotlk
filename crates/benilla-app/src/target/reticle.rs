@@ -147,19 +147,7 @@ pub(super) fn update_reticle(
     } else {
         RETICLE_DEFAULT_RADIUS
     };
-    let frame = DecalFrame {
-        center: point,
-        sin: 0.0,
-        cos: 1.0,
-        min_x: -radius,
-        max_x: radius,
-        min_z: -radius,
-        max_z: radius,
-        min_y: -RETICLE_VERT,
-        max_y: RETICLE_VERT,
-        // Mode 5 (`0x4f8cd3`).
-        down_faces: true,
-    };
+    let frame = reticle_frame(point, radius);
     let key = ReticleKey {
         center: point,
         radius,
@@ -234,6 +222,25 @@ pub(super) fn push_reticle(
     batch.tris();
 }
 
+/// The reticle's box about `point`, `radius` to each side and [`RETICLE_VERT`] up and down.
+fn reticle_frame(point: Vec3, radius: f32) -> DecalFrame {
+    DecalFrame {
+        center: point,
+        sin: 0.0,
+        cos: 1.0,
+        min_x: -radius,
+        max_x: radius,
+        min_z: -radius,
+        max_z: radius,
+        min_y: -RETICLE_VERT,
+        max_y: RETICLE_VERT,
+        // Mode 5 (`0x4f8cd3`).
+        down_faces: true,
+        // And bit 0: the lifts in a building take it too.
+        lifts: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +249,15 @@ mod tests {
     use benilla_world::collision::GroundDecalSurface;
     use benilla_world::decal::PosedDecalSurface;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// The reticle's mode is 5 (`0x4f8cd3`), bit 0 with it: it lands on the lifts in a building
+    /// (`0x7e35f6`) and on faces that point down.
+    #[test]
+    fn the_reticle_lands_on_lifts() {
+        let frame = reticle_frame(Vec3::ZERO, 2.0);
+        assert!(frame.lifts);
+        assert!(frame.down_faces);
+    }
 
     /// The reference's second guard, the wants-location test. The ground is a real trimesh, so a
     /// DEST word draws and "nothing drawn" is a verdict, not an empty scene.

@@ -67,6 +67,61 @@ pub fn parse_m2_collision_hull(model: &M2Model) -> CollisionMesh {
     CollisionMesh { positions, indices }
 }
 
+/// The batch flag (`M2Batch+0x00`) whose batch a lift's decal pass leaves out (`0x829b2f`).
+const DECAL_SKIPPED_BATCH: u16 = 0x20;
+
+/// The faces that a lift's decal pass draws again with a decal's texture (`0x829aa0`): for each
+/// batch of the skin in file order that is a section's base layer (`M2Batch+0x0c` 0, `0x829b28`)
+/// without flag [`DECAL_SKIPPED_BATCH`], its section's triangles (`+0x08`, `+0x0a`) at the bind
+/// pose, in raw model space. A section that two such batches draw is in it twice, as it is drawn
+/// twice.
+pub fn load_m2_lift_decal_faces(chain: &mut Chain, raw_path: &str) -> Result<CollisionMesh> {
+    let (_, model) = read_model(chain, raw_path)?;
+    Ok(parse_m2_lift_decal_faces(&model))
+}
+
+/// [`load_m2_lift_decal_faces`] from a model already in hand.
+pub fn parse_m2_lift_decal_faces(model: &M2Model) -> CollisionMesh {
+    let skin = &model.skin;
+    let (lookup, tris, sections) = (skin.indices(), skin.triangles(), skin.submeshes());
+    let positions: Vec<[f32; 3]> = model
+        .vertices
+        .iter()
+        .map(|v| [v.position.x, v.position.y, v.position.z])
+        .collect();
+    let mut indices = Vec::new();
+    for batch in skin.batches() {
+        if batch.material_layer != 0 || batch.flags & DECAL_SKIPPED_BATCH != 0 {
+            continue;
+        }
+        let Some(section) = sections.get(usize::from(batch.skin_section_index)) else {
+            continue;
+        };
+        let start = usize::from(section.triangle_start);
+        let end = start + usize::from(section.triangle_count);
+        let corners: Vec<u32> = tris
+            .get(start..end)
+            .unwrap_or(&[])
+            .iter()
+            .map(|&t| {
+                lookup
+                    .get(usize::from(t))
+                    .map_or(u32::MAX, |&g| u32::from(g))
+            })
+            .collect();
+        // Whole triangles whose corners all name a vertex of the model.
+        for tri in corners.as_chunks::<3>().0 {
+            if tri.iter().all(|&g| (g as usize) < positions.len()) {
+                indices.extend_from_slice(tri);
+            }
+        }
+    }
+    if indices.is_empty() {
+        return CollisionMesh::default();
+    }
+    CollisionMesh { positions, indices }
+}
+
 /// MOPY `DETAIL`, the face bit the walking gather skips. The reference builds a reject mask from a
 /// per-query class word: walking, `0x10_0111`, gives `0x84`, tested at the box-query leaf; camera
 /// and line of sight, `0x10_0171`, give `0x82`, tested at the segment-query leaf. The same code
@@ -359,5 +414,83 @@ mod tests {
             1,
             "the walking gather keeps the blocker, drops DETAIL"
         );
+    }
+
+    /// The decal pass of a lift (`0x829aa0`) takes each base-layer batch's section as often as a
+    /// batch draws it, and leaves out a batch with flag `0x20` (`0x829b2f`) and one over the base
+    /// (`+0x0c` not 0, `0x829b28`).
+    #[test]
+    fn a_lifts_decal_faces_leave_out_flag_0x20_and_the_layers() {
+        use benilla_m2::fixture::{self, header as h, Model, Section};
+        // Two triangles over four vertices, each its own section.
+        let mut m = Model::new();
+        let mut verts = Vec::new();
+        for p in [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ] {
+            verts.extend(fixture::floats(&p));
+            verts.extend([0u8; 48 - 12]);
+        }
+        m.array(h::VERTICES, 4, &verts);
+        let section = |start: u16| Section {
+            id: 0,
+            triangle_start: start,
+            triangle_count: 3,
+            sort_center: [0.0; 3],
+            sort_radius: 0.0,
+        };
+        let faces = |batches: &[(u16, u16, u16)]| {
+            let batches: Vec<Vec<u8>> = batches
+                .iter()
+                .map(|&(flags, section, layer)| {
+                    fixture::batch(&[(0x00, flags), (0x04, section), (0x0c, layer)])
+                })
+                .collect();
+            let skin = fixture::skin(
+                &[0, 1, 2, 3],
+                &[0, 1, 2, 1, 3, 2],
+                &[section(0), section(3)],
+                &batches,
+            );
+            parse_m2_lift_decal_faces(&m.parse(&skin).unwrap()).indices
+        };
+        assert_eq!(faces(&[(0, 0, 0), (0, 1, 0)]), [0, 1, 2, 1, 3, 2], "both");
+        assert_eq!(faces(&[(0, 0, 0), (0x20, 1, 0)]), [0, 1, 2], "flag 0x20");
+        assert_eq!(
+            faces(&[(0, 0, 0), (0x10, 1, 0)]),
+            [0, 1, 2, 1, 3, 2],
+            "another flag"
+        );
+        assert_eq!(faces(&[(0, 0, 0), (0, 0, 1)]), [0, 1, 2], "a layer over it");
+        assert_eq!(
+            faces(&[(0, 1, 0), (0, 1, 0)]),
+            [1, 3, 2, 1, 3, 2],
+            "drawn twice"
+        );
+        assert!(faces(&[(0x20, 0, 0)]).is_empty(), "none");
+    }
+
+    /// A lift's decal pass draws every batch of the Undercity's lift, whose batches are all base
+    /// layers (225 and 32 triangles), and only the base layers of a model with more: the
+    /// blacksmith's axe draws its one section once, not again for its layer over it.
+    #[test]
+    fn a_lifts_decal_faces_are_its_base_layers() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let lift = load_m2_lift_decal_faces(
+            &mut chain,
+            "World\\Generic\\Undead\\Passive Doodads\\UndercityElevators\\UndeadElevator.mdx",
+        )
+        .expect("the Undercity's lift");
+        assert_eq!((lift.positions.len(), lift.triangle_count()), (308, 257));
+        let axe = load_m2_lift_decal_faces(
+            &mut chain,
+            "Item\\ObjectComponents\\Weapon\\Axe_1H_Blacksmithing_D_01.m2",
+        )
+        .expect("the axe");
+        assert_eq!(axe.triangle_count(), 468, "one of its two batches");
     }
 }

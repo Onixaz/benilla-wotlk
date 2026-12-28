@@ -139,6 +139,8 @@ fn fit_frame(corners: &[Vec3; 4]) -> Option<DecalFrame> {
         max_y: vert,
         // Mode 0 or 2 (`0x77f52c`).
         down_faces: false,
+        // Mode 0 or 2: no lift takes them.
+        lifts: false,
     })
 }
 
@@ -608,6 +610,21 @@ mod tests {
     use super::*;
     use crate::collision::GroundDecalSurface;
     use avian3d::prelude::Collider;
+
+    /// The ground effects have mode 0 or 2 (`0x77f525`-`0x77f52c`), never bit 0: they stay off the
+    /// lifts.
+    #[test]
+    fn the_ground_effects_stay_off_lifts() {
+        let corners = [
+            Vec3::new(-1.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, -1.0),
+            Vec3::new(-1.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+        ];
+        let frame = fit_frame(&corners).expect("a frame");
+        assert!(!frame.lifts);
+        assert!(!frame.down_faces);
+    }
 
     #[test]
     fn fitted_frame_matches_posed_rect() {
