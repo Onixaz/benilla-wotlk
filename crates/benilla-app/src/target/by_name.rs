@@ -174,8 +174,10 @@ pub(crate) struct ByNameScan<'w, 's> {
 /// The per-candidate filter, the mode argument the reference hands its filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filter {
-    /// Mode 0, which underflows the jump table's bound into accept-all: `/target`, `/assist`.
+    /// Mode 0, which underflows the jump table's bound into accept-all: `/assist`.
     AcceptAll,
+    /// Mode 0 with the totem skip, the resolver's last argument (`0x525a4e`): `/target`.
+    NoHostileTotem,
     /// Mode 3, the assist check and `UNIT_FIELD_HEALTH > 0`: `FollowUnit`'s first pass.
     AssistableAlive,
     /// Mode 1, the attack check and alive: `StartAttack`'s name.
@@ -251,7 +253,8 @@ impl ByNameScan<'_, '_> {
         )
     }
 
-    /// `StartAttack`'s totem skip, its last resolver argument (`0x5230f8`): a totem (creature type
+    /// The totem skip of `TargetUnit` (`0x525a4e`), `StartAttack` (`0x5230f8`) and `PetAttack`
+    /// (`0x5d55f3`), the last resolver argument, which `0x520084` tests: a totem (creature type
     /// 11) not friendly to us, reaction under 4 (`0x52008a`-`0x5200a2`, `0x514050`), asked of the
     /// active player itself whoever the record unit is (`0x52007f`).
     fn hostile_totem(&self, store: Option<&ObjectStore>) -> bool {
@@ -335,6 +338,7 @@ impl ByNameScan<'_, '_> {
             mode,
             |store| match filter {
                 Filter::AcceptAll => true,
+                Filter::NoHostileTotem => !self.hostile_totem(store),
                 Filter::AssistableAlive => self.assistable_alive(store),
                 Filter::AttackableAlive => {
                     self.attackable_alive(store) && !self.hostile_totem(store)
@@ -645,7 +649,7 @@ pub(super) fn target_named(
         info!("by-name: \"{query}\" -> the group's whole name, guid {guid:#x}");
         return commit.target_if_valid(guid, sink);
     }
-    let visible = scan_params.resolve(query, NameSearch::AnyUnit, Filter::AcceptAll, mode);
+    let visible = scan_params.resolve(query, NameSearch::AnyUnit, Filter::NoHostileTotem, mode);
     if let Some((entity, guid, _)) = visible.as_ref().filter(|(_, g, _)| *g != me) {
         commit.commit(*entity, *guid, sink);
         return false;
@@ -1570,6 +1574,92 @@ mod tests {
         assert!(skips_as_hostile_totem(CREATURE_TYPE_TOTEM, || 3));
         assert!(!skips_as_hostile_totem(CREATURE_TYPE_TOTEM, || 4));
         assert!(!skips_as_hostile_totem(7, || 1));
+    }
+
+    /// `/target` passes over a totem that is not friendly to us, by a shared prefix and by its own
+    /// name (`0x525a4e`, `0x520084`-`0x5200a2`), and takes a friendly one; the accept-all searches
+    /// take both.
+    #[test]
+    fn the_target_search_skips_a_hostile_totem_and_takes_a_friendly_one() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        use benilla_protocol::field::{
+            FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE,
+        };
+        use bevy::ecs::system::RunSystemOnce;
+
+        const TOTEM: u64 = 0xF130_0000_6400_0001;
+        const WOLF: u64 = 0xF130_0000_6500_0002;
+        // The totem is nearer than the wolf.
+        let world_with = |totem_faction: u32| {
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let mut world = World::new();
+            world.insert_resource(crate::net::NetCommands(tx));
+            world.init_resource::<Selection>();
+            world.init_resource::<crate::spell::QueuedMeleeSpell>();
+            world.init_resource::<crate::spell::AutoRepeatActive>();
+            world.init_resource::<crate::ui_loot::LootState>();
+            world.init_resource::<crate::ui_loot::LootLatch>();
+            world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+            world.init_resource::<super::super::AssistAttack>();
+            world.init_resource::<GuidIndex>();
+            world.init_resource::<crate::net::Reputations>();
+            world.insert_resource(fx::factions());
+            let mut names = NameCache::default();
+            for (entry, name, creature_type) in [
+                (100, "Stoneclaw Totem", CREATURE_TYPE_TOTEM),
+                (101, "Stone Wolf", 1),
+            ] {
+                names.insert_creature(
+                    entry,
+                    Some(crate::names::CreatureRecord {
+                        name: name.into(),
+                        creature_type,
+                        ..Default::default()
+                    }),
+                );
+            }
+            world.insert_resource(names);
+            world.spawn((SelfPlayer, Guid(ME), Transform::default(), fx::caster(1.5)));
+            for (guid, entry, faction, x) in
+                [(TOTEM, 100, totem_faction, 5.0), (WOLF, 101, 2, 20.0)]
+            {
+                world.spawn((
+                    Guid(guid),
+                    Transform::from_xyz(x, 0.0, 0.0),
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (FIELD_OBJECT_TYPE, 0x9),
+                        (FIELD_OBJECT_ENTRY, entry),
+                        (FIELD_UNIT_FACTIONTEMPLATE, faction),
+                    ])),
+                ));
+            }
+            world
+        };
+        let target = |totem_faction: u32, name: &'static str| {
+            let mut world = world_with(totem_faction);
+            world
+                .run_system_once(move |scan: ByNameScan, mut commit: SelectCommit| {
+                    target_named(&scan, &mut commit, name, false, &mut Vec::new());
+                    commit.selection.guid
+                })
+                .expect("the search runs as a one-shot system")
+        };
+        // Template 2 is hostile to our template 1, template 1 friendly.
+        assert_eq!(target(2, "Stone"), Some(WOLF), "the farther unit");
+        assert_eq!(target(2, "Stoneclaw Totem"), None, "its own name");
+        assert_eq!(target(1, "Stone"), Some(TOTEM), "a friendly totem");
+        let any = world_with(2)
+            .run_system_once(|scan: ByNameScan| {
+                scan.resolve(
+                    "Stone",
+                    NameSearch::AnyUnit,
+                    Filter::AcceptAll,
+                    Match::PrefixOk,
+                )
+                .map(|(_, guid, _)| guid)
+            })
+            .expect("the search runs as a one-shot system");
+        assert_eq!(any, Some(TOTEM), "the searches that pass 0");
     }
 
     /// A dead player following a creature sees `ERR_INVALID_FOLLOW_TARGET`, not `ERR_PLAYER_DEAD`:
