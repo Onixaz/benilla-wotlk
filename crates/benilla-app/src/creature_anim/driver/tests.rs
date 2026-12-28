@@ -11127,14 +11127,12 @@ mod mount_anim_pins {
             all: false,
             slots,
         };
-        let mut table = app
-            .world()
-            .entity(unit)
-            .get::<crate::unit_auras::UnitAuras>()
-            .cloned()
-            .unwrap_or_default();
-        table.apply(&update, 0.0);
-        app.world_mut().entity_mut(unit).insert(table);
+        app.world_mut()
+            .entity_mut(unit)
+            .entry::<crate::unit_auras::UnitAuras>()
+            .or_default()
+            .get_mut()
+            .apply(&update, 0.0);
         app.update();
         app.update();
     }
