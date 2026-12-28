@@ -1557,6 +1557,33 @@ fn real_effect_class_masks_carry_the_waiver_spells() {
     find(54879);
 }
 
+/// Each effect's three class-mask words come off its own record offset (`0x7fde80`): `0x1e8`,
+/// `0x1f4` and `0x200`, for every spell.
+#[test]
+fn real_class_mask_words_come_off_each_effects_own_offset() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    let bytes = chain.read_file(SPELL).expect("Spell.dbc");
+    let dword = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (rows, size) = (dword(4) as usize, dword(12) as usize);
+    // Spells seen with a nonzero word, per effect and word.
+    let mut seen = [[0u32; 3]; 3];
+    for row in 0..rows {
+        let base = 20 + row * size;
+        let d = cat.get(dword(base)).expect("every row loads");
+        for (effect, offset) in [0x1e8, 0x1f4, 0x200].into_iter().enumerate() {
+            let words: [u32; 3] = std::array::from_fn(|w| dword(base + offset + 4 * w));
+            let read = d.effect_class_mask(effect);
+            assert_eq!(read, Some(&words), "{} effect {effect}", dword(base));
+            for (count, word) in seen[effect].iter_mut().zip(words) {
+                *count += u32::from(word != 0);
+            }
+        }
+    }
+    assert!(seen.iter().flatten().all(|&n| n > 0), "{seen:?}");
+}
+
 /// The pet bar's GCD starts from the pressed spell's `StartRecoveryCategory`/`StartRecoveryTime`
 /// pair, which every learnable pet ability carries as category 133, and its press route branches
 /// on `AttributesEx4 & 0x20` (`0x5d4210`), column 8.
