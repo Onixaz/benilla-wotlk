@@ -3738,54 +3738,51 @@ mod tests {
     fn a_pet_send_updates_the_selection_for_our_controlled_unit_only() {
         const PET: u64 = 0x2A;
         const AIM: u32 = 66456;
-        let selections =
-            |charm: Option<u64>, summon: Option<u64>| -> usize {
-                let (mut world, _rx, me) = sender_world();
-                let mut pairs = Vec::new();
-                for (base, guid) in [
-                    (benilla_protocol::field::FIELD_UNIT_CHARM, charm),
-                    (benilla_protocol::field::FIELD_UNIT_SUMMON, summon),
-                ] {
-                    if let Some(g) = guid {
-                        pairs.push((base, g as u32));
-                        pairs.push((base + 1, (g >> 32) as u32));
-                    }
+        let selections = |charm: Option<u64>, summon: Option<u64>| -> usize {
+            let (mut world, _rx, me) = sender_world();
+            let mut pairs = Vec::new();
+            for (base, guid) in [
+                (benilla_protocol::field::FIELD_UNIT_CHARM, charm),
+                (benilla_protocol::field::FIELD_UNIT_SUMMON, summon),
+            ] {
+                if let Some(g) = guid {
+                    pairs.push((base, g as u32));
+                    pairs.push((base + 1, (g >> 32) as u32));
                 }
-                world
-                    .entity_mut(me)
-                    .insert(crate::net::ObjectStore(
-                        benilla_protocol::ObjectFields::from_pairs(&pairs),
-                    ));
-                world.insert_resource(Spells {
-                    catalog: benilla_formats::SpellCatalog::from_displays(
-                        [(
-                            AIM,
-                            benilla_formats::SpellDisplay {
-                                flies_aim: true,
-                                start_recovery_category: 133,
-                                start_recovery_ms: 1500,
-                                ..Default::default()
-                            },
-                        )]
-                        .into_iter()
-                        .collect(),
-                    ),
-                    ..Spells::empty_for_tests()
-                });
-                world.init_resource::<crate::ui_pet::PetBar>();
-                world.init_resource::<crate::vehicle::TrajectoryCasts>();
-                world
-                    .run_system_once(move |mut ladder: CastLadder| {
-                        ladder.commit_pet(AIM, PET, UseItemTarget::SelfImplicit, 1, None);
-                    })
-                    .expect("one-shot");
-                world
-                    .resource::<crate::ui_cast::PressEdges>()
-                    .waiting()
-                    .iter()
-                    .filter(|e| matches!(e, crate::ui_cast::CastBarEdge::Selection))
-                    .count()
-            };
+            }
+            world.entity_mut(me).insert(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&pairs),
+            ));
+            world.insert_resource(Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        AIM,
+                        benilla_formats::SpellDisplay {
+                            flies_aim: true,
+                            start_recovery_category: 133,
+                            start_recovery_ms: 1500,
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..Spells::empty_for_tests()
+            });
+            world.init_resource::<crate::ui_pet::PetBar>();
+            world.init_resource::<crate::vehicle::TrajectoryCasts>();
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_pet(AIM, PET, UseItemTarget::SelfImplicit, 1, None);
+                })
+                .expect("one-shot");
+            world
+                .resource::<crate::ui_cast::PressEdges>()
+                .waiting()
+                .iter()
+                .filter(|e| matches!(e, crate::ui_cast::CastBarEdge::Selection))
+                .count()
+        };
         assert_eq!(selections(None, Some(PET)), 1, "our summon, aimed");
         assert_eq!(selections(Some(PET), None), 1, "our charm, aimed");
         assert_eq!(selections(Some(0x99), Some(PET)), 0, "another charm");

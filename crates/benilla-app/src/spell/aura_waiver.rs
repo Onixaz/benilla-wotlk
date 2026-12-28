@@ -58,8 +58,7 @@ pub(crate) fn created_by_owner<'a>(
     };
     let same = |a: &Spot<'a>, b: &Spot<'a>| std::ptr::eq(a.0, b.0);
     let (mut slow, mut fast, mut cycled) = (start, start, false);
-    loop {
-        let Some(s) = next(slow) else { break };
+    while let Some(s) = next(slow) {
         slow = s;
         let Some(f) = next(fast).and_then(next) else {
             break;
