@@ -384,6 +384,52 @@ fn a_seated_casters_hold_stays_on_its_torso_to_the_casts_end() {
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
 }
 
+/// A refused re-press during a cast (`0x7fed91`) leaves the hold on a standing caster's base at its time.
+/// On the torso the anim ends and is picked again (`0x7fed79`): a swimmer's from its start, a runner's
+/// not, whose movement is picked ahead (`0x7245b9`). The cast's own end still drops the hold.
+#[test]
+fn a_refused_repress_leaves_the_hold_and_restarts_a_torsos() {
+    let failed = |ends_cast| CastEventKind::Fail {
+        interrupt: false,
+        wire_reason: 0x61,
+        ends_cast,
+    };
+    let mut rig = caster(&[]);
+    rig.edge(TIMED, START);
+    rig.run(500);
+    let at = base_time(&rig);
+    rig.edge(TIMED, failed(false));
+    assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
+    assert!(base_time(&rig) >= at, "plays on");
+    rig.run(500);
+    assert_eq!(rig.base(), Some(HOLD));
+    rig.edge(TIMED, failed(true));
+    assert_eq!(rig.base(), Some(STAND));
+
+    for (flags, base, torso) in [
+        (move_flags::SWIMMING, SWIM_IDLE, Some(HOLD)),
+        (move_flags::FORWARD, RUN, None),
+    ] {
+        let mut rig = caster(&[]);
+        rig.moves(flags);
+        rig.edge(TIMED, START);
+        assert_eq!((rig.base(), rig.torso()), (Some(base), Some(HOLD)));
+        rig.torso_clip(|a| {
+            a.seek_to(0.4);
+        });
+        // Another spell's precast anim leaves the torso alone (`0x7fed66`).
+        rig.edge(TIMED_WOUND, failed(false));
+        rig.torso_clip(|a| assert!(a.seek_time() >= 0.4));
+        rig.edge(TIMED, failed(false));
+        assert_eq!((rig.base(), rig.torso()), (Some(base), torso));
+        if torso.is_some() {
+            rig.torso_clip(|a| assert!(a.seek_time() < 0.05, "from its start"));
+        }
+        rig.edge(TIMED, failed(true));
+        assert_eq!((rig.base(), rig.torso()), (Some(base), None));
+    }
+}
+
 /// A caster that sits keeps its hold on the base, picked ahead of the way down (`0x7245e2`,
 /// `0x72462b`); the cast's end picks the sit's loop, its state stored (`0x73f1be`, `0x71e23f`).
 #[test]

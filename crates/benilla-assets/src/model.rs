@@ -82,7 +82,8 @@ pub struct ModelSubmesh {
     pub uv_anim: Option<std::sync::Arc<benilla_formats::UvAnim>>,
     /// The UV loop per file sequence slot, `Some` only where slots disagree; also a dedup identity.
     pub uv_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
-    /// The texture-transform rotation loop per file sequence slot, read only by the UI model tiles.
+    /// The texture-transform rotation loop per file sequence slot; with [`Self::uv_scale_seq`] also
+    /// a dedup identity (`model_render::uv_turn_key`).
     pub uv_rot_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
     /// The scale loop per file sequence slot, likewise.
     pub uv_scale_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,

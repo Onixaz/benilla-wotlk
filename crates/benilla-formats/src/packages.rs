@@ -8,6 +8,7 @@ use benilla_dbc::{FieldType, Schema, SchemaField};
 
 use crate::chain::Chain;
 use crate::dbc::{parse, str_at, u32_at};
+use crate::string_lookups::load_icon_folder;
 
 const PACKAGE: &str = "DBFilesClient\\Package.dbc";
 
@@ -19,7 +20,7 @@ const PACKAGE_FIELDS: usize = 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageRow {
     pub id: u32,
-    /// The icon's basename, which the reference prefixes with `Interface\Icons\`.
+    /// The icon's path, its basename under `StringLookups.dbc`'s icon folder (`0x56e27f`).
     pub icon: String,
     /// Copper, read as a signed dword (`fild`).
     pub cost: i32,
@@ -43,6 +44,7 @@ pub(crate) fn schema() -> Schema {
 /// Load `Package.dbc`'s rows, in file order.
 pub fn load_packages(chain: &mut Chain) -> Result<Vec<PackageRow>> {
     let bytes = chain.read_file(PACKAGE).context("reading Package.dbc")?;
+    let icons = load_icon_folder(chain)?;
     let set = parse(&bytes, schema(), "Package.dbc")?;
     Ok(set
         .records()
@@ -50,7 +52,7 @@ pub fn load_packages(chain: &mut Chain) -> Result<Vec<PackageRow>> {
         .filter_map(|r| {
             Some(PackageRow {
                 id: u32_at(r, 0)?,
-                icon: str_at(&set, r, 1).unwrap_or_default(),
+                icon: icons.join(&str_at(&set, r, 1).unwrap_or_default()),
                 cost: u32_at(r, 2)? as i32,
                 name: str_at(&set, r, 3).unwrap_or_default(),
             })
@@ -71,7 +73,7 @@ mod tests {
             rows,
             [PackageRow {
                 id: 2,
-                icon: "INV_BOX_04".into(),
+                icon: "Interface\\Icons\\INV_BOX_04".into(),
                 cost: 10,
                 name: "Test Package".into(),
             }]

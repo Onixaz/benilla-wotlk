@@ -242,6 +242,65 @@ fn a_cast_end_rearms_the_base_under_a_precast_anim() {
     assert!(rearms(&mut app).is_empty(), "a failure that ends none");
 }
 
+/// An end of another count than the running cast's leaves its hold, precast sound, effects and kit alone
+/// (`0x7fed81`-`0x7fed9c`): a refused re-press of the spell, the end ahead of a go, a hidden go. The first
+/// two still end a torso on the spell's precast anim (`0x7fed79`). The running cast's own end clears all.
+#[test]
+fn an_end_of_another_cast_leaves_the_running_precast() {
+    let fail = |ends_cast| CastEventKind::Fail {
+        interrupt: false,
+        wire_reason: 0x61,
+        ends_cast,
+    };
+    let told = |app: &mut App| {
+        let world = app.world_mut();
+        let sounds = world
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain()
+            .filter(|s| matches!(s, SpellKitSound::EndPrecast { .. }))
+            .count();
+        let reaps = world
+            .resource_mut::<Messages<SpellKitFx>>()
+            .drain()
+            .filter(|f| matches!(f, SpellKitFx::Reap { .. }))
+            .count();
+        let clears = world
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .drain()
+            .count();
+        (sounds, reaps, clears)
+    };
+    for own_end in [fail(true), CastEventKind::Go { ends_cast: true }] {
+        for (other, torso) in [
+            (fail(false), true),
+            (CastEventKind::OtherEnd, true),
+            (CastEventKind::Go { ends_cast: false }, false),
+        ] {
+            let mut app = app();
+            let unit = app.world_mut().spawn_empty().id();
+            let edge = |app: &mut App, kind| {
+                app.world_mut().write_message(cast_event(unit, SPELL, kind));
+                app.update();
+            };
+            edge(&mut app, CastEventKind::Start { visuals: true });
+            told(&mut app);
+            precasts(&mut app);
+
+            edge(&mut app, other);
+            assert_eq!(hold(&app, unit), Some(SPELL), "{other:?}");
+            assert_eq!(told(&mut app), (0, 0, 0), "{other:?}");
+            assert!(rearms(&mut app).is_empty(), "{other:?}");
+            let ends = [(HOLD_ANIM, 1, super::PrecastKind::End)];
+            assert_eq!(precasts(&mut app), ends[..usize::from(torso)], "{other:?}");
+
+            edge(&mut app, own_end);
+            assert_eq!(hold(&app, unit), None, "{own_end:?} after {other:?}");
+            assert_eq!(told(&mut app), (1, 1, 1));
+            assert_eq!(rearms(&mut app), [(unit, 1)]);
+        }
+    }
+}
+
 /// A spell with no precast kit plays its cast kit's anim with no re-pick before it, so the driver's
 /// same-id keep holds a repeat (`0x738000`); a precast kit whose start and anim are both 0
 /// re-picks nothing either (`0x7fec68`).

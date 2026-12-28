@@ -2874,11 +2874,11 @@ pub(crate) struct EnteredWorldMessage {
     pub(crate) tutorial_flags: Option<Vec<u8>>,
 }
 
-/// `SMSG_ADDON_INFO`: the addons the server hid from the Lua index space, or `None` if it did
-/// not answer. A resource, since it must exist before the world-entry UI load runs any addon;
-/// rewritten on every login from the reply its link got.
+/// What `SMSG_ADDON_INFO` made of the addons, or `None` if the server did not answer. A resource,
+/// since it must exist before the world-entry UI load runs any addon; rewritten on every login from
+/// the reply its link got.
 #[derive(Resource, Default)]
-pub(crate) struct AddonInfoReply(pub(crate) Option<Vec<String>>);
+pub(crate) struct AddonInfoReply(pub(crate) Option<benilla_protocol::messages::AddonReply>);
 
 /// The account's expansion byte from `SMSG_AUTH_RESPONSE`: a resource, as stock FrameXML reads
 /// `GetAccountExpansionLevel()` in `ReputationFrame_OnLoad` and `LFDFrame.lua` at file scope.

@@ -98,6 +98,13 @@ mod cfg_categories;
 pub use cfg_categories::{load_realm_categories, RealmCategory};
 mod cfg_configs;
 pub use cfg_configs::{load_realm_configs, RealmConfig};
+mod mail_templates;
+mod string_lookups;
+pub use mail_templates::{load_mail_templates, MailTemplate};
+mod banned_addons;
+pub use banned_addons::{load_banned_addons, BannedAddonRow};
+mod startup_strings;
+pub use startup_strings::{load_startup_strings, startup_string};
 mod wow_ini;
 pub use wow_ini::client_region;
 mod itembagfamily;
@@ -356,32 +363,33 @@ pub use models::{
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
     accumulate_wmo_group_pick_collision, anim_paths, authored_half_height, batch_footprint,
     glue_art_extent, hand_grip_finger_poses, load_m2_animation_summary, load_m2_bounds,
-    load_m2_collision_hull, load_m2_mesh, load_m2_mesh_skinned, load_object_model, load_sky_model,
-    load_wmo, load_wmo_collision_tris, m2_owner_reach, m2_ribbon_emitter_count,
-    m2_sequence_visible_textures, m2_texture_transform_count, md20_version,
-    non_separable_billboard_bones, owner_last_rung, owner_last_rung_bucket, parse_m2,
+    load_m2_collision_hull, load_m2_lift_decal_faces, load_m2_mesh, load_m2_mesh_skinned,
+    load_object_model, load_sky_model, load_wmo, load_wmo_collision_tris, m2_owner_reach,
+    m2_ribbon_emitter_count, m2_sequence_visible_textures, m2_texture_transform_count,
+    md20_version, non_separable_billboard_bones, owner_last_rung, owner_last_rung_bucket, parse_m2,
     parse_m2_animation_lookup, parse_m2_animation_summary, parse_m2_animations,
     parse_m2_attachment_visibility, parse_m2_attachments, parse_m2_bounds, parse_m2_camera,
     parse_m2_cch_marker, parse_m2_collision_hull, parse_m2_event_markers,
-    parse_m2_global_sequence_bones, parse_m2_lights, parse_m2_pane_camera, parse_m2_pane_cameras,
-    parse_m2_portrait_camera, parse_m2_render_submeshes, parse_m2_skeleton,
-    parse_m2_string_anchors, parse_wmo_fogs, parse_wmo_lights, parse_wmo_portals, parse_wmo_root,
-    read_m2, rotation_2x2, shipped_glue_art_extent, skin_path, skin_point, sky_band_time,
-    sync_sky_anim, uv_transform, wmo_group_antiportal_segments, wmo_group_doodad_refs,
-    wmo_group_fixed_colors, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
-    wmo_group_liquid_mesh, wmo_group_raw_colors, wmo_group_submeshes, wmo_root_bbox,
-    wmo_root_convex_volume, wmo_root_id, AlphaAnim, AlphaMap, AlphaSeq, AnimEvent, AnimFiles,
-    ArtExtent, AttachmentVisibility, BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys,
-    BoneMatrix, BoneScaleAnim, CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader,
-    Coverage, CoverageReader, EmitterBoneLink, EventMarker, FogPolicy, FootprintTris,
-    GlobalSeqBone, GlobalSeqChannel, GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds,
-    M2CameraPick, M2CameraTracks, M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation,
-    ModelBlend, ParentArm, ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops,
-    ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim,
-    UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader,
-    WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals,
-    WmoRoot, ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
-    SHIPPED_GLUE_SCENES, VERSION_264,
+    parse_m2_global_sequence_bones, parse_m2_lift_decal_faces, parse_m2_lights,
+    parse_m2_pane_camera, parse_m2_pane_cameras, parse_m2_portrait_camera,
+    parse_m2_render_submeshes, parse_m2_skeleton, parse_m2_string_anchors, parse_wmo_fogs,
+    parse_wmo_lights, parse_wmo_portals, parse_wmo_root, read_m2, rotation_2x2,
+    shipped_glue_art_extent, skin_path, skin_point, sky_band_time, sync_sky_anim, uv_transform,
+    wmo_group_antiportal_segments, wmo_group_doodad_refs, wmo_group_fixed_colors,
+    wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header, wmo_group_liquid_mesh,
+    wmo_group_raw_colors, wmo_group_submeshes, wmo_root_bbox, wmo_root_convex_volume, wmo_root_id,
+    AlphaAnim, AlphaMap, AlphaSeq, AnimEvent, AnimFiles, ArtExtent, AttachmentVisibility,
+    BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys, BoneMatrix, BoneScaleAnim,
+    CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader, Coverage, CoverageReader,
+    EmitterBoneLink, EventMarker, FogPolicy, FootprintTris, GlobalSeqBone, GlobalSeqChannel,
+    GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds, M2CameraPick, M2CameraTracks,
+    M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation, ModelBlend, ParentArm,
+    ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops, ShippedGlueScene,
+    Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim, UvRotAnim,
+    WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader, WmoGroupInfo,
+    WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals, WmoRoot,
+    ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES,
+    VERSION_264,
 };
 pub use models::{batch_draws, MIN_BATCH_ALPHA};
 mod terrain;

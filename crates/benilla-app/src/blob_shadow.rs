@@ -128,6 +128,8 @@ impl ShadowKey {
             max_y: half_v,
             // Mode 0 (`0x7e499f`).
             down_faces: false,
+            // Mode 0 (`0x7e499f`): no lift takes it.
+            lifts: false,
         }
     }
 }
@@ -682,6 +684,19 @@ fn key_changed(a: &ShadowKey, b: &ShadowKey) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The blob shadow has mode 0 (`0x7e499f`): without bit 0 it stays off the lifts.
+    #[test]
+    fn the_blob_shadow_stays_off_lifts() {
+        let key = ShadowKey {
+            box_min: Vec3::splat(-1.0),
+            box_max: Vec3::splat(1.0),
+            ..Default::default()
+        };
+        let frame = key.frame();
+        assert!(!frame.lifts);
+        assert!(!frame.down_faces);
+    }
 
     fn bare_model() -> ModelAnimations {
         ModelAnimations {

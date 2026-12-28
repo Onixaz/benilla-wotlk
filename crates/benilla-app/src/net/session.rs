@@ -127,7 +127,7 @@ fn on_login_edge(In(ev): In<SessionEvent>, mut e: Edges) {
                 generation,
             });
         }
-        SessionEvent::AddonReply { hidden } => e.addon_reply.0 = Some(hidden),
+        SessionEvent::AddonReply(reply) => e.addon_reply.0 = Some(reply),
         SessionEvent::RosterFailed { epoch } => {
             e.roster_failed.write(RosterFailedMessage { epoch });
         }
@@ -654,7 +654,7 @@ fn connected(
     guid: u64,
     name: String,
     tutorial_flags: Option<Vec<u8>>,
-    addon_info: Option<Vec<String>>,
+    addon_info: Option<benilla_protocol::messages::AddonReply>,
     addon_reply: &mut crate::net::AddonInfoReply,
     self_guid: &mut SelfGuid,
     status: &mut NetStatus,

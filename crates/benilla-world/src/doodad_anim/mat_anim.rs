@@ -531,7 +531,7 @@ fn attach_stage1(
 /// Attach the rotation and scaling half, if any, to the entry [`register_uv`] just made: a second
 /// row, its slot in `anim_slots.z`, encoded `[cos − 1, sin, sx − 1, sy − 1]` so the zero row is
 /// the identity. A rotate- or scale-only transform still owns a translation row.
-fn attach_affine(
+pub(crate) fn attach_affine(
     reg: &mut UvAnimMaterials,
     table: &mut crate::mat_anim_table::MatAnimTable,
     materials: &mut bevy::asset::Assets<benilla_assets::materials::WowModelMaterial>,
@@ -1145,14 +1145,14 @@ mod delta_tests {
         };
         // No translation channel: its row stays at zero.
         assert_eq!(e.delta(1.0, 1.0, None), [0.0, 0.0, 0.0, 0.0]);
-        // Half-way through the turn the row comes from the raw, unnormalised lerp, as in the
-        // reference: `q = (0, 0, 0.35355, 0.85355)`, so `c = 1 − 2z² = 0.75` and
-        // `s = 2zw = 0.60355`, not the 0.7071 of a normalised 45°. Normalising fails here.
+        // Half-way through the turn the lerp `(0, 0, 0.35355, 0.85355)` is normalised as 12340
+        // does (`0x982570`, one Newton step at `|q|²` 0.853553) to `(0, 0, 0.382643, 0.923782)`:
+        // `c = 1 − 2z² = 0.707169` and `s = 2zw = 0.706957`. The raw lerp gave 0.75 and 0.60355.
         let (slot, row) = e.affine(1.0, 1.0, None).expect("the affine row");
         assert_eq!(slot, 5);
         assert!(
-            (row[0] + 0.25).abs() < 1e-4 && (row[1] - 0.603_553).abs() < 1e-4,
-            "the unnormalised lerp at t = 1 s of a 2 s turn: {row:?}"
+            (row[0] + 0.292_831).abs() < 1e-5 && (row[1] - 0.706_957).abs() < 1e-5,
+            "the normalised lerp at t = 1 s of a 2 s turn: {row:?}"
         );
         assert!(
             row[2].abs() < 1e-6 && row[3].abs() < 1e-6,

@@ -1,9 +1,9 @@
 //! The texture-transform (UV animation) bake: a batch's `textureTransformComboIndex` (texUnit
 //! `+0x16`) goes through texAnimLookup (header `0xac`, `0xffff` for none) to a transform whose
-//! tracks bake on the material-alpha bake's clocks. Translation feeds the world's shared-material
-//! lane; rotation and scaling, authored only by UI, spell-effect and gameobject models, bake per
-//! file sequence slot for lanes that own a material per instance (the UI cooldown indicator's
-//! four quadrants). The values stay raw; [`uv_transform`] composes them.
+//! tracks bake on the material-alpha bake's clocks. Translation bakes one loop for the shared
+//! materials, and per slot where the slots disagree; rotation and scaling bake per file sequence
+//! slot, which a shared material reads at slot 0 (placed doodads such as the rune crystal and the
+//! Coilfang lights turn too). The values stay raw; [`uv_transform`] composes them.
 
 use benilla_m2::M2Model;
 
@@ -19,14 +19,49 @@ impl KeyAnim<[f32; 2]> {
     }
 }
 
-/// One baked rotation loop of raw quaternion keys, component-lerped ([`bake_uv_rot_seqs`]).
+/// One baked rotation loop of raw quaternion keys ([`bake_uv_rot_seqs`]).
 pub type UvRotAnim = KeyAnim<[f32; 4]>;
 
 impl KeyAnim<[f32; 4]> {
-    /// The raw quaternion at `elapsed` seconds; the identity for an empty loop.
+    /// The quaternion at `elapsed` seconds, as 12340 samples a texture transform's rotation
+    /// (`0x82ad50`): a step track (interpolation 0) gives its key raw (`0x82ad93`-`0x82adc0`);
+    /// any other lerps per component and normalises the result (`0x82ade0` -> `0x982630` ->
+    /// `0x982570`), a key it holds too. The identity for an empty loop, which 12340 takes raw
+    /// as well (`0x82ae06`).
     pub fn sample(&self, elapsed: f32) -> [f32; 4] {
-        self.sample_or(elapsed, [0.0, 0.0, 0.0, 1.0])
+        let q = self.sample_or(elapsed, [0.0, 0.0, 0.0, 1.0]);
+        if self.step || self.keys.is_empty() {
+            q
+        } else {
+            normalise_quat(q)
+        }
     }
+}
+
+/// 12340's quaternion normalisation (`0x982570`), which is approximate: for `s = |q|²` a linear
+/// guess at `1/√s`, `r = 1.021435 − (s − 0.959066) · 0.532516`, used alone above `s` 0.915212,
+/// then one Newton step `r · (1.021435 − (r²s − 0.959066) · 0.532516)`, and a second at or below
+/// 0.652120 (the constants at `0xaa2e5c`-`0xaa2e6c`); each component is multiplied by `r`. A unit
+/// quaternion comes out 0.999637 long, so a 90° key turns 89.96°. 12340 works in x87 registers
+/// and this in f32, so the two may differ in the last bit.
+pub fn normalise_quat(q: [f32; 4]) -> [f32; 4] {
+    const GUESS: f32 = f32::from_bits(0x3f82_be62); // 1.021435, 0xaa2e5c
+    const SLOPE: f32 = f32::from_bits(0x3f08_52f8); // 0.532516, 0xaa2e60
+    const CENTRE: f32 = f32::from_bits(0x3f75_8559); // 0.959066, 0xaa2e64
+    const TWO_STEPS: f32 = f32::from_bits(0x3f26_f151); // 0.652120, 0xaa2e68
+    const ONE_STEP: f32 = f32::from_bits(0x3f6a_4b55); // 0.915212, 0xaa2e6c
+    let [x, y, z, w] = q;
+    let s = x * x + y * y + z * z + w * w;
+    let step = |r: f32| r * (GUESS - (r * r * s - CENTRE) * SLOPE);
+    let mut r = GUESS - (s - CENTRE) * SLOPE;
+    // `fcomp` sets C0 for "below" and for unordered, so a NaN takes the guess alone.
+    if s <= ONE_STEP {
+        r = step(r);
+        if s <= TWO_STEPS {
+            r = step(r);
+        }
+    }
+    [x * r, y * r, z * r, w * r]
 }
 
 fn is_zero(v: [f32; 2]) -> bool {
@@ -87,9 +122,9 @@ fn is_scale_identity(v: [f32; 2]) -> bool {
     (v[0] - 1.0).abs() < 1e-6 && (v[1] - 1.0).abs() < 1e-6
 }
 
-/// Bake the batch's rotation loop per file sequence slot: the raw quaternion keys lerped per
-/// component and never normalised, as the reference does (so between two 22.5° keys `|q|` dips to
-/// cos 11.25° and the block shrinks a little). `None` when the rotation never leaves the identity.
+/// Bake the batch's rotation loop per file sequence slot, its quaternion keys raw: the sampler
+/// ([`KeyAnim::sample`]) lerps and normalises them as 12340 does. `None` when the rotation never
+/// leaves the identity.
 pub(super) fn bake_uv_rot_seqs(
     model: &M2Model,
     combo_index: u16,
@@ -141,7 +176,7 @@ pub(super) fn bake_uv_scale_seqs(
 }
 
 /// The texture transform, `uv' = R_q((uv + t − p) ⊙ s) + p` with `p = (½, ½)`: translate, scale
-/// about the pivot, then rotate about it. `R_q`, the raw quaternion's rotation, is read here as its
+/// about the pivot, then rotate about it. `R_q`, the sampled quaternion's rotation, is read here as its
 /// z-rotation alone, `c = 1 − 2z²`, `s = 2zw`, `+θ` counter-clockwise with `u` right and `v` up: no
 /// shipped rotation has x or y components. `wow_model.wgsl`'s UV fold must stay in step.
 pub fn uv_transform(uv: [f32; 2], t: [f32; 2], q: [f32; 4], s: [f32; 2]) -> [f32; 2] {
@@ -151,7 +186,9 @@ pub fn uv_transform(uv: [f32; 2], t: [f32; 2], q: [f32; 4], s: [f32; 2]) -> [f32
     [0.5 + dx * c - dy * sn, 0.5 + dx * sn + dy * c]
 }
 
-/// The `(cos, sin)` of a raw quaternion's z-rotation as the reference builds them, unnormalised.
+/// The `(cos, sin)` of a quaternion's z-rotation as 12340 builds its matrix (`0x4c1c40`:
+/// `1 − 2(y² + z²)` and `2(xy + zw)`, here with `x = y = 0`), from the sampled quaternion as it
+/// comes, with no normalisation of its own.
 pub fn rotation_2x2(q: [f32; 4]) -> (f32, f32) {
     let (z, w) = (q[2], q[3]);
     (1.0 - 2.0 * z * z, 2.0 * z * w)
@@ -186,14 +223,79 @@ mod tests {
             (tr[0] - 0.5).abs() < 1e-6 && (tr[1] - 1.0).abs() < 1e-6,
             "{tr:?}"
         );
-        // The unnormalised midpoint of 0° and 45° keys has `|q| < 1`, so the block shrinks.
-        let (c, sn) = rotation_2x2([
-            0.0,
-            0.0,
-            0.5 * (0.0 + (22.5f32).to_radians().sin()),
-            0.5 * (1.0 + (22.5f32).to_radians().cos()),
-        ]);
-        assert!((c * c + sn * sn).sqrt() < 1.0);
+    }
+
+    /// A loop of 4 s whose keys end at 2 s, so from there it holds its last key.
+    fn turn(step: bool, keys: Vec<(f32, [f32; 4])>) -> UvRotAnim {
+        KeyAnim {
+            period: 4.0,
+            step,
+            wrap: true,
+            gseq: false,
+            keys,
+        }
+    }
+
+    fn near(got: [f32; 4], want: [f32; 4]) -> bool {
+        got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6)
+    }
+
+    /// A linear rotation is lerped and then normalised by 12340's approximation (`0x982570`,
+    /// constants `0xaa2e5c`-`0xaa2e6c`). The expected values are that function's, worked in f32:
+    /// a guess alone for `|q|²` above 0.915212, one Newton step down to 0.652120, two below.
+    #[test]
+    fn a_linear_rotation_is_normalised_as_12340_does() {
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let quarter = turn(
+            false,
+            vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (2.0, [0.0, 0.0, r, r])],
+        );
+        // Held on the 90° key (`|q|² = 1`, the guess alone): 0.999637 long, so 89.96°.
+        let on_key = quarter.sample(3.0);
+        assert!(
+            near(on_key, [0.0, 0.0, 0.706_850_1, 0.706_850_1]),
+            "{on_key:?}"
+        );
+        let (c, sn) = rotation_2x2(on_key);
+        assert!(
+            (c - 0.000_725_84).abs() < 1e-6 && (sn - 0.999_274_1).abs() < 1e-6,
+            "{c} {sn}"
+        );
+        // Half-way, `|q|² = 0.853553`: one step, so 44.99° at 0.99994 long, where the raw lerp
+        // turned 38.8° at 0.963.
+        let mid = quarter.sample(1.0);
+        assert!(near(mid, [0.0, 0.0, 0.382_642_9, 0.923_781_8]), "{mid:?}");
+        // Half-way from 0° to 180°, `|q|² = 0.5`: two steps.
+        let half = turn(
+            false,
+            vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (2.0, [0.0, 0.0, 1.0, 0.0])],
+        );
+        let got = half.sample(1.0);
+        assert!(near(got, [0.0, 0.0, 0.707_210_7, 0.707_210_7]), "{got:?}");
+        // A key that is only held goes through the same lerp and normalisation (`0x82ade0`).
+        let held = KeyAnim {
+            period: 0.0,
+            ..turn(false, vec![(0.0, [0.0, 0.0, 0.0, 0.5])])
+        };
+        assert!(near(held.sample(0.7), [0.0, 0.0, 0.0, 0.988_072]));
+        // The identity comes out shortened, and still turns nothing.
+        let id = normalise_quat([0.0, 0.0, 0.0, 1.0]);
+        assert!(near(id, [0.0, 0.0, 0.0, 0.999_637]), "{id:?}");
+        assert_eq!(rotation_2x2(id), (1.0, 0.0));
+    }
+
+    /// Interpolation 0 copies the key, with no normalisation (`0x82ad93`-`0x82adc0`); an empty
+    /// loop is the identity as it is.
+    #[test]
+    fn a_step_rotation_keeps_its_key_raw() {
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let step = turn(
+            true,
+            vec![(0.0, [0.0, 0.0, 0.0, 0.5]), (1.0, [0.0, 0.0, r, r])],
+        );
+        assert_eq!(step.sample(0.5), [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(step.sample(1.5), [0.0, 0.0, r, r]);
+        assert_eq!(turn(false, Vec::new()).sample(0.5), [0.0, 0.0, 0.0, 1.0]);
     }
 
     /// The cooldown indicator's transform 0 turns 0 to −90° over sequence 0's first 250 ms (`z`
@@ -224,7 +326,7 @@ mod tests {
             "held to the end: {:?}",
             at(0.9)
         );
-        // Between the 0 and 62 ms keys, a per-component lerp of the raw quaternion.
+        // Between the 0 and 62 ms keys, a per-component lerp, normalised as 12340 does.
         let mid = at(0.031);
         assert!(mid[2] < 0.0 && mid[2] > -r);
         assert!(subs[0].uv_scale_seq.is_none(), "no scale track");
