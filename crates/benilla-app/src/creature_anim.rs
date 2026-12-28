@@ -284,6 +284,8 @@ pub(crate) struct MeleeRead {
     pub(crate) seen: SwingFlags,
     /// A combat start interrupts our cast (`0x8038f0`).
     pub(crate) cast_skip: bool,
+    /// A cast of a ranged spell is pending, which the enter cancels first (`0x806550`).
+    pub(crate) ranged_cast: bool,
 }
 
 #[cfg(test)]
@@ -387,6 +389,14 @@ pub(crate) fn start_attack_local(
     if modal.is_some() {
         commands.queue(move |world: &mut World| {
             crate::auto_combat::enter(world, target, queue_ranged);
+        });
+        return;
+    }
+    // Pending ranged casts are cancelled ahead of the stand (`0x6e2759`), and the rest of the enter reads the list after that.
+    if read.ranged_cast {
+        commands.queue(move |world: &mut World| {
+            crate::spell::cancel_ranged_casts(world);
+            crate::auto_combat::enter_melee(world, entity, target);
         });
         return;
     }
@@ -647,6 +657,10 @@ impl AttackSeam<'_, '_> {
             cast_skip: crate::spell::cast_interrupted_by_combat(
                 self.pending.as_deref(),
                 channel,
+                self.spells.as_deref(),
+            ),
+            ranged_cast: crate::spell::ranged_cast_pending(
+                self.pending.as_deref(),
                 self.spells.as_deref(),
             ),
         }
@@ -2287,6 +2301,8 @@ pub(crate) fn resolved_clip_index(
 #[cfg(test)]
 mod attack_stand_tests {
     use super::*;
+    use crate::net::{ClientCommand, NetCommands};
+    use crate::ui_cast::CastBarEdge;
 
     /// StartAttack stands a seated player even on the already-engaged skip, which jumps past the
     /// stand to the auto-repeat cancel and sends no `CMSG_ATTACKSWING`.
@@ -2334,6 +2350,165 @@ mod attack_stand_tests {
             stands,
             vec![0],
             "StartAttack asks for stand state 0 exactly once, even on the leg that sends no swing"
+        );
+    }
+
+    /// Aimed Shot's kind of row here: ranged slot, with a cast time and `InterruptFlags & 0x8`.
+    const SHOT: u32 = 19434;
+    const FIREBALL: u32 = 133;
+    const AUTO_SHOT: u32 = 75;
+
+    /// Us, with a pending cast of `spell_id` under count 3.
+    fn casting(spell_id: u32) -> (World, crossbeam_channel::Receiver<ClientCommand>, Entity) {
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay};
+        const ME: u64 = 0x10;
+        let row = |attributes| SpellDisplay {
+            attributes,
+            casting_time_index: 5,
+            interrupt_flags: 0x8,
+            ..Default::default()
+        };
+        let mut world = World::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: SpellCatalog::from_displays(std::collections::HashMap::from([
+                (SHOT, row(0x2)),
+                (FIREBALL, row(0)),
+            ])),
+            cast_times: SpellCastTimeCatalog::from_rows([(
+                5,
+                SpellCastTime {
+                    base_ms: 2000,
+                    per_level_ms: 0,
+                    minimum_ms: 0,
+                },
+            )]),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let me = world
+            .spawn((crate::net::SelfPlayer, crate::net::Guid(ME)))
+            .id();
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::net::GuidIndex>();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        let mut pending = crate::spell::PendingCast::default();
+        pending.file(crate::spell::PendingRecord::player(spell_id, 3, ME));
+        world.insert_resource(pending);
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        world.init_resource::<Messages<SheathRequest>>();
+        world.init_resource::<Messages<crate::player::StandStateRequest>>();
+        world.init_resource::<Messages<CastEvent>>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::ui_loot::LootLatch>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        (world, rx, me)
+    }
+
+    /// The casts cancelled and the swings, in send order.
+    fn sent(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::CancelCast { spell_id, count } => {
+                    Some(format!("cancel {spell_id} {count}"))
+                }
+                ClientCommand::AttackSwing { .. } => Some("swing".into()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn enter_melee(world: &mut World) {
+        world
+            .run_system_cached(
+                |mut seam: AttackSeam, mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                    seam.start(0xdead_beef, false, &mut *ui);
+                },
+            )
+            .unwrap();
+        world.flush();
+    }
+
+    /// The melee enter's walk (`0x806550`): a pending ranged cast is cancelled ahead of the swing,
+    /// with no repeat stop (`0x8065f6`), and no longer holds the swing back (`0x6e2797`).
+    #[test]
+    fn starting_a_melee_attack_cancels_a_pending_ranged_cast() {
+        let (mut world, rx, _) = casting(SHOT);
+        enter_melee(&mut world);
+        assert_eq!(sent(&rx), [format!("cancel {SHOT} 3"), "swing".into()]);
+        assert!(world
+            .resource::<crate::spell::PendingCast>()
+            .records()
+            .is_empty());
+        let edges = world
+            .resource::<crate::ui_script::live::UiEvents>()
+            .cast_edges();
+        assert!(edges.iter().any(|e| matches!(
+            e,
+            CastBarEdge::Failed {
+                spell_id: SHOT,
+                cast_count: 3,
+                ..
+            }
+        )));
+        assert!(!edges.contains(&CastBarEdge::RecastStop));
+    }
+
+    /// A pending cast without the attribute is left alone.
+    #[test]
+    fn starting_a_melee_attack_leaves_a_pending_spell_cast() {
+        let (mut world, rx, _) = casting(FIREBALL);
+        enter_melee(&mut world);
+        assert!(sent(&rx).is_empty(), "no cancel, and combat interrupts it");
+        assert_eq!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .len(),
+            1
+        );
+    }
+
+    /// The auto-ranged path (`0x6e4a94` -> `0x6e4aa7`) is not the melee enter and walks nothing.
+    #[test]
+    fn the_auto_ranged_path_keeps_a_pending_ranged_cast() {
+        let (mut world, rx, me) = casting(SHOT);
+        world
+            .run_system_cached_with(
+                |In(me): In<Entity>,
+                 mut seam: AttackSeam,
+                 mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                    let read = seam.melee_read(false);
+                    assert!(read.ranged_cast);
+                    start_attack_local(
+                        me,
+                        0xdead_beef,
+                        read,
+                        None,
+                        Some(AUTO_SHOT),
+                        false,
+                        &mut seam.auto_repeat,
+                        &mut seam.sheath,
+                        &mut seam.ecs,
+                        &seam.net,
+                        &mut *ui,
+                    );
+                },
+                me,
+            )
+            .unwrap();
+        world.flush();
+        assert!(sent(&rx).is_empty());
+        assert_eq!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .len(),
+            1
         );
     }
 
