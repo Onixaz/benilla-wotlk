@@ -407,10 +407,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // SetFading([on]): the boolean argument (`0x815500`, an absent one on, `0x9745a0`).
     m.set(
         "SetFading",
-        lua.create_function(|lua, (this, on): (Table, Value)| {
-            let on = !matches!(on, Value::Nil | Value::Boolean(false));
+        lua.create_function(|lua, (this, args): (Table, mlua::MultiValue)| {
+            let on = crate::script::binding_abi::bool_or_default(args.front(), true);
             with_smf(lua, &this, |smf| smf.fading_enabled = on)
         })?,
     )?;

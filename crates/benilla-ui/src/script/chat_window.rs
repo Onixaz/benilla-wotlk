@@ -19,6 +19,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
+use super::binding_abi::bool_or_default;
 use super::channel::ZoneChannelRow;
 
 /// The reference's record slots, one per `NUM_CHAT_WINDOWS` frame the stock FrameXML builds
@@ -437,7 +438,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // SetChatWindowUninteractable(id, flag) (`0x4fc6e0`): a non-number id raises the usage; the
-    // flag is Lua truthiness.
+    // flag is the boolean argument (`0x815500`, an absent one off, `0x4fc742`).
     lua.globals().set(
         "SetChatWindowUninteractable",
         lua.create_function(|lua, (id, flag): (Value, Value)| {
@@ -453,7 +454,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
-            let flag = !matches!(flag, Value::Nil | Value::Boolean(false));
+            let flag = bool_or_default(Some(&flag), false);
             let mut model = crate::script::model_mut_of(lua);
             model.chat_window_looks[i].uninteractable = flag;
             Ok(())
@@ -493,18 +494,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // SetChatWindowLocked(id, isLocked) (`0x4fc660`): the record's `+0xd8`, 1 at boot. A `bool`
-    // holds it, as the cache writer stores it as `!= 0`. The argument is Lua truthiness, where the
-    // reference coerces a string flag (default 0): `0` and "off" unlock there and lock here.
-    // FrameXML passes only 1 and nil.
+    // holds it, as the cache writer stores it as `!= 0`. The flag is the boolean argument
+    // (`0x815500`, an absent one off, `0x4fc6c2`).
     lua.globals().set(
         "SetChatWindowLocked",
-        lua.create_function(|lua, (id, locked): (i64, bool)| {
+        lua.create_function(|lua, (id, locked): (i64, Value)| {
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
-            look.locked = locked;
+            look.locked = bool_or_default(Some(&locked), false);
             Ok(())
         })?,
     )?;
@@ -594,31 +594,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetChatWindowShown(id [, shown]): `+0xe0` through the string-flag coercion, default 1.
-    // No argument stores 1; nil, false, 0, "0", "off" and "disabled" store 0. The reference also
-    // stores 0 for a string opening F or N ("false", "no"), which stores 1 here.
+    // SetChatWindowShown(id [, shown]): `+0xe0` takes the boolean argument (`0x815500`, an
+    // absent one on, `0x4fc872`).
     lua.globals().set(
         "SetChatWindowShown",
         lua.create_function(|lua, (id, rest): (i64, MultiValue)| {
-            let shown = match rest.front() {
-                None => true,
-                Some(Value::Nil) | Some(Value::Boolean(false)) => false,
-                Some(Value::Boolean(true)) => true,
-                Some(Value::Integer(n)) => *n != 0,
-                Some(Value::Number(n)) => n.is_finite() && n.trunc() != 0.0,
-                Some(Value::String(s)) => {
-                    let s = s
-                        .to_str()
-                        .map(|s| s.trim().to_ascii_lowercase())
-                        .unwrap_or_default();
-                    if s.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
-                        leading_int(&s) != 0
-                    } else {
-                        !(s == "off" || s == "disabled")
-                    }
-                }
-                Some(_) => true,
-            };
+            let shown = bool_or_default(rest.front(), true);
             with_look(lua, id, |look| look.shown = shown)
         })?,
     )?;
