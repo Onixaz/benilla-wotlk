@@ -870,8 +870,9 @@ impl CastLadder<'_, '_> {
             ..crate::spell::PendingRecord::player(spell_id, count, pet)
         });
         start_sent_cast(&mut self.ecs, Some(pet), spell_id, count, aimed);
-        // `0x805330`'s end (`0x8054c0`-`0x8054e5`): the selection update for our controlled unit with a non-zero count.
-        if count != 0
+        // `0x805330`'s end (`0x8054c0`-`0x8054e5`): the selection update for our controlled unit with a non-zero count, at a plain send.
+        if !aimed
+            && count != 0
             && self
                 .own
                 .single()
@@ -880,7 +881,7 @@ impl CastLadder<'_, '_> {
         {
             self.press.selection();
         }
-        // An aimed cast starts its GCD at its own send ([`crate::vehicle`]'s): `0x809f80` is called inside `0x80ac90` at `0x80b406`, and only its zero return (held or refused) skips the cooldown start.
+        // An aimed cast starts its GCD at its own send ([`crate::vehicle`]'s): `0x809f80` is called inside `0x80ac90` at `0x80b406`, and its zero return (held or refused) skips the visuals and selection as well as the cooldown start (`0x80b188`).
         if aimed {
             if let Some(tail) = tail {
                 if self.press.raises_at_step() {
@@ -3733,60 +3734,77 @@ mod tests {
         assert!(!ready(&world, PLAIN), "with its GCD");
     }
 
-    /// `0x8054c0`-`0x8054e5`: a pet send runs the selection update for our charm or summon only, aimed casts included.
+    /// `0x8054c0`-`0x8054e5` at a plain pet send: the selection update runs for our controlled unit alone; an aimed cast sends later, so its commit queues none.
     #[test]
     fn a_pet_send_updates_the_selection_for_our_controlled_unit_only() {
         const PET: u64 = 0x2A;
+        const PLAIN: u32 = 900;
         const AIM: u32 = 66456;
-        let selections = |charm: Option<u64>, summon: Option<u64>| -> usize {
-            let (mut world, _rx, me) = sender_world();
-            let mut pairs = Vec::new();
-            for (base, guid) in [
-                (benilla_protocol::field::FIELD_UNIT_CHARM, charm),
-                (benilla_protocol::field::FIELD_UNIT_SUMMON, summon),
-            ] {
-                if let Some(g) = guid {
-                    pairs.push((base, g as u32));
-                    pairs.push((base + 1, (g >> 32) as u32));
+        let commit =
+            |spell_id: u32, count: u8, charm: Option<u64>, summon: Option<u64>| -> (usize, usize) {
+                let (mut world, _rx, me) = sender_world();
+                let mut pairs = Vec::new();
+                for (base, guid) in [
+                    (benilla_protocol::field::FIELD_UNIT_CHARM, charm),
+                    (benilla_protocol::field::FIELD_UNIT_SUMMON, summon),
+                ] {
+                    if let Some(g) = guid {
+                        pairs.push((base, g as u32));
+                        pairs.push((base + 1, (g >> 32) as u32));
+                    }
                 }
-            }
-            world.entity_mut(me).insert(crate::net::ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&pairs),
-            ));
-            world.insert_resource(Spells {
-                catalog: benilla_formats::SpellCatalog::from_displays(
-                    [(
-                        AIM,
-                        benilla_formats::SpellDisplay {
-                            flies_aim: true,
-                            start_recovery_category: 133,
-                            start_recovery_ms: 1500,
-                            ..Default::default()
-                        },
-                    )]
-                    .into_iter()
-                    .collect(),
-                ),
-                ..Spells::empty_for_tests()
-            });
-            world.init_resource::<crate::ui_pet::PetBar>();
-            world.init_resource::<crate::vehicle::TrajectoryCasts>();
-            world
-                .run_system_once(move |mut ladder: CastLadder| {
-                    ladder.commit_pet(AIM, PET, UseItemTarget::SelfImplicit, 1, None);
-                })
-                .expect("one-shot");
-            world
-                .resource::<crate::ui_cast::PressEdges>()
-                .waiting()
-                .iter()
-                .filter(|e| matches!(e, crate::ui_cast::CastBarEdge::Selection))
-                .count()
-        };
-        assert_eq!(selections(None, Some(PET)), 1, "our summon, aimed");
-        assert_eq!(selections(Some(PET), None), 1, "our charm, aimed");
-        assert_eq!(selections(Some(0x99), Some(PET)), 0, "another charm");
-        assert_eq!(selections(None, Some(0x99)), 0, "another summon");
+                world.entity_mut(me).insert(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&pairs),
+                ));
+                let gcd = |flies_aim| benilla_formats::SpellDisplay {
+                    flies_aim,
+                    start_recovery_category: 133,
+                    start_recovery_ms: 1500,
+                    ..Default::default()
+                };
+                world.insert_resource(Spells {
+                    catalog: benilla_formats::SpellCatalog::from_displays(
+                        [(PLAIN, gcd(false)), (AIM, gcd(true))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                    ..Spells::empty_for_tests()
+                });
+                world.init_resource::<crate::ui_pet::PetBar>();
+                world.init_resource::<crate::vehicle::TrajectoryCasts>();
+                world
+                    .run_system_once(move |mut ladder: CastLadder| {
+                        ladder.commit_pet(spell_id, PET, UseItemTarget::SelfImplicit, count, None);
+                    })
+                    .expect("one-shot");
+                let selections = world
+                    .resource::<crate::ui_cast::PressEdges>()
+                    .waiting()
+                    .iter()
+                    .filter(|e| matches!(e, crate::ui_cast::CastBarEdge::Selection))
+                    .count();
+                let aimed = world.resource::<crate::vehicle::TrajectoryCasts>().0.len();
+                (selections, aimed)
+            };
+        assert_eq!(commit(PLAIN, 1, None, Some(PET)), (1, 0), "our summon");
+        assert_eq!(commit(PLAIN, 1, Some(PET), None), (1, 0), "our charm");
+        assert_eq!(
+            commit(PLAIN, 1, Some(0x99), Some(PET)),
+            (0, 0),
+            "another charm"
+        );
+        assert_eq!(commit(PLAIN, 1, None, Some(0x99)), (0, 0), "another summon");
+        assert_eq!(commit(PLAIN, 0, Some(PET), None), (0, 0), "a zero count");
+        assert_eq!(
+            commit(AIM, 1, Some(PET), None),
+            (0, 1),
+            "aimed charm: no selection at commit"
+        );
+        assert_eq!(
+            commit(AIM, 1, None, Some(PET)),
+            (0, 1),
+            "aimed summon: no selection at commit"
+        );
     }
 
     /// A flown aim marks an instant cast whose visual has a missile as a trajectory cast, which

@@ -359,6 +359,8 @@ fn send_trajectory_casts_body(
         With<crate::net::ActiveMover>,
     >,
     player: Option<Res<crate::player::Player>>,
+    own: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    self_guid: Option<Res<crate::net::SelfGuid>>,
     tables: Res<super::VehicleTables>,
     aim: Res<super::aim::VehicleAim>,
     spells: Option<Res<crate::ui_action::Spells>>,
@@ -542,6 +544,12 @@ fn send_trajectory_casts_body(
     let mut history = pet_bar.as_deref().map(|b| b.cooldowns.clone());
     let spell_mods = mods.as_deref().cloned().unwrap_or_default();
     let speed = crate::spell::cast_speed(store.map(|s| &s.0));
+    // `0x8054c0`-`0x8054e5`: the selection update takes the active player or its controlled unit (`0x7fe8d0`) with a non-zero count.
+    let active = self_guid.as_deref().and_then(|g| g.0);
+    let controlled = own.iter().next().and_then(|s| s.0.unit_pet_guid());
+    let selects = |cast: &TrajectoryCast| {
+        cast.count != 0 && (active == Some(cast.caster) || controlled == Some(cast.caster))
+    };
     for (cast, freed) in todo {
         // `0x80b3a6`: a caster that is not the active mover fails unreported.
         if guid.0 != cast.caster {
@@ -713,6 +721,10 @@ fn send_trajectory_casts_body(
             pos: pose.2,
             orientation: pose.3,
         });
+        // `0x805330`'s end (`0x8054c0`-`0x8054e5`) runs the selection update before the cooldown start (`0x80b583`), for a held cast at its release.
+        if selects(&cast) {
+            ecs.queue(selection_now);
+        }
         // The GCD starts at the send (`0x80ac90`'s tail), for a held cast at its release.
         if let Some(h) = history.as_mut() {
             h.start_gcd(cast.spell_id, def, now_i, &spell_mods, speed);
@@ -746,6 +758,14 @@ pub(crate) fn add_send_for_tests(app: &mut App) {
         .init_resource::<crate::player::Player>()
         .add_message::<crate::creature_anim::AnimSoundEvent>()
         .add_systems(Last, send_trajectory_casts);
+}
+
+/// `0x53b480`'s selection update, and the listeners it raises, in its own turn.
+fn selection_now(world: &mut World) {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        crate::ui_action::signals::selection(&mut ui);
+    }
+    crate::ui_script::live::fire_handler_events(world);
 }
 
 /// `SPELL_FAILED_NOT_READY`, `SPELL_FAILED_SPELL_IN_PROGRESS` and `SPELL_FAILED_ERROR` on the wire.
@@ -783,7 +803,29 @@ fn refuse_casts(
                 }
             }
         }
-        if shown {
+        // `0x808b7f` -> `0x8054f0` -> `0x8055b5`: the failure finishes the cast and runs the selection update for our active player or controlled unit with a non-zero count.
+        let select = {
+            let active = world
+                .get_resource::<crate::net::SelfGuid>()
+                .and_then(|g| g.0);
+            let controlled = world
+                .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+                .iter(world)
+                .next()
+                .and_then(|s| s.0.unit_pet_guid());
+            let index = world.get_resource::<crate::net::GuidIndex>();
+            refused.iter().any(|(cast, _)| {
+                cast.count != 0
+                    && index.is_some_and(|i| i.0.contains_key(&cast.caster))
+                    && (active == Some(cast.caster) || controlled == Some(cast.caster))
+            })
+        };
+        if shown || select {
+            if select {
+                if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+                    crate::ui_action::signals::selection(&mut ui);
+                }
+            }
             crate::ui_script::live::fire_handler_events(world);
         }
     });
@@ -852,6 +894,235 @@ mod tests {
             vec![crate::ui_action::CastFail::local(GLAIVE, NOT_READY)],
             "the not-ready refusal shows, the unreported one does not"
         );
+    }
+
+    const SIGNAL_SHOT: u32 = 62306;
+    const SIGNAL_VISUAL: u32 = 70;
+    const SIGNAL_KIT: u32 = 40;
+    const SIGNAL_MISSILE: u32 = 5;
+    const SIGNAL_ANIM: u16 = 107;
+    const SIGNAL_PET: u64 = 0xF150_0000_0000_0001;
+    const SIGNAL_ME: u64 = 0x1;
+
+    /// The cast-signal events a Lua listener saw, in order.
+    fn seen(app: &App) -> String {
+        app.world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .eval::<String>("return table.concat(Seen, ',')")
+            .unwrap()
+    }
+
+    /// A bare app carrying the trajectory send, with our controlled pet or another unit the active mover; `held` holds the cast for its animation.
+    fn signal_app(
+        held: bool,
+        controlled: bool,
+    ) -> (App, crossbeam_channel::Receiver<ClientCommand>, Entity) {
+        use bevy::prelude::*;
+        use std::collections::HashMap;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_message::<crate::creature_anim::CastEvent>()
+            .add_message::<crate::creature_anim::AnimSoundEvent>();
+        app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
+        app.add_plugins((
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            avian3d::prelude::PhysicsPlugins::new(PostUpdate),
+        ));
+        app.init_asset::<Mesh>()
+            .init_resource::<benilla_world::collision::ColliderEpoch>()
+            .init_resource::<crate::creature_anim::PlaySeq>();
+        app.finish();
+        app.cleanup();
+        crate::vehicle::add_send_for_tests(&mut app);
+        let (net, sent) = crossbeam_channel::unbounded();
+        app.insert_resource(crate::net::NetCommands(net));
+        app.insert_resource(crate::creature_anim::SpellVisuals(
+            benilla_formats::SpellVisualCatalog::from_tables(
+                HashMap::from([(
+                    SIGNAL_VISUAL,
+                    benilla_formats::VisualStages {
+                        cast: SIGNAL_KIT,
+                        missile_gate: 1,
+                        flags: if held { 0 } else { 0x4 },
+                        ..Default::default()
+                    },
+                )]),
+                HashMap::from([(
+                    SIGNAL_KIT,
+                    benilla_formats::VisualKit {
+                        anim_id: Some(SIGNAL_ANIM),
+                        ..Default::default()
+                    },
+                )]),
+            )
+            .with_missile(
+                SIGNAL_MISSILE,
+                SpellMissileRec {
+                    flags: 0x1,
+                    pitch_min: 0.4,
+                    pitch_max: 0.6,
+                    speed_min: 10.0,
+                    speed_max: 50.0,
+                    gravity: 20.0,
+                    ..Default::default()
+                },
+            ),
+        ));
+        app.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SIGNAL_SHOT,
+                    benilla_formats::SpellDisplay {
+                        visual: SIGNAL_VISUAL,
+                        missile: SIGNAL_MISSILE,
+                        speed: 24.0,
+                        flies_aim: true,
+                        start_recovery_category: 133,
+                        start_recovery_ms: 1500,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        app.init_resource::<crate::ui_pet::PetBar>();
+        app.init_resource::<crate::ui_action::usable_cache::UsableCaches>();
+        app.init_resource::<crate::ui_script::live::UiEvents>();
+        app.init_resource::<crate::net::GuidIndex>();
+        app.world_mut()
+            .insert_resource(crate::net::SelfGuid(Some(SIGNAL_ME)));
+        let script = benilla_ui::script::UiScript::new().expect("a VM");
+        script
+            .run(
+                r#"Seen = {}
+                   local l = CreateFrame("Frame")
+                   for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', 'CURRENT_SPELL_CAST_CHANGED',
+                                       'ACTIONBAR_UPDATE_COOLDOWN', 'SPELL_UPDATE_COOLDOWN',
+                                       'PET_BAR_UPDATE_COOLDOWN'}) do
+                       l:RegisterEvent(e)
+                   end
+                   l:SetScript("OnEvent", function(_, e) table.insert(Seen, e) end)"#,
+            )
+            .expect("the listener registers");
+        app.world_mut().insert_non_send_resource(script);
+        let mover = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                GlobalTransform::default(),
+                crate::net::Guid(SIGNAL_PET),
+                crate::net::ActiveMover,
+            ))
+            .id();
+        let pet = if controlled { SIGNAL_PET } else { 0x99 };
+        let me = app
+            .world_mut()
+            .spawn((
+                crate::net::SelfPlayer,
+                crate::net::Guid(SIGNAL_ME),
+                Transform::default(),
+                GlobalTransform::default(),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_SUMMON, pet as u32),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
+                        (pet >> 32) as u32,
+                    ),
+                ])),
+            ))
+            .id();
+        let index = &mut app.world_mut().resource_mut::<crate::net::GuidIndex>().0;
+        index.insert(SIGNAL_ME, me);
+        index.insert(SIGNAL_PET, mover);
+        (app, sent, mover)
+    }
+
+    /// `0x8054c0`-`0x8054e5`: an unheld aimed pet send runs the selection update before the cooldown start (`0x80b583`).
+    #[test]
+    fn an_unheld_trajectory_send_runs_the_selection_update_before_its_cooldown() {
+        let (mut app, sent, _mover) = signal_app(false, true);
+        app.world_mut()
+            .resource_mut::<crate::vehicle::TrajectoryCasts>()
+            .0
+            .push(crate::vehicle::TrajectoryCast {
+                caster: SIGNAL_PET,
+                spell_id: SIGNAL_SHOT,
+                count: 1,
+            });
+        app.update();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
+        ));
+        assert_eq!(
+            seen(&app),
+            "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_COOLDOWN,SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN"
+        );
+    }
+
+    /// `0x80a183`, `0x80a190`, `0x80de60`: a held press fires no selection update; its release does, before the cooldown signals.
+    #[test]
+    fn a_held_trajectory_press_runs_the_selection_update_at_its_release() {
+        let (mut app, sent, mover) = signal_app(true, true);
+        app.world_mut()
+            .resource_mut::<crate::vehicle::TrajectoryCasts>()
+            .0
+            .push(crate::vehicle::TrajectoryCast {
+                caster: SIGNAL_PET,
+                spell_id: SIGNAL_SHOT,
+                count: 1,
+            });
+        app.update();
+        assert!(sent.try_recv().is_err(), "the held press sends nothing");
+        assert_eq!(seen(&app), "", "the held press runs no selection update");
+        app.world_mut()
+            .write_message(crate::creature_anim::AnimSoundEvent {
+                entity: mover,
+                ident: *b"$CSL",
+                data: 0,
+                anim_id: 0,
+                pos: None,
+                effect: None,
+            });
+        app.update();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
+        ));
+        assert_eq!(
+            seen(&app),
+            "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_COOLDOWN,SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN"
+        );
+    }
+
+    /// `0x808b7f` -> `0x8054f0` -> `0x8055b5`: a refused aimed pet cast runs the selection update for our controlled unit with a non-zero count alone.
+    #[test]
+    fn a_refused_trajectory_cast_runs_the_selection_update_for_our_controlled_unit() {
+        let refused = |controlled: bool, count: u8| -> String {
+            let (mut app, sent, _mover) = signal_app(false, controlled);
+            app.world_mut()
+                .resource_mut::<crate::vehicle::TrajectoryCasts>()
+                .0
+                .push(crate::vehicle::TrajectoryCast {
+                    caster: SIGNAL_PET,
+                    spell_id: 0xDEAD,
+                    count,
+                });
+            app.update();
+            assert!(sent.try_recv().is_err(), "the refused cast sends nothing");
+            seen(&app)
+        };
+        assert_eq!(
+            refused(true, 1),
+            "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+            "our controlled unit"
+        );
+        assert_eq!(refused(false, 1), "", "another caster");
+        assert_eq!(refused(true, 0), "", "a zero count");
     }
 
     /// A released cast's GO is ours once: it is found by caster and spell, then spent.
