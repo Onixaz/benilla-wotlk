@@ -2050,6 +2050,143 @@ mod tests {
         );
     }
 
+    /// A slot press refused at the send's target check (`0x803500`): the events seen, with a wand repeat the attempt tail ends and our `UNIT_FIELD_SUMMON` naming the pet or not.
+    fn refused_slot_cast_events(pet: bool, controlled: bool) -> String {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
+        const REFUSED: u32 = 9002;
+        const SHOOT: u32 = 5019;
+        const PET_GUID: u64 = 0x51;
+        let mut f = frame(true);
+        {
+            let world = f.app.world_mut();
+            if pet {
+                let me = world
+                    .query_filtered::<Entity, With<SelfPlayer>>()
+                    .single(world)
+                    .expect("our player");
+                let summon = if controlled { PET_GUID } else { 0x99 };
+                world.entity_mut(me).insert(ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                        (benilla_protocol::field::FIELD_UNIT_SUMMON, summon as u32),
+                        (
+                            benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
+                            (summon >> 32) as u32,
+                        ),
+                    ]),
+                ));
+                let pet_e = world
+                    .spawn((
+                        Guid(PET_GUID),
+                        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                            (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY, ME as u32),
+                            (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY + 1, 0),
+                        ])),
+                    ))
+                    .id();
+                world.resource_mut::<GuidIndex>().0.insert(PET_GUID, pet_e);
+                let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
+                bar.spells.pet_guid = PET_GUID;
+                bar.spells.bar[0] =
+                    PetActionEntry::from(REFUSED | (u32::from(PET_ACT_ENABLED) << 24));
+            }
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: SpellCatalog::from_displays(
+                    [
+                        (
+                            REFUSED,
+                            SpellDisplay {
+                                targets: 0x2,
+                                attributes_ex4: 0x20,
+                                target_aura_state: 1,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            SHOOT,
+                            SpellDisplay {
+                                targets: 0x2,
+                                attributes: 0x2,
+                                attributes_ex2: 0x20,
+                                equipped_item_class: 2,
+                                equipped_item_subclass_mask: 1 << 19,
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    ActionButton {
+                        slot: 0,
+                        action: if pet { 0 } else { REFUSED },
+                        kind: if pet {
+                            crate::ui_action::ACTION_KIND_PET
+                        } else {
+                            ACTION_KIND_SPELL
+                        },
+                    },
+                );
+            world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+        }
+        run(
+            &mut f,
+            r#"SPELL_FAILED_TARGET_AURASTATE = "Invalid target"
+               Seen = {}
+               local l = CreateFrame("Frame")
+               for _, e in ipairs({'UI_ERROR_MESSAGE', 'ACTIONBAR_UPDATE_STATE',
+                                   'CURRENT_SPELL_CAST_CHANGED', 'ACTIONBAR_UPDATE_COOLDOWN',
+                                   'SPELL_UPDATE_COOLDOWN', 'PET_BAR_UPDATE_COOLDOWN',
+                                   'STOP_AUTOREPEAT_SPELL'}) do
+                   l:RegisterEvent(e)
+               end
+               l:SetScript("OnEvent", function(_, e) table.insert(Seen, e) end)
+               UseAction(1)"#,
+        );
+        f.app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return table.concat(Seen, ',')")
+            .unwrap()
+    }
+
+    /// `0x8054f0`'s end (`0x8055a7`-`0x8055b5`) after a send refused at `0x803500`: the refusal line, the selection update, then the attempt tail's events, ahead of the action slot's bar update.
+    #[test]
+    fn a_refused_player_press_updates_the_selection_before_its_tail() {
+        assert_eq!(
+            refused_slot_cast_events(false, false),
+            "UI_ERROR_MESSAGE,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+             STOP_AUTOREPEAT_SPELL"
+        );
+    }
+
+    /// `0x8054f0`'s end (`0x8055a7`-`0x8055b5`) after a pet's send refused at `0x803500`: the refusal line, the selection update, then the attempt tail's events for our controlled unit; another charm or summon runs no selection update.
+    #[test]
+    fn a_refused_pet_press_updates_the_selection_before_its_tail() {
+        assert_eq!(
+            refused_slot_cast_events(true, true),
+            "UI_ERROR_MESSAGE,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+             STOP_AUTOREPEAT_SPELL,ACTIONBAR_UPDATE_STATE"
+        );
+        assert_eq!(
+            refused_slot_cast_events(true, false),
+            "UI_ERROR_MESSAGE,STOP_AUTOREPEAT_SPELL,ACTIONBAR_UPDATE_STATE"
+        );
+    }
+
     /// `/target` then `/cast`: `TargetUnit` commits through the selection setter before it returns,
     /// and `CastSpellByName` casts at the selection as it stands then.
     #[test]

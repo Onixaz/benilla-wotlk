@@ -184,6 +184,8 @@ pub(crate) struct CastLadder<'w, 's> {
         (&'static crate::net::ObjectStore, Option<&'static UnitAuras>),
         With<SelfPlayer>,
     >,
+    /// Our own player's guid, the selection update's active-player leg (`0x8054c8`, `0x7fe8d0`).
+    pub(crate) self_guid: Option<Res<'w, crate::net::SelfGuid>>,
     /// Every unit's aura table, the send's target check on a cursor click (`0x803500`).
     pub(crate) unit_auras: Query<'w, 's, &'static UnitAuras>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
@@ -349,6 +351,21 @@ impl CastLadder<'_, '_> {
         }
     }
 
+    /// `0x8054c0`-`0x8054e5` and `0x8055a7`-`0x8055b5`: the selection update for the active player or our controlled unit (`0x7fe8d0`) with a non-zero count.
+    fn selects(&self, caster: Option<u64>, count: u8) -> bool {
+        count != 0
+            && caster.is_some_and(|caster| {
+                self.self_guid
+                    .as_deref()
+                    .is_some_and(|g| g.0 == Some(caster))
+                    || self
+                        .own
+                        .single()
+                        .ok()
+                        .is_some_and(|(store, _)| store.0.unit_pet_guid() == Some(caster))
+            })
+    }
+
     /// A unit's aura table by guid, for the send's target check (`0x803500`).
     fn auras_of(&self, guid: u64) -> Option<&UnitAuras> {
         self.objects
@@ -408,7 +425,19 @@ impl CastLadder<'_, '_> {
             debug!("spell: {spell_id} refused at the send — the target aura legs ({reason:#x})");
             self.ground.clear();
             self.press.push_local(spell_id, reason);
-            self.press.selection();
+            // `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): the selection update for the active player or our controlled unit with a non-zero count.
+            let owner_casts = self
+                .spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(spell_id))
+                .is_some_and(|d| d.attributes_ex6 & 0x4_0000 != 0);
+            let caster = match commit {
+                CastCommit::Pet { caster } if !owner_casts => Some(caster),
+                _ => self.self_guid.as_deref().and_then(|g| g.0),
+            };
+            if self.selects(caster, count) {
+                self.press.selection();
+            }
             return;
         }
         if let CastCommit::Pet { caster } = commit {
@@ -789,6 +818,10 @@ impl CastLadder<'_, '_> {
                 "ui_pet: pet cast {spell_id} refused locally — the target aura legs ({reason:#x})"
             );
             self.press.push_local(spell_id, reason);
+            // `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): the selection update for the active player or our controlled unit with a non-zero count, ahead of the attempt tail.
+            if self.selects(ctx.self_guid, count) {
+                self.press.selection();
+            }
             // The refused send still returns true (`0x80c8ad`), so the attempt tail runs (`0x80d8ef`).
             self.pending.mark_went(count);
             let tail = SendTail {
@@ -968,6 +1001,7 @@ impl CastLadder<'_, '_> {
     ) {
         // The attempt files its record with the next count (`0x80cda8`); its rest keeps it.
         let (from, count) = rest.unwrap_or_else(|| (Rung::Top, self.pending.take_count()));
+        let refusal_selects = self.selects(ctx.self_guid, count);
         let played = self.trade_window.0.as_deref().map_or(0, |c| c.now());
         let enchants = self.trade_window.1.as_deref();
         let objects = &self.objects;
@@ -1022,6 +1056,7 @@ impl CastLadder<'_, '_> {
             (&self.area_gate, self.arena.in_arena()),
             super::usable::Predicted::read(self.cvars.as_deref()),
             &mut self.press,
+            refusal_selects,
         );
     }
 }
@@ -1095,6 +1130,8 @@ fn send_spell_cast(
     (area_gate, in_arena): (&crate::area::CastAreaGate, bool),
     predicted: super::usable::Predicted,
     press: &mut crate::ui_cast::PressSignals,
+    // `0x8054f0`'s end gate: the record's caster is the active player or our controlled unit.
+    refusal_selects: bool,
 ) {
     let now = Instant::now();
     let def = spells.and_then(|s| s.catalog.get(spell_id));
@@ -1522,6 +1559,10 @@ fn send_spell_cast(
     if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
         debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
         press.push_local(spell_id, reason);
+        // `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): the selection update for the active player or our controlled unit with a non-zero count, ahead of the attempt tail.
+        if refusal_selects {
+            press.selection();
+        }
         // `0x80c8a3` ignores the send's refusal and returns true (`0x80c8ad`), so `0x80d72f` runs the attempt tail (`0x80d8ef`-`0x80d9fa`).
         pending.mark_went(count);
         let tail = SendTail {
@@ -4316,12 +4357,27 @@ mod tests {
                 };
                 let ctx = cast_target::CastContext {
                     selection_guid: Some(TARGET),
+                    self_guid: Some(SENDER),
                     rel,
                     ..ctx()
                 };
                 ladder.send(STRIKE, &ctx, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
+        {
+            let waiting = world.resource::<crate::ui_cast::PressEdges>().waiting();
+            assert!(
+                matches!(
+                    waiting,
+                    [
+                        crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::Selection,
+                        crate::ui_cast::CastBarEdge::SendTail(_)
+                    ]
+                ),
+                "the refusal line, the selection update, then the attempt tail: {waiting:?}"
+            );
+        }
         crate::ui_cast::PressEdges::run_tails(&mut world);
         assert_eq!(
             crate::ui_action::take_refusals(&mut world),
@@ -4414,7 +4470,7 @@ mod tests {
         assert!(sheaths.is_empty(), "{sheaths:?}");
     }
 
-    /// `0x80cd3e`: an owner-cast pet spell (`AttributesEx6 0x40000`) refused at `0x803500` runs the tail as the owner (`0x80d90f`), a pet's own refused cast starting no swing.
+    /// `0x80cd3e`: an owner-cast pet spell (`AttributesEx6 0x40000`) refused at `0x803500` runs the tail and the finish's selection update as the owner (`0x80d90f`, `0x8055b5`), a pet's own refused cast starting no swing and selecting nothing.
     #[test]
     fn an_owner_cast_pet_refusal_runs_the_players_attack_tail() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4480,18 +4536,33 @@ mod tests {
                     ladder.send_pet(spell, &ctx, PET);
                 })
                 .expect("the ladder runs as a one-shot system");
+            let waiting = world
+                .resource::<crate::ui_cast::PressEdges>()
+                .waiting()
+                .to_vec();
             crate::ui_cast::PressEdges::run_tails(&mut world);
             let sent: Vec<_> = rx.try_iter().collect();
             let refusals = crate::ui_action::take_refusals(&mut world);
             let went = world.resource::<crate::spell::PendingCast>().went(count);
-            (sent, refusals, went)
+            (sent, refusals, went, waiting)
         };
         let reason = CastFail::local(
             OWNER,
             benilla_protocol::messages::wotlk_cast_fail_shared(0x6f),
         );
-        let (sent, refusals, went) = run(OWNER, SENDER);
+        let (sent, refusals, went, waiting) = run(OWNER, SENDER);
         assert_eq!(refusals, [reason]);
+        assert!(
+            matches!(
+                waiting.as_slice(),
+                [
+                    crate::ui_cast::CastBarEdge::Refused(_),
+                    crate::ui_cast::CastBarEdge::Selection,
+                    crate::ui_cast::CastBarEdge::SendTail(_)
+                ]
+            ),
+            "the owner's refusal line, selection update and attempt tail: {waiting:?}"
+        );
         assert!(
             sent.iter()
                 .any(|c| matches!(c, ClientCommand::AttackSwing { guid } if *guid == TARGET)),
@@ -4508,8 +4579,18 @@ mod tests {
             PET_SPELL,
             benilla_protocol::messages::wotlk_cast_fail_shared(0x6f),
         );
-        let (sent, refusals, went) = run(PET_SPELL, PET);
+        let (sent, refusals, went, waiting) = run(PET_SPELL, PET);
         assert_eq!(refusals, [reason]);
+        assert!(
+            matches!(
+                waiting.as_slice(),
+                [
+                    crate::ui_cast::CastBarEdge::Refused(_),
+                    crate::ui_cast::CastBarEdge::SendTail(_)
+                ]
+            ),
+            "a pet's own refused cast runs no selection update: {waiting:?}"
+        );
         assert!(
             !sent
                 .iter()
@@ -4517,6 +4598,108 @@ mod tests {
             "a pet's own cast starts no player swing: {sent:?}"
         );
         assert!(went);
+    }
+
+    /// `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): a pet cast refused at `0x803500` runs the selection update for our controlled unit with a non-zero count, ahead of its attempt tail.
+    #[test]
+    fn a_refused_pet_cast_selects_for_our_controlled_unit_only() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const REFUSED: u32 = 9107;
+        const TARGET: u64 = 0xF130_0000_0000_00F1;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        let run = |charm: Option<u64>, summon: Option<u64>| {
+            let (mut world, _rx, me) = sender_world();
+            let mut pairs = Vec::new();
+            for (base, guid) in [
+                (benilla_protocol::field::FIELD_UNIT_CHARM, charm),
+                (benilla_protocol::field::FIELD_UNIT_SUMMON, summon),
+            ] {
+                if let Some(g) = guid {
+                    pairs.push((base, g as u32));
+                    pairs.push((base + 1, (g >> 32) as u32));
+                }
+            }
+            world
+                .entity_mut(me)
+                .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&pairs)));
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = SpellCatalog::from_displays(
+                [(
+                    REFUSED,
+                    SpellDisplay {
+                        targets: 0x2,
+                        target_aura_state: 1,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    ]));
+                    let rel = cast_target::TargetRelations {
+                        target_store: Some(&target),
+                        ..cast_target::TargetRelations {
+                            target_store: None,
+                            target_owner_store: None,
+                            self_store: None,
+                            factions: None,
+                            reputations: &EMPTY_REPUTATIONS,
+                            types: Default::default(),
+                            group: Default::default(),
+                        }
+                    };
+                    let ctx = cast_target::CastContext {
+                        selection_guid: Some(TARGET),
+                        self_guid: Some(PET),
+                        rel,
+                        ..ctx()
+                    };
+                    ladder.send_pet(REFUSED, &ctx, PET);
+                })
+                .expect("the ladder runs as a one-shot system");
+            world
+                .resource::<crate::ui_cast::PressEdges>()
+                .waiting()
+                .to_vec()
+        };
+        for (name, waiting) in [
+            ("our charm", run(Some(PET), None)),
+            ("our summon", run(None, Some(PET))),
+        ] {
+            assert!(
+                matches!(
+                    waiting.as_slice(),
+                    [
+                        crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::Selection,
+                        crate::ui_cast::CastBarEdge::SendTail(_)
+                    ]
+                ),
+                "{name}: {waiting:?}"
+            );
+        }
+        for (name, waiting) in [
+            ("another charm", run(Some(0x99), Some(PET))),
+            ("another summon", run(None, Some(0x99))),
+        ] {
+            assert!(
+                matches!(
+                    waiting.as_slice(),
+                    [
+                        crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::SendTail(_)
+                    ]
+                ),
+                "{name}: {waiting:?}"
+            );
+        }
     }
 
     /// `0x80d8ef`, `0x80d9fa`: a sent pet cast cancels a running wand repeat with no active-player test.
