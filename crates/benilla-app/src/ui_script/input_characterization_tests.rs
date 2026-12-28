@@ -387,7 +387,7 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
 fn a_right_click_on_a_locked_chest_casts_its_opener_against_the_frames_on_update() {
     use benilla_protocol::messages::ObjectType;
     use benilla_protocol::{EntityKind, ObjectFields};
-    const CHEST: u64 = 0xF110_0000_0400_0031;
+    const CHEST: u64 = 0xF110_0004_0000_0031;
     const ENTRY: u32 = 0x400;
     const LOCK: u32 = 77;
     // Opening, a spell whose effect opens a lock.
@@ -490,7 +490,7 @@ fn a_right_click_on_a_locked_chest_casts_its_opener_against_the_frames_on_update
     );
     assert_eq!(
         pin(&seen, &["ONUPDATE", "UNIT_SPELLCAST_SENT"], &[]),
-        ["UNIT_SPELLCAST_SENT player Opening  ", "ONUPDATE"]
+        ["UNIT_SPELLCAST_SENT player Opening  Chest", "ONUPDATE"]
     );
 }
 
