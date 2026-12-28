@@ -809,9 +809,7 @@ pub(crate) struct SentTarget<'w, 's> {
 }
 
 impl SentTarget<'_, '_> {
-    /// `0x74d750`'s object name: a GameObject from its template (`0x74d856`), a unit from its name
-    /// cache, following an applied aura-279 image caster in view (`0x74d891` -> `0x72a000`), `None`
-    /// for a corpse or an uncached name (`0x74d8ef`).
+    /// `0x74d750`'s object name: GameObject template (`0x74d856`), unit name cache with aura-279 follow (`0x74d891` -> `0x72a000`), `None` for a corpse or uncached name (`0x74d8ef`).
     fn object_name(&self, guid: u64, index: &GuidIndex) -> Option<String> {
         let held = |g: u64| index.0.get(&g).and_then(|&e| self.stores.get(e).ok());
         let held_auras = |g: u64| index.0.get(&g).and_then(|&e| self.auras.get(e).ok());
@@ -1835,10 +1833,7 @@ mod tests {
         );
     }
 
-    /// `0x74d750` names `UNIT_SPELLCAST_SENT`'s target: a GameObject from its template cache
-    /// (`0x74d856`), a unit in view by its applied aura-279 image caster (`0x74d891` -> `0x72a000`),
-    /// `UNKNOWNOBJECT` for a corpse or an uncached name (`0x74d8ef`), else the literal (`0x74d90b`),
-    /// and `""` with no object target (`0x80b533`).
+    /// `0x74d750` names `UNIT_SPELLCAST_SENT`'s target from its template, name cache or aura-279 caster, else `UNKNOWNOBJECT` (`0x74d8ef`-`0x74d90b`), `""` with none (`0x80b533`).
     #[test]
     fn unit_spellcast_sent_names_its_target() {
         use benilla_protocol::guid;
