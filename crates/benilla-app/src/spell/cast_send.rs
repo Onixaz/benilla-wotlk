@@ -356,7 +356,8 @@ impl CastLadder<'_, '_> {
             .and_then(|e| self.unit_auras.get(e).ok())
     }
 
-    /// `0x803500` at the cursor's click: the bound target's aura states (waived by the caster's
+    /// `0x803500` at the cursor's click: the send's object target guid (`0x80adec`) enters the
+    /// target list whatever its type, its lookup unit-only; its aura states (waived by the caster's
     /// aura 262, `0x72aaf0`) and aura spells, then the AttributesEx 0x100 leg.
     fn target_refusal(&self, spell_id: u32, commit: CastCommit, target: Option<u64>) -> Option<u8> {
         let spells = self.spells.as_deref()?;
@@ -401,8 +402,11 @@ impl CastLadder<'_, '_> {
     ) {
         // The click re-enters the cast attempt with the cursor's record and its count (`0x80cda4`).
         let count = self.ground.count();
+        // The send's object target is the bound unit, GameObject or corpse (`0x80adec`).
         let target = match bound {
-            TargetedBind::Unit(guid) => Some(guid),
+            TargetedBind::Unit(guid)
+            | TargetedBind::Object(guid)
+            | TargetedBind::Corpse(guid, _) => Some(guid),
             _ => None,
         };
         if let Some(reason) = self.target_refusal(spell_id, commit, target) {
@@ -1477,8 +1481,10 @@ fn send_spell_cast(
         debug!("ui_action: cast {pressed} goes out as {spell_id}, the rank its target takes");
     }
     // The send's bound-target check (`0x803500`, `0x80ae35`), ahead of stand, dismount and form.
+    // The send appends the object target guid whatever its type (`0x80adc0`-`0x80ae1b`).
+    let object_target = explicit_object.or(target);
     let send_def = spells.and_then(|s| s.catalog.get(spell_id));
-    if let Some(reason) = send_target_refusal(send_def, spells, ctx, target) {
+    if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
         debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
         press.push_local(spell_id, reason);
         return;
@@ -1488,7 +1494,7 @@ fn send_spell_cast(
     let cancel_auras = prelude.send(commands, ecs, press);
     // Every commit files its record (`0x80cda8`), so a `UNIT_SPELLCAST_SENT` listener reads it: the pet's caster is the pet, an item use's the item (`0x805fc0`), else the player.
     let record = crate::spell::PendingRecord {
-        target: target.unwrap_or(0),
+        target: object_target.unwrap_or(0),
         ..match commit {
             CastCommit::Item {
                 entry, item_guid, ..
@@ -1518,7 +1524,7 @@ fn send_spell_cast(
             item_target,
             target,
         },
-        sent: player_commit.then_some(target),
+        sent: player_commit.then_some(object_target),
         record,
         on_next_swing,
         tail: SendTail {
@@ -2131,9 +2137,11 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 /// A local refusal: its reason and the word it names.
 type Refusal = (u8, Option<u32>);
 
-/// `0x803500` at the send (`0x80ae35`): the bound unit's target aura states (waived by the
-/// caster's aura 262, `0x72aaf0`) and target aura spells (no waiver), then the AttributesEx 0x100
-/// leg; the caster joins the unit list when an implicit target is 1 (`0x80357a`'s flag).
+/// `0x803500` at the send (`0x80ae35`): the object target guid (`0x80adc0`-`0x80ae1b`) is
+/// appended whatever its type and looked up as a unit, so a GameObject or corpse is a counted null
+/// entry; its target aura states (waived by the caster's aura 262, `0x72aaf0`) and target aura
+/// spells (no waiver), then the AttributesEx 0x100 leg; the caster joins the list when an implicit
+/// target is 1 (`0x80357a`'s flag).
 fn send_target_refusal(
     def: Option<&benilla_formats::SpellDisplay>,
     spells: Option<&Spells>,
@@ -2144,6 +2152,11 @@ fn send_target_refusal(
     let spells = spells?;
     let target_unit = target.and_then(|guid| {
         let is_self = ctx.self_guid == Some(guid);
+        // Only the selection or our own player is the cast's resolved unit; a GameObject or
+        // corpse's guid resolves to no unit (`0x80ae06`'s unit-only lookup).
+        if !is_self && ctx.selection_guid != Some(guid) {
+            return None;
+        }
         let store = if is_self {
             ctx.rel.self_store
         } else {
@@ -4132,6 +4145,94 @@ mod tests {
             run(&need_spell, Some(held)),
             Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6f))
         );
+    }
+
+    /// `0x80adc0`-`0x80ae1b`: the send appends the object target guid whatever its type and looks it
+    /// up as a unit, so a GameObject or corpse is a counted null entry and fails the target legs
+    /// (`0x6f`) or AttributesEx 0x100 (`0x6e`).
+    #[test]
+    fn a_bound_object_or_corpse_is_a_counted_null_target_at_the_send() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::messages::{wotlk_cast_fail_shared as shared, CorpseTarget};
+        const GO: u64 = 0xF110_000C_1F00_A3B2;
+        const CORPSE: u64 = 0xF101_0000_0000_002A;
+        const STATE: u32 = 9101;
+        const COMBAT: u32 = 9102;
+        let catalog = || {
+            SpellCatalog::from_displays(
+                [
+                    (
+                        STATE,
+                        SpellDisplay {
+                            targets: 0x800,
+                            target_aura_state: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        COMBAT,
+                        SpellDisplay {
+                            targets: 0x800,
+                            attributes_ex: 0x100,
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        };
+        // The attempt's caller-bound GameObject (`send_at_object`).
+        let (mut world, rx) = world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = catalog();
+        world.insert_resource(spells);
+        send_at_go(&mut world, COMBAT, GO);
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![CastFail::local(COMBAT, shared(0x6e))],
+            "the bound GameObject counts as a null target"
+        );
+        assert!(rx
+            .try_iter()
+            .all(|c| !matches!(c, ClientCommand::CastSpellGameObject { .. })));
+        // The cursor's click: a GameObject and a corpse both count.
+        for (spell, bound, reason) in [
+            (STATE, TargetedBind::Object(GO), shared(0x6f)),
+            (
+                STATE,
+                TargetedBind::Corpse(CORPSE, CorpseTarget::Ally),
+                shared(0x6f),
+            ),
+            (COMBAT, TargetedBind::Object(GO), shared(0x6e)),
+            (
+                COMBAT,
+                TargetedBind::Corpse(CORPSE, CorpseTarget::Ally),
+                shared(0x6e),
+            ),
+        ] {
+            let (mut world, rx, me) = sender_world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = catalog();
+            world.insert_resource(spells);
+            world.entity_mut(me).insert(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                ]),
+            ));
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_targeted(spell, CastCommit::Spell, bound);
+                })
+                .expect("the commit runs as a one-shot system");
+            assert_eq!(
+                crate::ui_action::take_refusals(&mut world),
+                vec![CastFail::local(spell, reason)],
+                "{bound:?}"
+            );
+            assert!(rx.try_iter().next().is_none(), "{bound:?}");
+        }
     }
 
     /// The shot goes out first (`0x80d727`), then the repeat arm ends the swing (`0x80d99b` -> `0x800a5d`): `CMSG_ATTACKSTOP`, then the strike's cancel with its own count (`0x8062de`).
