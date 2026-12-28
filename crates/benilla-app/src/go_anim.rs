@@ -23,7 +23,7 @@ use bevy::animation::RepeatAnimation;
 use bevy::prelude::*;
 use std::time::Duration;
 
-use crate::creature_anim::events::scan_start;
+use crate::creature_anim::events::{scan_start, ScanStep};
 use crate::creature_anim::scan_events;
 use crate::net::{GuidIndex, ObjectStore};
 use benilla_protocol::field::gameobject_state_of;
@@ -966,7 +966,7 @@ pub(crate) fn fire_go_keys(
     player: &AnimationPlayer,
     frame: &crate::creature_anim::EventFrame<'_>,
     last: &mut crate::creature_anim::TrackMemory,
-    relisted: Option<f32>,
+    step: ScanStep,
     out: &mut impl crate::creature_anim::events::KeyOut,
 ) {
     let playing = anims
@@ -976,8 +976,9 @@ pub(crate) fn fire_go_keys(
         .min_by(|a, b| a.1.seek_time().total_cmp(&b.1.seek_time()));
     if let Some((clip, active)) = playing {
         let cur = active.seek_time();
-        if let Some(prev) = scan_start(last, entity, clip.node, clip, active, relisted) {
-            if relisted.is_some() && active.speed() < 0.0 {
+        if let Some(prev) = scan_start(last, entity, clip.node, clip, active, step) {
+            // A fallback played reversed (`0x826b00` mode 1) sweeps `(cur, prev]`.
+            if active.speed() < 0.0 {
                 scan_events(clip, entity, cur, prev, frame, out);
             } else {
                 scan_events(clip, entity, prev, cur, frame, out);

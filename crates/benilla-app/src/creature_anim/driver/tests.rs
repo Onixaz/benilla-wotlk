@@ -10649,3 +10649,192 @@ fn an_unarmed_anims_stow_draws_a_sheathed_weapon() {
     app.update();
     assert_eq!(sheath(&app), Some(1));
 }
+
+/// Adds the scene's key walk after the clocks' advance to a driver harness, with what it reads.
+fn walk_keys(app: &mut App) {
+    app.init_asset::<benilla_assets::WmoModel>()
+        .init_resource::<benilla_world::occlusion::WorldCulling>()
+        .init_resource::<benilla_world::schedule::WorldLive>()
+        .init_resource::<benilla_world::view::ViewDistance>()
+        .add_message::<crate::creature_anim::AnimSoundEvent>();
+    crate::scene_keys::plugin(app);
+    app.configure_sets(
+        PostUpdate,
+        crate::go_anim::AnimKeyFire
+            .after(bevy::animation::transition::expire_completed_transitions),
+    );
+}
+
+/// The keys fired since the last call.
+fn keys_fired(app: &mut App) -> Vec<[u8; 4]> {
+    app.world_mut()
+        .resource_mut::<Messages<crate::creature_anim::AnimSoundEvent>>()
+        .drain()
+        .map(|k| k.ident)
+        .collect()
+}
+
+/// One key of a clip at `time`.
+fn key(time: f32, ident: &[u8; 4]) -> benilla_assets::ClipEvent {
+    benilla_assets::ClipEvent {
+        time,
+        ident: *ident,
+        data: 0,
+        bone: 0,
+        offset: Vec3::ZERO,
+        point: Vec3::ZERO,
+    }
+}
+
+/// A unit whose Stand (0) has a one-pass window and the keys `$CSS` at 0 and `$CAH` at half a
+/// second, and whose cast (54) has a masked twin and the same `$CAH`, both a second long.
+fn keyed_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    let handles: Vec<_> = (0..3)
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut stand = clip(0, 0, true);
+    stand.node = nodes[0];
+    stand.replay = (1, 1);
+    stand.events = vec![key(0.0, b"$CSS"), key(0.5, b"$CAH")].into();
+    let mut cast = clip(54, 0, false);
+    cast.node = nodes[1];
+    cast.upper_node = Some(nodes[2]);
+    cast.events = vec![key(0.0, b"$CSS"), key(0.5, b"$CAH")].into();
+    let unit = app
+        .world_mut()
+        .spawn((
+            ModelAnimations {
+                graph: graph.clone(),
+                clips: vec![stand, cast],
+                hand_close: [None, None],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: Vec::new(),
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: Default::default(),
+            },
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph),
+            AnimDriver::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    (unit, nodes)
+}
+
+/// A loop whose window's end re-picks the variation it was playing fires each key once a pass: the
+/// ended pass its last keys (`0x8323bf`), the new arm its own from the start (`0x826bf4`).
+#[test]
+fn a_loop_repicked_to_the_same_variation_fires_each_key_once_a_pass() {
+    // Even steps, and steps whose wrap lands past the next frame's, which reads as a wrap again.
+    for steps in [&[16u64][..], &[33, 7, 21, 5]] {
+        let mut app = app();
+        walk_keys(&mut app);
+        let (unit, nodes) = keyed_unit(&mut app);
+        let (mut fired, mut arms, mut last) = (Vec::new(), 0, f32::MAX);
+        for step in steps.iter().cycle().take(6000 / steps.len()) {
+            advance(&mut app, *step);
+            fired.extend(keys_fired(&mut app));
+            let player = app.world().get::<AnimationPlayer>(unit).unwrap();
+            let elapsed = player.animation(nodes[0]).unwrap().elapsed();
+            arms += u32::from(elapsed < last);
+            last = elapsed;
+        }
+        assert!(arms > 10, "the node is armed again each window: {arms}");
+        let count = |ident: &[u8; 4]| fired.iter().filter(|k| *k == ident).count();
+        assert!(fired.len() > 20, "{} keys", fired.len());
+        for pair in fired.chunks(2) {
+            assert_eq!(pair[0], *b"$CSS", "a pass opens with its head key");
+            assert!(pair.len() < 2 || pair[1] == *b"$CAH", "then its hit key");
+        }
+        assert!(count(b"$CSS").abs_diff(arms as usize) <= 1, "one a pass");
+    }
+}
+
+/// The keys of a little under a second of frames.
+fn play_out(app: &mut App) -> Vec<[u8; 4]> {
+    let mut fired = Vec::new();
+    for _ in 0..60 {
+        advance(app, 16);
+        fired.extend(keys_fired(app));
+    }
+    fired
+}
+
+/// A clip moved to the key bone goes on from its place there (`0x739067`): the bone's node, played
+/// before, fires no key the clip already passed, and the first one ahead of it once.
+#[test]
+fn a_clip_moved_onto_a_used_key_bone_fires_only_the_keys_ahead() {
+    // Where the moved clip stands, and the `$CAH` keys (at 0.5 s) still to come.
+    for (at, ahead) in [(0.71, 0), (0.1, 1), (0.499, 1)] {
+        let mut app = app();
+        walk_keys(&mut app);
+        let (unit, nodes) = keyed_unit(&mut app);
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<AnimationTransitions>();
+        // The key bone's earlier play, scanned most of its way.
+        let arm = |app: &mut App, from_base: Option<f32>| {
+            let mut e = app.world_mut().entity_mut(unit);
+            let anims = e.get::<ModelAnimations>().unwrap().clone();
+            let mut drv = e.take::<AnimDriver>().unwrap();
+            let mut player = e.take::<AnimationPlayer>().unwrap();
+            drv.overlay = None;
+            let mut tr = AnimationTransitions::new();
+            let base = tr.play(&mut player, nodes[1], std::time::Duration::ZERO);
+            base.seek_to(from_base.unwrap_or(0.0));
+            let moved = super::transplant_up(&mut drv, &mut player, &tr, &anims, unit, 54);
+            assert!(moved, "the cast moves up");
+            player.stop(nodes[1]);
+            e.insert((drv, player));
+        };
+        arm(&mut app, None);
+        assert_eq!(play_out(&mut app), [*b"$CSS", *b"$CAH"], "the first play");
+        arm(&mut app, Some(at));
+        assert_eq!(play_out(&mut app), vec![*b"$CAH"; ahead], "moved at {at} s");
+    }
+}
+
+/// A one-shot armed again in mid-clip on the node it holds is a new arm: its keys start over, and
+/// none it had yet to reach fires at the cut.
+#[test]
+fn a_clip_restarted_in_mid_play_fires_no_key_it_never_reached() {
+    let mut app = app();
+    walk_keys(&mut app);
+    let (unit, nodes) = keyed_unit(&mut app);
+    let mut e = app.world_mut().entity_mut(unit);
+    let mut tr = e.take::<AnimationTransitions>().unwrap();
+    e.insert(AnimDriver::playing_gait(54));
+    let restart = |app: &mut App, tr: &mut AnimationTransitions| {
+        let mut player = app.world_mut().get_mut::<AnimationPlayer>(unit).unwrap();
+        tr.play(&mut player, nodes[1], std::time::Duration::ZERO);
+    };
+    let mut fired = Vec::new();
+    for _ in 0..4 {
+        restart(&mut app, &mut tr);
+        for _ in 0..20 {
+            advance(&mut app, 16);
+            fired.extend(keys_fired(&mut app));
+        }
+    }
+    assert_eq!(fired, [*b"$CSS"; 4], "cut at 0.32 s, short of the hit key");
+    fired.clear();
+    restart(&mut app, &mut tr);
+    fired.extend(play_out(&mut app));
+    assert_eq!(fired, [*b"$CSS", *b"$CAH"]);
+}

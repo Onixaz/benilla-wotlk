@@ -80,7 +80,9 @@ use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
 use benilla_world::world_unit::{MovedObject, ObjectHidden};
 
-use crate::creature_anim::events::{fire_unit_keys, KeyOut, ScannedUnit, UnitTracks};
+use crate::creature_anim::events::{
+    fire_unit_keys, relisted_track, KeyOut, ScanStep, ScannedUnit, UnitTracks,
+};
 use crate::creature_anim::{
     advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
 };
@@ -651,7 +653,11 @@ pub(crate) fn fire_scene_anim_keys(
                 continue;
             }
             let unit = (entity, anims, player, drv, world, pose);
-            fire_unit_keys(unit, &placed, catalog, &mut list.units, None, &mut out);
+            let step = ScanStep {
+                delta: time.delta_secs(),
+                relisted: false,
+            };
+            fire_unit_keys(unit, &placed, catalog, &mut list.units, step, &mut out);
         }
         return;
     }
@@ -666,7 +672,10 @@ pub(crate) fn fire_scene_anim_keys(
     } = list;
     fired.clear();
     runs.clear();
-    let relisted = |entity| (!walked_last.contains(&entity)).then(|| time.delta_secs());
+    let relisted = |entity| ScanStep {
+        delta: time.delta_secs(),
+        relisted: !walked_last.contains(&entity),
+    };
     for &(step, entity, model) in linked.iter() {
         let from = fired.len();
         match model {
@@ -757,7 +766,7 @@ fn fire_object(
     (entity, anims, player, _, world, pose): bevy::ecs::query::ROQueryItem<'_, '_, ScannedGo>,
     placed: &benilla_world::rig_anim::KeyPlace,
     last: &mut TrackMemory,
-    relisted: Option<f32>,
+    step: ScanStep,
     out: &mut impl KeyOut,
 ) {
     let world = placed.of(entity).unwrap_or(*world);
@@ -766,7 +775,7 @@ fn fire_object(
         world: &world,
         rig: pose.zip(root.as_ref()),
     };
-    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, relisted, out);
+    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, step, out);
 }
 
 /// The shards' event callback (`0x7f9d80`): one count over every shard's keys, and a key plays only
@@ -804,7 +813,7 @@ fn fire_doodad(
     time: &Time,
     frame: &EventFrame<'_>,
     last: &mut TrackMemory,
-    relisted: Option<f32>,
+    step: ScanStep,
     out: &mut impl KeyOut,
 ) {
     let Some((node, cur)) = host.arm_clock(time.elapsed_secs()) else {
@@ -814,14 +823,21 @@ fn fire_doodad(
         return;
     };
     // A clock-only host has no rig, so its keys resolve at the placement.
-    let prev = match relisted {
-        None => advance_track(last, entity, node, cur),
-        Some(delta) => {
-            // A zero-length clip's walk is skipped (`0x832341`-`0x832343`).
-            let step = if clip.duration > 0.0 { delta } else { 0.0 };
-            let lap = host.lapped(time.elapsed_secs()).then_some(clip.duration);
-            crate::creature_anim::events::relisted_track(last, entity, node, cur, step, lap)
+    let ScanStep { delta, relisted } = step;
+    let prev = if relisted {
+        // A zero-length clip's walk is skipped (`0x832341`-`0x832343`).
+        let step = if clip.duration > 0.0 { delta } else { 0.0 };
+        let lap = host.lapped(time.elapsed_secs()).then_some(clip.duration);
+        relisted_track(last, entity, node, cur, step, lap)
+    } else {
+        // The clip that ended this frame fires its last keys before the re-roll (`0x8323bf`, `0x8323dc`).
+        if let Some(was) = last.get(&entity).filter(|t| t.node != node) {
+            let ended = anims.clips.iter().find(|c| c.node == was.node);
+            if let Some(old) = ended.filter(|c| was.open.max(0.0) + delta >= c.duration) {
+                scan_events(old, entity, was.open, old.duration + 1.0, frame, out);
+            }
         }
+        advance_track(last, entity, node, cur)
     };
     if let Some(prev) = prev {
         scan_events(clip, entity, prev, cur, frame, out);
@@ -1521,6 +1537,87 @@ mod tests {
             .map(|ev| ev.entity)
             .collect();
         assert_eq!(fired, [visible], "the hidden object fires nothing");
+    }
+
+    /// A sequence played reversed (`0x826b00` mode 1) fires each key once, as its clock passes it.
+    #[test]
+    fn an_object_played_reversed_fires_its_key_once() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let mut player = AnimationPlayer::default();
+        player.play(node).set_speed(-1.0);
+        let ahead = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
+        let object = app
+            .world_mut()
+            .spawn((
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(ahead),
+                MapLinkOrder(-1),
+            ))
+            .id();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let mut fired = Vec::new();
+        for t in [0.9_f32, 0.8, 0.6, 0.4, 0.3, 0.1] {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(object).unwrap();
+            player.animation_mut(node).unwrap().seek_to(t);
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            fired.push(cursor.read(messages).count());
+        }
+        assert_eq!(fired, [0, 0, 0, 1, 0, 0]);
+    }
+
+    /// A doodad whose window's end picks another variation fires the ended one's last keys
+    /// (`0x8323bf` ahead of `0x8323dc`); one whose sequence is replaced mid-clip does not.
+    #[test]
+    fn a_doodads_ended_clip_fires_its_last_keys_before_the_next() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut anims = clip_anims(0, 0.95);
+        anims.clips.push(clip_anims(1, 0.5).clips.remove(0));
+        let host = |node, armed_at| {
+            let clip = Some((AnimationNodeIndex::new(node), 1.0));
+            DoodadAnimHost::staged(
+                1.0,
+                Vec3::ZERO,
+                Entity::PLACEHOLDER,
+                &[],
+                clip,
+                armed_at,
+                true,
+            )
+        };
+        // The last scan's time, the re-roll's, and the keys the ended clip still owes.
+        for (seen, now, owed) in [(0.9_f32, 1.02_f32, 1), (0.97, 1.02, 0), (0.5, 0.6, 0)] {
+            let entity = Entity::from_raw_u32(1).unwrap();
+            let world = GlobalTransform::IDENTITY;
+            let frame = EventFrame {
+                world: &world,
+                rig: None,
+            };
+            let (mut last, mut out) = (TrackMemory::default(), Vec::new());
+            let mut time = Time::default();
+            let mut scan = |host: &DoodadAnimHost, at: f32, out: &mut Vec<AnimSoundEvent>| {
+                let delta = at - time.elapsed_secs();
+                time.advance_by(std::time::Duration::from_secs_f32(delta));
+                let step = ScanStep {
+                    delta,
+                    relisted: false,
+                };
+                fire_doodad(host, &anims, entity, &time, &frame, &mut last, step, out);
+            };
+            let first = host(0, 0.0);
+            scan(&first, 0.3, &mut out);
+            scan(&first, seen, &mut out);
+            out.clear();
+            scan(&host(1, now), now, &mut out);
+            assert_eq!(out.len(), owed, "seen at {seen}, re-rolled at {now}");
+        }
     }
 
     /// Two exterior-group doodads of one group fire in reverse MODR order from their [`DoodadOrder`] components, so dropping the lookup falls back to entity order.

@@ -103,12 +103,23 @@ pub(crate) fn footfall_side(ident: &[u8; 4]) -> Option<u8> {
 /// a hitchy frame, below the corpse settle's `seek_to(duration)` (every Death clip is over 1 s).
 const FRESH_CLIP_HEAD: f32 = 0.25;
 
-/// One scanned track's memory: the playing node, its last seek, and whether that seek is the arm.
+/// The seek the head window opens at: below every key, `t = 0` included.
+const HEAD: f32 = -1.0;
+
+/// One scanned track's memory: the playing node, where its next window opens, and the play time it
+/// was last scanned at.
 #[derive(Clone, Copy)]
 pub(crate) struct TrackSeek {
-    node: AnimationNodeIndex,
-    seek: f32,
-    armed: bool,
+    pub(crate) node: AnimationNodeIndex,
+    pub(crate) open: f32,
+    elapsed: f32,
+}
+
+/// The frame a key scan runs in: its delta, and whether the model is back in the animate list.
+#[derive(Clone, Copy)]
+pub(crate) struct ScanStep {
+    pub(crate) delta: f32,
+    pub(crate) relisted: bool,
 }
 
 /// A scanner's per-entity track memory, the `Local` each [`advance_track`] caller owns.
@@ -161,7 +172,7 @@ impl KeyOut for Vec<AnimSoundEvent> {
 }
 
 /// Fires the event keys one unit's base and overlay clips crossed since last frame. A `t = 0` key
-/// re-fires on every loop wrap, as in the reference's walker. `relisted` is [`scan_start`]'s.
+/// re-fires on every loop wrap, as in the reference's walker. `step` is [`scan_start`]'s.
 pub(crate) fn fire_unit_keys(
     (entity, anims, player, drv, world, pose): (
         Entity,
@@ -174,7 +185,7 @@ pub(crate) fn fire_unit_keys(
     placed: &benilla_world::rig_anim::KeyPlace,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
-    relisted: Option<f32>,
+    step: ScanStep,
     out: &mut impl KeyOut,
 ) {
     // The keys resolve in the matrices of the last animate (`0x830dc0` returns at `0x830dd2`), not
@@ -197,10 +208,20 @@ pub(crate) fn fire_unit_keys(
         if let Some((clip, active)) = playing {
             let cur = active.seek_time();
             let last = &mut tracks.base;
-            if let Some(prev) = scan_start(last, entity, clip.node, clip, active, relisted) {
+            if let Some(prev) = scan_start(last, entity, clip.node, clip, active, step) {
+                let spent = drv
+                    .loop_window
+                    .is_some_and(|(n, passes)| n == clip.node && active.completions() >= passes);
                 // A fallback played reversed (`0x826b00` mode 1) sweeps `(cur, prev]`.
                 if active.speed() < 0.0 {
                     scan_events(clip, entity, cur, prev, &frame, out);
+                } else if spent && cur < prev {
+                    // The last pass's keys go before its end re-picks (`0x8323bf`, `0x8323dc`), so
+                    // the head is the next arm's, or the next frame's when nothing re-arms.
+                    scan_events(clip, entity, prev, clip.duration + 1.0, &frame, out);
+                    if let Some(track) = last.get_mut(&entity) {
+                        track.open = HEAD;
+                    }
                 } else {
                     scan_events(clip, entity, prev, cur, &frame, out);
                 }
@@ -219,7 +240,7 @@ pub(crate) fn fire_unit_keys(
             if let Some(active) = player.animation(ov.node) {
                 let cur = active.seek_time();
                 let last = &mut tracks.overlay;
-                if let Some(prev) = scan_start(last, entity, ov.node, clip, active, relisted) {
+                if let Some(prev) = scan_start(last, entity, ov.node, clip, active, step) {
                     scan_events(clip, entity, prev, cur, &frame, out);
                 }
             }
@@ -239,40 +260,69 @@ pub(crate) fn advance_track(
     cur: f32,
 ) -> Option<f32> {
     let was = last.get(&entity).copied().filter(|t| t.node == node);
+    // The arm frame itself is recorded, never scanned.
+    let open = if was.is_none() && cur <= FRESH_CLIP_HEAD {
+        HEAD
+    } else {
+        cur
+    };
     last.insert(
         entity,
         TrackSeek {
             node,
-            seek: cur,
-            armed: was.is_none(),
+            open,
+            elapsed: 0.0,
         },
     );
-    let was = was?; // the arm frame itself: recorded, scanned never
-    Some(if was.armed && was.seek <= FRESH_CLIP_HEAD {
-        -1.0
-    } else {
-        was.seek
-    })
+    was.map(|t| t.open)
+}
+
+/// Whether `active` was armed since the track's last scan, its node the same or not: an arm stamps
+/// the sequence's start anew (`0x826bf4`), so a play no older than the frame, or younger than the
+/// scan saw, is a new one, however its seek compares.
+fn armed_since(was: Option<&TrackSeek>, active: &ActiveAnimation, delta: f32) -> bool {
+    let elapsed = active.elapsed();
+    let still = active.is_finished() || active.is_paused();
+    let seen = was.is_some_and(|t| still && t.elapsed == elapsed);
+    (elapsed > 0.0 && elapsed <= delta && !seen) || was.is_some_and(|t| elapsed < t.elapsed)
 }
 
 /// The seek to scan a playing node from: the track's memory, or for a model back in the animate
-/// list (`relisted`, the frame's delta) this frame's step alone.
+/// list this frame's step alone. A node armed again is an arm, not a wrap ([`armed_since`]).
 pub(crate) fn scan_start(
     last: &mut TrackMemory,
     entity: Entity,
     node: AnimationNodeIndex,
     clip: &AnimClip,
     active: &ActiveAnimation,
-    relisted: Option<f32>,
+    ScanStep { delta, relisted }: ScanStep,
 ) -> Option<f32> {
     let cur = active.seek_time();
-    let Some(delta) = relisted else {
-        return advance_track(last, entity, node, cur);
+    let from = if relisted {
+        let still = active.is_finished() || active.is_paused();
+        let step = if still { 0.0 } else { delta * active.speed() };
+        let lap = (active.completions() > 0).then_some(clip.duration);
+        relisted_track(last, entity, node, cur, step, lap)
+    } else {
+        let was = last.get(&entity).filter(|t| t.node == node);
+        let armed = armed_since(was, active, delta);
+        if armed {
+            last.remove(&entity);
+        }
+        let from = advance_track(last, entity, node, cur);
+        // The window after an arm opens at the seek it was armed at: a moved clip's keys fire once.
+        if let Some(track) = last.get_mut(&entity).filter(|_| armed) {
+            if active.elapsed() <= delta {
+                let stamp = cur - active.elapsed() * active.speed();
+                track.open = if stamp > 0.0 { stamp } else { HEAD };
+            }
+        }
+        from
     };
-    let still = active.is_finished() || active.is_paused();
-    let step = if still { 0.0 } else { delta * active.speed() };
-    let lap = (active.completions() > 0).then_some(clip.duration);
-    relisted_track(last, entity, node, cur, step, lap)
+    if let Some(track) = last.get_mut(&entity) {
+        track.elapsed = active.elapsed();
+    }
+    from
 }
 
 /// The key walk keeps nothing per model: its window is the scene's time less its step up to the
@@ -290,8 +340,8 @@ pub(crate) fn relisted_track(
         entity,
         TrackSeek {
             node,
-            seek: cur,
-            armed: false,
+            open: cur,
+            elapsed: 0.0,
         },
     );
     let prev = cur - step;
@@ -299,7 +349,7 @@ pub(crate) fn relisted_track(
         Some(length) if prev < 0.0 => prev + length,
         Some(length) if prev > length => prev - length,
         // A clip armed inside the step opens at its head, `t = 0` included.
-        None if prev <= 0.0 => -1.0,
+        None if prev <= 0.0 => HEAD,
         _ => prev,
     })
 }
@@ -329,7 +379,7 @@ pub(crate) fn scan_events(
         fire(prev, cur);
     } else {
         fire(prev, clip.duration + 1.0);
-        fire(-1.0, cur);
+        fire(HEAD, cur);
     }
 }
 
