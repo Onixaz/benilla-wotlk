@@ -184,6 +184,8 @@ pub(crate) struct CastLadder<'w, 's> {
         (&'static crate::net::ObjectStore, Option<&'static UnitAuras>),
         With<SelfPlayer>,
     >,
+    /// Every unit's aura table, the send's target check on a cursor click (`0x803500`).
+    pub(crate) unit_auras: Query<'w, 's, &'static UnitAuras>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
@@ -347,6 +349,47 @@ impl CastLadder<'_, '_> {
         }
     }
 
+    /// A unit's aura table by guid, for the send's target check (`0x803500`).
+    fn auras_of(&self, guid: u64) -> Option<&UnitAuras> {
+        self.objects
+            .entity(guid)
+            .and_then(|e| self.unit_auras.get(e).ok())
+    }
+
+    /// `0x803500` at the cursor's click: the bound target's aura states (waived by the caster's
+    /// aura 262, `0x72aaf0`) and aura spells, then the AttributesEx 0x100 leg.
+    fn target_refusal(&self, spell_id: u32, commit: CastCommit, target: Option<u64>) -> Option<u8> {
+        let spells = self.spells.as_deref()?;
+        let d = spells.catalog.get(spell_id)?;
+        let (caster_store, caster_auras) = match commit {
+            CastCommit::Pet { caster } => (self.objects.store(caster)?, self.auras_of(caster)),
+            _ => self.own.single().ok()?,
+        };
+        let unit = |guid: u64| -> Option<(&crate::net::ObjectStore, Option<&UnitAuras>)> {
+            let store = self.objects.store(guid)?;
+            store.0.is_unit().then(|| (store, self.auras_of(guid)))
+        };
+        let (_, owner_auras) =
+            super::aura_waiver::created_by_owner((caster_store, caster_auras), unit);
+        let target_unit = target.and_then(unit);
+        let mut waived = || {
+            super::aura_waiver::affected_by_aura(
+                owner_auras,
+                &spells.catalog,
+                super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
+                d,
+            )
+        };
+        validator::cast_target_refusal(
+            d,
+            spells,
+            target.is_some(),
+            target_unit,
+            Some((caster_store, caster_auras)),
+            &mut waived,
+        )
+    }
+
     /// The targeting cursor's commit: the ladder ran when the cursor went up, so the click owes
     /// only the cast send (`0x80ac90`): its stand, dismount and form as they are now, the packet,
     /// the pending arm and the GCD.
@@ -358,6 +401,17 @@ impl CastLadder<'_, '_> {
     ) {
         // The click re-enters the cast attempt with the cursor's record and its count (`0x80cda4`).
         let count = self.ground.count();
+        let target = match bound {
+            TargetedBind::Unit(guid) => Some(guid),
+            _ => None,
+        };
+        if let Some(reason) = self.target_refusal(spell_id, commit, target) {
+            debug!("spell: {spell_id} refused at the send — the target aura legs ({reason:#x})");
+            self.ground.clear();
+            self.press.push_local(spell_id, reason);
+            self.press.selection();
+            return;
+        }
         if let CastCommit::Pet { caster } = commit {
             self.commit_pet(spell_id, caster, bound_target(bound), count);
             self.ground.clear();
@@ -369,10 +423,6 @@ impl CastLadder<'_, '_> {
                 p.pos, p.transport
             );
         }
-        let target = match bound {
-            TargetedBind::Unit(guid) => Some(guid),
-            _ => None,
-        };
         // The send reads the stand (`0x80aea6`), the mount (`0x80aee7`) and the form (`0x80af6c`) itself.
         let (prelude, refusal) = self.send_prelude(spell_id);
         // The send clears the cursor's pending cast before it goes out (`0x80b4a2`).
@@ -497,10 +547,11 @@ impl CastLadder<'_, '_> {
     /// The spell-cast entry (`0x80cce0`) with the pet as caster, for the pet's client-targeted and
     /// possessed presses (`0x5d445a`). The rungs that read the casting unit run on the pet's
     /// [`cast_target::CastContext`]: a passive never casts, the dead rung, the per-caster pending
-    /// bail (`0x80d34b`), the targeting abort, the target bind and its range, the arena legs,
-    /// cooldown, power, crowd control, then [`inhibit_legs`] (mounted, seated, water, moving, form,
-    /// stealth, aura spells, area), then the targeting cursor or the send. The player's own state
-    /// (bags, combo points, auto-repeat, the swing) is not the pet's and is not asked.
+    /// bail (`0x80d34b`), the finisher rung (`0x80d4e7`), the targeting abort, the target bind and
+    /// its range, the arena legs, cooldown, power, crowd control, then [`inhibit_legs`] (mounted,
+    /// seated, water, moving, form, stealth, the caster aura legs, area), then the targeting
+    /// cursor or the send. The player's own state (bags, auto-repeat, the swing) is not the pet's
+    /// and is not asked.
     pub(crate) fn send_pet(&mut self, spell_id: u32, ctx: &cast_target::CastContext, pet: u64) {
         self.send_pet_from(spell_id, ctx, pet, None);
     }
@@ -553,6 +604,31 @@ impl CastLadder<'_, '_> {
                     count,
                     from: Rung::CursorStop,
                 });
+                return;
+            }
+        }
+        // The finisher rung (`0x80d4e7`-`0x80d5fd`) on the pet: no combo points on the target
+        // refuses with the class-based reason unless the caster's aura 262 waives it (`0x80d56a`).
+        if d.needs_combo_points() && ctx.combo_points == 0 {
+            let waived = self.spells.as_deref().is_some_and(|sp| {
+                super::aura_waiver::affected_by_aura(
+                    ctx.self_owner_auras,
+                    &sp.catalog,
+                    super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
+                    d,
+                )
+            });
+            if !waived {
+                let reason =
+                    if ctx.rel.self_store.and_then(|s| s.0.unit_class()) == Some(CLASS_WARRIOR) {
+                        benilla_protocol::messages::wotlk_cast_fail_shared(0x16)
+                    } else {
+                        benilla_protocol::messages::wotlk_cast_fail_shared(0x4e)
+                    };
+                debug!(
+                    "ui_pet: pet cast {spell_id} refused locally — no combo points ({reason:#x})"
+                );
+                self.press.push_local(spell_id, reason);
                 return;
             }
         }
@@ -663,7 +739,6 @@ impl CastLadder<'_, '_> {
             spell_id,
             Some(d),
             ctx,
-            target,
             self.spells.as_deref(),
             &self.spell_mods,
             &self.area_gate,
@@ -703,6 +778,17 @@ impl CastLadder<'_, '_> {
             }
             None => spell_id,
         };
+        let send_def = self
+            .spells
+            .as_deref()
+            .and_then(|sp| sp.catalog.get(spell_id));
+        if let Some(reason) = send_target_refusal(send_def, self.spells.as_deref(), ctx, target) {
+            debug!(
+                "ui_pet: pet cast {spell_id} refused locally — the target aura legs ({reason:#x})"
+            );
+            self.press.push_local(spell_id, reason);
+            return;
+        }
         let target = target.map_or(UseItemTarget::SelfImplicit, UseItemTarget::Unit);
         self.commit_pet(spell_id, pet, target, count);
     }
@@ -1057,18 +1143,29 @@ fn send_spell_cast(
     // The finisher rung (`0x80d4e7`-`0x80d5fd`), above the attack pick: a finishing move
     // (`AttributesEx & 0x500000`) with no combo points on the cast's target refuses
     // `CASTER_AURASTATE` for a warrior (class byte 1, `0x80d57d`), else `NO_COMBO_POINTS`
-    // (12340's 0x16 and 0x4e, the shared table's 0x12 and 0x46). The player's aura-262
-    // exemption (`0x80d56a`) is not built.
+    // (wire 0x16 and 0x4e); the caster's aura-262 waiver (`0x80d56a`) lifts it.
     if let (Some(d), Some(store), true) = (def, ctx.rel.self_store, above_pick) {
         if d.needs_combo_points() && ctx.combo_points == 0 {
-            let reason = if store.0.unit_class() == Some(CLASS_WARRIOR) {
-                0x12
-            } else {
-                0x46
-            };
-            debug!("ui_action: cast {spell_id} refused locally — no combo points ({reason:#x})");
-            press.push_local(spell_id, reason);
-            return;
+            let waived = spells.is_some_and(|sp| {
+                super::aura_waiver::affected_by_aura(
+                    ctx.self_owner_auras,
+                    &sp.catalog,
+                    super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
+                    d,
+                )
+            });
+            if !waived {
+                let reason = if store.0.unit_class() == Some(CLASS_WARRIOR) {
+                    benilla_protocol::messages::wotlk_cast_fail_shared(0x16)
+                } else {
+                    benilla_protocol::messages::wotlk_cast_fail_shared(0x4e)
+                };
+                debug!(
+                    "ui_action: cast {spell_id} refused locally — no combo points ({reason:#x})"
+                );
+                press.push_local(spell_id, reason);
+                return;
+            }
         }
     }
     // The cast attempt's attack pick: a spell of predicate, pressed while not attacking, goes
@@ -1283,7 +1380,7 @@ fn send_spell_cast(
         }
         return;
     }
-    let prelude = match inhibit_legs(spell_id, def, ctx, target, spells, spell_mods, area_gate) {
+    let prelude = match inhibit_legs(spell_id, def, ctx, spells, spell_mods, area_gate) {
         Ok(prelude) => prelude,
         Err((reason, arg)) => {
             match arg {
@@ -1378,6 +1475,13 @@ fn send_spell_cast(
     };
     if spell_id != pressed {
         debug!("ui_action: cast {pressed} goes out as {spell_id}, the rank its target takes");
+    }
+    // The send's bound-target check (`0x803500`, `0x80ae35`), ahead of stand, dismount and form.
+    let send_def = spells.and_then(|s| s.catalog.get(spell_id));
+    if let Some(reason) = send_target_refusal(send_def, spells, ctx, target) {
+        debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
+        press.push_local(spell_id, reason);
+        return;
     }
     // The pending send's stand, dismount and unshift go out ahead of the cast.
     let stands = prelude.stand && press.raises_at_step();
@@ -2027,15 +2131,60 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 /// A local refusal: its reason and the word it names.
 type Refusal = (u8, Option<u32>);
 
+/// `0x803500` at the send (`0x80ae35`): the bound unit's target aura states (waived by the
+/// caster's aura 262, `0x72aaf0`) and target aura spells (no waiver), then the AttributesEx 0x100
+/// leg; the caster joins the unit list when an implicit target is 1 (`0x80357a`'s flag).
+fn send_target_refusal(
+    def: Option<&benilla_formats::SpellDisplay>,
+    spells: Option<&Spells>,
+    ctx: &cast_target::CastContext,
+    target: Option<u64>,
+) -> Option<u8> {
+    let d = def?;
+    let spells = spells?;
+    let target_unit = target.and_then(|guid| {
+        let is_self = ctx.self_guid == Some(guid);
+        let store = if is_self {
+            ctx.rel.self_store
+        } else {
+            ctx.rel.target_store
+        }?;
+        store.0.is_unit().then_some((
+            store,
+            if is_self {
+                ctx.self_auras
+            } else {
+                ctx.target_auras
+            },
+        ))
+    });
+    let caster = ctx.rel.self_store.map(|s| (s, ctx.self_auras));
+    let mut waived = || {
+        super::aura_waiver::affected_by_aura(
+            ctx.self_owner_auras,
+            &spells.catalog,
+            super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
+            d,
+        )
+    };
+    validator::cast_target_refusal(
+        d,
+        spells,
+        target.is_some(),
+        target_unit,
+        caster,
+        &mut waived,
+    )
+}
+
 /// The cast attempt's legs after crowd control (`0x739650`), on `ctx`'s caster, ours or the pet's:
-/// mounted, seated, water, moving, form, stealth, the aura spells and the area, the first
+/// mounted, seated, water, moving, form, stealth, the caster aura legs and the area, the first
 /// refusal ending it, else what the send does first.
 #[allow(clippy::too_many_arguments)] // the caster's facts and the tables the legs read
 fn inhibit_legs(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
     ctx: &cast_target::CastContext,
-    target: Option<u64>,
     spells: Option<&Spells>,
     spell_mods: &crate::spell::SpellModifiers,
     area_gate: &crate::area::CastAreaGate,
@@ -2097,15 +2246,20 @@ fn inhibit_legs(
         dismount,
         cancel_form,
     };
-    // The aura-spell legs: the caster's (`0x739650`), then a bound unit's (`0x803500`).
-    if let (Some(d), Some(sp)) = (def, spells) {
-        let target_auras = match target {
-            Some(guid) if ctx.self_guid == Some(guid) => ctx.self_auras,
-            Some(_) => ctx.target_auras,
-            None => None,
+    // The caster's aura states and aura spells (`0x73a169`-`0x73a2a1`), each waived by aura 262.
+    if let (Some(d), Some(sp), Some(store)) = (def, spells, ctx.rel.self_store) {
+        let mut waived = || {
+            super::aura_waiver::affected_by_aura(
+                ctx.self_owner_auras,
+                &sp.catalog,
+                super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
+                d,
+            )
         };
-        if let Some(reason) = validator::cast_aura_refusal(d, sp, ctx.self_auras, target_auras) {
-            debug!("ui_action: cast {spell_id} refused locally — an aura spell ({reason:#x})");
+        if let Some(reason) =
+            validator::cast_aura_refusal(d, sp, &store.0, ctx.self_auras, &mut waived)
+        {
+            debug!("ui_action: cast {spell_id} refused locally — a caster aura leg ({reason:#x})");
             return Err((reason, None));
         }
     }
@@ -2366,6 +2520,7 @@ mod tests {
             range: cast_target::RangeInputs::default(),
             main_hand_item: None,
             self_auras: None,
+            self_owner_auras: None,
             target_auras: None,
             self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
             auto_dismount: true,
@@ -3748,6 +3903,235 @@ mod tests {
             );
             assert!(rx.try_recv().is_err());
         }
+    }
+
+    /// The finisher rung's aura-262 waiver (`0x80d56a`): a matching aura lifts the no-combo
+    /// refusal, an absent aura or one whose mask misses the spell does not.
+    #[test]
+    fn the_finisher_rung_waives_on_the_casters_aura_262() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const AURA: u32 = 26200;
+        let run = |owner_aura: Option<&'static crate::unit_auras::UnitAuras>, mask: u32| {
+            let (mut world, rx) = combat_world(false);
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = SpellCatalog::from_displays(
+                [
+                    (
+                        EVISCERATE,
+                        SpellDisplay {
+                            targets: 0x2,
+                            attributes_ex: 0x0010_0200,
+                            spell_family: 7,
+                            spell_family_flags: 1 << 5,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        AURA,
+                        SpellDisplay {
+                            spell_family: 7,
+                            effect_apply_aura: [262, 0, 0],
+                            effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_BYTES_0,
+                        4u32 << 8,
+                    )]));
+                    let ctx = cast_target::CastContext {
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(&me),
+                            ..ctx().rel
+                        },
+                        self_auras: owner_aura,
+                        self_owner_auras: owner_aura,
+                        ..ctx()
+                    };
+                    ladder.send_spell(EVISCERATE, &ctx, None);
+                })
+                .expect("the ladder runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                held_at_pick(&mut world),
+                rx,
+            )
+        };
+        let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
+            crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
+        ));
+        let (refusals, pick, _rx) = run(Some(held), 1 << 5);
+        assert!(refusals.is_empty(), "aura 262 lifts the no-combo refusal");
+        assert!(pick.is_some(), "the press reaches the attack pick");
+        let (refusals, _, _rx) = run(None, 1 << 5);
+        assert_eq!(refusals, vec![CastFail::local(EVISCERATE, 0x46)]);
+        let (refusals, _, _rx) = run(Some(held), 1 << 6);
+        assert_eq!(refusals, vec![CastFail::local(EVISCERATE, 0x46)]);
+    }
+
+    /// `0x739650`'s caster aura legs read the aura-262 table of the creator chain
+    /// (`self_owner_auras`), not the caster's own table.
+    #[test]
+    fn the_caster_aura_leg_asks_the_owner_chains_aura_262() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const CAST: u32 = 4242;
+        const AURA: u32 = 26200;
+        let run = |owner_aura: Option<&'static crate::unit_auras::UnitAuras>, mask: u32| {
+            let (mut world, rx) = combat_world(false);
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = SpellCatalog::from_displays(
+                [
+                    (
+                        CAST,
+                        SpellDisplay {
+                            caster_aura_state: 1,
+                            spell_family: 7,
+                            spell_family_flags: 1 << 5,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        AURA,
+                        SpellDisplay {
+                            spell_family: 7,
+                            effect_apply_aura: [262, 0, 0],
+                            effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_POWER1, 500),
+                    ]));
+                    let ctx = cast_target::CastContext {
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(&me),
+                            ..ctx().rel
+                        },
+                        self_auras: None,
+                        self_owner_auras: owner_aura,
+                        ..ctx()
+                    };
+                    ladder.send(CAST, &ctx, CastCommit::Spell);
+                })
+                .expect("the ladder runs as a one-shot system");
+            let refusals = crate::ui_action::take_refusals(&mut world);
+            let sent = rx.try_iter().any(
+                |c| matches!(c, ClientCommand::CastSpell { spell_id, .. } if spell_id == CAST),
+            );
+            (refusals, sent)
+        };
+        let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
+            crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
+        ));
+        assert_eq!(run(Some(held), 1 << 5), (Vec::new(), true));
+        assert_eq!(
+            run(None, 1 << 5),
+            (vec![CastFail::local(CAST, 0x12)], false)
+        );
+        assert_eq!(
+            run(Some(held), 1 << 6),
+            (vec![CastFail::local(CAST, 0x12)], false)
+        );
+    }
+
+    /// The send's `0x803500` helper reads the bound target's state and aura spells and the
+    /// caster's aura-262 table; a target aura spell is not waived.
+    #[test]
+    fn the_send_target_check_reads_the_bound_target_and_the_owner_chains_aura() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::ObjectFields;
+        const AURA: u32 = 26200;
+        let aura_spell = |mask| SpellDisplay {
+            spell_family: 7,
+            effect_apply_aura: [262, 0, 0],
+            effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+            ..Default::default()
+        };
+        let owned = |fields: &[(u16, u32)]| {
+            let mut pairs = vec![
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            ];
+            pairs.extend_from_slice(fields);
+            crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+        };
+        let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
+            crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
+        ));
+        let target = owned(&[(benilla_protocol::field::FIELD_UNIT_AURASTATE, 0x2)]);
+        let me = owned(&[]);
+        let mob = 0x80u64;
+        let run = |d: &SpellDisplay, caster_auras: Option<&crate::unit_auras::UnitAuras>| {
+            let spells = crate::ui_action::Spells {
+                catalog: SpellCatalog::from_displays(
+                    [(AURA, aura_spell(1 << 5))].into_iter().collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            };
+            let rel = cast_target::TargetRelations {
+                target_store: Some(&target),
+                self_store: Some(&me),
+                ..cast_target::TargetRelations {
+                    target_store: None,
+                    target_owner_store: None,
+                    self_store: None,
+                    factions: None,
+                    reputations: &EMPTY_REPUTATIONS,
+                    types: Default::default(),
+                    group: Default::default(),
+                }
+            };
+            let ctx = cast_target::CastContext {
+                selection_guid: Some(mob),
+                target_auras: None,
+                self_auras: None,
+                self_owner_auras: caster_auras,
+                rel,
+                ..ctx()
+            };
+            send_target_refusal(Some(d), Some(&spells), &ctx, Some(mob))
+        };
+        // Required target state missing on a target that holds state 2: waived by 262, not without.
+        let need_state = SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            target_aura_state: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            run(&need_state, None),
+            Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6f))
+        );
+        assert_eq!(run(&need_state, Some(held)), None);
+        // Target aura spell is not waived at the send.
+        let need_spell = SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            target_aura_spell: 6788,
+            ..Default::default()
+        };
+        assert_eq!(
+            run(&need_spell, Some(held)),
+            Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6f))
+        );
     }
 
     /// The shot goes out first (`0x80d727`), then the repeat arm ends the swing (`0x80d99b` -> `0x800a5d`): `CMSG_ATTACKSTOP`, then the strike's cancel with its own count (`0x8062de`).

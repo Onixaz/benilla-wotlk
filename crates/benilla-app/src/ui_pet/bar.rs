@@ -50,6 +50,10 @@ impl crate::spell::usable::UnitStoreLookup for PetUnit<'_, '_> {
     fn store(&self, guid: u64) -> Option<&crate::net::ObjectStore> {
         PetUnit::store(self, guid)
     }
+
+    fn auras(&self, guid: u64) -> Option<&crate::unit_auras::UnitAuras> {
+        PetUnit::auras(self, guid)
+    }
 }
 
 impl PetSlotWalk<'_, '_> {
