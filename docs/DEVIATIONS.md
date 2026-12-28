@@ -744,8 +744,17 @@ means and records the difference here.
 
 - **12340:** A unit out of range or destroyed leaves its effect states at once (`0x735088`). A
   GameObject's disable (`0x7130a0`) leaves none, so its engine's loop sounds on where it stood until
-  the object itself is freed (`0x745ffb`).
-- **benilla:** ends them with the object, as a unit's.
+  the object itself is freed (`0x745ffb`). The one loop its model's keys start has the same fault on
+  a capture point and a destructible building: their disables (`0x70ca30`, `0x70b6e0`) do not stop it,
+  as the animated types' does (`0x70c362`).
+- **benilla:** ends them all with the object, as a unit's.
+
+### Object effects: a gone unit's looping one-shot sounds on
+
+- **12340:** The disable of a unit ends the sounds of its loop effects alone (`0x735088` ->
+  `0x6f61d0`). A one-shot effect whose kit loops by its advanced row, as the wound kit 13813, sounds
+  on where the unit stood until the unit itself is freed (`0x745ffb`).
+- **benilla:** fades it out over the row's 3 s from the disable on.
 
 ### Sounds: a faded copy's end lets a kit double
 
