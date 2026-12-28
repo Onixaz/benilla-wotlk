@@ -53,7 +53,7 @@ pub(crate) fn created_by_owner<'a>(
     unit: impl Fn(u64) -> Option<(&'a ObjectStore, Option<&'a UnitAuras>)>,
 ) -> (&'a ObjectStore, Option<&'a UnitAuras>) {
     let mut current = start;
-    while let Some(guid) = current.0.0.unit_created_by() {
+    while let Some(guid) = current.0 .0.unit_created_by() {
         let Some(next) = unit(guid) else { break };
         current = next;
     }
@@ -69,12 +69,7 @@ pub(crate) fn waives_aura_state<'a>(
     spell: &SpellDisplay,
 ) -> bool {
     let (_, auras) = created_by_owner(start, unit);
-    affected_by_aura(
-        auras,
-        catalog,
-        SPELL_AURA_ABILITY_IGNORE_AURASTATE,
-        spell,
-    )
+    affected_by_aura(auras, catalog, SPELL_AURA_ABILITY_IGNORE_AURASTATE, spell)
 }
 
 #[cfg(test)]
@@ -139,7 +134,10 @@ mod tests {
         let mut pairs = Vec::new();
         if let Some(g) = created_by {
             pairs.push((benilla_protocol::field::FIELD_UNIT_CREATEDBY, g as u32));
-            pairs.push((benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, (g >> 32) as u32));
+            pairs.push((
+                benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1,
+                (g >> 32) as u32,
+            ));
         }
         ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
     }
@@ -153,29 +151,14 @@ mod tests {
         let owner = store(None);
         let pet = store(Some(0x10));
         let minion = store(Some(0x20));
-        let units: [(u64, &ObjectStore, Option<&UnitAuras>); 2] = [
-            (0x10, &owner, Some(&held)),
-            (0x20, &pet, None),
-        ];
+        let units: [(u64, &ObjectStore, Option<&UnitAuras>); 2] =
+            [(0x10, &owner, Some(&held)), (0x20, &pet, None)];
         let lookup = |guid: u64| -> Option<(&ObjectStore, Option<&UnitAuras>)> {
-            units
-                .iter()
-                .find(|u| u.0 == guid)
-                .map(|u| (u.1, u.2))
+            units.iter().find(|u| u.0 == guid).map(|u| (u.1, u.2))
         };
         // A pet cast asks the owner's auras, not its own.
-        assert!(waives_aura_state(
-            (&pet, None),
-            lookup,
-            &cat,
-            &asked()
-        ));
-        assert!(!waives_aura_state(
-            (&owner, None),
-            lookup,
-            &cat,
-            &asked()
-        ));
+        assert!(waives_aura_state((&pet, None), lookup, &cat, &asked()));
+        assert!(!waives_aura_state((&owner, None), lookup, &cat, &asked()));
         assert!(waives_aura_state(
             (&pet, Some(&held)),
             |_| None,
@@ -183,12 +166,7 @@ mod tests {
             &asked()
         ));
         // Two hops: the minion reaches the owner through the pet.
-        assert!(waives_aura_state(
-            (&minion, None),
-            lookup,
-            &cat,
-            &asked()
-        ));
+        assert!(waives_aura_state((&minion, None), lookup, &cat, &asked()));
         // Start's own aura is not asked when the creator chain resolves to a unit without it.
         let empty_owner = store(None);
         assert!(!waives_aura_state(
@@ -202,19 +180,9 @@ mod tests {
             spell_family_flags: 1 << 6,
             ..asked()
         };
-        assert!(!waives_aura_state(
-            (&pet, None),
-            lookup,
-            &cat,
-            &disjoint
-        ));
+        assert!(!waives_aura_state((&pet, None), lookup, &cat, &disjoint));
         // An unknown creator stops the walk at the unit it was asked on.
-        assert!(!waives_aura_state(
-            (&pet, None),
-            |_| None,
-            &cat,
-            &asked()
-        ));
+        assert!(!waives_aura_state((&pet, None), |_| None, &cat, &asked()));
     }
 
     /// The asked type, the spell family and the effect class mask must all match.
