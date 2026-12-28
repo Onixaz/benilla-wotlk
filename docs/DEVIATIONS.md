@@ -296,6 +296,15 @@ means and records the difference here.
   arg4, for `[%s]`, then the sender and target for a user notice), so the log reads `Joined Channel:
   |Hchannel:1|h[1. General - Stormwind City]|h`, the line the player saw.
 
+### Chat: two channel lists at once
+
+- **12340:** A `/chatlist` reply waits on its channel's record until every member's name is known
+  (`0x5029c0`). One flag says that a list waits: a reply sets it (`0x505f15`), and any list that
+  prints clears it (`0x502a27`), as does the next reply (`0x505e53`). The name answers print nothing
+  while it is clear (`0x503f01`). So with the lists of two channels waiting, the second to be ready is
+  never shown, and its members are added to that channel's next list.
+- **benilla:** prints each list once its own names are known.
+
 ### Honor line: a victim with no side
 
 - **12340:** The honor-gain line (`0x50b6d0`) names a ranked victim by the global string

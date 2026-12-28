@@ -227,8 +227,9 @@ pub(crate) struct ChatLog {
     /// The text emotes waiting on their performer's name, in queue order: their own list
     /// (`0x504107`), walked by their own callback (`0x503fb0`).
     emotes: Vec<ChatLine>,
-    /// The `/chatlist` members per channel, waiting on their names (`0x505dc0`).
-    rosters: Vec<(String, Vec<(u64, u8)>)>,
+    /// The `/chatlist` members waiting on their names, by their channel record's number (`+0x84`,
+    /// `0x505e87`): a rename, a leave or a join in the freed slot leaves them there (`0x507a30`).
+    rosters: std::collections::BTreeMap<u32, Vec<(u64, u8)>>,
     /// The add queues every line (`[0xac7a38]`): set from the start and at the world exit
     /// (`0x4fb190`), cleared at the UI's world entry (`0x50dfbd`).
     queue_chat: bool,
@@ -245,7 +246,7 @@ impl Default for ChatLog {
         Self {
             pending: Vec::new(),
             emotes: Vec::new(),
-            rosters: Vec::new(),
+            rosters: std::collections::BTreeMap::new(),
             queue_chat: true,
             invite_waiting: false,
             whisper_sources: Vec::new(),
@@ -2193,7 +2194,7 @@ fn chat_callback(world: &mut World, key: NameKey) {
             .get_resource::<NameCache>()
             .is_some_and(|names| names.chat_denied(guid))
         {
-            for (_, members) in &mut world.resource_mut::<ChatLog>().rosters {
+            for members in world.resource_mut::<ChatLog>().rosters.values_mut() {
                 members.retain(|&(g, _)| g != guid);
             }
         }
@@ -2204,31 +2205,27 @@ fn chat_callback(world: &mut World, key: NameKey) {
 /// A `/chatlist` reply (`0x505dc0`): its members join the channel's, each uncached name asked
 /// with the chat callback. With no record of the channel it is dropped (`0x505e20`).
 pub(super) fn list_channel(world: &mut World, channel: String, members: Vec<(u64, u8)>) {
-    // The lines name the channel as its record does (`0x4fdfc0`), in whatever state it is.
-    let record = world.get_resource::<ChannelState>().and_then(|channels| {
-        let number = channels.number_of(&channel)?;
-        channels.joined[number as usize - 1]
-            .as_ref()
-            .map(|slot| slot.name.clone())
-    });
-    let Some(channel) = record else {
+    // The record by name, in whatever state it is (`0x4fdfc0`).
+    let Some(number) = world
+        .get_resource::<ChannelState>()
+        .and_then(|channels| channels.number_of(&channel))
+    else {
         return;
     };
     for &(guid, _) in &members {
         let _ = ask_with(world, guid, NameWait::Chat);
     }
     let rosters = &mut world.resource_mut::<ChatLog>().rosters;
-    match rosters.iter_mut().find(|(c, _)| *c == channel) {
-        Some((_, held)) => held.extend(members),
-        None => rosters.push((channel, members)),
-    }
+    rosters.entry(number).or_default().extend(members);
     print_rosters(world);
 }
 
-/// Print and drop each roster whose names are all cached (`0x5029c0`).
+/// Print and drop each roster whose names are all cached (`0x5029c0`), under the name its record
+/// holds now (`0x502a1c`), none for a freed one.
+/// Deviation: each prints, where the reference's one waiting flag (`0x502a27`) loses a second roster.
 fn print_rosters(world: &mut World) {
     let held = std::mem::take(&mut world.resource_mut::<ChatLog>().rosters);
-    for (channel, members) in held {
+    for (number, members) in held {
         let lines = world
             .get_resource::<NameCache>()
             .and_then(|names| roster_lines(names, &members));
@@ -2236,9 +2233,13 @@ fn print_rosters(world: &mut World) {
             world
                 .resource_mut::<ChatLog>()
                 .rosters
-                .push((channel, members));
+                .insert(number, members);
             continue;
         };
+        let channel = world
+            .get_resource::<ChannelState>()
+            .and_then(|channels| channels.slot(number))
+            .map_or_else(String::new, |slot| slot.name.clone());
         for line in lines {
             let mut event = ChatEvent::text_only(ChatEventKind::ChannelList, line);
             event.channel.clone_from(&channel);

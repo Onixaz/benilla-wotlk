@@ -1613,6 +1613,34 @@ fn chatlist_drops_a_member_whose_name_is_denied() {
     assert_eq!(seen(&world), ["1. General:Bob"]);
 }
 
+/// Two rosters waiting at once both print, the second after the first has (`docs/DEVIATIONS.md`,
+/// "Chat: two channel lists at once").
+#[test]
+fn chatlist_prints_a_second_roster_still_waiting_when_the_first_prints() {
+    let (mut world, _sent) = roster_world();
+    super::feed::list_channel(&mut world, "General".into(), vec![(ANN, 0x04)]);
+    super::feed::list_channel(&mut world, "Trade".into(), vec![(0x12, 0x04)]);
+    name(&mut world, ANN, "Ann");
+    assert_eq!(seen(&world), ["1. General:Ann"]);
+    name(&mut world, 0x12, "Bob");
+    assert_eq!(seen(&world), ["1. General:Ann", "2. Trade:Bob"]);
+}
+
+/// The roster waits on its channel's record, so it prints under the name the record holds then
+/// (`0x502a1c`): the new one after a rename, none once the channel is left (`0x507a5d`).
+#[test]
+fn chatlist_prints_under_the_name_its_record_holds_then() {
+    let (mut world, _sent) = roster_world();
+    super::feed::list_channel(&mut world, "General".into(), vec![(ANN, 0x04)]);
+    super::feed::list_channel(&mut world, "Trade".into(), vec![(0x12, 0x04)]);
+    let mut channels = world.resource_mut::<crate::ui_chat::ChannelState>();
+    channels.rename_slot("General", "General - Elwynn Forest");
+    channels.free_slot("Trade");
+    name(&mut world, ANN, "Ann");
+    name(&mut world, 0x12, "Bob");
+    assert_eq!(seen(&world), ["1. General - Elwynn Forest:Ann", ":Bob"]);
+}
+
 /// A reply for a channel we hold no record of is dropped whole, no name asked (`0x505e20`).
 #[test]
 fn chatlist_drops_a_reply_for_a_channel_we_are_not_in() {
