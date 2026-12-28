@@ -431,6 +431,18 @@ pub(in crate::entities) fn resolve_equipment(
                 }
             }
         }
+        // The form gate (`0x7202c0`), for a player: our own early form cancel standing
+        // (`[unit+0x9f4]`, `0x7202ee`), its native display (`0x720315`), or a display that wears
+        // items (`0x7202ce`). The player's own items dress its body only through it (`0x6e091c`,
+        // `0x6e09e3`), and so do the swaps past the head (`0x6f8343`).
+        let wears_items = net_entity.kind == EntityKind::Player
+            && (s.unit_form_suppressed()
+                || s.unit_displayid() == s.unit_native_displayid()
+                || net_entity.display_id.is_some_and(|d| {
+                    creatures
+                        .as_deref()
+                        .is_some_and(|c| c.catalog.wears_items(d))
+                }));
         let mut swaps = swaps.or(fresh.as_mut());
         if let Some(sw) = swaps.as_deref_mut() {
             let gate = SwapGate {
@@ -440,14 +452,7 @@ pub(in crate::entities) fn resolve_equipment(
                         .is_none_or(|dm| dm.is_character_body || dm.npc_appearance.is_some()),
                     _ => npc.is_some() || mirror.is_some(),
                 },
-                // The form gate: a player in its native display or one that wears items (`0x7202c0`).
-                wears_items: net_entity.kind == EntityKind::Player
-                    && (s.unit_displayid() == s.unit_native_displayid()
-                        || net_entity.display_id.is_some_and(|d| {
-                            creatures
-                                .as_deref()
-                                .is_some_and(|c| c.catalog.wears_items(d))
-                        })),
+                wears_items,
             };
             let has_display = |d: u32| held.catalog.get(d).is_some();
             if net_entity.kind == EntityKind::Player {
@@ -521,6 +526,14 @@ pub(in crate::entities) fn resolve_equipment(
             eq.bodyslots = bodyslots;
             eq.cloak = cloak;
             eq.helm = helm;
+            // Through a closed form gate the items are still asked for (`0x6e08e1` comes before
+            // the gate at `0x6e091c`), but none dresses the body, so it waits on none of them.
+            if !wears_items {
+                eq = Equipment {
+                    settled: true,
+                    ..default()
+                };
+            }
             if hide_cloak {
                 eq.cloak = 0;
             }
@@ -837,7 +850,11 @@ pub(in crate::entities) fn resolve_equipment(
             EntityKind::Player if char_component => {
                 let race = s.unit_race().unwrap_or(1);
                 let sex = s.unit_gender().unwrap_or(0).min(1);
+                // Nothing of the player's own through a closed form gate, as in the geoset half.
                 let resolve = |slot: u8| {
+                    if !wears_items {
+                        return 0;
+                    }
                     s.player_visible_item_entry(slot)
                         .filter(|e| *e != 0)
                         .and_then(|entry| templates.held(entry, &net))
@@ -1272,6 +1289,175 @@ mod tests {
         let (cloak_only, helm_attached) = dress(0x800);
         assert_eq!((cloak_only.helm, cloak_only.cloak), (900, 0));
         assert!(helm_attached);
+    }
+
+    /// [`wearing`] with no hide bits, shown in `display` with native display `native`.
+    fn shown_in(display: i32, native: i32, entries: &[(u8, u32)]) -> ObjectStore {
+        let mut pairs = vec![
+            (BYTES_0, 1 | 1 << 8),
+            (
+                benilla_protocol::field::FIELD_UNIT_DISPLAYID,
+                display as u32,
+            ),
+            (
+                benilla_protocol::field::FIELD_UNIT_NATIVEDISPLAYID,
+                native as u32,
+            ),
+        ];
+        for (slot, entry) in entries {
+            pairs.push((
+                benilla_protocol::field::player_visible_item_entry_field(*slot),
+                *entry,
+            ));
+        }
+        ObjectStore(ObjectFields::from_pairs(&pairs))
+    }
+
+    /// One resolve pass over a player in helm 900, shoulders 600, chest 700 and a sword 950, shown
+    /// in `display` with native display `native`, with our early form cancel standing or not: the
+    /// [`Equipment`], whether the helm and the shoulders attached, and the mainhand's dress.
+    fn dress_in(
+        display: i32,
+        native: i32,
+        suppressed: bool,
+        creatures: Option<super::super::super::Creatures>,
+    ) -> (Equipment, bool, bool, Option<u32>) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+        let mut items = Items::default();
+        items.insert_template(100, Some(worn(900, 1))); // INVTYPE_HEAD
+        items.insert_template(400, Some(worn(600, 3))); // INVTYPE_SHOULDERS
+        items.insert_template(300, Some(worn(700, 5))); // INVTYPE_CHEST
+        items.insert_template(500, Some(worn(950, 13))); // INVTYPE_WEAPON
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        app.insert_resource(items);
+        app.init_resource::<crate::net::GuidIndex>();
+        app.insert_resource(NetCommands(tx));
+        app.insert_resource(ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        ));
+        if let Some(c) = creatures {
+            app.insert_resource(c);
+        }
+        let mut store = shown_in(display, native, &[(0, 100), (2, 400), (4, 300), (15, 500)]);
+        if suppressed {
+            store.0.suppress_form();
+        }
+        let player = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Player,
+                    display_id: Some(display as u32),
+                    scale: 1.0,
+                },
+                store,
+            ))
+            .id();
+        app.add_systems(Update, resolve_equipment);
+        app.update();
+        let w = app.world();
+        let eq = *w.get::<Equipment>(player).expect("equipment resolved");
+        let slots = w.get::<HeldItems>(player).map(|h| h.slots);
+        let helm = slots.is_some_and(|s| s[3].is_some());
+        let shoulders = slots.is_some_and(|s| s[4].is_some() && s[5].is_some());
+        let sword = w
+            .get::<super::DressKey>(player)
+            .and_then(|d| d.held[0])
+            .map(|h| h.0);
+        drop(rx);
+        (eq, helm, shoulders, sword)
+    }
+
+    /// The form gate (`0x7202c0`) on a player's own items (`0x6e091c`, `0x6e09e3`): in another
+    /// display than its native one (`.morph`), and one that doesn't wear items, the body shows
+    /// none of them, helm and shoulders included, while the weapons, which no form gate holds
+    /// (`0x72dbc0`), stay.
+    #[test]
+    fn a_morphed_player_wears_none_of_its_own_items() {
+        // A gnome (native 1563) in a human man's display (49), as `.morph 49` leaves it.
+        let (eq, helm, shoulders, sword) = dress_in(49, 1563, false, None);
+        assert_eq!(
+            eq,
+            Equipment {
+                settled: true,
+                look: eq.look,
+                ..default()
+            },
+            "no armour, cloak or helm on the body, and nothing to wait on"
+        );
+        assert!(eq.look.is_some(), "the player's own look still dresses it");
+        assert!(!helm && !shoulders, "no helm or shoulder model attaches");
+        assert_eq!(sword, Some(950), "the sword stays in the hand");
+
+        // In its own display everything is worn.
+        let (eq, helm, shoulders, sword) = dress_in(1563, 1563, false, None);
+        assert_eq!((eq.helm, eq.bodyslots[1]), (900, 700));
+        assert!(eq.settled);
+        assert!(helm && shoulders);
+        assert_eq!(sword, Some(950));
+    }
+
+    /// The gate's other legs: a display whose model and extra row both say it wears items
+    /// (`0x7202ce`-`0x7202ec`), and our own early form cancel (`[unit+0x9f4]`, `0x7202ee`).
+    #[test]
+    fn a_display_that_wears_items_or_an_early_form_cancel_keeps_them() {
+        let creatures = || {
+            Some(super::super::super::Creatures::from_catalog(
+                benilla_formats::CreatureCatalog::from_worn_flags([
+                    (2000, 0x4, Some(0x1)),
+                    (2001, 0x4, Some(0x0)),
+                    (2002, 0x4, None),
+                ]),
+            ))
+        };
+        let (eq, helm, shoulders, ..) = dress_in(2000, 1563, false, creatures());
+        assert_eq!((eq.helm, eq.bodyslots[1]), (900, 700), "flag 0x4 and 0x1");
+        assert!(helm && shoulders);
+        for display in [2001, 2002] {
+            let (eq, helm, shoulders, ..) = dress_in(display, 1563, false, creatures());
+            assert_eq!((eq.helm, eq.bodyslots[1]), (0, 0), "display {display}");
+            assert!(!helm && !shoulders, "display {display}");
+        }
+        // The cancel standing: the gate opens whatever is shown.
+        let (eq, helm, shoulders, ..) = dress_in(49, 1563, true, None);
+        assert_eq!((eq.helm, eq.bodyslots[1]), (900, 700));
+        assert!(helm && shoulders);
+    }
+
+    /// `0x758e50` asks for a missing record at `0x6e08e1`, before the gate at `0x6e091c`: a
+    /// morphed player's uncached items are still asked for, though none will dress it.
+    #[test]
+    fn a_morphed_player_still_asks_for_its_items() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        app.insert_resource(Items::default());
+        app.init_resource::<crate::net::GuidIndex>();
+        app.insert_resource(NetCommands(tx));
+        app.insert_resource(ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        ));
+        let store = shown_in(49, 1563, &[(4, 300)]);
+        let player = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Player,
+                    display_id: Some(49),
+                    scale: 1.0,
+                },
+                store,
+            ))
+            .id();
+        app.add_systems(Update, resolve_equipment);
+        app.update();
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::ItemQuery { entry: 300, .. })));
+        let eq = *app.world().get::<Equipment>(player).unwrap();
+        assert_eq!(eq.bodyslots, [0; 8]);
+        assert!(eq.settled, "the body waits on no answer");
     }
 
     /// `0x758e50`: a worn entry with no record yet dresses off its `Item.dbc` row, and an entry
