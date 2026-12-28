@@ -265,16 +265,18 @@ pub(super) fn load_core_bindings(script: &UiScript) -> Vec<String> {
     }
 }
 
-/// The defaults, set 0, off the player's chain: `WTF\DefaultBindings.wtf`, which the reference
-/// reads line by line; empty when the chain lacks it.
+/// The defaults, set 0: `WTF\DefaultBindings.wtf`, which the reference reads line by line, a loose
+/// copy in the install before the chain's (`0x5643c9`, [`reference_ui::read_loose_first`]); empty
+/// when neither has it.
 pub(crate) fn default_bindings() -> Vec<benilla_ui::script::keybind::KeyBinding> {
-    match reference_ui::read(reference_ui::DEFAULT_BINDINGS) {
+    match reference_ui::read_loose_first(reference_ui::DEFAULT_BINDINGS) {
         Some(bytes) => {
             benilla_ui::script::keybind::parse_bindings_wtf(&String::from_utf8_lossy(&bytes))
         }
         None => {
             warn!(
-                "ui_script: {} is not in the patch chain — every command ships unbound",
+                "ui_script: {} is neither loose nor in the patch chain — every command ships \
+                 unbound",
                 reference_ui::DEFAULT_BINDINGS
             );
             Vec::new()
@@ -658,6 +660,43 @@ mod tests {
     <Bindings><Binding name="NESTEDROW">Probe("nested")</Binding></Bindings>
     <Binding name="ITUNES_PLAYPAUSE" header="ITUNES_REMOTE" platform="mac">Probe("mac")</Binding>
 </Bindings>"#;
+
+    /// A loose `WTF\DefaultBindings.wtf` in the install is the default key set, ahead of the
+    /// chain's (`0x5643c9`, flag 1); without one the chain's answers. The test in 12340: an extra
+    /// `bind CTRL-SHIFT-F12 TOGGLEWORLDMAP` in the loose file reached `GetBindingKey`.
+    #[test]
+    fn a_loose_default_bindings_file_is_the_default_set() {
+        let _chain = fixture::lay(&[(
+            reference_ui::DEFAULT_BINDINGS,
+            Some(b"bind M TOGGLEWORLDMAP\r\n"),
+        )]);
+        assert_eq!(
+            default_bindings(),
+            vec![("M".to_string(), "TOGGLEWORLDMAP".to_string())]
+        );
+        let tmp = std::env::temp_dir().join(format!("benilla-defaults-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("Data")).unwrap();
+        std::fs::create_dir_all(tmp.join("WTF")).unwrap();
+        std::fs::write(
+            tmp.join("WTF/DefaultBindings.wtf"),
+            b"bind M TOGGLEWORLDMAP\r\nbind CTRL-SHIFT-F12 TOGGLEWORLDMAP\r\n",
+        )
+        .unwrap();
+        let _g = crate::loose_files::lay(crate::loose_files::install_roots(
+            &tmp,
+            &tmp.join("Data"),
+            None,
+            false,
+        ));
+        let keys: Vec<String> = default_bindings()
+            .into_iter()
+            .filter(|(_, command)| command == "TOGGLEWORLDMAP")
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(keys, ["M", "CTRL-SHIFT-F12"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// The core's commands are the chain's `Bindings.xml`, loaded after the toc's files (which see
     /// none) as the UI init does: its order, its headers and its bodies are what registers and

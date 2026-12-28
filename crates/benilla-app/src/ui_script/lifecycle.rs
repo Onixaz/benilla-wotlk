@@ -125,8 +125,10 @@ fn install_glue_vm(world: &mut World, screen: super::glue::GlueScreen) -> bool {
 
 /// At every glue resume (`0x4da5f0` -> `0x5f4d90`, `0x5f4d00`), move any loose
 /// `Interface\GlueXML`, `Interface\FrameXML`, and `Interface\AddOns\Blizzard*` (with a matching
-/// `<name>.toc`) folders to `<path>.old`, replacing any existing `.old` folder. Only a drop-in
-/// does this, in the install 12340 owns; a dev or player build leaves its `benilla-config/` alone.
+/// `<name>.toc`) folders to `<path>.old`, replacing any existing `.old` folder
+/// ([`crate::loose_files::blizzard_interface_folders`]). Only a drop-in does this, in the install
+/// 12340 owns; a dev or player build leaves its `benilla-config/` alone, and its loose-file index
+/// leaves those folders out instead.
 fn relocate_loose_blizzard_interface() {
     let Some(install) = crate::local_state::drop_in_install() else {
         return;
@@ -135,30 +137,14 @@ fn relocate_loose_blizzard_interface() {
 }
 
 fn relocate_loose_blizzard_interface_under(interface: &std::path::Path) {
-    for sub in ["GlueXML", "FrameXML"] {
-        let dir = interface.join(sub);
-        if dir.is_dir() {
-            move_dir_to_old(&dir);
-        }
+    let folders = crate::loose_files::blizzard_interface_folders(interface);
+    for dir in &folders {
+        move_dir_to_old(dir);
     }
-    let addons = interface.join("AddOns");
-    let Ok(entries) = std::fs::read_dir(&addons) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !name.to_ascii_lowercase().starts_with("blizzard") {
-            continue;
-        }
-        if path.join(format!("{name}.toc")).is_file() {
-            move_dir_to_old(&path);
-        }
+    // The loose-file index is dropped after a move that found a folder to move (`0x5f4e1f`,
+    // `0x5f4e27`).
+    if !folders.is_empty() {
+        crate::loose_files::drop_index();
     }
 }
 
@@ -2471,6 +2457,30 @@ mod tests {
         assert!(addons.join("Blizzard_NoToc").is_dir());
         assert!(addons.join("ThirdParty/ThirdParty.toc").is_file());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The loose-file index is dropped after a move that moved a folder, and kept after one that
+    /// found none (`0x5f4e1f`, `0x5f4e27`).
+    #[test]
+    fn a_move_that_moved_a_folder_drops_the_loose_file_index() {
+        let tmp = std::env::temp_dir().join(format!("benilla-old-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let iface = tmp.join("Interface");
+        std::fs::create_dir_all(tmp.join("Data")).unwrap();
+        std::fs::create_dir_all(iface.join("AddOns/Mine")).unwrap();
+        let _g = crate::loose_files::lay(crate::loose_files::install_roots(
+            &tmp,
+            &tmp.join("Data"),
+            None,
+            true,
+        ));
+        let _ = crate::loose_files::read("x");
+        super::relocate_loose_blizzard_interface_under(&iface);
+        assert!(crate::loose_files::is_built(), "nothing moved");
+        std::fs::create_dir_all(iface.join("FrameXML")).unwrap();
+        super::relocate_loose_blizzard_interface_under(&iface);
+        assert!(!crate::loose_files::is_built(), "FrameXML moved");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

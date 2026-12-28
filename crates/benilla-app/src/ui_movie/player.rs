@@ -1,10 +1,10 @@
 //! Pre-rendered movies: the player behind the MovieFrame verbs
 //! ([`benilla_ui::script::MovieHost`]).
 //!
-//! `StartMovie` opens `<file>.avi` loose under `Data\<locale>\` or `Data\` (the reference's
-//! loose-file hash, no MPQ holds them) and `<file>.sbt` through the archives. The video decodes on
-//! a worker thread ([`benilla_cinematics::Decoder`]) a few frames ahead; the MP3 stream plays
-//! through the mixer. Each frame, [`drive_movie`] runs the reference's timing (`0x95ebf0`): the
+//! `StartMovie` opens `<file>.avi` from the install's loose files, then the archives
+//! ([`crate::loose_files`]; no stock archive holds one), and `<file>.sbt` through the archives.
+//! The video decodes on a worker thread ([`benilla_cinematics::Decoder`]) a few frames ahead; the
+//! MP3 stream plays through the mixer. Each frame, [`drive_movie`] runs the reference's timing (`0x95ebf0`): the
 //! frame due is the sound's position times the frame rate, never earlier than the frame shown, and
 //! the movie finishes past its last frame, when its sound ends, or when a frame fails to decode.
 //! The VM then runs its caption pass or its stop ([`benilla_ui::script::MovieTick`]).
@@ -17,7 +17,6 @@
 //! (`0x95e62c`), so the master slider does not reach it; here it plays on the main track, behind
 //! the master gain, which every sound in the mixer passes.
 
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -165,75 +164,37 @@ pub(crate) fn emit_quads(
     ]
 }
 
-/// `path` under `root`, each component matched without regard to case as the Windows reference's
-/// file system does; `None` for a dot-component or a missing file.
-fn find_loose(root: &Path, path: &str) -> Option<PathBuf> {
-    let mut at = root.to_path_buf();
-    for comp in path.split(['\\', '/']).filter(|c| !c.is_empty()) {
-        if comp.starts_with('.') {
-            return None;
-        }
-        let direct = at.join(comp);
-        at = if direct.exists() {
-            direct
-        } else {
-            std::fs::read_dir(&at)
-                .ok()?
-                .flatten()
-                .find(|e| {
-                    e.file_name()
-                        .to_str()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(comp))
-                })?
-                .path()
-        };
-    }
-    at.is_file().then_some(at)
+/// `<file>.avi`'s bytes, opened as `0x95dcc4` opens it (flag 1): the install's loose files
+/// ([`crate::loose_files`]), then the archives, unless the loose files fail the open.
+fn movie_bytes(chain: Option<&Mutex<Chain>>, name: &str) -> Option<Vec<u8>> {
+    crate::loose_files::read_or_archives(name, || chain?.lock_recover().read(name).ok())
 }
 
 /// The VM's [`MovieHost`]: opens a movie on the calling thread, as `0x95eb30` does, and leaves
 /// the rest to [`drive_movie`].
 struct Host {
     shared: MovieShared,
-    data: Option<PathBuf>,
     chain: Option<Arc<Mutex<Chain>>>,
 }
 
 impl MovieHost for Host {
     fn open(&self, frame: FrameHandle, file: &str, volume: f32) -> Option<Vec<MovieCaption>> {
-        let data = self.data.as_deref()?;
         let name = format!("{file}.avi");
-        let locale = self
-            .chain
-            .as_ref()
-            .map(|c| c.lock_recover().locale().folder.clone());
-        let path = locale
-            .and_then(|l| find_loose(&data.join(l), &name))
-            .or_else(|| find_loose(data, &name));
-        let Some(path) = path else {
+        let Some(bytes) = movie_bytes(self.chain.as_deref(), &name) else {
             info!("movie: {name} not found");
             return None;
-        };
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) => {
-                warn!("movie: {} — {e}", path.display());
-                return None;
-            }
         };
         let avi = match Avi::parse(&bytes) {
             Ok(a) => a,
             Err(e) => {
-                warn!("movie: {} — {e}", path.display());
+                warn!("movie: {name} — {e}");
                 return None;
             }
         };
         let Some(layout) = layout(avi.video.width, avi.video.height) else {
             warn!(
-                "movie: {} is {}×{}, a size with no layout",
-                path.display(),
-                avi.video.width,
-                avi.video.height
+                "movie: {name} is {}×{}, a size with no layout",
+                avi.video.width, avi.video.height
             );
             return None;
         };
@@ -286,7 +247,6 @@ pub(crate) fn seat_movie_host(world: &World, script: &mut UiScript) {
     };
     script.set_movie_host(Box::new(Host {
         shared: shared.clone(),
-        data: benilla_formats::wow_data(),
         chain: world.get_resource::<WorldAssets>().map(|a| a.chain.clone()),
     }));
 }
@@ -754,23 +714,42 @@ mod tests {
         assert!(layout(640, 480).is_none());
     }
 
+    /// A movie is the install's loose file when there is one, in the index's order: the install
+    /// folder, `Data\`, then `Data\<locale>\` (`0x95dcc4` -> `0x424780`), whatever the case.
     #[test]
-    fn finds_loose_files_without_regard_to_case() {
+    fn a_movie_is_read_from_the_loose_index() {
+        use std::path::Path;
         let dir = std::env::temp_dir().join(format!("benilla-movie-{}", std::process::id()));
-        let sub = dir.join("enUS").join("Interface").join("Cinematics");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("WOW_Intro_800.avi"), b"x").unwrap();
-        // A case-insensitive file system may hand back the asked spelling: the file is what counts.
-        let found = find_loose(&dir.join("enUS"), r"INTERFACE\CINEMATICS\WOW_INTRO_800.avi");
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("Data");
+        let cinematics = |root: &Path| {
+            let sub = root.join("Interface").join("Cinematics");
+            std::fs::create_dir_all(&sub).unwrap();
+            sub
+        };
+        std::fs::write(
+            cinematics(&data.join("enUS")).join("WOW_Intro_800.avi"),
+            b"locale",
+        )
+        .unwrap();
+        std::fs::write(cinematics(&data.join("enUS")).join("Both.avi"), b"locale").unwrap();
+        std::fs::write(cinematics(&data).join("Both.avi"), b"data").unwrap();
+        let _g = crate::loose_files::lay(crate::loose_files::install_roots(
+            &dir,
+            &data,
+            Some("enUS"),
+            false,
+        ));
         assert_eq!(
-            found.map(|p| std::fs::read(p).unwrap()),
-            Some(b"x".to_vec())
+            movie_bytes(None, r"INTERFACE\CINEMATICS\WOW_INTRO_800.avi").as_deref(),
+            Some(&b"locale"[..])
         );
         assert_eq!(
-            find_loose(&dir.join("enUS"), r"Interface\Cinematics\Nope.avi"),
-            None
+            movie_bytes(None, r"Interface\Cinematics\Both.avi").as_deref(),
+            Some(&b"data"[..])
         );
-        assert_eq!(find_loose(&dir, r"enUS\..\enUS\x.avi"), None);
+        assert_eq!(movie_bytes(None, r"Interface\Cinematics\Nope.avi"), None);
+        assert_eq!(movie_bytes(None, r"enUS\..\enUS\x.avi"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
