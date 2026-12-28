@@ -613,7 +613,9 @@ fn start(out: &mut SoundOutput, player: &mut Player, id: u32) -> Result<bool> {
         _ => return Ok(false),
     };
     let fade = ChannelFade::from_silence(secs, secs);
-    let (kit, heard) = (s.kit, s.heard_from(listener));
+    // A one-shot under the loading screen waits for the drop, from wherever it is.
+    let heard = player.config.world_hold || s.heard_from(listener);
+    let kit = s.kit;
     if looped && player.kits.single(kit) && copy_blocks(out, kit, Some(id)) {
         return Ok(false); // refused at any distance, and asked again with a new fade (`0x4cab55`)
     }
@@ -656,6 +658,7 @@ fn open(out: &mut SoundOutput, player: &mut Player, id: u32, fade: ChannelFade) 
         once: !looped,
         fade: Some(fade),
         take: Some(Take { id, number: s.take }),
+        waits: true,
         ..default()
     };
     let (kit, category) = (s.kit, category(&s.row));

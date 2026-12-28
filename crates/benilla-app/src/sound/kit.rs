@@ -166,6 +166,8 @@ pub(crate) struct ActiveChannel {
     attached: Option<Entity>,
     /// The kit effect whose one sound handle this channel holds, its model root.
     handle_of: Option<Entity>,
+    /// Paused from its play until the loading screen drops ([`PlayExtras`]'s `waits`).
+    waits: bool,
     handle: mixer::StaticSoundHandle,
     /// The spatial track keeping the 3D voice alive; `None` = 2D (main track).
     track: Option<mixer::SpatialTrackHandle>,
@@ -655,6 +657,8 @@ pub(super) struct PlayExtras {
     pub(super) follow: Follow,
     /// The kit effect whose sound handle the play takes, stopping its last sound (`0x4c6c96`).
     pub(super) handle_of: Option<Entity>,
+    /// A play of an effect 12340 makes once its world has loaded (`0x4c6a78`-`0x4c6ac4` ask nothing of the load): under the hold it waits for the screen's drop.
+    pub(super) waits: bool,
 }
 
 /// What a positioned sound follows; a flat one follows nothing (`0x4c5c93`).
@@ -796,10 +800,11 @@ pub(super) fn play_kit_ext(
         take,
         follow,
         handle_of,
+        waits,
     } = extras;
-    // No sound starts under the loading screen ([`SoundConfig::world_hold`]): the reference's
-    // world load blocks, so the events these would voice pass unheard.
-    if config.world_hold {
+    // Nothing sounds under the loading screen ([`SoundConfig::world_hold`]).
+    let held_back = config.world_hold;
+    if held_back && !waits {
         return Ok(false);
     }
     let (pos, scale) = placement(own, config.listener_at_character, pos);
@@ -888,7 +893,7 @@ pub(super) fn play_kit_ext(
 
     // Selection-time audibility: a positional kit beyond its cutoff never allocates. An advanced
     // sound has settled that itself.
-    if take.is_none() && pos.is_some_and(|p| !within(listener, p, cutoff)) {
+    if !held_back && take.is_none() && pos.is_some_and(|p| !within(listener, p, cutoff)) {
         return Ok(false);
     }
 
@@ -903,7 +908,8 @@ pub(super) fn play_kit_ext(
     let mix = take.and_then(|t| out.advanced.mix(t, &Mix::default()));
     let duck = bus.duck(&out.advanced, category, take);
     let mix = mix.unwrap_or_default();
-    let atten = pos.map_or(1.0, |p| {
+    // Where the listener will stand is known once the screen drops, so a waiting sound ranks as near.
+    let atten = pos.filter(|_| !held_back).map_or(1.0, |p| {
         let d = math::dist_sq(listener, p);
         let atten = math::fmod_rolloff(d, min_dist) * near_field(d, cutoff);
         mix.attenuated(atten, listener, p)
@@ -912,7 +918,7 @@ pub(super) fn play_kit_ext(
     // An advanced sound that only ducks takes no voice.
     let voiceless = take.is_some() && amp == 0.0;
     // A loop asks again each frame until it has a voice: no variation is spent on a refusal.
-    if looping && !voiceless && loop_refused(out, id, amp) {
+    if looping && !held_back && !voiceless && loop_refused(out, id, amp) {
         return Ok(false);
     }
 
@@ -938,7 +944,11 @@ pub(super) fn play_kit_ext(
     let mut data = kits.sfx(assets, &path)?;
 
     // A faded channel opens at its fade's level, but competes for a voice at its full one.
-    let opening = amp * fade.map_or(1.0, |f| f.level());
+    let opening = if held_back {
+        0.0
+    } else {
+        amp * fade.map_or(1.0, |f| f.level())
+    };
     // Per-shot pitch variation, flag 0x400.
     let mut rate = 1.0;
     if flags & sound_kit_flags::VARY_PITCH != 0 {
@@ -973,7 +983,7 @@ pub(super) fn play_kit_ext(
     let Some(mixer) = out.mixer.as_mut() else {
         return Ok(false);
     };
-    let (track, handle, hrtf, chain_track) = match (pos, chain) {
+    let (track, mut handle, hrtf, chain_track) = match (pos, chain) {
         (Some(p), chain) => {
             // `EAXDef 0` has no `SoundSamplePreferences` row and the reference gives it no reverb,
             // so NPC voice lines (every `SoundType 17` row) stay dry.
@@ -989,6 +999,9 @@ pub(super) fn play_kit_ext(
         }
         (None, None) => (None, mixer.play_2d(data)?, None, None),
     };
+    if held_back {
+        handle.pause(mixer::snap());
+    }
     // Every play, named with its wet or dry class, at `RUST_LOG=benilla_app::sound=debug`.
     let name = kits.catalog.get(id).map_or("?", |k| k.name.as_str());
     let cat = match category {
@@ -1011,6 +1024,7 @@ pub(super) fn play_kit_ext(
         source,
         attached: follow.attach(pos, source, looping, effect),
         handle_of,
+        waits: held_back,
         held,
         blocks: take.is_none_or(|t| out.advanced.blocks(t)),
         take,
@@ -1115,8 +1129,7 @@ pub(super) fn drop_handles(out: &mut SoundOutput, ends: impl Fn(&Tag) -> bool) {
     }
 }
 
-/// Take the one-shots `ends` picks off their owner's hands: one that does not loop rings out where it
-/// stands, as nothing ends it at the owner's disable (`0x6f61d0` leaves loop effects alone).
+/// Take the one-shots `ends` picks off their owner's hands: its disable ends the loops alone (`0x6f6394`, `0x6f63b0`).
 pub(super) fn ring_out_one_shots(out: &mut SoundOutput, ends: impl Fn(&Tag) -> bool) {
     let ringing = |c: &&mut ActiveChannel| !c.looping && ends(&c.tag());
     for c in out.channels.iter_mut().filter(ringing) {
@@ -1478,6 +1491,7 @@ pub(crate) fn play_file(
         source: None,
         attached: None,
         handle_of: None,
+        waits: false,
         held: false,
         blocks: true,
         take: None,
@@ -1527,6 +1541,7 @@ pub(super) fn silent_loop(
         source: Some(source),
         attached: None,
         handle_of: None,
+        waits: false,
         held: true,
         blocks: true,
         take: None,
@@ -1757,6 +1772,13 @@ pub(super) fn pump_channels(
         if ch.looping && ch.handle_of.is_some_and(|root| !transforms.contains(root)) {
             ch.handle.stop(mixer::fade(SPELL_LOOP_FADE_MS));
             return false;
+        }
+        if ch.waits {
+            if config.world_hold {
+                return !ch.fade.is_some_and(|f| f.out); // its effect ended unheard
+            }
+            ch.waits = false;
+            ch.handle.resume(mixer::snap());
         }
         if ch.fade.as_mut().is_some_and(|f| !f.step(dt)) {
             ch.handle.stop(mixer::declick());

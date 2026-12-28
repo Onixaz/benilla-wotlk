@@ -51,6 +51,7 @@ fn route_missile_sounds(
                         // the pump follows the tagged loop in flight
                         source: Some(entity),
                         force_loop: true,
+                        waits: true,
                         ..default()
                     },
                 ) {

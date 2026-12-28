@@ -122,9 +122,9 @@ pub(crate) struct SoundConfig {
     /// `Sound_EnableReverb` (default "0", `0x4d125b`): gates both the zone preset and the
     /// per-channel wet send. Read by [`reverb::zone_reverb`].
     pub reverb: bool,
-    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound starts,
-    /// since the reference blocks on its world load; sounds already playing, the zone's music and
-    /// ambience included, play on as the reference's do (`0x40ab70` stops none).
+    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound is heard,
+    /// since the reference blocks on its world load, and an effect's waits for the drop; sounds
+    /// already playing, the zone's music and ambience included, play on (`0x40ab70` stops none).
     pub world_hold: bool,
     /// Not a CVar: the cinematic-in-progress flag `0xbd07fc` ([`feed_music_suppression`]), set at
     /// the start (`0x528bd6`) and cleared at the end after its world wait (`0x51d8d7`). No zone

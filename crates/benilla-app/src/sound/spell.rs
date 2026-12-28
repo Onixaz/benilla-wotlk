@@ -299,6 +299,7 @@ fn route_kit_events(
                         force_loop,
                         own,
                         spell_loop,
+                        waits: true,
                         ..held_play(hold)
                     },
                 ) {
@@ -337,6 +338,7 @@ fn route_kit_events(
                         point_play(once, model, advanced)
                     }
                 };
+                extras.waits = true;
                 if let Some((_, _, kit_id, LoopHold::Targeting(_))) = hold {
                     extras.force_loop = forced_loop(kits, visuals, kit_sound, kit_id, true);
                 }
@@ -696,9 +698,14 @@ mod tests {
 
     /// The same with the kit's `flags`.
     fn advanced_rig_of(usage: i32, flags: u32) -> crate::sound::test_rig::Rig {
+        router_rig(1, usage, flags)
+    }
+
+    /// The router over kit `HUM` on the advanced row `advanced_id`, 0 for a plain kit.
+    fn router_rig(advanced_id: u32, usage: i32, flags: u32) -> crate::sound::test_rig::Rig {
         use crate::sound::test_rig::{kit, Rig};
         let hum = benilla_formats::SoundKit {
-            advanced_id: 1,
+            advanced_id,
             flags,
             ..kit(HUM, 50.0)
         };
@@ -728,6 +735,81 @@ mod tests {
             .expect("the router");
         rig.frames((secs / 0.1).round() as usize, 0.1);
         (rig.out().advanced.sounds().len(), rig.out().channels.len())
+    }
+
+    /// Under the loading screen an effect's sound waits, unheard, for the drop, as 12340 takes the
+    /// effect's packet once its world has loaded: a loop then sounds once while its effect lives, one
+    /// made again in the place of the last, and a one-shot plays through.
+    #[test]
+    fn an_effects_sound_asked_for_under_the_loading_screen_starts_as_it_drops() {
+        use benilla_formats::sound_kit_flags::LOOPING;
+        for (advanced, usage, flags) in [
+            (0, advanced::USAGE_LOOP, LOOPING),
+            (1, advanced::USAGE_LOOP, 0),
+            (0, advanced::USAGE_ONCE, 0),
+            (1, advanced::USAGE_ONCE, 0),
+        ] {
+            let what = format!("advanced {advanced}, usage {usage}");
+            let looped = usage == advanced::USAGE_LOOP;
+            let rig_at = |at: Vec3| {
+                let mut rig = router_rig(advanced, usage, flags);
+                // The listener is far off until the screen drops.
+                rig.listen_at(Vec3::new(900.0, 0.0, 0.0));
+                rig.world.resource_mut::<SoundConfig>().world_hold = true;
+                let unit = rig.world.spawn(Transform::from_translation(at)).id();
+                (rig, unit)
+            };
+            let drop_screen = |rig: &mut crate::sound::test_rig::Rig| {
+                rig.listen_at(Vec3::ZERO);
+                rig.world.resource_mut::<SoundConfig>().world_hold = false;
+            };
+            let heard = |rig: &mut crate::sound::test_rig::Rig| {
+                let sounding = |c: &&super::super::kit::ActiveChannel| c.mixed().2 > 0.0;
+                rig.out().channels.iter().filter(sounding).count()
+            };
+            let play = |unit| SpellKitSound::Play {
+                entity: unit,
+                kit_sound: HUM,
+                spell_id: 1,
+                kit_id: 5,
+                hold: looped.then_some(LoopHold::State),
+            };
+            let end = |unit| SpellKitSound::EndSpell {
+                entity: unit,
+                spell_id: 1,
+            };
+            let near = Vec3::new(5.0, 0.0, 0.0);
+
+            let (mut rig, unit) = rig_at(near);
+            route(&mut rig, [play(unit)], 3.0);
+            assert_eq!(heard(&mut rig), 0, "{what}: under the screen");
+            drop_screen(&mut rig);
+            route(&mut rig, [], 0.5);
+            assert_eq!(heard(&mut rig), 1, "{what}: it dropped");
+            route(&mut rig, [], 3.0);
+            assert_eq!(heard(&mut rig), usize::from(looped), "{what}: 3 s on");
+            if !looped {
+                continue;
+            }
+            route(&mut rig, [end(unit)], 3.0);
+            assert_eq!(rig.out().channels.len(), 0, "{what}: its effect ended");
+
+            let (mut rig, unit) = rig_at(near);
+            route(&mut rig, [play(unit)], 0.5);
+            route(&mut rig, [end(unit)], 0.5);
+            assert_eq!(rig.out().channels.len(), 0, "{what}: ended under it");
+            drop_screen(&mut rig);
+            assert_eq!(route(&mut rig, [], 1.0), (0, 0), "{what}: ended under it");
+
+            let (mut rig, unit) = rig_at(near);
+            route(&mut rig, [play(unit)], 0.5);
+            route(&mut rig, [end(unit), play(unit)], 0.5);
+            drop_screen(&mut rig);
+            route(&mut rig, [], 1.0);
+            assert_eq!(rig.out().channels.len(), 1, "{what}: made again under it");
+            route(&mut rig, [end(unit), play(unit)], 1.0);
+            assert_eq!(rig.out().channels.len(), 1, "{what}: made again after it");
+        }
     }
 
     /// A state kit's advanced sound loops by its row alone and follows its unit (`0x4c6e4e`).
