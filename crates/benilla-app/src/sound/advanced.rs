@@ -80,7 +80,7 @@ pub(super) struct AdvancedSound {
     /// The volume of the hour (`+0x54`).
     volume: f32,
     /// Its ducking has reached down (`+0x80`).
-    in_range: bool,
+    ducking_down: bool,
     /// How far the sound is 3D: 0 all 2D, 1 all 3D (`0x8787b0`).
     pan: f32,
     /// The current take's number, 0 before the first.
@@ -188,7 +188,7 @@ impl AdvancedSound {
     fn ducks_at(&self, listener: Vec3) -> bool {
         let [inner, outer] = self.row.influence;
         let d = listener.distance(self.pos);
-        !self.placed() || d < inner || (d < outer && self.in_range)
+        !self.placed() || d < inner || (d < outer && self.ducking_down)
     }
 
     fn cone(&self) -> Cone {
@@ -240,7 +240,7 @@ pub(super) fn category(row: &SoundAdvancedRow) -> SoundCategory {
 }
 
 /// One sound's ducking of the three volumes (`0x4ca1e0`).
-struct Suppressor {
+struct Ducking {
     /// `None` once the sound is gone or the listener has left it: the levels then come back.
     sound: Option<u32>,
     levels: [f32; 3],
@@ -252,7 +252,7 @@ struct Suppressor {
 pub(crate) struct AdvancedSounds {
     /// In the order they came, which is their ids' (`0xac390c`).
     sounds: Vec<AdvancedSound>,
-    suppressors: Vec<Suppressor>,
+    duckings: Vec<Ducking>,
     last_id: u32,
     /// The clock of the last update (`0xb4ad38`).
     now: i32,
@@ -324,15 +324,13 @@ impl AdvancedSounds {
     /// Drop the sounds `ends` picks (`0x4cb1d0`) and return how many; their ducking comes back (`0x4ca080`).
     pub(super) fn remove(&mut self, mut ends: impl FnMut(&AdvancedSound) -> bool) -> usize {
         let Self {
-            sounds,
-            suppressors,
-            ..
+            sounds, duckings, ..
         } = self;
         let before = sounds.len();
         sounds.retain(|s| {
             let end = ends(s);
             if end {
-                let own = suppressors.iter_mut().filter(|p| p.sound == Some(s.id));
+                let own = duckings.iter_mut().filter(|p| p.sound == Some(s.id));
                 own.for_each(|p| p.sound = None);
             }
             !end
@@ -348,16 +346,16 @@ impl AdvancedSounds {
     /// Drop every sound and all ducking, as the world's teardown does (`0x4cb3b0`).
     pub(super) fn clear(&mut self) {
         self.sounds.clear();
-        self.suppressors.clear();
+        self.duckings.clear();
     }
 
     /// Drop the ducking alone, the sound restart's part (`0x4ca4e0`).
     pub(super) fn clear_ducking(&mut self) {
-        self.suppressors.clear();
+        self.duckings.clear();
     }
 
     pub(super) fn idle(&self) -> bool {
-        self.sounds.is_empty() && self.suppressors.is_empty()
+        self.sounds.is_empty() && self.duckings.is_empty()
     }
 
     /// What the others leave of `category`'s volume for the sound `own`, forgetting those listed ahead of it (`0x4c9fe0`, `0x4ca014`).
@@ -367,7 +365,7 @@ impl AdvancedSounds {
             SoundCategory::Music => 1,
             SoundCategory::Ambience => 2,
         };
-        self.suppressors.iter().fold(1.0, |volume, s| {
+        self.duckings.iter().fold(1.0, |volume, s| {
             if s.sound.is_some() && s.sound == own {
                 1.0
             } else {
@@ -455,7 +453,7 @@ impl AdvancedSounds {
             kit: request.kit,
             files: request.files,
             usage,
-            offset: random_between(-row.random_offset, row.random_offset, kits.roll()),
+            offset: roll_in(-row.random_offset, row.random_offset, kits.roll()),
             tag: request.tag,
             follows: request.follows,
             pos: request.pos.unwrap_or(Vec3::ZERO),
@@ -467,9 +465,9 @@ impl AdvancedSounds {
             },
             stopped: false,
             let_go: false,
-            next: random_between(row.interval[0], row.interval[1], kits.roll()),
+            next: roll_in(row.interval[0], row.interval[1], kits.roll()),
             volume: 1.0,
-            in_range: false,
+            ducking_down: false,
             pan: 1.0,
             take: 0,
             voiced: false,
@@ -481,13 +479,13 @@ impl AdvancedSounds {
     }
 
     /// Start ducking for the sound `id` where its row ducks and it does not already (`0x4ca1e0`).
-    fn suppress(&mut self, id: u32) {
+    fn start_ducking(&mut self, id: u32) {
         let Some(s) = self.sound(id).filter(|s| s.ducks()) else {
             return;
         };
         let unduck_ms = s.row.duck_ms[1];
-        if self.suppressors.iter().all(|p| p.sound != Some(id)) {
-            self.suppressors.push(Suppressor {
+        if self.duckings.iter().all(|p| p.sound != Some(id)) {
+            self.duckings.push(Ducking {
                 sound: Some(id),
                 levels: [1.0; 3],
                 unduck_ms,
@@ -497,16 +495,16 @@ impl AdvancedSounds {
 
     /// Step the ducking by `elapsed` ms: down while the listener is near the sound, back up after, then off the list (`0x4ca4f0`).
     fn step_ducking(&mut self, elapsed: i32, listener: Vec3) {
-        for at in 0..self.suppressors.len() {
+        for at in 0..self.duckings.len() {
             for i in 0..3 {
-                let own = self.suppressors[at].sound;
+                let own = self.duckings[at].sound;
                 let near = own.and_then(|id| {
                     let s = self.sound_mut(id)?;
-                    s.in_range = s.ducks_at(listener);
-                    s.in_range.then(|| (s.row.duck[i], s.row.duck_ms[0]))
+                    s.ducking_down = s.ducks_at(listener);
+                    s.ducking_down.then(|| (s.row.duck[i], s.row.duck_ms[0]))
                 });
                 if let Some((duck, down_ms)) = near {
-                    let level = &mut self.suppressors[at].levels[i];
+                    let level = &mut self.duckings[at].levels[i];
                     *level = if down_ms > 0 {
                         (*level - elapsed as f32 / down_ms as f32).max(duck)
                     } else {
@@ -516,11 +514,11 @@ impl AdvancedSounds {
                 }
                 if own.is_some() {
                     // Every ducking of a sound he left lets go of it, and comes back from the next volume on (`0x4ca5ce`).
-                    let left = self.suppressors.iter_mut().filter(|p| p.sound == own);
+                    let left = self.duckings.iter_mut().filter(|p| p.sound == own);
                     left.for_each(|p| p.sound = None);
                     continue;
                 }
-                let p = &mut self.suppressors[at];
+                let p = &mut self.duckings[at];
                 p.levels[i] = if p.unduck_ms > 0 {
                     (p.levels[i] + elapsed as f32 / p.unduck_ms as f32).min(1.0)
                 } else {
@@ -528,7 +526,7 @@ impl AdvancedSounds {
                 };
             }
         }
-        self.suppressors
+        self.duckings
             .retain(|p| p.sound.is_some() || p.levels != [1.0; 3]);
     }
 
@@ -546,7 +544,7 @@ impl AdvancedSounds {
 }
 
 /// A draw from `low` to `high`, or `high` where they are no range (`0x4c9d90`).
-fn random_between(low: i32, high: i32, roll: u32) -> i32 {
+fn roll_in(low: i32, high: i32, roll: u32) -> i32 {
     if high <= low {
         return high;
     }
@@ -578,7 +576,7 @@ pub(super) fn play(
     }
     let opened = start(out, player, id);
     if matches!(opened, Ok(true)) {
-        out.advanced.suppress(id); // `0x4cb8a5`
+        out.advanced.start_ducking(id); // `0x4cb8a5`
     } else {
         out.advanced.remove(|s| s.id == id);
     }
@@ -759,7 +757,7 @@ fn step(
             s.next = s.next.saturating_sub(elapsed);
             if s.next < 0 {
                 start(out, player, id)?; // `0x4cab73`
-                let next = random_between(interval[0], interval[1], player.kits.roll());
+                let next = roll_in(interval[0], interval[1], player.kits.roll());
                 if let Some(s) = out.advanced.sound_mut(id) {
                     s.next = next;
                 }
@@ -780,7 +778,7 @@ fn step(
         if s.next < 0 {
             stop_take(out, id, Stop::ForNext); // `0x4ca926`
             start(out, player, id)?;
-            let next = random_between(interval[0], interval[1], player.kits.roll());
+            let next = roll_in(interval[0], interval[1], player.kits.roll());
             if let Some(s) = out.advanced.sound_mut(id) {
                 s.next = next;
             }
@@ -798,7 +796,7 @@ fn step(
         s.volume = s.volume_at(now); // `0x4caa43`
     }
     if ducks {
-        out.advanced.suppress(id);
+        out.advanced.start_ducking(id);
     }
     Ok(true)
 }

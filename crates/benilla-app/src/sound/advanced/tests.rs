@@ -447,7 +447,7 @@ fn a_ducking_sound_lowers_the_others_and_lets_them_back() {
     rig.frame(1.0);
     assert!(near(duck(&mut rig, SoundCategory::Sfx), 0.7));
     rig.frame(1.0);
-    assert!(rig.out().advanced.suppressors.is_empty());
+    assert!(rig.out().advanced.duckings.is_empty());
 }
 
 /// A one-shot ducks from its first moment to its last (`0x4cb8a5`), and the removal brings the levels back.
@@ -517,9 +517,9 @@ fn a_restart_keeps_the_loops_and_a_teardown_drops_them() {
     });
     rig.play(HUM, at(5.0), PlayExtras::default());
     rig.frames(3, 0.1);
-    assert_eq!(rig.out().advanced.suppressors.len(), 1);
+    assert_eq!(rig.out().advanced.duckings.len(), 1);
     stop_all(rig.out());
-    assert!(rig.out().advanced.suppressors.is_empty());
+    assert!(rig.out().advanced.duckings.is_empty());
     rig.frame(0.1);
     assert_eq!(levels(&mut rig).len(), 1);
     crate::sound::kit::clear_advanced(rig.out());
