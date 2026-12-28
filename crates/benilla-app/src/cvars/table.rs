@@ -921,10 +921,9 @@ pub(crate) const REGISTERED: &[Registered] = &[
     //
     // `cameraYawMoveSpeed` is the MOUSE_LOOK_SPEED slider (`UIOptionsFrame.lua:89`); a nil there
     // raises in `slider:SetValue` and stops `UIOptionsFrame_Load`. The stock Save writes
-    // `cameraPitchMoveSpeed` as half of it (`:355-356`). The reference integrates OS-accelerated
-    // pixels where we take raw device deltas, so the unit factor lives in
-    // `camera::LOOK_YAW_PER_SPEED` and these defaults stay the reference's. The validator rejects
-    // values outside [0.1, 360] rather than clamping, and `player::camera::on_cvar` does the same.
+    // `cameraPitchMoveSpeed` as half of it (`:355-356`). Each scales the turn per pointer
+    // pixel (`camera::LOOK_YAW_PER_SPEED`). The validator rejects values outside
+    // [0.1, 360] rather than clamping, and `player::camera::on_cvar` does the same.
     same("cameraYawMoveSpeed", "180").per_account(),
     same("cameraPitchMoveSpeed", "90").per_account(),
     // MOUSE_SENSITIVITY (`UIOptionsFrame.lua:87`): FrameXML's spelling of the binary's

@@ -32,7 +32,12 @@ fn look_frame(
     let mut cam = cam.into_inner();
     let any = binds.control_word() != 0 || rig.world_mouse.scripted();
     if any && rig.look.is_some() && look_holds_cursor(&rig, focused) {
-        charge_click_tests(&mut tests, motion.delta, LookConfig::default());
+        charge_click_tests(
+            &mut tests,
+            motion.delta,
+            LookConfig::default(),
+            window.size(),
+        );
     }
     // The mouse bits as the bindings leave them, as the handler reads them (`0x5fba69`).
     let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
