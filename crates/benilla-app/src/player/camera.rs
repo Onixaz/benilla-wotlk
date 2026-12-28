@@ -20,26 +20,23 @@ use benilla_world::model_fade::{
 };
 use benilla_world::view::NEAR_CLIP;
 
-/// The reference's up-edge click predicate: a click is a release within 200 ms, or within 800 ms
-/// under 2.25° of yaw and 2.0° of pitch travel (ms from `GetTickCount`). The travel gates only the
-/// click; the orbit engages on the down edge. Travel sums absolute motion per axis (`fabs; fadd;
-/// fstp`). The literals are 8.0 event-units against `Σ|0.8·Δx|`, `Σ|0.6·Δy|` of mouse deltas of
-/// untraced device scale; we hold the angles they mean at the default speeds (`180·10/800`,
-/// `90·13.333/600`). The windows are the drag test's (`0x5f9609`, `0x5f963e`).
+/// The drag test's windows (`0x5f9609`, `0x5f963e`): a click is a release within 200 ms, or within
+/// 800 ms with less than [`CLICK_TRAVEL`] on each axis. The travel gates only the click; the orbit
+/// engages on the down edge.
 const CLICK_HOLD_CEILING: u32 = 800;
 const CLICK_FREE_WINDOW: u32 = 200;
-const CLICK_YAW_TRAVEL: f32 = 2.25 * std::f32::consts::PI / 180.0;
-const CLICK_PITCH_TRAVEL: f32 = 2.0 * std::f32::consts::PI / 180.0;
+/// The drag test's travel limit per axis (`0xa1de4c`, read at `0x5f961c`), in the scaled pointer
+/// pixels that [`charge_click_tests`] sums.
+const CLICK_TRAVEL: f32 = 8.0;
 
 /// An undecided primary press: the reference's world-input state, press time at `+0x14`,
-/// accumulators zeroed; ours are radians of camera rotation.
+/// accumulators (`+0x8`, `+0xc`) zeroed.
 #[derive(Clone, Copy)]
 pub(super) struct PressGesture {
     /// The press's input event time in ms (`0xb499a4`, read at `0x5fc62a`, `0x5fc6da`).
     at: u32,
-    /// Accumulated |Δyaw| and |Δpitch| this press has asked the camera for, radians.
-    yaw_travel: f32,
-    pitch_travel: f32,
+    /// Summed |Δx| and |Δy| since the press, in the drag test's units ([`CLICK_TRAVEL`]).
+    travel: Vec2,
     /// The UI claimed the press for a payload drop: the click settles as a [`WorldDropClick`].
     drop: bool,
 }
@@ -48,8 +45,7 @@ impl PressGesture {
     pub(super) fn new(now: u32) -> Self {
         Self {
             at: now,
-            yaw_travel: 0.0,
-            pitch_travel: 0.0,
+            travel: Vec2::ZERO,
             drop: false,
         }
     }
@@ -62,7 +58,7 @@ impl PressGesture {
         let past = |window: u32| elapsed.wrapping_sub(window as i32) >= 0;
         !past(CLICK_HOLD_CEILING)
             && (!past(CLICK_FREE_WINDOW)
-                || (self.yaw_travel < CLICK_YAW_TRAVEL && self.pitch_travel < CLICK_PITCH_TRAVEL))
+                || (self.travel.x < CLICK_TRAVEL && self.travel.y < CLICK_TRAVEL))
     }
 }
 
@@ -74,8 +70,6 @@ pub(crate) struct WorldClickTests {
     pub(super) right: Option<PressGesture>,
 }
 
-/// Radians of camera rotation per raw mouse unit at the default move speeds and `mousespeed` 1.0.
-const LOOK_SENSITIVITY: f32 = 0.003;
 /// `mousespeed`'s slider, MOUSE_SENSITIVITY (0.5 to 1.5 by 0.05, `UIOptionsFrame.lua:87`).
 pub(crate) const MOUSE_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 
@@ -129,14 +123,15 @@ pub(crate) fn on_cvar(
     }
 }
 
-/// The mouse-look rate law. The reference's is `Δyaw° = cameraYawMoveSpeed × Δx / 800` and
-/// `Δpitch° = cameraPitchMoveSpeed × Δy / 600` in screen pixels after Windows acceleration
-/// (`WM_MOUSEMOVE`, its `mousespeed` sets the OS pointer speed); ours are raw device units.
-/// Deviation: the shape is kept, its scale anchored to [`LOOK_SENSITIVITY`] on both axes at the
-/// default speeds, because the unit factor is a per-machine OS setting and this keeps the shipped
-/// feel: both axes turn alike, where the reference's yaw turns 1.5× faster than its pitch.
-const LOOK_YAW_PER_SPEED: f32 = LOOK_SENSITIVITY / 180.0;
-const LOOK_PITCH_PER_SPEED: f32 = LOOK_SENSITIVITY / 90.0;
+/// The mouse-look rate law (`0x6020b0`): `Δyaw° = cameraYawMoveSpeed × Δx / 800` (`0xa1e904`, read
+/// at `0x6021a2`) and `Δpitch° = cameraPitchMoveSpeed × Δy / 600` (`0xa1e900`, read at `0x6021b5`)
+/// of pointer pixels, whatever the window's size: the aspect scale of `0x480e2a` is divided out at
+/// `0x602182`.
+/// Deviation: the reference's pixels are the OS pointer's, after its speed and acceleration
+/// (`0x86a627`); ours are raw device units, the same count at the Windows default pointer speed
+/// with no acceleration.
+const LOOK_YAW_PER_SPEED: f32 = std::f32::consts::PI / 180.0 / 800.0;
+const LOOK_PITCH_PER_SPEED: f32 = std::f32::consts::PI / 180.0 / 600.0;
 
 /// The reference's validator range for the `camera*MoveSpeed`/`SmoothSpeed` CVars: an out-of-range
 /// value prints "Value out of range" and the old one stands.
@@ -161,7 +156,7 @@ impl Default for LookConfig {
         Self {
             invert_pitch: false,
             sensitivity: 1.0,
-            // The reference's defaults; at these both axes land exactly on `LOOK_SENSITIVITY`.
+            // The reference's defaults: 0.225° of yaw and 0.15° of pitch a pixel.
             yaw_speed: 180.0,
             pitch_speed: 90.0,
         }
@@ -169,7 +164,7 @@ impl Default for LookConfig {
 }
 
 impl LookConfig {
-    /// Radians of yaw per raw mouse unit, read by both the rotation and the click travel budget.
+    /// Radians of yaw per raw mouse unit.
     pub(super) fn yaw_rate(self) -> f32 {
         self.yaw_speed * LOOK_YAW_PER_SPEED * self.sensitivity
     }
@@ -1647,14 +1642,17 @@ pub(super) fn look_holds_cursor(rig: &CameraControl, focused: bool) -> bool {
 }
 
 /// A relative move's charge of the armed press (`0x5fbaeb`, `0x5fbafd`): while the word holds any
-/// bit (`0x5fba69`), the press is charged the rotation the move asks for, before the pitch clamp,
-/// as the reference accumulates raw motion, so a drag pinned at the pitch limit still spends budget.
-pub(super) fn charge_click_tests(tests: &mut WorldClickTests, delta: Vec2, look_cfg: LookConfig) {
-    let dyaw = (delta.x * look_cfg.yaw_rate()).abs();
-    let dpitch = (delta.y * look_cfg.pitch_rate()).abs();
+/// bit (`0x5fba69`), the press is charged the move's pointer pixels, scaled so that the window's
+/// diagonal is 1 long (`0x47bf90`, applied at `0x480e2a`). No camera speed or pitch limit enters it.
+pub(super) fn charge_click_tests(
+    tests: &mut WorldClickTests,
+    delta: Vec2,
+    look_cfg: LookConfig,
+    window_size: Vec2,
+) {
+    let moved = (delta * look_cfg.sensitivity * window_size.normalize_or_zero()).abs();
     for test in [&mut tests.left, &mut tests.right].into_iter().flatten() {
-        test.yaw_travel += dyaw;
-        test.pitch_travel += dpitch;
+        test.travel += moved;
     }
 }
 
@@ -2902,13 +2900,12 @@ mod tests {
         assert_eq!(clamp_pivot(0.2, 0.5), CAM_PIVOT_FLOOR);
     }
 
-    /// A press that has travelled `yaw`/`pitch` degrees of camera rotation.
-    fn press(yaw_deg: f32, pitch_deg: f32) -> PressGesture {
+    /// A press charged `x`/`y` of the drag test's travel ([`CLICK_TRAVEL`]).
+    fn press(x: f32, y: f32) -> PressGesture {
         PressGesture {
             drop: false,
             at: 0,
-            yaw_travel: yaw_deg.to_radians(),
-            pitch_travel: pitch_deg.to_radians(),
+            travel: Vec2::new(x, y),
         }
     }
 
@@ -2917,73 +2914,81 @@ mod tests {
     #[test]
     fn a_fast_click_selects_however_far_the_mouse_swept() {
         // A whole screen's worth of sweep, far past the travel gate.
-        let swept = press(90.0, 45.0);
+        let swept = press(900.0, 450.0);
         assert!(
             swept.is_click(199),
             "under 200 world, travel is not consulted"
         );
     }
 
-    /// `mousespeed` multiplies the base rate, and its default 1.0 reproduces `LOOK_SENSITIVITY`.
+    /// The turn a pointer step asks for, in degrees, at the default CVars: yaw and pitch each
+    /// at its own rate (`0x6021a2`, `0x6021b5`).
     #[test]
-    fn the_sensitivity_slider_is_a_multiplier_over_the_shipped_rate() {
+    fn a_pixel_turns_the_camera_as_far_as_the_reference_does() {
         let d = LookConfig::default();
-        assert_eq!(d.yaw_rate(), LOOK_SENSITIVITY);
-        assert_eq!(d.pitch_rate(), LOOK_SENSITIVITY);
-
-        let fast = LookConfig {
-            sensitivity: 1.5,
-            ..Default::default()
-        };
-        assert_eq!(fast.yaw_rate(), LOOK_SENSITIVITY * 1.5);
-        assert_eq!(fast.pitch_rate(), LOOK_SENSITIVITY * 1.5);
-        let slow = LookConfig {
-            sensitivity: *MOUSE_SPEED_RANGE.start(),
-            ..Default::default()
-        };
-        assert_eq!(slow.yaw_rate(), LOOK_SENSITIVITY * 0.5);
-        assert_eq!(slow.pitch_rate(), LOOK_SENSITIVITY * 0.5);
+        for (px, yaw, pitch) in [(100.0, 22.5, 15.0), (200.0, 45.0, 30.0), (40.0, 9.0, 6.0)] {
+            assert!((px * d.yaw_rate().to_degrees() - yaw).abs() < 1e-3);
+            assert!((px * d.pitch_rate().to_degrees() - pitch).abs() < 1e-3);
+        }
     }
 
-    /// Each move-speed CVar scales its own axis linearly, the reference's law shape
-    /// (`Δyaw° = value × Δx / 800`, `Δpitch° = value × Δy / 600`).
+    /// Each move-speed CVar scales its own axis alone, over the slider's range (90 to 270), and
+    /// `mousespeed` scales both.
     #[test]
     fn each_move_speed_cvar_scales_its_own_axis() {
-        let doubled_yaw = LookConfig {
-            yaw_speed: 360.0,
-            ..Default::default()
-        };
-        assert_eq!(doubled_yaw.yaw_rate(), LOOK_SENSITIVITY * 2.0);
-        assert_eq!(
-            doubled_yaw.pitch_rate(),
-            LOOK_SENSITIVITY,
-            "the yaw CVar must not move the pitch axis"
-        );
-
-        let doubled_pitch = LookConfig {
-            pitch_speed: 180.0,
-            ..Default::default()
-        };
-        assert_eq!(doubled_pitch.pitch_rate(), LOOK_SENSITIVITY * 2.0);
-        assert_eq!(doubled_pitch.yaw_rate(), LOOK_SENSITIVITY);
-
-        // The MOUSE_LOOK_SPEED slider's ends (90, 270), compared approximately: the two sides
-        // multiply in a different order, and f32 multiplication is not associative.
-        let near = |a: f32, b: f32| (a - b).abs() < 1e-9;
-        for (speed, factor) in [(90.0_f32, 0.5_f32), (270.0, 1.5)] {
-            let at = LookConfig {
+        let base = LookConfig::default();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-8;
+        for (speed, factor) in [(90.0_f32, 0.5_f32), (270.0, 1.5), (360.0, 2.0)] {
+            let yaw = LookConfig {
                 yaw_speed: speed,
-                ..Default::default()
+                ..base
             };
-            assert!(near(at.yaw_rate(), LOOK_SENSITIVITY * factor));
+            assert!(near(yaw.yaw_rate(), base.yaw_rate() * factor));
+            assert_eq!(yaw.pitch_rate(), base.pitch_rate());
+            let pitch = LookConfig {
+                pitch_speed: speed * 0.5,
+                ..base
+            };
+            assert!(near(pitch.pitch_rate(), base.pitch_rate() * factor));
+            assert_eq!(pitch.yaw_rate(), base.yaw_rate());
         }
+        for sensitivity in [*MOUSE_SPEED_RANGE.start(), *MOUSE_SPEED_RANGE.end()] {
+            let at = LookConfig {
+                sensitivity,
+                ..base
+            };
+            assert!(near(at.yaw_rate(), base.yaw_rate() * sensitivity));
+            assert!(near(at.pitch_rate(), base.pitch_rate() * sensitivity));
+        }
+    }
 
-        let both = LookConfig {
-            yaw_speed: 270.0,
-            sensitivity: 1.5,
-            ..Default::default()
+    /// The press is charged pointer pixels by the window's shape, not degrees: at 4:3 the limit of
+    /// 8 is 10 pixels across and 13.3 down, and no camera speed moves it (`0x5fbaeb`, `0x5fbafd`).
+    #[test]
+    fn the_drag_test_counts_pixels_whatever_the_camera_speed() {
+        let clicks = |size: Vec2, delta: Vec2, look: LookConfig| {
+            let mut tests = WorldClickTests {
+                left: Some(PressGesture::new(0)),
+                right: None,
+            };
+            charge_click_tests(&mut tests, delta, look, size);
+            tests.left.unwrap().is_click(500)
         };
-        assert!(near(both.yaw_rate(), LOOK_SENSITIVITY * 1.5 * 1.5));
+        let fast = LookConfig {
+            yaw_speed: 270.0,
+            pitch_speed: 135.0,
+            ..LookConfig::default()
+        };
+        for look in [LookConfig::default(), fast] {
+            let four_three = Vec2::new(1024.0, 768.0);
+            assert!(clicks(four_three, Vec2::new(-9.0, 13.0), look));
+            assert!(!clicks(four_three, Vec2::new(11.0, 0.0), look));
+            assert!(!clicks(four_three, Vec2::new(0.0, -14.0), look));
+            let wide = Vec2::new(1920.0, 1080.0);
+            assert!(clicks(wide, Vec2::new(9.0, 16.0), look));
+            assert!(!clicks(wide, Vec2::new(10.0, 0.0), look));
+            assert!(!clicks(wide, Vec2::new(0.0, 17.0), look));
+        }
     }
 
     /// After a sticky camera stop no edge arms a return (`0x5fff40` answers 0 under the camera's
@@ -3409,22 +3414,15 @@ mod tests {
         assert_eq!(FollowStyle::default(), FollowStyle::Smart);
     }
 
-    /// Between 200 and 800 ms the travel gate applies per axis (the click predicate's `< 8.0` arm),
-    /// at 2.25° of yaw and 2.0° of pitch ([`CLICK_HOLD_CEILING`]).
+    /// Between 200 and 800 ms the travel gate applies per axis ([`CLICK_TRAVEL`]).
     #[test]
     fn between_the_windows_a_steady_hand_still_clicks_but_a_drag_does_not() {
-        assert!(press(2.0, 1.5).is_click(500), "inside both travel gates");
-        assert!(
-            !press(2.3, 1.5).is_click(500),
-            "yaw alone spends the budget"
-        );
-        assert!(!press(2.0, 2.1).is_click(500), "pitch alone spends it too");
-        // Exactly at a threshold is a drag: the reference's compare is `< 8.0`, not `<=`.
-        assert!(!press(2.25, 0.0).is_click(500), "the yaw gate is exclusive");
-        assert!(
-            !press(0.0, 2.0).is_click(500),
-            "the pitch gate is exclusive"
-        );
+        assert!(press(7.9, 7.9).is_click(500), "inside both travel gates");
+        assert!(!press(8.1, 0.0).is_click(500), "x alone spends the budget");
+        assert!(!press(0.0, 8.1).is_click(500), "y alone spends it too");
+        // Exactly at the limit is a drag (`0x5f9622`, `0x5f962c`).
+        assert!(!press(8.0, 0.0).is_click(500), "the x gate is exclusive");
+        assert!(!press(0.0, 8.0).is_click(500), "the y gate is exclusive");
     }
 
     /// The drag test's gap is signed (`0x5f9609`-`0x5f9611`): a release stamped ahead of its
