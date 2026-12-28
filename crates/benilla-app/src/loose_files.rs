@@ -34,7 +34,7 @@
 //! `/` for `\`, where 12340's index does not (see [`key_of`] and `docs/DEVIATIONS.md`, "File
 //! names"). An absolute name with a `..` part finds nothing on disk (see [`find_absolute`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(not(test))]
@@ -68,35 +68,47 @@ impl LooseIndex {
             files: HashMap::new(),
         };
         for (at, root) in roots.iter().enumerate() {
-            let mut seen = HashSet::new();
-            index.walk(at, root, &root.dir, "", &mut seen);
+            let real = root.dir.canonicalize().unwrap_or_else(|_| root.dir.clone());
+            index.walk(at, root, &root.dir, "", &real, &mut Vec::new());
         }
         index
     }
 
-    fn walk(&mut self, at: usize, root: &Root, dir: &Path, rel: &str, seen: &mut HashSet<PathBuf>) {
-        // A folder linked into itself, or reached twice through links, is walked once.
-        if let Ok(real) = dir.canonicalize() {
-            if !seen.insert(real) {
-                return;
-            }
-        }
+    /// Walk `dir`, `rel` below its root. `real` is `dir` with its links resolved, and `links` the
+    /// `real` of every folder a link led out of on the way here.
+    fn walk(
+        &mut self,
+        at: usize,
+        root: &Root,
+        dir: &Path,
+        rel: &str,
+        real: &Path,
+        links: &mut Vec<PathBuf>,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         // Sorted, so that two names one key apart (`a.blp`, `A.blp`) resolve the same on every run.
         let mut entries: Vec<_> = entries
             .flatten()
-            .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+            .filter_map(|e| {
+                Some((
+                    e.file_name().into_string().ok()?,
+                    e.path(),
+                    e.file_type().ok()?,
+                ))
+            })
             .collect();
-        entries.sort();
-        for (name, path) in entries {
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, path, kind) in entries {
+            // The listing tells a file from a folder; only a link costs a look of its own.
+            let link = kind.is_symlink();
             let child = if rel.is_empty() {
                 name.clone()
             } else {
                 format!("{rel}\\{name}")
             };
-            if path.is_dir() {
+            if kind.is_dir() || (link && path.is_dir()) {
                 // `.svn` in any case, at any depth (`0x4242e3`); `Data` in this case only, directly
                 // in the walked folder, in each of the three walks (`0x428730`, a byte compare).
                 if name.eq_ignore_ascii_case(".svn")
@@ -105,8 +117,20 @@ impl LooseIndex {
                 {
                     continue;
                 }
-                self.walk(at, root, &path, &child, seen);
-            } else if path.is_file() {
+                if !link {
+                    self.walk(at, root, &path, &child, &real.join(&name), links);
+                    continue;
+                }
+                // A link back to a folder this walk is inside of is not followed.
+                let Ok(target) = path.canonicalize() else {
+                    continue;
+                };
+                links.push(real.to_path_buf());
+                if !links.iter().any(|from| from.starts_with(&target)) {
+                    self.walk(at, root, &path, &child, &target, links);
+                }
+                links.pop();
+            } else if kind.is_file() || (link && path.is_file()) {
                 if is_packed(&name) {
                     continue;
                 }
@@ -1323,5 +1347,23 @@ mod tests {
         let _g = lay(i.roots(false));
         assert_eq!(read(r"Interface\a.txt").unwrap(), b"a");
         assert_eq!(read(r"Interface\loop\a.txt"), None);
+    }
+
+    /// Two folders linked into each other end the walk, and a link to a folder beside it is
+    /// followed, whichever of the two the walk meets first.
+    #[cfg(unix)]
+    #[test]
+    fn links_between_folders_are_followed_until_they_turn_back() {
+        use std::os::unix::fs::symlink;
+        let i = Install::new("links");
+        i.put("Interface/One/a.txt", b"a");
+        i.put("Interface/Two/b.txt", b"b");
+        symlink(i.0.join("Interface/Two"), i.0.join("Interface/One/two")).unwrap();
+        symlink(i.0.join("Interface/One"), i.0.join("Interface/Two/one")).unwrap();
+        let _g = lay(i.roots(false));
+        assert_eq!(read(r"Interface\One\two\b.txt").unwrap(), b"b");
+        assert_eq!(read(r"Interface\Two\b.txt").unwrap(), b"b");
+        assert_eq!(read(r"Interface\Two\one\a.txt").unwrap(), b"a");
+        assert_eq!(read(r"Interface\One\two\one\a.txt"), None);
     }
 }
