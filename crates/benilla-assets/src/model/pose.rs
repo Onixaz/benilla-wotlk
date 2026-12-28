@@ -103,6 +103,27 @@ impl PoseClip {
         let at = self.bones.partition_point(|b| b.bone <= bone.bone);
         self.bones.insert(at, bone);
     }
+
+    /// Whether a key moves a bone off its rest: a translation other than the joint's rest offset, a
+    /// rotation with any of `x`, `y`, `z` set (or a zero quaternion), or a scale other than one.
+    /// Exact, with no tolerance: a clip whose every key is at rest gives every bone its bind local
+    /// (with `x = y = z = 0` the rotation matrix is the identity whatever `w`, and interpolating
+    /// such keys keeps `x = y = z = 0`), so it draws as the static mesh does, while any other key
+    /// poses, however small.
+    pub fn moves_bones(&self, skeleton: &crate::ModelSkeleton) -> bool {
+        self.bones.iter().any(|b| {
+            let rest = skeleton
+                .joints
+                .get(b.bone as usize)
+                .map_or(Vec3::ZERO, |j| j.local_translation);
+            b.translation.values.iter().any(|v| *v != rest)
+                || b.rotation
+                    .values
+                    .iter()
+                    .any(|q| q.xyz() != Vec3::ZERO || q.w == 0.0)
+                || b.scale.values.iter().any(|v| *v != Vec3::ONE)
+        })
+    }
 }
 
 /// One graph node: the [`PoseClip`] it plays and its mask bits, which skip a bone whose mask
@@ -194,6 +215,79 @@ mod tests {
     use super::*;
     use bevy::animation::animation_curves::AnimatableKeyframeCurve;
     use bevy::math::curve::Curve;
+
+    /// A clip moves a bone only where a key leaves the bone's rest, by any amount: its rest offset
+    /// for a translation (the joint's `local_translation`, which the bake adds to the file's
+    /// delta), no axis for a rotation, one for a scale. 12340 samples such keys too, but they give the
+    /// bind pose.
+    #[test]
+    fn a_clip_moves_a_bone_only_where_a_key_leaves_its_rest() {
+        let rest = Vec3::new(0.0, 1.5, 0.2);
+        let skeleton = crate::ModelSkeleton {
+            joints: vec![crate::ModelJoint {
+                parent: -1,
+                local_translation: rest,
+                billboard: None,
+                parent_arm: None,
+            }],
+            ..Default::default()
+        };
+        let clip =
+            |translation: &[(f32, Vec3)], rotation: &[(f32, Quat)], scale: &[(f32, Vec3)]| {
+                let mut c = PoseClip::default();
+                c.push(PoseBone {
+                    bone: 0,
+                    translation: PoseTrack::new(translation),
+                    rotation: PoseTrack::new(rotation),
+                    scale: PoseTrack::new(scale),
+                });
+                c
+            };
+        let rests = clip(
+            &[(0.0, rest), (0.5, rest)],
+            &[(0.0, Quat::IDENTITY), (0.5, -Quat::IDENTITY)],
+            &[(0.0, Vec3::ONE)],
+        );
+        assert!(
+            !rests.moves_bones(&skeleton),
+            "keys at the rest pose move nothing"
+        );
+        assert!(
+            clip(&[(0.0, rest + Vec3::new(0.0, -0.186, 0.0))], &[], &[]).moves_bones(&skeleton),
+            "a translation off the rest offset moves the bone"
+        );
+        assert!(
+            !clip(&[(0.0, Vec3::ZERO)], &[], &[]).moves_bones(&crate::ModelSkeleton::default()),
+            "…measured from the bone's own rest: a bone missing from the skeleton rests at zero"
+        );
+        assert!(
+            clip(&[], &[(0.0, Quat::from_rotation_z(0.5))], &[]).moves_bones(&skeleton),
+            "a rotation off the identity moves the bone"
+        );
+        assert!(
+            clip(&[], &[], &[(0.0, Vec3::splat(1.1))]).moves_bones(&skeleton),
+            "a scale off one moves the bone"
+        );
+        // No tolerance: 0.01 rad is a `w` of 0.9999875, inside the old 1e-4 band, and a turn of
+        // 0.6° that 12340 draws.
+        assert!(
+            clip(&[], &[(0.0, Quat::from_rotation_z(0.01))], &[]).moves_bones(&skeleton),
+            "a small rotation moves the bone"
+        );
+        assert!(
+            clip(&[(0.0, rest + Vec3::new(0.0, 0.0, 1.0e-5))], &[], &[]).moves_bones(&skeleton),
+            "a small translation moves the bone"
+        );
+        assert!(
+            clip(&[], &[], &[(0.0, Vec3::new(1.0, 1.0, 1.00001))]).moves_bones(&skeleton),
+            "a small scale moves the bone"
+        );
+        assert!(
+            !clip(&[], &[(0.0, Quat::from_xyzw(0.0, 0.0, 0.0, 0.99999994))], &[])
+                .moves_bones(&skeleton),
+            "a rotation with no axis is the identity whatever its `w`, as the basis change leaves it"
+        );
+    }
 
     #[test]
     fn track_matches_the_bevy_keyframe_curve() {
