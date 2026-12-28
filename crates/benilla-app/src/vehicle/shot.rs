@@ -717,7 +717,7 @@ fn send_trajectory_casts_body(
         if let Some(h) = history.as_mut() {
             h.start_gcd(cast.spell_id, def, now_i, &spell_mods, speed);
         }
-        crate::spell::start_pet_gcd(&mut ecs, cast.spell_id, spell_mods.clone(), speed);
+        crate::spell::start_pet_gcd(&mut ecs, cast.spell_id, spell_mods.clone(), speed, None);
         // A cast with a cast time sends its final aim once the time has run (`0x6fbe50`), at the
         // missile's release for a kit with an animation (`0x6fbf90`'s tail).
         if cast_ms > 0 && missile.flags & 0x1 != 0 {

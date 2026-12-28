@@ -421,7 +421,7 @@ impl CastLadder<'_, '_> {
             return;
         }
         if let CastCommit::Pet { caster } = commit {
-            self.commit_pet(spell_id, caster, bound_target(bound), count);
+            self.commit_pet(spell_id, caster, bound_target(bound), count, None);
             self.ground.clear();
             return;
         }
@@ -832,8 +832,6 @@ impl CastLadder<'_, '_> {
         }
         let attack_at = target;
         let target = target.map_or(UseItemTarget::SelfImplicit, UseItemTarget::Unit);
-        self.commit_pet(spell_id, pet, target, count);
-        self.pending.mark_went(count);
         // The sent cast runs the attempt tail after its GCD start (`0x80c8ad` -> `0x80d8ef`).
         let tail = SendTail {
             spell_id,
@@ -844,17 +842,21 @@ impl CastLadder<'_, '_> {
             attempt: true,
             count,
         };
-        if self.press.raises_at_step() {
-            self.press.tail(tail);
-        } else {
-            self.finish_send(tail);
-        }
+        self.commit_pet(spell_id, pet, target, count, Some(tail));
+        self.pending.mark_went(count);
     }
 
     /// The pending send's pet arm (`0x80b315`): `CMSG_PET_CAST_SPELL`, no `UNIT_SPELLCAST_SENT`
     /// (the player's only), the pet's pending cast and its cooldown start (the player's, with the
-    /// pet as caster).
-    fn commit_pet(&mut self, spell_id: u32, pet: u64, target: UseItemTarget, count: u8) {
+    /// pet as caster), then `tail` once that start's signals have (`0x80c8ad` -> `0x80d8ef`).
+    fn commit_pet(
+        &mut self,
+        spell_id: u32,
+        pet: u64,
+        target: UseItemTarget,
+        count: u8,
+        tail: Option<SendTail>,
+    ) {
         let flies_aim = self
             .spells
             .as_deref()
@@ -893,10 +895,18 @@ impl CastLadder<'_, '_> {
         // A cast that flies an aim starts its GCD at its own send ([`crate::vehicle`]'s): a held one
         // goes only at its animation's release, and its press starts none (`0x809f80` returns
         // before `0x80ac90`'s cooldown start).
-        if !aimed {
+        if aimed {
+            if let Some(tail) = tail {
+                if self.press.raises_at_step() {
+                    self.press.tail(tail);
+                } else {
+                    self.finish_send(tail);
+                }
+            }
+        } else {
             let mods = self.spell_mods.clone();
             let speed = cast_speed(self.objects.object(pet));
-            start_pet_gcd(&mut self.ecs, spell_id, mods, speed);
+            start_pet_gcd(&mut self.ecs, spell_id, mods, speed, tail);
         }
     }
 
@@ -2171,36 +2181,43 @@ pub(crate) fn stop_for_cast(ecs: &mut Commands, caster: Option<u64>, spell_id: u
 
 /// The pet's cooldown start at its cast send (`0x80ac90`'s tail, the pet as caster): its GCD into
 /// the pet bar's list, then the armed start's spellbook signals, the usable update when on hold
-/// and the pet bar's (`0x805ec3`-`0x805eda`), fired as `ecs` applies.
+/// and the pet bar's (`0x805ec3`-`0x805eda`), fired as `ecs` applies; then `tail`, the attempt's
+/// tail, after those listeners (`0x80c8ad` -> `0x80d8ef`) even when no GCD arms.
 pub(crate) fn start_pet_gcd(
     ecs: &mut Commands,
     spell_id: u32,
     mods: crate::spell::SpellModifiers,
     speed: f32,
+    tail: Option<SendTail>,
 ) {
     let now = Instant::now();
     ecs.queue(move |world: &mut World| {
-        if !world.contains_resource::<crate::ui_pet::PetBar>() {
-            return;
-        }
-        let armed = world.resource_scope(|world, mut bar: Mut<crate::ui_pet::PetBar>| {
-            let d = world
-                .get_resource::<crate::ui_action::Spells>()
-                .and_then(|s| s.catalog.get(spell_id));
-            d.and_then(|d| {
-                bar.cooldowns
-                    .start_gcd(spell_id, d, now, &mods, speed)
-                    .then(|| d.cooldown_on_event())
-            })
-        });
-        if let Some(on_hold) = armed {
-            if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-                crate::ui_action::signals::cooldown_site(
-                    &mut ui,
-                    on_hold,
-                    crate::ui_action::signals::Tail::Pet,
-                );
+        if world.contains_resource::<crate::ui_pet::PetBar>() {
+            let armed = world.resource_scope(|world, mut bar: Mut<crate::ui_pet::PetBar>| {
+                let d = world
+                    .get_resource::<crate::ui_action::Spells>()
+                    .and_then(|s| s.catalog.get(spell_id));
+                d.and_then(|d| {
+                    bar.cooldowns
+                        .start_gcd(spell_id, d, now, &mods, speed)
+                        .then(|| d.cooldown_on_event())
+                })
+            });
+            if let Some(on_hold) = armed {
+                if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+                    crate::ui_action::signals::cooldown_site(
+                        &mut ui,
+                        on_hold,
+                        crate::ui_action::signals::Tail::Pet,
+                    );
+                }
+                crate::ui_script::live::fire_handler_events(world);
             }
+        }
+        if let Some(tail) = tail {
+            world
+                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                .cast_edge(crate::ui_cast::CastBarEdge::SendTail(tail));
             crate::ui_script::live::fire_handler_events(world);
         }
     });
@@ -3725,7 +3742,7 @@ mod tests {
         let commit = |world: &mut World, spell_id: u32| {
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    ladder.commit_pet(spell_id, PET, UseItemTarget::SelfImplicit, 1);
+                    ladder.commit_pet(spell_id, PET, UseItemTarget::SelfImplicit, 1, None);
                 })
                 .expect("one-shot");
         };
@@ -3740,7 +3757,7 @@ mod tests {
 
         world
             .run_system_once(|mut ecs: Commands| {
-                start_pet_gcd(&mut ecs, AIM, Default::default(), 1.0);
+                start_pet_gcd(&mut ecs, AIM, Default::default(), 1.0, None);
             })
             .expect("one-shot");
         assert!(!ready(&world, AIM), "the send starts it");
@@ -4515,6 +4532,103 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         crate::ui_cast::PressEdges::run_tails(&mut world);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(sent.first(), Some(ClientCommand::PetCastSpell { spell_id, .. }) if *spell_id == SHOUT),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CancelAutoRepeat)),
+            "{sent:?}"
+        );
+        assert_eq!(world.resource::<AutoRepeatActive>().0, None);
+        assert!(world.resource::<crate::spell::PendingCast>().went(count));
+    }
+
+    /// `0x80b583` -> `0x805ec3`, `0x805ed1`, `0x805eda` then `0x80c8ad` -> `0x80d8ef`: a sent pet
+    /// cast's attempt tail runs after its GCD start's signals, so a running wand repeat's end
+    /// (`0x80d9fa` -> `0x807599`, `0x80760e`) comes after the cooldown flushes.
+    #[test]
+    fn a_sent_pet_cast_runs_its_gcd_signals_before_the_attempt_tail() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        const SHOUT: u32 = 9112;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        let (mut world, rx, _me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [
+                (
+                    SHOUT,
+                    SpellDisplay {
+                        start_recovery_category: 133,
+                        start_recovery_ms: 1500,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    SHOOT,
+                    SpellDisplay {
+                        targets: 0x2,
+                        attributes: 0x2,
+                        attributes_ex2: 0x20,
+                        equipped_item_class: 2,
+                        equipped_item_subclass_mask: 1 << 19,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world.init_resource::<crate::ui_pet::PetBar>();
+        world.resource_mut::<AutoRepeatActive>().0 = Some(SHOOT);
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        let script = benilla_ui::script::UiScript::new().expect("a VM");
+        script
+            .run(
+                "SEEN = {} \
+                 local f = CreateFrame('Frame') \
+                 for _, e in ipairs({'ACTIONBAR_UPDATE_COOLDOWN', 'SPELL_UPDATE_COOLDOWN', \
+                                     'PET_BAR_UPDATE_COOLDOWN', 'STOP_AUTOREPEAT_SPELL'}) do \
+                     f:RegisterEvent(e) \
+                 end \
+                 f:SetScript('OnEvent', function(self, event) table.insert(SEEN, event) end)",
+            )
+            .expect("the listener registers");
+        world.insert_non_send_resource(script);
+        let count = world.resource::<crate::spell::PendingCast>().next_count();
+        world
+            .run_system_once(
+                move |mut ladder: CastLadder, mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                    let ctx = cast_target::CastContext {
+                        self_guid: Some(PET),
+                        ..ctx()
+                    };
+                    ladder.send_pet(SHOUT, &ctx, PET);
+                    // As the press's caller defers them in the system's body, before its commands apply.
+                    ladder.press.defer(&mut ui);
+                },
+            )
+            .expect("the ladder runs as a one-shot system");
+        let seen: Vec<String> = {
+            let mut script = world.non_send_resource_mut::<benilla_ui::script::UiScript>();
+            script.resolve();
+            script.eval("return SEEN").expect("the events seen")
+        };
+        assert_eq!(
+            seen,
+            [
+                "ACTIONBAR_UPDATE_COOLDOWN",
+                "SPELL_UPDATE_COOLDOWN",
+                "PET_BAR_UPDATE_COOLDOWN",
+                "STOP_AUTOREPEAT_SPELL"
+            ]
+        );
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             matches!(sent.first(), Some(ClientCommand::PetCastSpell { spell_id, .. }) if *spell_id == SHOUT),
