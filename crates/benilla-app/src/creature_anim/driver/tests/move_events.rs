@@ -856,6 +856,40 @@ fn a_turn_off_the_ground_never_shuffles() {
     }
 }
 
+/// A hovering body turning in place stays in its Hover 193 under either turn key (`0x71de90`,
+/// the idle's arm `0x71e3dc`).
+#[test]
+fn a_hovering_body_keeps_its_hover_through_either_turn() {
+    for kind in BODIES {
+        let (mut app, host, anim) = body(kind);
+        let mut e = app.world_mut().entity_mut(anim);
+        let mut model = e.get_mut::<ModelAnimations>().unwrap();
+        model.clips.push(clip(11, 12, true));
+        model.clips.push(clip(12, 13, true));
+        model.clips.push(clip(193, 14, true));
+        moves(&mut app, host, move_flags::HOVER, 0.0);
+        raise(&mut app, host);
+        app.update();
+        assert_eq!(gait_of(&app, anim), Some(193), "{kind:?}: hovering");
+        for turn in [move_flags::LEFT, MoveFlags::empty(), move_flags::RIGHT] {
+            moves(&mut app, host, move_flags::HOVER | turn, 0.0);
+            app.update();
+            assert_eq!(
+                gait_of(&app, anim),
+                Some(193),
+                "{kind:?} {turn:?}: the poll"
+            );
+            raise(&mut app, host);
+            app.update();
+            assert_eq!(
+                gait_of(&app, anim),
+                Some(193),
+                "{kind:?} {turn:?}: the pick"
+            );
+        }
+    }
+}
+
 /// The chooser's shuffle is refused by the anim on the torso as the poll's is (`0x71e186`): an event
 /// that cuts a turner's emote (60) picks Stand, and the poll shuffles over that.
 #[test]
