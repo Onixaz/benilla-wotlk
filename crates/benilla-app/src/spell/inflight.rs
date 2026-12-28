@@ -221,8 +221,13 @@ fn has_cast_time(
     ms.saturating_add(if ranged { 500 } else { 0 }) > 0
 }
 
-/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop both callers ask (`0x8063c5`, `0x80646b` -> `0x806375`).
-pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)], wire_reason: u8) {
+/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`).
+pub(crate) fn cancel_records(
+    world: &mut World,
+    records: &[(PendingRecord, u64)],
+    wire_reason: u8,
+    stops_repeat: bool,
+) {
     for &(record, unit) in records {
         let entity = world.resource::<GuidIndex>().0.get(&unit).copied();
         let sends = world
@@ -272,10 +277,50 @@ pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)]
                 reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
             });
             ui.cast_edge(crate::ui_cast::CastBarEdge::Selection);
-            ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
+            if stops_repeat {
+                ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
+            }
         }
     }
 }
+
+/// A spell of the ranged slot, `Attributes & 0x2`; one without a row is none (`0x8065e9`).
+fn is_ranged(spells: &Spells, spell_id: u32) -> bool {
+    spells
+        .catalog
+        .get(spell_id)
+        .is_some_and(|d| d.attributes & 0x2 != 0)
+}
+
+/// Whether [`cancel_ranged_casts`] has a cast to cancel.
+pub(crate) fn ranged_cast_pending(pending: Option<&PendingCast>, spells: Option<&Spells>) -> bool {
+    pending
+        .zip(spells)
+        .is_some_and(|(p, s)| p.records().iter().any(|r| is_ranged(s, r.spell_id)))
+}
+
+/// The melee enter's cast walk (`0x806550`): every pending cast of a ranged spell, whoever casts it, ends through `0x806200` with reason `0x1b`, leaving a tradeskill repeat running (`0x8065f2`-`0x8065f9`).
+pub(crate) fn cancel_ranged_casts(world: &mut World) {
+    let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+    let records = world.resource_scope(|world, mut pending: Mut<PendingCast>| {
+        let spells = world.get_resource::<Spells>();
+        pending.release_where(|r| spells.is_some_and(|s| is_ranged(s, r.spell_id)))
+    });
+    if let Some(mut strike) = world.get_resource_mut::<QueuedMeleeSpell>() {
+        for record in &records {
+            strike.clear_record(record.spell_id, record.count);
+        }
+    }
+    // The casting unit, as `cancel_casts_at` names it.
+    let records: Vec<_> = records
+        .into_iter()
+        .map(|r| (r, if r.pet { r.caster } else { me.unwrap_or(0) }))
+        .collect();
+    cancel_records(world, &records, MELEE_START_REASON, false);
+}
+
+/// The melee enter's cancel reason (`0x8065f2`).
+const MELEE_START_REASON: u8 = 0x1b;
 
 /// The death's cast walk (`0x8063e0`): every pending cast aimed at `target`, whoever casts it, ends through `0x806200` with reason `0x6d`.
 pub(crate) fn cancel_casts_at(world: &mut World, target: u64) {
@@ -296,7 +341,7 @@ pub(crate) fn cancel_casts_at(world: &mut World, target: u64) {
         .into_iter()
         .map(|r| (r, if r.pet { r.caster } else { me }))
         .collect();
-    cancel_records(world, &records, TARGET_DEAD_REASON);
+    cancel_records(world, &records, TARGET_DEAD_REASON, true);
 }
 
 /// The death's cancel reason (`0x7292e1`), `TARGETS_DEAD`.
@@ -321,7 +366,7 @@ pub(crate) fn pet_setter_cancel(world: &mut World, changed: bool, handed: u64) {
         .into_iter()
         .map(|r| (r, handed))
         .collect();
-    cancel_records(world, &records, PET_CHANGE_REASON);
+    cancel_records(world, &records, PET_CHANGE_REASON, true);
 }
 
 /// The pet setter's cancel reason (`0x8063c1`).
@@ -1066,7 +1111,7 @@ mod tests {
             rx: &Receiver<ClientCommand>,
             record: PendingRecord,
         ) -> usize {
-            cancel_records(world, &[(record, PET)], 0x1b);
+            cancel_records(world, &[(record, PET)], 0x1b, true);
             rx.try_iter()
                 .filter(|c| {
                     matches!(c, ClientCommand::CancelCast { spell_id, count }
