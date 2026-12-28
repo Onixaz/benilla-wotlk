@@ -202,7 +202,10 @@ pub(super) struct WeatherIndoors(bool);
 
 /// Resolves [`WeatherIndoors`] from the portal pass's [`CameraInteriorClaim`] this frame.
 fn gate_weather_indoors(claim: Res<CameraInteriorClaim>, mut indoors: ResMut<WeatherIndoors>) {
-    indoors.0 = claim.0.is_some_and(|c| !c.exterior_visible);
+    let want = claim.0.is_some_and(|c| !c.exterior_visible);
+    if indoors.0 != want {
+        indoors.0 = want;
+    }
 }
 
 /// Deviation: xorshift32 to [0, 1) instead of the reference's lagged-table generator, because
@@ -510,7 +513,7 @@ pub(super) fn register(app: &mut App) {
         .add_systems(
             Update,
             (
-                setup_precip,
+                setup_precip.run_if(not(resource_exists::<Precip>)),
                 gate_weather_indoors.after(setup_precip).after(WmoPvsSet),
                 simulate_precip
                     .after(WeatherTick)

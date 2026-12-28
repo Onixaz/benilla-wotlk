@@ -193,7 +193,7 @@ addon calls (#399).
 ## DBC tables
 
 Of the 241 tables 12340 loads (`reference/3.3.5a-dbc.tsv`), the ones benilla does not read on
-purpose because nothing in 12340 makes them matter. Most are loaded at startup and never read
+purpose because reading them would change nothing. Most are loaded at startup and never read
 again, so leaving them out matches 12340. Unread tables that are open work are listed with their
 issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 
@@ -209,6 +209,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 | `SoundSamplePreferences` | 12340 loads it and never reads it |
 | `SoundWaterType` | 12340 loads it and never reads it |
 | `UISoundLookups` | 12340 loads it and never reads it |
+| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
 | `WorldChunkSounds` | the per-chunk zone sound override (`0x4cd870` builds it, `0x4c68e0` reads it on each location update) looks up a table that has no rows in 3.3.5a, so it never overrides anything |
 | `WorldSafeLocs` | read only by the admin `worldport` console command (`0x407210`), not planned (#1119); the graveyard branch of `GetMapLandmarkInfo` (`0x545a30`) never runs, since the landmark builder (`0x546310`) never sets its flag |
 
@@ -313,6 +314,69 @@ means and records the difference here.
   name at `0x50abd6` without testing the record, and the lookup returns null for an id outside the
   table (`0x65c2ae`), so 12340 faults writing that log line.
 - **benilla:** writes an empty name. Every language a server sends in chat has its record.
+
+### Vehicle: the ride loop after another passenger's anim
+
+- **12340:** A seat's looping ride anim listens on the vehicle bone it plays on (`0x748fb5`). When
+  another passenger's enter or exit anim on that bone ends, the end handler finds the listener still
+  there and plays again, but the anim it hands on is the one that ended (`0x757396`-`0x7573c7`), so the
+  vehicle repeats the enter or exit for as long as the first passenger stays.
+- **benilla:** plays the seated passenger's ride loop again.
+
+### Vehicle: a passenger that sits down
+
+- **12340:** A seated passenger's stand state plays on its torso. At the end of SitGroundDown (96) the
+  chooser asks which anim the torso holds (`0x71e233`, `0x8267e0`), is told 96, which the ended anim
+  still names, and picks 96 again. On a seat with an upper anim the end plays that pick
+  (`0x737d0c`-`0x737d16`), so the passenger sits down over and over.
+- **benilla:** goes on to SitGround (97), as a unit out of a seat does.
+
+### Vehicle: a passenger's loot kneel
+
+- **12340:** A base re-pick of a unit that already kneels to loot offers no anim, to leave the kneel
+  playing (`0x7242fb`, `0x7242fd`). For a seated passenger the re-pick turns no anim into anim 0
+  (`0x73ac7e`-`0x73ac92`), and the Stand it plays clears the torso, so any re-pick while it loots ends
+  its kneel.
+- **benilla:** the kneel plays on, as on a unit out of a seat.
+
+### Sound: a creature's body loop asked for again
+
+- **12340:** A creature with a looping body sound (`CreatureSoundData.dbc` column 23) is asked for it
+  whenever its display, mount, life or flags change (`0x7467f0`). While the loop already plays, the ask's
+  first playing test (`0x746845`) jumps to the stop its refusals share (`0x7468da`), so the ask ends the
+  loop; the second test, a few instructions later (`0x746863`), returns and leaves it (`0x7468f7`). Nothing
+  asks again until the next change, so a creature with such a sound that mounts can fall silent.
+- **benilla:** the loop plays on.
+
+### Animation: a flinch over a Knockdown
+
+- **12340:** A creature's flinch is blended in over the bone's running anim (`0x736714`), which plays on
+  under it. The play still reports that anim as cut (`0x832ab0` calls `0x8269c0` at `0x832d32`,
+  whichever of the bone's two slots it fills), and the report drops the lock the anim held
+  (`0x73bd3c`, `0x73bd4b`). On a model with no torso bone, where the flinch goes to the base
+  (`0x7366b0`-`0x7366dd`), a Knockdown still playing refuses nothing more, and the next anim cuts it.
+- **benilla:** the lock holds until the Knockdown ends or is cut.
+
+### Animation: a death during a tier transition
+
+- **12340:** While a takeoff, hover or landing transition plays, the base refuses every anim, a death
+  too (`0x7386c7`), and the death's one play is lost. On a dead unit the base then refuses any anim but
+  a dead one (`0x73864f`-`0x738661`), so the transition's own successor is refused as well and the unit
+  dies with no death anim.
+- **benilla:** plays the death at the transition's end.
+
+### Profanity filter: a second match on a line
+
+- **12340:** The masker leaves a word inside a colour run alone, so a link keeps its name, and ends
+  that pattern's walk there (`0x509b23`-`0x509b2d`). It searches for each later match from the end of
+  the one before (`0x509b7d`), which gives an offset from that point (`0x509b17`), but hands the
+  colour test that offset with the start of the line (`0x509b1e`). So it asks about an earlier place
+  than the match's own. A line that starts with a link and then has a word twice keeps the second
+  one unmasked, as the place asked about is inside the link. A line with enough text ahead of a
+  masked word and a link after it has the link's name masked, as the place is ahead of the link. The
+  chat add's own copy of the walk does the same (`0x50a7ee`).
+- **benilla:** asks about the match's own place, so every match outside a colour run is masked up to
+  the first one inside.
 
 ### Duel countdown: a zero count
 
@@ -646,13 +710,6 @@ means and records the difference here.
   up.
 - **benilla:** moves the slopes with the window (`volume_at`).
 
-### Creature body loop: a second check stops a playing loop
-
-- **12340:** The body-loop check (`0x7467f0`) runs on a unit's create, display, mount, life and flag
-  changes. Where the loop already plays, the test meant to leave it alone (`0x746845`) jumps to the
-  arm of a dead unit, which stops it (`0x7468ef`), so every other change silences a living one.
-- **benilla:** leaves a playing loop alone.
-
 ### Spell effects: an advanced loop does not follow its unit
 
 - **12340:** A spell effect attaches its kit's sound to its unit right after the play (`0x6f7fb6`),
@@ -698,14 +755,6 @@ means and records the difference here.
   sounds over the second.
 - **benilla:** refuses the third while the second sounds.
 
-### Cast visuals: a cast that replaces another clears the wrong kit
-
-- **12340:** A timed start over another spell's running cast hands the clear the new cast
-  (`0x80545a`), so the precast kit cleared is the new spell's (`0x7fec2f`) and the old one's models
-  and sound stay on the unit. The clear also tests the new spell's kit, not the old one's, for the
-  anim that has the base picked again (`0x7fec38`), here and over a cast only sent (`0x805392`).
-- **benilla:** clears and tests the replaced spell's kit.
-
 ### Terrain shadow query: a reduced bitmap's row stride
 
 - **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the
@@ -718,6 +767,16 @@ means and records the difference here.
   a row at shift 4.
 - **benilla:** indexes dense rows of `64 >> shift` bits, as `0x7b7930` packs them, and clamps a
   shift past 6 to one bit a row, so texel `(3, 1)` at shift 4 reads bit 13.
+
+### A replaced cast's precast effects
+
+- **12340:** The cast-state clear (`0x7fec00`) takes the cast whose precast kit leaves the unit's
+  effect list (`0x7fec2f`). The start handler hands it the held cast over a hidden state
+  (`0x805392`), but the new cast over a started one (`0x80545a`, `0x80545c`), so the new spell's kit
+  is looked for, before it has played, and the held one's models and anims stay on. The held cast's
+  own end does not take them either: its cast count and spell no longer match the state (`0x7fed8c`,
+  `0x7fed96`).
+- **benilla:** takes the held cast's precast kit off in both cases.
 
 ### `PickupPetAction` without control: a spell slot emptied with nothing picked up
 

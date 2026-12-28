@@ -678,7 +678,7 @@ impl Rig {
             billing_time_rested: 0,
             expansion: 2,
             tutorial_flags: None,
-            addon_info: Some(Vec::new()),
+            addon_info: Some(Default::default()),
         });
         rig.send(SessionEvent::AccountDataTimes(
             benilla_protocol::messages::AccountDataTimes {
@@ -16815,7 +16815,8 @@ fn an_item_record_answer_sends_the_held_entry() {
 }
 
 /// A unit seated in a vehicle runs its death anim, and so logs `UNIT_DIED`, only under
-/// `UNIT_FIELD_FLAGS_2 & 0x20000` (`0x729277`-`0x729299`, else `0x7292a2`).
+/// `UNIT_FIELD_FLAGS_2 & 0x20000` (`0x729277`-`0x729299`, else `0x7292a2`); its cry goes with the log
+/// (`0x756220`).
 #[test]
 fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
     const OTHER: u64 = 0x0000_0000_0000_0043;
@@ -16825,14 +16826,23 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
     };
     rig.packets(vec![player_create(OTHER), name_answer(OTHER, "Othar")], 3);
     let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    // The seat holds through the death: leaving it logs one of its own (`0x748cf2`).
     let world = rig.app.world_mut();
-    let vehicle = crate::vehicle::Vehicle {
-        id: 36,
-        raw_facing: 0.0,
-    };
-    let cart = world.spawn((crate::net::Guid(CART), vehicle)).id();
+    let cart = world
+        .spawn(crate::vehicle::Vehicle {
+            id: 36,
+            raw_facing: 0.0,
+        })
+        .id();
     let mut index = world.resource_mut::<crate::net::GuidIndex>();
     index.0.insert(CART, cart);
+    let world = rig.app.world_mut();
+    world.init_resource::<Messages<crate::sound::DeathSound>>();
+    let cries = |rig: &mut Rig| {
+        let world = rig.app.world_mut();
+        let mut sounds = world.resource_mut::<Messages<crate::sound::DeathSound>>();
+        sounds.drain().filter(|d| d.entity == other).count()
+    };
     let death = |rig: &mut Rig, flags2: u32, allow_move: bool| {
         rig.app.world_mut().entity_mut(other).insert((
             crate::vehicle::Passenger {
@@ -16867,6 +16877,7 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
         )
     };
     assert_eq!(death(&mut rig, 0, false), vec!["PLAYER_CONTROL_LOST"]);
+    assert_eq!(cries(&mut rig), 0, "seated");
     assert_eq!(
         death(&mut rig, 0x2_0000, true),
         vec![
@@ -16874,7 +16885,8 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
             "PLAYER_CONTROL_GAINED",
         ]
     );
-    // Dead in the seat, it logs as it leaves it (`0x748cf2` -> `0x7561ed`).
+    assert_eq!(cries(&mut rig), 1, "under the flag");
+    // Dead in the seat, it logs and cries as it leaves it (`0x748cf2` -> `0x7561ed`, `0x756220`).
     let died = SessionEvent::ObjectValues {
         guid: OTHER,
         fields: ObjectFields::from_pairs(&[
@@ -16884,6 +16896,7 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
     };
     let seen = rig.packets(vec![died], 1);
     assert!(log_pin(&seen, &[], &[]).is_empty(), "{seen:?}");
+    assert_eq!(cries(&mut rig), 0, "held back by the seat");
     let mut body = rig.app.world_mut().entity_mut(other);
     body.remove::<crate::transport::TransportRider>();
     let seen = rig.packets(vec![control(false)], 2);
@@ -16894,6 +16907,7 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
             "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
         ]
     );
+    assert_eq!(cries(&mut rig), 1, "off the seat");
 }
 
 // ── The party and the raid (#1284) ────────────────────────────────────────────────────────────
@@ -19943,4 +19957,121 @@ fn a_destroy_with_the_death_byte_cancels_our_casts_and_drops_the_target() {
     assert_eq!(death_wire(&rx), Vec::<String>::new());
     assert_eq!(pending_casts(&rig), [(FROSTBOLT, 6)]);
     assert_eq!(selected_guid(&rig), Some(BYSTANDER));
+}
+
+/// A values update to stand state 7, with the dynamic flags beside it.
+fn stands_dead(guid: u64, dynamic_flags: u32) -> SessionEvent {
+    use benilla_protocol::field::{FIELD_UNIT_BYTES_1, FIELD_UNIT_DYNAMIC_FLAGS};
+    SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(&[
+            (FIELD_UNIT_BYTES_1, 7),
+            (FIELD_UNIT_DYNAMIC_FLAGS, dynamic_flags),
+        ]),
+    }
+}
+
+/// Our living target's change to stand state 7 ends our attack and repeat and clears it
+/// (`0x73f127` -> `0x71ee70`), our cast at it kept; a write of the same state does nothing
+/// (`0x73f0cb`), so the unit can be selected again.
+#[test]
+fn a_target_that_stands_dead_is_dropped_once_and_keeps_our_cast() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![mob_create(DYING)], 2);
+    select_held(&mut rig, DYING);
+    attacking_with_auto_repeat(&mut rig);
+    file_cast(&mut rig, FROSTBOLT, 4, DYING);
+    rx.try_iter().count();
+    rig.packets(vec![stands_dead(DYING, 0)], 2);
+    // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`).
+    assert_eq!(death_wire(&rx), ["stop", "norepeat", "select 0x0", "stop"]);
+    assert_eq!(selected_guid(&rig), None);
+    assert_eq!(pending_casts(&rig), [(FROSTBOLT, 4)]);
+
+    select_held(&mut rig, DYING);
+    rx.try_iter().count();
+    // The same state, with another byte of the field moved.
+    rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: DYING,
+            fields: ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_BYTES_1,
+                0x0002_0007,
+            )]),
+        }],
+        2,
+    );
+    assert_eq!(death_wire(&rx), Vec::<String>::new());
+    assert_eq!(selected_guid(&rig), Some(DYING));
+}
+
+/// Another unit's change to stand state 7 leaves our attack and target alone (`0x71ee7e`-`0x71ee93`).
+#[test]
+fn another_unit_that_stands_dead_leaves_our_target() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![mob_create(DYING), mob_create(BYSTANDER)], 2);
+    select_held(&mut rig, BYSTANDER);
+    attacking_with_auto_repeat(&mut rig);
+    rx.try_iter().count();
+    rig.packets(vec![stands_dead(DYING, 0)], 2);
+    assert_eq!(death_wire(&rx), Vec::<String>::new());
+    assert_eq!(selected_guid(&rig), Some(BYSTANDER));
+}
+
+/// A group member that stands dead under `UNIT_DYNFLAG_DEAD` stays the target, though the attack
+/// and the repeat stop (`0x71eec4`-`0x71ef02`); without the flag it is cleared.
+#[test]
+fn a_group_member_that_stands_dead_is_kept_only_under_the_dead_flag() {
+    const MATE: u64 = 0x42;
+    for (flags, kept) in [(0x20, Some(MATE)), (0, None)] {
+        let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        rig.packets(
+            vec![
+                player_create(MATE),
+                name_answer(MATE, "Othar"),
+                group_list(0, &[("Othar", MATE)], MATE, 2),
+            ],
+            3,
+        );
+        select_held(&mut rig, MATE);
+        attacking_with_auto_repeat(&mut rig);
+        rx.try_iter().count();
+        rig.packets(vec![stands_dead(MATE, flags)], 2);
+        assert_eq!(death_wire(&rx)[..2], ["stop", "norepeat"], "{flags:#x}");
+        assert_eq!(selected_guid(&rig), kept, "{flags:#x}");
+    }
+}
+
+/// Our own stand state's change to 7 from the server's packet drops us as our target (`0x73f57a` ->
+/// `0x73f127`).
+#[test]
+fn our_own_dead_stand_state_from_the_packet_drops_us_as_our_target() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    select_held(&mut rig, ME);
+    rx.try_iter().count();
+    rig.packets(vec![SessionEvent::StandStateUpdate { state: 7 }], 2);
+    assert_eq!(selected_guid(&rig), None);
+    assert_eq!(death_wire(&rx), ["select 0x0"]);
+}
+
+/// Our own field's change to stand state 7 leaves us as our target: its handler returns on our own
+/// unit (`0x73f46b`-`0x73f474`).
+#[test]
+fn our_own_dead_stand_state_from_the_field_keeps_our_target() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    select_held(&mut rig, ME);
+    rx.try_iter().count();
+    rig.packets(vec![stands_dead(ME, 0)], 2);
+    assert_eq!(selected_guid(&rig), Some(ME));
+    assert_eq!(death_wire(&rx), Vec::<String>::new());
 }

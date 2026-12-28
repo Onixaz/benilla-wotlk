@@ -8,16 +8,20 @@ use super::{wrap_pi, BodyQuery, Player};
 
 /// Writes this frame onto the driven body; `anim_flags` is [`super::gait::drive_body_heading`]'s result.
 pub(super) fn drive(
-    player: &Player,
+    player: &mut Player,
     body: &mut BodyQuery,
     hard_landing: &mut MessageWriter<crate::creature_anim::HardLanding>,
     swimming: bool,
     anim_flags: MoveFlags,
     hard_landing_at: Option<(f32, bool)>,
-    stand_now: u8,
 ) {
     // Scale is left alone: the renderer bakes the display scale in.
-    if let Ok((entity, mut t, motion, .., twist, _, _)) = body.single_mut() {
+    if let Ok((entity, mut t, motion, _, store, _, _, twist, _, _, cue)) = body.single_mut() {
+        if let Some(found) = player.driven.repick.take() {
+            if let Some(mut cue) = cue {
+                cue.tell(found);
+            }
+        }
         t.translation = player.pos;
         // The active mover's own eased pitch and fly bank (`0x719b80`); the wire tail streams
         // the raw aim.
@@ -36,17 +40,21 @@ pub(super) fn drive(
             });
         }
         if let Some(mut motion) = motion {
-            // A swimmer strokes at the flag-scalar speed whatever its pitch; ground gaits take the
-            // achieved horizontal speed, already directional (run-back while backpedaling).
+            // A swimmer's speed is the flag-scalar one whatever its pitch, a body's on the ground its
+            // achieved horizontal one, already directional (run-back while backpedaling).
             motion.speed = if swimming {
                 player.swim_stroke_speed
             } else {
                 player.horiz_vel.length()
             };
+            motion.base_speed = Some(player.driven.block.move_speed(false) as f32);
             motion.vertical_speed = player.vel_y;
+            motion.air = Some(crate::creature_anim::AirState::of(&player.driven.block));
             motion.fall = player.fall;
             motion.flags = anim_flags;
-            motion.stand_state = stand_now;
+            // The client copy as it stands now, which a call of this pass may have set (`0x6e2b5a`).
+            motion.stand_state =
+                player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
         }
         // The counter-twist gap: the aim's offset from the rendered body.
         if let Some(mut twist) = twist {
@@ -64,4 +72,53 @@ fn twist_gap_override() -> Option<f32> {
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::creature_anim::{move_flags, MovementState};
+    use crate::net::MoveEventCue;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A runner a slope stops keeps its base speed (`0x987570`), and the frame's move event reaches
+    /// its body once; the body takes the client copy of the stand state as it stands (`0x6e2b5a`).
+    #[test]
+    fn a_blocked_runner_keeps_its_base_speed_and_its_event_is_stamped_once() {
+        let mut app = App::new();
+        app.add_message::<crate::creature_anim::HardLanding>();
+        let world = app.world_mut();
+        let mut player = Player::default();
+        player.driven.block.flags = move_flags::FORWARD.bits();
+        player.driven.block.run_speed = 7.0;
+        player.driven.repick.event(true);
+        player.stand_pending = Some(1);
+        world.insert_resource(player);
+        let me = world
+            .spawn((
+                crate::net::Embodied,
+                Transform::default(),
+                MovementState::default(),
+            ))
+            .id();
+        let frame = |world: &mut World| {
+            world
+                .run_system_once(
+                    |mut player: ResMut<Player>,
+                     mut body: BodyQuery,
+                     mut landing: MessageWriter<crate::creature_anim::HardLanding>| {
+                        let f = move_flags::FORWARD;
+                        drive(&mut player, &mut body, &mut landing, false, f, None);
+                    },
+                )
+                .unwrap();
+            world.get::<MoveEventCue>(me).unwrap().0
+        };
+        let first = frame(world);
+        assert_ne!(first, 0, "the event");
+        assert_eq!(frame(world), first, "and no other");
+        let motion = world.get::<MovementState>(me).unwrap();
+        assert_eq!((motion.speed, motion.base_speed), (0.0, Some(7.0)));
+        assert_eq!(motion.stand_state, 1);
+    }
 }

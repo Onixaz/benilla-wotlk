@@ -71,6 +71,9 @@ pub struct MatKey {
     batch_order: u16,
     /// The `Arc<UvAnim>` pointer, stable while its model is loaded: one material per UV loop.
     uv_anim: Option<usize>,
+    /// [`uv_turn_key`]: a batch whose texture transform turns or scales owns its material, since
+    /// the rows its rotation and scale write ride the material (`anim_slots.z`).
+    uv_turn: Option<usize>,
     /// The `Arc<RgbAnim>` pointer, keyed like [`Self::uv_anim`]; `None` is a static vertex tint.
     rgb_anim: Option<usize>,
     /// The WMO batch's MOBA section: an interior group's INT and TRANS batches light differently.
@@ -163,6 +166,20 @@ pub fn batch_alpha(anim: Option<&std::sync::Arc<benilla_formats::AlphaAnim>>) ->
     anim.and_then(|a| a.material_alpha()).unwrap_or(1.0)
 }
 
+/// The material key of a batch's texture-transform rotation and scale: the address of its rotation
+/// loop, else of its scaling loop, both stable while the model is loaded and the batch's own.
+/// `None` when the transform only translates.
+pub fn uv_turn_key(sub: &benilla_assets::ModelSubmesh) -> Option<usize> {
+    sub.uv_rot_seq
+        .as_ref()
+        .map(|r| std::sync::Arc::as_ptr(r) as usize)
+        .or_else(|| {
+            sub.uv_scale_seq
+                .as_ref()
+                .map(|s| std::sync::Arc::as_ptr(s) as usize)
+        })
+}
+
 /// A material-dedup cache, one per model-spawning subsystem; entries expire by distance if swept.
 pub type MaterialCache = benilla_assets::SpatialCache<MatKey, Handle<WowModelMaterial>>;
 
@@ -189,6 +206,7 @@ pub fn model_material(
     shade: ShadeSel,
     batch_order: u16,
     uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
+    uv_turn: Option<usize>,
     rgb_anim: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
     wmo_class: Option<WmoBatchClass>,
     sidn: Option<[u8; 3]>,
@@ -220,6 +238,7 @@ pub fn model_material(
         shade,
         batch_order,
         uv_anim: uv_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
+        uv_turn,
         rgb_anim: rgb_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
         wmo_class,
         sidn,
@@ -311,7 +330,8 @@ pub fn model_material(
                     // alpha-tests: 224/255 on the unfaded alpha; an Opaque source has no test), 12
                     // env map, 13 sky depth, 15 opaque fade (a faded single-stage Opaque batch
                     // takes its alpha from the primary colour alone, `0x836600`), 16-18 takes no
-                    // shadow map, never casts, always casts ([`shadow_markers`]).
+                    // shadow map, never casts, always casts, 19 cut as a caster though opaque
+                    // ([`shadow_markers`]).
                     marker_word(
                         shadow
                             | u32::from(
@@ -359,8 +379,8 @@ pub fn model_material(
                 // x the shade selector. y the WMO batch order, uniform data, not a pipeline key:
                 // the vertex stage scales clip z by (1 + y·2⁻²³), so a later coplanar batch wins in
                 // any draw order, as in MOBA order. zw the UV-animation offset at t = 0, the seed
-                // the per-frame table row is added to: the reference adds the un-pivoted
-                // translation to the stage UVs, and no placed doodad rotates or scales them.
+                // the per-frame table row is added to, before the rotation and scale of the affine
+                // row (`anim_slots.z`) turn the result about (½, ½).
                 sun_scale: {
                     let uv0 = uv_anim.map_or([0.0, 0.0], |a| a.sample(0.0));
                     // WMO only: M2 coplanar layers pass GreaterEqual at equal depth, and their
@@ -465,6 +485,11 @@ pub(crate) const UNSHADED_MARKER: u32 = 1 << 16;
 pub(crate) const NEVER_CASTS_MARKER: u32 = 1 << 17;
 pub(crate) const ALWAYS_CASTS_MARKER: u32 = 1 << 18;
 
+/// `clutter_fade.z` marker bit 19: the batch is cut in the shadow maps though it draws opaque
+/// ([`benilla_formats::ShadowRule::cutout`]), a `WowModelKey` axis that gives its caster pipeline
+/// the fragment stage.
+pub(crate) const CASTER_CUTOUT_MARKER: u32 = 1 << 19;
+
 /// The `clutter_fade.z` word as the material holds it: exact in an `f32` up to bit 23.
 pub(crate) fn marker_word(bits: u32) -> f32 {
     debug_assert!(bits < 1 << 24);
@@ -477,6 +502,7 @@ pub(crate) fn marker_word(bits: u32) -> f32 {
 /// (`0x873d0d`).
 fn shadow_markers(rule: benilla_formats::ShadowRule) -> u32 {
     (u32::from(rule.unshaded) * UNSHADED_MARKER)
+        | (u32::from(rule.cutout) * CASTER_CUTOUT_MARKER)
         | match rule.cast {
             benilla_formats::ShadowCast::ByBlend => 0,
             benilla_formats::ShadowCast::Never => NEVER_CASTS_MARKER,
@@ -570,6 +596,7 @@ pub fn zfill_material(
         shade: ShadeSel::Lit,
         batch_order: 0,
         uv_anim: None,
+        uv_turn: None,
         rgb_anim: None,
         wmo_class: None,
         sidn: None,
@@ -1447,7 +1474,7 @@ pub struct EntityPathWhy(pub &'static str);
 pub struct ModelVisSet;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The parked parts sit apart in tables of their own, so the per-part passes that skip them
     /// filter whole tables (`Without<ParkedMesh>`).
     #[test]
@@ -1495,8 +1522,8 @@ mod tests {
 
     /// A store whose ids no other test's store hands out: built materials park in one table for the
     /// whole process, by id ([`super::lazy`]), so a test that reads its own back must not share them.
-    fn materials_with_own_ids() -> bevy::prelude::Assets<benilla_assets::materials::WowModelMaterial>
-    {
+    pub(crate) fn materials_with_own_ids(
+    ) -> bevy::prelude::Assets<benilla_assets::materials::WowModelMaterial> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static STORES: AtomicUsize = AtomicUsize::new(1);
         let materials = bevy::prelude::Assets::default();
@@ -1550,6 +1577,7 @@ mod tests {
                         super::ShadeSel::Lit,
                         0,
                         None,
+                        None, // no turning or scaling texture transform
                         None,
                         None,
                         None,
@@ -1571,6 +1599,114 @@ mod tests {
         }
         let prime = super::zfill_material(&mut cache, &mut materials, None, false, false, &light);
         assert!(writes(&materials, &prime));
+    }
+
+    /// A batch whose texture transform turns or scales owns its material: its rotation row is
+    /// wired into the material (`anim_slots.z`), so a still batch that shared it would turn too,
+    /// and a second turning batch would lose its own. The key is the batch's own loop.
+    #[test]
+    fn a_turning_batch_shares_its_material_only_with_its_own_turn() {
+        use benilla_formats::{FogPolicy, ModelBlend};
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("turn-key-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = materials_with_own_ids();
+        let mut build = |uv_turn: Option<usize>| {
+            super::model_material(
+                &mut cache,
+                &mut materials,
+                None,
+                ModelBlend::Opaque,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                FogPolicy::Scene,
+                false,
+                benilla_formats::ShadowRule::default(),
+                super::ShadeSel::Lit,
+                1,
+                None,
+                uv_turn,
+                None,
+                None,
+                None,
+                false,
+                None,
+                false,
+                &light,
+                None,
+                None,
+                1.0,
+            )
+        };
+        let still = build(None);
+        let turning = build(Some(0x1000));
+        let other = build(Some(0x2000));
+        assert_ne!(
+            still.id(),
+            turning.id(),
+            "a still batch keeps a material of its own"
+        );
+        assert_ne!(turning.id(), other.id(), "and so does each turn");
+        assert_eq!(
+            build(Some(0x1000)).id(),
+            turning.id(),
+            "the same turn shares"
+        );
+        assert_eq!(build(None).id(), still.id());
+    }
+
+    /// [`super::uv_turn_key`] is the rotation loop's address, else the scaling loop's.
+    #[test]
+    fn the_turn_key_names_the_batchs_own_loops() {
+        let mut sub = crate::model_forms::tests::sub(3);
+        assert_eq!(
+            super::uv_turn_key(&sub),
+            None,
+            "a transform that only translates"
+        );
+        let scale = std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::UvAnim {
+                period: 1.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, [1.0, 1.0]), (1.0, [2.0, 2.0])],
+            })])
+            .expect("one slot"),
+        );
+        sub.uv_scale_seq = Some(scale.clone());
+        assert_eq!(
+            super::uv_turn_key(&sub),
+            Some(std::sync::Arc::as_ptr(&scale) as usize)
+        );
+        let rot = std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::KeyAnim {
+                period: 1.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 0.0])],
+            })])
+            .expect("one slot"),
+        );
+        sub.uv_rot_seq = Some(rot.clone());
+        assert_eq!(
+            super::uv_turn_key(&sub),
+            Some(std::sync::Arc::as_ptr(&rot) as usize)
+        );
     }
 
     #[test]
@@ -1915,6 +2051,7 @@ mod tests {
                         ShadeSel::Lit,
                         0,
                         None,
+                        None, // no turning or scaling texture transform
                         None,
                         None,
                         None,
@@ -1943,6 +2080,82 @@ mod tests {
         assert!(shader.contains(&format!(
             "if (!is_emissive && (u32(m.clutter_fade.z) & {UNSHADED_MARKER}u) == 0u) {{"
         )));
+    }
+
+    /// A WMO TRANS batch of an alpha-key material draws opaque but casts cut by its key (the
+    /// map-object caster keys each batch on its MOMT blend, `0x7ab96f`): its material carries
+    /// marker bit 19, its pipeline key differs from the plain opaque one's (the caster's fragment
+    /// stage), and the caster shader tests the bit.
+    #[test]
+    fn an_opaque_batch_cut_as_a_caster_carries_its_marker() {
+        use super::{ModelBlend, ShadeSel, CASTER_CUTOUT_MARKER};
+        use benilla_assets::materials::WowModelKey;
+        use benilla_formats::ShadowRule;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("caster-cutout-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = materials_with_own_ids();
+        let mut built = |cutout: bool| {
+            let h = super::model_material(
+                &mut cache,
+                &mut materials,
+                None,
+                ModelBlend::Opaque,
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                FogPolicy::Scene,
+                false,
+                ShadowRule {
+                    cutout,
+                    ..Default::default()
+                },
+                ShadeSel::Lit,
+                0,
+                None,
+                None,
+                None,
+                Some(benilla_formats::WmoBatchClass::Trans),
+                None,
+                false,
+                Some([0, 0, 0]),
+                false,
+                &light,
+                None,
+                None,
+                1.0,
+            );
+            super::lazy::with_material(&materials, h.id(), |m| {
+                (
+                    m.extension.clutter_fade.z as u32 & CASTER_CUTOUT_MARKER != 0,
+                    WowModelKey::from(m),
+                )
+            })
+            .expect("built")
+        };
+        let (cut, cut_key) = built(true);
+        let (plain, plain_key) = built(false);
+        assert!(cut && !plain, "only the caster cutout carries bit 19");
+        assert!(
+            cut_key != plain_key,
+            "the caster cutout is a pipeline key axis"
+        );
+        assert_eq!(CASTER_CUTOUT_MARKER, 524288);
+        let shader = include_str!("../../benilla-assets/src/shaders/wow_model_shadow.wgsl");
+        assert!(shader.contains("const CASTER_CUTOUT: u32 = 524288u;"));
+        assert!(shader.contains("let cutout = (markers & (1024u | CASTER_CUTOUT)) != 0u"));
     }
 
     /// Only a single-stage `ModelBlend::Opaque` fade twin carries the marker (`0x836600`): a steady

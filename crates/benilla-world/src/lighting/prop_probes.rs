@@ -120,6 +120,17 @@ impl PropProbes {
         self.touch(slot);
     }
 
+    /// Test-only: a slot's rows, and how many writes the table took.
+    #[cfg(test)]
+    pub(crate) fn rows_of(&self, slot: u16) -> [Vec4; PROBE_ROWS] {
+        self.rows[usize::from(slot)].map(Vec4::from_array)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writes(&self) -> u64 {
+        self.generation
+    }
+
     fn touch(&mut self, slot: u16) {
         self.dirty.push(slot);
         self.generation += 1;

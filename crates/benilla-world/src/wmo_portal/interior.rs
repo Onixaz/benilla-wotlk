@@ -51,9 +51,12 @@ pub struct PlayerWmoRoom(pub Option<WmoRoom>);
 #[component(storage = "SparseSet")]
 pub struct UnitWmoRoom {
     room: Option<WmoRoom>,
-    /// The other groups of [`Self::room`]'s placement a GameObject is linked into, those its box
-    /// overlaps (`0x7c2d30`); empty for a unit, which links into one room.
+    /// The other groups of [`Self::room`]'s placement a body with the static flag `0x2000` is linked
+    /// into, those its box overlaps (`0x7c2d30`); empty for one without, which links into one room.
     also: Vec<u16>,
+    /// The fixed placement's group under a body in a moved one's room, its second link
+    /// (`0x7c2b4b`): a ship's cabin over a dock.
+    under: Option<WmoRoom>,
     /// The exterior groups of moved placements the body is linked into, ahead of [`Self::room`]: a
     /// ship's open deck, or every one a GameObject's box overlaps (`0x7c2bf0`).
     decks: Vec<WmoRoom>,
@@ -102,6 +105,11 @@ impl UnitWmoRoom {
         &self.also
     }
 
+    /// The fixed placement's group under a moved one's room.
+    pub(crate) fn under(&self) -> Option<WmoRoom> {
+        self.under
+    }
+
     /// The moved placements' exterior groups the body is linked into. On one its links' first is
     /// exterior, so the body is no room's to draw or light (map entity flag `0x1`, from `0x7c2a48`);
     /// an interior under the deck ([`Self::room`]) only names where it is.
@@ -129,6 +137,16 @@ impl UnitWmoRoom {
         Self {
             room: Some(room),
             also: also.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    /// A synthetic claim of a body in a moved placement's room over a fixed one's group.
+    #[cfg(test)]
+    pub(crate) fn claimed_over(room: WmoRoom, under: WmoRoom) -> Self {
+        Self {
+            room: Some(room),
+            under: Some(under),
             ..Self::default()
         }
     }
@@ -396,26 +414,26 @@ pub(super) fn track_unit_interiors(
             }
             continue;
         }
-        let (room, also, decks) = if !resample {
+        let (room, also, under, decks) = if !resample {
             let c = claim.as_ref().expect("an existing claim");
-            (c.room, c.also.clone(), c.decks.clone())
+            (c.room, c.also.clone(), c.under, c.decks.clone())
         } else {
             let cast =
                 |pose| link_cast(&wmos, &instances, &footprints, &streamer, &adt_tiles, pose);
             match body.link {
-                // A GameObject (`0x7c2e70`): one cast from its collision-box centre, not its feet, then
-                // every other interior group of the hit placement its box overlaps, or with no
-                // interior hit every exterior group of any (`0x7c2f10`).
+                // A body with the static flag `0x2000` (`0x7c2e70`): one cast from its link point,
+                // not its feet, then every other interior group of the hit placement its box
+                // overlaps, or with no interior hit every exterior group of any (`0x7c2f10`).
                 Some(link) => {
                     let at = object_link_cast(&transform, &link);
                     match cast(LinkPose::object(at.probe, at.mid, at.at)).room() {
                         Some(room) => {
                             let also = room_overlaps(&wmos, &instances, &footprints, room, at.bbox);
-                            (Some(room), also, Vec::new())
+                            (Some(room), also, None, Vec::new())
                         }
                         None => {
                             let decks = deck_overlaps(&wmos, &instances, &footprints, at.bbox);
-                            (None, Vec::new(), decks)
+                            (None, Vec::new(), None, decks)
                         }
                     }
                 }
@@ -443,7 +461,12 @@ pub(super) fn track_unit_interiors(
                         ),
                         );
                     }
-                    (room, Vec::new(), claims.deck().into_iter().collect())
+                    (
+                        room,
+                        Vec::new(),
+                        claims.under(),
+                        claims.deck().into_iter().collect(),
+                    )
                 }
             }
         };
@@ -455,6 +478,7 @@ pub(super) fn track_unit_interiors(
         let next = UnitWmoRoom {
             room,
             also,
+            under,
             decks,
             at: if resample {
                 pos
@@ -473,6 +497,7 @@ pub(super) fn track_unit_interiors(
                 // the link order and the object update's snapshot move.
                 let same_claim = claim.room == next.room
                     && claim.also == next.also
+                    && claim.under == next.under
                     && claim.decks == next.decks
                     && claim.at == next.at
                     && claim.generation == next.generation
@@ -729,6 +754,14 @@ impl LinkClaims {
     fn room(self) -> Option<WmoRoom> {
         self.standing()
             .filter(|c| !c.exterior)
+            .map(LinkClaim::place)
+    }
+
+    /// The fixed placement's group under the moved one's room the body is in, its second link.
+    fn under(self) -> Option<WmoRoom> {
+        self.moved
+            .filter(|c| !c.exterior)
+            .and(self.fixed)
             .map(LinkClaim::place)
     }
 
@@ -1992,6 +2025,42 @@ mod tests {
             unit_claim.also_linked().is_empty(),
             "a unit links into one room"
         );
+    }
+
+    /// A unit made with the static flag `0x2000` (`0x743853`, `0x781ac6`) links as a GameObject does
+    /// (`0x7c2fc4`), from half its height, and is linked again as it moves; one without the flag
+    /// takes one room at either place.
+    #[test]
+    fn a_flagged_unit_links_into_every_room_its_box_overlaps_as_it_moves() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let model = floors(&[(-10.0, 0.0, 0), (0.0, 0.0, 0)]);
+        let (mut world, _) = world_with(model, vec![true; 2]);
+        let at = |x: f32| GlobalTransform::from_translation(wow_to_bevy([x, 5.0, 0.0]));
+        let flagged = crate::world_unit::WorldUnit {
+            head_links: false,
+            ..unit(Some(ObjectLink {
+                anchor: Vec3::Y * 0.5,
+                bbox: [Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 2.0, 2.0)],
+            }))
+        };
+        let bodies = [flagged, unit(None)].map(|body| world.spawn((at(-1.0), body)).id());
+        let rooms = |world: &mut World| {
+            world.run_system_once(track_unit_interiors).unwrap();
+            bodies.map(|body| {
+                let claim = world.get::<UnitWmoRoom>(body).unwrap();
+                (claim.room().unwrap().group, claim.also_linked().to_vec())
+            })
+        };
+        assert_eq!(rooms(&mut world), [(0, vec![1]), (0, vec![])]);
+        for body in bodies {
+            world.entity_mut(body).insert(at(5.0));
+        }
+        assert_eq!(rooms(&mut world), [(1, vec![]), (1, vec![])]);
+        for body in bodies {
+            world.entity_mut(body).insert(at(1.0));
+        }
+        assert_eq!(rooms(&mut world), [(1, vec![0]), (1, vec![])]);
     }
 
     /// A unit on a tram in a tunnel is linked to the tram's exterior group first and to the tunnel's

@@ -703,6 +703,18 @@ impl OcclusionVolumes {
         }
         false
     }
+
+    /// The volume query on a polygon in WoW axes (`0x007ccfa0`): true when a volume's every plane
+    /// keeps every vertex on its inner side (`n · p + d <= 0`); an empty list occludes nothing.
+    pub fn query_polygon(&self, verts: &[Vec3]) -> bool {
+        self.volumes.iter().any(|v| {
+            let planes =
+                &self.planes[v.plane_start as usize..(v.plane_start + v.plane_count) as usize];
+            planes
+                .iter()
+                .all(|p| verts.iter().all(|&at| p.n.dot(at) + p.d <= 0.0))
+        })
+    }
 }
 
 /// Vertex bounds alone; `0x7ccd20` min/maxes from the zero boxes at `0x00af0048`, keeping the origin (12340 bug, `docs/DEVIATIONS.md`).
@@ -1997,6 +2009,11 @@ impl OcclusionQueries {
     ) {
         self.build_volumes(frame);
         self.build_buffer(frame, facets, areas, culling);
+    }
+
+    /// Builds the frame's volume list into `out`, for the portal walk ahead of the frame's build.
+    pub fn volumes_into(&self, frame: &OcclusionFrame, out: &mut OcclusionVolumes) {
+        out.build_from(frame, self.volumes_table);
     }
 
     /// Builds only the volume list.

@@ -3,6 +3,7 @@
 //! update runs the events due in call order (`0x6ef860` at `0x6f0b58`), cutting its span at each
 //! one's time (`0x6f0a5e`).
 
+use crate::creature_anim::move_event::run_mode_repicks;
 use crate::net::MoveKind;
 
 /// One input move event, as the queue holds it.
@@ -88,6 +89,34 @@ impl MoveEvent {
             } => MoveKind::ChangeSeats { vehicle, seat },
             Self::FallTry | Self::Server(_) => return None,
         })
+    }
+
+    /// Whether its event re-picks the base over the word `flags` its case left (`0x73ed10`): the
+    /// moves', strafes', turns' and ascents' do; the facing, the pitch, the tried fall and a seat's leave do not
+    /// (`0x73ef11`); the jump plays its own anim (`0x73ed7f`). The flight's plays are #1863.
+    pub(super) fn repicks(self, flags: u32) -> bool {
+        match self {
+            Self::Start { .. }
+            | Self::Stop
+            | Self::StartStrafe { .. }
+            | Self::StopStrafe
+            | Self::StartTurn { .. }
+            | Self::StopTurn
+            | Self::StartAscend { .. }
+            | Self::StopAscend
+            | Self::Fly { .. } => true,
+            Self::RunMode { .. } => run_mode_repicks(flags),
+            Self::StartPitch { .. }
+            | Self::StopPitch
+            | Self::PitchToAngle(_)
+            | Self::StopPitchAtAngle
+            | Self::Jump
+            | Self::Facing(_)
+            | Self::Pitch(_)
+            | Self::FallTry
+            | Self::LeaveVehicle { .. } => false,
+            Self::Server(ack) => ack.repicks(flags),
+        }
     }
 
     /// A movement event, which the executor drops under the block's hold (`0x6ef927`), a root

@@ -144,7 +144,7 @@ pub fn placement_matrix(p: &Placement) -> Matrix {
 }
 
 /// Whether `query` and `b` overlap, faces touching included; a NaN never does (`0x78f370`).
-pub(crate) fn overlaps(query: &Bounds, b: &Bounds) -> bool {
+pub fn overlaps(query: &Bounds, b: &Bounds) -> bool {
     query.max.x >= b.min.x
         && query.max.y >= b.min.y
         && query.max.z >= b.min.z

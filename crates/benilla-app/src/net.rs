@@ -28,7 +28,7 @@ mod objects;
 mod parked;
 pub(crate) mod wire_audit;
 pub(crate) use motion::{flush_relay, leave_transport};
-pub(crate) use objects::{run_monster_move, tear_down};
+pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;
@@ -47,10 +47,12 @@ pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, turn_into_frame, DisplayFacing,
     FacingHold, WalkEndFacing,
 };
-pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
-    jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline, SplineStopped,
-    SwimFlyTransition, UnitMoveModes,
+    body_monster_move, created_path, gravity_state_changed, path_gait, PathGait, UnitBody,
+};
+pub(crate) use motion::{
+    jump_seed, CreatureSwimming, FacingStep, MonsterMoveCue, MoveEventCue, RemoteBody,
+    RemoteMotion, Spline, SplineStopped, SwimFlyTransition, UnitMoveModes,
 };
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
@@ -2872,11 +2874,11 @@ pub(crate) struct EnteredWorldMessage {
     pub(crate) tutorial_flags: Option<Vec<u8>>,
 }
 
-/// `SMSG_ADDON_INFO`: the addons the server hid from the Lua index space, or `None` if it did
-/// not answer. A resource, since it must exist before the world-entry UI load runs any addon;
-/// rewritten on every login from the reply its link got.
+/// What `SMSG_ADDON_INFO` made of the addons, or `None` if the server did not answer. A resource,
+/// since it must exist before the world-entry UI load runs any addon; rewritten on every login from
+/// the reply its link got.
 #[derive(Resource, Default)]
-pub(crate) struct AddonInfoReply(pub(crate) Option<Vec<String>>);
+pub(crate) struct AddonInfoReply(pub(crate) Option<benilla_protocol::messages::AddonReply>);
 
 /// The account's expansion byte from `SMSG_AUTH_RESPONSE`: a resource, as stock FrameXML reads
 /// `GetAccountExpansionLevel()` in `ReputationFrame_OnLoad` and `LFDFrame.lua` at file scope.
@@ -3148,6 +3150,8 @@ pub(crate) struct EmoteMessage {
     pub(crate) guid: u64,
     pub(crate) source: Option<Entity>,
     pub(crate) kind: EmoteKind,
+    /// Its `PlaySeq` stamp, in packet order.
+    pub(crate) seq: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

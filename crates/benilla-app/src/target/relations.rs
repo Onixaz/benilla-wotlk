@@ -137,9 +137,9 @@ pub(crate) fn is_friendly(
             .is_some_and(|r| r.type_flags & TYPE_FLAG_TREAT_AS_RAID_UNIT != 0)
 }
 
-/// The corpse's reaction gate, asked as `(player, corpse)`: the reference compares the player's
-/// template (`UNIT_FIELD_FACTIONTEMPLATE`) toward the dead player's race's (the race byte of
-/// `CORPSE_FIELD_BYTES_1`, then `ChrRaces.dbc` column 2) with the template comparator alone, no
+/// The corpse's reaction gate (`0x718c20`), asked as `(player, corpse)`: the reference compares the
+/// player's template (`UNIT_FIELD_FACTIONTEMPLATE`) toward the dead player's race's (the race byte
+/// of `CORPSE_FIELD_BYTES_1`, then `ChrRaces.dbc` column 2) with the template comparator alone, no
 /// reputation, and passes at friendly (`setge` 4). A missing row on either side is neutral, so it
 /// fails, as does a missing catalog or player.
 pub(crate) fn corpse_friendly(

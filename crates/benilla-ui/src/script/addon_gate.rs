@@ -13,8 +13,8 @@
 //! dependency recursion (`0x5f7f9c`) pass `1` and skip it.
 //!
 //! The reason renders once (`0x5f4c40`, names at `0xad17b4`): the addon's own token, else `DEP_`
-//! and the deepest failing dependency's token, else nil. `BANNED`, `CORRUPT` and `INSECURE` read
-//! the server's `SMSG_ADDON_INFO` signature state, which is not modelled; they are never produced.
+//! and the deepest failing dependency's token, else nil. `CORRUPT` and `INSECURE` read the addon's
+//! signature check, which is not modelled; they are never produced.
 
 /// The `## Interface` this client implements, the reference's hard-coded `0x765c` (`0x5f7f32`).
 pub const CLIENT_INTERFACE: u32 = 30300;
@@ -40,6 +40,8 @@ pub struct GateRow<'a> {
     pub name: &'a str,
     /// This character's enable state (`AddOns.txt`; an addon nobody disabled is enabled).
     pub enabled: bool,
+    /// Banned by the server or the shipped list, the record's status 2.
+    pub banned: bool,
     /// `## Interface` as the client parses it ([`crate::toc::Toc::interface_version`]):
     /// the leading integer, `0` when absent.
     pub interface: u32,
@@ -110,7 +112,13 @@ fn walk(
             dep: None,
         };
     }
-    // Checks 4 and 5, banned and corrupt: no signature state, never produced.
+    // Check 4: banned. Check 5, corrupt, reads the signature check: never produced.
+    if row.banned {
+        return Verdict::Refused {
+            reason: Some("BANNED"),
+            dep: None,
+        };
+    }
     // Check 6: the version arm (`0x5f7f17`).
     if let Some(reason) = version_reason(row.interface, version_check) {
         return Verdict::Refused {
@@ -161,6 +169,7 @@ mod tests {
         GateRow {
             name,
             enabled: true,
+            banned: false,
             interface: CLIENT_INTERFACE,
             load_on_demand: false,
             loaded: false,
@@ -179,6 +188,20 @@ mod tests {
             can_load(&rows, 0, true, true).token().as_deref(),
             Some("DISABLED")
         );
+    }
+
+    /// Banned comes after enabled and before the version, and a dependent wears it.
+    #[test]
+    fn a_banned_addon_is_refused_before_its_version_is_read() {
+        let mut a = row("A", vec![]);
+        a.banned = true;
+        a.interface = 0;
+        let mut rows = vec![a, row("B", vec!["A"])];
+        let token = |rows: &[GateRow], i| can_load(rows, i, true, false).token();
+        assert_eq!(token(&rows, 0).as_deref(), Some("BANNED"));
+        assert_eq!(token(&rows, 1).as_deref(), Some("DEP_BANNED"));
+        rows[0].enabled = false;
+        assert_eq!(token(&rows, 0).as_deref(), Some("DISABLED"));
     }
 
     #[test]

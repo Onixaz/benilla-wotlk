@@ -1644,7 +1644,7 @@ fn commit_send(
     Some(send.tail)
 }
 
-/// The send's commit at its step, after its form drop's listeners, with the `World` lent: its edges queue behind it on `ui`.
+/// The send's commit at its step, after its stand and its form drop's listeners, with the `World` lent: its edges queue behind it on `ui`.
 pub(crate) fn run_send_commit(
     In(send): In<SendCommit>,
     mut ladder: CastLadder,
@@ -2194,7 +2194,7 @@ pub(crate) struct CastPrelude {
 }
 
 impl CastPrelude {
-    /// Stand, dismount, then the form drop at a step, its aura cancels returned for the send's own step after the drop's listeners (`0x80324d` before `0x803458`); with no step queue they go out here.
+    /// Stand at a step (`0x80aed6`), dismount, then the form drop at a step, its aura cancels returned for the send's own step after the drop's listeners (`0x80324d` before `0x803458`); with no step queue they go out here.
     #[must_use]
     pub(crate) fn send(
         &self,
@@ -2619,6 +2619,7 @@ mod tests {
                     ladder.send(SPELL, &seated_ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
+            crate::ui_cast::PressEdges::run_tails(&mut world);
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
@@ -2658,6 +2659,72 @@ mod tests {
             world
                 .entity_mut(body)
                 .remove::<crate::creature_anim::Casting>();
+        }
+    }
+
+    /// The send stands its caster (`0x80aed6`) ahead of the cast's packet (`0x80b4ee`) and of its start
+    /// visuals (`0x80b573`), and one whose client copy already stands (`0x80aeaa`) sends no second
+    /// stand before the echo.
+    #[test]
+    fn a_seated_cast_stands_ahead_of_its_packet_and_its_visuals() {
+        use crate::creature_anim::{CastEvent, Casting, MovementState, RepickCue};
+        use benilla_protocol::ObjectFields;
+        for commit in [CastCommit::Spell, HEARTH_COMMIT] {
+            let (mut world, rx, me) = sender_world();
+            world.insert_resource(crate::player::Player::default());
+            world.entity_mut(me).insert((
+                crate::net::Embodied,
+                crate::player::LocalControl,
+                Transform::default(),
+                MovementState {
+                    stand_state: 1,
+                    ..Default::default()
+                },
+                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
+                ])),
+            ));
+            let press = |world: &mut World| {
+                world.insert_resource(crate::spell::PendingCast::default());
+                world.entity_mut(me).remove::<Casting>();
+                world
+                    .run_system_once(
+                        move |mut ladder: CastLadder, player: Res<crate::player::Player>| {
+                            let ctx = cast_target::CastContext {
+                                stand_state: player.committed_stand_state(1),
+                                ..ctx()
+                            };
+                            ladder.send(MOUNT, &ctx, commit);
+                        },
+                    )
+                    .expect("the ladder runs as a one-shot system");
+                crate::ui_cast::PressEdges::run_tails(world);
+            };
+            let sends = || -> Vec<bool> {
+                rx.try_iter()
+                    .filter_map(|c| match c {
+                        ClientCommand::StandStateChange { state: 0 } => Some(true),
+                        ClientCommand::CastSpell { .. } | ClientCommand::UseItem { .. } => {
+                            Some(false)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            press(&mut world);
+            assert_eq!(sends(), [true, false], "the stand, then the cast");
+            assert_eq!(world.get::<MovementState>(me).unwrap().stand_state, 0);
+            let stood = world.get::<RepickCue>(me).unwrap().stand;
+            let started: Vec<_> = world
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .collect();
+            assert_eq!(started.len(), 1);
+            assert!(stood > 0 && stood < started[0].seq);
+
+            press(&mut world);
+            assert_eq!(sends(), [false], "it already stands");
         }
     }
 
@@ -3400,7 +3467,7 @@ mod tests {
     }
 
     /// [`world`] plus the catalog and the self player; `engaged` mirrors the attack lock
-    /// `[+0xc48]`.
+    /// `[+0xa20]`.
     fn combat_world(engaged: bool) -> (World, Receiver<ClientCommand>) {
         let (mut world, rx) = world();
         world.insert_resource(combat_catalog());

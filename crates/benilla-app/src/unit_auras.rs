@@ -361,7 +361,8 @@ fn on_aura_update(
         }
     }
     let moves = mine.then_some(all_moves);
-    let dump = mine && std::env::var_os("BENILLA_AURA_DUMP").is_some();
+    static AURA_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let dump = mine && *AURA_DUMP.get_or_init(|| std::env::var_os("BENILLA_AURA_DUMP").is_some());
     let catalog = spells.as_deref().map(|s| &s.catalog);
     match auras {
         Some(mut auras) => {

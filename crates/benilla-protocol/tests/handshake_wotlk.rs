@@ -319,6 +319,7 @@ fn sends_before_the_split_are_observed_in_order() {
         u32::from(REALM_ID),
         &[0; 20],
         &messages::STOCK_SECURE_ADDONS_WOTLK,
+        0,
     )
     .len();
     assert_eq!(
@@ -366,12 +367,19 @@ fn a_rejoined_session_goes_on_on_the_same_connection() {
             opcode::SMSG_AUTH_RESPONSE,
             &ok,
         );
-        // One record: state 2, no key, no URL.
+        // A record per addon sent: state 2, no key, no URL; then one ban.
+        let mut reply = [2, 1, 0, 0, 0, 0, 0, 0].repeat(messages::STOCK_SECURE_ADDONS_WOTLK.len());
+        reply.extend_from_slice(&1u32.to_le_bytes());
+        reply.extend_from_slice(&9u32.to_le_bytes());
+        reply.extend_from_slice(&[0x11; 16]);
+        reply.extend_from_slice(&[0x22; 16]);
+        reply.extend_from_slice(&77u32.to_le_bytes());
+        reply.extend_from_slice(&1u32.to_le_bytes());
         send(
             &mut stream,
             Some(&mut crypto),
             opcode::SMSG_ADDON_INFO,
-            &[2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &reply,
         );
         let mut seen = Vec::new();
         while let Some(op) = read_client(&mut stream, &mut crypto) {
@@ -396,6 +404,14 @@ fn a_rejoined_session_goes_on_on_the_same_connection() {
     assert!(session.char_enum().unwrap().is_empty());
     let statuses = session.addon_info().map(<[u8]>::to_vec);
     assert!(statuses.is_some(), "the handshake keeps SMSG_ADDON_INFO");
+    let ban = messages::BannedAddon {
+        id: 9,
+        name_md5: [0x11; 16],
+        version_md5: [0x22; 16],
+        timestamp: 77,
+        banned: 1,
+    };
+    assert_eq!(session.banned_addons(), [ban]);
     session.player_login(0x2a).unwrap();
     let (mut reader, mut writer) = session.into_split().unwrap();
     writer.logout_request().unwrap();
@@ -414,6 +430,7 @@ fn a_rejoined_session_goes_on_on_the_same_connection() {
         statuses,
         "the connection's add-on statuses stand for the next login"
     );
+    assert_eq!(session.banned_addons(), [ban], "and its bans");
     drop(session);
     assert_eq!(
         server.join().unwrap(),

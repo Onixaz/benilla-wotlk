@@ -39,9 +39,10 @@ pub struct WorldUnit {
     /// is culled as a degenerate box at its origin, not admitted. `None` is not the world's to
     /// decide: the transport, whose root `Visibility` its own tick writes.
     pub bound: Option<bevy::camera::primitives::Aabb>,
-    /// A GameObject's room-link inputs (`0x7438e0`), from which the room claim links it
-    /// (`0x7c2e70`) instead of from its feet. `None` for a unit, a player or a body whose model has
-    /// not resolved.
+    /// The room-link inputs of a body with the static flag `0x2000`, from which the room claim links
+    /// it into every room its box overlaps (`0x7c2e70`): a GameObject's (`0x7438e0`), or a unit's
+    /// whose template asks it (`0x743853`). `None` for any other unit, a player or a GameObject
+    /// whose model has not resolved.
     pub link: Option<ObjectLink>,
     /// Whether the reference head-links this body into its room groups (`0x7c1ff0` at `0x7c201c`):
     /// a GameObject's object-create flag bit `0x1` sets static flag `0x2` (`0x781ab2`-`0x781ab7`);
@@ -49,10 +50,11 @@ pub struct WorldUnit {
     pub head_links: bool,
 }
 
-/// What a GameObject's room link reads of its model, in model space, unscaled (`0x7438e0`).
+/// What a room link into every overlapped room reads of a body, in model space, unscaled
+/// (`0x7438e0`, `0x7370d0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectLink {
-    /// The collision box's centre: the point the link casts from.
+    /// The point the link casts from: a GameObject's collision box's centre, a unit's half height.
     pub anchor: Vec3,
     /// The header bounding box `[min, max]`: placed by the body's transform, it caps the cast's
     /// top and picks the other rooms the object is linked into. A degenerate box stands in as a

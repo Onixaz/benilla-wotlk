@@ -2064,7 +2064,7 @@ fn the_talk_gesture_reads_the_plaintext_not_the_garbled_line() {
     let words = benilla_formats::load_language_words(&mut chain).expect("load word pools");
 
     // An Orcish `lol` heard by someone with no Orcish at all.
-    let garbled = benilla_formats::garble_chat(&words, 1, 0, "lol");
+    let garbled = benilla_formats::garble_chat(&words, 1, 0, "lol", 0);
     assert_ne!(garbled, "lol", "the two inputs must actually differ");
 
     let laugh_words = |n: u32| (n == 1).then(|| "lol".to_string());

@@ -45,13 +45,18 @@ pub(crate) struct Stationery(pub(crate) benilla_formats::StationeryCatalog);
 #[derive(Resource)]
 pub(crate) struct Packages(pub(crate) Vec<benilla_formats::PackageRow>);
 
-/// A package row as the engine answers it: the icon under `StringLookups.dbc` row 3's folder
-/// (`0x56e27f`).
+/// `MailTemplate.dbc` by id; without it a template mail keeps the wire's subject and has no body.
+#[derive(Resource)]
+pub(crate) struct MailTemplates(
+    pub(crate) std::collections::HashMap<u32, benilla_formats::MailTemplate>,
+);
+
+/// A package row as the engine answers it.
 fn package_view(row: &benilla_formats::PackageRow) -> benilla_ui::script::PackageView {
     benilla_ui::script::PackageView {
         id: row.id,
         name: row.name.clone(),
-        icon: format!("Interface\\Icons\\{}", row.icon),
+        icon: row.icon.clone(),
         cost: row.cost,
     }
 }
@@ -275,7 +280,9 @@ impl Plugin for UiMailPlugin {
             // The world frame's update, its last step (`0x4fa360`).
             .add_systems(
                 crate::game_loop::WorldFrameWork,
-                update_pending_mail.after(crate::ui_dialog_verbs::poll_area_spirit_healer),
+                update_pending_mail
+                    .run_if(|pending: Res<MailPending>| pending.has_active_countdown())
+                    .after(crate::ui_dialog_verbs::poll_area_spirit_healer),
             );
     }
 }
@@ -441,6 +448,7 @@ pub(crate) struct MailLookups<'w, 's> {
     icons: Option<Res<'w, ItemDisplays>>,
     stationery: Option<Res<'w, Stationery>>,
     packages: Option<Res<'w, Packages>>,
+    templates: Option<Res<'w, MailTemplates>>,
     names: Res<'w, NameCache>,
     go_templates: Res<'w, crate::go_templates::GameObjectTemplates>,
     houses: Option<Res<'w, crate::ui_auction::AuctionHouses>>,
@@ -613,10 +621,17 @@ impl MailLookups<'_, '_> {
                     .map(|t| t.replacen("%s", title, 1))
                     .unwrap_or_default()
             }
-            // A template mail's subject comes from `MailTemplate.dbc` (`0x572177`), which is not
-            // loaded (#245); the wire's stands.
             (None, _) => e.subject.clone(),
         };
+        let template = self
+            .templates
+            .as_deref()
+            .filter(|_| e.mail_template_id != 0)
+            .and_then(|t| t.0.get(&e.mail_template_id));
+        // The list handler's last step on the subject, over any type's own (`0x572177`).
+        if let Some(template) = template {
+            subject.clone_from(&template.subject);
+        }
         if e.flags & mail_flags::COD_PAYMENT != 0 {
             if let Some(t) = get_text("COD_PAYMENT") {
                 subject = t.replacen("%s", &subject, 1);
@@ -628,8 +643,7 @@ impl MailLookups<'_, '_> {
 
         let has_letter = !e.body.is_empty() || e.mail_template_id != 0;
         let body = if e.body.is_empty() {
-            // A template mail's body is `MailTemplate.dbc`'s, not loaded (#245).
-            None
+            template.map(|t| crate::npc_text::substitute(&t.body, macros))
         } else {
             match e.message_type {
                 mail_message_type::AUCTION => None,

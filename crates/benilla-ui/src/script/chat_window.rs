@@ -292,9 +292,10 @@ fn window_index(lua: &Lua, id: i64) -> Option<usize> {
 }
 
 impl super::Model {
-    /// Appends `(name, id)` to window `window`'s channels unless the name is there (case-folded):
-    /// the shared tail of `JoinChannelByName` and `AddChatWindowChannel` (`0x501db0`). `name` is
-    /// the DBC Shortcut for a matched row, else the argument verbatim.
+    /// Adds `(name, id)` to window `window`'s channels unless the name is there (`0x501a70`,
+    /// case-folded), at the end where the reference takes the first freed slot: the shared tail of
+    /// `JoinChannelByName` and `AddChatWindowChannel` (`0x501db0`). `name` is the DBC Shortcut for
+    /// a matched row, else the argument verbatim.
     pub(super) fn register_window_channel(&mut self, window: usize, name: String, id: u32) -> bool {
         let Some(look) = self.chat_window_looks.get_mut(window) else {
             return false;
@@ -315,9 +316,9 @@ impl super::Model {
         true
     }
 
-    /// Removes the first entry named `key` (case-folded) from every window, as leave-by-name
-    /// does. `key` is the DBC Shortcut for a matched row, else the argument; a numeric leave
-    /// strips nothing, as a slot name never equals a window entry.
+    /// Removes the first entry named `key` (`0x4fd260`, case-folded) from every window, as
+    /// leave-by-name does. `key` is the DBC Shortcut for a matched row, else the argument; a
+    /// numeric leave strips nothing, as a slot name never equals a window entry.
     pub(super) fn strip_window_channel(&mut self, key: &str) -> bool {
         let mut stripped = false;
         for look in self.chat_window_looks.iter_mut() {

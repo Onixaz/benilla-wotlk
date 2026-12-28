@@ -373,7 +373,7 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::go_anim::arm_loaded_collision",
         "World/Objects",
     ),
-    ("benilla_app::go_anim::arm_loaded_go", "World/Objects"),
+    ("benilla_app::go_anim::drive_go_anim", "World/Objects"),
     ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
     ("benilla_app::go_anim::seed_go_state", "World/Objects"),
     // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
@@ -414,6 +414,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::clutter::", "World/World"),
     ("benilla_world::doodad_anim::", "World/World"),
     ("benilla_world::entity_shade::", "World/World"),
+    // The objects' light step (`0x7a1e90` at `0x4faa74`), on the classifier's target and the
+    // shade's intensity target.
+    ("benilla_world::interior::fold_node_light", "World/World"),
     ("benilla_world::ffx_glow::", "World/World"),
     // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
     ("benilla_world::liquid::", "World/World"),
@@ -522,6 +525,8 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::ground_fx::", "Post/Scene"),
     ("benilla_world::particles::", "Post/Scene"),
     ("benilla_world::ribbons::", "Post/Scene"),
+    // The portal lists ahead of the sky (`0x796c10` at `0x79ac78`).
+    ("benilla_world::portal_paint::", "Post/Scene"),
     ("benilla_world::sky::", "Post/Scene"),
     ("benilla_world::skybox::", "Post/Scene"),
     ("benilla_world::sun::", "Post/Scene"),
@@ -1239,6 +1244,34 @@ fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_read
     );
 }
 
+/// The scene render draws the sky, and clears to the scene's fog, by the world rect the viewer's
+/// walk left in the same render (`0x79ac3f`-`0x79ac4c`).
+#[test]
+fn the_skys_gates_read_this_frames_portal_walk() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let walk = at("benilla_world::wmo_portal::compute_wmo_pvs");
+    for reader in [
+        "benilla_world::lighting::resolve::apply_sky_backdrop",
+        "benilla_world::skybox::animate_skyboxes",
+        "benilla_world::sky::apply_sky_visibility",
+        "benilla_world::clouds::layer::apply_cloud_visibility",
+        "benilla_world::sun::apply_celestial_visibility",
+    ] {
+        assert!(at(reader) > walk, "{reader} reads this frame's views");
+    }
+}
+
 /// A game object's state field lands in the values update's handler (`0x711050`), which runs the
 /// state change (`0x70d690` at `0x7110a4`): the sequence (`0x70d510` -> `0x70d1e0`) and a door's
 /// solid bit (`0x70d8d0` -> `0x70d510` at `0x70d8da`) change in the network poll, ahead of the
@@ -1752,6 +1785,11 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::wmo_portal::interior::track_current_interior",
             "::wmo_portal::compute_wmo_pvs",
         ),
+        // The draw commits the words an object's step left on its node (`0x7a1e90`, `0x7c1730`).
+        (
+            "::entity_shade::update_ground_shade",
+            "::interior::fold_node_light",
+        ),
         // The objects' shade sample (`0x7a06a0` at `0x7a1e44`) runs in the world update, ahead
         // of the scene render's visibility authority.
         (
@@ -1959,6 +1997,15 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::particles::model::update_model_particles",
+            "::sun::follow::follow_stars",
+        ),
+        // The portal lists (`0x79ac78`), off the frame's group culls, ahead of the sky (`0x79acbc`).
+        (
+            "::scene_keys::cull_scene_anim_list",
+            "::portal_paint::paint_portal_views",
+        ),
+        (
+            "::portal_paint::paint_portal_views",
             "::sun::follow::follow_stars",
         ),
         ("::sun::follow::follow_stars", "::sun::follow::follow_sun"),
@@ -2417,11 +2464,10 @@ fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
 }
 
 /// The systems that write a `Visibility` between the model walk and the views' fill, each on
-/// entities no model batch is or hangs under: the hidden liquid surfaces, the particles'
-/// model instances and the pipeline warm-up's own meshes.
-const WALK_TO_FILL_SHOWS: [&str; 4] = [
+/// entities no model batch is or hangs under: the particles' model instances and the pipeline
+/// warm-up's own meshes.
+const WALK_TO_FILL_SHOWS: [&str; 3] = [
     "benilla_app::pipe_warm::run_warm_pass",
-    "benilla_world::liquid::surface::hide_liquid_surfaces",
     "benilla_world::particles::model::update_model_particles",
     "benilla_world::particles::sim::simulate_particles",
 ];

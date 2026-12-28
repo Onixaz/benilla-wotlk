@@ -152,8 +152,9 @@ impl super::UiScript {
     }
 }
 
-/// The first row, in file order, whose name equals `name` ignoring case (a case-insensitive compare
-/// of unbounded length), checked against every row, not only the known languages.
+/// The first row, in file order, whose name equals `name` ignoring case (`0x4fe2d0`: a
+/// case-insensitive compare of unbounded length), checked against every row, not only the known
+/// languages.
 fn language_id(table: &[(u32, String)], name: &str) -> Option<u32> {
     table
         .iter()

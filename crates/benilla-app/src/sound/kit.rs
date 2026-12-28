@@ -135,12 +135,11 @@ impl ChannelFade {
         self.out = true;
     }
 
-    /// Fade out over `secs`, from wherever the fade stands.
+    /// Fade out over `secs` from where the fade stands (`0x87985d`, `0x879879`).
     pub(super) fn fade_out_over(&mut self, secs: f32) {
         self.out_secs = secs;
         self.out = true;
     }
-
     pub(super) fn level(&self) -> f32 {
         self.level
     }
@@ -206,7 +205,7 @@ pub(crate) struct ActiveChannel {
     /// The channel's place among its kit's loops, which scales `amp` for the ear alone.
     crowd: Crowd,
     /// Which per-unit latch this channel's liveness represents ([`Latch`]).
-    latch: Latch,
+    pub(super) latch: Latch,
     /// The software-HRTF lowpass's cutoff, on a 3D voice opened with it ([`super::hrtf`]).
     hrtf: Option<std::sync::Arc<super::hrtf::HrtfCutoff>>,
     /// The channel is its object effect's loop, whatever its loop mode.
@@ -257,10 +256,12 @@ pub(super) enum EffectModel {
 /// means the channel belongs to the unit, so a body loop never holds the greeting latch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Latch {
-    /// Ownership only: the pump follows it, a despawn stops it, it blocks nothing (body, missile
-    /// and liquid loops, spell holds).
+    /// Ownership only: the pump follows it, a despawn stops it, it blocks nothing (missile and
+    /// liquid loops, spell holds).
     #[default]
     None,
+    /// The body loop's `[unit+0xac4]`.
+    BodyLoop,
     /// The greeting line's `[unit+0x8f4]`: a unit whose greeting still sounds refuses a new one.
     Greeting,
     /// The one-shot bark's `[unit+0x908]`, the per-unit slot of the bark dispatch, carrying the
@@ -1183,6 +1184,26 @@ pub(super) fn stop_emote_voice(out: &mut SoundOutput, unit: Entity) {
     });
 }
 
+/// The fade a disabled unit's greeting stops with (`0xa4040c`, loaded at `0x73561c`).
+const GREETING_DISABLE_FADE_SECS: f32 = 2.0;
+
+/// The fade a unit's body loop stops with (`0x9e2ec4`, loaded at `0x746340` and `0x7468da`).
+pub(super) const BODY_LOOP_FADE_SECS: f32 = 0.5;
+
+/// Fade out `unit`'s greeting and let go of it, as its disable does (`0x735630`).
+pub(super) fn release_greeting(out: &mut SoundOutput, unit: Entity) {
+    let_go(out, Some(GREETING_DISABLE_FADE_SECS), |t| {
+        occupies_greeting_latch(t.source, t.latch, unit)
+    });
+}
+
+/// Fade out `unit`'s body loop and let go of it (`0x746355`, `0x7468ef`).
+pub(super) fn release_body_loop(out: &mut SoundOutput, unit: Entity) {
+    let_go(out, Some(BODY_LOOP_FADE_SECS), |t| {
+        t.source == Some(unit) && t.latch == Latch::BodyLoop
+    });
+}
+
 /// Does this channel hold `unit`'s emote-voice slot (`[unit+0x934]`)?
 pub(super) fn occupies_emote_slot(source: Option<Entity>, latch: Latch, unit: Entity) -> bool {
     source == Some(unit) && latch == Latch::EmoteVoice
@@ -1201,7 +1222,7 @@ pub(super) fn object_sound_playing(out: &SoundOutput, unit: Entity) -> bool {
     })
 }
 
-/// Is `source`'s greeting line still live (`[unit+0x8f4]`)? A unit whose greeting sounds refuses a
+/// Is `source`'s greeting line still live (`[unit+0x8f4]`, `0x7208c9`)? A unit whose greeting sounds refuses a
 /// new one; the pump's reap releases it. Other owned channels do not count.
 pub(super) fn source_playing(out: &SoundOutput, source: Entity) -> bool {
     any_sound(out, |t| occupies_greeting_latch(t.source, t.latch, source))
@@ -1410,18 +1431,6 @@ pub(super) fn stop_all(out: &mut SoundOutput) {
     for mut c in out.channels.drain(..) {
         c.handle.stop(mixer::declick());
     }
-}
-
-/// The fade of a gone unit's greeting, 2 s (`0xa4040c`, `0x735630`).
-const GONE_GREETING_FADE_SECS: f32 = 2.0;
-
-/// The object `source` is disabled: a unit's greeting fades out (`0x735630`) and a DynamicObject's
-/// loop over its own fade (`0x704980`), while its model fades and its barks ring on.
-pub(super) fn disable_source(out: &mut SoundOutput, source: Entity) {
-    let_go(out, Some(GONE_GREETING_FADE_SECS), |t| {
-        occupies_greeting_latch(t.source, t.latch, source)
-    });
-    release_area_loops(out, source);
 }
 
 /// The object `source` is freed and its sounds' handles with it (`0x734ec6`-`0x734ef2`): a bark or
@@ -2224,8 +2233,8 @@ mod tests {
         let other = Entity::from_raw_u32(2).expect("valid entity id");
         let bark = (Some(bear), Latch::Voice(0));
         let greet = (Some(bear), Latch::Greeting);
-        // A channel the unit only owns (body loop, missile loop, splash) takes no latch.
-        let body_loop = (Some(bear), Latch::None);
+        // The body loop has a handle of its own (`[unit+0xac4]`).
+        let body_loop = (Some(bear), Latch::BodyLoop);
 
         assert!(occupies_voice_slot(bark.0, bark.1, bear));
         assert!(!occupies_greeting_latch(bark.0, bark.1, bear));

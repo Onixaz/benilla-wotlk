@@ -2016,46 +2016,60 @@ fn spell_start(
                 .is_none_or(|d| {
                     crate::ui_cast::raises_events(d, self_guid.0 == Some(caster), false)
                 });
-        // Our sent trajectory cast's visuals played at the press (`0x8053dd`).
+        // Our sent trajectory cast takes no free state and plays no precast at its start (`0x8053d6`):
+        // its visuals played at the press.
         let trajectory = local_trajectory.is_some_and(|l| l.has(e, spell_id));
-        // Whether this start sets the state, and with it plays the precast.
-        let held = casting.get(e).ok().copied();
-        let mut cleared = false;
-        let visuals = match held {
-            // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
-            // keeps the state and plays nothing again.
-            Some(held) if held.hidden && held.spell_id == spell_id => {
-                commands.entity(e).insert(fresh);
-                false
+        let mut replaced = false;
+        let mut state = casting.get(e).ok().copied();
+        match state {
+            // Our sent state is this start's own pending cast by count and spell (`0x8051a9`,
+            // `0x8051ae`), no longer hidden (`0x805344`): it keeps the state and plays nothing again.
+            Some(held)
+                if held.hidden && held.cast_count == cast_count && held.spell_id == spell_id =>
+            {
+                state = Some(fresh)
             }
-            // Set when none is held (`0x8053cd`), or over another sent cast's, cleared first
-            // (`0x805392`); a trajectory cast sets it only with a shown bar (`0x80544e`).
-            None | Some(Casting { hidden: true, .. }) if !trajectory || shows_bar => {
-                commands.entity(e).insert(fresh);
-                true
-            }
-            None => false,
-            // The clear comes before the trajectory test (`0x805392`, `0x8053dd`).
-            Some(Casting { hidden: true, .. }) => {
-                commands.entity(e).remove::<Casting>();
-                cleared = true;
-                false
-            }
-            // A timed start with a shown bar replaces another spell's (`0x80544e`).
-            Some(held) if shows_bar && held.spell_id != spell_id => {
-                commands.entity(e).insert(fresh);
-                true
+            // Another sent cast's is cleared (`0x8051a9`), a trajectory cast's start too (`0x80537d`-`0x805392`).
+            Some(held) if held.hidden => {
+                replaced = true;
+                state = None;
             }
             // A same-spell restart keeps the held count; its new pending cast is listed.
-            Some(held) if held.spell_id == spell_id && !held.listed => {
-                commands.entity(e).insert(Casting {
+            Some(held) if held.spell_id == spell_id => {
+                state = Some(Casting {
                     listed: true,
                     ..held
                 });
-                false
             }
-            Some(_) => false,
+            _ => {}
+        }
+        // Whether this start sets the state, and with it plays the precast.
+        let mut visuals = false;
+        // Set when none is held (`0x8053cd`-`0x8053f8`).
+        if state.is_none() && !trajectory {
+            state = Some(fresh);
+            visuals = true;
+        }
+        // A timed start with a shown bar takes the state of any other spell, or a free one, whatever
+        // its trajectory mark (`0x805409`-`0x80547d`).
+        if shows_bar && state.is_none_or(|held| held.spell_id != spell_id) {
+            replaced = true;
+            state = Some(fresh);
+            visuals = true;
+        }
+        match state {
+            Some(state) => commands.entity(e).insert(state),
+            None => commands.entity(e).remove::<Casting>(),
         };
+        if replaced {
+            cast_events.write(CastEvent {
+                entity: e,
+                spell_id,
+                kind: CastEventKind::Replaced,
+                cast_count,
+                seq,
+            });
+        }
         if benilla_assets::trace::enabled_for("use") {
             benilla_assets::trace::line(
                 "use",
@@ -2063,16 +2077,6 @@ fn spell_start(
                     "SPELL_START spell={spell_id} caster={caster:#x} count={cast_count} visuals={visuals}"
                 ),
             );
-        }
-        // The last cast's visuals go first (`0x805392`), in a timed replace too (`0x80545a`, a bug).
-        if let Some(last) = held.filter(|_| visuals || cleared) {
-            cast_events.write(CastEvent {
-                entity: e,
-                spell_id: last.spell_id,
-                kind: CastEventKind::Replaced,
-                cast_count: last.cast_count,
-                seq,
-            });
         }
         // The start edge, instants included: their GO follows at once and reaps the hold.
         cast_events.write(CastEvent {
@@ -2147,6 +2151,20 @@ fn select_hostile_cast_starter(world: &mut World, caster: u64) {
 /// `GAMEOBJECT_TYPE_ID` 3, `CHEST`: the only GameObject type whose `OPEN_LOCK` cast arms the
 /// loot-target latch.
 const GO_TYPE_CHEST: i32 = 3;
+
+/// Our open of a chest arms the loot latch and kneels our base in the go's turn (`0x6d654b`).
+fn arm_chest_loot(
+    guid: u64,
+    store: Option<&ObjectStore>,
+    latch: &mut crate::ui_loot::LootLatch,
+    sink: &mut dyn crate::ui_action::signals::SignalSink,
+) {
+    if store.is_some_and(|s| s.0.gameobject_type_id() == GO_TYPE_CHEST) {
+        debug!("net: spell go — chest {guid:#x} becomes the loot target (kneel arm)");
+        latch.0 = Some(guid);
+        sink.loot_repicks();
+    }
+}
 
 /// A target point's world place and, on a transport, the transport and the point in its frame.
 type PlacedPoint = (Vec3, Option<(Entity, Vec3)>);
@@ -2311,15 +2329,9 @@ fn spell_go(
     // Our own OPEN_LOCK cast on a chest latches it here (the loot open's call, `0x80f6a0`).
     if self_guid.0 == Some(caster) {
         if let Some(go_guid) = go_target {
-            let is_open_lock = display.is_some_and(|d| d.open_lock.is_some());
-            let is_chest = index
-                .0
-                .get(&go_guid)
-                .and_then(|&e| stores.get(e).ok())
-                .is_some_and(|store| store.0.gameobject_type_id() == GO_TYPE_CHEST);
-            if is_open_lock && is_chest {
-                debug!("net: spell go — chest {go_guid:#x} becomes the loot target (kneel arm)");
-                loot_latch.0 = Some(go_guid);
+            let store = index.0.get(&go_guid).and_then(|&e| stores.get(e).ok());
+            if display.is_some_and(|d| d.open_lock.is_some()) {
+                arm_chest_loot(go_guid, store, loot_latch, ui);
             }
         }
     }
@@ -2467,11 +2479,22 @@ fn spell_go(
     finish(ui, pending, queued_melee);
     // The end clears the held state of this spell and count alone (`0x7fed81`).
     if let Some(&e) = index.0.get(&caster) {
-        let ends_cast = casting
-            .get(e)
-            .is_ok_and(|c| c.ended_by(spell_id, cast_count));
+        // A hidden go (`castFlags & 1`) passes the end by (`0x80e741`-`0x80e747`).
+        let hidden = cast_flags & 0x1 != 0;
+        let ends_cast = !hidden
+            && casting
+                .get(e)
+                .is_ok_and(|c| c.ended_by(spell_id, cast_count));
         if ends_cast {
             commands.entity(e).remove::<Casting>();
+        } else if !hidden {
+            cast_events.write(CastEvent {
+                entity: e,
+                spell_id,
+                kind: CastEventKind::OtherEnd,
+                cast_count,
+                seq,
+            });
         }
         // The GO's one target list: hits then misses, swapped by flag 0x400 (`0x80ec10`,
         // `0x8001ee`), a hit with outcome 0, a reflect with the outcome it sends back.
@@ -3923,7 +3946,7 @@ mod tests {
         app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
 
         // One `spell_go` call, parameterized by the completing spell id.
-        let fire_go = |app: &mut App, go_spell: u32, here: bool| {
+        let fire_go = |app: &mut App, go_spell: u32, here: bool, flags: u32| {
             let (tx, _rx) = crossbeam_channel::unbounded();
             app.world_mut()
                 .run_system_once(
@@ -3944,9 +3967,9 @@ mod tests {
                         let net_commands = crate::net::NetCommands(tx.clone());
                         spell_go(
                             10,
-                           0,
+                            0,
                             go_spell,
-                           0,
+                            flags,
                             0,
                             vec![],
                             vec![],
@@ -3990,19 +4013,37 @@ mod tests {
 
         // Every GO reaches the feed, a proc's (6136) too; the feed ends only the running cast,
         // keyed by spell and castCount (`0x7fee38`).
-        fire_go(&mut app, 6136, true);
-        fire_go(&mut app, 133, true);
-        let go = |spell_id| CastBarEdge::Go {
+        fire_go(&mut app, 6136, true, 0);
+        let kinds = |app: &mut App| -> Vec<CastEventKind> {
+            app.world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .map(|e| e.kind)
+                .collect()
+        };
+        let foreign = [
+            CastEventKind::OtherEnd,
+            CastEventKind::Go { ends_cast: false },
+        ];
+        assert_eq!(kinds(&mut app), foreign, "another cast's end leaves ours");
+        // A hidden go passes the end by, our own spell's too (`0x80e741`-`0x80e747`).
+        fire_go(&mut app, 133, true, 1);
+        assert_eq!(kinds(&mut app), [CastEventKind::Go { ends_cast: false }]);
+        assert!(app.world().get::<Casting>(self_e).is_some());
+        fire_go(&mut app, 133, true, 0);
+        assert_eq!(kinds(&mut app), [CastEventKind::Go { ends_cast: true }]);
+        assert!(app.world().get::<Casting>(self_e).is_none());
+        let go = |spell_id, cast_flags| CastBarEdge::Go {
             caster: 10,
             spell_id,
             cast_count: 0,
-            cast_flags: 0,
+            cast_flags,
         };
         assert_eq!(
             app.world()
                 .resource::<crate::ui_script::live::UiEvents>()
                 .cast_edges(),
-            vec![go(6136), go(133)]
+            vec![go(6136, 0), go(133, 1), go(133, 0)]
         );
 
         // A dest on a transport not here (`0x80e647`): the finish releases the pending cast (`0x80e666`), the cast state stays, and no feed edge.
@@ -4014,13 +4055,13 @@ mod tests {
             hidden: false,
         });
         app.world_mut().resource_mut::<PendingCast>().arm(10, 0);
-        fire_go(&mut app, 10, false);
+        fire_go(&mut app, 10, false, 0);
         assert_eq!(
             app.world()
                 .resource::<crate::ui_script::live::UiEvents>()
                 .cast_edges()
                 .len(),
-            2
+            3
         );
         assert_eq!(app.world().resource::<PendingCast>().committed(), Some(10));
         crate::ui_script::live::fire_handler_events(app.world_mut());
@@ -4084,7 +4125,7 @@ mod tests {
         start(&mut app, 2, 133, 2500, 0);
         assert_eq!(held(&app), Some((133, 1, true)));
         // The end of another count leaves it; its own count clears it (`0x7fed81`).
-        fire_go(&mut app, 133, true);
+        fire_go(&mut app, 133, true, 0);
         assert_eq!(held(&app), Some((133, 1, true)));
         app.world_mut().entity_mut(self_e).insert(Casting {
             spell_id: 133,
@@ -4093,7 +4134,7 @@ mod tests {
             listed: true,
             hidden: false,
         });
-        fire_go(&mut app, 133, true);
+        fire_go(&mut app, 133, true, 0);
         assert_eq!(held(&app), None);
         // With none held, an instant sets it.
         start(&mut app, 3, 6136, 0, 0);
@@ -4129,7 +4170,7 @@ mod tests {
             .0
             .insert(VEHICLE, vehicle);
         app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
-        let start = |app: &mut App, cast_ms: u32| {
+        let start = |app: &mut App| {
             app.world_mut()
                 .run_system_once(
                     move |mut commands: Commands,
@@ -4144,7 +4185,7 @@ mod tests {
                             3,
                             THROW,
                             0,
-                            cast_ms,
+                            0,
                             None,
                             0,
                             None,
@@ -4176,7 +4217,7 @@ mod tests {
             .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
             .record(vehicle, THROW, 0.0, 0);
         assert_eq!(
-            start(&mut app, 0),
+            start(&mut app),
             (false, vec![CastEventKind::Start { visuals: false }]),
             "our sent throw"
         );
@@ -4184,37 +4225,14 @@ mod tests {
             .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
             .take(vehicle, THROW);
         assert_eq!(
-            start(&mut app, 0),
+            start(&mut app),
             (true, vec![CastEventKind::Start { visuals: true }]),
             "a start with no local trajectory cast"
         );
-
-        // Over another sent cast's state it plays nothing and still clears it (`0x805392`, `0x8053dd`).
-        app.world_mut()
-            .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
-            .record(vehicle, THROW, 0.0, 0);
-        app.world_mut().entity_mut(vehicle).insert(Casting {
-            spell_id: 133,
-            cast_count: 0,
-            until: None,
-            listed: true,
-            hidden: true,
-        });
-        let cleared = vec![
-            CastEventKind::Replaced,
-            CastEventKind::Start { visuals: false },
-        ];
-        assert_eq!(start(&mut app, 0), (false, cleared), "over a sent cast");
-        // With a shown bar it sets the state and plays, trajectory or not (`0x80544e`).
-        assert_eq!(
-            start(&mut app, 2500),
-            (true, vec![CastEventKind::Start { visuals: true }]),
-            "a timed throw"
-        );
     }
 
-    /// The send's hidden state against the server: its own start takes it over with the wire's
-    /// count and plays no precast again (`0x805344`); another cast's start clears it and sets its
+    /// The send's hidden state against the server: its own start, by count and spell (`0x8051a9`),
+    /// takes it over and plays no precast again (`0x805344`); another cast's start clears it and sets its
     /// own, with the precast (`0x805392`); a failure before any start clears it by spell, the
     /// send's count being the writer's (`0x7fed81`). A start that sets no state plays none.
     #[test]
@@ -4324,58 +4342,258 @@ mod tests {
                 .get::<Casting>(self_e)
                 .map(|c| (c.spell_id, c.cast_count, c.hidden))
         };
-        let spell_edges = |app: &mut App| -> Vec<(u32, CastEventKind)> {
+        let edges = |app: &mut App| -> Vec<CastEventKind> {
             app.world_mut()
                 .resource_mut::<Messages<CastEvent>>()
                 .drain()
-                .map(|e| (e.spell_id, e.kind))
+                .map(|e| e.kind)
                 .collect()
         };
-        let edges = |app: &mut App| -> Vec<CastEventKind> {
-            spell_edges(app).into_iter().map(|(_, kind)| kind).collect()
-        };
 
-        // Our own start: the wire's count, no longer hidden, no second precast.
-        hold(&mut app, 133, 0, true);
+        // Our own start: its count, no longer hidden, no second precast.
+        hold(&mut app, 133, 5, true);
         start(&mut app, 5, 133, 2500);
         assert_eq!(held(&app), Some((133, 5, false)));
         assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: false }]);
 
-        // Another cast's start, an instant too, replaces a sent state with its precast.
-        hold(&mut app, 133, 0, true);
-        start(&mut app, 6, 6136, 0);
-        assert_eq!(held(&app), Some((6136, 6, false)));
+        // Another cast's start, an instant too, replaces a sent state with its precast; the same
+        // spell under another count is another cast (`0x8051a9`).
         let replaced = [
-            (133, CastEventKind::Replaced),
-            (6136, CastEventKind::Start { visuals: true }),
+            CastEventKind::Replaced,
+            CastEventKind::Start { visuals: true },
         ];
-        assert_eq!(spell_edges(&mut app), replaced);
+        for spell in [133, 6136] {
+            hold(&mut app, 133, 0, true);
+            start(&mut app, 6, spell, 0);
+            assert_eq!(held(&app), Some((spell, 6, false)));
+            assert_eq!(edges(&mut app), replaced, "{spell}");
+        }
         // Over a started state the instant sets nothing and plays no precast.
         start(&mut app, 7, 116, 0);
         assert_eq!(held(&app), Some((6136, 6, false)));
         assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: false }]);
 
-        // A timed start with a bar replaces another spell's started state (`0x80545c`).
-        start(&mut app, 8, 133, 2500);
-        let replaced = [
-            (6136, CastEventKind::Replaced),
-            (133, CastEventKind::Start { visuals: true }),
-        ];
-        assert_eq!(spell_edges(&mut app), replaced);
-        app.world_mut().entity_mut(self_e).remove::<Casting>();
-        start(&mut app, 8, 133, 2500);
-        assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: true }]);
-
         // A failure before the start ends a sent state by spell.
         hold(&mut app, 133, 0, true);
         fail(&mut app, 9, 133);
         assert_eq!(held(&app), None);
-        // A started state wants its own count.
+        // A started state wants its own count: a refused re-press ends nothing (`0x7fed91`).
         hold(&mut app, 133, 1, false);
+        edges(&mut app);
         fail(&mut app, 9, 133);
         assert_eq!(held(&app), Some((133, 1, false)));
+        let refused = CastEventKind::Fail {
+            interrupt: false,
+            wire_reason: 0x1e,
+            ends_cast: false,
+        };
+        assert_eq!(edges(&mut app), [refused]);
         fail(&mut app, 1, 133);
         assert_eq!(held(&app), None);
+    }
+
+    /// A start clears the held cast's state ahead of its own precast in two cases: over a hidden state
+    /// of another cast, whatever its own time (`0x805384`-`0x805392`), and over any other spell's when
+    /// it is timed and shows a bar (`0x805409`-`0x80545c`); a ranged slot shows none (`0x80541c`).
+    #[test]
+    fn a_start_clears_the_held_cast_before_its_own_visuals() {
+        use crate::creature_anim::{CastEventKind, Casting};
+        use bevy::ecs::system::RunSystemOnce;
+        const HELD: u32 = 133;
+        const OTHER: u32 = 116;
+        const RANGED: u32 = 75;
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let display = |attributes| benilla_formats::SpellDisplay {
+            attributes,
+            ..Default::default()
+        };
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (HELD, display(0)),
+                (OTHER, display(0)),
+                (RANGED, display(2)),
+            ]
+            .into(),
+        );
+        let sets = [
+            CastEventKind::Replaced,
+            CastEventKind::Start { visuals: true },
+        ];
+        let keeps = [CastEventKind::Start { visuals: false }];
+        // The held cast's count is 1.
+        for (held, count, spell, cast_ms, want) in [
+            (None, 2, OTHER, 2500, &sets[1..]),
+            (Some(true), 2, OTHER, 0, &sets[..]),
+            (Some(true), 2, OTHER, 2500, &sets[..]),
+            (Some(true), 2, RANGED, 500, &sets[..]),
+            (Some(false), 2, OTHER, 2500, &sets[..]),
+            (Some(false), 2, OTHER, 0, &keeps[..]),
+            (Some(false), 2, RANGED, 500, &keeps[..]),
+            (Some(false), 2, HELD, 2500, &keeps[..]),
+            // The hidden cast's own start, by count and spell (`0x8051a9`, `0x8051ae`).
+            (Some(true), 1, HELD, 2500, &keeps[..]),
+            (Some(true), 2, HELD, 2500, &sets[..]),
+            (Some(true), 2, HELD, 0, &sets[..]),
+            (Some(true), 1, OTHER, 0, &sets[..]),
+        ] {
+            let mut app = App::new();
+            app.add_message::<CastEvent>()
+                .init_resource::<GuidIndex>()
+                .insert_resource(SelfGuid(Some(20)))
+                .init_resource::<crate::ui_script::live::UiEvents>()
+                .insert_resource(spells.clone());
+            let caster = app.world_mut().spawn(crate::net::Guid(20)).id();
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(20, caster);
+            if let Some(hidden) = held {
+                app.world_mut().entity_mut(caster).insert(Casting {
+                    spell_id: HELD,
+                    cast_count: 1,
+                    until: None,
+                    listed: true,
+                    hidden,
+                });
+            }
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          index: Res<GuidIndex>,
+                          casting: Query<&Casting>,
+                          mut cast_events: MessageWriter<CastEvent>,
+                          self_guid: Res<SelfGuid>,
+                          spells: Res<crate::ui_action::Spells>,
+                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        spell_start(
+                            20,
+                            count,
+                            spell,
+                            0,
+                            cast_ms,
+                            None,
+                            0,
+                            None,
+                            None,
+                            &mut commands,
+                            &index,
+                            &casting,
+                            &mut cast_events,
+                            &self_guid,
+                            false,
+                            &mut ui,
+                            Some(&spells),
+                            None,
+                            7,
+                        );
+                    },
+                )
+                .unwrap();
+            let edges: Vec<CastEvent> = app
+                .world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .collect();
+            let kinds: Vec<CastEventKind> = edges.iter().map(|e| e.kind).collect();
+            let told = format!("{spell} count {count} of {cast_ms} ms over {held:?}");
+            assert_eq!(kinds, want, "{told}");
+            // The clear reads the new spell's kit (`0x80538c`, `0x805459`).
+            assert!(edges.iter().all(|e| (e.spell_id, e.seq) == (spell, 7)));
+            let now = app.world().get::<Casting>(caster).map(|c| c.spell_id);
+            let set = want.last() == Some(&CastEventKind::Start { visuals: true });
+            assert_eq!(now, Some(if set { spell } else { HELD }), "{told}");
+        }
+    }
+
+    /// Our sent trajectory cast's start clears another hidden state too (`0x805384`-`0x805392`), then
+    /// takes no free one (`0x8053d6`) unless it is timed and shows a bar, behind a clear of its own
+    /// (`0x805409`-`0x80547d`).
+    #[test]
+    fn a_trajectory_casts_start_clears_a_hidden_state_and_sets_none() {
+        use crate::creature_anim::{CastEventKind, Casting};
+        use bevy::ecs::system::RunSystemOnce;
+        const HELD: u32 = 133;
+        const SHOT: u32 = 62306;
+        let sets = CastEventKind::Start { visuals: true };
+        let none = CastEventKind::Start { visuals: false };
+        for (held, cast_ms, want, now) in [
+            (None, 0, vec![none], None),
+            (Some(true), 0, vec![CastEventKind::Replaced, none], None),
+            (Some(false), 0, vec![none], Some(HELD)),
+            (None, 1500, vec![CastEventKind::Replaced, sets], Some(SHOT)),
+            (
+                Some(true),
+                1500,
+                vec![CastEventKind::Replaced, sets],
+                Some(SHOT),
+            ),
+        ] {
+            let mut app = App::new();
+            app.add_message::<CastEvent>()
+                .init_resource::<GuidIndex>()
+                .insert_resource(SelfGuid(Some(20)))
+                .init_resource::<crate::ui_script::live::UiEvents>();
+            let caster = app.world_mut().spawn(crate::net::Guid(20)).id();
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(20, caster);
+            if let Some(hidden) = held {
+                app.world_mut().entity_mut(caster).insert(Casting {
+                    spell_id: HELD,
+                    cast_count: 1,
+                    until: None,
+                    listed: true,
+                    hidden,
+                });
+            }
+            let mut sent = crate::vehicle::LocalTrajectoryGos::default();
+            sent.record(caster, SHOT, 0.0, 1);
+            app.insert_resource(sent);
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          index: Res<GuidIndex>,
+                          casting: Query<&Casting>,
+                          mut cast_events: MessageWriter<CastEvent>,
+                          self_guid: Res<SelfGuid>,
+                          sent: Res<crate::vehicle::LocalTrajectoryGos>,
+                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        spell_start(
+                            20,
+                            2,
+                            SHOT,
+                            0,
+                            cast_ms,
+                            None,
+                            0,
+                            None,
+                            None,
+                            &mut commands,
+                            &index,
+                            &casting,
+                            &mut cast_events,
+                            &self_guid,
+                            false,
+                            &mut ui,
+                            None,
+                            Some(&sent),
+                            7,
+                        );
+                    },
+                )
+                .unwrap();
+            let kinds: Vec<_> = app
+                .world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .map(|e| e.kind)
+                .collect();
+            let told = format!("{cast_ms} ms over {held:?}");
+            assert_eq!(kinds, want, "{told}");
+            let state = app.world().get::<Casting>(caster).map(|c| c.spell_id);
+            assert_eq!(state, now, "{told}");
+        }
     }
 
     /// Our channel's start and its server end (`MSG_CHANNEL_UPDATE(0)`) arm and close
@@ -4578,6 +4796,28 @@ mod tests {
                 .cooldowns
                 .generation,
         )
+    }
+
+    /// A chest's open arms the latch and kneels us in its turn (`0x6d654b`), a door's neither.
+    #[test]
+    fn a_chests_open_kneels_our_base() {
+        const DOOR: i32 = 0;
+        for (kind, arms) in [(GO_TYPE_CHEST, true), (DOOR, false)] {
+            let mut world = World::new();
+            world.init_resource::<crate::ui_script::live::UiEvents>();
+            let me = world.spawn(SelfPlayer).id();
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                (kind as u32) << 8,
+            )]));
+            let mut latch = crate::ui_loot::LootLatch::default();
+            let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+            arm_chest_loot(9, Some(&store), &mut latch, &mut *ui);
+            assert_eq!(latch.0, arms.then_some(9));
+            crate::ui_script::live::fire_handler_events(&mut world);
+            let told = world.get::<crate::creature_anim::RepickCue>(me);
+            assert_eq!(told.is_some(), arms, "type {kind}");
+        }
     }
 
     /// Growl's shape: a 5 s recovery, no category.
@@ -5066,7 +5306,7 @@ mod tests {
             radii: Default::default(),
         };
 
-        // `caster` casts `spell_id`, landing on 20; `engaged` is our mirror of `[+0xc48]`.
+        // `caster` casts `spell_id`, landing on 20; `engaged` is our mirror of `[+0xa20]`.
         // Returns every command the seam put on the wire.
         let fire = |caster: u64, spell_id: u32, engaged: bool| -> Vec<ClientCommand> {
             let mut app = App::new();

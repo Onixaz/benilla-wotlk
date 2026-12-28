@@ -66,7 +66,7 @@ type UnitParts = (
 pub(crate) struct RangeUnits<'w, 's> {
     units: Query<'w, 's, UnitParts>,
     caster: Query<'w, 's, Entity, With<SelfPlayer>>,
-    /// The auto-attack target guid, `[unit+0xc48]`.
+    /// The auto-attack target guid, `[unit+0xa20]`.
     engaged: Query<'w, 's, &'static Engaged>,
     index: Option<Res<'w, GuidIndex>>,
     /// The flags word of the body we drive, [`Player::move_flags`].
@@ -271,7 +271,9 @@ mod tests {
             flags,
             pitch: 0.0,
             speed: 0.0,
+            base_speed: None,
             vertical_velocity: 0.0,
+            air: None,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
             fall: None,

@@ -539,7 +539,7 @@ fn the_attachment_byte_samples_the_record_bones_overlay_node() {
 /// attachment record's byte on a bone inside that subtree samples the key-bone clip, not the base.
 #[test]
 fn the_attachment_byte_samples_a_key_bone_plays_sequence() {
-    use benilla_world::rig_anim::{KeyBoneAnim, KeyBoneAnims};
+    use benilla_world::rig_anim::KeyBoneAnims;
 
     let base = bevy::animation::graph::AnimationNodeIndex::new(0);
     // Bone 1 descends from bone 0; the key bone play sits on bone 1.
@@ -582,6 +582,8 @@ fn the_attachment_byte_samples_a_key_bone_plays_sequence() {
         head_bone: None,
         wheel_bones: [None; 8],
     };
+    let mut key_bones = KeyBoneAnims::default();
+    key_bones.play(0, 1, 4.0, true);
     let mut app = chain_app();
     let parent = app
         .world_mut()
@@ -592,17 +594,7 @@ fn the_attachment_byte_samples_a_key_bone_plays_sequence() {
             anims,
             Transform::default(),
             GlobalTransform::default(),
-            KeyBoneAnims {
-                slots: vec![KeyBoneAnim {
-                    key_bone: 0,
-                    clip: 1,
-                    elapsed: 0.0,
-                    prev_elapsed: 0.0,
-                    duration: 4.0,
-                    looping: true,
-                    finished: false,
-                }],
-            },
+            key_bones,
         ))
         .id();
     app.world_mut()

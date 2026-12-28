@@ -1,7 +1,7 @@
-//! Facing: resolving the wire's `MonsterMoveFacing`, and the unit display-facing smoother (the 1.12
-//! client's goal chain and `+0xc98` box filter) with the turn-shuffle latch.
+//! Facing: resolving the wire's `MonsterMoveFacing`, and the unit display-facing smoother (the
+//! client's goal chain and `+0xaa8` box filter) with the turn-shuffle latch.
 //!
-//! A unit has a raw wire facing (movement `+0x1c`) and a display facing (unit `+0xc94`) that the
+//! A unit has a raw wire facing (movement `+0x1c`) and a display facing (unit `+0xaa0`) that the
 //! client turns every frame toward a goal from an ordered chain; two goals are local and never
 //! sent: squaring up on `UNIT_FIELD_TARGET`, and an NPC facing you while its window is open.
 //! `Transform.rotation` is the display facing; [`DisplayFacing::wire`] keeps the raw one, the
@@ -74,7 +74,7 @@ pub(crate) fn load_chase_rates(
 /// name is ours, the tested bit is the reference's.
 const EMOTE_PERMITS_FACING: u32 = benilla_formats::EMOTE_FLAG_INTERACTION;
 
-/// A unit's display-facing state, the client's unit `+0xc98` goal and `+0xc9c..+0xca8` delta
+/// A unit's display-facing state, the client's unit `+0xaa0` facing and `+0xaa8..+0xab4` delta
 /// ring: [`drive_display_facing`] turns a standing unit by it, and runs it unshown beside a moving
 /// one so its turn's velocity carries on. Sparse, as it comes and goes.
 #[derive(Component)]
@@ -90,7 +90,7 @@ pub(crate) struct DisplayFacing {
     /// The unit moved since the pump last turned it: the pump re-seeds from the pose it stops at,
     /// its velocity kept.
     moving: bool,
-    /// The yaw this pump last wrote, the pump's own `+0xc94` float: re-reading it off the
+    /// The yaw this pump last wrote, the pump's own `+0xaa0` float: re-reading it off the
     /// quaternion adds ulps each frame, and the damped turn, which has no dead band, would then
     /// never settle bitwise.
     shown: Option<f32>,
@@ -320,7 +320,7 @@ fn emote_suppresses_facing(emote_state: u32, flags: impl FnOnce(u32) -> Option<u
     }
 }
 
-/// One pump of the client's `+0xc98` box filter. It has no `dt`: the reference halves the error per
+/// One pump of the client's `+0xaa8` box filter. It has no `dt`: the reference halves the error per
 /// frame, not per second.
 fn filter_step(cur: f32, goal: f32, hist: &mut [f32; 4]) -> f32 {
     use std::f32::consts::TAU;
@@ -338,7 +338,7 @@ fn filter_step(cur: f32, goal: f32, hist: &mut [f32; 4]) -> f32 {
         *hist = [delta; 4]; // the ring-fill leg, no averaging
         delta
     } else {
-        hist.copy_within(0..3, 1); // `memmove(+0xca0, +0xc9c, 12)`
+        hist.copy_within(0..3, 1); // `memmove(+0xaac, +0xaa8, 12)`
         hist[0] = delta;
         let avg = hist.iter().sum::<f32>() * RING_AVG;
         // Never overshoot the goal.
@@ -662,7 +662,7 @@ pub(crate) fn drive_display_facing(
             tf.rotation = rot;
         }
         // The latch tests the yaw this pump applied (the shuffle latch's input, the increment
-        // written to `+0xc94`), not the gap left; folded because a pump may cross the wrap.
+        // written to `+0xaa0`), not the gap left; folded because a pump may cross the wrap.
         let step = crate::creature_anim::wrap_pi(new - cur);
         if step.abs() > TURN_LATCH_BAND {
             commands.entity(e).insert(FacingStep(step));

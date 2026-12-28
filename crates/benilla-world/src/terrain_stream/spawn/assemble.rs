@@ -238,6 +238,17 @@ pub fn spawn_model_entities(
             || sub.rgb_seq.is_some()
             || stage1.as_ref().is_some_and(|s| s.seqs.is_some());
         let seq_owner = per_seq.then_some(rig_root).flatten();
+        // A texture transform that turns or scales: 12340 builds all three channels for every
+        // model (`0x82d7ab`-`0x82d8c7`), a placed doodad's too.
+        let turns = sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some();
+        let uv_turn = crate::model_render::uv_turn_key(sub);
+        // Whether the tick samples the batch's material: the registration's own predicate, so a
+        // stored card and a spawned part cannot disagree with it.
+        let anim_mat = sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
+            || turns
+            || sub.rgb_anim.as_ref().is_some_and(|a| a.period > 0.0)
+            || seq_owner.is_some()
+            || stage1.as_ref().is_some_and(|s| s.animates());
         let cutout = model_material(
             mat_cache,
             materials,
@@ -257,6 +268,7 @@ pub fn spawn_model_entities(
             shade,
             batch_order,
             sub.uv_anim.as_ref(),
+            uv_turn,
             sub.rgb_anim.as_ref(),
             sub.wmo_batch,
             sub.sidn,
@@ -295,6 +307,7 @@ pub fn spawn_model_entities(
                 shade,
                 batch_order,
                 sub.uv_anim.as_ref(),
+                uv_turn,
                 sub.rgb_anim.as_ref(),
                 sub.wmo_batch,
                 sub.sidn,
@@ -315,6 +328,7 @@ pub fn spawn_model_entities(
                 || sub.alpha_anim.is_some()
                 || seq_owner.is_some()
                 || sub.uv_anim.is_some()
+                || turns
                 || sub.rgb_anim.is_some()
                 // The merged lanes draw one stage on the first UV set.
                 || sub.geometry.combiner.is_some()
@@ -523,30 +537,36 @@ pub fn spawn_model_entities(
         }
         // Register both materials for the UV scroll (idempotent per material). A per-sequence set
         // replaces the shared loop when there is a host to read; a period-0 loop is a constant the
-        // seed already wrote, so it stays out.
-        if let (Some(seqs), Some(host)) = (sub.uv_seq.as_ref(), seq_owner) {
-            for id in [cutout.id(), blend.id()] {
-                crate::doodad_anim::register_uv(
-                    uv_reg,
-                    anim_table,
-                    materials,
-                    id,
-                    crate::doodad_anim::UvLoop::PerSeq {
-                        seqs: seqs.clone(),
-                        host,
-                    },
-                );
+        // seed already wrote, so it stays out, unless the transform turns or scales: those rows
+        // hang on a translation row, and the constant's is its seed.
+        let lane = || {
+            if let (Some(seqs), Some(host)) = (sub.uv_seq.as_ref(), seq_owner) {
+                Some(crate::doodad_anim::UvLoop::PerSeq {
+                    seqs: seqs.clone(),
+                    host,
+                })
+            } else if let Some(anim) = sub.uv_anim.as_ref().filter(|a| turns || a.period > 0.0) {
+                Some(crate::doodad_anim::UvLoop::Shared(Some(anim.clone())))
+            } else {
+                // No translation at all, so its seed is zero.
+                turns.then_some(crate::doodad_anim::UvLoop::Shared(None))
             }
-        } else if let Some(anim) = sub.uv_anim.as_ref().filter(|a| a.period > 0.0) {
-            for id in [cutout.id(), blend.id()] {
-                crate::doodad_anim::register_uv(
-                    uv_reg,
-                    anim_table,
-                    materials,
-                    id,
-                    crate::doodad_anim::UvLoop::Shared(Some(anim.clone())),
-                );
-            }
+        };
+        for id in [cutout.id(), blend.id()] {
+            let Some(lane) = lane() else {
+                break;
+            };
+            crate::doodad_anim::register_uv(uv_reg, anim_table, materials, id, lane);
+            // The rotation and scale ride the translation's clocks: the host's slot and clip time
+            // on a per-sequence lane, else slot 0 on the scene clock.
+            crate::doodad_anim::attach_affine(
+                uv_reg,
+                anim_table,
+                materials,
+                id,
+                sub.uv_rot_seq.clone(),
+                sub.uv_scale_seq.clone(),
+            );
         }
         // The combiner's stage-1 transform, on the same clocks.
         if let Some(s1) = &stage1 {
@@ -682,10 +702,7 @@ pub fn spawn_model_entities(
                         always_transparent: sub.geometry.always_transparent,
                     },
                     probe: probe_slot.is_some(),
-                    anim_mat: sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
-                        || sub.rgb_anim.as_ref().is_some_and(|a| a.period > 0.0)
-                        || seq_owner.is_some()
-                        || stage1.as_ref().is_some_and(|s| s.animates()),
+                    anim_mat,
                 });
                 continue;
             }
@@ -786,11 +803,7 @@ pub fn spawn_model_entities(
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
         // which the visibility authority composes into the tag and the full-alpha floor skip.
-        if sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
-            || sub.rgb_anim.as_ref().is_some_and(|a| a.period > 0.0)
-            || seq_owner.is_some()
-            || stage1.as_ref().is_some_and(|s| s.animates())
-        {
+        if anim_mat {
             commands
                 .entity(entity)
                 .insert(crate::doodad_anim::AnimMatPart);
@@ -1082,15 +1095,29 @@ mod tests {
     /// [`spawned`] in `world`, or as the glow card of an object's prop that `hosted`'s groups list,
     /// following its anchor.
     fn spawned_in(
-        mut world: World,
+        world: World,
         no_fade: bool,
         dormant: bool,
         hosted: Option<(crate::wmo_portal::WmoGroupVis, Entity)>,
     ) -> (SpawnedModel, World) {
+        let (spawned, world, _) = spawned_with(world, no_fade, dormant, hosted, |_| {});
+        (spawned, world)
+    }
+
+    /// [`spawned_in`] with the batch as `edit` leaves it, and the UV lane it registered on.
+    fn spawned_with(
+        mut world: World,
+        no_fade: bool,
+        dormant: bool,
+        hosted: Option<(crate::wmo_portal::WmoGroupVis, Entity)>,
+        edit: impl FnOnce(&mut ModelSubmesh),
+    ) -> (SpawnedModel, World, crate::doodad_anim::UvAnimMaterials) {
         use bevy::ecs::system::RunSystemOnce;
-        world.init_resource::<Assets<WowModelMaterial>>();
+        // A store of its own: a built material parks by id for the whole process.
+        world.insert_resource(crate::model_render::tests::materials_with_own_ids());
         let mut model = crate::particles::animate_list_tests::recursion_model(Vec::new());
         model.submeshes = vec![crate::model_forms::tests::sub(3)];
+        edit(&mut model.submeshes[0]);
         if hosted.is_some() {
             model.submeshes[0].billboard = Some(benilla_assets::BillboardInfo {
                 pivot: Vec3::ZERO,
@@ -1115,7 +1142,8 @@ mod tests {
                     fade.no_fade = no_fade;
                     fade.room = hosted.as_ref().map(|(room, _)| room.clone());
                     let on_map = hosted.is_none();
-                    spawn_model_entities(
+                    let mut uv_reg = crate::doodad_anim::UvAnimMaterials::default();
+                    let spawned = spawn_model_entities(
                         &mut commands,
                         &mut MaterialCache::default(),
                         &mut materials,
@@ -1135,7 +1163,7 @@ mod tests {
                         Vec3::ZERO,
                         None,
                         Some((&model, 0.0)),
-                        &mut Default::default(),
+                        &mut uv_reg,
                         &mut Default::default(),
                         &mut Default::default(),
                         !on_map,
@@ -1150,11 +1178,13 @@ mod tests {
                         } else {
                             SpawnMode::Full
                         },
-                    )
+                    );
+                    (spawned, uv_reg)
                 },
             )
             .unwrap();
-        (spawned, world)
+        let (spawned, uv_reg) = spawned;
+        (spawned, world, uv_reg)
     }
 
     /// Def flag `0x800` leaves the cut to the class of the chunk's cull (`0x7999bc`), so the
@@ -1191,5 +1221,221 @@ mod tests {
         assert!(world.get::<BillboardCard>(card).is_some());
         let tag = world.get::<crate::wmo_portal::WmoGroupVis>(card).unwrap();
         assert_eq!((tag.instance, &*tag.groups), (instance, &[3][..]));
+    }
+
+    /// A quarter turn about z over 2 s in slot 0, keyed by sequence (`gseq == false`), as the
+    /// Coilfang lights and the rune crystal key theirs.
+    fn quarter_turn() -> std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>> {
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::KeyAnim {
+                period: 2.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (2.0, [0.0, 0.0, r, r])],
+            })])
+            .expect("one animating slot"),
+        )
+    }
+
+    /// Half size and back over 2 s in slot 0.
+    fn pulse() -> std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>> {
+        std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::UvAnim {
+                period: 2.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, [1.0, 1.0]), (1.0, [0.5, 0.5]), (2.0, [1.0, 1.0])],
+            })])
+            .expect("one animating slot"),
+        )
+    }
+
+    /// The batch's entity, its registered materials and their affine rows at `t`, checked
+    /// against the sampled loops: the world lane must carry what 12340 builds for every model
+    /// (`0x82d7ab`-`0x82d8c7`), the rotation and scale beside the translation.
+    fn assert_turns_on_the_world_lane(
+        edit: impl FnOnce(&mut ModelSubmesh),
+        rot: Option<&benilla_formats::SeqLoops<[f32; 4]>>,
+        scale: Option<&benilla_formats::SeqLoops<[f32; 2]>>,
+    ) -> crate::doodad_anim::UvAnimMaterials {
+        let (spawned, world, uv_reg) = spawned_with(World::new(), false, false, None, edit);
+        let batch = spawned.by_batch[0].expect("an entity, not baked into the static pass");
+        assert!(
+            world
+                .get::<crate::doodad_anim::AnimMatPart>(batch)
+                .is_some(),
+            "marked, so the tick samples it"
+        );
+        assert!(!uv_reg.0.is_empty(), "registered on the UV lane");
+        let materials = world.resource::<Assets<WowModelMaterial>>();
+        for (id, entry) in &uv_reg.0 {
+            for t in [0.0f32, 0.5, 1.0, 1.5] {
+                let (slot, row) = entry.affine(t, f64::from(t), None).expect("an affine row");
+                let q = rot
+                    .and_then(|r| r.seq(None))
+                    .map_or([0.0, 0.0, 0.0, 1.0], |l| l.sample(t));
+                let s = scale
+                    .and_then(|r| r.seq(None))
+                    .map_or([1.0, 1.0], |l| l.sample(t));
+                assert_eq!(row, crate::mat_anim_table::affine_row(q, s), "at {t} s");
+                let wired = crate::model_render::lazy::with_material(materials, *id, |m| {
+                    m.extension.anim_slots.z
+                });
+                assert_eq!(wired, Some(f32::from(slot)), "the material reads that row");
+            }
+        }
+        uv_reg
+    }
+
+    /// A placed doodad whose texture transform only turns (`G_ScryingBowl.m2`, the rune crystal,
+    /// the Coilfang lights) is drawn as an entity and turns. It had no row, so it was baked into
+    /// the static pass, or merged, and stood still.
+    #[test]
+    fn a_rotate_only_doodad_batch_turns_on_the_world_lane() {
+        let rot = quarter_turn();
+        let reg = assert_turns_on_the_world_lane(
+            |sub| sub.uv_rot_seq = Some(rot.clone()),
+            Some(&rot),
+            None,
+        );
+        let entry = reg.0.values().next().expect("an entry");
+        // Halfway, a quarter turn has gone 45°.
+        let (_, row) = entry.affine(1.0, 1.0, None).expect("an affine row");
+        assert!(row[1] > 0.6 && row[1] < 0.75, "{row:?}");
+        // No translation: its row is zero, the seed too.
+        assert_eq!(entry.delta(1.0, 1.0, None), [0.0; 4]);
+    }
+
+    /// The rune crystal's turn (`G_ScourgeRuneCircleCrystal.m2`, transform 0: five linear keys a
+    /// quarter turn apart over 3333 ms) turns its texture without shrinking it, because 12340
+    /// normalises the lerped quaternion (`0x982570`). Its glyphs are a ring of the texture
+    /// between radii 0.43 and 0.49, which the batch's UVs (0.435 to 0.498) cover exactly. A raw
+    /// lerp shrinks the turn to `√(1 − 4z²(1 − |q|²))` of the size, 0.749 at its least, so for
+    /// about 1.05 s of each loop (1.03 to 1.55 s and 1.78 to 2.30 s) the batch samples only the
+    /// empty middle and draws nothing. 12340's sizes stay within 2e-3 of 1 between 0.4 and 2.9 s.
+    #[test]
+    fn the_rune_crystals_turn_keeps_its_glyphs_on_the_world_lane() {
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let rot = std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::KeyAnim {
+                period: 3.333,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![
+                    (0.0, [0.0, 0.0, 0.0, 1.0]),
+                    (0.833, [0.0, 0.0, r, r]),
+                    (1.667, [0.0, 0.0, 1.0, 0.0]),
+                    (2.5, [0.0, 0.0, r, -r]),
+                    (3.333, [0.0, 0.0, 0.0, -1.0]),
+                ],
+            })])
+            .expect("one animating slot"),
+        );
+        let reg = assert_turns_on_the_world_lane(
+            |sub| sub.uv_rot_seq = Some(rot.clone()),
+            Some(&rot),
+            None,
+        );
+        for entry in reg.0.values() {
+            // The capture's three shots fall 1.0, 1.5 and 2.0 s into the loop.
+            for t in [0.4f32, 1.0, 1.25, 1.5, 2.0, 2.1, 2.9] {
+                let (_, row) = entry.affine(t, f64::from(t), None).expect("an affine row");
+                let size = (1.0 + row[0]).hypot(row[1]);
+                // 12340's approximation keeps 0.9985 to 0.9999 of the size here; a raw lerp
+                // keeps 0.82 at 1.5 s and 0.75 at 2.0 s.
+                assert!((size - 1.0).abs() < 2e-3, "size {size} at {t} s: {row:?}");
+            }
+        }
+    }
+
+    /// A scale-only transform (the Netherstorm biodomes, `Coldarra`'s camouflage bubbles) too.
+    #[test]
+    fn a_scale_only_doodad_batch_scales_on_the_world_lane() {
+        let scale = pulse();
+        let reg = assert_turns_on_the_world_lane(
+            |sub| sub.uv_scale_seq = Some(scale.clone()),
+            None,
+            Some(&scale),
+        );
+        let (_, row) = reg
+            .0
+            .values()
+            .next()
+            .unwrap()
+            .affine(1.0, 1.0, None)
+            .unwrap();
+        assert_eq!(row, [0.0, 0.0, -0.5, -0.5], "half size at 1 s");
+    }
+
+    /// A constant translation beside a turn keeps its offset: the row it hangs on is measured from
+    /// the seed, so it stays zero. A moving one scrolls under the turn on the same clock.
+    #[test]
+    fn a_turn_keeps_the_translation_it_rides_on() {
+        let rot = quarter_turn();
+        let held = std::sync::Arc::new(benilla_formats::UvAnim {
+            period: 0.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, [0.25, 0.0])],
+        });
+        let reg = assert_turns_on_the_world_lane(
+            |sub| {
+                sub.uv_rot_seq = Some(rot.clone());
+                sub.uv_anim = Some(held.clone());
+            },
+            Some(&rot),
+            None,
+        );
+        for entry in reg.0.values() {
+            assert_eq!(entry.seed, [0.25, 0.0]);
+            assert_eq!(
+                entry.delta(1.3, 1.3, None),
+                [0.0; 4],
+                "the offset is the seed"
+            );
+        }
+        let scroll = std::sync::Arc::new(benilla_formats::UvAnim {
+            period: 2.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, [0.0, 0.0]), (2.0, [1.0, 0.0])],
+        });
+        let reg = assert_turns_on_the_world_lane(
+            |sub| {
+                sub.uv_rot_seq = Some(rot.clone());
+                sub.uv_anim = Some(scroll.clone());
+            },
+            Some(&rot),
+            None,
+        );
+        for entry in reg.0.values() {
+            assert_eq!(entry.delta(0.5, 0.5, None), [0.25, 0.0, 0.0, 0.0]);
+        }
+    }
+
+    /// A translation alone keeps no affine row, and a static batch is still baked.
+    #[test]
+    fn a_batch_that_only_scrolls_or_holds_takes_no_affine_row() {
+        let scroll = std::sync::Arc::new(benilla_formats::UvAnim {
+            period: 2.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, [0.0, 0.0]), (2.0, [1.0, 0.0])],
+        });
+        let (spawned, _, reg) = spawned_with(World::new(), false, false, None, |sub| {
+            sub.uv_anim = Some(scroll)
+        });
+        assert!(spawned.by_batch[0].is_some());
+        assert!(reg.0.values().all(|e| e.affine(1.0, 1.0, None).is_none()));
+        let (still, _, reg) = spawned_with(World::new(), false, false, None, |_| {});
+        assert_eq!(still.by_batch, [None], "baked");
+        assert!(reg.0.is_empty());
     }
 }

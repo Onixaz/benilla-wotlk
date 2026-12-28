@@ -89,7 +89,7 @@ impl EmoteSounds {
         self.0.posture_state(emote_id)
     }
 
-    /// The `$ESD` anim event's kit for a looping state emote: `EventSoundID` only when
+    /// The `$ESD` anim event's kit for a looping state emote (`0x746ad0`): `EventSoundID` only when
     /// `EmoteSpecProc == 2` (`row[+0x10] == 2` in the handler), so a one-shot emote id in the state
     /// field stays silent.
     pub(crate) fn state_event_sound(&self, emote_id: u32) -> Option<u32> {

@@ -328,9 +328,24 @@ impl DialogView<'_, '_> {
     }
 }
 
+/// Whether [`poll_area_spirit_healer`] has work: a held healer to drop on a revive or out of range,
+/// or a ghost to scan for one. Asked in the poll's body: a run condition may not read `NonSend` data.
+fn area_spirit_healer_poll_due(
+    spirit: NonSend<AreaSpiritHealer>,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
+) -> bool {
+    spirit.healer().is_some() || me.single().is_ok_and(|s| s.0.player_is_ghost())
+}
+
 /// The poll run every frame from the world frame's update: its drop's event fires with the
 /// `World` lent between the drop and the rest of the poll.
 pub(crate) fn poll_area_spirit_healer(world: &mut World) {
+    if !world
+        .run_system_cached(area_spirit_healer_poll_due)
+        .unwrap_or(false)
+    {
+        return;
+    }
     let cancelled = world.run_system_cached(poll_drop_step).unwrap_or(false);
     if cancelled {
         crate::ui_script::safe_world::raise(world, "AREA_SPIRIT_HEALER_OUT_OF_RANGE", vec![]);

@@ -49,6 +49,9 @@ pub(crate) mod ui;
 mod vocal;
 mod water;
 pub(crate) mod zone;
+#[cfg(test)]
+pub(crate) use creature::UnitVoicesEnd;
+pub(crate) use creature::{stop_voices, DeathSound};
 pub(crate) mod zone_slots;
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.

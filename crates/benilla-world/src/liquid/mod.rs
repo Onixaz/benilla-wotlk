@@ -144,21 +144,21 @@ impl Plugin for LiquidPlugin {
                     // The animate's hides come ahead of it; it shows and hides no model.
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(crate::model_render::ModelVisSet)
-                    .before(surface::hide_liquid_surfaces)
                     .before(crate::scene_draw::ViewFill),
-            )
-            // The `WOW_NO_LIQUID` override: after both per-frame `Visibility` owners of a surface
-            // (the liquid cull, the model-visibility authority) and before the views' fill reads it.
-            .add_systems(
+            );
+        // Added only when `WOW_NO_LIQUID` is set: an ordinary run carries no system for it.
+        if std::env::var_os("WOW_NO_LIQUID").is_some() {
+            app.add_systems(
                 PostUpdate,
                 surface::hide_liquid_surfaces
                     // A dev override after the scene render's cull (`0x79a790` at `0x79aa56`).
                     .in_set(crate::schedule::WorldWork::Scene)
+                    .after(surface::cull_liquid_surfaces)
                     .after(crate::model_render::ModelVisSet)
                     .before(crate::billboard::BillboardPlace)
-                    .before(crate::scene_draw::ViewFill)
-                    .run_if(|| std::env::var_os("WOW_NO_LIQUID").is_some()),
+                    .before(crate::scene_draw::ViewFill),
             );
+        }
         // Added only when `WOW_FORCE_SUB` names a hold: an ordinary run carries no system for it.
         if forced_submersion_frames() > 0 {
             app.add_systems(

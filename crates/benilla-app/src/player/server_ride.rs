@@ -10,10 +10,10 @@ use benilla_movement::spline::Path;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
-use crate::creature_anim::{move_flags, BodyTwist, MovementState};
+use crate::creature_anim::{move_flags, BodyTwist, FallStart, MovementState};
 use crate::net::{
-    ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, NetCommands, ObjectStore, Spline,
-    SplineStopped,
+    ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, MoveEventCue, NetCommands,
+    ObjectStore, Spline, SplineStopped,
 };
 
 use super::driven::{self, Asked, Deck};
@@ -128,6 +128,7 @@ type RideBody<'w, 's> = Query<
         Option<&'static mut MovementState>,
         Option<&'static mut BodyTwist>,
         Option<&'static ObjectStore>,
+        Option<&'static mut MoveEventCue>,
     ),
     With<Embodied>,
 >;
@@ -217,7 +218,7 @@ fn ride_step(
     world: RideWorld,
     q: RideBody,
 ) -> RideStep {
-    let Ok((entity, transform, spline, stopped, _, _, store)) = q.single() else {
+    let Ok((entity, transform, spline, stopped, _, _, store, _)) = q.single() else {
         return RideStep::default();
     };
     // A seat's path is the rider's walk, which ends in its own step below.
@@ -253,10 +254,15 @@ fn ride_step(
 }
 
 /// The ridden block into the body: its pose, the animation's motion, no counter-twist.
-fn mirror_body(mut commands: Commands, player: Res<Player>, mut q: RideBody) {
-    let Ok((entity, mut transform, spline, _, motion, twist, _)) = q.single_mut() else {
+fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBody) {
+    let Ok((entity, mut transform, spline, _, motion, twist, _, cue)) = q.single_mut() else {
         return;
     };
+    if let Some(found) = player.driven.repick.take() {
+        if let Some(mut cue) = cue {
+            cue.tell(found);
+        }
+    }
     let p = &*player;
     let b = &p.driven.block;
     transform.translation = p.pos;
@@ -271,7 +277,9 @@ fn mirror_body(mut commands: Commands, player: Res<Player>, mut q: RideBody) {
     );
     if let Some(mut motion) = motion {
         motion.speed = b.move_speed(false) as f32;
+        motion.base_speed = None;
         motion.vertical_speed = p.vel_y;
+        motion.air = Some(crate::creature_anim::AirState::of(b));
         motion.fall = p.fall;
         motion.flags = p.move_flags;
         motion.stand_state = 0;
@@ -319,6 +327,8 @@ fn take_held(
     target: &dyn Fn(u64) -> Option<MVec3>,
     net: &NetCommands,
 ) -> u8 {
+    // Built, the move re-picks the base (`0x73d28c`), whenever its packet came.
+    player.driven.repick.event(true);
     match ride {
         HeldRide::Create(c) => {
             // `0x6f1240`: our own create's path, as it copies any unit's.
@@ -376,7 +386,16 @@ fn take_move(
     d.path = body.path;
     super::move_trace::ride_built(m, d.path.as_ref(), &d.block);
     let d = &mut player.driven;
-    if d.path.as_ref().is_some_and(Path::live) {
+    if let Some(p) = d.path.as_ref().filter(|p| p.live()) {
+        // An arc with no delay leaves the ground at once: the jump event, or the knockback's for a
+        // path that keeps its facing (`0x6e9702`, `0x6e9735`, `0x6e9769`).
+        if d.block.on_parabola() {
+            player.fall = Some(if p.flags & benilla_movement::spline::FIXED_FACING != 0 {
+                FallStart::Knockback(now_ms)
+            } else {
+                FallStart::Jump(now_ms)
+            });
+        }
         // The sync's mover refuses the input's moves under the path (`0x5fa060`).
         player.server_riding = true;
         // The built path syncs the mover (`0x73d18b`).
@@ -473,7 +492,7 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
     let falling = bf & benilla_movement::flags::FALLING != 0;
     p.airborne_since = None;
     // A fall under way as the path took us goes on to its landing (`0x6eb22a`-`0x6eb24e`).
-    p.fall = crate::creature_anim::FallStart::of(p.fall, &b);
+    p.fall = FallStart::of(p.fall, &b);
     p.vel_y = if falling {
         -(benilla_movement::fall::fall_speed(&b) as f32)
     } else {
@@ -567,6 +586,7 @@ fn legacy_seat_ride(
             0
         }
         None if player.server_riding => {
+            // The rider walk tells the path's end (`0x6eb1f5`), a stop's packet its own re-pick.
             player.pos = transform.translation;
             player.face_yaw = yaw_of(transform.rotation);
             player.model_yaw = player.face_yaw;
@@ -896,7 +916,6 @@ mod tests {
     /// ends (`0x6eb22a`-`0x6eb24e`), not as the path starts.
     #[test]
     fn a_path_taken_in_mid_jump_keeps_the_jump_until_it_lands() {
-        use crate::creature_anim::FallStart;
         use benilla_movement::flags::FALLING;
         let (net, _rx) = net();
         let mut p = standing(MVec3::new(0.0, 0.0, 0.0));
@@ -916,6 +935,40 @@ mod tests {
         }
         assert!(aloft > 0, "the jump outlives the path's start");
         assert_eq!(p.driven.block.flags & FALLING, 0, "the jump lands");
+    }
+
+    /// A parabolic path takes us off the ground with the jump event (`0x6e9769`), one that keeps its
+    /// facing with the knockback's (`0x6e9735`), and one with an effect delay as that ends
+    /// (`0x6e9cfb`); the start goes with the arc.
+    #[test]
+    fn a_parabolic_path_starts_our_jump() {
+        use crate::creature_anim::AirState;
+        use benilla_movement::spline::{FIXED_FACING, PARABOLIC};
+        for (flags, delay) in [
+            (PARABOLIC, 0),
+            (PARABOLIC | FIXED_FACING, 0),
+            (PARABOLIC, 500),
+        ] {
+            let (net, _rx) = net();
+            let mut p = standing(MVec3::new(0.0, 0.0, 0.0));
+            let mut m = path(7, [0.0; 3], [10.0, 0.0, 0.0], 2000);
+            (m.flags, m.arc) = (flags, Some((16.0, delay)));
+            take(&mut p, &m, &net);
+            let (mut world, mut starts) = (floor, Vec::new());
+            for t in (1050..3500).step_by(50) {
+                ride_frame(&mut p, t, false, &[], &mut world, &|_| None, &net);
+                let up = p.driven.path.is_some() && AirState::of(&p.driven.block).falls;
+                assert_eq!(p.fall.is_some(), up, "{flags:#x} at {t}");
+                starts.extend(p.fall);
+            }
+            starts.dedup();
+            match (starts.as_slice(), delay) {
+                ([FallStart::Jump(1000)], 0) if flags == PARABOLIC => {}
+                ([FallStart::Knockback(1000)], 0) if flags != PARABOLIC => {}
+                ([FallStart::Jump(at)], 500) => assert!((1500..=1600).contains(at), "{at}"),
+                other => panic!("{flags:#x}: {other:?}"),
+            }
+        }
     }
 
     /// A path that arrives before we drive is built as of its arrival: a taxi the server resumes

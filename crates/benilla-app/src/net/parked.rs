@@ -94,6 +94,11 @@ impl ParkedObjects {
         std::mem::take(&mut self.reenabled)
     }
 
+    /// Whether this update revived the object, its re-enable at the update's end still to come.
+    pub(super) fn is_reenabled(&self, guid: u64) -> bool {
+        self.reenabled.contains(&guid)
+    }
+
     pub(super) fn contains(&self, guid: u64) -> bool {
         self.by_guid.contains_key(&guid)
     }

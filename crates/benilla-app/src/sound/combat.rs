@@ -21,7 +21,8 @@ use bevy::prelude::*;
 use benilla_formats::{impact_slot, WeaponImpactCatalog};
 
 use crate::creature_anim::{
-    AnimSoundEvent, StrikeSounds, SwingImpact, SwingMessage, UnansweredHit, Wielded,
+    AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact, SwingMessage, UnansweredHit,
+    Wielded,
 };
 use crate::net::{ActiveMover, Embodied, NetEntity, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -118,9 +119,9 @@ fn load_weapon_impacts(mut commands: Commands, assets: Option<Res<WorldAssets>>)
 #[derive(Default)]
 struct LastSwing(EntityHashMap<SwingMessage>);
 
-/// The attacker's swinging weapon as `(subclass, metal)`, unarmed for an empty hand. `metal` is the
-/// item's `Material` with `Flags & 1`, so leather, cloth and the unknown id 0 are non-metal, as is
-/// an empty hand.
+/// The attacker's swinging weapon (`0x755540`) as `(subclass, metal)`, unarmed for an empty hand.
+/// `metal` is the item's `Material` with `Flags & 1`, so leather, cloth and the unknown id 0 are
+/// non-metal, as is an empty hand.
 fn swing_weapon(
     wielded: Option<&Wielded>,
     offhand: bool,
@@ -169,8 +170,8 @@ fn whiffed(victim_state: u32) -> bool {
     matches!(victim_state, 0 | VICTIM_DODGE | VICTIM_EVADE)
 }
 
-/// The swinging weapon's weight: `ItemSubClass.dbc`'s `WeaponSwingSize` (field 9) for a weapon,
-/// Light for an empty hand, `None` for a held non-weapon, which plays nothing.
+/// The swinging weapon's weight (`0x746360`): `ItemSubClass.dbc`'s `WeaponSwingSize` (field 9) for
+/// a weapon, Light for an empty hand, `None` for a held non-weapon, which plays nothing.
 fn swing_weight(
     wielded: Option<&Wielded>,
     offhand: bool,
@@ -216,14 +217,14 @@ fn defended(victim_state: u32) -> bool {
     matches!(victim_state, VICTIM_PARRY | VICTIM_BLOCK)
 }
 
-/// The victim's defending item as `(class, material)`, picked by a selector: a parry takes a
-/// mainhand weapon, else the offhand; a block takes the offhand; it must be class 2 or 4. `None`
-/// plays no clang.
+/// The victim's defending item as `(class, material)` (`0x754ef0`): a parry takes the mainhand
+/// weapon, the offhand beside a mainhand that is no weapon, and nothing with that hand empty; a
+/// block takes the offhand, which must be class 2 or 4.
 fn defending_item(wielded: Option<&Wielded>, block: bool) -> Option<(u8, u8)> {
     let w = wielded?;
-    // `visFlag = 0`: a disarmed mainhand falls through to the offhand.
+    // `visFlag = 0`: a disarmed mainhand is an empty one (`0x754f0a`).
     if !block {
-        if let Some((2, _)) = w.armed_main() {
+        if let (2, _) = w.armed_main()? {
             return Some((2, w.materials[0]));
         }
     }
@@ -231,13 +232,14 @@ fn defending_item(wielded: Option<&Wielded>, block: bool) -> Option<(u8, u8)> {
     matches!(class, 2 | 4).then_some((class, w.materials[1]))
 }
 
-/// The clang: the attacker's weapon row, slot by the defending item's class, not the victimState:
-/// class 2 the parry pair, class 4 the shield pair, its `Material` picking metal or wood. Not
-/// crit-tiered.
+/// The clang (`0x4d0540`): the attacker's weapon row, slot by the defending item's class, not the
+/// victimState: class 2 the parry pair, class 4 the shield pair, its `Material` picking metal or
+/// wood, and nothing in hand the wooden parry; a crit takes the crit column (`0x4d05e0`).
 fn defense_clang(
     row: &benilla_formats::WeaponImpactRow,
     item: Option<(u8, u8)>,
     materials: Option<&benilla_formats::MaterialCatalog>,
+    crit: bool,
 ) -> u32 {
     let metal = |m: u8| materials.is_some_and(|c| c.is_metal(u32::from(m)));
     let slot = match item {
@@ -245,9 +247,9 @@ fn defense_clang(
         Some((2, _)) => impact_slot::PARRY_WOOD,
         Some((4, m)) if metal(m) => impact_slot::SHIELD_METAL,
         Some((4, _)) => impact_slot::SHIELD_WOOD,
-        _ => impact_slot::FLESH,
+        _ => impact_slot::PARRY_WOOD,
     };
-    row.impact[slot]
+    landed_impact(row, slot, crit)
 }
 
 /// The generic weapon impact for a landed hit, crit-tiered.
@@ -270,6 +272,24 @@ type CombatUnit = (
     (Has<SelfPlayer>, Has<ActiveMover>),
 );
 
+/// A cast's parry or block (`0x755850`): the attacker's drawn mainhand weapon on what the victim
+/// parries with, or no weapon on its shield, never the crit column.
+fn spell_clang(
+    clang: &SpellClang,
+    attacker: Option<(&Wielded, Option<&AnimDriver>)>,
+    victim: Option<&Wielded>,
+    impacts: &WeaponImpactCatalog,
+    materials: Option<&benilla_formats::MaterialCatalog>,
+) -> u32 {
+    let weapon = attacker
+        .filter(|(_, driver)| !clang.block && driver.and_then(|d| d.sheath_state()) != Some(0));
+    let (subclass, metal) = swing_weapon(weapon.map(|(w, _)| w), false, materials);
+    let item = defending_item(victim, clang.block);
+    impacts
+        .get(subclass, metal)
+        .map_or(0, |row| defense_clang(row, item, materials, false))
+}
+
 /// The attachment a whiffed swing's whoosh plays from.
 const MISS_ATTACH: u16 = 1;
 
@@ -287,10 +307,14 @@ struct MeleeTables<'w, 's> {
 
 fn combat_sounds(
     mut swings: MessageReader<SwingMessage>,
-    (mut contacts, mut unanswered): (MessageReader<SwingImpact>, MessageReader<UnansweredHit>),
+    (mut contacts, mut clangs, mut unanswered): (
+        MessageReader<SwingImpact>,
+        MessageReader<SpellClang>,
+        MessageReader<UnansweredHit>,
+    ),
     mut events: MessageReader<AnimSoundEvent>,
     mut last: Local<LastSwing>,
-    units: Query<CombatUnit>,
+    (units, drivers): (Query<CombatUnit>, Query<&AnimDriver>),
     tables: MeleeTables,
     attach: crate::entities::AttachPoints,
     objects: crate::net::Objects,
@@ -315,7 +339,8 @@ fn combat_sounds(
     if last.0.len() > 128 {
         last.0.retain(|e, _| units.contains(*e));
     }
-    let keys = !(events.is_empty() && contacts.is_empty() && unanswered.is_empty());
+    let keys =
+        !(events.is_empty() && contacts.is_empty() && clangs.is_empty() && unanswered.is_empty());
     if !keys && exertions.is_empty() {
         return;
     }
@@ -488,6 +513,28 @@ fn combat_sounds(
         );
     }
 
+    for clang in clangs.read() {
+        let Ok((at, wielded, ..)) = units.get(clang.victim) else {
+            continue;
+        };
+        let attacker = clang.attacker.and_then(|a| {
+            let (_, wielded, ..) = units.get(a).ok()?;
+            Some((wielded?, drivers.get(a).ok()))
+        });
+        let kit = spell_clang(clang, attacker, wielded, &impacts.0, mats);
+        play(
+            &mut kits,
+            &mut out,
+            kit,
+            at.translation + Vec3::Y * STUB_HEIGHT,
+            PlayExtras {
+                bus: Bus::MELEE_IMPACT,
+                ..default()
+            },
+            "spell clang",
+        );
+    }
+
     // The contact family: the weapon-sound block, then the victim dispatch.
     for imp in contacts.read() {
         if imp.text_only {
@@ -571,7 +618,7 @@ fn combat_sounds(
                 swing.victim_state == VICTIM_BLOCK,
             );
             if let (true, Some(row), Some(item)) = (defended, row, defending) {
-                let kit = defense_clang(row, Some(item), mats);
+                let kit = defense_clang(row, Some(item), mats, crit);
                 // The clang is lifted two yards, a constant add.
                 let at = victim.map(|(t, ..)| t.translation).unwrap_or(pos) + Vec3::Y * STUB_HEIGHT;
                 play(
@@ -870,16 +917,48 @@ mod tests {
         let row = sword1h_metal();
 
         // Class 2 = the parry pair; 1 is metal, 2 is wood.
-        assert_eq!(defense_clang(&row, Some((2, 1)), m), 1002, "metal weapon");
-        assert_eq!(defense_clang(&row, Some((2, 2)), m), 1001, "wooden weapon");
+        assert_eq!(
+            defense_clang(&row, Some((2, 1)), m, false),
+            1002,
+            "metal weapon"
+        );
+        assert_eq!(
+            defense_clang(&row, Some((2, 2)), m, false),
+            1001,
+            "wooden weapon"
+        );
         // Class 4 = the shield pair; a wooden shield is not the metal kit.
-        assert_eq!(defense_clang(&row, Some((4, 1)), m), 3263, "metal shield");
-        assert_eq!(defense_clang(&row, Some((4, 2)), m), 3262, "wooden shield");
+        assert_eq!(
+            defense_clang(&row, Some((4, 1)), m, false),
+            3263,
+            "metal shield"
+        );
+        assert_eq!(
+            defense_clang(&row, Some((4, 2)), m, false),
+            3262,
+            "wooden shield"
+        );
         // Plate and chain shields are metal-flagged; leather and cloth are not.
-        assert_eq!(defense_clang(&row, Some((4, 6)), m), 3263, "plate shield");
-        assert_eq!(defense_clang(&row, Some((4, 8)), m), 3262, "leather shield");
+        assert_eq!(
+            defense_clang(&row, Some((4, 6)), m, false),
+            3263,
+            "plate shield"
+        );
+        assert_eq!(
+            defense_clang(&row, Some((4, 8)), m, false),
+            3262,
+            "leather shield"
+        );
+        // Nothing to parry with is the wooden parry (`0x4d0592`), and a crit has its own column.
+        assert_eq!(defense_clang(&row, None, m, false), 1001, "no item");
+        assert_eq!(defense_clang(&row, Some((4, 1)), m, true), 3263, "crit");
+        assert_eq!(defense_clang(&row, Some((2, 1)), m, true), 0, "crit parry");
         // A material the wire never resolved reads non-metal, like the reference's id 0.
-        assert_eq!(defense_clang(&row, Some((4, 0)), m), 3262, "no material");
+        assert_eq!(
+            defense_clang(&row, Some((4, 0)), m, false),
+            3262,
+            "no material"
+        );
     }
 
     /// The selector picks the hand the outcome names.
@@ -911,11 +990,50 @@ mod tests {
         };
         assert_eq!(defending_item(Some(&torch_and_board), false), Some((4, 6)));
 
+        // An empty main hand parries with nothing, whatever the offhand holds (`0x754f0a`).
+        let board = Wielded {
+            main: None,
+            ..torch_and_board
+        };
+        assert_eq!(defending_item(Some(&board), false), None);
+
         // Nothing in the offhand, nothing defending: an unarmed parry is silent.
         let bare = Wielded::default();
         assert_eq!(defending_item(Some(&bare), false), None);
         assert_eq!(defending_item(Some(&bare), true), None);
         assert_eq!(defending_item(None, true), None);
+    }
+
+    /// `0x755850`: a parried cast rings the caster's drawn weapon on the parrying one, a blocked
+    /// one a bare fist's row on the shield.
+    #[test]
+    fn a_parried_or_blocked_cast_rings() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+        let mats = benilla_formats::load_material_catalog(&mut chain).expect("Material.dbc");
+        let armed = Wielded {
+            main: Some((2, 7)),
+            off: Some((4, 6)),
+            materials: [1, 6, 0],
+            ..default()
+        };
+        let ring = |attacker: Option<&Wielded>, block| {
+            let clang = SpellClang {
+                attacker: None,
+                victim: Entity::PLACEHOLDER,
+                block,
+            };
+            let attacker = attacker.map(|w| (w, None));
+            spell_clang(&clang, attacker, Some(&armed), &impacts, Some(&mats))
+        };
+        let slot =
+            |subclass, metal, slot: usize| impacts.get(subclass, metal).unwrap().impact[slot];
+        let parry = impact_slot::PARRY_METAL;
+        assert_eq!(ring(Some(&armed), false), slot(7, true, parry));
+        assert_eq!(ring(None, false), slot(UNARMED_SUBCLASS, false, parry));
+        let shield = slot(UNARMED_SUBCLASS, false, impact_slot::SHIELD_METAL);
+        assert_eq!(ring(Some(&armed), true), shield);
     }
 
     #[test]
@@ -1043,6 +1161,7 @@ mod tests {
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
             world.init_resource::<Messages<UnansweredHit>>();
+            world.init_resource::<Messages<SpellClang>>();
             world.init_resource::<Messages<AnimSoundEvent>>();
             let net = |kind, display| NetEntity {
                 kind,
@@ -1098,6 +1217,7 @@ mod tests {
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
             world.init_resource::<Messages<UnansweredHit>>();
+            world.init_resource::<Messages<SpellClang>>();
             world.init_resource::<Messages<AnimSoundEvent>>();
             let net = NetEntity {
                 kind,
@@ -1197,6 +1317,7 @@ mod tests {
         world.init_resource::<Messages<SwingMessage>>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<Messages<UnansweredHit>>();
+        world.init_resource::<Messages<SpellClang>>();
         world.init_resource::<Messages<AnimSoundEvent>>();
         (world, display, [natural, hit])
     }

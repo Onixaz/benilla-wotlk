@@ -91,7 +91,8 @@ pub(crate) fn select_gesture(
     }
 }
 
-/// Drain [`GestureQueue`]: the client's gesture player and its tail call into the emote player.
+/// Drain [`GestureQueue`]: the client's gesture player (`0x73ad70`) and its tail call into the emote
+/// player.
 pub(super) fn drive_gestures(
     mut queue: ResMut<GestureQueue>,
     mut out: MessageWriter<EmoteAnim>,

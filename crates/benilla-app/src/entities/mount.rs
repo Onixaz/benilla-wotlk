@@ -4,7 +4,7 @@
 //! ([`crate::creature_anim`]).
 //!
 //! The change handler tears the old seat down, then builds the new, and neither half touches the
-//! rider's model. Mounting sets the mount model (into unit `+0xdc`) and re-parents the body onto
+//! rider's model. Mounting sets the mount model (into unit `+0x98c`) and re-parents the body onto
 //! its attachment 0, recomposed each frame from that live bone; dismounting detaches the body,
 //! destroys the mount model and stands the body, instantly. Here the rig's consumer anchors move
 //! between the unit's frame and the seat, re-pointing [`RigPose::joints_root`], so nothing that
@@ -140,14 +140,14 @@ impl Default for MountAnim {
     }
 }
 
-/// The mount child, the client's `unit+0xdc` second model.
+/// The mount child, the client's `unit+0x98c` second model.
 #[derive(Component)]
 pub(crate) struct MountBody {
     /// The mounted unit, whose movement the animation driver reads to walk the mount.
     pub(crate) host: Entity,
 }
 
-/// On the unit: its live mount child (the client's `[unit+0xdc]` handle).
+/// On the unit: its live mount child (the client's `[unit+0x98c]` handle).
 #[derive(Component)]
 pub(crate) struct MountChild(pub(crate) Entity);
 
@@ -178,6 +178,7 @@ pub(super) fn spawn_mount_child(
                 scale,
             },
             MountBody { host },
+            crate::creature_anim::ModelAsked::now(),
             Transform::default(),
             Visibility::default(),
         ))

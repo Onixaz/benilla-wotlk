@@ -207,7 +207,7 @@ impl Approach {
     }
 }
 
-/// The auto-interact check: alive, driving our own body, and the option on.
+/// The auto-interact check (`0x721f50`): alive, driving our own body, and the option on.
 pub(crate) fn can_auto_interact(enabled: bool, me: Option<&ObjectStore>, player: &Player) -> bool {
     enabled
         && me.is_some_and(|s| s.0.unit_health().unwrap_or(0) > 0)
@@ -273,7 +273,7 @@ impl AutoMove<'_, '_> {
         self.arm(Toward::Object { verb, guid }, at, stop)
     }
 
-    /// The right-click on the ground.
+    /// The right-click on the ground (`0x72b6d0`).
     pub(crate) fn walk_to_ground(&mut self, at: Vec3) -> bool {
         if !self.can_auto_interact() {
             return false;
@@ -321,7 +321,7 @@ impl AutoMove<'_, '_> {
         self.arm(Toward::Melee { at: anchor, guid }, at, stop)
     }
 
-    /// For an attack on an enemy in melee: turn to face `at`.
+    /// For an attack on an enemy in melee: turn to face `at` (`0x72b660`).
     pub(crate) fn face(&mut self, at: Vec3) -> bool {
         if !self.can_auto_interact() {
             return false;

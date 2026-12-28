@@ -107,6 +107,7 @@ impl PluginGroup for WorldPlugins {
             // From inside a building, the exterior draws only through the flood's portal windows.
             // What each view draws, filled from the culls' answers in place of Bevy's passes.
             .add(crate::scene_draw::plugin)
+            .add(crate::portal_paint::plugin)
             // Doodad animation: placed M2s loop their first and global sequences while drawn.
             .add(crate::doodad_anim::DoodadAnimPlugin)
             // Ground clutter: the catalog and per-chunk build; the active streamer scatters.

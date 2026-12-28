@@ -191,6 +191,7 @@ fn model_cross_material(
         shade,
         0,
         None,
+        None, // no turning or scaling texture transform
         None,
         None,
         None,
@@ -300,6 +301,7 @@ pub(super) fn spawn_menagerie(
                             ShadeSel::Lit,
                             skybox_order(rung, 0),
                             None,
+                            None, // no turning or scaling texture transform
                             None,
                             None,
                             None,
@@ -341,6 +343,7 @@ pub(super) fn spawn_menagerie(
                 ShadeSel::Lit,
                 0,
                 None,
+                None, // no turning or scaling texture transform
                 None,
                 None,
                 None,
@@ -392,6 +395,7 @@ pub(super) fn spawn_menagerie(
                         ShadeSel::Lit,
                         0,
                         None,
+                        None, // no turning or scaling texture transform
                         None,
                         None,
                         None,

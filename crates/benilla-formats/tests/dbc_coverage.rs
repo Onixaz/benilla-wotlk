@@ -20,14 +20,13 @@ use benilla_formats::{dbc_width, READ_TABLES};
 /// Tables 12340 reads that benilla does not, each with what it backs in the reference and the
 /// open issue that builds it, where one does.
 const NOT_READ: &[(&str, &str)] = &[
-    ("BannedAddOns", "#245 the addon ban list"),
     ("DanceMoves", "#243 dance studio emotes"),
-    ("MailTemplate", "#245 templated mail text: GetInboxText"),
     ("NamesProfanity", "#242 character name checks"),
     ("NamesReserved", "#242 character name checks"),
-    ("Startup_Strings", "#245 the client's startup error text"),
-    ("StringLookups", "#245 string lookups"),
-    ("VideoHardware", "#245 graphics defaults by video card"),
+    (
+        "VideoHardware",
+        "graphics defaults by video card: every card benilla runs on takes one row (docs/DEVIATIONS.md)",
+    ),
     (
         "WorldChunkSounds",
         "per-chunk zone sounds: the 3.3.5a table has no rows (docs/DEVIATIONS.md)",

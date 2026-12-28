@@ -68,9 +68,9 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, the direct
-    // colour and the unit vector toward the light. Only this shader declares this tail; the other
-    // shaders bind the same buffer by its prefix.
+    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, its w 1 on a
+    // body outdoors; the direct colour; and the unit vector toward the light. Only this shader
+    // declares this tail; the other shaders bind the same buffer by its prefix.
     prop_probes: array<vec4<f32>, 24576>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
@@ -98,6 +98,9 @@ const CASTER_ALPHA_KEY: f32 = 0.5019608;
 // `clutter_fade.z` marker bits 17 and 18 (benilla_world::model_render): render flags 0x40 and 0x80.
 const NEVER_CASTS: u32 = 131072u;
 const ALWAYS_CASTS: u32 = 262144u;
+// Marker bit 19: cut though drawn opaque, a WMO TRANS batch of an alpha-key material
+// (`benilla_formats::ShadowRule::cutout`, `0x7ab96f`).
+const CASTER_CUTOUT: u32 = 524288u;
 
 // The gather's alpha floor (`0x834660`).
 const CASTER_ALPHA_MIN: f32 = 0.55;
@@ -225,11 +228,12 @@ fn vertex(vertex: ShadowVertex) -> ShadowVsOut {
 
 // The alpha-key test: an alpha-key batch or a fade twin of one (marker bit 10), and a blended batch
 // that casts by its flag, which the reference draws with the alpha-key ones (`0x8347bb`). Bits 3
-// and 15 are an opaque one and its fade twin.
+// and 15 are an opaque one and its fade twin. A WMO TRANS batch drawn opaque is cut by its
+// material's alpha key (bit 19).
 fn alpha_test(in: ShadowVsOut) {
 #ifdef VERTEX_UVS_A
     let markers = u32(m.clutter_fade.z);
-    let cutout = (markers & 1024u) != 0u
+    let cutout = (markers & (1024u | CASTER_CUTOUT)) != 0u
         || m.alpha_params.x >= 0.0
         || ((markers & ALWAYS_CASTS) != 0u && (markers & (8u | 32768u)) == 0u);
     if (cutout) {

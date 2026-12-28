@@ -34,7 +34,7 @@ pub(super) struct SheathArm {
     node: bevy::animation::graph::AnimationNodeIndex,
     /// The authored `$SHL`/`$SHR` time, when this arm's weapon moves.
     swap_at: f32,
-    /// The clip ends with the weapon in hand (the client's `+0xd58` phase bit); a stow is `false`.
+    /// The clip ends with the weapon in hand (the client's `+0xa38` phase bit); a stow is `false`.
     drawing: bool,
     /// The held slot this leg moves: 0 mainhand, 1 offhand, 2 ranged.
     slot: u8,
@@ -170,7 +170,7 @@ impl SheathGate<'_> {
 }
 
 /// The state a Z press asks for next, or `None` where the reference makes no call (`ToggleSheath`,
-/// over the committed state `[unit+0xd40]`): melee, then ranged, then stowed, each gated on what is
+/// over the committed state `[unit+0xb5c]`): melee, then ranged, then stowed, each gated on what is
 /// worn in each slot; the caller clears ranged for a class flagged `0x8` (`0x6e2580`).
 pub(crate) fn toggle_sheath_next(cur: u8, (melee, ranged): (bool, bool)) -> Option<u8> {
     match cur {
@@ -184,7 +184,7 @@ pub(crate) fn toggle_sheath_next(cur: u8, (melee, ranged): (bool, bool)) -> Opti
 }
 
 /// One arm's planned leg: the clip, and whether the arm ends with its weapon in hand (the client's
-/// `+0xd58` phase bit, set by the drawers and cleared by the stows).
+/// `+0xa38` phase bit, set by the drawers and cleared by the stows).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct ArmLeg {
     pub(super) clip: u16,
@@ -225,7 +225,8 @@ fn draw_leg(arm: usize, cur: u8, w: &Wielded) -> Option<ArmLeg> {
 }
 
 /// Phase 2, the deferred draw: when a stow clip (89/90) finishes on sub-sequence 2 or 3 with the
-/// arm's phase bit clear, the finish handler calls that arm's drawer. The drawers refuse out of
+/// arm's phase bit clear, the finish handler calls that arm's drawer (`0x7367b0` the right,
+/// `0x7368b0` the left). The drawers refuse out of
 /// `prev == 0`, a draw phase 1 already played.
 pub(super) fn sheath_phase2(arm: usize, prev: u8, cur: u8, w: &Wielded) -> Option<ArmLeg> {
     (prev != 0).then(|| draw_leg(arm, cur, w)).flatten()

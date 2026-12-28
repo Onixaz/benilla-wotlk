@@ -179,6 +179,7 @@ pub mod model_render;
 pub mod modkeys;
 pub mod occlusion;
 pub mod particles;
+mod portal_paint;
 pub mod ribbons;
 pub mod ride_frame;
 pub mod rig_anim;

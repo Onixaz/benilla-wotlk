@@ -86,7 +86,7 @@ use crate::doodad_anim::DoodadAnimHost;
 use crate::terrain_stream::{AreaOrder, FacetMap, ViewFocus};
 use crate::wmo_portal::{
     CameraInteriorClaim, InteriorClaim, SortPortalView, UnitWmoRoom, WmoMovedPlacement,
-    WmoPlacementId, WmoPlacementOrder, WmoPortalInstance,
+    WmoPlacementId, WmoPlacementOrder, WmoPortalInstance, WmoRoom,
 };
 
 /// The bucket scale (`0x792f1b`): one bucket per 33.3 yd.
@@ -1625,6 +1625,17 @@ impl SceneRooms<'_, '_> {
         })
     }
 
+    /// Whether the room walk culls the exterior groups its list holds of this building: the viewer's
+    /// own alone (`0x79a2ad`-`0x79a2ba` against `0xcd87a4`).
+    fn walks_exterior(&self, instance: Entity) -> bool {
+        self.claim().is_some_and(|c| c.room.instance == instance)
+    }
+
+    /// Whether the room walk culls a listed group's doodads and objects (`0x79a260`).
+    fn walks(&self, room: WmoRoom) -> bool {
+        self.walks_exterior(room.instance) || !self.sorted(room.instance, room.group)
+    }
+
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
     fn sorted(&self, instance: Entity, group: u16) -> bool {
         self.portal(instance)
@@ -1657,7 +1668,8 @@ pub(crate) struct RoomVisit {
 /// room cull (`0x7932ce`), so no cull reaches it; an interior link (`0x7c2f48`/`0x7c2b9b`, kept
 /// out of buckets at `0x792ea3`) goes to the room walk's first visited linked group whose views
 /// keep it (`0x7932f2`, guard `0x7932c4`), a group the walk lists being one the viewer's own walk
-/// or a kept exterior group's reached, else the left-out pass sets it within 33.3 yd and stops
+/// or a kept exterior group's reached, and an exterior one counting in the viewer's own building
+/// alone (`0x79a2ad`-`0x79a2ba`), else the left-out pass sets it within 33.3 yd and stops
 /// it beyond (`0x793510`, `0x793551`); else the bucket (`0x792e60`, `0x79310e`) or left-out pass
 /// within 33.3 yd (`0x793510`), stopped beyond, and past the last bucket not reached. A cleared
 /// sort table (`0x79aa67` -> `0x794250` splices each bucket's list into the left-out list) gives
@@ -1745,13 +1757,16 @@ pub fn reach_step(
                 ))
             });
     };
-    let claim = room.map_or(&[][..], UnitWmoRoom::also_linked);
-    let linked = std::iter::once(r.group).chain(claim.iter().copied());
+    let also = room.map_or(&[][..], UnitWmoRoom::also_linked);
+    let linked = std::iter::once(r)
+        .chain(also.iter().map(|&group| WmoRoom { group, ..r }))
+        .chain(room.and_then(UnitWmoRoom::under))
+        .filter(|&r| rooms.walks(r));
     let sphere = Some((at.centre, at.radius));
     let kept = linked
-        .filter_map(|g| {
-            let visit = rooms.room_visit(r.instance, g, sphere, frame, groups_culled)?;
-            visit.kept.then_some((visit.place, visit.rank, g))
+        .filter_map(|r| {
+            let visit = rooms.room_visit(r.instance, r.group, sphere, frame, groups_culled)?;
+            visit.kept.then_some((visit.place, visit.rank, r.group))
         })
         .min();
     if let Some((place, rank, g)) = kept {
@@ -1827,8 +1842,9 @@ fn table_step(at: &Placed, link: MapLinkOrder, near: bool, frame: CullFrame) -> 
 /// its first exterior
 /// group's bucket or its sphere's near edge (centre less radius) if farther (`0x7998a0`), the
 /// group culled only when its box passes (`0x79a205`), or from that group's own cull on a moved
-/// placement indoors (`0x799f80`); interior-only from its room walk's first
-/// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
+/// placement indoors (`0x799f80`); then, unless one of those kept it, from its room walk's first
+/// visited group (`0x799b70`, `0x799310`), which an exterior group is in the viewer's own building
+/// alone (`0x79a2ad`-`0x79a2ba`). A visited doodad whose frustum or occlusion rejects it
 /// is set within 10 yd and stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); a kept one is set
 /// only when the scene add takes it ([`SceneCull::adds`]); an interior doodad past 10 yd is stopped
 /// before its view test and set again when a view keeps it and the scene adds it (`0x799c2f`,
@@ -1943,52 +1959,55 @@ pub fn doodad_step(
         occlusion,
     };
     let groups = fade.room.as_ref().map_or(&[][..], |r| &r.groups[..]);
+    let own_building = rooms.walks_exterior(instance);
     let mut late: Option<(u16, i32)> = None;
     let mut group_bucket = None;
     let mut culled_by: Option<(u8, u16, i32)> = None;
-    let mut any_sorted = groups.is_empty();
     let mut sorted_reached = false;
+    // Whether the room walk culls a group naming it, once listed.
+    let mut walked = false;
     for (i, &g) in groups.iter().enumerate() {
         let modr = order.and_then(|o| o.place(i)).unwrap_or(0);
         match rooms.verdict(instance, g, frame, groups_culled) {
-            GroupCull::Interior => {}
+            GroupCull::Interior => walked = true,
             GroupCull::Late => {
-                any_sorted = true;
                 if level < rooms.group_level(instance, g, cull, groups_culled) {
                     continue;
                 }
                 late = Some(late.map_or((g, modr), |l| l.min((g, modr))));
             }
-            GroupCull::Cut => any_sorted = true,
+            GroupCull::Cut => {}
             GroupCull::Kept(b) => {
-                any_sorted = true;
+                walked |= own_building;
                 sorted_reached = true;
                 group_bucket = Some(group_bucket.map_or(b, |m: u8| m.min(b)));
                 if culled_by.is_none_or(|(cb, cg, _)| (b, g) < (cb, cg)) {
                     culled_by = Some((b, g, modr));
                 }
             }
-            GroupCull::Unread => {
-                any_sorted = true;
-                sorted_reached = true;
-            }
+            GroupCull::Unread => sorted_reached = true,
         }
     }
-    if !any_sorted {
-        // The room walk visits each group the portal walk reaches (`0x799310`); a group it skips
-        // gets no call from the room cull (`0x799b70`), so its doodads are not set (`0x823f10`).
+    // The room walk visits each group the portal walk reaches (`0x799310`); a group it skips gets no
+    // call from the room cull (`0x799b70`), so its doodads are not set (`0x823f10`). The step at the
+    // first group a view into which keeps it, else at the first visited.
+    let room = |groups_culled: &mut GroupCulls| {
         let mut kept = None;
         let mut reached = None;
         let sphere = Some((fade.center, fade.radius));
-        for (i, &g) in groups.iter().enumerate() {
-            let Some(visit) = rooms.room_visit(instance, g, sphere, frame, groups_culled) else {
+        for (i, &group) in groups.iter().enumerate().filter(|_| walked) {
+            if !rooms.walks(WmoRoom { instance, group }) {
+                continue;
+            }
+            let Some(visit) = rooms.room_visit(instance, group, sphere, frame, groups_culled)
+            else {
                 continue;
             };
-            if level < rooms.group_level(instance, g, cull, groups_culled) {
+            if level < rooms.group_level(instance, group, cull, groups_culled) {
                 continue;
             }
             let modr = order.and_then(|o| o.place(i)).unwrap_or(0);
-            let at = (visit.place, visit.rank, g, modr);
+            let at = (visit.place, visit.rank, group, modr);
             if reached.is_none_or(|r| at < r) {
                 reached = Some(at);
             }
@@ -1996,61 +2015,82 @@ pub fn doodad_step(
                 kept = Some(at);
             }
         }
-        let Some((place, rank, group, modr)) = kept.or(reached) else {
-            return ModelStep::NotReached;
-        };
-        return room_verdict(
-            SetStep::Room(place, rank, group, RoomLane::Doodad, RoomTie::Doodad(modr)),
-            kept.is_some(),
-        );
-    }
-    if let Some((group, modr)) = late {
-        return room_verdict(
-            SetStep::Room(
-                RoomPlace::Late(rooms.place_order(instance)),
-                group,
-                group,
-                RoomLane::Doodad,
-                RoomTie::Doodad(modr),
-            ),
-            cull.keeps(&cull.frustum, fade.center, fade.radius),
-        );
-    }
-    if !cull.sort_cull {
-        return ModelStep::NotReached;
-    }
-    if !sorted_reached {
-        return ModelStep::NotReached;
-    }
-    // The facing-plane distance of the sphere's near edge: the centre's distance less its radius (`0x799920`).
-    let own = view.distance(centre) - fade.radius;
-    let b = match (bucket(own), group_bucket) {
-        (None, _) => return ModelStep::NotReached,
-        (Some(own_b), Some(g)) if own > 0.0 => own_b.max(g),
-        (_, Some(g)) => g,
-        (Some(own_b), None) => own_b,
+        kept.or(reached).map(|(place, rank, group, modr)| {
+            (
+                SetStep::Room(place, rank, group, RoomLane::Doodad, RoomTie::Doodad(modr)),
+                kept.is_some(),
+            )
+        })
     };
-    // The bucket's class, from its near end (`0x798821`).
-    if level < crate::model_fade::cull_level(f32::from(b) * crate::occlusion::BUCKET_YARDS) {
-        return ModelStep::NotReached;
+    // One an earlier cull rejected at `step` stays culled (`+0x98`), and the room walk tests its
+    // views alone (`0x799c48`): kept there, the scene add sets it where it stands, or anew past 10 yd.
+    let after_reject = |step: SetStep, groups_culled: &mut GroupCulls| match room(groups_culled) {
+        Some((at, true)) if cull.adds(fade) => {
+            if cull.within_doodad_reach(fade.center) {
+                ModelStep::Set(step)
+            } else {
+                ModelStep::SetAfterStop(at)
+            }
+        }
+        _ => room_verdict(step, false),
+    };
+    if let Some((group, modr)) = late {
+        let step = SetStep::Room(
+            RoomPlace::Late(rooms.place_order(instance)),
+            group,
+            group,
+            RoomLane::Doodad,
+            RoomTie::Doodad(modr),
+        );
+        return if cull.keeps(&cull.frustum, fade.center, fade.radius) {
+            room_verdict(step, true)
+        } else {
+            after_reject(step, groups_culled)
+        };
     }
+    // The bucket the sort table gives it, `None` where the table does not come to it: the facing-plane
+    // distance of the sphere's near edge, the centre's less the radius (`0x799920`), and the
+    // bucket's class, from its near end (`0x798821`).
+    let table = (cull.sort_cull && sorted_reached)
+        .then(|| {
+            let own = view.distance(centre) - fade.radius;
+            match (bucket(own)?, group_bucket) {
+                (own_b, Some(g)) if own > 0.0 => Some(own_b.max(g)),
+                (_, Some(g)) => Some(g),
+                (own_b, None) => Some(own_b),
+            }
+        })
+        .flatten()
+        .filter(|&b| {
+            level >= crate::model_fade::cull_level(f32::from(b) * crate::occlusion::BUCKET_YARDS)
+        });
+    let Some(b) = table else {
+        return room(groups_culled).map_or(ModelStep::NotReached, |(step, kept)| {
+            room_verdict(step, kept)
+        });
+    };
     let (cull_bucket, group, modr) = culled_by.unwrap_or((u8::MAX, 0, 0));
+    let step = SetStep::SortTable(
+        b,
+        SortLane::Group,
+        SortTie::Group {
+            cull_bucket,
+            place: rooms.place_order(instance),
+            group,
+            modr,
+        },
+    );
     // The doodad cull (`0x7987a0`): the frustum sphere (`0x983d20`), then the volumes query
-    // (`0x798888`) and the buffer query with flags `0x10` (`0x7988a1`) at the bucket's heights.
-    let kept = cull.keeps(&cull.sort_frustum, fade.center, fade.radius)
-        && !occlusion.occludes_with_flags_in_bucket(centre, fade.radius, 0x10, b);
+    // (`0x798888`), past which the room walk takes no second look, and the buffer query with flags
+    // `0x10` (`0x7988a1`) at the bucket's heights.
+    if !cull.keeps(&cull.sort_frustum, fade.center, fade.radius)
+        || occlusion.volumes_occlude(centre, fade.radius)
+    {
+        return after_reject(step, groups_culled);
+    }
     verdict(
-        SetStep::SortTable(
-            b,
-            SortLane::Group,
-            SortTie::Group {
-                cull_bucket,
-                place: rooms.place_order(instance),
-                group,
-                modr,
-            },
-        ),
-        kept,
+        step,
+        !occlusion.buffer_sphere_occludes_in_bucket(centre, fade.radius, 0x10, b),
     )
 }
 
@@ -3931,6 +3971,8 @@ pub(crate) mod tests {
         world.init_resource::<CameraInteriorClaim>();
         world.init_resource::<crate::wmo_portal::ExteriorWindows>();
         world.init_resource::<crate::wmo_portal::SortPortalView>();
+        world.init_resource::<crate::wmo_portal::ScenePortalViews>();
+        world.init_resource::<crate::occlusion::OcclusionQueries>();
         world.init_resource::<Messages<AssetEvent<WmoModel>>>();
         let handle = world
             .resource_mut::<Assets<WmoModel>>()
@@ -4771,6 +4813,180 @@ pub(crate) mod tests {
             ))
         );
         assert_eq!(far_cut, ModelStep::Stop);
+    }
+
+    /// A prop an exterior and an interior group both name is set by the listed interior one when the
+    /// sort table does not come to it: its exterior group cut, or the table cleared (`0x79aa67`).
+    /// Where the table keeps it, that comes first.
+    #[test]
+    fn a_prop_its_exterior_group_leaves_is_set_by_its_listed_room() {
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let room = nav(0, [-5.0, -5.0, 0.0], [40.0, 5.0, 10.0]);
+        let ahead = nav(0x8, [10.0, -5.0, 0.0], [30.0, 5.0, 10.0]);
+        let behind = nav(0x8, [-65.0, -5.0, 0.0], [-25.0, 5.0, 10.0]);
+        let inn = walked_placement(
+            &mut world,
+            0,
+            vec![room, ahead, behind],
+            vec![view_of(0, None, frustum)],
+        );
+        claim_viewer(&mut world, inn, None);
+        let mut prop = |groups: &[u16]| {
+            world
+                .spawn(host([20.0, 0.0, 0.0], Some((inn, groups))))
+                .id()
+        };
+        let (kept, cut, outside) = (prop(&[0, 1]), prop(&[0, 2]), prop(&[2]));
+        let of = |steps: &[(Entity, ModelStep)], e| steps.iter().find(|s| s.0 == e).unwrap().1;
+        let in_room = |step| {
+            matches!(
+                step,
+                ModelStep::SetAfterStop(SetStep::Room(
+                    RoomPlace::Viewer,
+                    0,
+                    0,
+                    RoomLane::Doodad,
+                    _
+                ))
+            )
+        };
+
+        let steps = doodad_steps(&mut world, view, cull);
+        assert!(matches!(
+            of(&steps, kept),
+            ModelStep::Set(SetStep::SortTable(..))
+        ));
+        assert!(in_room(of(&steps, cut)), "{steps:?}");
+        assert_eq!(of(&steps, outside), ModelStep::NotReached);
+
+        let cleared = SceneCull {
+            sort_cull: false,
+            ..cull
+        };
+        let steps = doodad_steps(&mut world, view, cleared);
+        assert!(in_room(of(&steps, kept)), "{steps:?}");
+        assert!(in_room(of(&steps, cut)), "{steps:?}");
+        assert_eq!(of(&steps, outside), ModelStep::NotReached);
+    }
+
+    /// The room walk culls the viewer's own exterior and callback groups its list holds, and skips
+    /// another building's (`0x79a2ad`-`0x79a2ba`): a prop the table rejected in one is set by a view
+    /// into it (`0x799b70` at `0x79a2eb`), and so is a body in a ship's cabin over one.
+    #[test]
+    fn the_viewers_own_exterior_groups_take_room_steps() {
+        use bevy::ecs::system::RunSystemOnce;
+        let place = |instance, group| crate::wmo_portal::WmoRoom { instance, group };
+        for flags in [0x8, 0x10000] {
+            let mut world = World::new();
+            world.init_resource::<Assets<WmoModel>>();
+            let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+            let (_, behind, _) = camera_at([500.0, 0.0, 0.0]);
+            let view = SortView::of_camera(&camera);
+            let building = |world: &mut World| {
+                walked_placement(
+                    world,
+                    0,
+                    vec![
+                        nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]),
+                        nav(flags, [60.0, -30.0, 0.0], [70.0, 30.0, 10.0]),
+                    ],
+                    vec![view_of(0, None, frustum), view_of(1, Some(1), frustum)],
+                )
+            };
+            let (inn, other) = (building(&mut world), building(&mut world));
+            claim_viewer(&mut world, inn, None);
+            // A ship whose cabin no walk lists: its deck is behind the eye.
+            let ship = walked_placement(
+                &mut world,
+                1,
+                vec![
+                    nav(0, [60.0, -30.0, 0.0], [70.0, 30.0, 10.0]),
+                    nav(0x8, [-40.0, -5.0, 0.0], [-30.0, 5.0, 10.0]),
+                ],
+                vec![view_of(0, Some(1), frustum)],
+            );
+            world.entity_mut(ship).insert(WmoMovedPlacement);
+            let mut prop =
+                |at: Entity| world.spawn(host([65.0, -20.0, 0.0], Some((at, &[1])))).id();
+            let (own, others) = (prop(inn), prop(other));
+            // The table's own frustum is the screen's left half: the group's box meets it, the prop
+            // on the right does not.
+            let half = {
+                use bevy::camera::{CameraProjection, PerspectiveProjection};
+                let mut clip = PerspectiveProjection {
+                    fov: std::f32::consts::FRAC_PI_2,
+                    aspect_ratio: 1.0,
+                    near: 0.1,
+                    far: 1000.0,
+                    ..default()
+                }
+                .get_clip_from_view()
+                    * camera.to_matrix().inverse();
+                clip = Mat4::from_cols(
+                    Vec4::new(2.0, 0.0, 0.0, 0.0),
+                    Vec4::Y,
+                    Vec4::Z,
+                    Vec4::new(1.0, 0.0, 0.0, 1.0),
+                ) * clip;
+                Frustum::from_clip_from_world(&clip)
+            };
+            let cull = SceneCull {
+                sort_frustum: half,
+                ..SceneCull::new(&camera, &frustum, 1000.0)
+            };
+            let steps = doodad_steps(&mut world, view, cull);
+            let of = |e| steps.iter().find(|s| s.0 == e).unwrap().1;
+            assert!(
+                matches!(
+                    of(own),
+                    ModelStep::SetAfterStop(SetStep::Room(
+                        RoomPlace::Other(ExteriorRoot { group: 1, .. }),
+                        1,
+                        1,
+                        RoomLane::Doodad,
+                        _
+                    ))
+                ),
+                "{steps:?}"
+            );
+            assert_eq!(of(others), ModelStep::Stop);
+
+            let mut in_cabin = |cull: SceneCull, under: Entity| {
+                world
+                    .run_system_once(move |rooms: SceneRooms| {
+                        object_step(
+                            &view,
+                            &cull,
+                            &chest([65.0, 0.0, 1.0], 1.0),
+                            MapLinkOrder(4),
+                            Some(&UnitWmoRoom::claimed_over(place(ship, 0), place(under, 1))),
+                            false,
+                            &rooms,
+                            &crate::occlusion::OcclusionQueries::default(),
+                            &mut GroupCulls::default(),
+                        )
+                    })
+                    .expect("the step system runs")
+            };
+            let cut = SceneCull {
+                sort_frustum: behind,
+                ..cull
+            };
+            assert_eq!(
+                in_cabin(cut, inn),
+                ModelStep::Stop,
+                "the group is not listed"
+            );
+            assert!(matches!(
+                in_cabin(cull, inn),
+                ModelStep::Set(SetStep::Room(_, 1, 1, RoomLane::Object, _))
+            ));
+            assert_eq!(in_cabin(cull, other), ModelStep::Stop);
+        }
     }
 
     /// The camera inside a moved placement and a map one, by the frame's own locate: the moved

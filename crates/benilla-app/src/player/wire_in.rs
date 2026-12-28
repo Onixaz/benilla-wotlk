@@ -6,6 +6,7 @@
 //! and the bare self-addressed move ([`apply_self_move`]): a `MSG_MOVE_*` naming our own guid,
 //! which owes no ack and which the reference applies.
 
+use crate::creature_anim::move_event::Repicks;
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::MoveMode;
 use bevy::prelude::*;
@@ -49,11 +50,12 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
     let mut player = world.resource_mut::<Player>();
     player.modes.flags2 &= !BLENDS;
     player.driven.block.flags2 &= !BLENDS;
-    if let Some(e) = unit.and_then(|g| {
+    let unit = unit.and_then(|g| {
         world
             .get_resource::<crate::net::GuidIndex>()
             .and_then(|i| i.0.get(&g).copied())
-    }) {
+    });
+    if let Some(e) = unit {
         crate::vehicle::flush_transit_wait(world, e);
     }
     let decks = world
@@ -74,11 +76,36 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
     }
     let mut player = world.resource_mut::<Player>();
     if halt_always || !player.path_holds() {
+        let (flags, speed) = {
+            let b = &player.driven.block;
+            (b.flags, b.move_speed(false) as f32)
+        };
+        player.driven.repick.halted(flags, speed);
         player.driven.block.halt();
         player.move_flags = MoveFlags::empty();
         player.wire_tail = Default::default();
     }
     player.walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
+    // The events are the flushed unit's own, stamped before the body changes hands.
+    if let Some(cue) = player.driven.repick.take() {
+        let body = unit.or_else(|| {
+            let mut q = world.query_filtered::<Entity, With<crate::net::Embodied>>();
+            q.single(world).ok()
+        });
+        stamp_repick(world, body, cue);
+    }
+}
+
+/// Stamps a move event that re-picks on `unit`.
+fn stamp_repick(world: &mut World, unit: Option<Entity>, cue: crate::net::MoveEventCue) {
+    if let Some(mut u) = unit.and_then(|e| world.get_entity_mut(e).ok()) {
+        match u.get_mut::<crate::net::MoveEventCue>() {
+            Some(mut held) => held.tell(cue),
+            None => {
+                u.insert(cue);
+            }
+        }
+    }
 }
 
 /// One batch of the flush's events, in order ([`flush_outgoing`]).
@@ -484,6 +511,18 @@ pub(crate) fn mover_activated(world: &mut World, guid: u64) {
         }
     }
     flush_queue(world, false, Some(guid));
+    // The flush halts the unit's own word (`0x6ed871`), which waits on its relayed motion until the
+    // re-seat; a path the re-seat drops stops as one that ends does (`0x6eb1f5`).
+    if !ours {
+        let mut repick = Repicks::default();
+        if let Some(m) = unit.and_then(|e| world.get::<crate::net::RemoteMotion>(e)) {
+            repick.halted(m.flags.bits(), m.base_speed.unwrap_or(m.speed));
+        }
+        repick.event(unit.is_some_and(|e| world.get::<crate::net::Spline>(e).is_some()));
+        if let Some(cue) = repick.take() {
+            stamp_repick(world, unit, cue);
+        }
+    }
     let at = world
         .resource::<Player>()
         .driven
@@ -491,11 +530,13 @@ pub(crate) fn mover_activated(world: &mut World, guid: u64) {
         .unwrap_or_default();
     // A path marked `0x400` stops as the active mover's (`0x6eaec9`-`0x6eaf36`): removed, a fall
     // tried, its done sent and the done's sync run (`0x71f280`, `0x71f28a`). Our body's is on the
-    // block we drive; another unit's on its own body.
+    // block we drive; another unit's on its own body. A parabolic one lands again (`0x6eae9c`).
+    let mut landed = Repicks::default();
     let ended = if ours {
         let mut player = world.resource_mut::<Player>();
         match player.driven.path.take() {
             Some(p) if !p.live() => {
+                landed.path_stopped(p.flags, &player.driven.block);
                 let b = super::driven::drop_path(&mut player.driven.block);
                 Some((p.id, b))
             }
@@ -509,9 +550,13 @@ pub(crate) fn mover_activated(world: &mut World, guid: u64) {
             .and_then(|mut body| {
                 let body = &mut *body;
                 let p = body.path.take_if(|p| !p.live())?;
+                landed.path_stopped(p.flags, &body.block);
                 Some((p.id, super::driven::drop_path(&mut body.block)))
             })
     };
+    if let Some(cue) = landed.take() {
+        stamp_repick(world, unit, cue);
+    }
     if let Some((id, b)) = ended {
         let decks = world
             .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
@@ -689,7 +734,7 @@ pub(super) fn run_body_queue(
         return;
     }
     // A path run out stops as a unit we do not move stops it, kept marked `0x400` (`0x6eae7c`,
-    // the return at `0x6eaecb`).
+    // the return at `0x6eaecb`); its walk's end has told the landing or the event.
     if let Some((mut path, mut block)) = player.body_path.take() {
         path.stop(&mut block);
         player.body_ended = Some(path);
@@ -706,11 +751,16 @@ pub(super) fn run_body_queue(
             & (benilla_movement::flags::ROOT | benilla_movement::flags::PENDING_ROOT)
             != 0;
         match q.event {
-            super::move_queue::MoveEvent::Server(ack) => player.body_owed.push(ack),
+            super::move_queue::MoveEvent::Server(ack) => {
+                player.body_repick.event(ack.repicks(block.flags));
+                player.body_owed.push(ack);
+            }
             // A movement event under the hold or a root is dropped (`0x6ef927`, `0x6ef967`).
             e if e.is_movement() && (held || rooted) => {}
             e => {
-                let _ = super::driven::run_case(&mut block, e, liquid);
+                if let super::driven::Case::Ran = super::driven::run_case(&mut block, e, liquid) {
+                    player.body_repick.event(e.repicks(block.flags));
+                }
             }
         }
     }
@@ -723,14 +773,28 @@ pub(super) fn body_update(
     mut player: ResMut<Player>,
     point: benilla_world::world_point::WorldPoint,
     transports: super::TransportQuery,
-    me: Query<Has<crate::vehicle::TransitWait>, With<crate::net::SelfPlayer>>,
+    mut me: Query<
+        (
+            Has<crate::vehicle::TransitWait>,
+            Option<&mut crate::net::MoveEventCue>,
+        ),
+        With<crate::net::SelfPlayer>,
+    >,
 ) {
     let decks = super::driven::decks(&transports);
     let liquid = |b: &benilla_movement::block::MoveBlock| {
         super::swim::surface_over_feet(&point, super::driven::world_of(b, &decks)).is_some()
     };
-    let waiting = me.single().unwrap_or(false);
+    let (waiting, cue) = match me.single_mut() {
+        Ok((waiting, cue)) => (waiting, cue),
+        Err(_) => (false, None),
+    };
     run_body_queue(&mut player, now_ms, waiting, &liquid);
+    if let Some(found) = player.body_repick.take() {
+        if let Some(mut cue) = cue {
+            cue.tell(found);
+        }
+    }
 }
 
 /// The update of the units neither ours nor the mover (`0x6f13e0`): each off a path (`0x6f1421`)
@@ -812,18 +876,30 @@ pub(super) fn other_units_update(world: &mut World) {
         }
         owed.sort_by_key(OwedAck::arrival);
         info!("{} move events run on {guid:#x} (acked)", owed.len());
-        let Some(net) = world.get_resource::<NetCommands>() else {
-            continue;
-        };
-        movement_net::ack_body(
-            &net.0,
-            &owed,
-            now.wire_flags(),
-            now.flags2,
-            body.pos,
-            body.yaw,
-            body.tail,
-        );
+        // Each is an event of the unit's own (`0x7413f0` -> `0x73ed10`) over its word.
+        let moves = unit.map_or(0, |e| {
+            let relayed = world.get::<crate::net::RemoteMotion>(e);
+            let body = || world.get::<crate::net::UnitBody>(e).map(|b| b.block.flags);
+            relayed.map(|m| m.flags.bits()).or_else(body).unwrap_or(0)
+        });
+        let mut repick = Repicks::default();
+        for ack in &owed {
+            repick.event(ack.repicks(moves));
+        }
+        if let Some(net) = world.get_resource::<NetCommands>() {
+            movement_net::ack_body(
+                &net.0,
+                &owed,
+                now.wire_flags(),
+                now.flags2,
+                body.pos,
+                body.yaw,
+                body.tail,
+            );
+        }
+        if let Some(cue) = repick.take() {
+            stamp_repick(world, unit, cue);
+        }
     }
 }
 
@@ -3137,10 +3213,16 @@ mod control_tests {
             let p = &mut *p;
             let mut path = benilla_movement::spline::Path {
                 id,
+                flags: benilla_movement::spline::PARABOLIC,
                 ..Default::default()
             };
             path.stop(&mut p.driven.block);
             p.driven.path = Some(path);
+        };
+        // A parabolic one's stop lands it again (`0x6eae9c`).
+        let landed = |world: &World| {
+            let &e = world.resource::<crate::net::GuidIndex>().0.get(&VEHICLE)?;
+            world.get::<crate::net::MoveEventCue>(e)?.1.landed
         };
         let (mut world, rx) = fixture();
         control_update(&mut world, ME, false);
@@ -3155,8 +3237,10 @@ mod control_tests {
         end(&mut world, 9);
         crate::vehicle::set_active_mover(&mut world, ME);
         assert!(dones(&rx).is_empty());
+        assert_eq!(landed(&world), None);
         crate::vehicle::set_active_mover(&mut world, VEHICLE);
         assert_eq!(dones(&rx), [9]);
+        assert!(landed(&world).is_some_and(|l| l.loud));
     }
 
     /// The activation queues a fall at the last update's time when no path runs on the incoming
@@ -4007,6 +4091,8 @@ mod handover_tests {
                 (EYE, MoveMode::Root, false, MoveFlags::empty(), at),
             ]
         );
+        let cue = app.world().get::<crate::net::MoveEventCue>(eye);
+        assert!(cue.is_some_and(|c| c.0 != 0), "the root re-picks its base");
         app.update();
         other_units_update(app.world_mut());
         assert!(mode_acks(&rx).is_empty(), "each once");
@@ -4043,6 +4129,117 @@ mod handover_tests {
         app.update();
         let acks: Vec<_> = mode_acks(&rx).iter().map(|a| (a.0, a.1, a.2)).collect();
         assert_eq!(acks, [(ME, MoveMode::CanFly, false)]);
+    }
+
+    /// The mover's flush halts the unit it leaves: a turn's or a strafe's stop re-picks its base
+    /// (`0x6e99c4`, `0x6e9a3a`), a forward run's none (`0x6e9a43`), and never the unit taken. The
+    /// pick finds the run still set, and a pending root none of them (`0x9884b8`).
+    #[test]
+    fn a_hand_over_re_picks_the_unit_left_for_its_turn_or_strafe_alone() {
+        use benilla_movement::flags as mf;
+        let run = Some((move_flags::FORWARD, 7.0));
+        for (flags, want, walk) in [
+            (0, false, None),
+            (mf::FORWARD, false, None),
+            (mf::FORWARD | mf::LEFT, true, run),
+            (mf::FORWARD | mf::STRAFE_LEFT, true, run),
+            (mf::STRAFE_RIGHT, true, None),
+            (mf::LEFT, true, None),
+            (0x10_0000 | mf::LEFT, false, None),
+        ] {
+            let (mut app, me, eye, _rx) = harness();
+            let world = app.world_mut();
+            {
+                let b = &mut world.resource_mut::<Player>().driven.block;
+                (b.flags, b.run_speed) = (flags, 7.0);
+            }
+            control(world, EYE, true);
+            let found = world.get::<crate::net::MoveEventCue>(me);
+            assert_eq!(found.and_then(|c| c.1.walk), walk, "{flags:#x}");
+            let cue = |e| {
+                world
+                    .get::<crate::net::MoveEventCue>(e)
+                    .is_some_and(|c| c.0 != 0)
+            };
+            assert_eq!(cue(me), want, "{flags:#x}");
+            assert!(!cue(eye), "{flags:#x}: the unit taken");
+            assert!(!world.resource::<Player>().driven.repick.due(), "spent");
+        }
+    }
+
+    /// The unit taken is halted too (`0x6ed871`): its relayed turn's stop re-picks it.
+    #[test]
+    fn an_activation_re_picks_the_unit_taken_for_its_own_turn() {
+        let (fwd, left) = (move_flags::FORWARD, move_flags::LEFT);
+        for (flags, want, walk) in [
+            (fwd, false, None),
+            (left, true, None),
+            (fwd | left, true, Some((fwd, 7.0))),
+        ] {
+            let (mut app, _, eye, _rx) = harness();
+            let world = app.world_mut();
+            world.resource_mut::<GuidIndex>().0.insert(EYE, eye);
+            let mut m = crate::net::RemoteMotion::for_test(0.0, 0.0);
+            (m.flags, m.base_speed) = (flags, Some(7.0));
+            world.entity_mut(eye).insert(m);
+            control(world, EYE, true);
+            mover_activated(world, EYE);
+            let cue = world.get::<crate::net::MoveEventCue>(eye).unwrap();
+            assert_eq!((cue.0 != 0, cue.1.walk), (want, walk), "{flags:?}");
+        }
+    }
+
+    /// Our own body's queue while another unit is the mover re-picks our body as its events do
+    /// (`0x6ef860` -> `0x73ed10`).
+    #[test]
+    fn our_undriven_bodys_queue_re_picks_as_its_events_do() {
+        use super::super::move_queue::{MoveEvent as E, Queued};
+        for (event, want) in [
+            (E::Stop, true),
+            (E::RunMode { run: false }, false),
+            (E::Facing(1.0), false),
+        ] {
+            let mut p = Player {
+                foreign_mover: Some(EYE),
+                ..Default::default()
+            };
+            p.body_queue.enqueue(Queued { time: 100, event });
+            run_body_queue(&mut p, 100, false, &|_| false);
+            assert_eq!(p.body_repick.due(), want, "{event:?}");
+        }
+    }
+
+    /// Our own body's path run out off the mover has told its landing or event at its walk's end, so
+    /// its queue tells its own events alone, once each.
+    #[test]
+    fn our_undriven_bodys_queue_tells_no_path_end_again() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use benilla_movement::spline::{FALLS, PARABOLIC};
+        for flags in [0, FALLS, PARABOLIC] {
+            let block = benilla_movement::block::MoveBlock {
+                flags: benilla_movement::flags::FORWARD,
+                ..Default::default()
+            };
+            let path = benilla_movement::spline::Path {
+                flags,
+                duration_ms: 500,
+                duration_mod: 1.0,
+                ..Default::default()
+            };
+            let mut p = Player {
+                foreign_mover: Some(EYE),
+                body_path: Some((path, block)),
+                ..Default::default()
+            };
+            let event_of = MoveEvent::Facing(1.0);
+            p.body_queue.enqueue(Queued {
+                time: 1000,
+                event: event_of,
+            });
+            run_body_queue(&mut p, 1000, false, &|_| false);
+            assert!(p.body_ended.is_some(), "{flags:#x}: stopped");
+            assert_eq!(p.body_repick.take(), None, "{flags:#x}");
+        }
     }
 
     /// A worldport's fall waits for our create, which the server sends once it has our ack: until

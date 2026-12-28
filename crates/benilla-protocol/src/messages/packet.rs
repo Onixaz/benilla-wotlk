@@ -1857,7 +1857,7 @@ pub enum ServerPacket {
         statuses: Vec<u8>,
         /// Full parsed per-addon records (status, optional 256-byte `.pub` key, optional `.url`).
         records: Vec<crate::messages::AddonInfoRecord>,
-        /// The trailing banned list, read whole; nothing applies it.
+        /// The trailing banned list.
         banned: Vec<crate::messages::BannedAddon>,
     },
     /// `SMSG_HEALTH_UPDATE`: a unit's predicted health.

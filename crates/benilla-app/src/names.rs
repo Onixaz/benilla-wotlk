@@ -29,8 +29,9 @@ use crate::query_cache::QueryCache;
 /// | `0x8` | [`DO_NOT_PLAY_WOUND_ANIM`] |
 /// | `0x10` | [`NO_FACTION_TOOLTIP`], its getter inverted |
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
-/// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
+/// | `0x40` | SPELL_ATTACKABLE / [`NO_HARMFUL_BODY_COLOUR`] |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x200000` | [`NO_DEFENSE_ANIM`] |
 /// | `0x1000000` | [`NO_DEATH_CRY`] |
 /// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
@@ -53,17 +54,25 @@ pub(crate) mod type_flags {
     #[cfg(test)]
     pub(crate) const MORE_AUDIBLE: u32 = 0x20;
 
+    /// `0x40`: a harmful spell's kit neither tints (proc 1, `0x72668c`) nor flashes (proc 13,
+    /// `0x72671d`) the unit's body.
+    pub(crate) const NO_HARMFUL_BODY_COLOUR: u32 = 0x40;
+
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;
+
+    /// `0x200000`: a swing the unit parries, blocks or dodges plays no clip on it (`0x7564fd`,
+    /// `0x75653e`, `0x75656c`); a cast's does.
+    pub(crate) const NO_DEFENSE_ANIM: u32 = 0x20_0000;
+
+    /// `0x1000000`: the creature dies with no cry (`0x7474c9`-`0x7474d6`).
+    pub(crate) const NO_DEATH_CRY: u32 = 0x100_0000;
 
     /// `0x400000`: the unit head-links the map entity list (`0x743760` passes flag 8 to `0x7c0670`,
     /// read through `0x715d90`) and links into every overlapping interior group (`0x7c2f80`).
     /// The same create flag leaves the unit without a liquid row's flags
     /// ([`crate::entities::NoLiquidFlags`]).
     pub(crate) const HEADS_MAP_ENTITY_LIST: u32 = 0x40_0000;
-
-    /// `0x1000000`: the creature plays no death cry (`0x7474cf`).
-    pub(crate) const NO_DEATH_CRY: u32 = 0x100_0000;
 
     /// `0x2000000`: the unit's map entity is made without the blob shadow's flag (`0x715db0`, read
     /// at `0x743863`).

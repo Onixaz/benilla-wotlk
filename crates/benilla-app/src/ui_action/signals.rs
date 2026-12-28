@@ -33,6 +33,10 @@ pub(crate) trait SignalSink {
     /// `0x58971c`).
     fn ready_game_object(&mut self, guid: u64);
 
+    /// Our loot's play or re-pick of our base here, in turn with the rest (`0x6cede1`); a sink with
+    /// no body to pose drops it.
+    fn loot_repicks(&mut self) {}
+
     /// Show `line` here: its sound, then its event or its chat line.
     fn line(&mut self, line: UiError);
 
@@ -59,6 +63,10 @@ impl SignalSink for UiEvents {
 
     fn ready_game_object(&mut self, guid: u64) {
         self.world(move |world| crate::go_anim::ready_looted_go(world, guid));
+    }
+
+    fn loot_repicks(&mut self) {
+        self.world(crate::creature_anim::repick_ours);
     }
 
     fn line(&mut self, line: UiError) {
@@ -99,6 +107,10 @@ impl SignalSink for UiScript {
         });
     }
 
+    fn loot_repicks(&mut self) {
+        crate::ui_script::safe_world::with_world(crate::creature_anim::repick_ours);
+    }
+
     fn line(&mut self, line: UiError) {
         // The sound goes first whatever the text (`0x52172d`), so an unresolved line still sounds.
         let text = super::ui_error_text(&line, &|key| self.lua().globals().get::<String>(key).ok())
@@ -136,6 +148,12 @@ impl SignalSink for QueuedSignals<'_> {
     fn ready_game_object(&mut self, guid: u64) {
         if let Some(ui) = self.ui.as_mut() {
             SignalSink::ready_game_object(&mut **ui, guid);
+        }
+    }
+
+    fn loot_repicks(&mut self) {
+        if let Some(ui) = self.ui.as_mut() {
+            SignalSink::loot_repicks(&mut **ui);
         }
     }
 

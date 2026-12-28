@@ -256,7 +256,7 @@ mod tests {
     fn a_vehicles_own_anims_keep_the_bumps_anim_off() {
         use super::*;
         use crate::creature_anim::{move_flags as f, CastHold};
-        use crate::vehicle::{Vehicle, VehicleBodyAnim, VehicleSeatLoop, VehicleTables};
+        use crate::vehicle::{Vehicle, VehicleTables};
         const RANKS: u32 = 7;
         const PLAIN: u32 = 8;
         const ROWLESS: u32 = 9;
@@ -283,19 +283,11 @@ mod tests {
         let casts: Arm = |e, hold| {
             e.insert(hold);
         };
-        let seated: Arm = |e, _| {
-            e.insert(VehicleSeatLoop(vec![(0, 9)]));
-        };
-        let boarded: Arm = |e, _| {
-            e.insert(VehicleBodyAnim(9));
-        };
         for (what, id, arm, anim) in [
             ("idle", RANKS, none, true),
             ("casting", RANKS, casts, false),
             ("casting without the flag", PLAIN, casts, true),
-            ("a seat's loop", PLAIN, seated, false),
-            ("a seat's change", PLAIN, boarded, false),
-            ("without a record", ROWLESS, seated, true),
+            ("casting without a record", ROWLESS, casts, true),
         ] {
             let mut world = bump_world();
             world.insert_resource(tables.clone());

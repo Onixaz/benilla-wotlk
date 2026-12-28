@@ -11,6 +11,7 @@ use bevy::prelude::*;
 
 use super::events::AnimSoundEvent;
 use super::SwingMessage;
+use crate::names::type_flags::NO_DEFENSE_ANIM;
 use crate::net::ObjectStore;
 
 /// The victim dispatcher's lootable gate (`UNIT_DYNAMIC_FLAGS` bit `0x1`): the dispatcher bails
@@ -49,6 +50,21 @@ pub(crate) struct UnansweredHit {
 pub(crate) struct DefenseAnim {
     pub(crate) victim: Entity,
     pub(crate) victim_state: u32,
+}
+
+/// A cast that its victim parried or blocked (`0x755850`): the clang beside its [`DefenseAnim`].
+#[derive(Message, Clone, Copy)]
+pub(crate) struct SpellClang {
+    /// The caster, or the unit that carried its item; `None` when not streamed.
+    pub(crate) attacker: Option<Entity>,
+    pub(crate) victim: Entity,
+    pub(crate) block: bool,
+}
+
+/// Whether a unit takes a defense clip: not feigning death, and not in the dead stand state
+/// (`0x7564c6`-`0x7564e2`, `0x75585f`-`0x755879`).
+pub(crate) fn defends(store: &ObjectStore) -> bool {
+    !store.0.unit_feigns_death() && store.0.unit_stand_state() != 7
 }
 
 /// The whiff slow-down: the attacker's swing runs at half speed for its remainder.
@@ -152,6 +168,7 @@ fn route_swing_impacts_body(
     mut defenses: MessageWriter<DefenseAnim>,
     mut slows: MessageWriter<SwingSlowdown>,
     mut ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
+    names: Option<Res<crate::names::NameCache>>,
 ) {
     for ev in events.read() {
         // A mount model's keys are its rider's (`0x734a40`).
@@ -207,10 +224,18 @@ fn route_swing_impacts_body(
         } else if &ev.ident == b"$CPP" {
             // The defense edits the cached record and never consumes it.
             if let Some(p) = pending.0.get_mut(&unit) {
-                if !p.defended {
+                let store = p.swing.victim.and_then(|v| stores.get(v).ok());
+                if !p.defended && store.is_none_or(defends) {
                     p.defended = true;
                     if matches!(p.swing.victim_state, 2 | 3 | 5 | 8) {
-                        if let Some(victim) = p.swing.victim {
+                        // A template can refuse the clip: a parry's (`0x7564fd`), a block's
+                        // (`0x75653e`) and a dodge's or deflect's (`0x75656c`).
+                        let refused = store
+                            .and_then(|s| s.0.object_entry())
+                            .zip(names.as_deref())
+                            .and_then(|(entry, n)| n.creature_record(entry))
+                            .is_some_and(|r| r.type_flags & NO_DEFENSE_ANIM != 0);
+                        if let Some(victim) = p.swing.victim.filter(|_| !refused) {
                             defenses.write(DefenseAnim {
                                 victim,
                                 victim_state: p.swing.victim_state,
@@ -513,6 +538,57 @@ mod tests {
             vec![(0x0, 3, false, Some(0))],
             "the impact fires with the flinch bit cleared"
         );
+    }
+
+    /// A template flagged `0x200000` refuses the parry, the block, the dodge and the deflect alike
+    /// (`0x7564fd`, `0x75653e`, `0x75656c`), and the flinch bit goes all the same (`0x75650d`,
+    /// `0x756552`, `0x756580`).
+    #[test]
+    fn a_flagged_template_plays_no_defense_clip() {
+        const OBJECT_FIELD_ENTRY: u16 = 3;
+        const FLAGGED: u32 = 1;
+        const PLAIN: u32 = 2;
+        let mut app = app();
+        let mut names = crate::names::NameCache::default();
+        for (entry, type_flags) in [(FLAGGED, NO_DEFENSE_ANIM), (PLAIN, 0)] {
+            names.insert_creature(
+                entry,
+                Some(crate::names::CreatureRecord {
+                    type_flags,
+                    ..Default::default()
+                }),
+            );
+        }
+        app.insert_resource(names);
+        let mut impacts = MessageCursor::<SwingImpact>::default();
+        let mut defenses = MessageCursor::<DefenseAnim>::default();
+        for state in [2, 3, 5, 8] {
+            for (entry, clips) in [(FLAGGED, vec![]), (PLAIN, vec![state])] {
+                let (attacker, victim) = (unit(&mut app), unit(&mut app));
+                app.world_mut()
+                    .entity_mut(victim)
+                    .insert(crate::net::ObjectStore(
+                        benilla_protocol::messages::ObjectFields::from_pairs(&[(
+                            OBJECT_FIELD_ENTRY,
+                            entry,
+                        )]),
+                    ));
+                send(&mut app, swing(attacker, Some(victim), state));
+                app.update();
+                tag(&mut app, attacker, *b"$CPP");
+                assert_eq!(
+                    drain_defenses(&mut app, &mut defenses),
+                    clips,
+                    "victim state {state}, template {entry}"
+                );
+                tag(&mut app, attacker, *b"$AH0");
+                assert_eq!(
+                    drain(&mut app, &mut impacts),
+                    vec![(0x0, state, false, Some(0))],
+                    "the flinch bit is cleared, victim state {state}, template {entry}"
+                );
+            }
+        }
     }
 
     #[test]

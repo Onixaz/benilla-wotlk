@@ -683,21 +683,7 @@ pub(super) fn push_trajectory_targeting(
         return;
     }
     let center = bevy(impact);
-    let (sin, cos) = state.facing.sin_cos();
-    // The impact's cube, `± radius` every way, the reference's box around the landing.
-    let frame = DecalFrame {
-        center,
-        sin,
-        cos,
-        min_x: -radius,
-        max_x: radius,
-        min_z: -radius,
-        max_z: radius,
-        min_y: -radius,
-        max_y: radius,
-        // Mode 5 (`0x6fe788`).
-        down_faces: true,
-    };
+    let frame = impact_frame(center, state.facing, radius);
     let key = DecalKey {
         center,
         facing: state.facing,
@@ -769,9 +755,39 @@ fn arc_strip(state: &TrajectoryTargeting, now_ms: u32) -> Vec<EffectVertex> {
     out
 }
 
+/// The impact's cube, `± radius` every way about `center`, facing `facing`: the reference's box
+/// around the landing.
+fn impact_frame(center: Vec3, facing: f32, radius: f32) -> DecalFrame {
+    let (sin, cos) = facing.sin_cos();
+    DecalFrame {
+        center,
+        sin,
+        cos,
+        min_x: -radius,
+        max_x: radius,
+        min_z: -radius,
+        max_z: radius,
+        min_y: -radius,
+        max_y: radius,
+        // Mode 5 (`0x6fe788`).
+        down_faces: true,
+        // And bit 0: the lifts in a building take it too.
+        lifts: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The vehicle's aim has mode 5 (`0x6fe788`), bit 0 with it: it lands on the lifts in a
+    /// building (`0x7e35f6`) and on faces that point down.
+    #[test]
+    fn the_vehicle_aim_lands_on_lifts() {
+        let frame = impact_frame(Vec3::ZERO, 0.3, 2.0);
+        assert!(frame.lifts);
+        assert!(frame.down_faces);
+    }
 
     fn rec() -> MissileTargeting {
         MissileTargeting {

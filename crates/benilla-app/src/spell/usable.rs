@@ -769,7 +769,8 @@ pub(crate) fn spell_usable(
     }) {
         return (false, false);
     }
-    // Leg 7: only-stealthed spells need the CREEP vis flag.
+    // Leg 7 (`0x72bc20`): only-stealthed spells need the CREEP vis flag. Not built: aura 275, which
+    // lifts it for the spells it names (`0x72bc44`).
     if d.attributes & ATTR_ONLY_STEALTHED != 0 && !ctx.store.0.unit_is_stealthed() {
         return (false, false);
     }
@@ -947,8 +948,8 @@ fn hand_disarmed(store: &ObjectStore, objects: &Objects, items: &Items, slot: u8
     crate::items::disarmed_equipment_slots_cached(store, objects, items) & (1 << slot) != 0
 }
 
-/// What [`power_cost_at`] scales `d`'s percentage cost, a jump table on the power type plus 2, on
-/// the caster's fields.
+/// What [`power_cost_at`] scales `d`'s percentage cost (`0x71b770`), a jump table on the power type
+/// plus 2, on the caster's fields.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CostBasis {
     /// No percentage, or a type the table sends to 0: the cost reads no unit field.
@@ -957,7 +958,8 @@ pub(crate) enum CostBasis {
     BaseMana,
     /// Health (-2): `UNIT_FIELD_BASE_HEALTH`, unit block `+0x274`.
     BaseHealth,
-    /// A constant, not the pool: 1000 for rage, 100 for focus and energy.
+    /// A constant, not the pool: 1000 for rage and runic power, 100 for focus and energy, 1 for
+    /// runes.
     Fixed(u32),
 }
 
@@ -968,8 +970,9 @@ pub(crate) fn cost_basis(d: &SpellDisplay) -> CostBasis {
     match d.power_type as i32 {
         -2 => CostBasis::BaseHealth,
         0 => CostBasis::BaseMana,
-        1 => CostBasis::Fixed(1000),
+        1 | 6 => CostBasis::Fixed(1000),
         2 | 3 => CostBasis::Fixed(100),
+        5 => CostBasis::Fixed(1),
         _ => CostBasis::None,
     }
 }
@@ -2072,6 +2075,7 @@ mod tests {
             (3, 20),
             (4, 0),
             (5, 0),
+            (6, 200),
         ];
         for (power_type, cost) in cases {
             let spell = SpellDisplay {

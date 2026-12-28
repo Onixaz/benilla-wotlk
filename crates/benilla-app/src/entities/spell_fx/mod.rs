@@ -66,29 +66,52 @@ pub(super) fn ensure_model(fx: &mut SpellFx, asset_server: &AssetServer, path: &
         });
 }
 
+/// One tint clone's colour and the way it reaches the shader.
+struct FxTintClone {
+    tint: FxTint,
+    /// Its `anim_slots.y` row in the mat-anim table and the opening colour the row is a delta from,
+    /// `None` where the table had none to spare: the tick then writes the clone itself.
+    row: Option<(u16, [f32; 3])>,
+}
+
 /// Per-instance tint clones by material id: one cast is one phase, so an animated M2Color cannot
 /// share the doodad lane's global clock. An entry drops with its material.
 #[derive(Resource, Default)]
-pub(crate) struct FxTintAnims(HashMap<bevy::asset::AssetId<WowModelMaterial>, FxTint>);
+pub(crate) struct FxTintAnims(HashMap<bevy::asset::AssetId<WowModelMaterial>, FxTintClone>);
 
-/// Re-sample every live clone's tint in the sequence its instance plays. Not capture-gated: `fxview` ages an
-/// effect inside a capture, and no golden scenario spawns one.
+/// Re-sample every live clone's tint in the sequence its instance plays, into its table row: a
+/// written material costs a new uniform buffer and bind group that frame. Not capture-gated:
+/// `fxview` ages an effect inside a capture, and no golden scenario spawns one.
 pub(crate) fn tick_fx_tint(
     time: Res<Time>,
     mut reg: ResMut<FxTintAnims>,
     mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
     hosts: benilla_world::doodad_anim::SeqHosts,
 ) {
     if reg.0.is_empty() {
         return;
     }
     let now = time.elapsed_secs();
-    reg.0.retain(|id, tint| {
-        let Some(mat) = materials.get_mut(*id) else {
-            return false; // the instance despawned, and its clone with it
+    reg.0.retain(|id, clone| {
+        let Some(mat) = materials.get(*id) else {
+            // The instance despawned, and its clone with it.
+            if let Some((slot, _)) = clone.row {
+                table.free(slot);
+            }
+            return false;
         };
-        let rgb = tint.sample(now, &hosts);
-        mat.extension.tint = Vec4::new(rgb[0], rgb[1], rgb[2], 1.0);
+        let rgb = clone.tint.sample(now, &hosts);
+        if let Some((slot, seed)) = clone.row {
+            table.set(slot, benilla_world::mat_anim_table::tint_row(rgb, seed));
+            return true;
+        }
+        let tint = Vec4::new(rgb[0], rgb[1], rgb[2], 1.0);
+        if mat.extension.tint != tint {
+            if let Some(mat) = materials.get_mut(*id) {
+                mat.extension.tint = tint;
+            }
+        }
         true
     });
 }
@@ -133,12 +156,17 @@ fn fx_part_material(
     let Some(mut mat) = mats.store.get(shared.id()).cloned() else {
         return shared.clone(); // not built yet, though the parts were checked ready
     };
-    if let Some(tint) = &tint {
+    // Off the shared material's rows, or their deltas would add to the clone's own.
+    mat.extension.anim_slots = Vec4::ZERO;
+    let clone = tint.map(|tint| {
         let t0 = tint.opening();
         mat.extension.tint = Vec4::new(t0[0], t0[1], t0[2], 1.0);
-    }
-    // Off the shared mat-anim table, or its delta would add to the clone's own rows.
-    mat.extension.anim_slots = Vec4::ZERO;
+        let row = mats.table.alloc_spare().map(|slot| (slot, t0));
+        if let Some((slot, _)) = row {
+            mat.extension.anim_slots.y = f32::from(slot);
+        }
+        FxTintClone { tint, row }
+    });
     if loops.any() {
         // Seed at t = 0: the delta table measures from `sun_scale.zw` at registration.
         let t0 = loops.open_offset();
@@ -146,8 +174,8 @@ fn fx_part_material(
         mat.extension.sun_scale.w = t0[1];
     }
     let handle = mats.store.add(mat);
-    if let Some(tint) = tint {
-        mats.tint.0.insert(handle.id(), tint);
+    if let Some(clone) = clone {
+        mats.tint.0.insert(handle.id(), clone);
     }
     if loops.any() {
         benilla_world::doodad_anim::register_fx_uv(
@@ -3478,14 +3506,16 @@ mod tests {
                 )),
             },
         };
-        for (stage, preferred, opening) in [
+        for (stage, preferred, opening, rows) in [
             // At a point, a dynamic object's, an art kit's, a weapon's glow; then a missile's.
-            (None, None, 1.0),
-            (None, Some(INFLIGHT), 0.5),
+            (None, None, 1.0, true),
+            (None, Some(INFLIGHT), 0.5, true),
             // On a unit.
-            (Some(FxStage::OneShot), None, 1.0),
-            (Some(FxStage::State), None, 1.0),
-            (Some(FxStage::Relive), None, 1.0),
+            (Some(FxStage::OneShot), None, 1.0, true),
+            (Some(FxStage::State), None, 1.0, true),
+            (Some(FxStage::Relive), None, 1.0, true),
+            // With no table row to spare, the colour is in the material itself.
+            (None, None, 1.0, false),
         ] {
             let mut world = World::new();
             world.init_resource::<Time>();
@@ -3495,6 +3525,9 @@ mod tests {
             world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
             world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
             world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            let mut table = world.resource_mut::<benilla_world::mat_anim_table::MatAnimTable>();
+            while !rows && table.alloc_spare().is_some() {}
+            let spare = table.spare();
             let built = world
                 .resource_mut::<Assets<WowModelMaterial>>()
                 .add(material.clone());
@@ -3600,10 +3633,16 @@ mod tests {
                     .map(|m| m.id())
                     .collect();
                 let store = world.resource::<Assets<WowModelMaterial>>();
+                let table = world.resource::<benilla_world::mat_anim_table::MatAnimTable>();
+                // The sum the shader takes: the material's tint and its row's delta.
                 let mut all: Vec<[f32; 3]> = ids
                     .iter()
-                    .map(|&id| store.get(id).expect("built").extension.tint)
-                    .map(|t| [t.x, t.y, t.z])
+                    .map(|&id| {
+                        let ext = &store.get(id).expect("built").extension;
+                        assert_eq!(ext.anim_slots.y != 0.0, rows);
+                        let row = table.row(ext.anim_slots.y as u16);
+                        std::array::from_fn(|i| ext.tint[i] + row[i])
+                    })
                     .collect();
                 all.extend(
                     world
@@ -3646,6 +3685,16 @@ mod tests {
                     .expect("the colour");
                 assert_eq!(at, [0.5, 0.0, 0.5], "{stage:?} {t}: a global sequence");
             }
+            // The mesh's and the card's rows go back once their materials are gone.
+            let table = |world: &World| {
+                world
+                    .resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                    .spare()
+            };
+            assert_eq!(spare - table(&world), if rows { 2 } else { 0 });
+            world.insert_resource(Assets::<WowModelMaterial>::default());
+            world.run_system_once(tick_fx_tint).expect("the tint runs");
+            assert_eq!(table(&world), spare);
         }
     }
 
@@ -4003,6 +4052,22 @@ mod tests {
             .unwrap()
             .instances
             .is_empty());
+    }
+
+    /// A unit its destroy kills clears by its death, then by its disable, in one frame (`0x4d7682`,
+    /// `0x4d76be`): the death ends the timed world plant a release alone would orphan, and the
+    /// release takes the death-persistent model and the held missile's.
+    #[test]
+    fn a_death_then_a_release_in_one_frame_both_clear() {
+        let (mut app, unit) = resolving();
+        app.insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE));
+        let roots = wearing(&mut app, unit);
+        app.world_mut().write_message(UnitEffectClear {
+            entity: unit,
+            mode: EffectListClear::Death,
+        });
+        clear(&mut app, unit, EffectListClear::Release);
+        assert_eq!(alive(&app, &roots), vec![false; 7]);
     }
 
     /// An armed effect model poses through `RigPose` and moves its bone anchors even when Bevy's

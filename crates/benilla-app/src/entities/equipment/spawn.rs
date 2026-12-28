@@ -376,7 +376,7 @@ fn spawn_slot(
                 .insert(crate::fishing_line::FishingPoleTip { owner: entity, tip });
         }
     }
-    // The ranged prop (unit `+0xd24`) animates off the body's `$BWP`/`$BWR` keys: BowPull (160)
+    // The ranged prop (unit `+0xb40`) animates off the body's `$BWP`/`$BWR` keys: BowPull (160)
     // on the pull, then Stand or BowRelease (161), a firearm's muzzle blast (`crate::ranged_flex`).
     // So it gets a pose, a player and bone anchors; only bows, crossbows and firearms author them.
     let flexes = slot_idx == 2
@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(a.joints, 0, "a rigid item builds no joint rig");
     }
 
-    /// Only the ranged prop (`[+0xd24]`) gets a pose, a player and emitters on its bone and clock.
+    /// Only the ranged prop (`[+0xb40]`) gets a pose, a player and emitters on its bone and clock.
     #[test]
     fn a_flexing_ranged_prop_gets_a_pose_a_clock_and_hosted_emitters() {
         fn attach(slot_idx: usize, attach: u16) -> (App, Option<Entity>) {
@@ -1360,7 +1360,7 @@ mod tests {
             .map(|(e, p)| (e, p.owner))
             .next()
             .expect("the ranged prop is marked");
-        assert_eq!(owner, wearer, "…and names its wearer, like `[+0xd24]` does");
+        assert_eq!(owner, wearer, "…and names its wearer, like `[+0xb40]` does");
         assert!(
             app.world().entity(prop).contains::<AnimationPlayer>()
                 && app

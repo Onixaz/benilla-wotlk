@@ -195,7 +195,7 @@ fn dismounting_puts_the_rig_back_on_its_own_frame_and_keeps_the_glow() {
     assert_eq!(s.parent_of(s.anchor), Some(s.rider));
     assert!(
         s.mount_child().is_none(),
-        "the `[unit+0xdc]` handle cleared"
+        "the `[unit+0x98c]` handle cleared"
     );
     assert!(
         s.app.world().get_entity(child).is_err() && s.app.world().get_entity(seat).is_err(),

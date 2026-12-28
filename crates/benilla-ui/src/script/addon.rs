@@ -52,6 +52,9 @@ pub struct AddOnInfo {
     /// of 2 and otherwise only zeroed, so an addon the reply skips stays visible. A retail server
     /// answers 2 for all twelve `Blizzard_*` addons.
     pub hidden: bool,
+    /// Banned, the record's status 2 once the server has replied (`0x5f79a0`): it does not load,
+    /// its security token is `BANNED` and it shows no URL.
+    pub banned: bool,
     /// The files live in the patch chain, not the AddOns folder: Blizzard's twelve LoadOnDemand
     /// addons, read at `Interface/AddOns/<Name>/<file>` and loaded as a player's addon is.
     pub chain: bool,
@@ -200,6 +203,7 @@ fn gate_rows(model: &Model) -> Vec<GateRow<'_>> {
         .map(|a| GateRow {
             name: &a.name,
             enabled: a.enabled,
+            banned: a.banned,
             interface: a.interface,
             load_on_demand: a.load_on_demand,
             loaded: a.loaded,
@@ -225,6 +229,15 @@ fn verdict(model: &Model, i: usize) -> Verdict {
         return Verdict::Loadable;
     }
     can_load(&gate_rows(model), i, false, version_check(model))
+}
+
+/// The security token (`0x5f4c90`).
+fn security(a: &AddOnInfo) -> &'static str {
+    match (a.banned, a.secure) {
+        (true, _) => "BANNED",
+        (false, true) => "SECURE",
+        (false, false) => "INSECURE",
+    }
 }
 
 fn lua_str(lua: &Lua, s: &str) -> mlua::Result<Value> {
@@ -292,7 +305,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Some(r) => lua_str(lua, r)?,
                     None => Value::Nil,
                 },
-                lua_str(lua, if a.secure { "SECURE" } else { "INSECURE" })?,
+                lua_str(lua, security(a))?,
             ]))
         })?,
     )?;
@@ -898,13 +911,14 @@ pub(super) fn install_glue(lua: &Lua) -> mlua::Result<()> {
                 lua_str(lua, &a.name)?,
                 opt_str(lua, &a.title)?,
                 opt_str(lua, &a.notes)?,
-                opt_str(lua, &a.url)?,
+                // None for a banned addon (`0x5f74b0`).
+                opt_str(lua, if a.banned { &None } else { &a.url })?,
                 flag(reason.is_none()),
                 match &reason {
                     Some(r) => lua_str(lua, r)?,
                     None => Value::Nil,
                 },
-                lua_str(lua, if a.secure { "SECURE" } else { "INSECURE" })?,
+                lua_str(lua, security(a))?,
                 Value::Nil,
             ]))
         })?,

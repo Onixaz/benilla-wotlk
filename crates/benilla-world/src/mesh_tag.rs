@@ -168,8 +168,8 @@ pub fn with_alpha(tag: u32, alpha: f32) -> u32 {
 #[derive(Clone, Copy)]
 pub struct ExteriorPayload(());
 
-/// The payload question: `None` when bits 6..=18 hold a probe slot, as for an entity part on the
-/// classifier's Bake law (`on_bake_law`, `InteriorLit::is_bake`) or a lit interior MODD prop
+/// The payload question: `None` when bits 6..=18 hold a probe slot, as for an entity part on one of
+/// the classifier's laws with a slot (`on_bake_law`, `InteriorLit::is_bake`) or a lit interior MODD prop
 /// (`own_probe`, [`InteriorProbePayload`]).
 pub fn exterior_payload(on_bake_law: bool, own_probe: bool) -> Option<ExteriorPayload> {
     (!on_bake_law && !own_probe).then_some(ExteriorPayload(()))

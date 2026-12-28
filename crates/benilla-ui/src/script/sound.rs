@@ -47,8 +47,13 @@ pub enum MusicRequest {
 }
 
 /// Play `sound` at this step, inside the call over the host's lent state; with nothing lent it is
-/// a lost verb. The caller holds no model borrow.
+/// a lost verb. A kit with no place in the world is dropped while the UI loads (`0x4c6c11`); a file
+/// is not (`0x4c9110`). The caller holds no model borrow.
 pub(crate) fn play(lua: &Lua, sound: SoundRequest) {
+    let file = matches!(sound, SoundRequest::File(_));
+    if !file && super::model_mut_of(lua).sound_suppression != 0 {
+        return;
+    }
     calls::make(lua, ScriptCall::Sound(sound));
 }
 
@@ -120,10 +125,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             }
             let name = super::binding_abi::string_arg(lua, arg, "Usage: PlaySound(\"sound\")")?;
-            // During the UI load a by-name play is dropped before any other gate.
-            if crate::script::model_mut_of(lua).sound_suppression == 0 {
-                play(lua, SoundRequest::KitName(name));
-            }
+            play(lua, SoundRequest::KitName(name));
             Ok(())
         })?,
     )?;
@@ -356,6 +358,25 @@ pub(super) fn install_voice(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use super::{MusicRequest, SoundRequest};
     use crate::script::UiScript;
+
+    /// The UI load drops a kit by name and by id alike, and plays a file (`0x4c6c11`, `0x4c9110`);
+    /// scopes nest.
+    #[test]
+    fn the_ui_load_drops_a_kit_by_name_and_by_id() {
+        let mut s = UiScript::new().unwrap();
+        let calls = r#"PlaySound(1234) PlaySound("igMainMenuOpen") PlaySoundFile("a.wav")"#;
+        let file = SoundRequest::File("a.wav".into());
+        s.push_sound_suppression();
+        s.push_sound_suppression();
+        s.run(calls).unwrap();
+        assert_eq!(s.take_sounds(), std::slice::from_ref(&file));
+        s.pop_sound_suppression();
+        s.run(calls).unwrap();
+        assert_eq!(s.take_sounds(), std::slice::from_ref(&file), "still inside");
+        s.pop_sound_suppression();
+        s.run(calls).unwrap();
+        assert_eq!(s.take_sounds().len(), 3, "the outermost exit plays again");
+    }
 
     /// `PlaySound` answers nothing: a number, or a numeric string, plays its kit id truncated
     /// (`0x9858c0`-`0x9858da`), a string its kit by name (`0x98591b`). `PlaySoundFile` answers 1

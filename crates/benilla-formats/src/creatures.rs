@@ -454,6 +454,15 @@ impl CreatureCatalog {
             .is_some_and(|m| m.flags & 0x400 != 0)
     }
 
+    /// Whether the model plays every anim on the whole body: `CreatureModelData.Flags & 0x8`
+    /// (`0x72db73`, `0x73e6dc`).
+    pub fn plays_whole_body(&self, display_id: u32) -> bool {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .is_some_and(|m| m.flags & 0x8 != 0)
+    }
+
     /// Whether the model drops hand-attached effects: `CreatureModelData.Flags & 0x10` (`0x6f8d6e`).
     pub fn hides_hand_effects(&self, display_id: u32) -> bool {
         self.display
@@ -1350,6 +1359,36 @@ mod tests {
             [14964, 7541, 7223, 0, 7224, 7225, 7255, 0, 7698, 6255],
             "SW Guard worn-equipment ids in bodyslot order"
         );
+    }
+
+    /// The whole-body flag is bit `0x8` of the model row's second word (`0x72db73`), whatever the
+    /// row's other bits, for every display.
+    #[test]
+    fn a_display_plays_on_the_whole_body_by_bit_0x8_of_its_model_row() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        // The table's first two words by row, read off the file itself: a 20-byte header, then rows.
+        let mut words = |path: &str| -> Vec<[u32; 2]> {
+            let bytes = chain.read_file(path).expect("read table");
+            let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            let (rows, size) = (u32_at(4) as usize, u32_at(12) as usize);
+            (0..rows)
+                .map(|r| [u32_at(20 + r * size), u32_at(24 + r * size)])
+                .collect()
+        };
+        let flags: HashMap<u32, u32> = words(CREATURE_MODEL_DATA)
+            .into_iter()
+            .map(|[id, flags]| (id, flags))
+            .collect();
+        let displays = words(CREATURE_DISPLAY_INFO);
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+        for [display, model] in displays {
+            assert_eq!(
+                cat.plays_whole_body(display),
+                flags.get(&model).is_some_and(|f| f & 0x8 != 0),
+                "display {display}"
+            );
+        }
     }
 
     #[test]

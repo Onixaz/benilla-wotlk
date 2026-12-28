@@ -36,8 +36,9 @@ pub fn auth_session_wotlk(
     realm_id: u32,
     client_proof: &[u8; 20],
     addons: &[SecureAddon],
+    last_banned_addon_time: u32,
 ) -> Vec<u8> {
-    let tail = addon_tail_wotlk(addons, 0);
+    let tail = addon_tail_wotlk(addons, last_banned_addon_time);
     let mut body = Vec::with_capacity(58 + username.len() + tail.len());
     body.extend_from_slice(&build.to_le_bytes());
     body.extend_from_slice(&0u32.to_le_bytes()); // login server id

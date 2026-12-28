@@ -25,7 +25,8 @@ pub(crate) struct Bowstring {
     pub(crate) bottom: (u16, Vec3),
 }
 
-/// Draws every visible bow's string, tip to middle to tip, from this frame's joint frames.
+/// Draws every visible bow's string (armed at `0x71aab0`), tip to middle to tip, from this frame's
+/// joint frames.
 fn draw_bowstrings(
     bows: Query<(
         Entity,

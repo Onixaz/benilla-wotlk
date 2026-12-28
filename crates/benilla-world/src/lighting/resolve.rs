@@ -437,22 +437,29 @@ pub(super) fn update_time_lighting(
 }
 
 /// The clear colour is the row-7 fog colour, so a fully fogged texel at the far plane meets the
-/// void behind it without a seam.
+/// void behind it without a seam. In a room with no exterior portal view it is the room's own fog
+/// (`0x79a870`), which nothing covers there.
 pub(super) fn apply_sky_backdrop(
     lighting: Option<Res<WowLighting>>,
+    portals: Res<crate::wmo_portal::ScenePortalViews>,
     mut clear: ResMut<ClearColor>,
     mut last: Local<Option<[f32; 3]>>,
 ) {
     let Some(l) = lighting else {
         return;
     };
-    if *last == Some(l.fog_color) {
+    let color = if portals.sky() {
+        l.fog_color
+    } else {
+        l.wmo_fog_color
+    };
+    if *last == Some(color) {
         return;
     }
-    *last = Some(l.fog_color);
+    *last = Some(color);
     // The buffer holds gamma bytes, so the clear writes the DBC value raw (`linear_rgb` converts
     // nothing); the frame's one decode is the FFXGlow combine.
-    clear.0 = Color::linear_rgb(l.fog_color[0], l.fog_color[1], l.fog_color[2]);
+    clear.0 = Color::linear_rgb(color[0], color[1], color[2]);
 }
 
 #[cfg(test)]

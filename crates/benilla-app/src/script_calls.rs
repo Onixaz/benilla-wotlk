@@ -1319,6 +1319,10 @@ impl crate::ui_action::signals::SignalSink for StepSink<'_> {
         crate::ui_action::signals::SignalSink::ready_game_object(self.0, guid);
     }
 
+    fn loot_repicks(&mut self) {
+        crate::ui_action::signals::SignalSink::loot_repicks(self.0);
+    }
+
     fn line(&mut self, line: crate::ui_action::UiError) {
         self.0
             .write(move |script| crate::ui_action::signals::SignalSink::line(script, line));
