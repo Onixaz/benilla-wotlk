@@ -24,6 +24,7 @@ use crate::creature_anim::{
     AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact, SwingMessage, UnansweredHit,
     Wielded,
 };
+use crate::entities::HeldAttached;
 use crate::net::{ActiveMover, Embodied, NetEntity, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
@@ -148,6 +149,26 @@ fn swing_weapon(
         }
         _ => (UNARMED_SUBCLASS, false),
     }
+}
+
+/// The weapon a parry or block sound reads (`0x746578`): none while the weapons are put away
+/// (`0x755546`).
+fn drawn_weapon<'a>(
+    wielded: Option<&'a Wielded>,
+    driver: Option<&AnimDriver>,
+) -> Option<&'a Wielded> {
+    wielded.filter(|_| driver.and_then(|d| d.sheath_state()) != Some(0))
+}
+
+/// The weapon the hit sound reads (`0x755df5`): a drawn one whose model also hangs at the swinging
+/// hand (`0x75557c`-`0x7555d0`), so a druid in a form hits unarmed.
+fn hit_weapon<'a>(
+    wielded: Option<&'a Wielded>,
+    driver: Option<&AnimDriver>,
+    held: Option<&HeldAttached>,
+    offhand: bool,
+) -> Option<&'a Wielded> {
+    drawn_weapon(wielded, driver).filter(|_| held.is_some_and(|h| h.hangs_at_hand(offhand)))
 }
 
 /// A creature victim's `WeaponImpactSounds` slot (`[vt+0x90]`): its `CreatureSoundData` column,
@@ -312,7 +333,7 @@ fn combat_sounds(
     ),
     mut events: MessageReader<AnimSoundEvent>,
     mut last: Local<LastSwing>,
-    (units, drivers): (Query<CombatUnit>, Query<&AnimDriver>),
+    (units, drivers, held): (Query<CombatUnit>, Query<&AnimDriver>, Query<&HeldAttached>),
     tables: MeleeTables,
     attach: crate::entities::AttachPoints,
     objects: crate::net::Objects,
@@ -551,10 +572,18 @@ fn combat_sounds(
             continue;
         };
         let crit = swing.hit_info & HITINFO_CRITICAL != 0;
-        // The attacker's weapon row; `None` for a wand or thrown weapon.
+        // The attacker's weapon rows, the hit's and the clang's; `None` for a wand or thrown
+        // weapon.
         let offhand = swing.hit_info & HITINFO_LEFTSWING != 0;
-        let (subclass, metal) = swing_weapon(attacker.and_then(|(_, w, ..)| w), offhand, mats);
-        let row = impacts.0.get(subclass, metal);
+        let row_of = |weapon| {
+            let (subclass, metal) = swing_weapon(weapon, offhand, mats);
+            impacts.0.get(subclass, metal)
+        };
+        let wielded = attacker.and_then(|(_, w, ..)| w);
+        let driver = drivers.get(swing.attacker).ok();
+        let hung = held.get(swing.attacker).ok();
+        let row = row_of(hit_weapon(wielded, driver, hung, offhand));
+        let clang_row = row_of(drawn_weapon(wielded, driver));
 
         // The natural weapon's sound, for a round with damage (`0x7562f3`) and the attacker's own row (`0x756308`).
         if let Some(n) = imp.natural.filter(|_| swing.damage > 0) {
@@ -613,7 +642,7 @@ fn combat_sounds(
                 victim.and_then(|(_, w, ..)| w),
                 swing.victim_state == VICTIM_BLOCK,
             );
-            if let (true, Some(row), Some(item)) = (defended, row, defending) {
+            if let (true, Some(row), Some(item)) = (defended, clang_row, defending) {
                 let kit = defense_clang(row, Some(item), mats, crit);
                 // The clang is lifted two yards, a constant add.
                 let at = victim.map(|(t, ..)| t.translation).unwrap_or(pos) + Vec3::Y * STUB_HEIGHT;
@@ -1030,6 +1059,59 @@ mod tests {
         assert_eq!(ring(None, false), slot(UNARMED_SUBCLASS, false, parry));
         let shield = slot(UNARMED_SUBCLASS, false, impact_slot::SHIELD_METAL);
         assert_eq!(ring(Some(&armed), true), shield);
+    }
+
+    /// The staff's row, or the unarmed one, as `(subclass, metal)`.
+    fn picked(weapon: Option<&Wielded>) -> u32 {
+        swing_weapon(weapon, false, None).0
+    }
+
+    const STAFF: u32 = 10;
+
+    fn staff() -> Wielded {
+        Wielded {
+            main: Some((2, 10)),
+            ..default()
+        }
+    }
+
+    /// The hit sound takes the weapon only with its model at the hand (`0x75557c`-`0x7555d0`):
+    /// a druid in a form, whose body hangs none, hits unarmed, and out of it with the staff.
+    #[test]
+    fn a_druid_in_a_form_hits_unarmed() {
+        let staff = staff();
+        let drawn = AnimDriver::sheathed_as(1);
+        let hit = |held: Option<&HeldAttached>| {
+            picked(hit_weapon(Some(&staff), Some(&drawn), held, false))
+        };
+        assert_eq!(hit(None), UNARMED_SUBCLASS, "bear form");
+        assert_eq!(hit(Some(&HeldAttached::default())), UNARMED_SUBCLASS);
+        let at = |point| HeldAttached::hung_at(point, Entity::PLACEHOLDER);
+        assert_eq!(hit(Some(&at(1))), STAFF, "out of the form");
+        assert_eq!(
+            hit(Some(&at(2))),
+            UNARMED_SUBCLASS,
+            "the other hand's model"
+        );
+    }
+
+    /// Put away, the weapon is read by neither sound (`0x755546`); drawn, the clang reads it with
+    /// no model asked (`0x746578`).
+    #[test]
+    fn a_stowed_weapon_hits_and_clangs_unarmed() {
+        let staff = staff();
+        let stowed = AnimDriver::sheathed_as(0);
+        let drawn = AnimDriver::sheathed_as(1);
+        let hung = HeldAttached::hung_at(1, Entity::PLACEHOLDER);
+        assert_eq!(
+            picked(hit_weapon(Some(&staff), Some(&stowed), Some(&hung), false)),
+            UNARMED_SUBCLASS
+        );
+        assert_eq!(
+            picked(drawn_weapon(Some(&staff), Some(&stowed))),
+            UNARMED_SUBCLASS
+        );
+        assert_eq!(picked(drawn_weapon(Some(&staff), Some(&drawn))), STAFF);
     }
 
     #[test]
