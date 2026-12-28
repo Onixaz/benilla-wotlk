@@ -746,6 +746,8 @@ pub(crate) struct CameraControl {
     pub(super) terrain_tilt: TerrainTilt,
     /// The turn as the followed unit dives or comes up ([`super::camera_water::DiveTilt`]).
     pub(super) dive_tilt: super::camera_water::DiveTilt,
+    /// The transport the camera holds for the unit it follows (`[cam+0xa0]`).
+    pub(super) held_transport: super::view_subject::HeldTransport,
     /// `cameraBobbing`'s session latch and eye offset ([`HeadBob`]).
     pub(super) head_bob: HeadBob,
     /// The sweep clipped the camera on the frame just seated: the reference's

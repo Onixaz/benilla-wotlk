@@ -2194,6 +2194,7 @@ mod mask_tests {
         world.insert_resource(crate::player::ViewSubject {
             remote: None,
             unheld_subject: true,
+            far_sight: None,
             camera_pose: Some(crate::player::CameraPose {
                 position: Vec3::new(10.0, 20.0, 30.0),
                 facing: 2.5,
@@ -2226,6 +2227,7 @@ mod mask_tests {
                 facing: 4.0,
             }),
             unheld_subject: false,
+            far_sight: None,
             camera_pose: Some(crate::player::CameraPose {
                 position: Vec3::new(10.0, 20.0, 30.0),
                 facing: 2.5,
@@ -2260,6 +2262,7 @@ mod mask_tests {
         let subject = |remote, unheld_subject| crate::player::ViewSubject {
             remote,
             unheld_subject,
+            far_sight: None,
             camera_pose: Some(crate::player::CameraPose {
                 position: Vec3::new(10.0, 20.0, 30.0),
                 facing: 2.5,

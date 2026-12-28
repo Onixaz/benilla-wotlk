@@ -23,7 +23,10 @@ use crate::net::{
     UnitMoveModes,
 };
 use crate::transport::TransportRider;
-use crate::vehicle::{is_vehicle_transport, Passenger, Vehicle, VehicleTables, SEATED};
+use crate::vehicle::{
+    is_vehicle_transport, Passenger, SeatChange, SeatChanges, Vehicle, VehicleTables, SEATED,
+};
+use benilla_formats::VehicleSeatRec;
 use benilla_protocol::EntityKind;
 use benilla_world::scene_list::SceneBounds;
 use benilla_world::world_point::{Subject, WorldPoint};
@@ -42,6 +45,8 @@ pub(crate) struct CameraPose {
 #[derive(Resource, Default)]
 pub(crate) struct ViewSubject {
     pub(crate) remote: Option<RemoteView>,
+    /// The unit or object `remote` shows by far sight, not by a vehicle seat.
+    pub(crate) far_sight: Option<Entity>,
     /// `true` when the camera's followed guid (`[cam+0x88]`/`[cam+0x8c]`) does not resolve to a
     /// held object (for instance, a far-sight target that despawned or left the stream before the
     /// clear). `GetPlayerFacing` (`0x60a4ea`) and the minimap (`0x57c6fa`, `0x581ef6`) then read
@@ -115,6 +120,8 @@ pub(super) struct FollowedUnit<'w, 's> {
     units: Query<'w, 's, UnitCarriage>,
     me: Query<'w, 's, Entity, With<SelfPlayer>>,
     seats: Query<'w, 's, &'static Passenger>,
+    changes: Query<'w, 's, (Entity, &'static SeatChange)>,
+    changed: Option<Res<'w, SeatChanges>>,
     vehicles: Query<'w, 's, &'static Vehicle>,
     tables: Option<Res<'w, VehicleTables>>,
     index: Option<Res<'w, GuidIndex>>,
@@ -126,6 +133,9 @@ pub(super) struct FollowedUnit<'w, 's> {
     /// Absent before a world streams, which reads as dry.
     world: Option<WorldPoint<'w, 's>>,
     cinematic: Option<Res<'w, crate::cinematic::Cinematic>>,
+    /// Objects created since the last frame.
+    fresh: Query<'w, 's, (), Added<NetEntity>>,
+    releases: Option<Res<'w, crate::far_sight::Releases>>,
 }
 
 impl FollowedUnit<'_, '_> {
@@ -280,8 +290,17 @@ impl FollowedUnit<'_, '_> {
     }
 
     /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
-    /// or is on a transport (`[cam+0xa0]`, `0x6075d7`).
-    pub(super) fn keeps_view(&self, view: &ViewSubject, player: &super::Player) -> bool {
+    /// or the camera holds a transport for it (`[cam+0xa0]`, `0x6075d7`). `held` is that transport
+    /// and the vehicle cameras it is taken from, renewed here once a frame, `dt` seconds on.
+    pub(super) fn keeps_view(
+        &self,
+        view: &ViewSubject,
+        player: &super::Player,
+        held: &mut HeldTransport,
+        target: Target,
+        dt: f32,
+    ) -> bool {
+        held.now += f64::from(dt.max(0.0));
         let driven = self.driven.single().ok();
         let followed = view.remote.map(|v| v.entity).or(driven);
         let flags = if followed == driven {
@@ -293,83 +312,542 @@ impl FollowedUnit<'_, '_> {
                     | modes.map_or(MoveFlags::empty(), |m| m.0)
             })
         };
-        flags.intersects(move_flags::CAN_FLY)
-            || followed.is_some_and(|e| self.on_transport(e, driven, player))
+        let me = self.me.iter().next();
+        let look = Look {
+            me,
+            followed,
+            driven,
+            player,
+        };
+        self.hold_transport(held, look, target, view.far_sight);
+        flags.intersects(move_flags::CAN_FLY) || held.guid != 0
     }
 
-    /// Whether the camera holds a transport for `followed` (`[cam+0xa0]`): the unit's own, a vehicle
-    /// included (`0x606871`, `0x6ec78c`). For a unit in a seat, its exit's motion included, its
-    /// vehicle camera answers instead, each frame (`0x600970` -> `0x7599d0`), and our own does for
-    /// the vehicle we sit in (`0x604c06`).
-    fn on_transport(
+    /// One frame of `[cam+0xa0]`, in 12340's order: what was released since the last frame clears
+    /// it (`0x744d20`, `0x75774a`, `0x71003a`, `0x7104f3`), a target set anew takes the
+    /// unit's answer (`0x606871`), the server's changes of seat reach the vehicle cameras
+    /// (`0x74cf30`), the unit's change of transport tells the camera (`0x6ec78c` -> `0x74b380`), and
+    /// the camera's own vehicle camera steps and answers (`0x600970`). An answer outlasts the camera
+    /// it came from.
+    fn hold_transport(
         &self,
-        followed: Entity,
-        driven: Option<Entity>,
-        player: &super::Player,
-    ) -> bool {
-        let ours = self
-            .me
-            .iter()
-            .next()
-            .filter(|&me| self.seat_of(me).is_some_and(|(_, v)| v == followed));
-        let mut unit = ours.unwrap_or(followed);
-        // Vehicles nest a few deep; the bound ends a cycle the wire could describe.
-        for _ in 0..8 {
-            let Some((passenger, vehicle)) = self.seat_of(unit) else {
-                return self.aboard(unit, driven, player);
+        held: &mut HeldTransport,
+        look: Look,
+        target: Target,
+        far_sight: Option<Entity>,
+    ) {
+        let followed = look.followed;
+        // Releases since the last frame: of the object held (`0x744d20`), and of the transport or
+        // vehicle that carried the unit followed, or the vehicle's disable (`0x71003a`,
+        // `0x7104f3`, `0x75774a`). Each writes 0.
+        if let Some(seen) = held.seen.take() {
+            let gone = |(guid, vehicle): (u64, Option<Entity>)| {
+                guid != 0
+                    && (!self.resolves(guid) || vehicle.is_some_and(|v| !self.vehicles.contains(v)))
             };
-            if matches!(passenger.state, 1..=SEATED) {
-                let row = self.vehicles.get(vehicle).ok().and_then(|v| {
-                    let tables = self.tables.as_deref()?;
-                    tables.seat(v.id, usize::from(passenger.seat))
-                });
-                // A control seat's camera is on the vehicle, which answers for itself.
-                if row.is_some_and(|r| r.flags & 0x800 != 0) {
-                    unit = vehicle;
-                    continue;
+            let carried = seen.unit == followed && seen.carriers.into_iter().any(gone);
+            if (seen.held && !self.resolves(held.guid)) || carried {
+                held.guid = 0;
+            }
+        }
+        // A target set anew: the unit's answer, if it names an object held; none for what is no
+        // unit (`0x606852`-`0x6068c5`). A unit created this frame was followed as no object until
+        // now, and its create tells the camera its transport as a change does (`0x73fd4d` ->
+        // `0x74b380`). A target set while the camera followed nothing ends with its vehicle
+        // camera's answer (`0x60695b` -> `0x604b90`).
+        let anew = held.target != Some(target) || target.moved;
+        let first = held.target.is_none_or(|t| t.unit.is_none());
+        held.target = Some(target);
+        if anew {
+            let unit = followed.filter(|&e| self.is_unit(e));
+            held.guid = match unit {
+                Some(u) if Some(u) != look.driven && self.fresh.contains(u) => {
+                    let raw = self.transport_of(u, look);
+                    if is_vehicle_transport(raw) {
+                        0
+                    } else {
+                        raw
+                    }
                 }
-                // The vehicle itself is the transport (`0x75a9f1`), but under `flagsB & 0x80001`.
-                if row.is_none_or(|r| r.flags_b & 0x8_0001 == 0) {
-                    return true;
+                Some(u) => {
+                    // A passenger's change is told ahead of the store of its new transport
+                    // (`0x6ec50c`), so the unit still answers by the one it had.
+                    let answer = match (held.cam(u), held.transport) {
+                        (None, Some((was, guid))) if was == u => guid,
+                        _ => self.answer_of(held, u, look),
+                    };
+                    if self.resolves(answer) {
+                        answer
+                    } else {
+                        0
+                    }
+                }
+                None => 0,
+            };
+            if first {
+                self.tell(held, look);
+            }
+        }
+        // Far sight sets the target to its subject, and its end to our unit (`0x5186af`); that makes
+        // the vehicle camera where the unit has none (`0x4f6f7b`), and so does a target set after
+        // none (`0x4fa781`). A passenger's own steps set the target too, but make none (`0x748f2e`).
+        if first || held.far_sight != far_sight {
+            held.far_sight = far_sight;
+            let unit = far_sight.or(look.me);
+            if let Some((unit, change)) = unit.and_then(|u| Some((u, self.change_now(u, look)?))) {
+                self.make(held, unit, &change, look);
+            }
+        }
+        // Far sight's end by the field (`0x6e503b`) or by `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE`
+        // (`0x6e38e3`) takes the vehicle camera anew (`0x6e2b1e`), past the target and the make.
+        // Its end by the toggle alone (`0x803274`, `0x4fa76c`) doesn't.
+        let releases = self.releases.as_ref().map_or(0, |r| r.0);
+        if releases != held.releases {
+            held.releases = releases;
+            self.tell(held, look);
+        }
+        // A unit released loses its camera (`0x735027`).
+        let gone = |c: &&SeatCam| !self.units.contains(c.unit);
+        while let Some(unit) = held.cams.iter().find(gone).map(|c| c.unit) {
+            self.drop_cam(held, unit, look);
+        }
+        // The server's changes since the last frame, in the order they came: a unit's camera takes
+        // its change (`0x74d034`), and one without a camera gets it (`0x74d058`). Nothing else
+        // reaches a vehicle camera but its own time.
+        let turn = self.changed.as_ref().map_or(0, |c| c.0);
+        if turn != held.turn {
+            let since = held.turn;
+            held.turn = turn;
+            let mut changes: Vec<_> = self
+                .changes
+                .iter()
+                .filter(|(_, c)| c.turn > since)
+                .collect();
+            changes.sort_unstable_by_key(|(_, c)| c.turn);
+            for (unit, change) in changes {
+                if held.cam(unit).is_some() {
+                    self.take(held, unit, change, look);
+                } else {
+                    self.make(held, unit, change, look);
                 }
             }
-            // What the root of the vehicles is on; through an exit's motion of the one left, wherever
-            // the unit goes (`0x75aa07`).
-            return self.root_aboard(vehicle, driven, player);
+        }
+        // The followed unit's own transport changed: the camera is told the unit's answer, unless
+        // that names a vehicle or a player (`0x74b380`).
+        match followed {
+            Some(unit) => {
+                let transport = self.transport_of(unit, look);
+                let before = held.transport.replace((unit, transport));
+                if before.is_some_and(|(was, guid)| was == unit && guid != transport) {
+                    let answer = self.answer_of(held, unit, look);
+                    if !is_vehicle_transport(answer) {
+                        held.guid = answer;
+                    }
+                }
+            }
+            None => held.transport = None,
+        }
+        self.step(held, look);
+        if let Some(i) = held.pick.and_then(|u| held.cam(u)) {
+            let answer = self.cam_answer(held, i, look);
+            if answer == 0 || self.resolves(answer) {
+                held.guid = answer;
+            }
+        }
+        // What a release next frame is measured by.
+        let carriers = followed.map_or([(0, None); 2], |unit| {
+            let seen = |guid: u64| match self.held(guid) {
+                Some(e) => (guid, self.vehicles.contains(e).then_some(e)),
+                None => (0, None),
+            };
+            [
+                seen(self.transport_of(unit, look)),
+                seen(self.passenger(unit).map_or(0, |p| p.vehicle)),
+            ]
+        });
+        held.seen = Some(Seen {
+            held: self.resolves(held.guid),
+            unit: followed,
+            carriers,
+        });
+    }
+
+    /// The camera's vehicle camera steps, and the cameras of its anchors before it
+    /// (`0x75afd3`-`0x75b008`); no other camera does. One whose exit time is up ends (`0x75b10a`):
+    /// its target and anchor go to none, which takes the camera's vehicle camera anew if the anchor
+    /// was one (`0x75b11f`), no camera has it as its anchor any more (`0x759a60`), and it is dropped
+    /// (`0x75b12e`). It is not made again but by an event.
+    fn step(&self, held: &mut HeldTransport, look: Look) {
+        let mut chain = [None; 8];
+        chain[0] = held.pick;
+        for k in 1..chain.len() {
+            let Some(i) = chain[k - 1].and_then(|u| held.cam(u)) else {
+                break;
+            };
+            let anchor = self.held(held.cams[i].anchor);
+            if anchor.is_none() || chain[..k].contains(&anchor) {
+                break;
+            }
+            chain[k] = anchor;
+        }
+        for unit in chain.into_iter().rev().flatten() {
+            let over = |i: &usize| held.cams[*i].ends.is_some_and(|end| held.now >= end);
+            let Some(i) = held.cam(unit).filter(over) else {
+                continue;
+            };
+            held.cams[i].says = Says::Nobody;
+            let was = std::mem::take(&mut held.cams[i].anchor);
+            if was != 0 {
+                held.changing.push(unit);
+                self.tell(held, look);
+                self.release(held, was, look);
+                held.changing.pop();
+            }
+            for cam in &mut held.cams {
+                if self.held(cam.anchor) == Some(unit) {
+                    cam.anchor = 0;
+                }
+            }
+            self.drop_cam(held, unit, look);
+        }
+    }
+
+    /// The camera takes its vehicle camera anew (`0x604b90`, `[cam+0x31c]`), which it keeps until
+    /// the next time, whatever it follows meanwhile: none without our player or a unit followed;
+    /// else ours while it answers by that unit, else the unit's own. That one's answer is written
+    /// as it is, an object held or not (`0x604c38`-`0x604c41`). The one it had before is then
+    /// dropped (`0x604c46`-`0x604c58`), but not where there is no player or unit (`0x604c5d`).
+    fn tell(&self, held: &mut HeldTransport, look: Look) {
+        let was = held.pick.take();
+        if look.me.is_none() || !look.followed.is_some_and(|e| self.is_unit(e)) {
+            return;
+        }
+        let pick = self.camera_cam(held, look);
+        held.pick = pick.map(|i| held.cams[i].unit);
+        if let Some(i) = pick {
+            held.guid = self.cam_answer(held, i, look);
+        }
+        if let Some(was) = was.filter(|_| was != held.pick) {
+            self.release_cam(held, was, look);
+        }
+    }
+
+    /// `unit`'s vehicle camera ends (`0x74cd60`): if it was the camera's, that takes its vehicle
+    /// camera anew (`0x74cdb3`-`0x74cdbd` -> `0x604c70`), and its anchor's is dropped after it
+    /// (`0x74cdcb`).
+    fn drop_cam(&self, held: &mut HeldTransport, unit: Entity, look: Look) {
+        let Some(i) = held.cam(unit) else {
+            return;
+        };
+        let cam = held.cams.remove(i);
+        if held.pick == Some(unit) {
+            held.pick = None;
+            self.tell(held, look);
+        }
+        self.release(held, cam.anchor, look);
+    }
+
+    /// Drops the vehicle camera of the anchor `guid` as [`Self::release_cam`] does, if it is held.
+    fn release(&self, held: &mut HeldTransport, guid: u64, look: Look) {
+        if let Some(unit) = self.held(guid) {
+            self.release_cam(held, unit, look);
+        }
+    }
+
+    /// Drops the vehicle camera of `unit` (`0x74c4e0`), but not the camera's own nor one that steps
+    /// with it, and not one whose anchor is being changed (`[vcam+0x8] & 0x80`).
+    fn release_cam(&self, held: &mut HeldTransport, unit: Entity, look: Look) {
+        let steps = held.pick == Some(unit)
+            || held
+                .pick
+                .is_some_and(|pick| self.anchored(held, pick, unit));
+        if !steps && !held.changing.contains(&unit) {
+            self.drop_cam(held, unit, look);
+        }
+    }
+
+    /// The server's change reaches the unit's camera (`0x75aac0`): its answer and its life are new,
+    /// and so is its anchor where the change names another (`0x75a7d0`). One that the change ends is
+    /// dropped (`0x74d03f`).
+    fn take(&self, held: &mut HeldTransport, unit: Entity, change: &SeatChange, look: Look) {
+        let Some(i) = held.cam(unit) else {
+            return;
+        };
+        let now = held.now;
+        let life = self.set_cam(&mut held.cams[i], now, change, look);
+        // The same candidate leaves the anchor as it was, and tells nothing (`0x75a827`). Another
+        // tells once it is stored, and the camera of the anchor before is dropped (`0x75a90e`).
+        let was = held.cams[i].anchor;
+        if anchor_of(change) != was {
+            held.changing.push(unit);
+            let (anchor, made) = self.anchor(held, unit, change, look);
+            if let Some(i) = held.cam(unit) {
+                held.cams[i].anchor = anchor;
+            }
+            if !made {
+                self.tell(held, look);
+            }
+            self.release(held, was, look);
+            held.changing.pop();
+        }
+        if life == CamLife::Gone {
+            self.drop_cam(held, unit, look);
+        }
+    }
+
+    /// A passenger without a camera gets one (`0x74ce40`), if it is ours, the unit followed, or a
+    /// vehicle that carries us or the unit whose vehicle camera is the camera's. One that is then
+    /// neither the camera's own nor steps with it is dropped again (`0x74cf03`-`0x74cf16`).
+    fn make(&self, held: &mut HeldTransport, unit: Entity, change: &SeatChange, look: Look) {
+        let wanted = [look.me, look.followed].contains(&Some(unit))
+            || [look.me, held.pick]
+                .into_iter()
+                .flatten()
+                .any(|rider| self.carries(unit, rider));
+        if !wanted || held.cam(unit).is_some() || self.passenger(unit).is_none() {
+            return;
+        }
+        self.build(held, unit, change, look);
+        if held.pick != Some(unit) && !self.link(held, unit) {
+            self.drop_cam(held, unit, look);
+        }
+    }
+
+    /// A camera for `unit` (`0x74cdf0`), whose answer the camera is told, held or not
+    /// (`0x74ce30`). Its first anchor takes the camera's vehicle camera anew already, while `unit`
+    /// has none yet (`0x75b39c`, stored at `0x74ce07`).
+    fn build(&self, held: &mut HeldTransport, unit: Entity, change: &SeatChange, look: Look) {
+        let mut cam = SeatCam {
+            unit,
+            says: Says::Nobody,
+            anchor: 0,
+            ends: None,
+        };
+        self.set_cam(&mut cam, held.now, change, look);
+        if anchor_of(change) != 0 {
+            let (anchor, made) = self.anchor(held, unit, change, look);
+            cam.anchor = anchor;
+            if !made {
+                self.tell(held, look);
+            }
+        }
+        held.cams.push(cam);
+        self.tell(held, look);
+    }
+
+    /// The anchor of `unit`'s camera after `change` (`0x75a839`-`0x75a8ce`): the change's while that
+    /// is a passenger itself, with a camera made for it if it has none (`0x75a888`), and none for any
+    /// other or one that would close a ring (`0x759ae0`). Whether it made that camera, which told
+    /// the camera already.
+    fn anchor(
+        &self,
+        held: &mut HeldTransport,
+        unit: Entity,
+        change: &SeatChange,
+        look: Look,
+    ) -> (u64, bool) {
+        let guid = anchor_of(change);
+        let up = self.held(guid).filter(|&v| self.passenger(v).is_some());
+        let missing = up.filter(|&v| held.cam(v).is_none());
+        let theirs = missing.and_then(|v| Some((v, self.change_now(v, look)?)));
+        if let Some((vehicle, change)) = &theirs {
+            self.build(held, *vehicle, change, look);
+        }
+        let up = up.filter(|&v| !self.anchored(held, v, unit));
+        (up.map_or(0, |_| guid), theirs.is_some())
+    }
+
+    /// Hangs `unit`'s new camera on the last of the cameras that step with the camera's own, if that
+    /// one's passenger sits in `unit` (`0x75a720`). It tells nothing.
+    fn link(&self, held: &mut HeldTransport, unit: Entity) -> bool {
+        let mut last = held.pick.and_then(|u| held.cam(u));
+        for _ in 0..8 {
+            let Some(i) = last else {
+                return false;
+            };
+            let (rider, anchor) = (held.cams[i].unit, held.cams[i].anchor);
+            if anchor == 0 {
+                let seat = self.passenger(rider).filter(|p| p.state <= SEATED);
+                let on = seat.filter(|p| self.held(p.vehicle) == Some(unit));
+                if let Some(p) = on.filter(|_| !self.anchored(held, unit, rider)) {
+                    held.cams[i].anchor = p.vehicle;
+                    return true;
+                }
+                return false;
+            }
+            last = self.held(anchor).and_then(|v| held.cam(v));
         }
         false
     }
 
-    /// The seat `unit` boards, holds or leaves, and its vehicle.
-    fn seat_of(&self, unit: Entity) -> Option<(&Passenger, Entity)> {
-        let passenger = self.seats.get(unit).ok().filter(|p| p.state != 0)?;
-        Some((passenger, self.held(passenger.vehicle)?))
+    /// Whether the anchors of `from`'s camera lead to `to` (`0x759ae0`).
+    fn anchored(&self, held: &HeldTransport, from: Entity, to: Entity) -> bool {
+        let mut unit = from;
+        for _ in 0..8 {
+            let up = held.cam(unit).and_then(|i| self.held(held.cams[i].anchor));
+            match up {
+                Some(up) if up == to => return true,
+                Some(up) => unit = up,
+                None => return false,
+            }
+        }
+        true
     }
 
-    /// Whether the vehicle at the root of `vehicle`'s rides is on a transport (`0x74c650`).
-    fn root_aboard(&self, vehicle: Entity, driven: Option<Entity>, player: &super::Player) -> bool {
+    /// Whether `rider` sits in `unit`, or in one that does, and so on (`0x74cc40`).
+    fn carries(&self, unit: Entity, rider: Entity) -> bool {
+        let mut at = rider;
+        // Vehicles nest a few deep; the bound ends a cycle the wire could describe.
+        for _ in 0..8 {
+            let seat = self.passenger(at).filter(|p| p.state <= SEATED);
+            match seat.and_then(|p| self.held(p.vehicle)) {
+                Some(up) if up == unit => return true,
+                Some(up) => at = up,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// A passenger's change as a camera made later reads it: by the state its own steps have
+    /// brought it to, on the transport it has by now (`0x748ac0`), and without the server move's
+    /// cue. `None` for a unit that is no passenger.
+    fn change_now(&self, unit: Entity, look: Look) -> Option<SeatChange> {
+        let state = self.passenger(unit)?.state;
+        let (_, &last) = self.changes.get(unit).ok()?;
+        let transport = self.transport_of(unit, look);
+        let (from, to) = match state {
+            4 => (last.from, last.to),
+            _ if state == last.state => (transport, last.to),
+            _ => (transport, transport),
+        };
+        Some(SeatChange {
+            state,
+            allowed: false,
+            from,
+            to,
+            ..last
+        })
+    }
+
+    /// What a camera answers by after `change` (`0x75a930`), and its life from `now` on
+    /// (`0x75aac0`).
+    fn set_cam(&self, cam: &mut SeatCam, now: f64, change: &SeatChange, look: Look) -> CamLife {
+        let row = change
+            .row
+            .and_then(|(id, slot)| self.tables.as_deref()?.seat(id, usize::from(slot)));
+        let exiting = !matches!(change.state, 1..=SEATED);
+        let allowed =
+            change.allowed || (exiting && row.is_some_and(|r| r.flags_b & 0x100_0000 != 0));
+        let life = cam_life(row, change.state, allowed);
+        cam.ends = match life {
+            CamLife::Ends(after) => Some(now + after),
+            CamLife::Lives | CamLife::Gone => None,
+        };
+        cam.says = match (self.held(change.vehicle), row) {
+            // A control seat's camera answers by the vehicle (`0x75a959`-`0x75a980`).
+            (Some(v), Some(r)) if !exiting && r.flags & 0x800 != 0 => Says::Vehicle(v),
+            // No vehicle: the transport it still has, which is stored after (`0x75aa31`).
+            (None, _) => Says::Stored(change.from),
+            // The vehicle itself (`0x75a9f1`), but under `flagsB & 0x80001` or on the way out what
+            // the root of the vehicles is on (`0x75aa07`).
+            (Some(_), r) if !exiting && r.is_none_or(|r| r.flags_b & 0x8_0001 == 0) => {
+                Says::Stored(change.vehicle)
+            }
+            (Some(v), _) => Says::Stored(self.transport_of(self.root_of(v), look)),
+        };
+        life
+    }
+
+    /// The vehicle camera the camera takes when it takes one anew (`0x604bf0`-`0x604c28`): ours
+    /// while it answers by the unit the camera follows, else that unit's own.
+    fn camera_cam(&self, held: &HeldTransport, look: Look) -> Option<usize> {
+        let followed = look.followed.filter(|&e| self.is_unit(e))?;
+        let ours = look.me.and_then(|me| held.cam(me)).filter(|&i| {
+            let c = &held.cams[i];
+            let by = match c.says {
+                Says::Vehicle(v) => Some(v),
+                Says::Stored(_) => Some(c.unit),
+                Says::Nobody => None,
+            };
+            by == Some(followed)
+        });
+        ours.or_else(|| held.cam(followed))
+    }
+
+    /// A vehicle camera's answer (`0x7599d0`): what it stored, or the vehicle's, by that vehicle's
+    /// own camera while it has one.
+    fn cam_answer(&self, held: &HeldTransport, i: usize, look: Look) -> u64 {
+        let mut cam = &held.cams[i];
+        for _ in 0..8 {
+            match cam.says {
+                Says::Stored(guid) => return guid,
+                // A target not held answers none (`0x7599d0`).
+                Says::Nobody => return 0,
+                Says::Vehicle(v) => match held.cams.iter().find(|c| c.unit == v) {
+                    Some(next) => cam = next,
+                    None => return self.transport_of(v, look),
+                },
+            }
+        }
+        0
+    }
+
+    /// A unit's answer (`0x71c4d0`): its vehicle camera's while it has one, else its transport.
+    fn answer_of(&self, held: &HeldTransport, unit: Entity, look: Look) -> u64 {
+        match held.cam(unit) {
+            Some(i) => self.cam_answer(held, i, look),
+            None => self.transport_of(unit, look),
+        }
+    }
+
+    /// The seat `unit` boards, holds or leaves.
+    fn passenger(&self, unit: Entity) -> Option<&Passenger> {
+        self.seats.get(unit).ok().filter(|p| p.state != 0)
+    }
+
+    /// The vehicle at the root of `vehicle`'s rides (`0x74c650`), `vehicle` itself where one above
+    /// is not held (`0x75aa2b`).
+    fn root_of(&self, vehicle: Entity) -> Entity {
         let mut root = vehicle;
         for _ in 0..8 {
             let Some(under) = self.vehicle_under(root) else {
-                return self.aboard(root, driven, player);
+                return root;
             };
             let Some(up) = self.held(under) else {
-                return false;
+                return vehicle;
             };
             root = up;
         }
-        false
+        vehicle
     }
 
-    /// Whether `unit` is on a transport of any kind. The mover keeps a deck's frame itself.
-    fn aboard(&self, unit: Entity, driven: Option<Entity>, player: &super::Player) -> bool {
-        if Some(unit) == driven {
-            return self.vehicle_under(unit).is_some()
-                || player.move_flags.intersects(move_flags::ON_TRANSPORT);
-        }
-        self.units
+    /// The guid of `unit`'s transport (`[unit+0x790]`), 0 for none. The mover keeps a deck's frame
+    /// itself, and our seat's.
+    fn transport_of(&self, unit: Entity, look: Look) -> u64 {
+        let rider = self
+            .units
             .get(unit)
-            .is_ok_and(|(rider, ..)| rider.is_some())
+            .ok()
+            .and_then(|(rider, ..)| rider.map(|r| r.transport_guid));
+        if Some(unit) != look.driven {
+            return rider.unwrap_or(0);
+        }
+        rider
+            .or(look.player.seat.map(|s| s.pose.guid))
+            .or(look.player.riding())
+            .unwrap_or(look.player.driven.block.transport)
+    }
+
+    /// Whether `guid` names an object held (`0x4d4db0`).
+    fn resolves(&self, guid: u64) -> bool {
+        self.held(guid).is_some()
+    }
+
+    /// Whether the camera follows a unit in `entity`: a unit or player, or what carries no kind.
+    fn is_unit(&self, entity: Entity) -> bool {
+        let body = self.bodies.get(entity).ok();
+        body.is_none_or(|(net, ..)| matches!(net.kind, EntityKind::Unit | EntityKind::Player))
     }
 
     /// The vehicle `unit` rides.
@@ -382,6 +860,150 @@ impl FollowedUnit<'_, '_> {
 
     fn held(&self, guid: u64) -> Option<Entity> {
         self.index.as_ref()?.0.get(&guid).copied()
+    }
+}
+
+/// Whom one frame of the hold is about.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    /// Our player's unit.
+    me: Option<Entity>,
+    /// The unit the camera follows.
+    followed: Option<Entity>,
+    /// The body we drive, and its state.
+    driven: Option<Entity>,
+    player: &'a super::Player,
+}
+
+/// What a change compares with the anchor its unit's camera stored (`0x75a9a4`, `0x75a9b4`): the
+/// vehicle of an enter or a change of seat. Of an exit, `[record+0x40]`: the transport it leaves in
+/// a pre-delay (`0x748ad3`), else the one it goes to (`0x748ac0`), none for the ground.
+fn anchor_of(change: &SeatChange) -> u64 {
+    match change.state {
+        1..=SEATED => change.vehicle,
+        4 => change.from,
+        _ => change.to,
+    }
+}
+
+/// What the camera holds as the transport of the unit it follows (`[cam+0xa0]`), which the turn
+/// back at a waterline tests (`0x6075d7`), and the vehicle cameras it takes that from.
+#[derive(Default)]
+pub(super) struct HeldTransport {
+    /// The guid held, 0 for none.
+    guid: u64,
+    /// The target last seen; `None` before the first frame.
+    target: Option<Target>,
+    /// The followed unit and its own transport, as last seen.
+    transport: Option<(Entity, u64)>,
+    /// The vehicle cameras (`[unit+0xf64]`).
+    cams: Vec<SeatCam>,
+    /// Seconds since the first frame, by the camera's own steps.
+    now: f64,
+    /// The unit whose vehicle camera is the camera's (`[cam+0x31c]`).
+    pick: Option<Entity>,
+    /// What stood at the end of the last frame, for the releases since.
+    seen: Option<Seen>,
+    /// The units whose camera's anchor is being changed (`[vcam+0x8] & 0x80`).
+    changing: Vec<Entity>,
+    /// How often far sight was released, as last seen ([`crate::far_sight::Releases`]).
+    releases: u64,
+    /// The far-sight subject last seen.
+    far_sight: Option<Entity>,
+    /// The number of the last change of seat taken ([`SeatChanges`]).
+    turn: u64,
+}
+
+impl HeldTransport {
+    /// `unit`'s vehicle camera.
+    fn cam(&self, unit: Entity) -> Option<usize> {
+        self.cams.iter().position(|c| c.unit == unit)
+    }
+}
+
+/// What a release can clear the hold by, as it stood at the end of a frame.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// The guid held named an object held.
+    held: bool,
+    /// The unit followed.
+    unit: Option<Entity>,
+    /// Its transport and the vehicle of its seat, each while held (0 otherwise), with the
+    /// vehicle's entity while it was one.
+    carriers: [(u64, Option<Entity>); 2],
+}
+
+/// A vehicle camera, as far as what it says the transport is (`0x75a930`, `0x7599d0`) and how long
+/// it lives (`0x75aac0`, `0x75af40`).
+#[derive(Clone, Debug)]
+struct SeatCam {
+    unit: Entity,
+    /// By whom it answers (`[vcam+0xb0]`).
+    says: Says,
+    /// The vehicle it steps with, one that was a passenger itself when it was stored
+    /// (`[vcam+0xb8]`); 0 for none.
+    anchor: u64,
+    /// When the exit's camera is over and ends it (`0x75b10a`); `None` while it lives on.
+    ends: Option<f64>,
+}
+
+/// By whom a vehicle camera answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Says {
+    /// The unit itself, by the guid stored at the change (`[vcam+0xc0]`, `0x75a930`).
+    Stored(u64),
+    /// The vehicle it controls, which answers for itself (`0x759a0a`).
+    Vehicle(Entity),
+    /// No one: an exit's camera at its end (`0x75b11f`).
+    Nobody,
+}
+
+/// How long a vehicle camera lives after the server's change of its passenger.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CamLife {
+    /// Until the next change.
+    Lives,
+    /// Until so many seconds from now.
+    Ends(f64),
+    /// It ends with the change (`0x74d03f`).
+    Gone,
+}
+
+/// The life of a vehicle camera after the server's change of its passenger to `state` on the seat
+/// `row` (`0x75aac0`). `allowed` is `0x74b840`'s answer: the change came with a server move, or it is an
+/// exit from a seat with `flagsB & 0x1000000`.
+///
+/// An enter lives on. An exit with a delay before its camera moves lives on too: its camera then
+/// goes into the enter's motion (`0x75b054`) and stays seated (`0x75b0f4`), whatever steps the
+/// passenger takes, until the server's next change. The delay is the
+/// pre-delay's for state 4 (`0x75ab18`), the seat's camera delay under `flagsB & 0x80`. Else the
+/// exit's camera runs for the seat's camera time under `0x80`, the seat's longest exit held to 0.5
+/// to 3 s without it, 0.5 s without a row, and no time at all where `allowed` is not. The change to
+/// the ground ends it at once, but for a seat's own camera time (`0x75acec`-`0x75ad0e`).
+fn cam_life(row: Option<&VehicleSeatRec>, state: u8, allowed: bool) -> CamLife {
+    if matches!(state, 1..=SEATED) {
+        return CamLife::Lives;
+    }
+    let mut delay = match (state, row) {
+        (4, Some(r)) => r.exit_pre_delay,
+        _ => 0.0,
+    };
+    let ms = |s: f32| (s * 1000.0).round() as i32;
+    let (time, own) = match row {
+        _ if !allowed => (0, true),
+        None => (500, false),
+        Some(r) if r.flags_b & 0x80 != 0 => {
+            delay = r.camera_exiting_delay;
+            (ms(r.camera_exiting_duration), true)
+        }
+        Some(r) => (ms(r.exit_max_duration.clamp(0.5, 3.0)), false),
+    };
+    if delay > 0.0 {
+        CamLife::Lives
+    } else if state == 0 && (time == 0 || !own) {
+        CamLife::Gone
+    } else {
+        CamLife::Ends(f64::from(time.max(0)) / 1000.0)
     }
 }
 
@@ -479,6 +1101,7 @@ pub(super) fn publish_view_subject(
             facing: t.rotation.to_euler(EulerRot::YXZ).0,
         });
     subject.unheld_subject = anchor.is_some() && resolved_anchor.is_none();
+    subject.far_sight = resolved_anchor.map(|v| v.entity);
     subject.remote = resolved_anchor.or_else(|| vehicle.as_deref().and_then(|v| v.0));
     subject.camera_pose = cams.iter().next().map(|(t, c)| CameraPose {
         position: t.translation,
@@ -494,6 +1117,8 @@ mod tests {
     const LIFT: u64 = 0xf120_0000_0000_0002;
     const VEHICLE: u64 = 0xf150_0000_0000_0003;
     const CARRIER: u64 = 0xf150_0000_0000_0004;
+    /// A vehicle no test holds, whose guid a change of transport does not tell (`0x74b387`).
+    const ELSEWHERE: u64 = 0xf150_0000_0000_0007;
 
     fn on(transport_guid: u64) -> TransportRider {
         TransportRider {
@@ -504,23 +1129,768 @@ mod tests {
         }
     }
 
-    fn keeps(world: &mut World, remote: Option<Entity>, flags: MoveFlags) -> bool {
-        use bevy::ecs::system::RunSystemOnce;
-        let player = super::super::Player {
+    /// The guid of the deck our body stands on in these tests (`Player::board_for_tests`), a game
+    /// object transport's.
+    const DECK: u64 = 0x1fc0_0000_0000_0006;
+
+    /// An object held under `guid`, as a transport must be for the camera to take it.
+    fn hold(world: &mut World, guid: u64) -> Entity {
+        if let Some(&e) = world.resource::<GuidIndex>().0.get(&guid) {
+            return e;
+        }
+        let e = world.spawn_empty().id();
+        world.resource_mut::<GuidIndex>().0.insert(guid, e);
+        e
+    }
+
+    /// Our player, on the deck for `ON_TRANSPORT`.
+    fn player(world: &mut World, flags: MoveFlags) -> super::super::Player {
+        let mut player = super::super::Player {
             move_flags: flags,
             ..default()
         };
+        if flags.intersects(move_flags::ON_TRANSPORT) {
+            player.board_for_tests(hold(world, DECK));
+        }
+        player
+    }
+
+    /// Whether the camera keeps its view on the first frame it follows `remote`, or our body.
+    fn keeps(world: &mut World, remote: Option<Entity>, flags: MoveFlags) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+        let player = player(world, flags);
         let view = ViewSubject {
             remote: remote.map(|entity| RemoteView {
                 entity,
                 feet: Vec3::ZERO,
                 facing: 0.0,
             }),
+            far_sight: remote,
             ..default()
         };
         world
-            .run_system_once(move |unit: FollowedUnit| unit.keeps_view(&view, &player))
+            .run_system_once(move |unit: FollowedUnit| {
+                let target = unit.target(&view, false);
+                unit.keeps_view(&view, &player, &mut HeldTransport::default(), target, 0.0)
+            })
             .unwrap()
+    }
+
+    /// The camera's hold kept from frame to frame.
+    #[derive(Resource, Default)]
+    struct Held(HeldTransport);
+
+    /// One frame of the camera on our body, `dt` seconds after the last; `moved` puts the body
+    /// somewhere else.
+    fn frame(world: &mut World, flags: MoveFlags, moved: bool, dt: f32) -> bool {
+        frame_on(world, None, flags, moved, dt)
+    }
+
+    /// One frame of the camera on `remote`, or our body.
+    fn frame_on(
+        world: &mut World,
+        remote: Option<Entity>,
+        flags: MoveFlags,
+        moved: bool,
+        dt: f32,
+    ) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+        world.get_resource_or_init::<Held>();
+        let player = player(world, flags);
+        world
+            .run_system_once(move |unit: FollowedUnit, mut held: ResMut<Held>| {
+                let view = ViewSubject {
+                    remote: remote.map(|entity| RemoteView {
+                        entity,
+                        feet: Vec3::ZERO,
+                        facing: 0.0,
+                    }),
+                    far_sight: remote,
+                    ..default()
+                };
+                let target = unit.target(&view, moved);
+                unit.keeps_view(&view, &player, &mut held.0, target, dt)
+            })
+            .unwrap()
+    }
+
+    /// A change of the followed unit's transport tells the camera, but not one to a vehicle or a
+    /// player (`0x74b380`); a target set anew takes either (`0x606871`).
+    #[test]
+    fn a_change_of_transport_tells_the_camera_but_of_no_vehicle() {
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.spawn((Embodied, SelfPlayer));
+        let other = world.spawn_empty().id();
+        for guid in [SHIP, VEHICLE] {
+            hold(&mut world, guid);
+        }
+        let none = MoveFlags::empty();
+        let look = |world: &mut World| frame_on(world, Some(other), none, false, 0.1);
+        assert!(!look(&mut world));
+        world.entity_mut(other).insert(on(SHIP));
+        assert!(look(&mut world), "on a ship");
+        world.entity_mut(other).remove::<TransportRider>();
+        assert!(!look(&mut world), "off it");
+        world.entity_mut(other).insert(on(VEHICLE));
+        assert!(!look(&mut world), "a vehicle is not told");
+        assert!(!frame_on(&mut world, None, none, false, 0.1), "our body");
+        assert!(look(&mut world), "looked through again");
+    }
+
+    /// A target set anew takes only an object held (`0x606893`): a unit looked through on a lift
+    /// not held gives nothing.
+    #[test]
+    fn a_target_set_anew_takes_no_transport_not_held() {
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.spawn((Embodied, SelfPlayer));
+        let other = world.spawn(on(LIFT)).id();
+        let none = MoveFlags::empty();
+        assert!(!frame_on(&mut world, Some(other), none, false, 0.1));
+        hold(&mut world, LIFT);
+        assert!(!frame_on(&mut world, None, none, false, 0.1), "our body");
+        assert!(frame_on(&mut world, Some(other), none, false, 0.1), "held");
+    }
+
+    /// The camera takes the answer of a vehicle camera made at a change as it is (`0x74ce30` ->
+    /// `0x604b90` -> `0x604a70`): the carrier the vehicle is on counts, though it names no object
+    /// held, and the camera's own target, set anew ahead of the change (`0x748eb6`), took the
+    /// ground the body had.
+    #[test]
+    fn a_vehicle_camera_made_tells_its_answer_held_or_not() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        world.entity_mut(vehicle).insert(on(CARRIER));
+        assert!(!frame(&mut world, none, false, 0.0), "on the ground");
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.1), "made");
+        assert!(frame(&mut world, none, false, 0.1), "kept");
+    }
+
+    /// Each frame the camera's vehicle camera answers only by none or an object held
+    /// (`0x6009a2`-`0x6009be`): a lift not held is not taken, so the ship's release then leaves
+    /// nothing (`0x744d20`).
+    #[test]
+    fn each_frame_the_camera_takes_no_answer_not_held() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(11, 0x800, 0, 0.0)]);
+        hold(&mut world, SHIP);
+        world.entity_mut(vehicle).insert(on(SHIP));
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.0), "on a ship");
+        world.entity_mut(vehicle).insert(on(LIFT));
+        assert!(frame(&mut world, none, false, 0.1), "the ship kept");
+        world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+        assert!(!frame(&mut world, none, false, 0.1), "the lift not taken");
+        world.entity_mut(vehicle).remove::<TransportRider>();
+        assert!(!frame(&mut world, none, false, 0.1), "none");
+    }
+
+    /// A control seat's camera answers by the vehicle (`0x75a959`-`0x75a980`), so each frame by
+    /// what the vehicle is on as it is then (`0x7599d0` -> `0x6009a2`); a plain seat's has the
+    /// vehicle itself stored at the change (`0x75a9f1`).
+    #[test]
+    fn a_control_seat_s_camera_answers_by_the_vehicle_as_it_is() {
+        let none = MoveFlags::empty();
+        for (slot, control) in [(0, true), (1, false)] {
+            let (mut world, body, vehicle) = seat_world(&[(11, 0x800, 0, 0.0), (14, 0, 0, 0.0)]);
+            hold(&mut world, SHIP);
+            change(&mut world, body, slot, SEATED, true);
+            assert_eq!(
+                frame(&mut world, none, false, 0.0),
+                !control,
+                "slot {slot}, the vehicle on the ground"
+            );
+            world.entity_mut(vehicle).insert(on(SHIP));
+            assert!(
+                frame(&mut world, none, false, 0.1),
+                "slot {slot}, the vehicle on a ship"
+            );
+            world.entity_mut(vehicle).remove::<TransportRider>();
+            assert_eq!(
+                frame(&mut world, none, false, 0.1),
+                !control,
+                "slot {slot}, off the ship"
+            );
+        }
+    }
+
+    /// The release of the object the camera holds writes none (`0x744d20`); one of that guid again
+    /// is not held until the camera is told, once no vehicle camera answers it any more.
+    #[test]
+    fn a_release_of_what_the_camera_holds_clears_it() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        world.entity_mut(vehicle).insert(on(SHIP));
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.0));
+        change(&mut world, body, 0, 5, true);
+        assert!(frame(&mut world, none, false, 0.1));
+        step(&mut world, body, (VEHICLE, 0), 0);
+        assert!(frame(&mut world, none, false, 0.1), "held after the exit");
+        assert!(frame(&mut world, none, false, 2.0), "and its camera's end");
+        world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+        assert!(!frame(&mut world, none, false, 0.1), "released");
+        hold(&mut world, SHIP);
+        assert!(!frame(&mut world, none, false, 0.1), "streamed again");
+    }
+
+    /// A vehicle's disable writes none while the camera follows one of its passengers
+    /// (`0x75774a`), which a change to another vehicle does not undo (`0x74b380`).
+    #[test]
+    fn a_disable_of_the_followed_unit_s_vehicle_clears_the_hold() {
+        let none = MoveFlags::empty();
+        let (mut world, _, vehicle) = seat_world(&[]);
+        let other = world.spawn(on(VEHICLE)).id();
+        assert!(
+            frame_on(&mut world, Some(other), none, false, 0.1),
+            "on a vehicle"
+        );
+        world.entity_mut(vehicle).remove::<Vehicle>();
+        world.entity_mut(other).insert(on(CARRIER));
+        assert!(
+            !frame_on(&mut world, Some(other), none, false, 0.1),
+            "disabled"
+        );
+    }
+
+    /// A unit the camera follows tells it its transport at its create, as a change does
+    /// (`0x73fd4d` -> `0x74b380`): held or not, but for a vehicle. One there before gives only
+    /// what is held (`0x606893`).
+    #[test]
+    fn a_followed_unit_s_create_tells_its_transport() {
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.spawn((Embodied, SelfPlayer));
+        hold(&mut world, VEHICLE);
+        let look = world.register_system(
+            |In(remote): In<Entity>, unit: FollowedUnit, mut held: Local<HeldTransport>| {
+                let view = ViewSubject {
+                    remote: Some(RemoteView {
+                        entity: remote,
+                        feet: Vec3::ZERO,
+                        facing: 0.0,
+                    }),
+                    far_sight: Some(remote),
+                    ..default()
+                };
+                let target = unit.target(&view, false);
+                let player = super::super::Player::default();
+                unit.keeps_view(&view, &player, &mut held, target, 0.1)
+            },
+        );
+        let net = || NetEntity {
+            kind: EntityKind::Unit,
+            display_id: None,
+            scale: 1.0,
+        };
+        let made = world.spawn((net(), on(SHIP))).id();
+        assert!(world.run_system_with(look, made).unwrap(), "made on a ship");
+        let carried = world.spawn((net(), on(VEHICLE))).id();
+        assert!(
+            !world.run_system_with(look, carried).unwrap(),
+            "made on a vehicle"
+        );
+        let before = world.spawn((net(), on(LIFT))).id();
+        world.run_system_with(look, made).unwrap();
+        assert!(
+            !world.run_system_with(look, before).unwrap(),
+            "there before"
+        );
+    }
+
+    /// Whether the units with a vehicle camera are `units`, in any order.
+    fn cams_are(world: &World, units: &[Entity]) -> bool {
+        let cams = &world.resource::<Held>().0.cams;
+        cams.len() == units.len() && units.iter().all(|&u| cams.iter().any(|c| c.unit == u))
+    }
+
+    /// Far sight ends by the field or `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e2b00`).
+    fn release(world: &mut World) {
+        world.get_resource_or_init::<crate::far_sight::Releases>().0 += 1;
+    }
+
+    /// The camera keeps the vehicle camera it took (`[cam+0x31c]`) while it follows another unit:
+    /// here after far sight's end by the toggle alone (`0x803274`), which takes none anew. Ours made
+    /// drops it (`0x604c58`). Our own exit to the ground with our transport drops our camera and
+    /// takes none (`0x6ec50c` -> `0x74cf30`), and then tells our answer, none (`0x6ec783` ->
+    /// `0x74b380`). Far sight on the unit again makes its camera anew, which says what its vehicle
+    /// is on by then.
+    #[test]
+    fn the_camera_keeps_the_vehicle_camera_it_took() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        world.entity_mut(vehicle).insert(on(SHIP));
+        let other = world.spawn_empty().id();
+        let look = |world: &mut World, dt| frame_on(world, Some(other), none, false, dt);
+        change(&mut world, other, 0, SEATED, true);
+        assert!(look(&mut world, 0.0), "its seat");
+        change(&mut world, other, 0, 5, true);
+        assert!(look(&mut world, 0.1), "its exit, 2 s");
+        assert!(
+            frame(&mut world, none, false, 0.1),
+            "our body, by the vehicle camera kept"
+        );
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.1), "ours, taken");
+        assert!(cams_are(&world, &[body]), "the other's dropped");
+        change(&mut world, body, 0, 0, false);
+        assert!(!frame(&mut world, none, false, 0.1), "ours ended");
+        for _ in 0..3 {
+            assert!(!frame(&mut world, none, false, 1.0), "none to step");
+        }
+        world.entity_mut(vehicle).remove::<TransportRider>();
+        assert!(!look(&mut world, 0.1), "its camera, made anew");
+    }
+
+    /// Far sight's ordinary end takes the vehicle camera anew (`0x6e2b1e`): we are no passenger, so
+    /// that is none, and the other unit's is dropped. The toggle alone (`0x803274`, `0x4fa76c`)
+    /// leaves the other's to answer while the camera follows us.
+    #[test]
+    fn far_sight_s_end_lets_go_of_the_other_s_vehicle_camera() {
+        let none = MoveFlags::empty();
+        for released in [true, false] {
+            let (mut world, _, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+            hold(&mut world, SHIP);
+            world.entity_mut(vehicle).insert(on(SHIP));
+            let other = world.spawn_empty().id();
+            change(&mut world, other, 0, SEATED, true);
+            assert!(frame_on(&mut world, Some(other), none, false, 0.0));
+            assert!(cams_are(&world, &[other]));
+            if released {
+                release(&mut world);
+            }
+            assert_eq!(
+                frame(&mut world, none, false, 0.1),
+                !released,
+                "released {released}"
+            );
+            let left: &[Entity] = if released { &[] } else { &[other] };
+            assert!(cams_are(&world, left), "released {released}");
+        }
+    }
+
+    /// Only the camera's own vehicle camera and those of its anchors step (`0x75afd3`-`0x75b008`).
+    /// Our change of seat under far sight takes the camera's anew, which is the other unit's, none;
+    /// ours is spared, since it is the one that changes (`0x74c4ed`). Our exit's camera then lives on
+    /// past its time and answers for us when the camera is back (`0x71c4d0`), though the vehicle has
+    /// left the ship.
+    #[test]
+    fn a_vehicle_camera_aside_does_not_step() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        world.entity_mut(vehicle).insert(on(SHIP));
+        let other = world.spawn_empty().id();
+        let look = |world: &mut World, dt| frame_on(world, Some(other), none, false, dt);
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.0), "seated");
+        assert!(look(&mut world, 0.1), "far sight, by ours");
+        change(&mut world, body, 1, SEATED, true);
+        assert!(look(&mut world, 0.1), "the answer kept");
+        assert!(cams_are(&world, &[body]));
+        assert_eq!(world.resource::<Held>().0.pick, None, "ours aside");
+        change(&mut world, body, 1, 5, true);
+        step(&mut world, body, (VEHICLE, 1), 0);
+        assert!(look(&mut world, 0.1), "out, 2 s");
+        world.entity_mut(vehicle).remove::<TransportRider>();
+        assert!(look(&mut world, 3.0), "past its time");
+        assert!(frame(&mut world, none, false, 0.1), "back, by our own");
+    }
+
+    /// A vehicle camera left takes those of its anchors with it (`0x74cdcb`), and one made drops the
+    /// camera's while its unit has none yet (`0x75b39c` -> `0x75a8e1`), its own anchor's too.
+    #[test]
+    fn a_vehicle_camera_dropped_takes_its_anchor_s_with_it() {
+        let none = MoveFlags::empty();
+        let (mut world, _, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        carrier(&mut world);
+        let other = world.spawn_empty().id();
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        change(&mut world, other, 0, SEATED, true);
+        frame_on(&mut world, Some(vehicle), none, false, 0.0);
+        assert!(cams_are(&world, &[vehicle]), "the vehicle looked through");
+        frame_on(&mut world, Some(other), none, false, 0.1);
+        assert!(cams_are(&world, &[other]), "its passenger");
+        release(&mut world);
+        frame(&mut world, none, false, 0.1);
+        assert!(cams_are(&world, &[]), "our body");
+        frame_on(&mut world, Some(other), none, false, 0.1);
+        assert!(cams_are(&world, &[vehicle, other]), "both made");
+        release(&mut world);
+        frame(&mut world, none, false, 0.1);
+        assert!(cams_are(&world, &[]), "both dropped");
+    }
+
+    /// A change of anchor drops the camera of the one before (`0x75a90e`), but not one that still
+    /// steps with the camera's (`0x74c506`-`0x74c544`).
+    #[test]
+    fn a_changed_anchor_s_camera_is_dropped_unless_it_still_steps() {
+        const DEEP: u64 = 0xf150_0000_0000_0008;
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+        let carrier = carrier(&mut world);
+        let [between, _] = [ELSEWHERE, DEEP].map(|guid| {
+            let e = hold(&mut world, guid);
+            let vehicle = Vehicle {
+                id: 5,
+                raw_facing: 0.0,
+            };
+            world.entity_mut(e).insert(vehicle);
+            e
+        });
+        serve(&mut world, carrier, (DEEP, 0), SEATED, 0, true);
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        change(&mut world, body, 0, SEATED, true);
+        frame(&mut world, none, false, 0.0);
+        assert!(cams_are(&world, &[body, vehicle, carrier]));
+        serve(&mut world, between, (CARRIER, 1), SEATED, 0, true);
+        frame(&mut world, none, false, 0.1);
+        assert!(cams_are(&world, &[body, vehicle, carrier]));
+        // Through the one between, the carrier is an anchor still.
+        serve(&mut world, vehicle, (ELSEWHERE, 0), SEATED, 0, true);
+        frame(&mut world, none, false, 0.1);
+        assert!(cams_are(&world, &[body, vehicle, between, carrier]));
+        // Straight into the deepest, which is no passenger: none of theirs steps any more.
+        serve(&mut world, vehicle, (DEEP, 1), SEATED, 0, true);
+        frame(&mut world, none, false, 0.1);
+        assert!(cams_are(&world, &[body, vehicle]));
+    }
+
+    /// A target set while the camera followed nothing takes the vehicle camera anew (`0x60695b`),
+    /// and so does far sight's end by the field or `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e2b1e`): our
+    /// seat's carrier counts, though it names no object held. Far sight's end by the toggle alone
+    /// doesn't.
+    #[test]
+    fn a_first_target_and_far_sight_s_end_take_the_vehicle_camera() {
+        enum End {
+            Nothing,
+            Release,
+            Toggle,
+        }
+        let none = MoveFlags::empty();
+        for (end, want) in [
+            (End::Nothing, true),
+            (End::Release, true),
+            (End::Toggle, false),
+        ] {
+            let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+            world.entity_mut(vehicle).insert(on(CARRIER));
+            let other = world.spawn_empty().id();
+            change(&mut world, body, 0, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.0), "seated");
+            if let End::Nothing = end {
+                world.entity_mut(body).remove::<Embodied>();
+                assert!(!frame(&mut world, none, false, 0.1), "nothing followed");
+                world.entity_mut(body).insert(Embodied);
+            } else {
+                assert!(!frame_on(&mut world, Some(other), none, false, 0.1));
+            }
+            if let End::Release = end {
+                release(&mut world);
+            }
+            assert_eq!(frame(&mut world, none, false, 0.1), want);
+            assert_eq!(frame(&mut world, none, false, 0.1), want, "kept");
+        }
+    }
+
+    /// A change whose candidate is the anchor stored does not take the camera's vehicle camera anew
+    /// (`0x75a813`-`0x75a825`), and keeps that anchor: the vehicle we sit in leaves the carrier, and
+    /// our change of seat does not tell what it is on, a lift not held. An exit to the ground has
+    /// none for its candidate (`0x748ac0`), so it tells at once, and the end of its camera, with no
+    /// anchor left, tells nothing (`0x75b11f`): the ship stays held.
+    #[test]
+    fn a_moved_anchor_takes_the_vehicle_camera_anew() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        let carrier = carrier(&mut world);
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        change(&mut world, body, 0, SEATED, true);
+        assert!(
+            !frame(&mut world, none, false, 0.0),
+            "the carrier on the ground"
+        );
+        // The vehicle's own exit tells first, by our camera's answer from our last change.
+        serve(&mut world, vehicle, (CARRIER, 0), 0, LIFT, true);
+        assert!(!frame(&mut world, none, false, 0.1), "the carrier left");
+        change(&mut world, body, 1, SEATED, true);
+        assert!(!frame(&mut world, none, false, 0.1), "the lift, not told");
+        // Carried again, on a ship: the exit's camera ends after the seat's longest exit, 2 s.
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        world.entity_mut(carrier).insert(on(SHIP));
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.1), "the ship");
+        change(&mut world, body, 0, 5, true);
+        assert!(frame(&mut world, none, false, 0.1), "leaving");
+        assert!(frame(&mut world, none, false, 1.0), "leaving");
+        assert!(frame(&mut world, none, false, 1.5), "its end");
+        step(&mut world, body, (VEHICLE, 0), 0);
+        assert!(!frame(&mut world, none, false, 0.1), "out");
+    }
+
+    /// In a vehicle that is no passenger the anchor stored is none. An exit with a pre-delay has the
+    /// vehicle for its candidate (`0x748ad3`), so it takes the camera's vehicle camera anew
+    /// (`0x75a8e1`); one straight to its motion has the ground, none (`0x748ac0`), and does not. The
+    /// vehicle is on another not held, which only that tell takes, and which outlasts the ship.
+    #[test]
+    fn an_exit_from_a_vehicle_that_is_no_passenger_tells_by_its_pre_delay() {
+        let none = MoveFlags::empty();
+        for (state, told) in [(4, true), (5, false)] {
+            let (mut world, body, vehicle) = seat_world(&[(20, 0, 0x1, 0.0)]);
+            hold(&mut world, SHIP);
+            world.entity_mut(vehicle).insert(on(SHIP));
+            change(&mut world, body, 0, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.0), "on a ship");
+            world.entity_mut(vehicle).insert(on(ELSEWHERE));
+            assert!(frame(&mut world, none, false, 0.1), "the ship kept");
+            change(&mut world, body, 0, state, true);
+            assert!(frame(&mut world, none, false, 0.1), "state {state}");
+            world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+            assert_eq!(
+                frame(&mut world, none, false, 0.1),
+                told,
+                "state {state}, the ship released"
+            );
+        }
+    }
+
+    /// An exit to the ground in a vehicle that was a passenger tells at the change itself: the anchor
+    /// stored is that vehicle, kept though it has left the carrier (`0x75a827`), and the ground is
+    /// none (`0x748ac0`). So the camera holds what the vehicle is on, another not held, and the end
+    /// of the exit's camera, whose anchor is none by then, tells nothing (`0x75b11f`).
+    #[test]
+    fn an_exit_in_a_carried_vehicle_tells_at_once() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        carrier(&mut world);
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        change(&mut world, body, 0, SEATED, true);
+        assert!(!frame(&mut world, none, false, 0.0), "carried, on land");
+        serve(&mut world, vehicle, (CARRIER, 0), 0, 0, true);
+        world.entity_mut(vehicle).insert(on(ELSEWHERE));
+        assert!(!frame(&mut world, none, false, 0.1), "the carrier left");
+        change(&mut world, body, 0, 5, true);
+        assert!(frame(&mut world, none, false, 0.1), "leaving");
+        assert!(frame(&mut world, none, false, 2.5), "its end");
+    }
+
+    /// An exit with a pre-delay keeps the seat's camera on (`0x75b13c`: state 4 runs on as an enter):
+    /// the passenger's own steps to the motion and to the ground don't reach it (`0x74b038`,
+    /// `0x74b07a`), so it answers the ship it took at the exit each frame, until the server's next
+    /// change.
+    #[test]
+    fn an_exit_with_a_pre_delay_keeps_the_camera_until_the_next_change() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(20, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        world.entity_mut(vehicle).insert(on(SHIP));
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.0), "seated");
+        change(&mut world, body, 0, 4, true);
+        assert!(frame(&mut world, none, false, 0.1), "the pre-delay");
+        world.entity_mut(vehicle).remove::<TransportRider>();
+        for state in [5, 0] {
+            step(&mut world, body, (VEHICLE, 0), state);
+            assert!(frame(&mut world, none, false, 0.5), "state {state}");
+        }
+        assert!(frame(&mut world, none, false, 5.0), "long out");
+        world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+        assert!(!frame(&mut world, none, false, 0.1), "released");
+        hold(&mut world, SHIP);
+        assert!(frame(&mut world, none, false, 0.1), "still answered");
+        change(&mut world, body, 0, SEATED, true);
+        assert!(!frame(&mut world, none, false, 0.1), "the next change");
+    }
+
+    /// An exit's camera that is over is not made again while the motion still runs, however many
+    /// frames that takes: 12340 makes one only at an event (`0x74ce40`'s callers). With a camera time
+    /// of 0.3 s, the ship is held to the motion's end, but no longer answered.
+    #[test]
+    fn a_camera_that_ended_is_not_made_again() {
+        let none = MoveFlags::empty();
+        for released in [false, true] {
+            let (mut world, body, vehicle) = seat_world(&[(13, 0, 0x81, 0.3)]);
+            hold(&mut world, SHIP);
+            world.entity_mut(vehicle).insert(on(SHIP));
+            change(&mut world, body, 0, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.0), "seated");
+            change(&mut world, body, 0, 5, true);
+            for i in 0..20 {
+                assert!(frame(&mut world, none, false, 0.05), "frame {i}");
+            }
+            if released {
+                world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+                assert!(!frame(&mut world, none, false, 0.05), "released");
+                hold(&mut world, SHIP);
+                assert!(!frame(&mut world, none, false, 0.05), "not answered");
+            }
+            step(&mut world, body, (VEHICLE, 0), 0);
+            assert!(!frame(&mut world, none, false, 0.05), "out");
+        }
+    }
+
+    /// The end of a camera whose anchor is still stored takes the camera's vehicle camera anew, which
+    /// is itself and answers none by then (`0x75b10a`-`0x75b11f`): an exit with a pre-delay in a
+    /// carried vehicle, from a seat with a camera time of its own.
+    #[test]
+    fn a_camera_s_end_tells_none_while_its_anchor_is_stored() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(21, 0, 0x81, 0.3)]);
+        hold(&mut world, SHIP);
+        let carrier = carrier(&mut world);
+        world.entity_mut(carrier).insert(on(SHIP));
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.0), "carried on a ship");
+        change(&mut world, body, 0, 4, true);
+        assert!(frame(&mut world, none, false, 0.1), "leaving");
+        assert!(!frame(&mut world, none, false, 0.5), "its end");
+    }
+
+    /// An exit onto a boat has no seat row (`0x74b266`), so it ends the seat's camera at the change,
+    /// where one onto the ground runs for the seat's own camera time (`0x75acec`-`0x75ad0e`).
+    #[test]
+    fn an_exit_onto_a_boat_ends_the_camera_at_once() {
+        let none = MoveFlags::empty();
+        for (to, lives) in [(0, true), (LIFT, false)] {
+            let (mut world, body, vehicle) = seat_world(&[(14, 0, 0x81, 1.5)]);
+            hold(&mut world, SHIP);
+            hold(&mut world, LIFT);
+            world.entity_mut(vehicle).insert(on(SHIP));
+            change(&mut world, body, 0, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.0), "seated");
+            serve(&mut world, body, (VEHICLE, 0), 0, to, true);
+            assert!(frame(&mut world, none, false, 0.1), "out, to {to:#x}");
+            world.entity_mut(body).remove::<TransportRider>();
+            assert_eq!(
+                frame(&mut world, none, false, 0.1),
+                lives,
+                "on the ground, by {to:#x}"
+            );
+        }
+    }
+
+    /// The root's transport is not looked up again when the passenger's own steps take it from the
+    /// enter's pre-delay to its seat (`0x74afc4`, `0x74b002`): the vehicle boarding a ship meanwhile
+    /// counts from the server's next change.
+    #[test]
+    fn sitting_down_does_not_look_the_root_s_transport_up_again() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        change(&mut world, body, 0, 1, true);
+        assert!(!frame(&mut world, none, false, 0.0), "boarding, on land");
+        world.entity_mut(vehicle).insert(on(SHIP));
+        for state in [2, SEATED] {
+            step(&mut world, body, (VEHICLE, 0), state);
+            assert!(!frame(&mut world, none, false, 0.5), "state {state}");
+        }
+        change(&mut world, body, 1, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.1), "the next change");
+    }
+
+    /// Far sight on a passenger makes its vehicle camera (`0x4f6f7b`), which answers by the root of
+    /// its vehicle: on land, none, where its own transport is the vehicle.
+    #[test]
+    fn far_sight_on_a_passenger_makes_its_camera() {
+        let none = MoveFlags::empty();
+        let (mut world, _, _) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        let other = world.spawn_empty().id();
+        change(&mut world, other, 0, SEATED, true);
+        assert!(!frame(&mut world, none, false, 0.0), "our body");
+        assert!(!frame_on(&mut world, Some(other), none, false, 0.1));
+    }
+
+    /// Our vehicle camera made while far sight is on another unit is neither the camera's own nor
+    /// steps with it, so it is dropped (`0x74cf0b`-`0x74cf16`), and made anew when far sight ends
+    /// (`0x5186db` -> `0x4f6f7b`), by the ship our vehicle has boarded since.
+    #[test]
+    fn a_camera_made_under_far_sight_is_made_anew_at_its_end() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        let other = world.spawn_empty().id();
+        assert!(!frame_on(&mut world, Some(other), none, false, 0.0));
+        change(&mut world, body, 0, SEATED, true);
+        assert!(!frame_on(&mut world, Some(other), none, false, 0.1));
+        world.entity_mut(vehicle).insert(on(SHIP));
+        assert!(frame(&mut world, none, false, 0.1), "back, on a ship");
+    }
+
+    /// A target set after none makes our vehicle camera (`0x4fa781`): one made while nothing was
+    /// followed was not the camera's own, so it was dropped. The ground our vehicle is on counts,
+    /// not the vehicle, which is our own transport.
+    #[test]
+    fn a_target_after_none_makes_our_camera() {
+        let none = MoveFlags::empty();
+        let (mut world, body, _) = seat_world(&[(12, 0, 0x1, 0.0)]);
+        world.entity_mut(body).remove::<Embodied>();
+        change(&mut world, body, 0, SEATED, true);
+        assert!(!frame(&mut world, none, false, 0.0), "nothing followed");
+        world.entity_mut(body).insert(Embodied);
+        assert!(!frame(&mut world, none, false, 0.1), "our body");
+    }
+
+    /// Our vehicle becoming a passenger itself hangs its camera on ours without a tell (`0x75a720`):
+    /// our next change has the anchor stored already and does not tell the lift its carrier is on,
+    /// not held. Once its exit's camera is over, no camera has it as its anchor any more
+    /// (`0x759a60`), and our change tells again.
+    #[test]
+    fn a_vehicle_boarding_another_becomes_our_camera_s_anchor() {
+        let none = MoveFlags::empty();
+        for left in [false, true] {
+            let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+            hold(&mut world, SHIP);
+            let carrier = carrier(&mut world);
+            world.entity_mut(carrier).insert(on(LIFT));
+            world.entity_mut(vehicle).insert(on(SHIP));
+            change(&mut world, body, 0, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.0), "on a ship");
+            serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+            assert!(frame(&mut world, none, false, 0.1), "the ship kept");
+            if left {
+                serve(&mut world, vehicle, (CARRIER, 0), 5, 0, true);
+                assert!(frame(&mut world, none, false, 0.1), "it leaves");
+                step(&mut world, vehicle, (CARRIER, 0), 0);
+                assert!(frame(&mut world, none, false, 2.5), "its end");
+                world.entity_mut(vehicle).insert(on(LIFT));
+            }
+            change(&mut world, body, 1, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.1), "our change");
+            world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+            assert_eq!(
+                frame(&mut world, none, false, 0.1),
+                left,
+                "the ship released, left {left}"
+            );
+        }
+    }
+
+    /// A change tells its vehicle camera's answer as it is (`0x75a8e1` -> `0x604b90` ->
+    /// `0x604a70`), where each frame takes only an object held (`0x6009a2`): the vehicle we sit in
+    /// moves onto a lift not held, our change of seat holds the lift, and the release of the ship
+    /// it was on then clears nothing (`0x744d20`).
+    #[test]
+    fn a_change_tells_an_answer_not_held() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        world.entity_mut(vehicle).insert(on(SHIP));
+        change(&mut world, body, 0, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.0), "on a ship");
+        world.entity_mut(vehicle).insert(on(LIFT));
+        assert!(frame(&mut world, none, false, 0.1), "the ship kept");
+        change(&mut world, body, 1, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.1), "the lift, told");
+        world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+        assert!(
+            frame(&mut world, none, false, 0.1),
+            "the ship's release clears nothing"
+        );
     }
 
     /// The camera keeps its view for a flyer and on any transport, a vehicle included, by the unit
@@ -531,6 +1901,9 @@ mod tests {
         world.init_resource::<GuidIndex>();
         world.spawn((Embodied, SelfPlayer));
         let other = world.spawn_empty().id();
+        for guid in [SHIP, LIFT, VEHICLE] {
+            hold(&mut world, guid);
+        }
         let none = MoveFlags::empty();
         let aboard = move_flags::ON_TRANSPORT;
         // Our own body: on the ground, flying, and on a deck.
@@ -690,8 +2063,8 @@ mod tests {
     }
 
     /// From a seat the vehicle camera says what counts (`0x75a930`), in every state of the
-    /// passenger, ours or one under far sight: with the vehicle on the ground, on a ship, in the seat of a vehicle on the ground
-    /// and in that of one on a ship.
+    /// passenger, ours or one under far sight: with the vehicle on the ground, on a ship, in the seat
+    /// of a vehicle on the ground and in that of one on a ship.
     #[test]
     fn a_seat_says_whose_transport_keeps_the_view() {
         use benilla_formats::{VehicleCatalog, VehicleRec, VehicleSeatRec};
@@ -733,6 +2106,7 @@ mod tests {
         let mut index = world.resource_mut::<GuidIndex>();
         index.0.insert(VEHICLE, vehicle);
         index.0.insert(CARRIER, carrier);
+        hold(&mut world, SHIP);
         let none = MoveFlags::empty();
         let aboard = move_flags::ON_TRANSPORT;
 
@@ -749,18 +2123,9 @@ mod tests {
         }
         for (state, seat, want) in cases {
             for unit in [body, other] {
-                let mut unit = world.entity_mut(unit);
-                unit.insert(Passenger {
-                    vehicle: VEHICLE,
-                    seat,
-                    state,
-                });
                 // The unit's own transport is the vehicle until the exit begins.
-                if state <= SEATED {
-                    unit.insert(on(VEHICLE));
-                } else {
-                    unit.remove::<TransportRider>();
-                }
+                world.entity_mut(unit).insert(on(VEHICLE));
+                change(&mut world, unit, seat, state, false);
             }
             let places = [
                 (None, None),
@@ -776,8 +2141,15 @@ mod tests {
                         None => unit.remove::<TransportRider>(),
                     };
                 }
-                // Whichever of them the camera follows, and wherever the exit leads.
+                // Whichever of them the camera follows, and wherever the exit leads. Looking
+                // through the vehicle itself, by what that is on: our camera answers by us, or by
+                // the vehicle we control, which is on what it is on (`0x604bf0`-`0x604c2e`).
                 for followed in [None, Some(body), Some(vehicle), Some(other)] {
+                    let want = if followed == Some(vehicle) {
+                        under.is_some()
+                    } else {
+                        want
+                    };
                     for flags in [none, aboard] {
                         assert_eq!(
                             keeps(&mut world, followed, flags),
@@ -790,22 +2162,13 @@ mod tests {
             }
         }
         // From a control seat, the vehicle's own seat says it in turn (`0x759a0a`).
-        world.entity_mut(body).insert(Passenger {
-            vehicle: VEHICLE,
-            seat: CONTROL,
-            state: SEATED,
-        });
-        world.entity_mut(vehicle).insert(on(CARRIER));
+        change(&mut world, body, CONTROL, SEATED, false);
         for (seat, on_ship, want) in [
             (ROOT[0], false, false),
             (ROOT[0], true, true),
             (PLAIN, false, true),
         ] {
-            world.entity_mut(vehicle).insert(Passenger {
-                vehicle: CARRIER,
-                seat,
-                state: SEATED,
-            });
+            serve(&mut world, vehicle, (CARRIER, seat), SEATED, 0, false);
             let mut under = world.entity_mut(carrier);
             if on_ship {
                 under.insert(on(SHIP));
@@ -815,9 +2178,283 @@ mod tests {
             assert_eq!(keeps(&mut world, None, none), want, "{seat}, {on_ship}");
         }
         // Once the exit is over, our own transport.
-        world.entity_mut(body).remove::<Passenger>();
+        world
+            .entity_mut(body)
+            .remove::<(Passenger, TransportRider)>();
         assert!(!keeps(&mut world, None, none));
         assert!(keeps(&mut world, None, aboard));
+    }
+
+    /// A catalog of one vehicle, id 5, with the seats `(id, flags, flagsB, camera exit time)` in
+    /// its slots, whose longest exit is 2 s, after a pre-delay for the ids from 20 on; and a world
+    /// with it, our body and `VEHICLE` held.
+    fn seat_world(seats: &[(u32, u32, u32, f32)]) -> (World, Entity, Entity) {
+        use benilla_formats::{VehicleCatalog, VehicleRec};
+        let mut catalog = VehicleCatalog::default();
+        let mut seat_ids = [0; 8];
+        for (slot, &(id, flags, flags_b, camera_exit)) in seats.iter().enumerate() {
+            let seat = VehicleSeatRec {
+                id,
+                flags,
+                flags_b,
+                exit_pre_delay: if id >= 20 { 0.4 } else { 0.0 },
+                exit_max_duration: 2.0,
+                camera_exiting_duration: camera_exit,
+                ..default()
+            };
+            catalog.seats.insert(id, seat);
+            seat_ids[slot] = id;
+        }
+        catalog.vehicles.insert(
+            5,
+            VehicleRec {
+                seat_ids,
+                ..default()
+            },
+        );
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.insert_resource(VehicleTables::of_catalog(catalog));
+        let body = world.spawn((Embodied, SelfPlayer)).id();
+        let vehicle = world
+            .spawn(Vehicle {
+                id: 5,
+                raw_facing: 0.0,
+            })
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(VEHICLE, vehicle);
+        (world, body, vehicle)
+    }
+
+    /// The server's change of `unit`'s seat: to `state` on `VEHICLE`'s `slot`, off to the ground for
+    /// an exit, with the server move's cue or without.
+    fn change(world: &mut World, unit: Entity, slot: u8, state: u8, cue: bool) {
+        serve(world, unit, (VEHICLE, slot), state, 0, cue);
+    }
+
+    /// The server's change of `unit`'s seat on any vehicle, whose exit leads `to` a transport or, for
+    /// 0, the ground. The new transport is stored after it (`0x6ec50c`).
+    fn serve(
+        world: &mut World,
+        unit: Entity,
+        (vehicle, slot): (u64, u8),
+        state: u8,
+        to: u64,
+        cue: bool,
+    ) {
+        let from = world.get::<TransportRider>(unit);
+        let from = from.map_or(0, |r| r.transport_guid);
+        let to = if matches!(state, 1..=SEATED) {
+            vehicle
+        } else {
+            to
+        };
+        let change = SeatChange {
+            turn: 0,
+            state,
+            vehicle,
+            // An exit onto a boat has no seat row (`0x74b266`).
+            row: (to == 0 || to == vehicle).then_some((5, slot)),
+            allowed: cue,
+            from,
+            to,
+        };
+        change.put(world, unit);
+        step(world, unit, (vehicle, slot), state);
+        let mut e = world.entity_mut(unit);
+        if to == 0 {
+            e.remove::<TransportRider>();
+        } else {
+            e.insert(on(to));
+        }
+    }
+
+    /// The passenger's own step to `state`, by its frame update.
+    fn step(world: &mut World, unit: Entity, (vehicle, seat): (u64, u8), state: u8) {
+        let mut e = world.entity_mut(unit);
+        if state == 0 {
+            e.remove::<Passenger>();
+        } else {
+            e.insert(Passenger {
+                vehicle,
+                seat,
+                state,
+            });
+        }
+    }
+
+    /// `CARRIER`, a vehicle held.
+    fn carrier(world: &mut World) -> Entity {
+        let carrier = hold(world, CARRIER);
+        world.entity_mut(carrier).insert(Vehicle {
+            id: 5,
+            raw_facing: 0.0,
+        });
+        carrier
+    }
+
+    /// Once the exit is over, the camera holds the last answer of the seat's camera, until it is
+    /// told again: here by the body put somewhere else (`0x741625`), or by its own change of
+    /// transport (`0x6ec78c`). The seat is one whose vehicle's ship counts (`flagsB & 0x1`).
+    #[test]
+    fn after_an_exit_the_camera_holds_its_last_answer_until_it_is_told() {
+        let none = MoveFlags::empty();
+        for teleport in [true, false] {
+            let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0)]);
+            hold(&mut world, SHIP);
+            world.entity_mut(vehicle).insert(on(SHIP));
+            change(&mut world, body, 0, SEATED, true);
+            assert!(
+                frame(&mut world, none, false, 0.0),
+                "seated, the vehicle on a ship"
+            );
+            // The exit's motion, under the server's cue: the seat's camera runs for its longest
+            // exit, 2 s, longer than the motion.
+            change(&mut world, body, 0, 5, true);
+            assert!(frame(&mut world, none, false, 0.1), "leaving");
+            assert!(frame(&mut world, none, false, 0.9), "leaving");
+            // On the ground, its frame update ends the motion; the seat's camera runs on to its end.
+            step(&mut world, body, (VEHICLE, 0), 0);
+            for _ in 0..3 {
+                assert!(frame(&mut world, none, false, 0.5), "the last answer, held");
+            }
+            if teleport {
+                assert!(!frame(&mut world, none, true, 0.1), "put somewhere else");
+            } else {
+                // The ship gone, the deck alone keeps it.
+                world.resource_mut::<GuidIndex>().0.remove(&SHIP);
+                assert!(
+                    frame(&mut world, move_flags::ON_TRANSPORT, false, 0.1),
+                    "a deck"
+                );
+                assert!(!frame(&mut world, none, false, 0.1), "off the deck");
+            }
+            assert!(!frame(&mut world, none, false, 0.1));
+        }
+    }
+
+    /// A seat's own camera time for the exit (`flagsB & 0x80`) is the seat camera's life: one that
+    /// ends before the motion leaves the camera nothing to hold when the passenger is out, where
+    /// one that outlasts it does, like the seat's longest exit.
+    #[test]
+    fn a_seat_s_own_camera_exit_time_decides_what_the_camera_holds() {
+        let none = MoveFlags::empty();
+        let seats = [(12, 0, 0x1, 0.0), (13, 0, 0x81, 0.3), (14, 0, 0x81, 1.5)];
+        for (slot, want) in [(0, true), (1, false), (2, true)] {
+            let (mut world, body, vehicle) = seat_world(&seats);
+            hold(&mut world, SHIP);
+            world.entity_mut(vehicle).insert(on(SHIP));
+            change(&mut world, body, slot, SEATED, true);
+            assert!(frame(&mut world, none, false, 0.0));
+            change(&mut world, body, slot, 5, true);
+            assert!(frame(&mut world, none, false, 0.5), "slot {slot}, leaving");
+            assert!(frame(&mut world, none, false, 0.5), "slot {slot}, leaving");
+            step(&mut world, body, (VEHICLE, slot), 0);
+            assert_eq!(
+                frame(&mut world, none, false, 0.1),
+                want,
+                "slot {slot}, out"
+            );
+            assert_eq!(
+                frame(&mut world, none, false, 1.0),
+                want,
+                "slot {slot}, later"
+            );
+        }
+    }
+
+    /// Where the root of the vehicles counts, its transport is taken at the passenger's change and
+    /// kept (`0x75a930` -> `[vcam+0xc0]`): the carrier boarding a ship later changes nothing until
+    /// the next change.
+    #[test]
+    fn the_root_s_transport_is_taken_at_the_change() {
+        let none = MoveFlags::empty();
+        let (mut world, body, vehicle) = seat_world(&[(12, 0, 0x1, 0.0), (13, 0, 0x1, 0.0)]);
+        hold(&mut world, SHIP);
+        let carrier = carrier(&mut world);
+        serve(&mut world, vehicle, (CARRIER, 0), SEATED, 0, true);
+        change(&mut world, body, 0, SEATED, true);
+        assert!(
+            !frame(&mut world, none, false, 0.0),
+            "the carrier on the ground"
+        );
+        world.entity_mut(carrier).insert(on(SHIP));
+        assert!(!frame(&mut world, none, false, 0.1), "taken at the change");
+        change(&mut world, body, 1, SEATED, true);
+        assert!(frame(&mut world, none, false, 0.1), "the next change");
+    }
+
+    /// The life of a seat's camera after its passenger's change (`0x75aac0`).
+    #[test]
+    fn a_seat_camera_lives_by_its_change() {
+        let row = |flags_b, pre_delay, longest, camera: (f32, f32)| VehicleSeatRec {
+            flags_b,
+            exit_pre_delay: pre_delay,
+            exit_max_duration: longest,
+            camera_exiting_delay: camera.0,
+            camera_exiting_duration: camera.1,
+            ..default()
+        };
+        let plain = row(0, 0.0, 2.0, (0.0, 0.0));
+        let own = row(0x80, 0.0, 2.0, (0.0, 0.3));
+        for (seat, state, allowed, want) in [
+            (Some(&plain), 1, false, CamLife::Lives),
+            (Some(&plain), SEATED, true, CamLife::Lives),
+            // The motion under the server's cue, for the longest exit held to 0.5 to 3 s.
+            (Some(&plain), 5, true, CamLife::Ends(2.0)),
+            (
+                Some(&row(0, 0.0, 9.0, (0.0, 0.0))),
+                5,
+                true,
+                CamLife::Ends(3.0),
+            ),
+            (
+                Some(&row(0, 0.0, 0.1, (0.0, 0.0))),
+                5,
+                true,
+                CamLife::Ends(0.5),
+            ),
+            (None, 5, true, CamLife::Ends(0.5)),
+            // Without it, over at once; a pre-delay keeps it.
+            (Some(&plain), 5, false, CamLife::Ends(0.0)),
+            (
+                Some(&row(0, 0.4, 2.0, (0.0, 0.0))),
+                4,
+                false,
+                CamLife::Lives,
+            ),
+            (Some(&row(0, 0.4, 2.0, (0.0, 0.0))), 4, true, CamLife::Lives),
+            // To the ground it ends with the change, but for a seat's own camera time.
+            (Some(&plain), 0, true, CamLife::Gone),
+            (Some(&plain), 0, false, CamLife::Gone),
+            (Some(&own), 5, true, CamLife::Ends(0.3)),
+            (Some(&own), 0, true, CamLife::Ends(0.3)),
+            (Some(&own), 0, false, CamLife::Gone),
+            (
+                Some(&row(0x80, 0.0, 2.0, (0.0, 0.0))),
+                0,
+                true,
+                CamLife::Gone,
+            ),
+            (
+                Some(&row(0x80, 0.0, 2.0, (0.2, 0.3))),
+                5,
+                true,
+                CamLife::Lives,
+            ),
+            (
+                Some(&row(0x80, 0.4, 2.0, (0.0, 0.3))),
+                4,
+                true,
+                CamLife::Ends(0.3),
+            ),
+        ] {
+            assert_eq!(
+                cam_life(seat, state, allowed),
+                want,
+                "{seat:?} {state} {allowed}"
+            );
+        }
     }
 
     /// The vehicle we drive from its control seat is the mover, whose deck is the mover's own.
@@ -849,15 +2486,8 @@ mod tests {
             ))
             .id();
         world.resource_mut::<GuidIndex>().0.insert(VEHICLE, vehicle);
-        world.spawn((
-            SelfPlayer,
-            on(VEHICLE),
-            Passenger {
-                vehicle: VEHICLE,
-                seat: 0,
-                state: SEATED,
-            },
-        ));
+        let me = world.spawn(SelfPlayer).id();
+        change(&mut world, me, 0, SEATED, false);
         assert!(!keeps(&mut world, None, MoveFlags::empty()));
         assert!(keeps(&mut world, None, move_flags::ON_TRANSPORT));
     }

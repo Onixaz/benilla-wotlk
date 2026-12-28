@@ -2004,7 +2004,8 @@ fn far_sight_votes(sent: &[ClientCommand]) -> Vec<bool> {
 /// `PLAYER_FARSIGHT` watch's gate (`0x6e503b` -> `0x6e2b00`), `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE`
 /// (`0x6e38e3`), the world update on a camera subject gone (`0x4fa76c`) and the aura cancel's
 /// toggle with 0 (`0x803274`): the bit cleared and `CMSG_FAR_SIGHT` 0 sent (`0x6e2a65`,
-/// `0x6e2a92`), then the stop (`0x6e2aab`).
+/// `0x6e2a92`), then the stop (`0x6e2aab`). The first two take the camera's vehicle camera anew
+/// (`0x6e2b1e`).
 #[test]
 fn every_far_sight_release_stops_the_cursor_and_clears_the_bit() {
     let spell = crate::spell::CastCommit::Spell;
@@ -2023,20 +2024,24 @@ fn every_far_sight_release_stops_the_cursor_and_clears_the_bit() {
     let cancel = |rig: &mut Rig| {
         assert!(crate::far_sight::switch_view(rig.app.world_mut(), false));
     };
-    for (what, act) in [
-        ("the watch", &watch as &dyn Fn(&mut Rig)),
-        ("the packet", &packet),
-        ("the world update", &gone),
-        ("the aura cancel", &cancel),
+    for (what, act, ends) in [
+        ("the watch", &watch as &dyn Fn(&mut Rig), 1),
+        ("the packet", &packet, 1),
+        ("the world update", &gone, 0),
+        ("the aura cancel", &cancel, 0),
     ] {
         let mut bit = None;
+        let mut releases = None;
         let Some((order, up, sent)) = cursor_run(
             NOVA,
             spell,
             |w| far_sight_on(w, NEW, true),
             |rig| {
                 act(rig);
-                bit = Some(far_sight_bit(rig.app.world()));
+                let world = rig.app.world();
+                bit = Some(far_sight_bit(world));
+                let count = world.get_resource::<crate::far_sight::Releases>();
+                releases = Some(count.map_or(0, |r| r.0));
             },
         ) else {
             eprintln!("skipped: this build carries no system names");
@@ -2045,6 +2050,7 @@ fn every_far_sight_release_stops_the_cursor_and_clears_the_bit() {
         assert_eq!(order, STOPPED, "{what}");
         assert!(!up, "{what}: the cursor is down");
         assert_eq!(bit, Some(false), "{what}: the bit is cleared");
+        assert_eq!(releases, Some(ends), "{what}: the camera told anew");
         assert_eq!(far_sight_votes(&sent), [false], "{what}: the vote of 0");
     }
 }
