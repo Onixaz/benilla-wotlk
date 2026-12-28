@@ -1367,7 +1367,20 @@ mod cc_refusal_tests {
     fn cast_aura_refusal_asks_the_262_waiver_on_each_caster_leg() {
         use benilla_protocol::field::{FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
         use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
-        let spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                6788u32,
+                SpellDisplay {
+                    difficulty_id: 3,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        spells.difficulties =
+            benilla_formats::SpellDifficultyCatalog::from_rows([(3, [6788, 6790, 0, 0])]);
         let base = || SpellDisplay {
             spell_family: 7,
             spell_family_flags: 1 << 5,
@@ -1463,6 +1476,23 @@ mod cc_refusal_tests {
         assert_eq!(
             cast_aura_refusal(&exclude_spell, &spells, &fields(&[]), Some(&held), yes),
             None
+        );
+        // Each read takes the map's difficulty variant (`0x802850`).
+        spells
+            .instance_difficulty
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        let variant = crate::unit_auras::UnitAuras::of(1, &[(0, 6790, 1)]);
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), Some(&variant), no),
+            None
+        );
+        assert_eq!(
+            cast_aura_refusal(&exclude_spell, &spells, &fields(&[]), Some(&variant), no),
+            Some(shared(0x16))
+        );
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), Some(&held), no),
+            Some(shared(0x16))
         );
     }
 

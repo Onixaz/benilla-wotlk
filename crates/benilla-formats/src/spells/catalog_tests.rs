@@ -702,7 +702,8 @@ fn real_spell_catalog_reads_excluded_caster_aura_state() {
     for r in set.records() {
         let id = u32_at(r, 0).unwrap_or(0);
         let Some(d) = cat.get(id) else { continue };
-        let col = u32_at(r, COL_EXCLUDE_CASTER_AURA_STATE).unwrap_or(0);
+        // The record's column 22 word (record `+0x58`), independent of the production constant.
+        let col = u32_at(r, 22).unwrap_or(0);
         assert_eq!(d.exclude_caster_aura_state, col, "spell {id}");
         rows += 1;
         nonzero += usize::from(col != 0);
