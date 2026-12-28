@@ -183,7 +183,7 @@ const ATTR_EX5_START_PERIODIC_AT_APPLY: u32 = 0x200;
 const ATTR_EX3_IGNORE_HASTE: u32 = 0x2000_0000;
 /// `AttributesExB` `0x1000000`: a referenced spell scales by the player's level.
 const ATTR_EX2_PLAYER_LEVEL: u32 = 0x100_0000;
-/// The duration read's aura type `0x13c` (`0x800b4c`): opts a periodic spell into duration haste.
+/// The duration read's aura type `0x13c` (`0x800b4a`): opts a periodic spell into duration haste.
 const DURATION_HASTE_AURA: u32 = 316;
 
 /// A tick or duration scaled by cast speed, rounded to nearest: the spell is periodic, opts in

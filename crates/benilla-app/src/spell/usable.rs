@@ -791,7 +791,7 @@ pub(crate) fn spell_usable(
     if !equipped_item_fits(d, ctx.store, objects, items, commands) {
         return (false, false);
     }
-    // Leg 5 (`0x80b7eb`-`0x80b85b`): a finishing move (`AttributesEx & 0x500000`, one any-of
+    // Leg 5 (`0x80b7eb`-`0x80b857`): a finishing move (`AttributesEx & 0x500000`, one any-of
     // test) fails while the caster holds no combo points on the current target; the active player
     // passes on aura 262 (`0x80b818`), the pet does not (`0x80b857`).
     if d.needs_combo_points() && ctx.combo_points == 0 {
