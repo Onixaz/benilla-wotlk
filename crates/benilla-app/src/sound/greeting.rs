@@ -30,12 +30,13 @@ use bevy::prelude::*;
 use benilla_formats::{NpcGreetingCatalog, Reaction};
 use benilla_protocol::EntityKind;
 
-use crate::net::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
+use crate::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use crate::target::{reaction_from_player, ring_reaction, ReactionInputs};
 use crate::ui_session::InteractCue;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
 use benilla_protocol::ObjectFields;
+use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 
@@ -103,10 +104,22 @@ fn load_npc_greetings(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
     }
 }
 
+/// The units a greeting reads; one whose object is gone, its model fading, has none (`0x4d4db0`).
+type GreetedUnits<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static NetEntity,
+        &'static Transform,
+        Option<&'static ObjectStore>,
+    ),
+    Without<DespawnFade>,
+>;
+
 /// A live non-player unit (type-mask bit 3 set, bit 4 clear) whose display has an NPCSoundID row.
 fn resolve(
     npc: Entity,
-    units: &Query<(&NetEntity, &Transform, Option<&ObjectStore>)>,
+    units: &GreetedUnits,
     greetings: &NpcGreetings,
 ) -> Option<(benilla_formats::NpcGreeting, Vec3)> {
     let (net, transform, store) = units.get(npc).ok()?;
@@ -176,7 +189,7 @@ fn select_silenced(
 fn play_select_greetings(
     mut reqs: MessageReader<NpcGreetingRequest>,
     mut seq: Local<GreetSeq>,
-    units: Query<(&NetEntity, &Transform, Option<&ObjectStore>)>,
+    units: GreetedUnits,
     greetings: Option<Res<NpcGreetings>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -259,7 +272,7 @@ fn npc_sound_silenced(player: Option<&ObjectFields>, npc: Option<&ObjectFields>)
 fn play_window_greetings(
     mut cues: MessageReader<InteractCue>,
     index: Res<GuidIndex>,
-    units: Query<(&NetEntity, &Transform, Option<&ObjectStore>)>,
+    units: GreetedUnits,
     greetings: Option<Res<NpcGreetings>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -299,17 +312,19 @@ fn play_window_greetings(
     }
 }
 
-/// A freed unit fades out its body loop (`0x734bc9`), cuts its greeting (`0x734bbf`) and whatever
-/// else it holds; a DynamicObject's loop fades out (`0x704940`), whether the object is destroyed or
-/// out of range.
+/// A disabled object's area loop fades (`0x704980`); a freed unit's body loop and greeting end (`0x734bbf`) and its other handles go.
 pub(super) fn stop_on_despawn(
-    mut removed: RemovedComponents<NetEntity>,
+    mut disabled: RemovedComponents<Guid>,
+    mut freed: RemovedComponents<NetEntity>,
     mut out: NonSendMut<SoundOutput>,
 ) {
-    for entity in removed.read() {
-        kit::release_body_loop(&mut out, entity);
+    for entity in disabled.read() {
         kit::release_area_loops(&mut out, entity);
-        kit::stop_source(&mut out, entity);
+    }
+    for entity in freed.read() {
+        kit::release_body_loop(&mut out, entity);
+        kit::stop_greeting(&mut out, entity);
+        kit::release_source(&mut out, entity);
     }
 }
 
@@ -398,35 +413,104 @@ mod tests {
         assert!(npc_sound_silenced(Some(&alive), Some(&feigning)));
     }
 
-    /// The end of a DynamicObject leaves its loop to fade out; any other sound of a gone entity stops.
+    /// The packet that ends a unit fades its greeting over 2 s (`0x735630`); freed, its bark, voice and object sound ring out and a loop fades (`0x734ed1`).
     #[test]
-    fn a_gone_areas_loop_outlives_it() {
-        use crate::creature_anim::LoopHold;
-        use bevy::ecs::system::RunSystemOnce;
-        let mut world = World::new();
-        super::super::glue::test_rig(&mut world);
-        let net = NetEntity {
-            kind: benilla_protocol::EntityKind::DynamicObject,
-            display_id: None,
-            scale: 1.0,
-        };
-        let object = world.spawn(net).id();
-        let mut device = super::super::mixer::tests::mock_manager();
-        for (kit, hold) in [(7, LoopHold::Area), (8, LoopHold::State)] {
-            let fade = kit::ChannelFade::from_silence(2.0, 3.0);
-            let mut c = kit::silent_loop(&mut device, kit, object, 0, fade);
-            c.spell_loop = Some(kit::SpellLoop {
-                spell_id: 10,
-                kit_id: 5,
-                hold,
-            });
-            let mut out = world.non_send_resource_mut::<SoundOutput>();
-            out.channels.push(c);
+    fn a_gone_units_sounds_end_their_own_way() {
+        use super::super::test_rig::{kit as row, Rig};
+        use benilla_protocol::SessionEvent;
+        use kit::Latch;
+        for packet in [
+            SessionEvent::ObjectDestroyed(9),
+            SessionEvent::ObjectsRemoved(vec![9]),
+        ] {
+            let mut rig = Rig::in_client([1, 2, 3, 4, 5].map(|id| row(id, 50.0)), []);
+            let unit = rig.object(9, EntityKind::Unit, None);
+            for (id, latch, force_loop) in [
+                (1, Latch::Voice(4), false),
+                (2, Latch::EmoteVoice, false),
+                (3, Latch::Greeting, false),
+                (4, Latch::None, true),
+                (5, Latch::ObjectSound, false),
+            ] {
+                let extras = PlayExtras {
+                    source: Some(unit),
+                    latch,
+                    force_loop,
+                    ..default()
+                };
+                assert!(rig.play(id, Some(Vec3::X), extras));
+            }
+            rig.end_object(unit, packet);
+            let frame = |rig: &mut Rig| -> Vec<_> {
+                super::super::creature::end_voices_for_tests(&mut rig.world);
+                rig.world.run_system_cached(stop_on_despawn).unwrap();
+                rig.frame(0.25);
+                let channels = rig.out().channels.iter();
+                channels
+                    .map(|c| (c.kit, c.source(), c.fade.map(|f| f.level())))
+                    .collect()
+            };
+            let (own, greeting) = (Some(unit), |level| (3, None, Some(level)));
+            assert_eq!(
+                frame(&mut rig),
+                [
+                    (1, own, None),
+                    (2, own, None),
+                    greeting(0.875),
+                    (4, own, None),
+                    (5, own, None)
+                ]
+            );
+            rig.world.despawn(unit);
+            let loops = |level| (4, None, Some(level));
+            assert_eq!(
+                frame(&mut rig),
+                [
+                    (1, None, None),
+                    (2, None, None),
+                    greeting(0.75),
+                    loops(0.5),
+                    (5, None, None)
+                ]
+            );
         }
-        world.despawn(object);
-        world.run_system_once(stop_on_despawn).unwrap();
-        let out = world.non_send_resource::<SoundOutput>();
-        let left: Vec<_> = out.channels.iter().map(|c| (c.kit, c.source())).collect();
-        assert_eq!(left, [(7, None)]);
+    }
+
+    /// The packet that ends a DynamicObject leaves its loop to its own 3 s fade (`0x704980`), and stops an effect's.
+    #[test]
+    fn a_gone_areas_loop_fades_from_the_packet() {
+        use super::super::test_rig::{kit as row, Rig};
+        use crate::creature_anim::LoopHold;
+        use benilla_protocol::SessionEvent;
+        for packet in [
+            SessionEvent::ObjectDestroyed(9),
+            SessionEvent::ObjectsRemoved(vec![9]),
+        ] {
+            let mut rig = Rig::in_client([7, 8].map(|id| row(id, 50.0)), []);
+            let object = rig.object(9, EntityKind::DynamicObject, None);
+            for (id, hold) in [(7, LoopHold::Area), (8, LoopHold::State)] {
+                let extras = PlayExtras {
+                    source: Some(object),
+                    force_loop: true,
+                    spell_loop: Some(kit::SpellLoop {
+                        spell_id: 10,
+                        kit_id: 5,
+                        hold,
+                        model: None,
+                    }),
+                    ..default()
+                };
+                assert!(rig.play(id, Some(Vec3::X), extras));
+            }
+            rig.end_object(object, packet);
+            super::super::spell::route_for_tests(&mut rig.world);
+            rig.world.run_system_cached(stop_on_despawn).unwrap();
+            rig.frame(1.5);
+            let left = rig.out().channels.iter();
+            let left: Vec<_> = left
+                .map(|c| (c.kit, c.source(), c.fade.map(|f| f.level())))
+                .collect();
+            assert_eq!(left, [(7, None, Some(0.5))]);
+        }
     }
 }

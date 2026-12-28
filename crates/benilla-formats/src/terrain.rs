@@ -9,6 +9,7 @@ use std::io::Cursor;
 
 use crate::Chain;
 use anyhow::{Context, Result};
+pub use benilla_adt::SoundEmitter;
 use benilla_adt::{parse_adt, CombinedAlphaMap, ParsedAdt};
 use benilla_wdt::{version::WowVersion, WdtFile, WdtReader};
 
@@ -537,6 +538,8 @@ pub struct TileMesh {
     /// MFBO: nine ceiling heights, then nine floor heights, which the movement query's flight
     /// bounds read (`tile+0xb0`); `None` without the chunk.
     pub flight_bounds: Option<[[i16; 9]; 2]>,
+    /// The chunks' MCSE sounds, chunk by chunk (`0x7c6060`).
+    pub sound_emitters: Vec<SoundEmitter>,
 }
 
 impl TileMesh {
@@ -888,10 +891,13 @@ pub fn adt_to_tile_mesh(
 
     let wmos = static_wmos(&root.wmos, &root.wmo_placements);
 
+    let sound_emitters = root.mcnk_chunks.iter().flat_map(|c| &c.emitters);
+
     Ok(TileMesh {
         chunks,
         doodads,
         wmos,
+        sound_emitters: sound_emitters.copied().collect(),
         flight_bounds: root.flight_bounds,
     })
 }
@@ -2021,5 +2027,23 @@ mod tests {
         }
         tile[7 * 16 + 2].mcsh.as_mut().unwrap()[1] = 1 << 5;
         assert_eq!(mcsh_shadowed_at(&tile, wow), Some(true));
+    }
+
+    /// A Northrend tile's placed sounds stand on the tile and name kits (`0x7c6103`-`0x7c6113`).
+    #[test]
+    fn a_tiles_placed_sounds_stand_on_the_tile() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let kits = crate::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+        for (col, row) in [(27, 22), (28, 22)] {
+            let tile = load_tile_mesh(&mut chain, "Northrend", col, row).expect("the tile");
+            assert!(!tile.sound_emitters.is_empty(), "{col} {row}");
+            for e in &tile.sound_emitters {
+                assert!(kits.get(e.kit).is_some(), "kit {}", e.kit);
+                assert_eq!(terrain_tile_of(e.position), (col, row));
+                let length = e.direction.iter().map(|d| d * d).sum::<f32>();
+                assert!((length - 1.0).abs() < 0.01 || length == 0.0, "{length}");
+            }
+        }
     }
 }

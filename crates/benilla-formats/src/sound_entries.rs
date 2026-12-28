@@ -3,7 +3,7 @@
 //! behind Lua's `PlaySound`, hashes the name into this table.
 //!
 //! 30 fields and 120-byte records in 12340: 5875's 29, then `SoundEntriesAdvancedID`, set on
-//! 1,617 of the 12,941 rows and not read.
+//! 1,617 of the 12,941 rows ([`SoundKit::advanced_id`]).
 
 use std::collections::HashMap;
 
@@ -67,6 +67,11 @@ impl SoundKitCatalog {
         self.kits.get(&id)
     }
 
+    /// Every kit, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = &SoundKit> {
+        self.kits.values()
+    }
+
     /// The highest row id; `0x4c9330` takes max id + 1 as the intro cooldown array's length.
     pub fn max_id(&self) -> u32 {
         self.max_id
@@ -90,6 +95,11 @@ impl SoundKitCatalog {
     /// An empty catalog for consumers' unit tests.
     pub fn empty_for_tests() -> Self {
         Self::from_kits(Vec::new())
+    }
+
+    /// A catalog of `rows`, for consumers' unit tests.
+    pub fn from_rows(rows: impl IntoIterator<Item = SoundKit>) -> Self {
+        Self::from_kits(rows.into_iter().collect())
     }
 
     /// A catalog of file-less kits, `(id, name)` in row order, for consumers' unit tests.

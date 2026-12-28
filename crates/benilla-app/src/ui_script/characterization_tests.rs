@@ -16886,6 +16886,28 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
         ]
     );
     assert_eq!(cries(&mut rig), 1, "under the flag");
+    // Dead in the seat, it logs and cries as it leaves it (`0x748cf2` -> `0x7561ed`, `0x756220`).
+    let died = SessionEvent::ObjectValues {
+        guid: OTHER,
+        fields: ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_FLAGS_2, 0),
+            (FIELD_UNIT_HEALTH, 0),
+        ]),
+    };
+    let seen = rig.packets(vec![died], 1);
+    assert!(log_pin(&seen, &[], &[]).is_empty(), "{seen:?}");
+    assert_eq!(cries(&mut rig), 0, "held back by the seat");
+    let mut body = rig.app.world_mut().entity_mut(other);
+    body.remove::<crate::transport::TransportRider>();
+    let seen = rig.packets(vec![control(false)], 2);
+    assert_eq!(
+        log_pin(&seen, &["PLAYER_CONTROL_LOST"], &[]),
+        vec![
+            "PLAYER_CONTROL_LOST",
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
+        ]
+    );
+    assert_eq!(cries(&mut rig), 1, "off the seat");
 }
 
 // ── The party and the raid (#1284) ────────────────────────────────────────────────────────────

@@ -57,6 +57,9 @@ pub(crate) fn glide() -> Tween {
 /// [`glide`]'s ramp, just under one 60 fps frame.
 const GLIDE_MS: u64 = 15;
 
+/// The length of [`declick`].
+pub(crate) const DECLICK_MS: u64 = GLIDE_MS;
+
 /// The de-click fade for a force-stop; it survives dropping the handle.
 pub(crate) fn declick() -> Tween {
     glide()
@@ -113,13 +116,37 @@ pub(crate) struct Mixer {
 impl Mixer {
     /// Open `device` (`None` is the system default); without one the caller runs silent.
     pub(crate) fn new(probe_dir: Option<&Path>, device: Option<String>) -> Result<Self> {
-        // The tap's WAV header and the limiter's delay line are sized at build time.
-        let sample_rate = output::probe_sample_rate();
-        let backend_settings = OutputSettings {
+        let settings = OutputSettings {
             mix_ahead_ms: mix_ahead_ms(),
             device_buffer_frames: io_buffer_frames(),
             device,
         };
+        // The tap's WAV header and the limiter's delay line are sized at build time.
+        Self::open(probe_dir, settings, output::probe_sample_rate())
+    }
+
+    /// A mixer on no device, which a test renders by hand ([`Self::render`]).
+    #[cfg(test)]
+    pub(super) fn without_device() -> Self {
+        let device = Some(output::NO_DEVICE.to_owned());
+        let settings = OutputSettings {
+            device,
+            ..Default::default()
+        };
+        Self::open(None, settings, None).expect("no device to fail")
+    }
+
+    /// Mix `secs` of sound into nowhere.
+    #[cfg(test)]
+    pub(super) fn render(&mut self, secs: f32) {
+        self.manager.backend_mut().render(secs);
+    }
+
+    fn open(
+        probe_dir: Option<&Path>,
+        backend_settings: OutputSettings,
+        sample_rate: Option<u32>,
+    ) -> Result<Self> {
         let level = Arc::new(MixLevel::default());
         let limiter_on = Arc::new(AtomicBool::new(true));
         let MainChain {
@@ -519,6 +546,14 @@ pub(crate) fn set_track_position(track: &mut SpatialTrackHandle, pos: Vec3) {
         snap(),
     );
 }
+
+/// How far a 3D voice pans: 0 is 2D, 1 the backend's own strength.
+pub(crate) fn set_track_pan(track: &mut SpatialTrackHandle, pan: f32) {
+    track.set_spatialization_strength(SPATIAL_STRENGTH * pan, glide());
+}
+
+/// The backend's own spatialization strength.
+const SPATIAL_STRENGTH: f32 = 0.75;
 
 /// EAX listener properties to Freeverb `(feedback, damping, wet level)`, as
 /// [`Mixer::set_reverb`] documents.

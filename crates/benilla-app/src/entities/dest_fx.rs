@@ -58,6 +58,10 @@ pub(crate) struct GroundFx {
     owner: Option<(Entity, u32)>,
     /// The kit that plays it, which a kit clear on its unit matches (`0x744ca0`); 0 for none.
     kit_id: u32,
+    /// The fade stamp a targeting kit's flight clears it by, 0 for any other's (`0x744cc8`).
+    fade: u32,
+    /// A looping kit's, which its spell's clear reaches (`0x743b7a`).
+    held: bool,
     /// One pass and then the model's `Decay`, if it has one (`0x744870`): a burst, not a shard.
     decays: bool,
     /// Its flat quads project as ground decals, as a dest-anchored spell effect's do.
@@ -77,14 +81,42 @@ impl GroundFx {
     }
 
     /// Whether `clear` ends it: its kit's on its unit, of its spell if that names one, and of its
-    /// fade stamp, which is 0 at a point a burst plays (`0x744ca0`-`0x744cd0`).
+    /// fade stamp (`0x744ca0`-`0x744cd0`).
     pub(super) fn ended_by(&self, clear: &KitEffectClear) -> bool {
         self.kit_id != 0
             && self.kit_id == clear.kit_id
-            && clear.fade.is_none_or(|fade| fade == 0)
+            && clear.fade.is_none_or(|fade| fade == self.fade)
             && self.owner.is_some_and(|(unit, spell_id)| {
                 unit == clear.entity && clear.spell_id.is_none_or(|id| id == spell_id)
             })
+    }
+
+    /// Whether the clear of `spell_id` on `unit` reaches it: a targeting kit's, not a burst.
+    pub(super) fn held_by(&self, unit: Entity, spell_id: u32) -> bool {
+        self.held && self.owner == Some((unit, spell_id))
+    }
+
+    /// Its spell's clear: it plays its `Decay` out (`0x743298`); `false` when its model is not loaded and it goes (`0x743261`).
+    pub(super) fn clear(&mut self, now: f32) -> bool {
+        self.looping = false;
+        self.decays = true;
+        self.expires = Some(now);
+        self.spawned
+    }
+
+    /// A targeting kit's model playing its `Decay` out.
+    #[cfg(test)]
+    pub(crate) fn decaying_for_tests() -> Self {
+        Self {
+            looping: false,
+            spawned: true,
+            ..Self::new("Spells\\Base.m2".into(), true)
+        }
+    }
+
+    /// Whether its spell's clear left it playing its `Decay` out.
+    pub(crate) fn decaying(&self) -> bool {
+        self.held && !self.looping && !self.decays
     }
 
     fn new(path: String, looping: bool) -> Self {
@@ -97,6 +129,8 @@ impl GroundFx {
             expires: None,
             owner: None,
             kit_id: 0,
+            fade: 0,
+            held: looping,
             decays: false,
             ground_anchor: true,
         }
@@ -163,6 +197,16 @@ pub(crate) struct GroundBurst {
     pub(crate) looping: bool,
     /// The transport the point is on, which the model rides while its unit lasts.
     pub(crate) ride: Option<crate::transport::DeckRide>,
+    /// Its kit's sound, on the one model of the kit that carries it.
+    pub(crate) voice: Option<u32>,
+}
+
+/// The model that carries its kit's sound, which ends with it (`0x6f8843`).
+#[derive(Component, Clone, Copy)]
+pub(crate) struct BurstVoice {
+    pub(crate) kit_sound: u32,
+    /// The point the kit played at.
+    pub(crate) at: Vec3,
 }
 
 /// One cast flying at a point or a unit, until it would land (`0x804b20`).
@@ -231,6 +275,15 @@ pub(super) fn record_spells_in_transit(
     }
 }
 
+/// Whose a model held at a point is, on its unit's effect list as any other (`0x702941`).
+pub(super) struct PointHold {
+    pub(super) owner: (Entity, u32),
+    pub(super) kit_id: u32,
+    pub(super) fade: u32,
+    /// Its kit's sound, on the one model that carries it.
+    pub(super) voice: Option<u32>,
+}
+
 /// A model held at a point until its owner despawns it, a kit a flight rides on the ground.
 pub(super) fn spawn_held_point_fx(
     commands: &mut Commands,
@@ -239,6 +292,7 @@ pub(super) fn spawn_held_point_fx(
     ride: Option<crate::transport::DeckRide>,
     attach: Option<benilla_formats::ModelAttach>,
     scale: f32,
+    hold: PointHold,
 ) -> Entity {
     let (shift, turn) = attach.as_ref().map_or(
         (Vec3::ZERO, Quat::IDENTITY),
@@ -247,14 +301,18 @@ pub(super) fn spawn_held_point_fx(
     let at = Transform::from_translation(pos + shift)
         .with_rotation(turn)
         .with_scale(Vec3::splat(scale));
-    let mut e = commands.spawn((
-        GroundFx::new(path.to_string(), true),
-        at,
-        GlobalTransform::from(at),
-        Visibility::default(),
-    ));
+    let held = GroundFx {
+        owner: Some(hold.owner),
+        kit_id: hold.kit_id,
+        fade: hold.fade,
+        ..GroundFx::new(path.to_string(), true)
+    };
+    let mut e = commands.spawn((held, at, GlobalTransform::from(at), Visibility::default()));
     if let Some(ride) = ride {
         e.insert(crate::transport::DeckEffect { ride, shift });
+    }
+    if let Some(kit_sound) = hold.voice {
+        e.insert(BurstVoice { kit_sound, at: pos });
     }
     e.id()
 }
@@ -456,6 +514,12 @@ pub(super) fn spawn_ground_bursts(
         let mut e = commands.spawn((ground, at, GlobalTransform::from(at), Visibility::default()));
         if let Some(ride) = burst.ride {
             e.insert(crate::transport::DeckEffect { ride, shift });
+        }
+        if let Some(kit_sound) = burst.voice {
+            e.insert(BurstVoice {
+                kit_sound,
+                at: burst.pos,
+            });
         }
     }
 }
@@ -873,6 +937,7 @@ mod tests {
             kit_id: 0,
             looping,
             ride: None,
+            voice: None,
         };
         let held = Some((caster, 0));
         for (owner, looping) in [(held, true), (held, false), (None, false)] {
@@ -931,6 +996,7 @@ mod tests {
                 kit_id: 0,
                 looping: true,
                 ride: None,
+                voice: None,
             });
         }
         app.update();
@@ -1028,6 +1094,100 @@ mod tests {
         }
     }
 
+    /// The quarter seconds a targeting kit's model lasts from its spell's clear, a second clear coming `again` steps on.
+    fn cleared_after(clips: Option<&[benilla_assets::AnimClip]>, again: Option<u32>) -> u32 {
+        use crate::creature_anim::{FxClass, SpellKitFx, UnitEffectClear};
+        const PATH: &str = "Spells\\Base.m2";
+        const SPELL: u32 = 133;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(250),
+            ))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<benilla_assets::M2Model>()
+            .init_asset::<benilla_assets::materials::WowModelMaterial>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_resource::<SpellFx>()
+            .init_resource::<super::super::spell_fx::FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<MapLinks>()
+            .add_message::<SpellKitFx>()
+            .add_message::<KitEffectClear>()
+            .add_message::<UnitEffectClear>()
+            .add_systems(
+                Update,
+                (
+                    super::super::spell_fx::resolve_spell_fx,
+                    attach_ground_fx_models,
+                )
+                    .chain(),
+            );
+        if let Some(clips) = clips {
+            app.world_mut().resource_mut::<SpellFx>().models.insert(
+                PATH.to_string(),
+                super::super::display::DisplayModel {
+                    first_seq_span: Some(1.0),
+                    animations: Some(super::super::spell_fx::lifecycle_tests::test_anims(clips)),
+                    ..super::super::display::empty_display()
+                },
+            );
+        }
+        let caster = app.world_mut().spawn_empty().id();
+        let hold = PointHold {
+            owner: (caster, SPELL),
+            kit_id: 9,
+            fade: 0,
+            voice: None,
+        };
+        let commands = &mut app.world_mut().commands();
+        let root = spawn_held_point_fx(commands, PATH, Vec3::ZERO, None, None, 1.0, hold);
+        app.update();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(AnimationPlayer::default());
+        let clear = |app: &mut App, spell_id| {
+            app.world_mut().write_message(SpellKitFx::Reap {
+                entity: caster,
+                spell_id,
+                class: FxClass::AuraState,
+            });
+        };
+        clear(&mut app, 5);
+        for _ in 0..12 {
+            app.update();
+        }
+        assert!(
+            app.world().get_entity(root).is_ok(),
+            "another spell's clear"
+        );
+        for step in 0..40 {
+            if step == 0 || again == Some(step) {
+                clear(&mut app, SPELL);
+            }
+            app.update();
+            let Some(fx) = app.world().get::<GroundFx>(root) else {
+                return step;
+            };
+            assert!(fx.decaying());
+        }
+        panic!("it never ends");
+    }
+
+    /// A clear plays a targeting model's `Decay` out, from the start at a second one, and ends it at once without one (`0x743250`).
+    #[test]
+    fn a_spells_clear_ends_its_point_models_through_their_decay() {
+        use super::super::spell_fx::lifecycle_tests::clip;
+        let decays = [clip(0, 0, true), clip(159, 1, false)];
+        assert_eq!(cleared_after(Some(&decays), None), 4);
+        assert_eq!(cleared_after(Some(&decays), Some(2)), 6);
+        assert_eq!(cleared_after(Some(&decays[..1]), None), 0);
+        assert_eq!(cleared_after(None, None), 0);
+    }
+
     /// The steps of 1/4 s that a burst lasts whose model has `clips` and a one-second pass, its unit
     /// gone (`None`) or its list cleared after some of them; and whether its `Decay` played.
     fn pass_of(
@@ -1078,6 +1238,7 @@ mod tests {
             kit_id: 0,
             looping: false,
             ride: None,
+            voice: None,
         });
         app.update();
         let root = app
@@ -1175,6 +1336,7 @@ mod tests {
             kit_id,
             looping,
             ride: None,
+            voice: None,
         };
         let clear = KitEffectClear {
             entity: unit,
@@ -1252,8 +1414,17 @@ mod tests {
         };
         let mut queue = bevy::ecs::world::CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &world);
-        let riding = spawn_held_point_fx(&mut commands, "a.m2", Vec3::ONE, Some(ride), None, 1.0);
-        let plain = spawn_held_point_fx(&mut commands, "a.m2", Vec3::ONE, None, None, 1.0);
+        let mut spawn = |ride| {
+            let hold = PointHold {
+                owner: (caster, 5),
+                kit_id: 9,
+                fade: 0,
+                voice: None,
+            };
+            spawn_held_point_fx(&mut commands, "a.m2", Vec3::ONE, ride, None, 1.0, hold)
+        };
+        let riding = spawn(Some(ride));
+        let plain = spawn(None);
         queue.apply(&mut world);
         let fx = world.get::<crate::transport::DeckEffect>(riding).copied();
         assert_eq!(
@@ -1299,6 +1470,7 @@ mod tests {
                 kit_id: 0,
                 looping: false,
                 ride,
+                voice: None,
             });
         }
         app.update();

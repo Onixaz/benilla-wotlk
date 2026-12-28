@@ -294,6 +294,7 @@ fn a_planted_world_effect_keeps_ticking_when_its_caster_unlinks() {
             GlobalTransform::default(),
             FxAttached {
                 instances: vec![FxInstance {
+                    id: 0,
                     spell_id: 1,
                     persistent: true,
                     class: FxClass::AuraState,
@@ -477,6 +478,7 @@ fn an_attached_effects_keys_fire_only_while_its_parent_is_linked_and_shown() {
         .id();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,
@@ -1393,6 +1395,7 @@ fn a_zero_length_birth_fires_no_event_keys() {
         .id();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,
@@ -1525,6 +1528,7 @@ fn a_sub_millisecond_speed_scaled_birth_still_fires_its_event_keys() {
         .id();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,
@@ -1761,6 +1765,7 @@ fn a_looping_effects_keys_follow_the_rounded_ms_period() {
         .id();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,
@@ -1918,6 +1923,7 @@ fn period_fx_app(
     let root = root.id();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,
@@ -2183,6 +2189,7 @@ fn armed_walk_app(
     app.world_mut().flush();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,

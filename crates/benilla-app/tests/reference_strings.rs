@@ -129,6 +129,7 @@ const RESOLVERS: &[&str] = &[
     "by_key(",
     "UiError::key",
     "glue_strings",
+    "load_startup_strings",
 ];
 
 /// [`RESOLVERS`], on an identifier boundary for the bare-word entries (`by_key(` must not match

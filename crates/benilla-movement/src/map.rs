@@ -489,6 +489,47 @@ fn flight_facets(
     true
 }
 
+/// Half tiles to the yard (`0xa3fddc`).
+const HALF_TILES_PER_UNIT: f32 = 0.00375;
+
+/// The ceiling of the flight bounds over `x`, `y` (`0x7ad700`): the plane of the triangle there; none off a loaded tile.
+pub fn flight_ceiling(map: &dyn MapData, x: f32, y: f32) -> Option<f32> {
+    if map.wmo_only() {
+        return None;
+    }
+    let half = |v: f32| {
+        let v = -(f64::from(v) - f64::from(MAP_ORIGIN));
+        fistp(f64::from(store(v * f64::from(HALF_TILES_PER_UNIT))) - 0.5)
+    };
+    let (row, col) = (half(x), half(y));
+    if !(0..128).contains(&row) || !(0..128).contains(&col) {
+        return None;
+    }
+    let Tile::Loaded(tile) = map.tile(row as u32 >> 1, col as u32 >> 1) else {
+        return None;
+    };
+    let [ceiling, _] = tile.flight_bounds()?;
+    let size = f64::from(CHUNK_SIZE) * 16.0;
+    let within = |v: f32, half: i32| {
+        store(f64::from(v) - (f64::from(MAP_ORIGIN) - f64::from(half >> 1) * size))
+    };
+    let (x, y) = (within(x, row), within(y, col));
+    let across = store(f64::from(FLIGHT_GRID[8][0]) - f64::from(x));
+    let triangle = match (col & 1, row & 1) {
+        (0, 0) => usize::from(y < x),
+        (1, 0) => 2 + usize::from(y < across),
+        (1, _) => 5 - usize::from(y < x),
+        _ => 7 - usize::from(y < across),
+    };
+    let [a, b, c] = FLIGHT_TRIANGLES[triangle].map(|i| {
+        let [x, y] = FLIGHT_GRID[i];
+        Vec3::new(x, y, f32::from(ceiling[i]))
+    });
+    let Plane { n, d } = plane_through(a, b, c);
+    let (nx, ny) = (f64::from(n.x) * f64::from(x), f64::from(n.y) * f64::from(y));
+    Some(store(-(nx + ny + f64::from(d)) / f64::from(n.z)))
+}
+
 /// A [`FacetSource`] over a map's data.
 pub struct Map<'a>(pub &'a dyn MapData);
 
@@ -502,5 +543,59 @@ impl FacetSource for Map<'_> {
         ids: &mut Vec<u64>,
     ) -> bool {
         query_facets(self.0, body, query, flags, facets, ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Bounded(bool, [[i16; 9]; 2]);
+
+    impl TileData for Bounded {
+        fn chunk(&self, _: u32, _: u32) -> Option<&Chunk> {
+            None
+        }
+        fn flight_bounds(&self) -> Option<&[[i16; 9]; 2]> {
+            Some(&self.1)
+        }
+    }
+
+    impl MapData for Bounded {
+        fn wmo_only(&self) -> bool {
+            self.0
+        }
+        fn tile(&self, row: u32, col: u32) -> Tile<'_> {
+            match (row, col) {
+                (32, 31) => Tile::Loaded(self),
+                (32, 30) => Tile::Pending,
+                _ => Tile::Absent,
+            }
+        }
+    }
+
+    /// The ceiling is its triangle's plane (`0x7ad700`): each grid height at its corner, the mean along an edge.
+    #[test]
+    fn the_flight_ceiling_is_the_plane_of_the_triangle_there() {
+        let ceiling = [100, 200, 300, 400, 900, 500, 600, 700, 800];
+        let map = Bounded(false, [ceiling, [0; 9]]);
+        // Tile row 32 starts at x 0 and column 31 at y one tile.
+        let corner = [0.0, 32.0 * CHUNK_SIZE - 16.0 * CHUNK_SIZE];
+        for [a, b, c] in FLIGHT_TRIANGLES {
+            let (a_at, b_at, c_at) = (FLIGHT_GRID[a], FLIGHT_GRID[b], FLIGHT_GRID[c]);
+            // A point inside: a quarter of the first corner, a quarter of the second, half the centre.
+            let [x, y] = [0, 1].map(|i| corner[i] + a_at[i] / 4.0 + b_at[i] / 4.0 + c_at[i] / 2.0);
+            let [ha, hb, hc] = [a, b, c].map(|i| f32::from(ceiling[i]));
+            let want = ha / 4.0 + hb / 4.0 + hc / 2.0;
+            let got = flight_ceiling(&map, x, y).expect("bounds");
+            assert!((got - want).abs() < 0.1, "{a} {b} {c}: {got}, not {want}");
+        }
+        let at = |map: &Bounded, y| flight_ceiling(map, -100.0, y);
+        assert!(at(&map, 100.0).is_some());
+        assert_eq!(at(&map, 700.0), None, "a tile still loading");
+        assert_eq!(at(&map, -100.0), None, "no tile");
+        assert_eq!(flight_ceiling(&map, 20_000.0, 0.0), None, "off the map");
+        let building = Bounded(true, [ceiling, [0; 9]]);
+        assert_eq!(at(&building, 100.0), None, "a one-building map");
     }
 }
