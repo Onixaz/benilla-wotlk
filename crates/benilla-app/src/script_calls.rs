@@ -1184,7 +1184,13 @@ fn apply_one(
                         cast_as_pet(&mut appliers.p3(), out);
                         if held {
                             appliers.p3().ladder.press.defer(ui.0);
-                            ui.0.fire("ACTIONBAR_UPDATE_STATE", Vec::new());
+                            // `0x5abe32` runs after `0x5d4210`'s whole cast (`0x5d445a` ->
+                            // `0x80cce0`), whose cooldown signals and attempt tail queue as commands.
+                            appliers.p3().ladder.ecs.queue(|world: &mut World| {
+                                world
+                                    .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                                    .fire("ACTIONBAR_UPDATE_STATE", Vec::new());
+                            });
                         }
                     }
                 }
@@ -1892,6 +1898,119 @@ mod tests {
             );
             assert_eq!(selected(&f), Some(OLD), "{lua}");
         }
+    }
+
+    /// `0x5abe1d` -> `0x5d4210` -> `0x5d445a` -> `0x80cce0`, then `0x5abe32` -> `0x5a7cb0`: a
+    /// pet-action slot's held client-targeted spell casts as the pet with its GCD signals
+    /// (`0x805ec3`-`0x805eda`) and attempt tail (`0x80d8ef`, wand repeat end `0x80760e`) ahead of
+    /// the bar's `ACTIONBAR_UPDATE_STATE`.
+    #[test]
+    fn a_pet_action_slots_cast_signals_and_tail_precede_bar_update_state() {
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
+        const PET_SPELL: u32 = 9001;
+        const SHOOT: u32 = 5019;
+        let mut f = frame(true);
+        {
+            let world = f.app.world_mut();
+            let pet = world
+                .spawn((
+                    Guid(PET),
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY, ME as u32),
+                        (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY + 1, 0),
+                    ])),
+                ))
+                .id();
+            world.resource_mut::<GuidIndex>().0.insert(PET, pet);
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [
+                        (
+                            PET_SPELL,
+                            benilla_formats::SpellDisplay {
+                                attributes_ex4: 0x20,
+                                start_recovery_category: 133,
+                                start_recovery_ms: 1500,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            SHOOT,
+                            benilla_formats::SpellDisplay {
+                                targets: 0x2,
+                                attributes: 0x2,
+                                attributes_ex2: 0x20,
+                                equipped_item_class: 2,
+                                equipped_item_subclass_mask: 1 << 19,
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            {
+                let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
+                bar.spells.pet_guid = PET;
+                bar.spells.bar[0] =
+                    PetActionEntry::from(PET_SPELL | (u32::from(PET_ACT_ENABLED) << 24));
+            }
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    ActionButton {
+                        slot: 0,
+                        action: 0,
+                        kind: crate::ui_action::ACTION_KIND_PET,
+                    },
+                );
+            world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+        }
+        run(
+            &mut f,
+            r#"Seen = {}
+               local l = CreateFrame("Frame")
+               for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', 'ACTIONBAR_UPDATE_COOLDOWN',
+                                   'SPELL_UPDATE_COOLDOWN', 'PET_BAR_UPDATE_COOLDOWN',
+                                   'STOP_AUTOREPEAT_SPELL'}) do
+                   l:RegisterEvent(e)
+               end
+               l:SetScript("OnEvent", function(_, e) table.insert(Seen, e) end)
+               UseAction(1)"#,
+        );
+        let seen = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return table.concat(Seen, ',')")
+            .unwrap();
+        assert_eq!(
+            seen,
+            "ACTIONBAR_UPDATE_COOLDOWN,SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN,\
+             STOP_AUTOREPEAT_SPELL,ACTIONBAR_UPDATE_STATE"
+        );
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            sent.iter().any(
+                |c| matches!(c, ClientCommand::PetCastSpell { spell_id, .. } if *spell_id == PET_SPELL)
+            ),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CancelAutoRepeat)),
+            "{sent:?}"
+        );
+        assert_eq!(
+            f.app.world().resource::<crate::spell::AutoRepeatActive>().0,
+            None
+        );
     }
 
     /// `/target` then `/cast`: `TargetUnit` commits through the selection setter before it returns,
