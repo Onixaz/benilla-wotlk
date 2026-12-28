@@ -719,9 +719,7 @@ fn haste_scales_a_periodic_spells_duration_and_tick() {
     assert_eq!(substitute("$d $t1", &exempt, &c), "<18sec> 3");
 }
 
-/// The duration read's aura (`0x800b51`): a periodic spell a type-316 aura names under cast speed
-/// hastens `$d` and `$o` does not; `$t` does not ask the aura, and AttributesExC `0x20000000`
-/// exempts the duration.
+/// `0x800b51`: a type-316 aura hastens a periodic spell's `$d` under cast speed, not `$t`, and `0x20000000` exempts it.
 #[test]
 fn duration_haste_takes_a_type_316_aura_but_the_tick_does_not() {
     let mut durations = SpellDurationCatalog::default();

@@ -712,8 +712,7 @@ fn real_spell_catalog_reads_excluded_caster_aura_state() {
     assert!(nonzero > 0, "no 12340 row carries ExcludeCasterAuraState");
 }
 
-/// The excluded caster state is the record's word at `+0x58` (read at `0x73a1d1` and `0x80b8ee`),
-/// taken here from the file's own bytes, and no neighbouring column.
+/// The excluded caster state is the record's word at `+0x58` (read at `0x73a1d1` and `0x80b8ee`), not a neighbouring column.
 #[test]
 fn the_excluded_caster_aura_state_is_the_records_word_at_0x58() {
     let data = crate::wow_data_or_skip!();

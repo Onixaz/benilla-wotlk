@@ -1,5 +1,4 @@
-//! The type-262 aura waiver (`0x72aaf0`) end to end: auras arrive as packets, and the usable walk,
-//! the cast attempt, the send's bound-target check and the bar read them live.
+//! The type-262 aura waiver (`0x72aaf0`) end to end: auras arrive as packets and the usable walk, cast and send read them live.
 
 use benilla_formats::{SpellCatalog, SpellDisplay};
 use benilla_protocol::field::{
@@ -65,8 +64,7 @@ fn idle_auras() -> [(&'static str, SpellDisplay, u8); 4] {
 /// Sets the field one leg reads.
 type SetField = fn(&mut SpellDisplay);
 
-/// One aura leg: the spell, then the unit (fields, whether it holds [`MARK`]) that refuses it and
-/// the unit that passes it.
+/// One aura leg: the spell, then the unit that refuses it and the unit that passes it.
 struct Leg {
     name: &'static str,
     /// The word the spell's target binds by.
@@ -225,8 +223,7 @@ fn created_by(guid: u64) -> [(u16, u32); 2] {
     ]
 }
 
-/// The usable walk's caster legs: each refuses on its own state, lifts with the aura's packet and
-/// returns with its removal, and stands under an aura that does not name the spell.
+/// The usable walk's caster legs lift with the aura's packet and return with its removal.
 #[test]
 fn the_usable_walk_waives_each_caster_leg_under_the_naming_aura() {
     for (leg, _) in caster_legs() {
@@ -270,8 +267,7 @@ fn the_usable_walk_waives_each_target_leg_under_the_casters_aura_alone() {
     }
 }
 
-/// The attempt's caster legs (`0x73a169`-`0x73a2a1`): each refuses with its reason and sends
-/// nothing, and goes out while the naming aura is held.
+/// The attempt's caster legs (`0x73a169`-`0x73a2a1`) refuse with their reason and go out under the naming aura.
 #[test]
 fn a_press_is_refused_by_each_caster_leg_unless_the_aura_names_the_spell() {
     for (leg, reason) in caster_legs() {
@@ -292,8 +288,7 @@ fn a_press_is_refused_by_each_caster_leg_unless_the_aura_names_the_spell() {
     }
 }
 
-/// The attempt asks stealth (`0x73a13e`), then combat (`0x73a169`), then the caster's state
-/// (`0x73a1ae`); the target's is the send's (`0x80ae35`), after them all.
+/// The attempt asks stealth (`0x73a13e`), combat (`0x73a169`) and caster state (`0x73a1ae`) before the send's target leg (`0x80ae35`).
 #[test]
 fn the_aura_legs_refuse_in_their_order() {
     let spell = |attributes| SpellDisplay {
@@ -318,8 +313,7 @@ fn the_aura_legs_refuse_in_their_order() {
     assert_eq!(press(0x1000_0000, &[STATE_3]), refused(TARGET_AURASTATE));
 }
 
-/// The send's bound-target check (`0x803500`): the caster's aura waives the two states and never
-/// the two aura spells, for a press and for the targeting cursor's click.
+/// `0x803500`: the caster's aura waives the two target states and never the two target aura spells, for a press and a cursor click.
 #[test]
 fn the_send_waives_the_target_states_and_not_the_target_aura_spells() {
     for (leg, waived) in target_legs() {
@@ -357,9 +351,7 @@ fn the_send_waives_the_target_states_and_not_the_target_aura_spells() {
     }
 }
 
-/// An implicit target 1, on side A or B of any effect (`0x80adc0`), puts the caster on the send's
-/// list, which the aura legs pass over (`0x80357a`): a caster that meets the leg does not help a
-/// target that fails it, and with no target the cast is refused (`0x803612`).
+/// Implicit target 1 on side A or B (`0x80adc0`) lists the caster, which the aura legs skip (`0x80357a`), refusing with no valid unit (`0x803612`).
 #[test]
 fn an_implicit_caster_target_never_answers_the_sends_target_state() {
     for (side_b, effect) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
@@ -397,8 +389,7 @@ fn an_implicit_caster_target_never_answers_the_sends_target_state() {
     assert_eq!(rig(nobody, waiver()).press(ASKED, false), cast());
 }
 
-/// `AttributesEx` 0x100 (`0x80362a`) needs one listed unit out of combat, the caster counted when
-/// an implicit target names it, and no aura waives it.
+/// `AttributesEx` 0x100 (`0x80362a`) needs one listed unit out of combat, the caster counted from an implicit target 1, with no waiver.
 #[test]
 fn a_target_out_of_combat_spell_needs_a_listed_unit_out_of_combat() {
     let spell = |on_caster: bool| SpellDisplay {
@@ -435,8 +426,7 @@ fn a_target_out_of_combat_spell_needs_a_listed_unit_out_of_combat() {
     }
 }
 
-/// The aura legs run first (`0x803612`), and the whole check comes before the send's stand test
-/// (`0x80aeae`).
+/// The aura legs run first (`0x803612`) and the whole check before the send's stand test (`0x80aeae`).
 #[test]
 fn the_sends_target_check_comes_before_its_stand_test() {
     let spell = SpellDisplay {
@@ -459,8 +449,7 @@ fn the_sends_target_check_comes_before_its_stand_test() {
     assert_eq!(r.click(ASKED, FOE), refused(0x3e), "not standing");
 }
 
-/// `0x72aaf0` walks `UNIT_FIELD_CREATEDBY` to the last unit known (`0x72ab10`-`0x72ab46`) and asks
-/// that one alone: here the pet's creator, the creator's own, and a creator that is not in view.
+/// `0x72aaf0` walks `UNIT_FIELD_CREATEDBY` to the last unit known (`0x72ab10`-`0x72ab46`) and asks that unit's auras alone.
 #[test]
 fn a_pets_cast_asks_the_last_known_creators_auras() {
     let legs = [caster_legs().remove(1).0, target_legs().remove(0).0];
@@ -509,8 +498,7 @@ fn a_pets_cast_asks_the_last_known_creators_auras() {
     }
 }
 
-/// A finisher with no combo points on the target: either bit of `AttributesEx` 0x500000 asks; the
-/// player's walk (`0x80b818`) and attempt (`0x80d56a`) waive it, and a warrior's reason differs.
+/// A finisher with no combo points is waived by aura 262 in the usable walk (`0x80b818`) and the attempt (`0x80d56a`), with a warrior's reason.
 #[test]
 fn a_finisher_without_points_is_waived_for_the_player() {
     for bit in [0x10_0000, 0x40_0000] {
@@ -553,8 +541,7 @@ fn a_finisher_without_points_is_waived_for_the_player() {
     }
 }
 
-/// The pet's finisher: its usable walk has no waiver (`0x80b857`), its cast has (`0x80d56a`), asked
-/// of its creator.
+/// The pet's finisher has no usable-walk waiver (`0x80b857`) and asks its creator on the cast (`0x80d56a`).
 #[test]
 fn a_pets_finisher_is_waived_at_the_cast_and_not_in_the_usable_walk() {
     let finisher = || SpellDisplay {
@@ -589,8 +576,7 @@ fn a_pets_finisher_is_waived_at_the_cast_and_not_in_the_usable_walk() {
     }
 }
 
-/// `AttributesEx6 & 0x40000` swaps the caster to the pet's owner (`0x80cd3e`) on the cursor's
-/// click too: the 262 waiver and the 0x100 caster entry read the player, not the pet.
+/// `AttributesEx6 & 0x40000` casts as the pet's owner (`0x80cd3e`) on the cursor's click too: the 262 waiver and 0x100 caster entry read the player.
 #[test]
 fn an_owner_cast_click_reads_the_players_auras_and_combat_state() {
     let pet = super::CastCommit::Pet { caster: PET };
@@ -640,8 +626,7 @@ fn an_owner_cast_click_reads_the_players_auras_and_combat_state() {
     );
 }
 
-/// The attempt's and the send's aura spells go through the map's difficulty (`0x73a218`,
-/// `0x73a260`, `0x80351e`, `0x80352c`), and a variant of 0 asks nothing.
+/// The attempt's and send's aura spells go through the map's difficulty (`0x73a218`, `0x73a260`, `0x80351e`, `0x80352c`), and a 0 variant asks nothing.
 #[test]
 fn the_casts_aura_spells_are_the_difficultys_variants() {
     const VARIANT: u32 = 904;
@@ -704,8 +689,7 @@ fn the_casts_aura_spells_are_the_difficultys_variants() {
     }
 }
 
-/// A type-262 effect coming or going runs its own usable update (`0x724a20`) ahead of the packet
-/// reader's (`0x72fbfb`), and an `ACTIONBAR_UPDATE_USABLE` listener already reads the new answer.
+/// A type-262 effect arriving or leaving runs its usable update (`0x724a20`) ahead of the reader's (`0x72fbfb`).
 #[test]
 fn the_waiving_auras_packet_repaints_a_state_gated_button() {
     let spell = SpellDisplay {
@@ -752,9 +736,7 @@ fn the_waiving_auras_packet_repaints_a_state_gated_button() {
     assert_eq!(seen(&mut r), "bar- spell- spell- ");
 }
 
-/// The tooltip's `$d` under cast speed: a type-316 aura on us naming the spell hastens it
-/// (`0x800b51`), `AttributesExC` 0x20000000 exempts it (`0x800b5a`), and `$t` (`0x57a796`) and
-/// `$o` (`0x57a197`) never ask the aura.
+/// `$d` under cast speed takes a type-316 aura naming the spell (`0x800b51`), `AttributesExC` 0x20000000 exempts it (`0x800b5a`), and `$t` (`0x57a796`) and `$o` (`0x57a197`) never ask.
 #[test]
 fn a_type_316_aura_hastens_the_tooltips_duration_alone() {
     let Some(real) = crate::ui_action::real_spells() else {
@@ -816,8 +798,7 @@ fn a_type_316_aura_hastens_the_tooltips_duration_alone() {
     assert!(instant.starts_with("18 sec "), "{instant}");
 }
 
-/// On the real tables: Execute on a healthy target greys and is refused by the send, and goes out
-/// under Sudden Death.
+/// On the real tables Execute on a healthy target greys and is refused by the send, and goes out under Sudden Death.
 #[test]
 fn the_real_sudden_death_lifts_executes_target_state() {
     const EXECUTE: u32 = 5308;

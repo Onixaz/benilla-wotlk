@@ -186,10 +186,7 @@ const ATTR_EX2_PLAYER_LEVEL: u32 = 0x100_0000;
 /// The duration read's aura type `0x13c` (`0x800b4a`): opts a periodic spell into duration haste.
 const DURATION_HASTE_AURA: u32 = 316;
 
-/// A tick or duration scaled by cast speed, rounded to nearest: the spell is periodic, opts in
-/// (`AttributesExE` `0x2000`; the duration read also takes an aura of type 316 naming the spell,
-/// `0x800b51`), is not exempt (`AttributesExC` `0x20000000`) and the player's speed is at least
-/// 0.001.
+/// A tick or duration scaled by cast speed: the spell is periodic, opts in (`AttributesExE` `0x2000`, or type-316 aura `0x800b51` for the duration), not exempt (`AttributesExC` `0x20000000`), speed at least 0.001.
 fn hasted(ctx: &TokenContext, d: &SpellDisplay, ms: i32, duration: bool) -> i32 {
     let Some(caster) = ctx.caster else { return ms };
     let periodic = d.effect_amplitude.iter().any(|&p| p != 0);

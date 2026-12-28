@@ -1593,8 +1593,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A type-262 aura arriving or leaving through its packet runs its own full update
-    /// (`0x724a20`) ahead of the reader's (`0x72fbfb`): the slot's byte flips on the waiver.
+    /// A type-262 aura's packet runs its full update (`0x724a20`) ahead of the reader's (`0x72fbfb`), flipping the slot's byte.
     #[test]
     fn a_262_aura_moves_the_bar_usable_byte() {
         const ASKED: u32 = 100;

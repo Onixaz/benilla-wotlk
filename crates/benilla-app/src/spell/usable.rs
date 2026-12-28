@@ -2,13 +2,7 @@
 //! grey tint. Any tripped gate answers `(usable, oom) = (false, false)`; only the power leg, the
 //! last, sets `notEnoughMana`.
 //!
-//! Built: the TRADE_SKILL early-out, dead (leg 1), reagents and totems (3), the equipped item (4),
-//! combo points (5), shapeshift form (6), only-stealthed (7), not-in-combat (8), CasterAuraState
-//! and ExcludeCasterAuraState (9), the target legs (10: the four target aura fields on the
-//! current target or, under `autoSelfCast`, the active player, then the attack, assist and party
-//! checks), the bit-25 cooldown fold (11), the place legs (indoors or outdoors only, then the
-//! flyable zone) and power (12), which the caller runs after the walk (`0x5a8e40`'s
-//! power check). Every aura leg passes on the caster's aura 262 (`0x72aaf0`).
+//! Built: legs 1-12 of `0x80b5d0` through power (`0x5a8e40`), including ExcludeCasterAuraState and the aura-262 waiver (`0x72aaf0`) every aura leg asks.
 //!
 //! Not built, each answering usable: leg 2's caster aura-immunity helpers, leg 4's `AttributesEx3`
 //! sub-conditions, and the legs of `0x80b5d0` between the cooldown fold and the place legs (the
@@ -119,8 +113,7 @@ const UNIT_FLAG_PVP_ATTACKABLE: u32 = 0x8;
 /// The creature type flag the party-or-raid test passes outright (`0x718d70`).
 const CREATURE_TYPE_FLAG_PARTY_UNIT: u32 = 0x0400_0000;
 
-/// Resolves a unit's descriptor store and aura table by guid for the controller walk
-/// (`0x718b70`) and the creator walk (`0x72aaf0`).
+/// Resolves a unit's descriptor store and aura table by guid for the controller (`0x718b70`) and creator (`0x72aaf0`) walks.
 pub(crate) trait UnitStoreLookup {
     fn store(&self, guid: u64) -> Option<&ObjectStore>;
     /// The unit's live aura table by guid, `None` when it holds none.
@@ -330,8 +323,7 @@ pub(crate) fn holds_aura_state(aura_state: u32, state: u32) -> bool {
     state != 0 && aura_state & 1u32.wrapping_shl(state.wrapping_sub(1)) != 0
 }
 
-/// `0x72aaf0`: the caster's aura-262 waiver for `d`, asked on the last unit of the caster's
-/// `UNIT_FIELD_CREATEDBY` chain.
+/// `0x72aaf0`: the caster's aura-262 waiver for `d` on the last unit of its `UNIT_FIELD_CREATEDBY` chain.
 fn aura_262_waived(ctx: &UsableCtx, spells: &Spells, d: &SpellDisplay) -> bool {
     let unit = |guid: u64| -> Option<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>)> {
         let lookup = ctx.unit_store?;
@@ -341,8 +333,7 @@ fn aura_262_waived(ctx: &UsableCtx, spells: &Spells, d: &SpellDisplay) -> bool {
     super::aura_waiver::waives_aura_state((ctx.store, ctx.self_auras), unit, &spells.catalog, d)
 }
 
-/// The caster's aura-spell legs: a required aura missing, or an excluded one present, lifted by
-/// the aura-262 waiver (`0x80b934`, `0x80b960`; `0x73a233`, `0x73a27b`).
+/// The caster's aura-spell legs (`0x80b934`, `0x80b960`; `0x73a233`, `0x73a27b`), lifted by the aura-262 waiver.
 pub(crate) fn caster_aura_spells_met(
     d: &SpellDisplay,
     spells: &Spells,
@@ -791,9 +782,7 @@ pub(crate) fn spell_usable(
     if !equipped_item_fits(d, ctx.store, objects, items, commands) {
         return (false, false);
     }
-    // Leg 5 (`0x80b7eb`-`0x80b857`): a finishing move (`AttributesEx & 0x500000`, one any-of
-    // test) fails while the caster holds no combo points on the current target; the active player
-    // passes on aura 262 (`0x80b818`), the pet does not (`0x80b857`).
+    // Leg 5 (`0x80b7eb`-`0x80b857`): a finishing move with no combo points fails, waived for the active player on aura 262 (`0x80b818`), not the pet (`0x80b857`).
     if d.needs_combo_points() && ctx.combo_points == 0 {
         let active_player = ctx
             .active_player
@@ -825,16 +814,14 @@ pub(crate) fn spell_usable(
     {
         return (false, false);
     }
-    // Leg 8: not-in-combat spells grey under `UNIT_FLAG_IN_COMBAT`, waived by aura 262
-    // (`0x80b8ba`).
+    // Leg 8: not-in-combat spells grey under `UNIT_FLAG_IN_COMBAT`, waived by aura 262 (`0x80b8ba`).
     if d.attributes & ATTR_NOT_IN_COMBAT != 0
         && ctx.store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0
         && !aura_262_waived(ctx, spells, d)
     {
         return (false, false);
     }
-    // Leg 9: the caster's required and excluded aura states (`0x80b8c7`, `0x80b8ee`), waived by
-    // aura 262 (`0x80b8e1`, `0x80b908`).
+    // Leg 9: the caster's required and excluded aura states (`0x80b8c7`, `0x80b8ee`), waived by aura 262 (`0x80b8e1`, `0x80b908`).
     let caster_state = ctx.store.0.unit_aura_state();
     if d.caster_aura_state != 0
         && !holds_aura_state(caster_state, d.caster_aura_state)
@@ -2468,8 +2455,7 @@ mod tests {
         spell_usable(1, d, spells, &c, &objects, &items, &commands)
     }
 
-    /// `0x80b5d0` caster legs lifted by aura 262: combo points, not-in-combat, caster state,
-    /// excluded caster state and both caster aura spells; a disjoint mask or absent aura refuses.
+    /// `0x80b5d0` caster legs lifted by aura 262, while a disjoint mask or absent aura refuses.
     #[test]
     fn aura_262_waives_the_usable_caster_legs() {
         use crate::unit_auras::UnitAuras;
@@ -2652,8 +2638,7 @@ mod tests {
         ));
     }
 
-    /// `0x72aaf0`: a pet's cast asks its creator's aura 262, and the pet keeps no combo-point
-    /// waiver of its own (`0x80b857`).
+    /// `0x72aaf0`: a pet's cast asks its creator's aura 262, and the pet keeps no combo-point waiver (`0x80b857`).
     #[test]
     fn a_pet_cast_asks_its_creators_aura_262() {
         use crate::unit_auras::UnitAuras;

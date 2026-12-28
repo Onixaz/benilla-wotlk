@@ -196,8 +196,7 @@ pub(crate) struct CastContext<'a> {
     pub(crate) auto_unshift: bool,
     /// The caster's aura table: the toggle-cancel scans and the crowd-control exemption read it.
     pub(crate) self_auras: Option<&'a UnitAuras>,
-    /// The aura-262 waiver's table (`0x72aaf0`): the last known unit up the caster's
-    /// `UNIT_FIELD_CREATEDBY` chain, the caster itself with no known creator.
+    /// The aura-262 waiver's table (`0x72aaf0`): the last known unit up the caster's `UNIT_FIELD_CREATEDBY` chain.
     pub(crate) self_owner_auras: Option<&'a UnitAuras>,
     /// The cast's unit candidate's aura table, the target aura-spell legs' read.
     pub(crate) target_auras: Option<&'a UnitAuras>,
@@ -358,8 +357,7 @@ impl CastTargeting<'_, '_> {
         }
     }
 
-    /// `0x72aaf0`'s creator walk from `start` (`UNIT_FIELD_CREATEDBY`), the last known unit's
-    /// aura table.
+    /// `0x72aaf0`'s creator walk from `start` (`UNIT_FIELD_CREATEDBY`), the last known unit's aura table.
     fn creator_auras<'a>(
         &'a self,
         start: Option<(&'a ObjectStore, Option<&'a UnitAuras>)>,
@@ -1197,8 +1195,7 @@ mod tests {
         }
     }
 
-    /// A pet cast's context carries the aura table of the last known unit up
-    /// `UNIT_FIELD_CREATEDBY` (`0x72aaf0`), which is where aura 262 is asked.
+    /// A pet cast's context carries the aura table of the last known unit up `UNIT_FIELD_CREATEDBY` (`0x72aaf0`).
     #[test]
     fn pet_context_finds_the_creators_aura_table() {
         use crate::unit_auras::UnitAuras;

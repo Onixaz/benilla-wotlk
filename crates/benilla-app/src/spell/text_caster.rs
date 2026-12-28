@@ -230,8 +230,7 @@ mod tests {
     use super::*;
     use benilla_formats::SpellCatalog;
 
-    /// `TextCaster` answers the duration read's aura test through [`affected_by_aura`]
-    /// (`0x800b51`): present, absent, and a mask that does not name the spell.
+    /// `TextCaster` answers the duration read's aura test through [`affected_by_aura`] (`0x800b51`).
     #[test]
     fn the_caster_context_answers_the_aura_316_duration_haste_test() {
         const AURA: u32 = 500;

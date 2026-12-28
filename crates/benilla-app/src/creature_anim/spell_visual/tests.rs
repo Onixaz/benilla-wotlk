@@ -4509,8 +4509,7 @@ fn our_send_holds_and_our_start_releases_without_a_second_precast() {
     );
 }
 
-/// The sheath snap tests `Attributes & 0x2` alone (`0x7fa301`); `AttributesEx2 & 0x20` is the
-/// auto-repeat arming (`0x7fa314`), not the sheath.
+/// The sheath snap tests `Attributes & 0x2` alone (`0x7fa301`); `AttributesEx2 & 0x20` is the auto-repeat arming (`0x7fa314`).
 #[test]
 fn only_the_ranged_attribute_snaps_the_sheath_on_a_sent() {
     const AUTO_ONLY: u32 = 19435;

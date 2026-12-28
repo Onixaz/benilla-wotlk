@@ -147,10 +147,7 @@ pub(crate) fn cast_cc_refusal(
     None
 }
 
-/// `0x739650`'s caster aura legs (`0x73a169`-`0x73a2a1`): the only-out-of-combat attribute under
-/// the caster's combat flag (wire reason 1, `0x73a185`), then the caster's required and excluded
-/// aura states and aura spells (wire reason `0x16`), each waived by the caster's aura 262
-/// (`0x72aaf0`).
+/// `0x739650`'s caster aura legs (`0x73a169`-`0x73a2a1`) from `0x73a185`: the combat, aura-state and aura-spell legs, each waived by the caster's aura 262 (`0x72aaf0`).
 pub(super) fn cast_aura_refusal(
     spell: &SpellDisplay,
     spells: &crate::ui_action::Spells,
@@ -184,12 +181,7 @@ pub(super) fn cast_aura_refusal(
     None
 }
 
-/// `0x803500`: the send's bound-target check. The units are the cast's object target and, when
-/// any implicit target A or B is 1 (`0x80ae35`'s flag), the caster, which the target-leg loop
-/// skips (`0x80357a`). A unit dropped by a target aura state (waived by the caster's aura 262,
-/// `0x8035ab`, `0x8035d7`) or a target aura spell (no waiver, `0x8035e7`, `0x8035fa`) leaves no
-/// valid unit, wire reason 0x6f; AttributesEx 0x100 (`0x80362a`) needs a bound unit out of
-/// combat, wire reason 0x6e.
+/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80ae35`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, and AttributesEx 0x100 (`0x80362a`) with 0x6e.
 pub(super) fn cast_target_refusal(
     spell: &SpellDisplay,
     spells: &crate::ui_action::Spells,
@@ -1361,8 +1353,7 @@ mod cc_refusal_tests {
         );
     }
 
-    /// `0x739650`'s caster legs: combat, caster state, excluded caster state and both caster aura
-    /// spells; each refuses its wire reason without the waiver and passes with it.
+    /// `0x739650`'s caster legs each refuse without the aura-262 waiver and pass with it.
     #[test]
     fn cast_aura_refusal_asks_the_262_waiver_on_each_caster_leg() {
         use benilla_protocol::field::{FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
@@ -1496,9 +1487,7 @@ mod cc_refusal_tests {
         );
     }
 
-    /// `0x803500`: target states are waived by the caster's 262, target aura spells are not, the
-    /// implicit-target-1 flag skips the caster element, and AttributesEx 0x100 needs a unit out of
-    /// combat.
+    /// `0x803500`: target states are waived by aura 262, target aura spells are not, implicit target 1 skips the caster and AttributesEx 0x100 needs a unit out of combat.
     #[test]
     fn cast_target_refusal_waives_states_but_not_aura_spells_and_reads_the_flag() {
         use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
