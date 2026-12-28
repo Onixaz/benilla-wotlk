@@ -40,8 +40,7 @@ impl CinematicVoice {
             .is_some_and(|h| !matches!(h.state(), kira::sound::PlaybackState::Stopped))
     }
 
-    /// The narration's amplitude. It plays in a group no slider scales, but for the Death Knight's,
-    /// whose advanced row moves it to its own (`0x4c6e3e`).
+    /// The narration's amplitude, on no slider but where its advanced row names one (`0x4c6e3e`).
     fn amp(&self, config: &SoundConfig, advanced: &AdvancedSounds) -> f32 {
         let (volume, slider) = self.level;
         volume * slider.map_or(1.0, |c| config.category_amp(c) * advanced.duck(c, None))
@@ -128,8 +127,7 @@ fn narrate(
             return;
         }
     };
-    // "Enable Sound" silences it on the master track, which re-reads `SoundConfig::enabled` every
-    // frame, never on this starting amp.
+    // "Enable Sound" silences it on the master track, never on this starting amp.
     voice.level = (kit_vol, kits.row(sound_id).map(advanced::category));
     let amp = voice.amp(config, &out.advanced);
     match mixer_ref.play_stream(data.volume(mixer::amp_to_db(amp))) {
@@ -163,8 +161,7 @@ mod tests {
         assert_eq!(amp(Some(SoundCategory::Ambience)), 0.2);
     }
 
-    /// The ducking of a narration's slider lowers it, and one without a slider stays whole
-    /// (`0x4cb2a9`, `0x4cb2a3`).
+    /// The ducking of a narration's slider lowers it (`0x4cb2a9`), and one without a slider stays whole (`0x4cb2a3`).
     #[test]
     fn a_ducking_sound_lowers_a_narration_on_its_slider() {
         use super::super::test_rig::{kit, Rig};
@@ -194,8 +191,7 @@ mod tests {
         }
     }
 
-    /// A narration's advanced row is a one-shot in 2D that ducks nothing, so the stream is the whole
-    /// of it.
+    /// A narration's advanced row is a one-shot in 2D that ducks nothing, so the stream is the whole of it.
     #[test]
     fn the_installs_narrations_need_nothing_else_of_their_rows() {
         let data = benilla_formats::wow_data_or_skip!();

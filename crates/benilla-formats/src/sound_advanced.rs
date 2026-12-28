@@ -17,8 +17,7 @@ pub struct SoundAdvancedRow {
     pub id: u32,
     /// The listener distance inside which the sound is all 2D (`0x4cb641`).
     pub inner_radius_2d: f32,
-    /// The hours the sound plays in, ms since midnight: the start, the end of its ramp up, the
-    /// start of its ramp down and the end (`0x4c9cf0`); all 0 is all day.
+    /// The hours the sound plays in, ms since midnight: ramp up from A to B, down from C to D (`0x4c9cf0`); all 0 is all day.
     pub times: [i32; 4],
     /// The most `times` move either way, drawn per sound (`0x4cb69e`).
     pub random_offset: i32,
@@ -183,8 +182,7 @@ mod tests {
         assert!(hours[0].times[1] < hours[0].times[0], "past midnight");
     }
 
-    /// Every field of every row holds the dword 12340 takes it from (`0x4cb641`-`0x4cb806`,
-    /// `0x4c5c34`): records of 24 columns and 96 bytes.
+    /// Every field of every row holds the dword 12340 takes it from (`0x4cb641`-`0x4cb806`).
     #[test]
     fn each_field_is_read_from_its_offset() {
         let data = crate::wow_data_or_skip!();

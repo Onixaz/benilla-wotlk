@@ -218,8 +218,7 @@ fn footstep_sounds(
                 }
             }
         }
-        // The unit's vocal row's class (`0x7472ab`), a mount's keys being its rider's; zero or no row
-        // is silent, with no default.
+        // The unit's vocal row's class (`0x7472ab`), a mount's keys being its rider's; zero or no row is silent.
         let class = match voices.of(voices.unit(ev.entity)) {
             Some(v) if v.footstep_class != 0 => v.footstep_class,
             _ => continue,

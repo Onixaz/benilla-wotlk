@@ -2172,8 +2172,7 @@ mod tests {
         assert_eq!(event_bits(0, 1), 1);
     }
 
-    /// A unit that died seated runs its death anim's log, cry and our refresh as it leaves
-    /// (`0x748cd6`-`0x748cf2`): once, at its exit's motion or on the ground; the living none.
+    /// A unit that died seated runs its death anim's log, cry and our refresh once, as it leaves (`0x748cd6`-`0x748cf2`).
     #[test]
     fn a_dead_passenger_runs_its_death_as_it_leaves() {
         use crate::sound::DeathSound;

@@ -627,8 +627,7 @@ pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     doodads: Query<ScannedDoodad>,
-    // A key's callback finds its object by guid and drops one whose object is gone, its model still
-    // fading (`0x734a58`, `0x70cad7`, `0x704f37`).
+    // A key's callback drops the key of an object that is gone, its model still fading (`0x734a58`, `0x70cad7`).
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
     units: Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
     gone: Query<(), With<DespawnFade>>,
@@ -1554,8 +1553,7 @@ mod tests {
         assert_eq!(fired, [0, 0, 0, 1, 0, 0]);
     }
 
-    /// An object's ended sequence drops its frame's keys but one on its end (`0x82e7ce`-`0x82e7e8`),
-    /// and the sequence armed behind the scan fires its head key in the next advance (`0x826bde`).
+    /// An object's ended sequence drops its frame's keys but one on its end (`0x82e7d6`), and the next fires its head in the next advance (`0x826bde`).
     #[test]
     fn an_objects_ended_sequence_drops_its_last_keys_and_the_next_fires_its_head() {
         use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
@@ -1622,9 +1620,7 @@ mod tests {
         }
     }
 
-    /// A doodad whose window ends drops the keys queued before the end (`0x82e7ce`-`0x82e7e8`) but
-    /// one on it, and the variation it picks at that end never fires its head (`0x8310de`); one with
-    /// a single variation loops on through its head, and one replaced mid-clip opens its new head.
+    /// A doodad's pass end drops its frame's keys but one on it (`0x82e7d6`), and a variation picked there never fires its head (`0x8310de`).
     #[test]
     fn a_doodads_pass_end_drops_its_last_keys_and_a_picked_head() {
         use bevy::animation::graph::AnimationNodeIndex;
@@ -2264,8 +2260,7 @@ mod tests {
         assert_eq!(app.world().resource::<AnimateList>().walked(), [a, p]);
     }
 
-    /// A model whose object is gone fades on and fires no key (`0x734a58`, `0x70cad7`), a mount's
-    /// with its rider; a transport's own keys go to the map's callback (`0x7bd5a0`).
+    /// A model whose object is gone fires no key (`0x734a58`), a mount's with its rider; a transport's own still do (`0x7bd5a0`).
     #[test]
     fn a_gone_objects_fading_model_fires_no_key() {
         for unit in [true, false] {

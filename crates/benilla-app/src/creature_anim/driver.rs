@@ -160,8 +160,7 @@ pub(super) struct VehicleAnims<'w, 's> {
 }
 
 impl VehicleAnims<'_, '_> {
-    /// Whether `unit` is a vehicle under a seat's anim (`0x7571c0`), or one of record flag `0x10000`
-    /// (`0x7571d0`) with a held precast (`0x7571dc`) or a latched cast anim (`0x7571e9`).
+    /// Whether `unit`'s own anims outrank: a seat's (`0x7571c0`), or a cast's under record flag `0x10000` (`0x7571d0`).
     pub(super) fn outrank(&self, unit: Entity) -> bool {
         let Ok((vehicle, hold, store, drv)) = self.vehicles.get(unit) else {
             return false;

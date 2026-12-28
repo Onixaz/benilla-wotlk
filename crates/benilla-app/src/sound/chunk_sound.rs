@@ -229,8 +229,7 @@ mod tests {
         assert_eq!(frame(&mut rig, 0.1), [1, 2, 3]);
     }
 
-    /// A chunk's sound faces the way its entry says (`0x7c610a`): behind it the listener hears the
-    /// row's outside volume, before it the whole.
+    /// A chunk's sound faces the way its entry says (`0x7c610a`): whole before it, the row's outside volume behind.
     #[test]
     fn a_tiles_sound_faces_its_entrys_way() {
         let row = SoundAdvancedRow {

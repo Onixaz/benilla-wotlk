@@ -96,8 +96,7 @@ impl GroundFx {
         self.held && self.owner == Some((unit, spell_id))
     }
 
-    /// Its spell's clear: it plays its `Decay` out if it has one (`0x743298`); `false` when its
-    /// model is not loaded and it goes (`0x743261`).
+    /// Its spell's clear: it plays its `Decay` out (`0x743298`); `false` when its model is not loaded and it goes (`0x743261`).
     pub(super) fn clear(&mut self, now: f32) -> bool {
         self.looping = false;
         self.decays = true;
@@ -1095,8 +1094,7 @@ mod tests {
         }
     }
 
-    /// The steps of 1/4 s that a targeting kit's model at a point lasts from its spell's clear, a
-    /// second one coming `again` steps on, `clips` being its model's or it being unloaded.
+    /// The quarter seconds a targeting kit's model lasts from its spell's clear, a second clear coming `again` steps on.
     fn cleared_after(clips: Option<&[benilla_assets::AnimClip]>, again: Option<u32>) -> u32 {
         use crate::creature_anim::{FxClass, SpellKitFx, UnitEffectClear};
         const PATH: &str = "Spells\\Base.m2";
@@ -1179,8 +1177,7 @@ mod tests {
         panic!("it never ends");
     }
 
-    /// A spell's clear reaches a targeting kit's model at a point too: it plays its `Decay` out, from
-    /// the start again at a second clear, and goes at once without one or unloaded (`0x743250`).
+    /// A clear plays a targeting model's `Decay` out, from the start at a second one, and ends it at once without one (`0x743250`).
     #[test]
     fn a_spells_clear_ends_its_point_models_through_their_decay() {
         use super::super::spell_fx::lifecycle_tests::clip;

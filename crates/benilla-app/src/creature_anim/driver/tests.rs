@@ -8593,8 +8593,7 @@ fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
     assert_eq!(driver(&app, unit).playing(), (Some(5), None), "and it runs");
 }
 
-/// A vehicle's own anims outrank (`0x7571c0`) while a latched cast anim plays under record flag
-/// `0x10000` (`0x7571e9`), or a seat's whole-model anim whatever the flag, each until its end.
+/// A vehicle's own anims outrank while a seat's anim (`0x7571c0`) or a latched cast's under flag `0x10000` (`0x7571e9`) plays.
 #[test]
 fn a_vehicle_outranks_while_its_cast_or_seat_anim_plays() {
     for (flags, seat, outranks) in [
@@ -12730,8 +12729,7 @@ fn key(time: f32, ident: &[u8; 4]) -> benilla_assets::ClipEvent {
     }
 }
 
-/// A unit whose Stand (0) has a one-pass window and the keys `$CSS` at 0 and `$CAH` at half a
-/// second, and whose cast (54) has a masked twin and the same `$CAH`, both a second long.
+/// A unit whose looping Stand (0) and one-shot cast (54), with its masked twin, are a second long with keys at 0 and 0.5.
 fn keyed_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
     use bevy::animation::AnimationClip;
@@ -12781,8 +12779,7 @@ fn keyed_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     (unit, nodes)
 }
 
-/// A loop whose window's end re-picks the variation it was playing fires each key clear of the end
-/// once a pass, the new arm's from its start (`0x826bf4`).
+/// A loop re-picked to the variation it was playing fires each key clear of the end once a pass (`0x826bf4`).
 #[test]
 fn a_loop_repicked_to_the_same_variation_fires_each_key_once_a_pass() {
     // Even steps, and steps whose wrap lands past the next frame's, which reads as a wrap again.
@@ -12819,8 +12816,7 @@ fn rekey(app: &mut App, unit: Entity, times: &[f32]) {
     anims.clips[0].events = keys.collect::<Vec<_>>().into();
 }
 
-/// The frame a loop's pass ends drops the keys queued before the end (`0x82e7ce`-`0x82e7e8`), but
-/// one on the end's own millisecond (`0x832384`); an earlier frame's have fired.
+/// A pass's end drops the keys of its frame (`0x82e7d6`) but one on the end's own millisecond (`0x832384`).
 #[test]
 fn a_pass_end_drops_the_keys_of_its_frame() {
     for (time, kept) in [(0.95, false), (0.999, true), (0.89, true)] {
@@ -12840,8 +12836,7 @@ fn a_pass_end_drops_the_keys_of_its_frame() {
     }
 }
 
-/// A re-picked loop's head key fires in the frame its new arm plays from (`0x826bde`), and a clip
-/// shorter than the frame fires it each frame.
+/// A re-picked loop's head key fires in its new arm's frame (`0x826bde`), each frame for a clip shorter than one.
 #[test]
 fn a_repicked_loop_fires_its_head_key_in_its_arms_frame() {
     for (step, short) in [(100, false), (1200, true)] {
@@ -12910,8 +12905,7 @@ fn play_out(app: &mut App) -> Vec<[u8; 4]> {
     fired
 }
 
-/// A clip moved to the key bone goes on from its place there (`0x739067`): the bone's node, played
-/// before, fires no key the clip already passed, and the first one ahead of it once.
+/// A clip moved to a key bone played before goes on from its place (`0x739067`): only the keys ahead fire, once.
 #[test]
 fn a_clip_moved_onto_a_used_key_bone_fires_only_the_keys_ahead() {
     // Where the moved clip stands, and the `$CAH` keys (at 0.5 s) still to come.
@@ -12955,8 +12949,7 @@ fn a_clip_moved_onto_a_used_key_bone_fires_only_the_keys_ahead() {
     }
 }
 
-/// A one-shot armed again in mid-clip on the node it holds is a new arm: its keys start over, and
-/// none it had yet to reach fires at the cut.
+/// A one-shot armed again in mid-clip starts its keys over, and none it had yet to reach fires at the cut.
 #[test]
 fn a_clip_restarted_in_mid_play_fires_no_key_it_never_reached() {
     let mut app = app();

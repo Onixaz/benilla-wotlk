@@ -4219,8 +4219,7 @@ fn an_area_kit_at_a_point_plays_only_its_head_base_and_world_slots() {
     assert_eq!(got, expected);
 }
 
-/// A point kit's sound goes with its first model; with no model it is its unit's own effect
-/// (`0x6f7e60`), and a cast with no caster is silent (`0x802385`, `0x8023ff`).
+/// A point kit's sound goes with its first model, with none it is its unit's effect (`0x6f7e60`), with no caster silent (`0x802385`).
 #[test]
 fn a_point_kits_sound_is_its_models_or_its_units() {
     use super::{LoopHold, SpellKitShake};
@@ -4275,8 +4274,7 @@ fn a_point_kits_sound_is_its_models_or_its_units() {
     assert_eq!(played(false, None), (vec![], vec![]));
 }
 
-/// A cast with no caster plants a kit's base and world models alone, the base one first and with the
-/// sound (`0x802385`, `0x8023ff`).
+/// A cast with no caster plants a kit's base model, with the sound, and its world model (`0x802385`, `0x8023ff`).
 #[test]
 fn a_no_caster_kit_plants_its_base_and_world_models() {
     use crate::entities::dest_fx::GroundBurst;
@@ -7419,8 +7417,7 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
     );
 }
 
-/// A cast that replaces another clears the kit of the last one's precast, its models and its sound
-/// with it, whether or not the kit has an anim (`0x805392` -> `0x7fec2f`).
+/// A cast that replaces another clears the last one's precast kit, with an anim or without (`0x805392` -> `0x7fec2f`).
 #[test]
 fn a_replacing_cast_clears_the_last_ones_precast_kit() {
     const KIT: u32 = 3;

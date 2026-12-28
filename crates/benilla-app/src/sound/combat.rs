@@ -203,9 +203,7 @@ fn no_contact(swing: &SwingMessage) -> bool {
         )
 }
 
-/// Whether a round plays the weapon's hit sound (`0x755a60`): damage or the faked kind
-/// (`0x755c49`-`0x755c5b`), after a melee spell's that did not hit (`0x755a87`) and the outcomes
-/// that end in a word (`0x755a90`-`0x755c1a`).
+/// Whether a round plays the weapon's hit sound (`0x755a60`): damage or the faked kind, no missed melee spell and no word (`0x755a87`).
 fn weapon_hits(swing: &SwingMessage) -> bool {
     swing.displayed
         && (swing.damage > 0 || swing.hit_info & HITINFO_FAKE_DAMAGE != 0)
@@ -558,8 +556,7 @@ fn combat_sounds(
         let (subclass, metal) = swing_weapon(attacker.and_then(|(_, w, ..)| w), offhand, mats);
         let row = impacts.0.get(subclass, metal);
 
-        // The natural weapon's sound, for a round with damage (`0x7562f3`) and the attacker's own
-        // row (`0x756308`).
+        // The natural weapon's sound, for a round with damage (`0x7562f3`) and the attacker's own row (`0x756308`).
         if let Some(n) = imp.natural.filter(|_| swing.damage > 0) {
             let own = voices.own(swing.attacker);
             let kit = own.and_then(|v| v.custom_attack.get(usize::from(n)).copied());
@@ -577,8 +574,7 @@ fn combat_sounds(
             );
         }
 
-        // The weapon's own hit sound at the victim (`0x755dc8`), beside a natural weapon's too: the
-        // round's bit `0x200000` (`0x7563cc`) is never read; it wants both units (`0x755d91`).
+        // The weapon's own hit sound at the victim (`0x755dc8`), beside a natural weapon's too; it wants both units (`0x755d91`).
         if let (true, Some(row), Some(_), Some((at, _, net, _, store, _))) =
             (weapon_hits(swing), row, attacker, victim)
         {
@@ -1110,8 +1106,7 @@ mod tests {
         assert_eq!(hit(0), 143, "no chest / unstreamed → flesh");
     }
 
-    /// A hit key with no round: a creature's exertion, not rolled (`0x756415`), its mount's voice
-    /// first (`0x71a3f0`); a player's strike sound while a cast runs (`0x763570`) and no exertion.
+    /// A hit key with no round: a creature's unrolled exertion (`0x756415`), or a player's strike while a cast runs (`0x763570`).
     #[test]
     fn an_unanswered_hit_key_exerts_a_creature_and_strikes_for_a_player() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1251,8 +1246,7 @@ mod tests {
             assert_eq!(got, [own; 2], "{kind:?} {case:?}");
         }
     }
-    /// A natural weapon sounds for a round with damage and the attacker's own row (`0x7562f3`,
-    /// `0x756308`), and the weapon's hit sound beside it (`0x7563cc` is read nowhere).
+    /// A natural weapon sounds for a round with damage and the attacker's own row (`0x7562f3`, `0x756308`), beside the weapon's.
     #[test]
     fn a_natural_weapon_sounds_for_damage_beside_the_weapons_hit() {
         const ABSORB: u32 = benilla_protocol::messages::hit_info::FULL_ABSORB;
@@ -1295,8 +1289,7 @@ mod tests {
         }
     }
 
-    /// The world the round's sounds read, a display with a first natural weapon and its kit, and
-    /// the unarmed hit's.
+    /// The world the round's sounds read, with a display's first natural weapon and the unarmed hit's kit.
     fn natural_rig(data: &std::path::Path) -> (World, u32, [u32; 2]) {
         let mut chain = benilla_formats::open_chain(data).expect("open chain");
         let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");

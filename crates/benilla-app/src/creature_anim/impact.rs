@@ -28,16 +28,14 @@ pub(crate) struct SwingImpact {
     pub(crate) swing: SwingMessage,
     /// A supersede or attack-stop flush (the `0x14a` overwrite): floating text only.
     pub(crate) text_only: bool,
-    /// The `$AH0`-`$AH3` digit: picks the attacker's `CreatureSoundData.CustomAttack` column
-    /// (`0x756319`-`0x7563c4`). `None` for `$CAH`, the receive-time fallback and flushes.
+    /// The `$AH0`-`$AH3` digit, the attacker's `CustomAttack` column (`0x756319`); `None` for any other hit.
     pub(crate) natural: Option<u8>,
     /// The firing tag's world point, which the reference carries from the tag handler into both
     /// weapon-sound legs; `None` when no tag fired.
     pub(crate) pos: Option<Vec3>,
 }
 
-/// An attack-hit key of a unit with no round waiting (`0x7563dd`), at the key's point: the unit's
-/// strike or exertion sound ([`crate::sound`]).
+/// An attack-hit key of a unit with no round waiting (`0x7563dd`), at the key's point.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct UnansweredHit {
     pub(crate) unit: Entity,
@@ -412,8 +410,7 @@ mod tests {
         assert_eq!(drain(&mut app, &mut cursor), vec![(0x2, 1, false, None)]);
     }
 
-    /// A hit key with no round waiting asks for the unit's own sound at the key (`0x7563dd`), a mount
-    /// model's its rider's; one that takes a round, the rider's too, asks for none.
+    /// A hit key with no round waiting asks for the unit's own sound, a mount's its rider's (`0x7563dd`); one that takes a round asks none.
     #[test]
     fn a_hit_key_without_a_round_is_unanswered() {
         let mut app = app();

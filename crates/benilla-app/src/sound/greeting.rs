@@ -312,8 +312,7 @@ fn play_window_greetings(
     }
 }
 
-/// A disabled object's area loop fades out (`0x704980`); a freed unit's body loop fades (`0x734bc9`),
-/// its greeting is cut (`0x734bbf`) and its other sounds' handles go (`0x734ec6`-`0x734ef2`).
+/// A disabled object's area loop fades (`0x704980`); a freed unit's body loop and greeting end (`0x734bbf`) and its other handles go.
 pub(super) fn stop_on_despawn(
     mut disabled: RemovedComponents<Guid>,
     mut freed: RemovedComponents<NetEntity>,
@@ -414,9 +413,7 @@ mod tests {
         assert!(npc_sound_silenced(Some(&alive), Some(&feigning)));
     }
 
-    /// The packet that ends a unit fades its greeting over 2 s from its handler (`0x735630`), its model
-    /// still fading; its bark and voice are its own until it is freed, then ring out (`0x734ed1`), and
-    /// any loop left fades (`0x734ec6`).
+    /// The packet that ends a unit fades its greeting over 2 s (`0x735630`); freed, its bark, voice and object sound ring out and a loop fades (`0x734ed1`).
     #[test]
     fn a_gone_units_sounds_end_their_own_way() {
         use super::super::test_rig::{kit as row, Rig};
@@ -426,13 +423,14 @@ mod tests {
             SessionEvent::ObjectDestroyed(9),
             SessionEvent::ObjectsRemoved(vec![9]),
         ] {
-            let mut rig = Rig::in_client([1, 2, 3, 4].map(|id| row(id, 50.0)), []);
+            let mut rig = Rig::in_client([1, 2, 3, 4, 5].map(|id| row(id, 50.0)), []);
             let unit = rig.object(9, EntityKind::Unit, None);
             for (id, latch, force_loop) in [
                 (1, Latch::Voice(4), false),
                 (2, Latch::EmoteVoice, false),
                 (3, Latch::Greeting, false),
                 (4, Latch::None, true),
+                (5, Latch::ObjectSound, false),
             ] {
                 let extras = PlayExtras {
                     source: Some(unit),
@@ -459,20 +457,26 @@ mod tests {
                     (1, own, None),
                     (2, own, None),
                     greeting(0.875),
-                    (4, own, None)
+                    (4, own, None),
+                    (5, own, None)
                 ]
             );
             rig.world.despawn(unit);
             let loops = |level| (4, None, Some(level));
             assert_eq!(
                 frame(&mut rig),
-                [(1, None, None), (2, None, None), greeting(0.75), loops(0.5)]
+                [
+                    (1, None, None),
+                    (2, None, None),
+                    greeting(0.75),
+                    loops(0.5),
+                    (5, None, None)
+                ]
             );
         }
     }
 
-    /// The packet that ends a DynamicObject leaves its loop to its own 3 s fade (`0x704980`), which
-    /// the clear of its effects does not touch; an effect's loop stops with them.
+    /// The packet that ends a DynamicObject leaves its loop to its own 3 s fade (`0x704980`), and stops an effect's.
     #[test]
     fn a_gone_areas_loop_fades_from_the_packet() {
         use super::super::test_rig::{kit as row, Rig};

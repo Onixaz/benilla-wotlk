@@ -963,8 +963,7 @@ pub(crate) struct SwingMessage {
     /// 8 deflect.
     pub(crate) victim_state: u32,
     pub(crate) damage: u32,
-    /// `0x754fd0`'s display verdict: it gates the floating number and the weapon's hit sound
-    /// (`0x755a87`); animation, flinch, blood and timers run regardless.
+    /// `0x754fd0`'s display verdict: it gates the floating number and the weapon's hit sound (`0x755a87`) alone.
     pub(crate) displayed: bool,
     /// The first sub-damage's school mask, the round's `UNIT_COMBAT` school (`0x5133b0`).
     pub(crate) school: u32,

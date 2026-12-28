@@ -545,8 +545,7 @@ pub(super) fn vocal_point(kind: EntityKind, at: Vec3) -> Vec3 {
 /// How far up a player's vocals and any unit's fidgets sound (`0xa4040c`).
 const VOCAL_LIFT: f32 = 2.0;
 
-/// Whether a player's `PLAYER_FLAGS` keep its death cry and hard landing silent (`0x75621a`,
-/// `0x73d45e`).
+/// Whether a player's `PLAYER_FLAGS` keep its death cry and hard landing silent (`0x75621a`, `0x73d45e`).
 fn mute_player(net: &NetEntity, fields: &benilla_protocol::ObjectFields) -> bool {
     net.kind == EntityKind::Player && fields.player_flags() & 0x4000 != 0
 }
@@ -603,9 +602,7 @@ struct ArmedLoop {
     refused: bool,
 }
 
-/// The body loop (column 23), asked for at a unit's create, display rebuild, mount change, next life
-/// and feign's toggle (`0x7467f0`) under [`body_loop`]'s gate; an ask beside a sounding copy is
-/// refused until the next one (`0x746871`).
+/// The body loop (column 23), asked for at a unit's build and life edges (`0x7467f0`); one refused beside a copy waits for the next (`0x746871`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn creature_body_loops(
     units: Query<(
@@ -796,8 +793,7 @@ enum KeyVoice {
 /// Reads a key's `CreatureSoundData` column.
 type KeyColumn = fn(&benilla_formats::CreatureVoice) -> u32;
 
-/// The kit column of each sounding key (`0x732650`); `$FD6`..`$FD9` read a row and play nothing
-/// (`0x747222`).
+/// The kit column of each sounding key (`0x732650`); `$FD6`..`$FD9` read a row and play nothing (`0x747222`).
 fn key_voice(ident: &[u8; 4]) -> Option<(KeyVoice, KeyColumn)> {
     Some(match ident {
         b"$BRT" => (KeyVoice::Own, |v| v.birth),
@@ -1351,8 +1347,7 @@ mod tests {
         assert_eq!(bark_kit(&voice, 255), 0);
     }
 
-    /// A creature whose body kit plays through an advanced row: a neighbour's copy of its loop is
-    /// refused (`0x746871`), and the death ends it over 0.5 s, not the row's 3 s (`0x746340`).
+    /// An advanced body loop is refused beside a neighbour's copy (`0x746871`), and the death ends it over 0.5 s (`0x746340`).
     #[test]
     fn a_body_loop_on_an_advanced_row_ends_with_the_death() {
         use super::super::test_rig::Rig;
@@ -1408,8 +1403,7 @@ mod tests {
         assert_eq!(frames(&mut rig, 4), (0, 0));
     }
 
-    /// The packet that ends a unit fades its body loop over 0.5 s from its handler (`0x735068`), the
-    /// model still fading, and nothing starts it again there.
+    /// The packet that ends a unit fades its body loop over 0.5 s (`0x735068`), and nothing starts it again on the fading model.
     #[test]
     fn a_gone_units_body_loop_fades_from_the_packet() {
         use super::super::test_rig::{kit as row, Rig};
@@ -1472,8 +1466,7 @@ mod tests {
         }
     }
 
-    /// A unit refused beside a neighbour's loop (`0x746871`) stays silent once that is gone, until a
-    /// mount (`0x74053a`), rebuild (`0x73e5f9`), next life (`0x73d53d`) or feign's end (`0x73c640`).
+    /// A unit refused beside a neighbour's loop (`0x746871`) stays silent until its next ask (`0x7467f0`), however long that is gone.
     #[test]
     fn a_refused_body_loop_waits_for_the_next_ask() {
         use super::super::test_rig::Rig;
@@ -1873,8 +1866,7 @@ mod tests {
             assert_eq!(got, own, "{kind:?} {case:?}");
         }
     }
-    /// Whose row a unit's vocals read (`0x71a3f0`): the mount's, and the rider's own on a mount
-    /// without one (`0x71a3fa`); a ceiling bump's is the mount's alone (`0x73a973`).
+    /// Whose row a unit's vocals read (`0x71a3f0`): the mount's, or the rider's own without one; a ceiling bump's the mount's alone (`0x73a973`).
     #[test]
     fn a_mounted_units_vocals_are_its_mounts_or_its_own() {
         const ROWLESS: u32 = 999_999;
@@ -1950,8 +1942,7 @@ mod tests {
         }
     }
 
-    /// `$BRT`, `$SCD`, `$SMG` and `$SMD` play the unit's own row, whatever it rides, at the key's
-    /// point (`0x732f99`, `0x732b0c`, `0x732c78`, `0x732ba8`).
+    /// `$BRT`, `$SCD`, `$SMG` and `$SMD` play the unit's own row at the key's point, whatever it rides (`0x732f99`, `0x732b0c`).
     #[test]
     fn the_birth_cast_and_submerge_keys_play_the_units_own_row_at_the_key() {
         let data = benilla_formats::wow_data_or_skip!();

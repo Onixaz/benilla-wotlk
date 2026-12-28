@@ -54,8 +54,7 @@ fn listed(rig: &mut Rig) -> usize {
     rig.out().advanced.sounds.len()
 }
 
-/// Usage 0 loops in the list: it starts at the next update, fades in over 3 s, and never ends by
-/// itself, though its kit does not loop.
+/// Usage 0 loops in the list whatever its kit: it starts at the next update and fades in over 3 s.
 #[test]
 fn a_loop_starts_at_the_update_and_fades_in_over_three_seconds() {
     let mut rig = rig(row(USAGE_LOOP));
@@ -109,8 +108,7 @@ fn a_one_shot_out_of_range_is_not_opened() {
     assert_eq!(listed(&mut rig), 0);
 }
 
-/// A usage past 2 plays nothing (`0x4c9de4`), and a kit whose row is missing is silent
-/// (`0x4cb58c`).
+/// A usage past 2 plays nothing (`0x4c9de4`), and a kit whose row is missing is silent (`0x4cb58c`).
 #[test]
 fn an_unknown_usage_and_a_missing_row_are_silent() {
     let mut rig = rig(row(3));
@@ -135,8 +133,7 @@ fn the_caller_can_force_a_loop() {
     assert_eq!(levels(&mut looped), [1.0]);
 }
 
-/// Several files on an interval change the take: the old one fades out over 3 s under the new
-/// one's fade-in (`0x4ca926`). One file never changes.
+/// Several files on an interval change the take, the old fading out under the new (`0x4ca926`); one file never changes.
 #[test]
 fn a_loop_of_several_files_changes_its_take() {
     let row = SoundAdvancedRow {
@@ -161,8 +158,7 @@ fn a_loop_of_several_files_changes_its_take() {
     assert_eq!(one.out().channels[0].mixed().0.map(|t| t.number), Some(1));
 }
 
-/// A take played over keeps its 2D part and place through its fade (`0x4ca94d`, `0x4caa17`), while
-/// its cone still turns with the listener (`0x8dcf80`).
+/// A take played over keeps its 2D part and place through its fade (`0x4ca94d`), its cone still turning (`0x8dcf80`).
 #[test]
 fn an_old_take_keeps_its_2d_part_and_its_place() {
     let row = SoundAdvancedRow {
@@ -200,8 +196,7 @@ fn an_old_take_keeps_its_2d_part_and_its_place() {
     assert!(near(heard(&mut rig, 0, 1.0), 1.0), "in front of it");
 }
 
-/// A loop refused a voice, at its start or its take change, plays on without one and is heard once
-/// a voice is free, its variations unspent.
+/// A loop refused a voice plays on without one and is heard once a voice is free, its variations unspent.
 #[test]
 fn a_loop_refused_a_voice_comes_back() {
     let row = SoundAdvancedRow {
@@ -286,8 +281,7 @@ fn a_cone_quiets_the_sound_behind_it() {
     assert!(near(amp(0.0), 0.25));
 }
 
-/// A kit effect's advanced sound follows the effect's unit, its next sound takes the handle
-/// (`0x4c6c96`), and its end stops a loop (`0x6f885d`) and lets a one-shot ring out (`0x6f8868`).
+/// A kit effect's advanced sound follows its unit, gives the handle to the next (`0x4c6c96`), and a loop ends with it (`0x6f885d`).
 #[test]
 fn an_effects_advanced_sound_is_on_its_handle() {
     for (usage, after) in [(USAGE_LOOP, 0), (USAGE_REPEAT, 1), (USAGE_ONCE, 1)] {
@@ -413,8 +407,7 @@ fn other(rig: &mut Rig) -> f32 {
     of.next().expect("kit 2 plays").mixed().2
 }
 
-/// A ducking loop brings the others down over its time once the listener comes inside its inner
-/// influence, keeps itself whole, and lets them back up once he leaves the outer one.
+/// A ducking loop brings the others down once the listener is inside its inner influence, and back up once he leaves the outer.
 #[test]
 fn a_ducking_sound_lowers_the_others_and_lets_them_back() {
     let mut rig = rig(SoundAdvancedRow {
@@ -457,8 +450,7 @@ fn a_ducking_sound_lowers_the_others_and_lets_them_back() {
     assert!(rig.out().advanced.suppressors.is_empty());
 }
 
-/// A one-shot ducks from its first moment to its last (`0x4cb8a5`), and the removal brings the
-/// levels back.
+/// A one-shot ducks from its first moment to its last (`0x4cb8a5`), and the removal brings the levels back.
 #[test]
 fn a_one_shot_ducks_while_it_plays() {
     let mut rig = rig(SoundAdvancedRow {
@@ -555,8 +547,7 @@ fn a_kit_that_does_not_double_holds_one_channel() {
     assert!(!second, "the first plays on out of range");
 }
 
-/// A loop refused beside a plain copy of its kit waits in silence, near or far, and fades in from
-/// nothing once the copy is stopped (`0x4c6c63`, `0x4cab55`).
+/// A loop refused beside a plain copy of its kit waits in silence, and fades in from nothing once that stops (`0x4c6c63`, `0x4cab55`).
 #[test]
 fn a_loop_refused_beside_a_copy_fades_in_anew() {
     use crate::sound::kit::let_go;
@@ -590,8 +581,7 @@ fn a_loop_refused_beside_a_copy_fades_in_anew() {
     }
 }
 
-/// A play that names its file spends no pick (`0x4cbb05`), any other its own beside the list's
-/// (`0x4c6cd1`).
+/// A play that names its file spends no pick (`0x4cbb05`), any other its own beside the list's (`0x4c6cd1`).
 #[test]
 fn a_named_file_spends_no_pick() {
     for (variant, picked) in [(Some(1), false), (None, true)] {
@@ -668,8 +658,7 @@ fn a_listed_sound_holds_its_latch() {
     assert!(crate::sound::kit::object_sound_playing(rig.out(), unit));
 }
 
-/// The install's kits through the play path: a loop that comes again (17477, 17478), one that
-/// loops (15344), a wound (13813) and the Demolisher's engine idle (13883).
+/// The install's kits through the play path: loops that come again (17477, 17478) or go on (15344), a wound (13813), an engine (13883).
 #[test]
 fn the_installs_kits_play_as_their_rows_say() {
     let data = benilla_formats::wow_data_or_skip!();

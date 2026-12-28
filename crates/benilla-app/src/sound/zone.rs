@@ -508,8 +508,7 @@ fn ended(state: kira::sound::PlaybackState) -> bool {
     )
 }
 
-/// The streams' frame: the watches, and the volumes under the advanced sounds' ducking
-/// (`0x4cb220`), live on a fading stream too (`0x87a402`).
+/// The streams' frame: the watches, and the volumes under the advanced sounds' ducking (`0x4cb220`, `0x87a402`).
 fn feed_streams(
     zone: &mut ZoneAudio,
     config: &SoundConfig,
@@ -1636,8 +1635,7 @@ fn lua_music(
     }
 }
 
-/// The music slider and the enable on the Lua streams, the fading ones included (`0x87a402`). Their
-/// user data names no group, so what ducks them is the effects' level (`0x4c9226`, `0x4cb282`).
+/// The music slider on the Lua streams, the fading ones too (`0x87a402`); naming no group, they duck with the effects (`0x4cb282`).
 fn feed_lua_streams(zone: &mut ZoneAudio, config: &SoundConfig, advanced: &AdvancedSounds) {
     zone.lua_music_ending.retain(|h| !ended(h.state()));
     let duck = advanced.duck(SoundCategory::Sfx, None);
@@ -5164,8 +5162,7 @@ mod tests {
         assert!(rig.out().advanced.idle());
     }
 
-    /// A ducking sound lowers the zone's streams by their own group's level (`0x4cb292`,
-    /// `0x4cb2a9`), and a Lua track, whose sound names no group, by the effects' (`0x4cb2bc`).
+    /// A ducking sound lowers the zone's streams by their own group's level (`0x4cb2a9`), and a Lua track by the effects' (`0x4cb2bc`).
     #[test]
     fn a_ducking_sound_lowers_the_streams() {
         use std::sync::atomic::Ordering;

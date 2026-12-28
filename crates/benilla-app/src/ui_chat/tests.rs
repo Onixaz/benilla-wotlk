@@ -4049,8 +4049,7 @@ fn list_channels_adds_its_packed_line_in_the_call() {
     );
 }
 
-/// A `/castvis` start over another spell's ends that one first (`0x80545c`); an ended one is not
-/// replaced, nor is one on another unit.
+/// A `/castvis` start ends another spell's running cast first (`0x80545c`), not an ended one's or another unit's.
 #[test]
 fn a_castvis_start_replaces_the_last_spell_s() {
     use super::input::castvis_replaces;

@@ -235,8 +235,7 @@ pub(crate) fn fire_unit_keys(
     }
 }
 
-/// Whether `active` was armed since the track's last scan, its node the same or not: an arm stamps
-/// the sequence's start anew (`0x826bf4`), however its seek compares.
+/// Whether `active` was armed since the track's last scan, on its node or another (`0x826bf4`).
 fn armed_since(was: Option<&TrackSeek>, active: &ActiveAnimation, delta: f32) -> bool {
     let elapsed = active.elapsed();
     let still = active.is_finished() || active.is_paused();
@@ -328,8 +327,7 @@ pub(crate) fn scan_clip(
     last.insert(entity, track);
 }
 
-/// The window of a model back in the animate list, its step up to `cur`, and whether a pass of
-/// `lap`, a looped clip's length, ended in it; `None` where the clip did not move.
+/// A relisted model's window, `step` up to `cur`, and whether a pass of the looped length `lap` ended in it.
 fn relisted_window(cur: f32, step: f32, lap: Option<f32>) -> Option<(f32, bool)> {
     let open = cur - step;
     (step != 0.0).then_some(match lap {
@@ -586,8 +584,7 @@ mod tests {
         String::from_utf8_lossy(t).into_owned()
     }
 
-    /// The keys two scans of a clip standing at `seek` fire: one armed near its start still has its
-    /// head to come, and a corpse holding Death's last frame (`0x826494`) replays nothing.
+    /// A clip first seen near its start has its head to come; a corpse holding Death's end (`0x826494`) replays nothing.
     #[test]
     fn a_clip_first_seen_deep_in_its_timeline_never_opens_the_head() {
         for (seek, heads) in [(0.0, 2), (0.4, 0)] {
@@ -621,8 +618,7 @@ mod tests {
         assert_eq!(relisted_window(0.75, 0.0, None), None, "held");
     }
 
-    /// A pass's end drops the keys queued before it but one on the end's own millisecond, a loop's
-    /// being one short of its length; a key on the length is the next pass's.
+    /// A pass's end drops the keys before it but one on its own millisecond (`0x832384`); one on the length is the next pass's.
     #[test]
     fn a_pass_end_keeps_only_a_key_on_it() {
         for (looping, keys, reversed, kept, next) in [

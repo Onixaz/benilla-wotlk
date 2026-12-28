@@ -52,8 +52,7 @@ fn route_spell_kit_sounds(
         Some(EffectModel::Point(model)) => !points.contains(model),
         None => false,
     };
-    // Before the plays, so a new one is not beside the sound of the model it replaced
-    // (`0x6f8ac3`); a precast's may have a clear among them, which stops it otherwise.
+    // Ahead of the plays, so a new sound is not beside that of the model it replaced (`0x6f8ac3`).
     end_effect_sounds(&mut out, |unit, l| {
         l.hold != LoopHold::Precast && gone(unit, l)
     });
@@ -117,8 +116,7 @@ fn end_unit_loops(
     });
 }
 
-/// Stop the sounds of the effects an end message names, each effect's own alone (`0x6f885d`);
-/// `decays` tells whether an effect's model is playing its `Decay` out.
+/// Stop the sounds of the effects an end message names (`0x6f885d`), but of a model that `decays` still.
 fn end_loops(
     out: &mut SoundOutput,
     end: SpellKitSound,
@@ -147,8 +145,7 @@ fn end_loops(
     }
 }
 
-/// Whether a looping effect's sound loops whatever its advanced row (`0x6f7ec4`, `0x6f7f47`): kit
-/// `sound` loops and the visual kit `kit_id` makes no model.
+/// Whether an effect's `sound` loops whatever its row: the kit loops and visual kit `kit_id` makes no model (`0x6f7ec4`, `0x6f7f47`).
 fn forced_loop(
     kits: &SoundKits,
     visuals: Option<&SpellVisuals>,
@@ -161,8 +158,7 @@ fn forced_loop(
         && visuals.is_some_and(|v| kit_makes_no_model(&v.0, kit_id, at_point))
 }
 
-/// How a kit's sound at a point plays: a held one that `lasts` as its effect's own, `model`'s if it
-/// makes one, any other once.
+/// How a kit's sound at a point plays: a held one that `lasts` as its effect's own, `model`'s if it makes one, any other once.
 fn point_play(
     hold: Option<(Entity, u32, u32, LoopHold)>,
     model: Option<Entity>,
@@ -495,8 +491,7 @@ mod tests {
         assert_eq!(count, 4);
     }
 
-    /// An impact at a point no model carries clears the loop bit (`0x7453f8`); a flight's targeting
-    /// kit keeps it, as its effect's sound (`0x745454`).
+    /// An impact at a point clears the loop bit (`0x7453f8`); a flight's targeting kit keeps it (`0x745454`).
     #[test]
     fn point_impact_plays_a_looping_row_once() {
         let impact = point_play(None, None, true);
@@ -648,8 +643,7 @@ mod tests {
         assert_eq!(rig.live(), [(other, HUM, 133)]);
     }
 
-    /// A state kit on an advanced loop: the effect's play lists it, the pump sounds it at the unit,
-    /// and the effect's end stops it and takes it off the list (`0x6f885d`, `0x4c6402`).
+    /// A state kit's advanced loop sounds at the unit, and the effect's end stops it and takes it off the list (`0x6f885d`, `0x4c6402`).
     #[test]
     fn an_effects_advanced_loop_ends_with_the_effect() {
         use crate::sound::test_rig::{kit, Rig};
@@ -737,9 +731,7 @@ mod tests {
         (rig.out().advanced.sounds().len(), rig.out().channels.len())
     }
 
-    /// Under the loading screen an effect's sound waits, unheard, for the drop, as 12340 takes the
-    /// effect's packet once its world has loaded: a loop then sounds once while its effect lives, one
-    /// made again in the place of the last, and a one-shot plays through.
+    /// An effect's sound asked for under the loading screen starts at the drop: a loop once if its effect lives, a one-shot through.
     #[test]
     fn an_effects_sound_asked_for_under_the_loading_screen_starts_as_it_drops() {
         use benilla_formats::sound_kit_flags::LOOPING;
@@ -862,8 +854,7 @@ mod tests {
         ))
     }
 
-    /// A looping effect with no model loops its sound whatever the row says when the kit does
-    /// (`0x6f7ec4`, `0x6f7f47`); one with a model keeps the row's usage, as a play once does.
+    /// A model-less effect loops its looping kit whatever the row (`0x6f7ec4`, `0x6f7f47`); one with a model keeps the row's usage.
     #[test]
     fn a_model_less_effect_loops_its_looping_kit() {
         let at = Vec3::new(5.0, 0.0, 0.0);
@@ -906,8 +897,7 @@ mod tests {
         }
     }
 
-    /// A model-less area kit's advanced sound is its unit's, at its point: no spell's clear ends it,
-    /// the unit's list clear does (`0x6f7e60`, `0x743b7a`).
+    /// A model-less area kit's advanced sound is its unit's (`0x6f7e60`): the unit's list clear ends it (`0x743b7a`), no spell's does.
     #[test]
     fn a_model_less_area_kits_sound_is_on_its_units_list() {
         for (usage, ringing) in [(advanced::USAGE_LOOP, 0), (advanced::USAGE_REPEAT, 1)] {
@@ -999,8 +989,7 @@ mod tests {
         }
     }
 
-    /// A spell's clear leaves the sound on while the model plays its `Decay` out, whose end stops it
-    /// (`0x743276`, `0x743230`); the kit's clear and the unit's list clear wait for no `Decay`.
+    /// A spell's clear leaves the sound on while the model's `Decay` plays (`0x743276`); the kit's and the list's clears do not wait.
     #[test]
     fn a_clear_leaves_a_sound_to_its_models_decay() {
         let place = Transform::from_xyz(5.0, 0.0, 0.0);
@@ -1031,8 +1020,7 @@ mod tests {
         }
     }
 
-    /// With no `Decay` a clear stops a precast's sound over 0.3 s, looping or not, its model gone or
-    /// never made (`0x7432c9`); a cast's end stops its loop and lets a one-shot ring out.
+    /// With no `Decay` a clear stops a precast's sound over 0.3 s (`0x7432c9`); a cast's end stops its loop alone.
     #[test]
     fn a_clear_fades_a_precasts_sound_that_has_no_decay() {
         let looping = benilla_formats::sound_kit_flags::LOOPING;
@@ -1072,8 +1060,7 @@ mod tests {
         }
     }
 
-    /// A DynamicObject's kit loops in place whatever its row's usage (`0x7050b9`, `0x4cb6b1`), and
-    /// fades out over 3 s, off the list, once the object is gone (`0x704980`).
+    /// A DynamicObject's kit loops in place whatever its row's usage (`0x7050b9`), and fades over 3 s once it is gone (`0x704980`).
     #[test]
     fn an_areas_advanced_sound_loops_in_place_until_its_object_is_gone() {
         use super::super::greeting::stop_on_despawn;
@@ -1114,8 +1101,7 @@ mod tests {
         }
     }
 
-    /// Our own unit's one-shot kit sound on an advanced row has no place (`0x6f9bc5`), and its 0.65
-    /// does not reach the list (`0x4cb580`).
+    /// Our own unit's one-shot on an advanced row has no place (`0x6f9bc5`), and its 0.65 does not reach the list (`0x4cb580`).
     #[test]
     fn our_own_advanced_kit_sound_has_no_position() {
         let mut rig = advanced_rig(advanced::USAGE_ONCE);
@@ -1146,8 +1132,7 @@ mod tests {
         assert_eq!(heard(&mut rig), (None, 1.0));
     }
 
-    /// A cinematic keeps the advanced sound a kit's model plays off the list (`0x6f9bee`), and lets
-    /// one with no model on it.
+    /// A cinematic keeps the advanced sound of a kit's model off the list (`0x6f9bee`), and lets one with no model on it.
     #[test]
     fn a_cinematic_lists_no_models_advanced_sound() {
         for (visuals, listed) in [(visuals(Some(10)), 0), (visuals(None), 1)] {
@@ -1162,8 +1147,7 @@ mod tests {
         }
     }
 
-    /// A play that replaces the model ends the last play's sound and opens its own beside no copy
-    /// (`0x6f8ac3`).
+    /// A play that replaces the model ends the last play's sound and opens its own beside no copy (`0x6f8ac3`).
     #[test]
     fn a_replaced_models_sound_ends() {
         let mut rig = advanced_rig(advanced::USAGE_LOOP);
@@ -1303,8 +1287,7 @@ mod tests {
         }
     }
 
-    /// A flight's targeting kit at a point sounds for its model there: the spell's clear leaves the
-    /// sound to its `Decay`, and the model's end stops it (`0x743230`).
+    /// A targeting kit at a point sounds until its model's `Decay` ends, not its spell's clear (`0x743230`).
     #[test]
     fn a_point_targeting_kits_sound_lives_with_its_model() {
         let at = Vec3::new(5.0, 0.0, 0.0);

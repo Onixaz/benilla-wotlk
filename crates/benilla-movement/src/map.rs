@@ -492,8 +492,7 @@ fn flight_facets(
 /// Half tiles to the yard (`0xa3fddc`).
 const HALF_TILES_PER_UNIT: f32 = 0.00375;
 
-/// The ceiling of the flight bounds over `x`, `y` (`0x7ad700`): the plane of the triangle there;
-/// none on a one-WMO map, off a loaded tile, or on a tile without bounds.
+/// The ceiling of the flight bounds over `x`, `y` (`0x7ad700`): the plane of the triangle there; none off a loaded tile.
 pub fn flight_ceiling(map: &dyn MapData, x: f32, y: f32) -> Option<f32> {
     if map.wmo_only() {
         return None;
@@ -575,8 +574,7 @@ mod tests {
         }
     }
 
-    /// The ceiling is its triangle's plane (`0x7ad700`): each grid height at its corner, the mean
-    /// along an edge, in each of the eight triangles.
+    /// The ceiling is its triangle's plane (`0x7ad700`): each grid height at its corner, the mean along an edge.
     #[test]
     fn the_flight_ceiling_is_the_plane_of_the_triangle_there() {
         let ceiling = [100, 200, 300, 400, 900, 500, 600, 700, 800];

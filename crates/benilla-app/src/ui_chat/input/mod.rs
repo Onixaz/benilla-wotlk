@@ -172,8 +172,7 @@ impl super::ChatSink for ArmVm<'_> {
     }
 }
 
-/// The spell a `/castvis` start on `entity` replaces, as the server's start of another does
-/// (`0x80545c`); `started` keeps the running one.
+/// The spell a `/castvis` start on `entity` replaces (`0x80545c`); `started` keeps the running one.
 pub(super) fn castvis_replaces(
     started: &mut Option<(Entity, u32)>,
     entity: Entity,

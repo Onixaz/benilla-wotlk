@@ -25,14 +25,12 @@ const LOOP_FADE_SECS: f32 = 3.0;
 /// A one-shot's fades (`0x9f1968`).
 const ONE_SHOT_FADE_SECS: f32 = 0.01;
 
-/// `Usage`, forced to 0 by a caller that loops (`0x4cb6b1`); past 2 a sound never plays
-/// (`0x4c9de4`).
+/// `Usage`, forced to 0 by a caller that loops (`0x4cb6b1`); past 2 a sound never plays (`0x4c9de4`).
 pub(super) const USAGE_LOOP: i32 = 0;
 pub(super) const USAGE_REPEAT: i32 = 1;
 pub(super) const USAGE_ONCE: i32 = 2;
 
-/// One play of an advanced sound, which names its channel: a loop that changes its take leaves the
-/// old channel to fade under the number it had.
+/// One play of an advanced sound, which names its channel: a changed take's old channel fades under its own number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Take {
     pub(super) id: u32,
@@ -150,8 +148,7 @@ impl AdvancedSound {
         !self.keeps_hours() || (a + self.offset..=d + self.offset).contains(&now)
     }
 
-    /// The volume of the hour: up from A to B, down from C to D. 12340 leaves the offset out of
-    /// both slopes (`0x4caa91`, `0x4caae3`), a bug: a sound moved early would start half up.
+    /// The volume of the hour, up from A to B and down from C to D, the offset in both, which 12340 leaves out (`0x4caa91`), a bug.
     fn volume_at(&self, now: i32) -> f32 {
         let [a, b, c, d] = self.row.times;
         let now = self.clock(now) - self.offset;
@@ -212,8 +209,7 @@ struct Cone {
 }
 
 impl Cone {
-    /// The gain at `listener` of a sound at `pos`: whole inside the inner angle, the outside volume
-    /// past the outer one, both over the full circle (`0x8dcf80`).
+    /// The gain at `listener` of a sound at `pos`: whole inside the inner angle, the outside volume past the outer (`0x8dcf80`).
     fn gain(&self, listener: Vec3, pos: Vec3) -> f32 {
         let [inside, outside] = self.angles;
         let (Some(facing), Some(to)) = (
@@ -296,8 +292,7 @@ impl Mix {
 }
 
 impl AdvancedSounds {
-    /// Set the clock to `day`'s part of the game day, or `dt` seconds on without one, and return the
-    /// ms that passed; a clock set back is none (`0x4ca7db`).
+    /// Set the clock to `day`'s part of the game day, or `dt` seconds on, and return the ms passed, none if set back (`0x4ca7db`).
     pub(super) fn tick(&mut self, day: Option<f64>, dt: f32) -> i32 {
         let now = match day {
             Some(day) => (day * f64::from(DAY_MS)) as i32,
@@ -326,8 +321,7 @@ impl AdvancedSounds {
         self.sounds.get_mut(at)
     }
 
-    /// Drop the sounds `ends` picks (`0x4cb1d0`); their ducking comes back (`0x4ca080`). Returns
-    /// how many.
+    /// Drop the sounds `ends` picks (`0x4cb1d0`) and return how many; their ducking comes back (`0x4ca080`).
     pub(super) fn remove(&mut self, mut ends: impl FnMut(&AdvancedSound) -> bool) -> usize {
         let Self {
             sounds,
@@ -346,8 +340,7 @@ impl AdvancedSounds {
         before - sounds.len()
     }
 
-    /// Drop the sounds on the handle of a kit effect whose root is no longer `alive` (`0x4c744b`,
-    /// `0x4cab2b`); the pump stops their channels or lets them ring (`0x6f8843`).
+    /// Drop the sounds on the handle of a kit effect whose root is no longer `alive` (`0x4c744b`, `0x4cab2b`).
     pub(super) fn end_with_effects(&mut self, alive: impl Fn(Entity) -> bool) {
         self.remove(|s| s.tag.handle_of.is_some_and(|root| !alive(root)));
     }
@@ -367,8 +360,7 @@ impl AdvancedSounds {
         self.sounds.is_empty() && self.suppressors.is_empty()
     }
 
-    /// What the others leave of `category`'s volume for the sound `own` (`0x4c9fe0`): the lowest
-    /// level, forgetting those listed ahead of `own`'s own, as 12340 does (`0x4ca014`).
+    /// What the others leave of `category`'s volume for the sound `own`, forgetting those listed ahead of it (`0x4c9fe0`, `0x4ca014`).
     pub(super) fn duck(&self, category: SoundCategory, own: Option<u32>) -> f32 {
         let i = match category {
             SoundCategory::Sfx => 0,
@@ -384,8 +376,7 @@ impl AdvancedSounds {
         })
     }
 
-    /// The mix of the channel that plays `take` and had `last`; `None` once its sound is gone. A
-    /// take the next one plays over keeps its place and its 2D part (`0x4ca94d`, `0x4caa17`).
+    /// The mix of the channel that plays `take`, one played over keeping `last`'s place and 2D part (`0x4ca94d`, `0x4caa17`).
     pub(super) fn mix(&self, take: Take, last: &Mix) -> Option<Mix> {
         let s = self.sound(take.id)?;
         let (volume, range) = (s.volume, s.range);
@@ -504,8 +495,7 @@ impl AdvancedSounds {
         }
     }
 
-    /// Step the ducking by `elapsed` ms (`0x4ca4f0`): down while the listener is near the sound,
-    /// back up once he leaves or the sound is gone, and off the list once all is back.
+    /// Step the ducking by `elapsed` ms: down while the listener is near the sound, back up after, then off the list (`0x4ca4f0`).
     fn step_ducking(&mut self, elapsed: i32, listener: Vec3) {
         for at in 0..self.suppressors.len() {
             for i in 0..3 {
@@ -525,8 +515,7 @@ impl AdvancedSounds {
                     continue;
                 }
                 if own.is_some() {
-                    // Every ducking of a sound he left lets go of it, and comes back from the next
-                    // volume on (`0x4ca5ce`).
+                    // Every ducking of a sound he left lets go of it, and comes back from the next volume on (`0x4ca5ce`).
                     let left = self.suppressors.iter_mut().filter(|p| p.sound == own);
                     left.for_each(|p| p.sound = None);
                     continue;
@@ -573,8 +562,7 @@ pub(super) struct Player<'a> {
     pub(super) listener: Vec3,
 }
 
-/// Play `request` on its kit's `row` (`0x4c6e69` -> `0x4cb580`). A one-shot starts here and ducks;
-/// the rest wait for the update. Returns whether the list holds the sound.
+/// List `request` on its kit's `row` (`0x4cb580`), a one-shot starting at once (`0x4cb8a5`); whether the list holds it.
 pub(super) fn play(
     out: &mut SoundOutput,
     player: &mut Player,
@@ -639,8 +627,7 @@ fn start(out: &mut SoundOutput, player: &mut Player, id: u32) -> Result<bool> {
     Ok(opened || looped)
 }
 
-/// Open the current take's channel at `fade`: a loop at its place even where it has none
-/// (`0x4c9fb6`), a one-shot without a place in 2D (`0x4c9ead`).
+/// Open the current take's channel at `fade`: a loop always at its place (`0x4c9fb6`), a one-shot without one in 2D (`0x4c9ead`).
 fn open(out: &mut SoundOutput, player: &mut Player, id: u32, fade: ChannelFade) -> Result<bool> {
     let Some(s) = out.advanced.sound(id) else {
         return Ok(false);
@@ -816,8 +803,7 @@ fn step(
     Ok(true)
 }
 
-/// Step the fades of the loops without a channel by `dt` seconds, and open one for each that is in
-/// range.
+/// Step the fades of the loops without a channel by `dt` seconds, and open one for each that is in range.
 pub(super) fn return_to_range(out: &mut SoundOutput, player: &mut Player, dt: f32) {
     for at in 0..out.advanced.sounds.len() {
         let s = &mut out.advanced.sounds[at];
@@ -839,8 +825,7 @@ pub(super) fn return_to_range(out: &mut SoundOutput, player: &mut Player, dt: f3
     }
 }
 
-/// Fade out the sounds `ends` picks over `secs` and keep them their owner's, to take back
-/// (`0x4cb4e0` -> `0x4cb440`). Returns whether there were any.
+/// Fade out the sounds `ends` picks over `secs`, their owner's to take back (`0x4cb4e0`); whether there were any.
 pub(super) fn release(out: &mut SoundOutput, secs: f32, ends: impl Fn(&Tag) -> bool) -> bool {
     let mut found = false;
     for s in out.advanced.sounds.iter_mut().filter(|s| ends(&s.tag)) {

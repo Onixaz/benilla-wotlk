@@ -25,8 +25,7 @@ fn row(usage: i32) -> SoundAdvancedRow {
     }
 }
 
-/// `HUM` and `TWIN` on `ROW`, `RIVAL` on `RIVAL_ROW`, each of `files` one-second files, heard whole
-/// within 10 yd and not at all past 50.
+/// `HUM` and `TWIN` on `ROW`, `RIVAL` on `RIVAL_ROW`, of `files` one-second files, whole within 10 yd and silent past 50.
 fn rig_of(files: usize, rows: impl IntoIterator<Item = SoundAdvancedRow>) -> Rig {
     let on = |id: u32, advanced_id| SoundKit {
         advanced_id,
@@ -110,8 +109,7 @@ fn clock(rig: &mut Rig, hour: u8, minute: u8) {
     rig.frame(0.0);
 }
 
-/// Each play of a repeating sound draws its next interval between the row's two (`0x4cab80`), and
-/// the interval runs only while the sound is silent (`0x4cab67`).
+/// Each play of a repeating sound draws its next interval (`0x4cab80`), which runs only while it is silent (`0x4cab67`).
 #[test]
 fn a_repeating_sound_draws_each_interval_and_counts_it_in_silence() {
     let mut rig = rig(SoundAdvancedRow {
@@ -161,8 +159,7 @@ fn a_clock_set_back_holds_the_interval() {
     assert_eq!(voices(&mut rig), 1);
 }
 
-/// On the server's clock a row whose hours pass midnight sounds after it, at the hour's volume
-/// (`0x4cb67b`, `0x4c9d19`, `0x4caaeb`), and is silent by day.
+/// A row whose hours pass midnight sounds after it, at the hour's volume (`0x4cb67b`, `0x4caaeb`), and is silent by day.
 #[test]
 fn hours_past_midnight_sound_on_the_games_clock() {
     const HOUR: i32 = 3_600_000;
@@ -200,8 +197,7 @@ fn hours_that_end_in_silence_cut_the_loop() {
     assert_eq!(voices(&mut rig), 0);
 }
 
-/// A repeating sound that plays as its hours end rings out (`0x4ca899`), then comes no more
-/// (`0x4cab49`).
+/// A repeating sound that plays as its hours end rings out (`0x4ca899`), then comes no more (`0x4cab49`).
 #[test]
 fn a_repeating_sound_rings_out_past_its_hours() {
     let mut rig = rig(SoundAdvancedRow {
@@ -249,8 +245,7 @@ fn the_random_offset_starts_a_sound_early_or_late() {
     assert_eq!(voices(&mut rig), 12);
 }
 
-/// A second kit of a row that sounds nearby is refused: the test asks the row, not the kit
-/// (`0x4ca16f`).
+/// A second kit of a row that sounds nearby is refused: the test asks the row, not the kit (`0x4ca16f`).
 #[test]
 fn another_kit_of_the_row_nearby_is_refused() {
     let rival = SoundAdvancedRow {
@@ -280,8 +275,7 @@ fn the_near_test_follows_a_moved_sound() {
     assert!(play_at(&mut rig, HUM, at(5.0)));
 }
 
-/// Without a place a one-shot is 2D (`0x4c9ead`), and a loop sounds from the world's origin
-/// (`0x4c9fb6`).
+/// Without a place a one-shot is 2D (`0x4c9ead`), and a loop sounds from the world's origin (`0x4c9fb6`).
 #[test]
 fn a_loop_without_a_place_sounds_at_the_origin() {
     let whole = |usage, x| {
@@ -318,8 +312,7 @@ fn the_row_names_the_volume_slider() {
     }
 }
 
-/// The 2D part of a sound does not fall off with distance (`0x8787b0`): whole inside the inner
-/// radius, half way down between the two, and the kit's own fall past the outer one.
+/// The 2D part of a sound does not fall off with distance (`0x8787b0`): whole inside the inner radius, none past the outer.
 #[test]
 fn the_2d_part_does_not_fall_off() {
     let mut rig = rig(SoundAdvancedRow {
@@ -339,8 +332,7 @@ fn the_2d_part_does_not_fall_off() {
     assert!(near(heard(41.0), fall(41.0)));
 }
 
-/// A row with no outer radius is 3D inside its inner one too (`0x4ca973`), and never ducks from the
-/// update, whose near test it skips.
+/// A row with no outer radius is 3D inside its inner one too (`0x4ca973`), and never ducks from the update.
 #[test]
 fn no_outer_radius_is_3d_and_ducks_nothing() {
     let ducking = |outer_radius_2d| {
@@ -362,8 +354,7 @@ fn no_outer_radius_is_3d_and_ducks_nothing() {
     assert!(own < 0.5 && near(other, 1.0), "{own} {other}");
 }
 
-/// A sound without a place ducks wherever the listener stands (`0x4ca580`), and the levels come
-/// back over the row's time once it ends (`0x4ca0b0`, `0x4ca678`).
+/// A sound without a place ducks wherever the listener stands (`0x4ca580`), and the levels come back once it ends (`0x4ca0b0`).
 #[test]
 fn a_one_shot_without_a_place_ducks_everywhere() {
     let mut rig = rig(SoundAdvancedRow {
@@ -434,8 +425,7 @@ fn a_level_out_of_bounds_ducks_nothing() {
     assert_eq!(duck(SoundCategory::Ambience), 1.0);
 }
 
-/// Of two ducking sounds the lower level counts (`0x4ca024`). The later one hears neither its own
-/// nor the one listed ahead of it (`0x4ca014`); the earlier one hears the later.
+/// Of two ducking sounds the lower level counts (`0x4ca024`), and the later hears neither (`0x4ca014`).
 #[test]
 fn two_ducking_sounds_count_the_lower_level() {
     let ducks = |id, level| SoundAdvancedRow {
@@ -462,8 +452,7 @@ fn two_ducking_sounds_count_the_lower_level() {
     assert!(near(amp(&mut rig, PLAIN), 0.25));
 }
 
-/// A stopped ducking loop leaves at once, and what it held comes back over the row's time, not
-/// with a jump (`0x4ca0b0`).
+/// A stopped ducking loop leaves at once, and what it held comes back over the row's time (`0x4ca0b0`).
 #[test]
 fn a_stopped_loops_ducking_eases_back() {
     let mut rig = rig(SoundAdvancedRow {
@@ -489,8 +478,7 @@ fn a_stopped_loops_ducking_eases_back() {
     assert!(near(amp(&mut rig, PLAIN), 1.0));
 }
 
-/// The cone's inner angle is no wider than its outer one (`0x4cb7f9`): past the outer one the sound
-/// has its outside volume.
+/// The cone's inner angle is no wider than its outer one (`0x4cb7f9`), past which the sound has its outside volume.
 #[test]
 fn the_outer_angle_bounds_the_inner_one() {
     let mut rig = rig(SoundAdvancedRow {
@@ -507,8 +495,7 @@ fn the_outer_angle_bounds_the_inner_one() {
     assert!(near(amp(&mut rig, HUM), 0.25), "the listener is beside it");
 }
 
-/// The ducking that began inside the inner influence holds out to the outer one, and does not begin
-/// between the two (`0x4ca5c4`, `0x4ca5cc`).
+/// A ducking holds from the inner influence out to the outer one, and does not begin between the two (`0x4ca5c4`, `0x4ca5cc`).
 #[test]
 fn a_ducking_holds_out_to_the_outer_influence() {
     let mut rig = rig_of(

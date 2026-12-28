@@ -1060,9 +1060,7 @@ fn follow_owners(
     }
 }
 
-/// Drop the managers of the gone: every state is left with no exit cue (`0x735088`), so each loop
-/// fades over 0.7 s where it stood and a one-shot rings out. 12340 leaves a gone GameObject's loops
-/// on until it frees the object (`0x7130a0` leaves no state; docs/DEVIATIONS.md).
+/// Drop the managers of the gone (`0x735088`): a loop fades over 0.7 s and a one-shot rings out, with no exit cue.
 fn shut_down_gone(
     managers: &mut EntityHashMap<EffectManager>,
     seen: &EntityHashSet,
@@ -1105,8 +1103,7 @@ fn fade_loop_in(out: &mut SoundOutput, owner: Entity, effect: u32) -> bool {
     found
 }
 
-/// Fade out `owner`'s loop of `effect` (`0x6f61d0`). An advanced one stays the effect's own, to take
-/// back (`0x6f6394`); the stop of any other lets go of it (`0x879840`).
+/// Fade out `owner`'s loop of `effect` (`0x6f61d0`); an advanced one stays the effect's to take back (`0x6f6394`).
 fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32) {
     let kept = advanced::release(out, LOOP_FADE_SECS, is_loop(owner, effect));
     for c in loop_channels(out, owner).filter(|c| c.effect == Some(effect)) {
@@ -1120,8 +1117,7 @@ fn release_loop(out: &mut SoundOutput, owner: Entity, effect: u32) {
     }
 }
 
-/// End every effect sound of `owner` and cut it loose, as a manager's shutdown leaves them
-/// (`0x6f70b0`): a loop over 0.7 s, a one-shot over its own fade (`0x6f2af7`).
+/// End every effect sound of `owner` as a manager's shutdown does (`0x6f70b0`): a loop over 0.7 s, a one-shot over its own fade.
 fn orphan_sounds(out: &mut SoundOutput, owner: Entity) {
     out.advanced
         .remove(|s| s.tag.held && s.tag.source == Some(owner));
@@ -1135,8 +1131,7 @@ fn orphan_sounds(out: &mut SoundOutput, owner: Entity) {
     let_go(out, None, |t| t.effect.is_some() && t.source == Some(owner));
 }
 
-/// How an effect plays its kit: a loop effect loops it, unless its advanced row comes again on its
-/// own (`0x6f1f64`), and a one-shot plays it once; neither minds a sound of its row nearby.
+/// How an effect plays its kit: a loop effect loops it unless its row comes again on its own (`0x6f1f64`), a one-shot plays it once.
 fn extras(kits: &SoundKits, owner: Entity, effect: u32, kit: u32, held: bool) -> PlayExtras {
     PlayExtras {
         source: Some(owner),

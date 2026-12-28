@@ -123,8 +123,7 @@ mod tests {
         }
     }
 
-    /// A flight's end fades its loop over 0.15 s, whatever the row's own fade, with the missile gone
-    /// (`0x70354c`, `0x702239`).
+    /// A flight's end fades its loop over 0.15 s, whatever the row's own fade (`0x70354c`, `0x702239`).
     #[test]
     fn a_flights_end_fades_its_loop() {
         const KIT: u32 = 700;

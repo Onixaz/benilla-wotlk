@@ -90,8 +90,7 @@ pub(crate) enum SpellKitSound {
     /// Every effect of the kit on the unit ends, of any spell (`0x744ca0`): the old channel
     /// object's (`0x73a557`).
     EndKit { entity: Entity, kit_id: u32 },
-    /// Ring this kit at a world point: an impact or area kit once (`0x7453f8`, `0x745467`), a
-    /// flight's targeting kit as `hold`'s loop until it ends (`0x745454`).
+    /// Ring this kit at a world point: once (`0x7453f8`), or a flight's targeting kit as `hold`'s loop (`0x745454`).
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
@@ -734,8 +733,7 @@ fn resolve_kit_traced(
     kit
 }
 
-/// A cast's strike sound, `SpellVisual` dword 14 (Mining's 1143), the ranged weapon's filled in
-/// (`0x763600`).
+/// A cast's strike sound, `SpellVisual` dword 14, the ranged weapon's filled in (`0x763600`).
 pub(crate) fn held_strike_sound(
     spells: &crate::ui_action::Spells,
     visuals: &SpellVisualCatalog,
@@ -849,8 +847,7 @@ fn resolve_kit_effects(visuals: &SpellVisualCatalog, kit: &VisualKit) -> Vec<FxS
         .collect()
 }
 
-/// Whether kit `id` makes no effect model on a unit, or `at_point`, so that its sound is an effect
-/// of its own (`0x6f7e40`).
+/// Whether kit `id` makes no model on a unit, or `at_point`, its sound then an effect of its own (`0x6f7e40`).
 pub(crate) fn kit_makes_no_model(visuals: &SpellVisualCatalog, id: u32, at_point: bool) -> bool {
     visuals.kit(id).is_some_and(|kit| {
         if at_point {
@@ -1684,8 +1681,7 @@ fn play_kit_at(
     );
 }
 
-/// An area kit at a point: only its head, world and base slots and its attach rows (`0x745230`),
-/// with no caster its base (`0x802385`) and world (`0x8023ff`) slots alone.
+/// An area kit at a point: its head, world, base and attach models (`0x745230`), with no caster base and world alone (`0x802385`).
 #[allow(clippy::too_many_arguments)] // the kit, its point and the three lanes it writes
 fn play_area_kit_at(
     kit: &VisualKit,
@@ -1709,8 +1705,7 @@ fn area_slots(kit: &VisualKit) -> impl Iterator<Item = (u16, u32)> + '_ {
         .filter(|(tag, _)| AREA_PLAY_TAGS.contains(tag))
 }
 
-/// The models a kit held at a point plants, in the area subset: `(path, attach row, scale)` and
-/// whether it is the first made, which carries the kit's sound (`0x745230`).
+/// The models a kit held at a point plants, `(path, attach row, scale)`, and whether it is the first, which sounds (`0x745230`).
 pub(crate) fn area_kit_models<'a>(
     visuals: &'a SpellVisualCatalog,
     kit: &VisualKit,
@@ -1760,8 +1755,7 @@ fn play_models_at(
         .chain(rows)
         .filter_map(|(tag, e, row)| Some((tag, e, row, visuals.effect_path(e)?)))
         .collect();
-    // With no model the sound is an effect of its unit's list (`0x6f7e60`); a cast with no caster
-    // makes its models alone, the first carrying the sound (`0x802374`, `0x8023f1`).
+    // With no model the sound is an effect of its unit's list (`0x6f7e60`); with no caster only a model sounds (`0x802374`).
     let carried = !models.is_empty();
     let order = |i: &usize| effect_order(models[*i].0, models[*i].2.is_some());
     let first = match owner {

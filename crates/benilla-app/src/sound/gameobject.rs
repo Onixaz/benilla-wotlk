@@ -131,8 +131,7 @@ impl GoDisplayLane<'_, '_> {
         if kit == 0 {
             return true;
         }
-        // Where the key fired, up to 63.4 yd off the object's origin; the loop is at the object from
-        // the next frame on (`0x70b24e`).
+        // Where the key fired, up to 63.4 yd off the object; the loop is at the object from the next frame on (`0x70b24e`).
         let pos = ev.pos.unwrap_or_else(|| transform.translation());
         // A looping kit is the object's one loop, so a re-fired marker is a no-op, not a restart.
         if kit_looping(kits, kit) {

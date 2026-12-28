@@ -127,12 +127,10 @@ struct Owners<'w, 's> {
 }
 
 impl Owners<'_, '_> {
-    /// Where `owner` takes its loop this frame; `None` leaves the loop where it is, as a lift's or a
-    /// tram's own model does: its move (`0x7b5870`) sets no sound.
+    /// Where `owner` takes its loop this frame; `None` leaves it, as a lift's or a tram's own model does (`0x7b5870`).
     fn place(&self, owner: Entity, lane: Lane) -> Option<Vec3> {
         if lane == Lane::Doodad {
-            // A ship or a lift is placed every frame, docked or not (`0x71365a`, `0x713312`), a
-            // building only while it rises or sinks (`0x70e750`).
+            // A ship or a lift is placed every frame, docked or not (`0x71365a`), a building only while it rises or sinks (`0x70e750`).
             let (prop, hull) = self.props.get(owner).ok()?;
             let (at, transport) = self.hulls.get(hull.parent()).ok()?;
             if !transport && !at.is_changed() && !prop.is_changed() {
@@ -143,8 +141,7 @@ impl Owners<'_, '_> {
     }
 }
 
-/// Play every loop in range that has no sound yet, or lost it out of range, and the map's own
-/// sounds.
+/// Play every loop in range that has no sound yet or lost it out of range, and the map's own sounds.
 pub(super) fn pump_emitters(
     mut chunks: ChunkSounds,
     mut pool: ResMut<AmbientEmitterPool>,
@@ -218,8 +215,7 @@ pub(super) fn pump_emitters(
     }
 }
 
-/// End the loops of despawned owners, a GameObject's at its disable (`0x70c362`), and take the others
-/// to their owners (`0x4c5b90`), advanced sounds too (`0x4c5ba4`).
+/// End the loops of despawned owners, a GameObject's at its disable (`0x70c362`), and take the others along (`0x4c5b90`).
 fn follow_and_release_emitters(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
@@ -270,8 +266,7 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AmbientEmitterPool>().add_systems(
         PostUpdate,
         (
-            // The world update's moves (`0x4f69ca`) and releases, then the keys, then the plays, then
-            // the frame pump.
+            // The world update's moves (`0x4f69ca`) and releases, then the keys, the plays and the frame pump.
             follow_and_release_emitters.before(super::SoundPlays),
             pump_emitters
                 .in_set(super::EmitterPump)
@@ -346,8 +341,7 @@ mod tests {
         channels.first().map(|c| c.pos().expect("placed"))
     }
 
-    /// A rig over [`FIRE`] and [`LAMP`], the lamp's row advanced, with `owner` holding a loop of
-    /// `kit` from a key at `key`, where it sounds in the key's frame.
+    /// A rig over [`FIRE`] and [`LAMP`], the lamp's row advanced, whose `owner` holds a loop of `kit` from a key at `key`.
     fn rig_with(kit: u32, lane: Lane, key: Vec3, owner: impl Fn(&mut World) -> Entity) -> Rig {
         let advanced = benilla_formats::SoundKit {
             advanced_id: 1,
@@ -379,8 +373,7 @@ mod tests {
         rig.world.entity_mut(entity).insert(placed(pos));
     }
 
-    /// A GameObject's loop starts at its key and is at the object from the next frame on, in range
-    /// again once it comes back (`0x70b24e`), on both kinds of kit (`0x4c5ba4`).
+    /// A GameObject's loop starts at its key and is at the object from the next frame on (`0x70b24e`), on both kinds of kit (`0x4c5ba4`).
     #[test]
     fn a_gameobjects_loop_rides_the_object() {
         for (kit, lane) in [
@@ -404,8 +397,7 @@ mod tests {
         }
     }
 
-    /// A GameObject's loop ends with the packet that ends it (`0x70c362`), its model still fading; a
-    /// transport's own model keeps its loop until it is gone.
+    /// A GameObject's loop ends with the packet that ends it (`0x70c362`), a transport's own model's once that is gone.
     #[test]
     fn a_gone_gameobjects_loop_ends_from_the_packet() {
         use benilla_protocol::{EntityKind, SessionEvent};
@@ -436,8 +428,7 @@ mod tests {
         (hull, world.spawn((place, kind)).id())
     }
 
-    /// The loop of a ship's prop is at the prop from the next frame on, docked or under way
-    /// (`0x71365a` -> `0x7c15dc`); both kinds of kit.
+    /// The loop of a ship's prop is at the prop from the next frame on, docked or under way (`0x71365a` -> `0x7c15dc`).
     #[test]
     fn a_ships_props_loop_rides_the_ship() {
         for kit in [FIRE, LAMP] {
@@ -454,8 +445,7 @@ mod tests {
         }
     }
 
-    /// The loop of a still map object's prop stays at its key until the object moves, as a building
-    /// does while it rises (`0x70e750`).
+    /// The loop of a still map object's prop stays at its key until the object moves, as a rising building does (`0x70e750`).
     #[test]
     fn a_buildings_props_loop_moves_with_the_building() {
         let house = std::cell::Cell::new(Entity::PLACEHOLDER);
@@ -526,8 +516,7 @@ mod tests {
         assert!(pool.held.contains_key(&owner(2)));
     }
 
-    /// A loop refused a voice, or kept out by a listed sound of its row beside it, spends none of its
-    /// variations and starts once it can (`0x4ca130`).
+    /// A loop refused a voice, or a place beside its row's (`0x4ca130`), spends no variation and starts once it can.
     #[test]
     fn a_refused_loop_spends_no_variation() {
         let of = |id, advanced_id| benilla_formats::SoundKit {
@@ -577,8 +566,7 @@ mod tests {
         }
     }
 
-    /// A doodad's `$DSL` on a kit whose row plays once is a loop all the same (`0x4c6e4e`), and its
-    /// `$DSE` fades it out over 3 s, off the list (`0x7bd5f2`).
+    /// A doodad's `$DSL` loops whatever its kit's row (`0x4c6e4e`), and its `$DSE` fades it out over 3 s (`0x7bd5f2`).
     #[test]
     fn a_doodads_advanced_loop_fades_out_over_its_own_three_seconds() {
         let torch = benilla_formats::SoundKit {

@@ -31,8 +31,7 @@ use super::kit::{
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
-/// How a cast's strike sound plays from its unit's `origin`, 1 yd up (`0x763638`), once for want of
-/// a handle (`0x763655`).
+/// How a cast's strike sound plays from its unit's `origin`, 1 yd up (`0x763638`), once for want of a handle (`0x763655`).
 pub(super) fn strike_play(origin: Vec3) -> (Vec3, PlayExtras) {
     let extras = PlayExtras {
         once: true,
@@ -172,11 +171,9 @@ pub(super) fn route_anim_events(
     };
     for ev in events.read() {
         match &ev.ident {
-            // `$DSL` starts the model's one loop unless it plays (`0x7bd6fc`): a wrap never
-            // retriggers it, nor does another id's marker take its place.
+            // `$DSL` starts the model's one loop unless one plays (`0x7bd6fc`): no wrap or other marker takes its place.
             b"$DSL" if ev.data != 0 => {
-                // The loop starts at the marker, up to 67.6 yd off its model's origin: both lanes pass
-                // the event's world point (`[ebp+0x10]`, the GameObject arm its `p3`).
+                // The loop starts at the marker's own point, up to 67.6 yd off its model's origin.
                 if let Some(at) = ev
                     .pos
                     .or_else(|| transforms.get(ev.entity).ok().map(|t| t.translation()))
@@ -189,8 +186,7 @@ pub(super) fn route_anim_events(
                     pool.start(&out, &kits, ev.entity, ev.data, at, lane);
                 }
             }
-            // `$DSE` ends the doodad's loop, a lift's or a machine's (`0x7bd5f2`); a GameObject's ends
-            // with its state dispatch ([`crate::go_anim::GoStateDispatch`]).
+            // `$DSE` ends a doodad's, a lift's or a machine's loop (`0x7bd5f2`); a GameObject's ends with its state dispatch.
             b"$DSE" if !go_lane.animated(ev.entity) => {
                 pool.release(&mut out, ev.entity);
             }

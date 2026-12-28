@@ -98,8 +98,7 @@ type Flyer = (
     Option<&'static crate::entities::CollisionHeight>,
 );
 
-/// The flight ceiling's bump (`0x73a890`, from a moving unit's update at `0x73ab75`): the anim 45
-/// (`0x73a959`), a wound flinch (`0x73a962`) and the cry (`0x73a98c`).
+/// The flight ceiling's bump (`0x73a890`): the anim 45, a wound flinch and the cry (`0x73a98c`).
 pub(super) fn bump_flight_ceiling(
     time: Res<Time>,
     map: Option<Res<benilla_world::terrain_stream::FacetMap>>,
@@ -168,8 +167,7 @@ mod tests {
         assert!(lands_hard(70.0, false, true), "and hard from 70 yd");
         assert!(!lands_hard(500.0, true, false), "a soft landing never is");
     }
-    /// A moving flyer whose top is within 2 yd of the ceiling bumps it (`0x73a926`), the first 2 s
-    /// after any flyer's first update (`0x73a8cc`) and then once in 2 s (`0x73aa45`).
+    /// A moving flyer within 2 yd of the ceiling bumps it (`0x73a926`), once in 2 s (`0x73aa45`).
     #[test]
     fn a_flyer_bumps_the_flight_ceiling_every_two_seconds() {
         use crate::creature_anim::move_flags as f;
@@ -250,8 +248,7 @@ mod tests {
         ]
     }
 
-    /// A vehicle whose own anims outrank keeps anim 45 and the flinch off, and still cries
-    /// (`0x73a951`).
+    /// A vehicle whose own anims outrank keeps anim 45 and the flinch off, and still cries (`0x73a951`).
     #[test]
     fn a_vehicles_own_anims_keep_the_bumps_anim_off() {
         use super::*;

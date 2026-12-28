@@ -297,8 +297,7 @@ fn an_enter_during_the_fade_out_takes_the_same_channel_back() {
     assert_eq!(level(&mut rig), 1.0, "it is the effect's again");
 }
 
-/// Usage 1 is not forced to loop (`0x6f1f64`): the held effect rings on its interval, asks for no
-/// second copy between, and its release ends it.
+/// Usage 1 is not forced to loop (`0x6f1f64`): the held effect rings on its interval until its release.
 #[test]
 fn a_loop_effect_whose_row_repeats_is_not_looped() {
     let (mut rig, unit) = pumped(Some(1));
@@ -885,8 +884,7 @@ fn cued(usage: Option<i32>) -> (Rig, Entity) {
     (rig, unit)
 }
 
-/// A loop cue takes its loop mode from the row's usage (`0x6f1f64`): usage 1 comes and goes on its
-/// interval, any other, and a kit with no row, sounds without a gap.
+/// A loop cue of usage 1 comes and goes on its interval (`0x6f1f64`); any other, or a kit with no row, sounds without a gap.
 #[test]
 fn a_loop_cue_loops_unless_the_row_repeats() {
     for (usage, gaps) in [
@@ -911,8 +909,7 @@ fn a_loop_cue_loops_unless_the_row_repeats() {
     }
 }
 
-/// An effect's sound starts beside another's of its row, its distance check being 0 (`0x6f1f6c`,
-/// `0x4cb5d2`).
+/// An effect's sound starts beside another's of its row, its distance check being 0 (`0x6f1f6c`, `0x4cb5d2`).
 #[test]
 fn two_owners_loops_of_a_row_sound_side_by_side() {
     let (mut rig, unit) = cued(Some(0));
@@ -930,8 +927,7 @@ fn two_owners_loops_of_a_row_sound_side_by_side() {
     assert_eq!(rig.out().channels.len(), 2);
 }
 
-/// The exit fades an advanced loop out over 0.7 s, not its row's 3 s, and off the list (`0x6f6394`);
-/// an enter meanwhile brings the same sound back (`0x6f6420`).
+/// The exit fades an advanced loop out over 0.7 s (`0x6f6394`); an enter meanwhile brings the same sound back (`0x6f6420`).
 #[test]
 fn an_exit_cue_fades_the_loop_and_an_enter_brings_it_back() {
     let (mut rig, unit) = cued(Some(0));
@@ -954,8 +950,7 @@ fn an_exit_cue_fades_the_loop_and_an_enter_brings_it_back() {
     assert!(rig.out().channels.is_empty() && rig.out().advanced.sounds().is_empty());
 }
 
-/// An advanced loop rides its owner through the list (`0x4c5ba4`), so the update hears it where the
-/// owner is.
+/// An advanced loop rides its owner through the list (`0x4c5ba4`), so the update hears it where the owner is.
 #[test]
 fn an_advanced_loop_rides_its_owner() {
     let (mut rig, unit) = cued(Some(0));
@@ -968,8 +963,7 @@ fn an_advanced_loop_rides_its_owner() {
     assert_eq!(mix.pos, Some(Vec3::new(30.0, 0.0, 0.0)));
 }
 
-/// A shutdown ends a one-shot over its own fade: a row's loop over its 3 s, past the despawn reaper
-/// (`0x6f2af7`, `0x87985b`), a plain one or a row's one-shot at once.
+/// A shutdown ends a one-shot over its own fade (`0x6f2af7`): a looping row's over its 3 s, any other at once.
 #[test]
 fn a_shutdown_fades_a_one_shots_row_loop_and_cuts_a_plain_one() {
     for torn_down in [true, false] {
@@ -1003,8 +997,7 @@ fn a_shutdown_fades_a_one_shots_row_loop_and_cuts_a_plain_one() {
     assert!(rig.out().channels.is_empty());
 }
 
-/// The packet that ends a unit leaves its effect states in the handler (`0x735088`), its model still
-/// fading: a loop fades over 0.7 s (`0x6f6394`, `0x6f63b0`), a one-shot rings out and no exit plays.
+/// The packet that ends a unit leaves its effect states (`0x735088`): a loop fades over 0.7 s, a one-shot rings out, no exit plays.
 #[test]
 fn a_gone_units_effects_end_from_the_packet() {
     use benilla_protocol::SessionEvent;

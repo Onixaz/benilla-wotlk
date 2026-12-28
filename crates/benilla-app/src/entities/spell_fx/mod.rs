@@ -872,8 +872,7 @@ impl FxAttached {
             .filter_map(|i| i.kit_anim)
     }
 
-    /// The model that carries the sound of the spell's kit just played, held or once: the first
-    /// made (`0x745230`) of its latest play.
+    /// The model that carries the sound of the spell's kit just played: the first made (`0x745230`) of its latest play.
     pub(crate) fn voice_of(&self, spell_id: u32, kit_id: u32, held: bool) -> Option<u64> {
         let played = |i: &&FxInstance| {
             i.spell_id == spell_id
@@ -1431,8 +1430,7 @@ fn reap_matching(
     });
 }
 
-/// The spell's clear plays the `Decay` of a model an earlier one left playing it from its start
-/// again, as that model is on the unit's list still (`0x743298`).
+/// The spell's clear starts over the `Decay` that an earlier one left a model playing (`0x743298`).
 fn replay_decays(
     instances: &mut [FxInstance],
     spell_id: u32,

@@ -542,8 +542,7 @@ fn claim_voice(out: &mut SoundOutput, candidate_amp: f32) -> bool {
     }
 }
 
-/// Whether a new loop of `kit` as loud as `amp` finds no voice; one its louder copies silence needs
-/// none ([`Crowd`]).
+/// Whether a new loop of `kit` as loud as `amp` finds no voice; one its louder copies silence needs none ([`Crowd`]).
 fn loop_refused(out: &mut SoundOutput, kit: u32, amp: f32) -> bool {
     out.live_voices() >= out.engine.voices
         && live_copies(&out.channels, kit, true).count() < SAME_KIT_MAX
@@ -554,8 +553,7 @@ fn loop_refused(out: &mut SoundOutput, kit: u32, amp: f32) -> bool {
 fn voice_slot(out: &mut SoundOutput, candidate_amp: f32) -> VoiceSlot {
     let ceiling = out.engine.voices;
     if out.live_voices() >= ceiling {
-        // Reap first: a channel that ended earlier this frame would still count against the
-        // ceiling until the pump runs.
+        // Reap first: a channel that ended earlier this frame would still count until the pump runs.
         out.channels
             .retain(|c| c.handle.state() != PlaybackState::Stopped);
     }
@@ -851,8 +849,7 @@ pub(super) fn play_kit_ext(
         held,
         handle_of,
     };
-    // Past the gates, the handle's last sound stops for the new one (`0x4c6c96`). An advanced
-    // sound's own play is not a new one.
+    // Past the gates, the handle's last sound stops for the new one (`0x4c6c96`), but not for an advanced sound's own play.
     if let Some(handle) = handle_of.filter(|_| take.is_none()) {
         stop_handle(out, handle);
     }
@@ -891,8 +888,7 @@ pub(super) fn play_kit_ext(
         return advanced::play(out, &mut player, row, request);
     }
 
-    // Selection-time audibility: a positional kit beyond its cutoff never allocates. An advanced
-    // sound has settled that itself.
+    // A positional kit beyond its cutoff never allocates; an advanced sound has settled that itself.
     if !held_back && take.is_none() && pos.is_some_and(|p| !within(listener, p, cutoff)) {
         return Ok(false);
     }
@@ -1053,8 +1049,7 @@ pub(super) fn play_kit_ext(
     Ok(true)
 }
 
-/// Whether a copy of `kit` other than the advanced sound `own`'s keeps it from doubling (`0x4c6c63`):
-/// a loop without a channel counts too.
+/// Whether a copy of `kit` other than the advanced sound `own`'s, a loop without a channel too, keeps it from doubling (`0x4c6c63`).
 pub(super) fn copy_blocks(out: &SoundOutput, kit: u32, own: Option<u32>) -> bool {
     let sounds = |c: &ActiveChannel| c.kit == kit && c.blocks;
     out.channels.iter().any(sounds)
@@ -1075,8 +1070,7 @@ pub(super) fn unit_voice_state(out: &SoundOutput, unit: Entity) -> Option<u8> {
     })
 }
 
-/// Stop the sounds whose tag `ends` picks over `ms`, channels and advanced sounds alike. Returns
-/// how many.
+/// Stop the sounds whose tag `ends` picks over `ms`, channels and advanced sounds alike; how many.
 fn stop_where(out: &mut SoundOutput, ms: u64, ends: impl Fn(&Tag) -> bool) -> usize {
     let mut stopped = out.advanced.remove(|s| ends(&s.tag));
     out.channels.retain_mut(|c| {
@@ -1115,8 +1109,7 @@ pub(super) fn let_go(out: &mut SoundOutput, secs: Option<f32>, ends: impl Fn(&Ta
     });
 }
 
-/// Let go of the sounds whose tag `ends` picks as their handle's end does (`0x4c7440`): a loop
-/// fades out over 0.5 s (`0x879a04`) and a one-shot plays on.
+/// Let go of the sounds `ends` picks as their handle's end does (`0x4c7440`): a loop fades over 0.5 s (`0x879a04`), a one-shot plays on.
 pub(super) fn drop_handles(out: &mut SoundOutput, ends: impl Fn(&Tag) -> bool) {
     out.advanced.remove(|s| ends(&s.tag));
     for c in out.channels.iter_mut().filter(|c| ends(&c.tag())) {
@@ -1164,8 +1157,7 @@ pub(super) fn too_close(out: &SoundOutput, kit: u32, pos: Vec3) -> bool {
     out.channels.iter().any(channel) || out.advanced.sounds().iter().any(|s| s.away_at(kit, near))
 }
 
-/// Stop whatever holds `unit`'s bark slot. It runs on every admitted bark before the column is
-/// read, so a bark with column 0 still silences the one it supersedes.
+/// Stop whatever holds `unit`'s bark slot; every admitted bark does, one with no kit too.
 pub(super) fn stop_unit_voice(out: &mut SoundOutput, unit: Entity) {
     stop_where(out, mixer::DECLICK_MS, |t| {
         occupies_voice_slot(t.source, t.latch, unit)
@@ -1272,8 +1264,7 @@ impl ActiveChannel {
             .filter(|_| self.handle.state() != PlaybackState::Stopped)
     }
 
-    /// Whether the channel takes no voice: a loop its kit's louder copies silence ([`Crowd`]), or
-    /// an advanced sound that is only ducking.
+    /// Whether the channel takes no voice: a loop its louder copies silence ([`Crowd`]), or an advanced sound only ducking.
     pub(super) fn voiceless(&self) -> bool {
         self.crowd.silent() || (self.take.is_some() && self.amp == 0.0)
     }
@@ -1401,8 +1392,7 @@ pub(super) fn stop_spell_loops(
     end_effect_sounds(out, |on, l| on == source && ends(l));
 }
 
-/// End the picked effects' sounds: a loop stops (`0x6f885d`), another rings out (`0x6f8868`), and
-/// neither is listed on, as 12340 drops one with the freed effect (`0x6fa590` -> `0x4c744b`).
+/// End the picked effects' sounds with their freed effects (`0x6fa590`): a loop stops (`0x6f885d`), another rings out.
 pub(super) fn end_effect_sounds(out: &mut SoundOutput, ends: impl Fn(Entity, SpellLoop) -> bool) {
     let ends = |t: &Tag| matches!((t.source, t.spell_loop), (Some(on), Some(l)) if ends(on, l));
     out.advanced.remove(|s| ends(&s.tag));
@@ -1437,8 +1427,7 @@ pub(super) fn stop_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32
     });
 }
 
-/// Stop every kit channel, the sound-system restart's stop-all (`0x87ded0`). The advanced sounds
-/// stay and lose their ducking (`0x4c8467` -> `0x4ca4e0`).
+/// Stop every kit channel (`0x87ded0`); the advanced sounds stay and lose their ducking (`0x4ca4e0`).
 pub(super) fn stop_all(out: &mut SoundOutput) {
     out.advanced.clear_ducking();
     for mut c in out.channels.drain(..) {
@@ -1446,8 +1435,7 @@ pub(super) fn stop_all(out: &mut SoundOutput) {
     }
 }
 
-/// The object `source` is freed and its sounds' handles with it (`0x734ec6`-`0x734ef2`): a bark or
-/// voice rings out and a loop fades.
+/// The object `source` is freed and its sounds' handles with it (`0x734ec6`-`0x734ef2`): a one-shot rings out, a loop fades.
 pub(super) fn release_source(out: &mut SoundOutput, source: Entity) {
     drop_handles(out, |t| t.source == Some(source));
 }
@@ -1520,8 +1508,7 @@ pub(crate) fn play_file(
     Ok(())
 }
 
-/// A 2D looping channel of silence on a mock device, as [`play_kit_ext`] opens an effect's loop,
-/// for the tests of the channel's owners.
+/// A 2D looping channel of silence on a mock device, for the tests of the channel's owners.
 #[cfg(test)]
 pub(super) fn silent_loop(
     manager: &mut kira::AudioManager<kira::backend::mock::MockBackend>,
@@ -1724,8 +1711,7 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     }
 }
 
-/// The per-frame channel pump, after the advanced sounds' step (`0x4ca7b0`): reap finished and
-/// faded-out channels, follow attached objects, cull those beyond cutoff, recompute each volume.
+/// The per-frame channel pump, after the advanced sounds' step (`0x4ca7b0`): reap, follow, cull and mix each channel.
 pub(super) fn pump_channels(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
@@ -2571,8 +2557,7 @@ mod tests {
         assert_eq!(sound_kit_flags::NO_DUPLICATES, 0x20);
     }
 
-    /// Leaving the world drops the advanced sounds and their ducking with the channels
-    /// (`0x40665a`): nothing comes back at the next frame.
+    /// Leaving the world drops the advanced sounds and their ducking with the channels (`0x40665a`).
     #[test]
     fn leaving_the_world_ends_the_advanced_sounds() {
         use super::super::test_rig::{kit, Rig};
@@ -2599,8 +2584,7 @@ mod tests {
         assert!(rig.out().channels.is_empty() && rig.out().advanced.idle());
     }
 
-    /// The usage a loop effect asks for: the row's own, and a one-shot's for a kit with no row
-    /// (`0x4c5c32`) or no kit at all (`0x4c5c21`).
+    /// The usage a loop effect asks for: the row's own, or a one-shot's for a kit with no row (`0x4c5c32`) or no kit (`0x4c5c21`).
     #[test]
     fn a_kit_without_a_row_reads_as_a_one_shot() {
         let named = |id, advanced_id| benilla_formats::SoundKit {
