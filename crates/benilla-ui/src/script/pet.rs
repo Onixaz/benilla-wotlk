@@ -193,7 +193,7 @@ impl super::UiScript {
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_pet_actions(&mut self) -> Vec<u32> {
         self.take_calls_where(|c| match c {
-            super::ScriptCall::PetAction(slot) => Some(*slot),
+            super::ScriptCall::PetAction { slot, .. } => Some(*slot),
             _ => None,
         })
     }
@@ -456,9 +456,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // its zero word, which vmangos ignores (`PetHandler.cpp:178`).
     g.set(
         "CastPetAction",
-        lua.create_function(|lua, i: u32| {
-            if live_slot(lua, i).is_some_and(|s| s.name.is_some()) && !press_in_call(lua, i, None) {
-                crate::script::calls::make(lua, super::ScriptCall::PetAction(i));
+        lua.create_function(|lua, (slot, unit): (u32, Value)| {
+            if !live_slot(lua, slot).is_some_and(|s| s.name.is_some()) {
+                return Ok(());
+            }
+            // The unit (`0x5d68c1`-`0x5d68ca`); none or an empty one is the selection (`0x60b029`).
+            let unit = super::binding_abi::optional_string(lua, &unit).filter(|u| !u.is_empty());
+            if unit.is_some() || !press_in_call(lua, slot, None) {
+                crate::script::calls::make(lua, super::ScriptCall::PetAction { slot, unit });
             }
             Ok(())
         })?,

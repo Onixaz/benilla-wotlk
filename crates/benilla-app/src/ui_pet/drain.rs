@@ -52,6 +52,17 @@ fn pet_cannot_cast(unit_flags: u32, spell: &benilla_formats::SpellDisplay) -> bo
         || (ex5 & 0x4_0000 == 0 && unit_flags & CONFUSED != 0)
 }
 
+/// The unit a press goes at: the pet-action send's guid and its passed flag (`0x5d4235`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PressAt {
+    /// No guid: the selection (`0x5d4240`).
+    Selection,
+    /// `CastPetAction`'s unit, sent with the flag at 0 (`0x5d68d6`): Attack selects it first (`0x72c183`).
+    Unit(u64),
+    /// A guid with the flag set, taken as it is, even 0.
+    Passed(u64),
+}
+
 /// Where a press went: [`PetCast::CastAsPet`] leaves the spell to the cast ladder with the pet as
 /// caster (the cast ladder's entry, `0x80cce0`), which [`crate::script_calls`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,15 +88,21 @@ impl PetPress<'_, '_> {
         crate::ui_action::signals::cooldown_site(ui, on_hold, crate::ui_action::signals::Tail::Pet);
     }
 
-    /// `CastPetAction(slot)`, a 1-based bar slot.
+    /// `CastPetAction(slot [, unit])`, a 1-based bar slot, `at` the unit's guid.
     pub(crate) fn press_slot(
         &mut self,
         slot: u32,
+        at: Option<u64>,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> PetCast {
         let entry = slot_entry(self.bar.as_ref(), slot);
         match entry {
-            Some(entry) => self.press(slot, entry, None, sink),
+            Some(entry) => self.press(
+                slot,
+                entry,
+                at.map_or(PressAt::Selection, PressAt::Unit),
+                sink,
+            ),
             None => PetCast::Done,
         }
     }
@@ -108,7 +125,7 @@ impl PetPress<'_, '_> {
         packed: u32,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> PetCast {
-        self.press(0, PetActionEntry::from(packed), None, sink)
+        self.press(0, PetActionEntry::from(packed), PressAt::Selection, sink)
     }
 
     /// `PetAttack` with a unit or a name: the Attack order at `guid`, what it resolved to. The send takes it as it is, never the selection (`0x5d4235`).
@@ -119,7 +136,7 @@ impl PetPress<'_, '_> {
     ) -> PetCast {
         let word = u32::from(benilla_protocol::messages::PET_ACT_COMMAND) << 24;
         let entry = PetActionEntry::from(word | PET_COMMAND_ATTACK);
-        self.press(0, entry, Some(guid), sink)
+        self.press(0, entry, PressAt::Passed(guid), sink)
     }
 
     /// The pet book's `CastSpell(id, "pet")` (`0x53bc40`): the spell word `id | 0x1000000` through
@@ -131,18 +148,23 @@ impl PetPress<'_, '_> {
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> PetCast {
         let entry = PetActionEntry::from(0x0100_0000 | (spell_id & 0x00FF_FFFF));
-        self.press(0, entry, target, sink)
+        self.press(
+            0,
+            entry,
+            target.map_or(PressAt::Selection, PressAt::Passed),
+            sink,
+        )
     }
 
     /// The pet-action send (`0x5d4210`), under [`PetBar`]'s pet guid, never one from the VM, so a
     /// press queued as the pet leaves dies here. `CMSG_PET_ACTION` echoes the slot's word, which
-    /// the server dispatches on its type, with `passed`, even 0, or else the selection as the target. The
+    /// the server dispatches on its type, with the unit `at` names as the target. The
     /// usability predicate comes first (`0x5d4285`), and a refusal sends nothing.
     fn press(
         &mut self,
         slot: u32,
         entry: PetActionEntry,
-        passed: Option<u64>,
+        at: PressAt,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> PetCast {
         let Self {
@@ -214,9 +236,10 @@ impl PetPress<'_, '_> {
         } else {
             None
         };
-        // The passed target, else the selection (`0x5d4240`).
-        let selected = selection.guid;
-        let mut target_guid = passed.or(selected).unwrap_or(0);
+        let mut target_guid = match at {
+            PressAt::Selection => selection.guid.unwrap_or(0),
+            PressAt::Unit(guid) | PressAt::Passed(guid) => guid,
+        };
         // `AttributesEx4 & 0x20` (`0x5d4407`) or a possessed pet casts as the pet (`0x5d445a`).
         if let Some(spell) = spell {
             if pet_cannot_cast(pet_store.0.unit_flags(), spell) {
@@ -243,9 +266,9 @@ impl PetPress<'_, '_> {
         let refused = if is_attack_order(entry) {
             let mounted =
                 crate::spell::validator::MountedGate::creature(pet_store, names.as_deref());
-            match passed {
+            match at {
                 // A passed unit is validated as it is, with no pick (`0x72c0d6`), no change of target (`0x72c18c`) and no message (`0x5d44f4`).
-                Some(guid) => {
+                PressAt::Passed(guid) => {
                     crate::ui_action::attack_actor_blocked(
                         Some(pet_store),
                         pet.self_guid.0,
@@ -254,19 +277,22 @@ impl PetPress<'_, '_> {
                     .is_some()
                         || !pick.takes(guid)
                 }
-                None => {
+                PressAt::Selection | PressAt::Unit(_) => {
+                    let unit = match at {
+                        PressAt::Unit(guid) => Some(guid),
+                        _ => None,
+                    };
                     crate::ui_action::attack_actor_refusal(
                         Some(pet_store),
                         pet.self_guid.0,
                         mounted,
                         sink,
                         // No range leg: a mounted pet that got this far fights mounted (`0x72bdb0`).
-                    ) || match pick.target(None, selection.as_mut(), seam, false, sink) {
-                        Some(guid) => {
-                            target_guid = guid;
-                            false
-                        }
-                        None => true,
+                    ) || {
+                        let picked = pick.target(unit, selection.as_mut(), seam, false, sink);
+                        // The send takes the guid the pick left, refused or not (`0x72c13e`).
+                        target_guid = selection.guid.unwrap_or(0);
+                        picked.is_none()
                     }
                 }
             }

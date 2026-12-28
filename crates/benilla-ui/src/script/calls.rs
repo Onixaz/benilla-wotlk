@@ -341,8 +341,8 @@ pub enum ScriptCall {
     },
     /// `UseInventoryItem(id)` outside repair mode.
     UseInventoryItem(u32),
-    /// `CastPetAction(slot)`, a 1-based pet bar slot.
-    PetAction(u32),
+    /// `CastPetAction(slot [, unit])`, a 1-based pet bar slot and a unit token or a group member's name (`0x5d68c1`).
+    PetAction { slot: u32, unit: Option<String> },
     /// `PetAttack` and the other one-shot orders, as their bar slot's packed word.
     PetOrder(u32),
     /// `PetAttack(unit [, exact])` with a unit or a name (`0x5d55b0`).

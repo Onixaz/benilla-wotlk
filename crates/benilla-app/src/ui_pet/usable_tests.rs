@@ -1053,9 +1053,14 @@ fn the_menu_verbs_act_inside_the_call() {
 /// A second foe, under a player guid so it takes a name.
 const NAMED: u64 = 0x88;
 
-/// [`scene_with`] the Attack order, plus `NAMED`, called Murloc, under the mouse; `FOE` stays the selection.
+/// [`two_foes_with`] the Attack order.
 fn two_foes() -> Rig {
-    let mut rig = scene_with(ATTACK, 0);
+    two_foes_with(ATTACK)
+}
+
+/// [`scene_with`] `word`, plus `NAMED`, called Murloc, under the mouse; `FOE` stays the selection.
+fn two_foes_with(word: u32) -> Rig {
+    let mut rig = scene_with(word, 0);
     let world = rig.app.world_mut();
     let foe = world
         .spawn((
@@ -1096,6 +1101,120 @@ fn attacked(rig: &mut Rig, chunk: &str) -> Vec<u64> {
             _ => None,
         })
         .collect()
+}
+
+/// `CastPetAction` with a token sends its slot at that unit (`0x5d68ca`-`0x5d68dd`), one naming nobody at the token's own guid (`0x60b00c`); without one, or with an empty one, at the selection (`0x60b029`).
+#[test]
+fn cast_pet_action_goes_at_the_unit_passed() {
+    for (chunk, target) in [
+        ("CastPetAction(3, 'mouseover')", NAMED),
+        ("CastPetAction(3, 'player')", ME),
+        ("CastPetAction(3, 'focus')", u64::MAX - 1),
+        ("CastPetAction(3, 'target')", FOE),
+        ("CastPetAction(3, '')", FOE),
+        ("CastPetAction(3, nil)", FOE),
+        ("CastPetAction(3)", FOE),
+    ] {
+        assert_eq!(
+            attacked(&mut two_foes_with(FOLLOW), chunk),
+            [target],
+            "{chunk}"
+        );
+    }
+}
+
+/// A string that is no unit makes no press (`0x5d68d2`), a unit's name around us included: no packet, and the order stays off.
+#[test]
+fn cast_pet_action_with_a_string_that_is_no_unit_does_nothing() {
+    for word in [FOLLOW, ATTACK] {
+        let mut rig = two_foes_with(word);
+        let before = rig.app.world().resource::<PetBar>().spells.state;
+        assert!(attacked(&mut rig, "CastPetAction(3, 'Murloc')").is_empty());
+        let bar = rig.app.world().resource::<PetBar>();
+        assert_eq!((bar.spells.state, bar.attacking), (before, false));
+    }
+}
+
+/// The Attack slot at a unit selects it, then attacks the selection (`0x72c183`), where `PetAttack` leaves the target alone.
+#[test]
+fn cast_pet_action_attack_selects_its_unit() {
+    let mut rig = two_foes();
+    ui(&mut rig, |s| {
+        s.run("CastPetAction(3, 'mouseover')").unwrap()
+    });
+    let selection = rig.app.world().resource::<crate::target::Selection>();
+    assert_eq!(selection.guid, Some(NAMED));
+    let sent = rig.sent();
+    let selected = sent
+        .iter()
+        .position(|c| matches!(c, ClientCommand::SetSelection { guid: NAMED }));
+    let attacked = sent.iter().position(|c| {
+        matches!(c, ClientCommand::PetAction { packed, target_guid: NAMED, .. } if *packed == ATTACK)
+    });
+    assert!(selected.is_some() && selected < attacked, "{sent:?}");
+}
+
+/// The Attack slot at a unit we hold no object of selects it with the select sound (`0x524eef`), once, and sends nothing (`0x72c1c3`).
+#[test]
+fn cast_pet_action_attack_sounds_a_new_selection_it_does_not_hold() {
+    let mut rig = two_foes();
+    let mut heard = |chunk: &str| {
+        crate::sound::ui::played::take();
+        let waiting = ui(&mut rig, |s| {
+            s.run(chunk).unwrap();
+            s.take_sounds()
+        });
+        let selection = rig.app.world().resource::<crate::target::Selection>().guid;
+        let mut kits = crate::sound::ui::played::take();
+        kits.extend(waiting.iter().map(|s| format!("{s:?}")));
+        let orders = rig
+            .sent()
+            .iter()
+            .filter(|c| matches!(c, ClientCommand::PetAction { .. }))
+            .count();
+        (selection, kits, orders)
+    };
+    let select = vec![r#"KitName("igCharacterSelect")"#.to_string()];
+    let nobody = Some(u64::MAX - 1);
+    let at_focus = "CastPetAction(3, 'focus')";
+    assert_eq!(heard(at_focus), (nobody, select, 0));
+    assert_eq!(heard(at_focus), (nobody, Vec::new(), 0), "already selected");
+    let (selection, kits, _) = heard("CastPetAction(3, 'mouseover')");
+    assert_eq!(selection, Some(NAMED));
+    assert!(kits.is_empty(), "a held unit: {kits:?}");
+}
+
+/// The Attack slot at a friendly unit goes at the selection the pick leaves (`0x72c11f`-`0x72c13e`), also when that is refused and the pet already attacks (`0x5d451e`).
+#[test]
+fn cast_pet_action_attack_at_a_friend_goes_at_the_selection() {
+    for refused in [false, true] {
+        let mut rig = two_foes();
+        if refused {
+            let world = rig.app.world_mut();
+            world.resource_mut::<PetBar>().attacking = true;
+            for guid in [FOE, NAMED] {
+                let foe = world.resource::<GuidIndex>().0[&guid];
+                let dead = [
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                ];
+                world.entity_mut(foe).insert(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&dead),
+                ));
+            }
+        }
+        ui(&mut rig, |s| s.run("CastPetAction(3, 'player')").unwrap());
+        let selection = rig.app.world().resource::<crate::target::Selection>();
+        let at = selection.guid.expect("a foe stays selected");
+        assert_ne!(at, ME);
+        let sent = rig.sent();
+        assert!(
+            sent.iter().any(
+                |c| matches!(c, ClientCommand::PetAction { target_guid, .. } if *target_guid == at)
+            ),
+            "{sent:?}"
+        );
+    }
 }
 
 /// `PetAttack` with a token or a name goes at that unit (`0x5d55e1`, `0x5d560c`), whole names only when the second argument is true (`0x5d55fe`); with none it goes at the selection (`0x5d4240`).
