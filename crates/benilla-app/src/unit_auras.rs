@@ -6,10 +6,66 @@
 use std::collections::BTreeMap;
 
 use benilla_protocol::messages::{AuraRecord, AuraUpdate};
-use benilla_protocol::{SessionEvent, SessionEventKind};
+use benilla_protocol::{ObjectFields, OwnerFallback, SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use crate::net::{GuidIndex, NetHandlerApp, ObjectStore};
+
+/// Where the rebuild places a new aura (`0x727c00`): ours first, then those we could apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AuraRank {
+    Other,
+    Applicable,
+    Ours,
+}
+
+/// What the rank reads of the active player: the guid, the spells it and its pet know, and the
+/// creature entries its summons name (`0xbe8e44`).
+#[derive(Default)]
+struct RankBook<'a> {
+    me: u64,
+    known: Option<&'a std::collections::BTreeSet<u32>>,
+    pet: &'a [benilla_protocol::messages::PetActionEntry],
+    summon_entries: &'a [u32],
+    catalog: Option<&'a benilla_formats::SpellCatalog>,
+}
+
+impl RankBook<'_> {
+    /// `aura`'s rank, its caster's fields read where the object manager holds it as a unit.
+    fn rank(&self, aura: &UnitAura, caster: Option<&ObjectFields>) -> AuraRank {
+        // Ours: cast by us, by a unit that charms or summons us, or by one whose charmer or
+        // creator is us (`0x53bd70`).
+        let owner = caster.and_then(|c| c.unit_owner(OwnerFallback::CreatedBy));
+        let mine = self.me != 0
+            && aura.caster != 0
+            && (aura.caster == self.me
+                || caster.and_then(ObjectFields::unit_pet_guid) == Some(self.me)
+                || owner == Some(self.me));
+        if mine {
+            return AuraRank::Ours;
+        }
+        // Could apply (`0x53d750`): a known spell of ours or our pet's with an aura effect
+        // (`0x76bd50`), or a controlled creature's of a kind our spells summon.
+        let spell = aura.spell_id;
+        let known = self.known.is_some_and(|k| k.contains(&spell))
+            || self.pet.iter().any(|e| e.action() == spell);
+        let applies = known
+            && self.catalog.and_then(|c| c.get(spell)).is_some_and(|d| {
+                d.effects
+                    .iter()
+                    .any(|e| matches!(e, 6 | 27 | 35 | 65 | 119 | 128 | 129 | 143))
+            });
+        let summoned = owner.is_some()
+            && caster
+                .and_then(ObjectFields::object_entry)
+                .is_some_and(|e| self.summon_entries.contains(&e));
+        if applies || summoned {
+            AuraRank::Applicable
+        } else {
+            AuraRank::Other
+        }
+    }
+}
 
 /// One live aura of a unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,8 +134,8 @@ pub(crate) enum AuraEdge {
 pub(crate) struct UnitAuras {
     by_slot: BTreeMap<u8, UnitAura>,
     /// `(slot, spell)` in display order, the index the aura finder walks (`unit+0xdd4`, rebuilt
-    /// by `0x72c510`): a survivor keeps its place, a new aura appends, a batch of new ones in
-    /// descending slot order (the rebuild's slot walk runs down, `0x72c6e9`).
+    /// by `0x72c510`): a survivor keeps its place, a new aura goes where its rank puts it
+    /// (`0x727c00`), a batch in descending slot order (the slot walk runs down, `0x72c6e9`).
     order: Vec<(u8, u32)>,
     /// Packets folded in: each signals `UNIT_AURA` for its unit, whether or not a slot moved
     /// (`0x72f5d0`, deduplicated per unit by the queue `0x6143f0`).
@@ -108,6 +164,16 @@ impl UnitAuras {
     /// rebuilds lazily, before the next finder walk (`0x72c9de`), so two packets read by no walk
     /// between them order as one there and as two here.
     pub(crate) fn apply(&mut self, update: &AuraUpdate, now: f64) {
+        self.apply_ranked(update, now, |_| AuraRank::Other);
+    }
+
+    /// [`Self::apply`], new auras placed by `rank`.
+    fn apply_ranked(
+        &mut self,
+        update: &AuraUpdate,
+        now: f64,
+        rank: impl Fn(&UnitAura) -> AuraRank,
+    ) {
         self.packets = self.packets.wrapping_add(1);
         if update.all {
             self.all_packets = self.all_packets.wrapping_add(1);
@@ -130,7 +196,7 @@ impl UnitAuras {
                 }
             }
         }
-        self.reorder();
+        self.reorder(rank);
     }
     /// What one packet would change, as `0x72f5d0` diffs it for the log: an `ALL` packet nothing,
     /// else every removal first, then each slot's arrival, stack change or new expiry.
@@ -171,14 +237,24 @@ impl UnitAuras {
     }
 
     /// `0x72c510`'s two passes: drop each entry whose slot no longer holds its spell, closing the
-    /// gap (`0x72c535`-`0x72c695`), then append each live slot not listed, highest slot first.
-    fn reorder(&mut self) {
+    /// gap (`0x72c535`-`0x72c695`), then insert each live slot not listed, highest slot first:
+    /// after the last of its rank or a higher one, and one of no rank at the end (`0x727c00`).
+    fn reorder(&mut self, rank: impl Fn(&UnitAura) -> AuraRank) {
         let by_slot = &self.by_slot;
         self.order
             .retain(|&(slot, spell)| by_slot.get(&slot).is_some_and(|a| a.spell_id == spell));
         for a in self.by_slot.values().rev() {
             if !self.order.contains(&(a.slot, a.spell_id)) {
-                self.order.push((a.slot, a.spell_id));
+                let new = rank(a);
+                let at = match new {
+                    AuraRank::Other => self.order.len(),
+                    _ => self
+                        .order
+                        .iter()
+                        .rposition(|(slot, _)| by_slot.get(slot).is_some_and(|e| rank(e) >= new))
+                        .map_or(0, |i| i + 1),
+                };
+                self.order.insert(at, (a.slot, a.spell_id));
             }
         }
     }
@@ -262,7 +338,7 @@ impl UnitAuras {
             };
             t.by_slot.insert(slot, a);
         }
-        t.reorder();
+        t.reorder(|_| AuraRank::Other);
         t
     }
 }
@@ -312,6 +388,8 @@ type OwnAuraWatch<'w> = (
     Option<Res<'w, crate::ui_spellbook::SpellBook>>,
     Option<ResMut<'w, TrackingSpell>>,
     Option<ResMut<'w, crate::ui_script::live::UiEvents>>,
+    Option<Res<'w, crate::ui_action::PlayerActions>>,
+    Option<Res<'w, crate::ui_pet::PetBar>>,
 );
 
 /// A packet for a unit not in the object manager is skipped whole (`0x7300f1`); a unit's first
@@ -320,6 +398,7 @@ fn on_aura_update(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
     mut units: Query<(&ObjectStore, Option<&mut UnitAuras>)>,
+    casters: Query<&ObjectStore>,
     mut commands: Commands,
     clock: Res<Time<Real>>,
     own: OwnAuraWatch<'_>,
@@ -347,8 +426,8 @@ fn on_aura_update(
     if !store.is_unit() {
         return; // the lookup is unit-typed (`0x4d4db0`, mask 8)
     }
-    let (me, spells, caches, book, mut tracking, mut ui) = own;
-    let mine = me.is_some_and(|m| m.0 == Some(update.unit));
+    let (me, spells, caches, book, mut tracking, mut ui, actions, pet) = own;
+    let mine = me.as_ref().is_some_and(|m| m.0 == Some(update.unit));
     // Whether the packet adds or removes an aura, the reader's `changed` (`0x72fb6e`).
     let all_moves = own_aura_moves(auras.as_deref(), &update);
     let changed = !all_moves.is_empty();
@@ -364,16 +443,27 @@ fn on_aura_update(
     static AURA_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let dump = mine && *AURA_DUMP.get_or_init(|| std::env::var_os("BENILLA_AURA_DUMP").is_some());
     let catalog = spells.as_deref().map(|s| &s.catalog);
+    let ranks = RankBook {
+        me: me.as_ref().and_then(|m| m.0).unwrap_or(0),
+        known: actions.as_deref().map(|a| &a.spells),
+        pet: pet.as_deref().map_or(&[][..], |p| &p.spells.spells[..]),
+        summon_entries: book.as_deref().map_or(&[][..], |b| &b.summon_entries[..]),
+        catalog,
+    };
+    let rank = |a: &UnitAura| {
+        let caster = index.0.get(&a.caster).and_then(|&e| casters.get(e).ok());
+        ranks.rank(a, caster.filter(|s| s.is_unit()).map(|s| &s.0))
+    };
     match auras {
         Some(mut auras) => {
-            auras.apply(&update, now);
+            auras.apply_ranked(&update, now, rank);
             if dump {
                 dump_auras(&auras, catalog);
             }
         }
         None => {
             let mut auras = UnitAuras::default();
-            auras.apply(&update, now);
+            auras.apply_ranked(&update, now, rank);
             if dump {
                 dump_auras(&auras, catalog);
             }

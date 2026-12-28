@@ -53,6 +53,9 @@ pub(crate) struct SpellBook {
     /// aura walk reads: an unlearn keeps its type until the clear at our object's init
     /// (`0x6e7f9d` -> `0x53ec40`).
     pub(crate) dispel_types: Vec<i32>,
+    /// The creature entries the learns registered (`0xbe8e44`), which the aura order reads; kept
+    /// until the same clear.
+    pub(crate) summon_entries: Vec<u32>,
     /// The dispel mask a learned steal spell registered (`0xbe5d68`), 0 for none: a spell whose
     /// first effect steals a buff (126) from an enemy (implicit target 6) sets its misc value's
     /// class mask (`0x542222`-`0x542270`), kept until the same clear (`0x53ee50`).
@@ -102,6 +105,11 @@ impl SpellBook {
             for t in crate::ui_aura::dispel_types(inputs.known, &spells.catalog) {
                 if !self.dispel_types.contains(&t) {
                     self.dispel_types.push(t);
+                }
+            }
+            for entry in crate::ui_aura::summon_entries(inputs.known, &spells.catalog) {
+                if !self.summon_entries.contains(&entry) {
+                    self.summon_entries.push(entry);
                 }
             }
             if let Some(mask) = crate::ui_aura::steal_mask(inputs.known, &spells.catalog) {
@@ -188,6 +196,7 @@ impl SpellBook {
     /// (`0x6e7f9d` -> `0x53ec40`).
     pub(crate) fn clear_registered(&mut self) {
         self.dispel_types.clear();
+        self.summon_entries.clear();
         self.steal_mask = 0;
     }
 

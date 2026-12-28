@@ -92,6 +92,21 @@ pub(crate) fn dispel_types(
     out
 }
 
+/// The creature entries the book registers at learn (`0x54208c`-`0x542136`): the misc value of a
+/// first effect that summons (28) or summons a pet (56).
+pub(crate) fn summon_entries(
+    known: &std::collections::BTreeSet<u32>,
+    catalog: &SpellCatalog,
+) -> Vec<u32> {
+    known
+        .iter()
+        .filter_map(|&id| catalog.get(id))
+        .filter(|d| matches!(d.effects[0], 28 | 56))
+        .filter_map(|d| u32::try_from(d.effect_misc_value[0]).ok())
+        .filter(|&entry| entry != 0)
+        .collect()
+}
+
 /// The steal mask a known spell registers at learn (`0x542222`-`0x542270`): its first effect steals
 /// a buff (126) from an enemy (implicit target 6), naming the class mask of its misc value.
 pub(crate) fn steal_mask(

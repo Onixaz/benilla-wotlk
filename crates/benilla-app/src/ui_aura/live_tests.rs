@@ -482,3 +482,156 @@ fn a_raid_debuff_read_follows_the_dispel_types_the_book_registered() {
     update(&mut app, &[]);
     assert!(raid(&mut app).is_empty(), "the init's clear drops it");
 }
+
+/// A unit of `guid` with `fields` over its type and guid, to cast auras.
+fn caster(app: &mut App, guid: u64, fields: &[(u16, u64)], entry: u32) {
+    use benilla_protocol::field::FIELD_OBJECT_ENTRY;
+    let mut pairs = vec![
+        (FIELD_OBJECT_TYPE, 0x9),
+        (FIELD_OBJECT_GUID, guid as u32),
+        (FIELD_OBJECT_GUID + 1, (guid >> 32) as u32),
+        (FIELD_OBJECT_ENTRY, entry),
+    ];
+    for &(at, value) in fields {
+        pairs.extend([(at, value as u32), (at + 1, (value >> 32) as u32)]);
+    }
+    let e = app
+        .world_mut()
+        .spawn((ObjectStore(ObjectFields::from_pairs(&pairs)), Guid(guid)))
+        .id();
+    app.world_mut()
+        .resource_mut::<GuidIndex>()
+        .0
+        .insert(guid, e);
+}
+
+/// Rows `1..=99`, each an aura spell of dispel type 1, but `rows`' own.
+fn catalog(app: &mut App, rows: &[(u32, [u32; 3], i32)]) {
+    let displays = (1..100).map(|id| {
+        let row = rows.iter().find(|r| r.0 == id);
+        let display = benilla_formats::SpellDisplay {
+            id,
+            dispel: 1,
+            effects: row.map_or([6, 0, 0], |r| r.1),
+            effect_misc_value: [row.map_or(0, |r| r.2), 0, 0],
+            ..Default::default()
+        };
+        (id, display)
+    });
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: benilla_formats::SpellCatalog::from_displays(displays.collect()),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+}
+
+fn knows(app: &mut App, spells: &[u32]) {
+    app.insert_resource(crate::ui_action::PlayerActions {
+        spells: spells.iter().copied().collect(),
+        ..Default::default()
+    });
+}
+
+/// Applies `spell` cast by `by` on the mob, in its own packet and the next free slot.
+fn cast(app: &mut App, slot: u8, spell: u32, by: u64) {
+    let record = aura(spell, HARM).map(|r| AuraRecord {
+        caster: Some(by),
+        ..r
+    });
+    packets(app, vec![auras(MOB, vec![(slot, record)])]);
+}
+
+/// Ours go right after the last of ours, ahead of everything; one we could apply after the last
+/// that is ours or applicable; any other at the end (`0x727c00`). The `RAID` list orders alike.
+#[test]
+fn the_list_holds_ours_first_then_those_we_could_apply() {
+    let mut app = app();
+    target(&mut app, MOB);
+    catalog(&mut app, &[(7, [2, 0, 0], 0)]);
+    knows(&mut app, &[2, 7]);
+    let mut pet = crate::ui_pet::PetBar::default();
+    pet.spells.spells = vec![benilla_protocol::messages::PetActionEntry { packed: 5 }];
+    app.insert_resource(pet);
+    cast(&mut app, 0, 1, MOB);
+    cast(&mut app, 1, 2, MOB); // a spell we know
+    assert_eq!(debuffs(&mut app, "target"), [2, 1]);
+    cast(&mut app, 2, 3, MOB);
+    cast(&mut app, 3, 4, ME);
+    assert_eq!(debuffs(&mut app, "target"), [4, 2, 1, 3]);
+    cast(&mut app, 4, 5, MOB); // a spell our pet knows
+    cast(&mut app, 5, 6, ME);
+    cast(&mut app, 6, 7, MOB); // known, with no aura effect
+    assert_eq!(debuffs(&mut app, "target"), [4, 6, 2, 5, 1, 3, 7]);
+
+    let mut book = crate::ui_spellbook::SpellBook::default();
+    book.dispel_types = vec![1];
+    app.insert_resource(book);
+    let raid: Vec<u32> = with_live_world(app.world_mut(), |s| {
+        s.eval::<Vec<u32>>(
+            "local t = {} local i = 1 while true do \
+             local id = select(11, UnitDebuff('target', i, 'RAID')) \
+             if not id then return t end t[#t + 1] = id i = i + 1 end",
+        )
+        .unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(raid, [4, 6, 2, 5, 1, 3, 7]);
+}
+
+/// Ours is also the cast of a unit that charms or summons us, or whose charmer, else creator, is
+/// us (`0x53bd70`).
+#[test]
+fn an_aura_of_a_unit_tied_to_us_lists_as_ours() {
+    use benilla_protocol::field::{
+        FIELD_UNIT_CHARM, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_CREATEDBY, FIELD_UNIT_SUMMON,
+    };
+    let mut app = app();
+    target(&mut app, MOB);
+    let ties: [&[(u16, u64)]; 5] = [
+        &[(FIELD_UNIT_CHARM, ME)],
+        &[(FIELD_UNIT_SUMMON, ME)],
+        &[(FIELD_UNIT_CHARMEDBY, ME)],
+        &[(FIELD_UNIT_CREATEDBY, ME)],
+        // A charmer other than us hides the creator.
+        &[(FIELD_UNIT_CHARMEDBY, MEMBER), (FIELD_UNIT_CREATEDBY, ME)],
+    ];
+    cast(&mut app, 0, 1, MOB);
+    for (slot, tie) in (1u8..).zip(ties) {
+        let guid = 0x2000 + u64::from(slot);
+        caster(&mut app, guid, tie, 0);
+        cast(&mut app, slot, u32::from(slot) + 1, guid);
+    }
+    assert_eq!(debuffs(&mut app, "target"), [2, 3, 4, 5, 1, 6]);
+}
+
+/// A controlled creature of a kind our spells summon casts an aura we could apply (`0x53d750`).
+#[test]
+fn an_aura_of_a_controlled_creature_we_could_summon_lists_before_strangers() {
+    use benilla_protocol::field::FIELD_UNIT_CREATEDBY;
+    const SUMMON: u32 = 8;
+    let mut app = app();
+    target(&mut app, MOB);
+    catalog(&mut app, &[(SUMMON, [28, 0, 0], 510)]);
+    let known = std::collections::BTreeSet::from([SUMMON]);
+    let mut book = crate::ui_spellbook::SpellBook::default();
+    let spells = app.world().resource::<crate::ui_action::Spells>().clone();
+    book.update(
+        &crate::ui_spellbook::BookInputs {
+            known: &known,
+            spells: Some(&spells),
+            summons: &Default::default(),
+            skill_lines: None,
+        },
+        &mut Default::default(),
+        &mut Default::default(),
+        false,
+    );
+    app.insert_resource(book);
+    const THEIRS: u64 = 0x2001;
+    const LOOSE: u64 = 0x2002;
+    caster(&mut app, THEIRS, &[(FIELD_UNIT_CREATEDBY, MEMBER)], 510);
+    caster(&mut app, LOOSE, &[], 510);
+    cast(&mut app, 0, 1, MOB);
+    cast(&mut app, 1, 2, LOOSE);
+    cast(&mut app, 2, 3, THEIRS);
+    assert_eq!(debuffs(&mut app, "target"), [3, 1, 2]);
+}
