@@ -3,7 +3,7 @@
 //!
 //! 12340 builds the index on the first such open (`0x424780` -> `0x424690`): the install folder,
 //! then `Data\`, then `Data\<locale>\`, each walked to the bottom (`0x424610`, `0x424280`). Each
-//! walk leaves out every folder named `.svn`, in any case (`0x4242e3`, `_stricmp`), and a folder
+//! walk leaves out every folder named `.svn`, in any case (`0x4242e3`), and a folder
 //! directly in it named exactly `Data`, in that case only (`0x42430f`-`0x424332`, a byte compare
 //! with `Data\`). A path two of them hold is the earlier one's, and the key is the path below its
 //! folder, hashed without regard to case (`0x425da0`, upper-cased a byte at a time). An open that
@@ -32,8 +32,7 @@
 //! here they answer nothing, so `<name>` comes from the next folder or the archives. In both, the
 //! name with its extension finds nothing. A folder linked into itself is walked once. A lookup takes
 //! `/` for `\`, where 12340's index does not (see [`key_of`] and `docs/DEVIATIONS.md`, "File
-//! names"). An absolute name with a `..` part, or another part of dots and spaces only that a
-//! Windows host could read as `..`, finds nothing on disk (see [`find_absolute`]).
+//! names"). An absolute name with a `..` part finds nothing on disk (see [`find_absolute`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
