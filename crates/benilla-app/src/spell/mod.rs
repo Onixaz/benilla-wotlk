@@ -9,6 +9,8 @@ use bevy::prelude::*;
 
 use crate::char_select::ClientState;
 
+#[cfg(test)]
+mod aura_state_waiver_tests;
 pub(crate) mod aura_waiver;
 mod bind_gates;
 mod cast_send;
