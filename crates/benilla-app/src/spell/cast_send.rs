@@ -356,9 +356,7 @@ impl CastLadder<'_, '_> {
             .and_then(|e| self.unit_auras.get(e).ok())
     }
 
-    /// `0x803500` at the cursor's click: the send's object target guid (`0x80adec`) enters the
-    /// target list whatever its type, its lookup unit-only; its aura states (waived by the caster's
-    /// aura 262, `0x72aaf0`) and aura spells, then the AttributesEx 0x100 leg.
+    /// `0x803500` at the cursor's click (`0x80adec`): the target's aura states (waived by the caster's aura 262, `0x72aaf0`) and aura spells, then AttributesEx 0x100.
     fn target_refusal(&self, spell_id: u32, commit: CastCommit, target: Option<u64>) -> Option<u8> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id)?;
@@ -377,14 +375,7 @@ impl CastLadder<'_, '_> {
         let (_, owner_auras) =
             super::aura_waiver::created_by_owner((caster_store, caster_auras), unit);
         let target_unit = target.and_then(unit);
-        let mut waived = || {
-            super::aura_waiver::affected_by_aura(
-                owner_auras,
-                &spells.catalog,
-                super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
-                d,
-            )
-        };
+        let mut waived = || super::aura_waiver::aura_state_waived(owner_auras, &spells.catalog, d);
         validator::cast_target_refusal(
             d,
             spells,
@@ -552,14 +543,7 @@ impl CastLadder<'_, '_> {
         );
     }
 
-    /// The spell-cast entry (`0x80cce0`) with the pet as caster, for the pet's client-targeted and
-    /// possessed presses (`0x5d445a`). The rungs that read the casting unit run on the pet's
-    /// [`cast_target::CastContext`]: a passive never casts, the dead rung, the per-caster pending
-    /// bail (`0x80d34b`), the finisher rung (`0x80d4e7`), the targeting abort, the target bind and
-    /// its range, the arena legs, cooldown, power, crowd control, then [`inhibit_legs`] (mounted,
-    /// seated, water, moving, form, stealth, the caster aura legs, area), then the targeting
-    /// cursor or the send. The player's own state (bags, auto-repeat, the swing) is not the pet's
-    /// and is not asked.
+    /// The spell-cast entry (`0x80cce0`) with the pet as caster, for the pet's client-targeted and possessed presses, running the pet's own legs and then the cursor or the send, whose tail ends a running wand repeat and whose owner cast starts the player's swing.
     pub(crate) fn send_pet(&mut self, spell_id: u32, ctx: &cast_target::CastContext, pet: u64) {
         self.send_pet_from(spell_id, ctx, pet, None);
     }
@@ -615,16 +599,10 @@ impl CastLadder<'_, '_> {
                 return;
             }
         }
-        // The finisher rung (`0x80d4e7`-`0x80d5fd`) on the pet: no combo points on the target
-        // refuses with the class-based reason unless the caster's aura 262 waives it (`0x80d56a`).
+        // The finisher rung (`0x80d4e7`-`0x80d5fd`) on the pet: no combo points refuses unless the caster's aura 262 waives it (`0x80d56a`).
         if d.needs_combo_points() && ctx.combo_points == 0 {
             let waived = self.spells.as_deref().is_some_and(|sp| {
-                super::aura_waiver::affected_by_aura(
-                    ctx.self_owner_auras,
-                    &sp.catalog,
-                    super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
-                    d,
-                )
+                super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d)
             });
             if !waived {
                 let reason =
@@ -892,9 +870,17 @@ impl CastLadder<'_, '_> {
             ..crate::spell::PendingRecord::player(spell_id, count, pet)
         });
         start_sent_cast(&mut self.ecs, Some(pet), spell_id, count, aimed);
-        // A cast that flies an aim starts its GCD at its own send ([`crate::vehicle`]'s): a held one
-        // goes only at its animation's release, and its press starts none (`0x809f80` returns
-        // before `0x80ac90`'s cooldown start).
+        // `0x805330`'s end (`0x8054c0`-`0x8054e5`): the selection update for our controlled unit with a non-zero count.
+        if count != 0
+            && self
+                .own
+                .single()
+                .ok()
+                .is_some_and(|(store, _)| store.0.unit_pet_guid() == Some(pet))
+        {
+            self.press.selection();
+        }
+        // An aimed cast starts its GCD at its own send ([`crate::vehicle`]'s): `0x809f80` is called inside `0x80ac90` at `0x80b406`, and only its zero return (held or refused) skips the cooldown start.
         if aimed {
             if let Some(tail) = tail {
                 if self.press.raises_at_step() {
@@ -1215,12 +1201,7 @@ fn send_spell_cast(
     if let (Some(d), Some(store), true) = (def, ctx.rel.self_store, above_pick) {
         if d.needs_combo_points() && ctx.combo_points == 0 {
             let waived = spells.is_some_and(|sp| {
-                super::aura_waiver::affected_by_aura(
-                    ctx.self_owner_auras,
-                    &sp.catalog,
-                    super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
-                    d,
-                )
+                super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d)
             });
             if !waived {
                 let reason = if store.0.unit_class() == Some(CLASS_WARRIOR) {
@@ -2180,10 +2161,7 @@ pub(crate) fn stop_for_cast(ecs: &mut Commands, caster: Option<u64>, spell_id: u
     ecs.queue(move |world: &mut World| crate::vehicle::stop_for_cast(world, caster, spell_id));
 }
 
-/// The pet's cooldown start at its cast send (`0x80ac90`'s tail, the pet as caster): its GCD into
-/// the pet bar's list, then the armed start's spellbook signals, the usable update when on hold
-/// and the pet bar's (`0x805ec3`-`0x805eda`), fired as `ecs` applies; then `tail`, the attempt's
-/// tail, after those listeners (`0x80c8ad` -> `0x80d8ef`) even when no GCD arms.
+/// The pet's cooldown start at its cast send (`0x80ac90`'s tail): its GCD signals (`0x805ec3`-`0x805eda`) then `tail`'s attempt tail (`0x80c8ad` -> `0x80d8ef`), fired as `ecs` applies.
 pub(crate) fn start_pet_gcd(
     ecs: &mut Commands,
     spell_id: u32,
@@ -2232,11 +2210,7 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 /// A local refusal: its reason and the word it names.
 type Refusal = (u8, Option<u32>);
 
-/// `0x803500` at the send (`0x80ae35`): the object target guid (`0x80adc0`-`0x80ae1b`) is
-/// appended whatever its type and looked up as a unit, so a GameObject or corpse is a counted null
-/// entry; its target aura states (waived by the caster's aura 262, `0x72aaf0`) and target aura
-/// spells (no waiver), then the AttributesEx 0x100 leg; the caster joins the list when an implicit
-/// target is 1 (`0x80357a`'s flag).
+/// `0x803500` at the send (`0x80ae35`): the object target guid (`0x80adc0`-`0x80ae1b`) as a unit, its aura states (waived by aura 262, `0x72aaf0`) and aura spells (no waiver), then AttributesEx 0x100, with the caster listed for implicit target 1 (`0x80357a`).
 fn send_target_refusal(
     def: Option<&benilla_formats::SpellDisplay>,
     spells: Option<&Spells>,
@@ -2247,8 +2221,7 @@ fn send_target_refusal(
     let spells = spells?;
     let target_unit = target.and_then(|guid| {
         let is_self = ctx.self_guid == Some(guid);
-        // Only the selection or our own player is the cast's resolved unit; a GameObject or
-        // corpse's guid resolves to no unit (`0x80ae06`'s unit-only lookup).
+        // Only the selection or our own player resolves to a unit (`0x80ae06`'s unit-only lookup).
         if !is_self && ctx.selection_guid != Some(guid) {
             return None;
         }
@@ -2267,14 +2240,8 @@ fn send_target_refusal(
         ))
     });
     let caster = ctx.rel.self_store.map(|s| (s, ctx.self_auras));
-    let mut waived = || {
-        super::aura_waiver::affected_by_aura(
-            ctx.self_owner_auras,
-            &spells.catalog,
-            super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
-            d,
-        )
-    };
+    let mut waived =
+        || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &spells.catalog, d);
     validator::cast_target_refusal(
         d,
         spells,
@@ -2356,14 +2323,8 @@ fn inhibit_legs(
     };
     // The caster's aura states and aura spells (`0x73a169`-`0x73a2a1`), each waived by aura 262.
     if let (Some(d), Some(sp), Some(store)) = (def, spells, ctx.rel.self_store) {
-        let mut waived = || {
-            super::aura_waiver::affected_by_aura(
-                ctx.self_owner_auras,
-                &sp.catalog,
-                super::aura_waiver::SPELL_AURA_ABILITY_IGNORE_AURASTATE,
-                d,
-            )
-        };
+        let mut waived =
+            || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d);
         if let Some(reason) =
             validator::cast_aura_refusal(d, sp, &store.0, ctx.self_auras, &mut waived)
         {
@@ -3709,9 +3670,7 @@ mod tests {
         assert!(world.get::<Casting>(me).is_some_and(|c| c.hidden));
     }
 
-    /// A pet cast that flies an aim starts no GCD at its commit: a held one is sent only at its
-    /// animation's release (`0x809f80` returns before `0x80ac90`'s cooldown start), so the GCD
-    /// waits for the trajectory send, which starts it there. A plain pet cast starts it at once.
+    /// A pet cast that flies an aim starts no GCD at its commit: `0x809f80` inside `0x80ac90` (`0x80b406`) returns zero while held, skipping the cooldown start; a plain pet cast starts it at once.
     #[test]
     fn a_pet_cast_that_flies_an_aim_starts_its_gcd_at_its_send_not_its_commit() {
         use std::collections::HashMap;
@@ -3772,6 +3731,65 @@ mod tests {
             "a plain pet cast is sent at its commit"
         );
         assert!(!ready(&world, PLAIN), "with its GCD");
+    }
+
+    /// `0x8054c0`-`0x8054e5`: a pet send runs the selection update for our charm or summon only, aimed casts included.
+    #[test]
+    fn a_pet_send_updates_the_selection_for_our_controlled_unit_only() {
+        const PET: u64 = 0x2A;
+        const AIM: u32 = 66456;
+        let selections =
+            |charm: Option<u64>, summon: Option<u64>| -> usize {
+                let (mut world, _rx, me) = sender_world();
+                let mut pairs = Vec::new();
+                for (base, guid) in [
+                    (benilla_protocol::field::FIELD_UNIT_CHARM, charm),
+                    (benilla_protocol::field::FIELD_UNIT_SUMMON, summon),
+                ] {
+                    if let Some(g) = guid {
+                        pairs.push((base, g as u32));
+                        pairs.push((base + 1, (g >> 32) as u32));
+                    }
+                }
+                world
+                    .entity_mut(me)
+                    .insert(crate::net::ObjectStore(
+                        benilla_protocol::ObjectFields::from_pairs(&pairs),
+                    ));
+                world.insert_resource(Spells {
+                    catalog: benilla_formats::SpellCatalog::from_displays(
+                        [(
+                            AIM,
+                            benilla_formats::SpellDisplay {
+                                flies_aim: true,
+                                start_recovery_category: 133,
+                                start_recovery_ms: 1500,
+                                ..Default::default()
+                            },
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                    ..Spells::empty_for_tests()
+                });
+                world.init_resource::<crate::ui_pet::PetBar>();
+                world.init_resource::<crate::vehicle::TrajectoryCasts>();
+                world
+                    .run_system_once(move |mut ladder: CastLadder| {
+                        ladder.commit_pet(AIM, PET, UseItemTarget::SelfImplicit, 1, None);
+                    })
+                    .expect("one-shot");
+                world
+                    .resource::<crate::ui_cast::PressEdges>()
+                    .waiting()
+                    .iter()
+                    .filter(|e| matches!(e, crate::ui_cast::CastBarEdge::Selection))
+                    .count()
+            };
+        assert_eq!(selections(None, Some(PET)), 1, "our summon, aimed");
+        assert_eq!(selections(Some(PET), None), 1, "our charm, aimed");
+        assert_eq!(selections(Some(0x99), Some(PET)), 0, "another charm");
+        assert_eq!(selections(None, Some(0x99)), 0, "another summon");
     }
 
     /// A flown aim marks an instant cast whose visual has a missile as a trajectory cast, which
@@ -4013,8 +4031,7 @@ mod tests {
         }
     }
 
-    /// The finisher rung's aura-262 waiver (`0x80d56a`): a matching aura lifts the no-combo
-    /// refusal, an absent aura or one whose mask misses the spell does not.
+    /// The finisher rung's aura-262 waiver (`0x80d56a`) lifts the no-combo refusal only for a naming aura.
     #[test]
     fn the_finisher_rung_waives_on_the_casters_aura_262() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4085,8 +4102,7 @@ mod tests {
         assert_eq!(refusals, vec![CastFail::local(EVISCERATE, 0x46)]);
     }
 
-    /// `0x739650`'s caster aura legs read the aura-262 table of the creator chain
-    /// (`self_owner_auras`), not the caster's own table.
+    /// `0x739650`'s caster aura legs read the aura-262 table of the creator chain (`self_owner_auras`).
     #[test]
     fn the_caster_aura_leg_asks_the_owner_chains_aura_262() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4160,8 +4176,7 @@ mod tests {
         );
     }
 
-    /// The send's `0x803500` helper reads the bound target's state and aura spells and the
-    /// caster's aura-262 table; a target aura spell is not waived.
+    /// The send's `0x803500` helper reads the target's states and aura spells and the caster's aura-262 table, without waiving target aura spells.
     #[test]
     fn the_send_target_check_reads_the_bound_target_and_the_owner_chains_aura() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4242,8 +4257,7 @@ mod tests {
         );
     }
 
-    /// A send refused at `0x803500` leaves the attempt true (`0x80c8ad`), so its tail still starts
-    /// auto-attack at the bound unit and its count reads went (`0x80d8ef`-`0x80d9b0`).
+    /// A send refused at `0x803500` still returns true (`0x80c8ad`), so its tail starts auto-attack at the bound unit (`0x80d8ef`-`0x80d9b0`).
     #[test]
     fn a_send_target_refusal_still_runs_the_attack_tail() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4316,8 +4330,7 @@ mod tests {
         assert!(world.resource::<crate::spell::PendingCast>().went(count));
     }
 
-    /// A ranged spell refused at `0x803500` never reaches the visuals' sheath snap (`0x7fa301`):
-    /// no `SheathRequest` and no packet.
+    /// A ranged spell refused at `0x803500` never reaches the visuals' sheath snap (`0x7fa301`) or sends a packet.
     #[test]
     fn a_refused_ranged_spell_writes_no_sheath_request() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4386,9 +4399,7 @@ mod tests {
         assert!(sheaths.is_empty(), "{sheaths:?}");
     }
 
-    /// `0x80cd3e`: an owner-cast pet spell (`AttributesEx6 0x40000`) refused at `0x803500` runs the
-    /// attempt tail as the owner, so the player's auto-attack leg fires (`0x80d90f`); a pet's own
-    /// refused cast starts no swing.
+    /// `0x80cd3e`: an owner-cast pet spell (`AttributesEx6 0x40000`) refused at `0x803500` runs the tail as the owner (`0x80d90f`), a pet's own refused cast starting no swing.
     #[test]
     fn an_owner_cast_pet_refusal_runs_the_players_attack_tail() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4493,8 +4504,7 @@ mod tests {
         assert!(went);
     }
 
-    /// `0x80d8ef`, `0x80d9fa`: a sent pet cast cancels a running wand repeat, with no active-player
-    /// test on that leg.
+    /// `0x80d8ef`, `0x80d9fa`: a sent pet cast cancels a running wand repeat with no active-player test.
     #[test]
     fn a_sent_pet_cast_cancels_a_running_wand_repeat() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4547,9 +4557,7 @@ mod tests {
         assert!(world.resource::<crate::spell::PendingCast>().went(count));
     }
 
-    /// `0x80b583` -> `0x805ec3`, `0x805ed1`, `0x805eda` then `0x80c8ad` -> `0x80d8ef`: a sent pet
-    /// cast's attempt tail runs after its GCD start's signals, so a running wand repeat's end
-    /// (`0x80d9fa` -> `0x807599`, `0x80760e`) comes after the cooldown flushes.
+    /// `0x80b583` -> `0x805ec3`-`0x805eda` then `0x80c8ad` -> `0x80d8ef`: a sent pet cast's attempt tail runs after its GCD signals, so a wand repeat's end (`0x80d9fa` -> `0x807599`, `0x80760e`) comes after the cooldown flushes.
     #[test]
     fn a_sent_pet_cast_runs_its_gcd_signals_before_the_attempt_tail() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4644,8 +4652,7 @@ mod tests {
         assert!(world.resource::<crate::spell::PendingCast>().went(count));
     }
 
-    /// `0x80d8e5` -> `0x80d8ef`: a pet cast that raises the targeting cursor runs the attempt tail,
-    /// which cancels a running wand repeat.
+    /// `0x80d8e5` -> `0x80d8ef`: a pet cast that raises the targeting cursor runs the attempt tail, cancelling a running wand repeat.
     #[test]
     fn a_pet_cursor_cast_cancels_a_running_wand_repeat() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -4707,9 +4714,7 @@ mod tests {
         assert!(world.resource::<crate::spell::PendingCast>().went(count));
     }
 
-    /// `0x80adc0`-`0x80ae1b`: the send appends the object target guid whatever its type and looks it
-    /// up as a unit, so a GameObject or corpse is a counted null entry and fails the target legs
-    /// (`0x6f`) or AttributesEx 0x100 (`0x6e`).
+    /// `0x80adc0`-`0x80ae1b`: the send appends the object target guid and looks it up as a unit, so a GameObject or corpse fails the target legs (`0x6f`) or AttributesEx 0x100 (`0x6e`).
     #[test]
     fn a_bound_object_or_corpse_is_a_counted_null_target_at_the_send() {
         use benilla_formats::{SpellCatalog, SpellDisplay};

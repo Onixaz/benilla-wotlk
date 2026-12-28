@@ -1184,8 +1184,6 @@ fn apply_one(
                         cast_as_pet(&mut appliers.p3(), out);
                         if held {
                             appliers.p3().ladder.press.defer(ui.0);
-                            // `0x5abe32` runs after `0x5d4210`'s whole cast (`0x5d445a` ->
-                            // `0x80cce0`), whose cooldown signals and attempt tail queue as commands.
                             appliers.p3().ladder.ecs.queue(|world: &mut World| {
                                 world
                                     .get_resource_or_init::<crate::ui_script::live::UiEvents>()
@@ -1900,18 +1898,32 @@ mod tests {
         }
     }
 
-    /// `0x5abe1d` -> `0x5d4210` -> `0x5d445a` -> `0x80cce0`, then `0x5abe32` -> `0x5a7cb0`: a
-    /// pet-action slot's held client-targeted spell casts as the pet with its GCD signals
-    /// (`0x805ec3`-`0x805eda`) and attempt tail (`0x80d8ef`, wand repeat end `0x80760e`) ahead of
-    /// the bar's `ACTIONBAR_UPDATE_STATE`.
-    #[test]
-    fn a_pet_action_slots_cast_signals_and_tail_precede_bar_update_state() {
+    /// A pet-action slot's held spell cast with our player's `UNIT_FIELD_SUMMON` naming the pet or not.
+    fn pet_slot_cast(controlled: bool) -> Frame {
         use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
         const PET_SPELL: u32 = 9001;
         const SHOOT: u32 = 5019;
         let mut f = frame(true);
         {
             let world = f.app.world_mut();
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(world)
+                .expect("our player");
+            let mut pairs = vec![
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+            ];
+            let summon = if controlled { PET } else { 0x99 };
+            pairs.push((benilla_protocol::field::FIELD_UNIT_SUMMON, summon as u32));
+            pairs.push((benilla_protocol::field::FIELD_UNIT_SUMMON + 1, 0));
+            world
+                .entity_mut(me)
+                .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                    &pairs,
+                )));
             let pet = world
                 .spawn((
                     Guid(PET),
@@ -1976,14 +1988,21 @@ mod tests {
             &mut f,
             r#"Seen = {}
                local l = CreateFrame("Frame")
-               for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', 'ACTIONBAR_UPDATE_COOLDOWN',
-                                   'SPELL_UPDATE_COOLDOWN', 'PET_BAR_UPDATE_COOLDOWN',
-                                   'STOP_AUTOREPEAT_SPELL'}) do
+               for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', 'CURRENT_SPELL_CAST_CHANGED',
+                                   'ACTIONBAR_UPDATE_COOLDOWN', 'SPELL_UPDATE_COOLDOWN',
+                                   'PET_BAR_UPDATE_COOLDOWN', 'STOP_AUTOREPEAT_SPELL'}) do
                    l:RegisterEvent(e)
                end
                l:SetScript("OnEvent", function(_, e) table.insert(Seen, e) end)
                UseAction(1)"#,
         );
+        f
+    }
+
+    /// `0x5abe1d` -> `0x5d4210` -> `0x5d445a` -> `0x80cce0`: a pet-action slot's held spell casts as the pet with `0x805330`'s selection update, its GCD signals and its attempt tail ahead of `0x5abe32`'s bar update.
+    #[test]
+    fn a_pet_action_slots_cast_signals_and_tail_precede_bar_update_state() {
+        let f = pet_slot_cast(true);
         let seen = f
             .app
             .world()
@@ -1992,13 +2011,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             seen,
-            "ACTIONBAR_UPDATE_COOLDOWN,SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN,\
-             STOP_AUTOREPEAT_SPELL,ACTIONBAR_UPDATE_STATE"
+            "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_COOLDOWN,\
+             SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN,STOP_AUTOREPEAT_SPELL,\
+             ACTIONBAR_UPDATE_STATE"
         );
         let sent: Vec<_> = f.rx.try_iter().collect();
         assert!(
             sent.iter().any(
-                |c| matches!(c, ClientCommand::PetCastSpell { spell_id, .. } if *spell_id == PET_SPELL)
+                |c| matches!(c, ClientCommand::PetCastSpell { spell_id, .. } if *spell_id == 9001)
             ),
             "{sent:?}"
         );
@@ -2010,6 +2030,23 @@ mod tests {
         assert_eq!(
             f.app.world().resource::<crate::spell::AutoRepeatActive>().0,
             None
+        );
+    }
+
+    /// `0x8054c0`-`0x8054e5`: a pet cast whose caster is not our charm or summon runs no selection update.
+    #[test]
+    fn a_pet_cast_not_our_charm_or_summon_runs_no_selection_update() {
+        let f = pet_slot_cast(false);
+        let seen = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return table.concat(Seen, ',')")
+            .unwrap();
+        assert_eq!(
+            seen,
+            "ACTIONBAR_UPDATE_COOLDOWN,SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN,\
+             STOP_AUTOREPEAT_SPELL,ACTIONBAR_UPDATE_STATE"
         );
     }
 
