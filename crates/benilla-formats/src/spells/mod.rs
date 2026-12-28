@@ -97,6 +97,7 @@ const COL_STANCES: usize = 12;
 const COL_STANCES_HIGH: usize = 13;
 const COL_STANCES_NOT: usize = 14;
 const COL_CASTER_AURA_STATE: usize = 20;
+const COL_EXCLUDE_CASTER_AURA_STATE: usize = 22;
 const COL_CASTER_AURA_SPELL: usize = 24;
 const COL_TARGET_AURA_SPELL: usize = 25;
 const COL_EXCLUDE_CASTER_AURA_SPELL: usize = 26;
@@ -753,6 +754,7 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 stances_high: u32_at(r, COL_STANCES_HIGH).unwrap_or(0),
                 stances_not: u32_at(r, COL_STANCES_NOT).unwrap_or(0),
                 caster_aura_state: u32_at(r, COL_CASTER_AURA_STATE).unwrap_or(0),
+                exclude_caster_aura_state: u32_at(r, COL_EXCLUDE_CASTER_AURA_STATE).unwrap_or(0),
                 caster_aura_spell: u32_at(r, COL_CASTER_AURA_SPELL).unwrap_or(0),
                 target_aura_spell: u32_at(r, COL_TARGET_AURA_SPELL).unwrap_or(0),
                 exclude_caster_aura_spell: u32_at(r, COL_EXCLUDE_CASTER_AURA_SPELL).unwrap_or(0),

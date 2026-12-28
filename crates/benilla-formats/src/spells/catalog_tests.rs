@@ -689,6 +689,28 @@ fn spell_schema_decodes_token_float_columns() {
     );
 }
 
+/// Column 22 is read into [`SpellDisplay::exclude_caster_aura_state`] on every row.
+#[test]
+fn real_spell_catalog_reads_excluded_caster_aura_state() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    let raw = chain.read_file(SPELL).expect("Spell.dbc");
+    let set = parse(&raw, spell_schema(), "Spell.dbc").expect("parse Spell.dbc");
+    let mut rows = 0usize;
+    let mut nonzero = 0usize;
+    for r in set.records() {
+        let id = u32_at(r, 0).unwrap_or(0);
+        let Some(d) = cat.get(id) else { continue };
+        let col = u32_at(r, COL_EXCLUDE_CASTER_AURA_STATE).unwrap_or(0);
+        assert_eq!(d.exclude_caster_aura_state, col, "spell {id}");
+        rows += 1;
+        nonzero += usize::from(col != 0);
+    }
+    assert!(rows > 40_000);
+    assert!(nonzero > 0, "no 12340 row carries ExcludeCasterAuraState");
+}
+
 /// The attack-start masks: [`SpellDisplay::on_next_swing`] (`0x404`),
 /// [`SpellDisplay::initiates_auto_attack`] (adding `AttributesEx & 0x200`) and
 /// [`SpellDisplay::initiates_auto_attack_at_go`] (`AttributesEx2 & 0x100000`), whose union is
