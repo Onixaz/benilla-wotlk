@@ -29,6 +29,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::QuestLogFull, on_log_full)
         .net_handler(K::QuestGiverInvalid, on_giver_invalid)
         .net_handler(K::QuestGiverFailed, on_giver_failed)
+        .net_handler(K::QuestTemplate, on_failed_template)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -394,10 +395,8 @@ fn with_daily_cap(key: &'static str) -> UiError {
     }
 }
 
-/// `SMSG_QUESTGIVER_QUEST_FAILED` (`0x6cda70`): the line's `%s` is the quest's title, from the open
-/// panel or the template cache. A full bag adds msg 0, `ERR_INV_FULL`, on the red surface; the
-/// default line is silent for a quest a timer expired (`0x6cdb03`); and the window closes as on an
-/// invalid quest.
+/// `SMSG_QUESTGIVER_QUEST_FAILED` (`0x6cda70`): the reason is kept, the lines print with the
+/// cached template, else wait for its answer (`0x6cdaae`), and the window closes either way.
 fn quest_giver_failed(
     quest_id: u32,
     reason: u32,
@@ -406,15 +405,22 @@ fn quest_giver_failed(
     net_commands: &NetCommands,
 ) {
     debug!("net: quest {quest_id} accept failed (reason {reason})");
-    let title = quest
-        .view_title(quest_id)
-        .or_else(|| {
-            quest_log
-                .template(quest_id, net_commands)
-                .map(|t| t.title.clone())
-        })
-        .unwrap_or_default();
-    let key = crate::ui_quest::questgiver_failed_key(reason);
+    quest.failed_reason = reason;
+    match quest_log.template(quest_id, net_commands) {
+        Some(t) => failed_lines(quest_id, t.title.clone(), quest, marks),
+        None => quest.failed_waits.push(quest_id),
+    }
+}
+
+/// A refusal's lines, `%s` the quest's title: a full bag adds msg 0, `ERR_INV_FULL`, on the red
+/// surface, and the default line is silent for a quest a timer expired (`0x6cdb03`).
+fn failed_lines(
+    quest_id: u32,
+    title: String,
+    quest: &mut QuestGiver,
+    marks: &crate::ui_quest_log::QuestExpiries,
+) {
+    let key = crate::ui_quest::questgiver_failed_key(quest.failed_reason);
     match key {
         "ERR_QUEST_FAILED_TOO_MANY_DAILY_QUESTS_I" => quest.push_message(with_daily_cap(key)),
         "ERR_QUEST_FAILED_S" if marks.is_expired(quest_id) => {}
@@ -423,6 +429,24 @@ fn quest_giver_failed(
     if key == "ERR_QUEST_FAILED_BAG_FULL_S" {
         quest.push_message(UiError::key("ERR_INV_FULL"));
     }
+}
+
+/// The template a refusal waited on prints its lines (`0x6cd940`).
+fn on_failed_template(
+    In(ev): In<SessionEvent>,
+    mut quest: NonSendMut<QuestGiver>,
+    marks: NonSend<crate::ui_quest_log::QuestExpiries>,
+    mut ui: ResMut<UiEvents>,
+) {
+    let SessionEvent::QuestTemplate(t) = ev else {
+        return;
+    };
+    let waited = quest.failed_waits.len();
+    quest.failed_waits.retain(|&id| id != t.quest_id);
+    for _ in quest.failed_waits.len()..waited {
+        failed_lines(t.quest_id, t.title.clone(), &mut quest, &marks);
+    }
+    show_lines(&mut quest, &mut ui);
 }
 
 #[cfg(test)]
@@ -504,7 +528,8 @@ mod tests {
     #[test]
     fn a_full_bag_refusal_names_the_quest_and_adds_the_inventory_line() {
         let mut giver = open_detail(373);
-        let log = QuestLog::default();
+        let mut log = QuestLog::default();
+        log.insert_template(template(373));
         let marks = crate::ui_quest_log::QuestExpiries::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
@@ -543,17 +568,96 @@ mod tests {
         );
     }
 
+    fn template(quest_id: u32) -> benilla_protocol::messages::QuestTemplate {
+        benilla_protocol::messages::QuestTemplate {
+            quest_id,
+            title: "A Threat Within".into(),
+            ..Default::default()
+        }
+    }
+
+    /// The handlers over an empty template cache.
+    fn refusal_app() -> App {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::mem::forget(rx);
+        let mut app = App::new();
+        app.insert_resource(NetCommands(tx))
+            .init_resource::<QuestLog>()
+            .init_resource::<QuestStatuses>()
+            .init_resource::<UiEvents>()
+            .insert_non_send_resource(crate::ui_quest_log::QuestExpiries::default())
+            .insert_non_send_resource(open_detail(373));
+        register(&mut app);
+        crate::ui_action::take_lines_in_turn();
+        app
+    }
+
+    /// Dispatches `events`; the lines they showed.
+    fn lines(app: &mut App, events: Vec<SessionEvent>) -> Vec<UiError> {
+        crate::net::handlers::dispatch(app.world_mut(), events);
+        crate::ui_action::take_lines_in_turn()
+    }
+
+    fn refused(quest_id: u32, reason: u32) -> SessionEvent {
+        SessionEvent::QuestGiverFailed { quest_id, reason }
+    }
+
+    fn answer(quest_id: u32) -> SessionEvent {
+        SessionEvent::QuestTemplate(Box::new(template(quest_id)))
+    }
+
+    /// Without the template nothing prints, not even with the panel open on the quest, until the
+    /// answer names it (`0x6cdaae`, `0x6cd940`): once for each refusal, with the last reason read.
     #[test]
-    fn a_refusal_for_another_quest_does_not_borrow_the_open_title() {
-        let mut giver = open_detail(373);
-        let log = QuestLog::default();
-        let marks = crate::ui_quest_log::QuestExpiries::default();
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let commands = NetCommands(tx);
-        quest_giver_failed(999, 17, &mut giver, (&log, &marks), &commands);
-        let msgs = giver.take_messages();
-        assert_eq!(msgs[0].key, "ERR_QUEST_FAILED_MAX_COUNT_S");
-        assert_eq!(msgs[0].arg_s(), Some(""));
+    fn a_refusal_without_a_template_prints_once_the_answer_names_it() {
+        let mut app = refusal_app();
+        assert_eq!(lines(&mut app, vec![refused(373, 17)]), []);
+        assert_eq!(lines(&mut app, vec![answer(999)]), []);
+        assert_eq!(
+            lines(&mut app, vec![answer(373)]),
+            [UiError::s(
+                "ERR_QUEST_FAILED_MAX_COUNT_S",
+                "A Threat Within"
+            )]
+        );
+        assert_eq!(lines(&mut app, vec![answer(373)]), [], "printed once");
+        // Two refusals register two callbacks, which read the one reason.
+        assert_eq!(
+            lines(&mut app, vec![refused(7, 17), refused(7, 4), answer(7)]),
+            [
+                UiError::s("ERR_QUEST_FAILED_BAG_FULL_S", "A Threat Within"),
+                UiError::key("ERR_INV_FULL"),
+                UiError::s("ERR_QUEST_FAILED_BAG_FULL_S", "A Threat Within"),
+                UiError::key("ERR_INV_FULL"),
+            ]
+        );
+    }
+
+    /// A quest the server never answers for prints nothing, and the session's end drops the wait.
+    #[test]
+    fn a_refusal_of_an_unknown_quest_prints_nothing() {
+        let mut app = refusal_app();
+        assert_eq!(lines(&mut app, vec![refused(999, 17)]), []);
+        app.world_mut()
+            .non_send_resource_mut::<QuestGiver>()
+            .clear_session();
+        assert_eq!(lines(&mut app, vec![answer(999)]), []);
+    }
+
+    /// With the template cached the line prints at once (`0x6cdab0`).
+    #[test]
+    fn a_refusal_of_a_cached_quest_prints_at_once() {
+        let mut app = refusal_app();
+        app.world_mut()
+            .resource_mut::<QuestLog>()
+            .insert_template(template(373));
+        assert_eq!(
+            lines(&mut app, vec![refused(373, 17)]),
+            [UiError::s(
+                "ERR_QUEST_FAILED_MAX_COUNT_S",
+                "A Threat Within"
+            )]
+        );
     }
 
     // ── The share's BUSY refusal ─────────────────────────────────────────────────

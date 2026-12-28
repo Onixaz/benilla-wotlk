@@ -257,6 +257,18 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
   for Windows alone, and a system-wide setting is not the client's to change. On macOS the turn
   follows the system pointer.
 
+## First-run view distance
+
+- **12340:** The first run sets `farclip` from the `VideoHardware` row and the processor's speed
+  (`0x76b404`): on row 693, 777 above 1.5 GHz and 450 below (`0x76ba67`-`0x76ba96`). It takes the
+  speed from the end of the processor's name (`0x86b600`), as in "3.60GHz". For a name without one
+  it asks Windows, with room for four processors in the answer (`0x86b710`), and if that fails it
+  takes the rate of its own timer (`0x86ae70`), which is far lower. So a new processor can count as
+  a slow one: the reference install's `Logs/gx.log` has `cpuIdx: 0` for a Ryzen 5 5600X, which
+  means 450.
+- **benilla:** starts every machine at 777, the value for a fast processor, and does not measure the
+  speed. Only the default differs: a `farclip` the player sets is saved and kept in both.
+
 ## File names
 
 Benilla runs on several platforms, so a file name takes `/` and `\` alike wherever it is looked

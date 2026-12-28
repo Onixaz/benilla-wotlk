@@ -4,12 +4,79 @@
 //! change ticks are the aura edge.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use benilla_protocol::messages::{AuraRecord, AuraUpdate};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use crate::net::{GuidIndex, NetHandlerApp, ObjectStore};
+
+/// Where a new aura goes in a display list (`0x727c00`): ours first, then those we could apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AuraRank {
+    Other,
+    Applicable,
+    Ours,
+}
+
+/// What the rebuild asks of each aura as it stands: the display filter (`0x72c73d`-`0x72c7e0`),
+/// the `RAID` list's test (`0x72c892`-`0x72c8d1`) and the rank (`0x727c00`).
+pub(crate) trait ListRules {
+    fn shown(&self, aura: &UnitAura) -> bool;
+    fn raid(&self, aura: &UnitAura) -> bool;
+    fn rank(&self, aura: &UnitAura) -> AuraRank;
+}
+
+/// `(slot, spell)` in display order: the lists the aura finder walks (`unit+0xdd4`, and the `RAID`
+/// one at `+0xe58`).
+#[derive(Debug, Default)]
+struct DisplayLists {
+    /// Set by the rebuild (`0x72c98a`), cleared by each packet (`0x72f71e`) and nothing else.
+    built: bool,
+    plain: Vec<(u8, u32)>,
+    raid: Vec<(u8, u32)>,
+}
+
+impl DisplayLists {
+    /// The rebuild (`0x72c510`): each list drops its entries whose slot no longer holds their spell
+    /// (`0x72c535`-`0x72c695`), then takes the live slots it lacks, highest first (`0x72c6e9`). One
+    /// already listed is not tested again.
+    fn rebuild(&mut self, by_slot: &BTreeMap<u8, UnitAura>, rules: &impl ListRules) {
+        for list in [&mut self.plain, &mut self.raid] {
+            list.retain(|&(slot, spell)| by_slot.get(&slot).is_some_and(|a| a.spell_id == spell));
+        }
+        for a in by_slot.values().rev().filter(|a| rules.shown(a)) {
+            place(&mut self.plain, by_slot, a, rules);
+            if rules.raid(a) {
+                place(&mut self.raid, by_slot, a, rules);
+            }
+        }
+        self.built = true;
+    }
+}
+
+/// Inserts `a` where `list` lacks it: after the last of its rank or a higher one, or at the end for
+/// one of no rank (`0x727c00`).
+fn place(
+    list: &mut Vec<(u8, u32)>,
+    by_slot: &BTreeMap<u8, UnitAura>,
+    a: &UnitAura,
+    rules: &impl ListRules,
+) {
+    if list.contains(&(a.slot, a.spell_id)) {
+        return;
+    }
+    let new = rules.rank(a);
+    let at = match new {
+        AuraRank::Other => list.len(),
+        _ => list
+            .iter()
+            .rposition(|(slot, _)| by_slot.get(slot).is_some_and(|e| rules.rank(e) >= new))
+            .map_or(0, |i| i + 1),
+    };
+    list.insert(at, (a.slot, a.spell_id));
+}
 
 /// One live aura of a unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,15 +139,13 @@ pub(crate) enum AuraEdge {
 /// A unit's live auras by slot, and the order the aura UI lists them in. A record without an
 /// effect bit is an empty slot to every aura reader (`0x72f7a5`, `0x72c5e6`); it is kept apart,
 /// for the spell-id walks, the display-change re-add and its own removal.
-#[derive(Component, Debug, Default, Clone, PartialEq)]
+#[derive(Component, Debug, Default)]
 #[require(crate::entities::mount::MountAnim)]
 #[component(storage = "SparseSet")]
 pub(crate) struct UnitAuras {
     by_slot: BTreeMap<u8, UnitAura>,
-    /// `(slot, spell)` in display order, the index the aura finder walks (`unit+0xdd4`, rebuilt
-    /// by `0x72c510`): a survivor keeps its place, a new aura appends, a batch of new ones in
-    /// descending slot order (the rebuild's slot walk runs down, `0x72c6e9`).
-    order: Vec<(u8, u32)>,
+    /// Built by the reader, at the first walk after a packet (`0x72c9d4`-`0x72c9e0`).
+    lists: Mutex<DisplayLists>,
     /// Packets folded in: each signals `UNIT_AURA` for its unit, whether or not a slot moved
     /// (`0x72f5d0`, deduplicated per unit by the queue `0x6143f0`).
     packets: u64,
@@ -104,9 +169,7 @@ impl UnitAuras {
     }
 
     /// Folds one packet in: `ALL` empties every slot first (`0x72f659`-`0x72f69f`), then each
-    /// named slot takes its record or clears; then the display order is rebuilt. The reference
-    /// rebuilds lazily, before the next finder walk (`0x72c9de`), so two packets read by no walk
-    /// between them order as one there and as two here.
+    /// named slot takes its record or clears; the display lists are stale from here (`0x72f71e`).
     pub(crate) fn apply(&mut self, update: &AuraUpdate, now: f64) {
         self.packets = self.packets.wrapping_add(1);
         if update.all {
@@ -130,7 +193,10 @@ impl UnitAuras {
                 }
             }
         }
-        self.reorder();
+        self.lists
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .built = false;
     }
     /// What one packet would change, as `0x72f5d0` diffs it for the log: an `ALL` packet nothing,
     /// else every removal first, then each slot's arrival, stack change or new expiry.
@@ -138,7 +204,11 @@ impl UnitAuras {
         if update.all {
             return Vec::new();
         }
-        let mut after = self.clone();
+        let mut after = Self {
+            by_slot: self.by_slot.clone(),
+            inactive: self.inactive.clone(),
+            ..Self::default()
+        };
         after.apply(update, now);
         let slots: Vec<u8> = update.slots.iter().map(|(slot, _)| *slot).collect();
         let pair = |slot: &u8| (self.by_slot.get(slot), after.by_slot.get(slot));
@@ -170,18 +240,6 @@ impl UnitAuras {
         out
     }
 
-    /// `0x72c510`'s two passes: drop each entry whose slot no longer holds its spell, closing the
-    /// gap (`0x72c535`-`0x72c695`), then append each live slot not listed, highest slot first.
-    fn reorder(&mut self) {
-        let by_slot = &self.by_slot;
-        self.order
-            .retain(|&(slot, spell)| by_slot.get(&slot).is_some_and(|a| a.spell_id == spell));
-        for a in self.by_slot.values().rev() {
-            if !self.order.contains(&(a.slot, a.spell_id)) {
-                self.order.push((a.slot, a.spell_id));
-            }
-        }
-    }
     /// Any slot holds `spell_id`, an effect applied or not (`0x7282a0`).
     pub(crate) fn holds_spell(&self, spell_id: u32) -> bool {
         self.by_slot.values().any(|a| a.spell_id == spell_id)
@@ -227,11 +285,23 @@ impl UnitAuras {
     pub(crate) fn inactive_caster(&self, slot: u8) -> Option<u64> {
         self.inactive.get(&slot).map(|a| a.caster)
     }
-    /// Live auras in display order, the order `UnitAura`'s index counts (`0x72c9b0`).
-    pub(crate) fn listed(&self) -> impl Iterator<Item = &UnitAura> + '_ {
-        self.order
-            .iter()
+    /// The finder's walk (`0x72c9b0`): the first aura `pick` takes off the display list, or off the
+    /// `RAID` one, both rebuilt by `rules` first where a packet came since the last walk.
+    pub(crate) fn find_listed(
+        &self,
+        raid: bool,
+        rules: &impl ListRules,
+        mut pick: impl FnMut(&UnitAura) -> bool,
+    ) -> Option<UnitAura> {
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        if !lists.built {
+            lists.rebuild(&self.by_slot, rules);
+        }
+        let list = if raid { &lists.raid } else { &lists.plain };
+        list.iter()
             .filter_map(|(slot, _)| self.by_slot.get(slot))
+            .find(|a| pick(a))
+            .copied()
     }
     /// A table of untimed `(slot, spell, flags)` auras cast by `caster`, applied in one batch, for
     /// tests.
@@ -262,7 +332,6 @@ impl UnitAuras {
             };
             t.by_slot.insert(slot, a);
         }
-        t.reorder();
         t
     }
 }
@@ -802,23 +871,86 @@ mod tests {
         assert!(!t.iter().any(|a| a.spell_id == 9 || a.spell_id == 8));
     }
 
+    /// Every aura shown and none ranked; `RAID` holds the spells named.
+    struct Plain(Vec<u32>);
+
+    impl ListRules for Plain {
+        fn shown(&self, _: &UnitAura) -> bool {
+            true
+        }
+        fn raid(&self, a: &UnitAura) -> bool {
+            self.0.contains(&a.spell_id)
+        }
+        fn rank(&self, _: &UnitAura) -> AuraRank {
+            AuraRank::Other
+        }
+    }
+
+    fn listed(t: &UnitAuras, raid: bool, rules: &Plain) -> Vec<(u8, u32)> {
+        let mut out = Vec::new();
+        t.find_listed(raid, rules, |a| {
+            out.push((a.slot, a.spell_id));
+            false
+        });
+        out
+    }
+
     #[test]
     fn the_display_order_keeps_survivors_and_appends_a_batch_highest_slot_first() {
         let mut t = UnitAuras::default();
         let r = |spell| Some(rec(spell, 1, Some(7)));
+        let rules = Plain(Vec::new());
         t.apply(&update(false, vec![(1, r(10)), (4, r(40))]), 0.0);
-        let listed = |t: &UnitAuras| t.listed().map(|a| a.slot).collect::<Vec<_>>();
-        assert_eq!(listed(&t), vec![4, 1]);
+        assert_eq!(listed(&t, false, &rules), [(4, 40), (1, 10)]);
         // A new low slot appends after the survivors, never sorted in.
         t.apply(&update(false, vec![(0, r(5))]), 0.0);
-        assert_eq!(listed(&t), vec![4, 1, 0]);
+        assert_eq!(listed(&t, false, &rules), [(4, 40), (1, 10), (0, 5)]);
         // A dropped aura closes its gap; a recycled slot with a new spell appends fresh.
         t.apply(&update(false, vec![(4, None), (1, r(11))]), 0.0);
-        assert_eq!(listed(&t), vec![0, 1]);
-        assert_eq!(
-            t.listed().map(|a| a.spell_id).collect::<Vec<_>>(),
-            vec![5, 11]
-        );
+        assert_eq!(listed(&t, false, &rules), [(0, 5), (1, 11)]);
+    }
+
+    /// Packets no walk came between order as one batch (`0x72c9d4`-`0x72c9e0`), and an aura that
+    /// left and came back in its slot between two walks keeps its place (`0x72c5b2`).
+    #[test]
+    fn packets_between_two_walks_order_as_one() {
+        let r = |spell| Some(rec(spell, 1, Some(7)));
+        let rules = Plain(Vec::new());
+        let mut t = UnitAuras::default();
+        for slot in 0..3u8 {
+            t.apply(&update(false, vec![(slot, r(u32::from(slot) + 1))]), 0.0);
+        }
+        assert_eq!(listed(&t, false, &rules), [(2, 3), (1, 2), (0, 1)]);
+        t.apply(&update(false, vec![(2, None)]), 0.0);
+        t.apply(&update(false, vec![(2, r(3))]), 0.0);
+        assert_eq!(listed(&t, false, &rules), [(2, 3), (1, 2), (0, 1)]);
+        // Read after each, the same packets list as they came.
+        let mut t = UnitAuras::default();
+        for slot in 0..3u8 {
+            t.apply(&update(false, vec![(slot, r(u32::from(slot) + 1))]), 0.0);
+            listed(&t, false, &rules);
+        }
+        assert_eq!(listed(&t, false, &rules), [(0, 1), (1, 2), (2, 3)]);
+    }
+
+    /// The `RAID` list keeps its own order: auras that join it late go in highest slot first,
+    /// whatever the plain list holds; nothing joins or leaves without a packet.
+    #[test]
+    fn an_aura_joins_the_raid_list_at_the_rebuild_in_that_lists_own_order() {
+        let r = |spell| Some(rec(spell, 1, Some(7)));
+        let mut t = UnitAuras::default();
+        for slot in 0..2u8 {
+            t.apply(&update(false, vec![(slot, r(u32::from(slot) + 1))]), 0.0);
+            assert!(listed(&t, true, &Plain(Vec::new())).is_empty());
+        }
+        let raids = Plain(vec![1, 2]);
+        assert!(listed(&t, true, &raids).is_empty(), "no packet, no rebuild");
+        t.apply(&update(false, Vec::new()), 0.0);
+        assert_eq!(listed(&t, true, &raids), [(1, 2), (0, 1)]);
+        assert_eq!(listed(&t, false, &raids), [(0, 1), (1, 2)]);
+        // One listed is not tested again.
+        t.apply(&update(false, Vec::new()), 0.0);
+        assert_eq!(listed(&t, true, &Plain(Vec::new())), [(1, 2), (0, 1)]);
     }
 
     fn app() -> App {

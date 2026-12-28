@@ -1111,6 +1111,7 @@ impl LiveState for LiveView<'_, '_> {
         guid: u64,
         ui_now: f64,
         raid: bool,
+        player: bool,
         pick: &mut dyn FnMut(&benilla_ui::script::AuraFacts<'_>) -> bool,
     ) -> Option<Option<benilla_ui::script::AuraState>> {
         let pet = self.pet_bar.as_deref().map(|b| &b.spells);
@@ -1120,11 +1121,15 @@ impl LiveState for LiveView<'_, '_> {
                 .book
                 .as_deref()
                 .map_or(&[][..], |b| &b.dispel_types[..]),
+            summon_entries: self
+                .book
+                .as_deref()
+                .map_or(&[][..], |b| &b.summon_entries[..]),
             steal_mask: self.book.as_deref().map_or(0, |b| b.steal_mask),
             pet: pet.map_or(0, |p| p.pet_guid),
             pet_spells: pet.map_or(&[][..], |p| &p.spells[..]),
         };
-        Some(self.aura.find(guid, ui_now, raid, book, pick))
+        Some(self.aura.find(guid, ui_now, raid, player, book, pick))
     }
 
     fn unit_aura_slots(

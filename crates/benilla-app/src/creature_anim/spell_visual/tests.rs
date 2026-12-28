@@ -5103,14 +5103,10 @@ fn an_all_aura_packet_re_adds_every_live_slot_through_the_applied_core() {
         )],
     };
     let apply = |app: &mut App, all: bool| {
-        let mut table = app
-            .world()
-            .entity(holder)
-            .get::<crate::unit_auras::UnitAuras>()
-            .cloned()
-            .unwrap();
-        table.apply(&packet(all), 0.0);
-        app.world_mut().entity_mut(holder).insert(table);
+        app.world_mut()
+            .get_mut::<crate::unit_auras::UnitAuras>(holder)
+            .unwrap()
+            .apply(&packet(all), 0.0);
         app.update();
     };
     apply(&mut app, false);
@@ -5137,10 +5133,8 @@ fn an_all_aura_packet_does_not_store_a_spell_without_a_row() {
     app.update();
     assert_eq!(beam_plays(&mut app).len(), 1, "the first add plays");
     let mut table = app
-        .world()
-        .entity(holder)
-        .get::<crate::unit_auras::UnitAuras>()
-        .cloned()
+        .world_mut()
+        .get_mut::<crate::unit_auras::UnitAuras>(holder)
         .unwrap();
     table.apply(
         &benilla_protocol::messages::AuraUpdate {
@@ -5160,7 +5154,6 @@ fn an_all_aura_packet_does_not_store_a_spell_without_a_row() {
         },
         0.0,
     );
-    app.world_mut().entity_mut(holder).insert(table);
     app.update();
     let (clears, _) = clears_and_done(&mut app);
     assert!(
