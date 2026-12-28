@@ -57,6 +57,10 @@ pub(crate) struct QuestGiver {
     pub(crate) chosen_reward: u32,
     /// A refusal handler's lines, shown in its turn, each a GlobalStrings key and its fills.
     messages: Vec<UiError>,
+    /// The refused quests waiting on their template, one per packet (`0x6cda95` registers each).
+    failed_waits: Vec<u32>,
+    /// The last refusal's reason (`0xc9eb04`), which a waiting line reads as it prints.
+    failed_reason: u32,
 }
 
 /// The per-unit dialog statuses `SMSG_QUESTGIVER_STATUS` stores on each unit (`[unit+0xcb8]`), apart from the window, so they outlive its close: the markers', the minimap's and the click's read.
@@ -106,16 +110,6 @@ impl QuestGiver {
         }
     }
 
-    /// The open panel's title if it shows `quest_id`: the `%s` of a refusal naming the quest.
-    pub(crate) fn view_title(&self, quest_id: u32) -> Option<String> {
-        match self.view.as_ref()? {
-            QuestView::Detail(d) if d.quest_id == quest_id => Some(d.title.clone()),
-            QuestView::Progress(p) if p.quest_id == quest_id => Some(p.title.clone()),
-            QuestView::Reward(o) if o.quest_id == quest_id => Some(o.title.clone()),
-            _ => None,
-        }
-    }
-
     /// Queue a refusal line; its key's catalog row picks the surface.
     pub(crate) fn push_message(&mut self, msg: UiError) {
         self.messages.push(msg);
@@ -139,6 +133,7 @@ impl QuestGiver {
         self.view = None;
         self.greeting_rows.clear();
         self.messages.clear();
+        self.failed_waits.clear();
         self.close_on_cancel = 0;
         self.acted = false;
         self.chosen_reward = 0;
@@ -1126,28 +1121,6 @@ mod tests {
         for reason in [0, 1, 5, 18, 49, 51, 73, 75] {
             assert_eq!(questgiver_failed_key(reason), "ERR_QUEST_FAILED_S");
         }
-    }
-
-    #[test]
-    fn view_title_answers_only_for_the_open_quest() {
-        let mut giver = QuestGiver::default();
-        assert_eq!(giver.view_title(100), None);
-        giver.open(
-            0x42,
-            QuestView::Detail(QuestDetails {
-                npc: 0x42,
-                quest_id: 100,
-                title: "A Threat Within".into(),
-                details: String::new(),
-                objectives: String::new(),
-                auto_launched: false,
-                choices: vec![],
-                rewards: vec![],
-                ..Default::default()
-            }),
-        );
-        assert_eq!(giver.view_title(100).as_deref(), Some("A Threat Within"));
-        assert_eq!(giver.view_title(101), None);
     }
 
     /// Reads the install's `GlobalStrings.lua`; skips without it.
