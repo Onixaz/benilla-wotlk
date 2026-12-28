@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use crate::char_select::ClientState;
 
+pub(crate) mod aura_waiver;
 mod bind_gates;
 mod cast_send;
 pub(crate) mod cast_target;
@@ -24,6 +25,8 @@ pub(crate) mod net;
 mod range_check;
 mod range_units;
 mod rank_pick;
+#[cfg(test)]
+mod shapeshift_waiver_tests;
 pub(crate) mod targeting;
 pub(crate) mod text_caster;
 pub(crate) mod usable;

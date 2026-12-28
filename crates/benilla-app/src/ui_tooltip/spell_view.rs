@@ -86,6 +86,9 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) known: &'a std::collections::BTreeSet<u32>,
     /// The player's auras, which a description's `$?a` reads.
     pub(crate) auras: Option<&'a crate::unit_auras::UnitAuras>,
+    /// The caster's auras: the player's, or the pet's when the view is the pet's: the form line's
+    /// type-275 waiver reads them (`0x7283a0`).
+    pub(crate) caster_auras: Option<&'a crate::unit_auras::UnitAuras>,
     /// The expression operands off the player's fields, this frame's.
     pub(crate) operands: &'a crate::spell::text_caster::Operands,
 }
@@ -334,9 +337,11 @@ pub(crate) fn build_view(
                 .flatten()
         })
         .flatten();
-    // No caster unit passes the form test; a spell with no stance mask fails it for every form.
+    // No caster unit passes the form test; a spell with no stance mask fails it for every form,
+    // and an aura of type 275 naming the spell passes it (`0x7283a0`).
     let form_met = matches!(caster, ViewCaster::Pet(None))
-        || (form != 0 && d.stances & (1u32 << (u32::from(form) - 1)) != 0);
+        || (form != 0 && d.stances & (1u32 << (u32::from(form) - 1)) != 0)
+        || crate::spell::aura_waiver::ignores_shapeshift(vctx.caster_auras, &spells.catalog, d);
     // The required-item line: a mask is named whole by `ItemSubClassMask.dbc` before its subclasses
     // are joined; an empty mask or class < 0 skips it.
     let requires_item = (d.targets & TARGET_ITEM == 0 && d.equipped_item_class >= 0)
