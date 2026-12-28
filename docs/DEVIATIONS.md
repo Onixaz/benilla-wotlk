@@ -926,4 +926,4 @@ means and records the difference here.
 - **12340:** The caster's aura-state waiver (`0x72aaf0`) walks `UNIT_FIELD_CREATEDBY` while the
   creator resolves to a known unit (`0x72ab10`-`0x72ab46`), with no check for a unit it already
   walked: a unit created by itself, or two units naming each other, loops for ever.
-- **benilla:** stops at the first unit already walked and asks that unit's auras.
+- **benilla:** ends the walk at the last unit before the first repeat and asks that unit's auras.
