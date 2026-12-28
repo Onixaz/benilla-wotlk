@@ -544,13 +544,14 @@ pub trait LiveState {
 
     /// `UnitAura`'s walk over `guid`'s auras at the call (`0x6147c0`): a held unit's listed auras
     /// in display order behind its unit gate, else its roster record's block; `pick` sees each in
-    /// order, the first it takes is built with its times on `ui_now`'s clock, and `raid` decides
-    /// each one's second-list membership. `Some(None)` for no aura taken.
+    /// order, the first it takes is built with its times on `ui_now`'s clock. `raid` walks the
+    /// second list and `player` decides whether each aura is ours. `Some(None)` for no aura taken.
     fn find_unit_aura(
         &self,
         _guid: u64,
         _ui_now: f64,
         _raid: bool,
+        _player: bool,
         _pick: &mut dyn FnMut(&super::AuraFacts<'_>) -> bool,
     ) -> Option<Option<super::AuraState>> {
         None

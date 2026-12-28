@@ -46,7 +46,7 @@ pub struct AuraState {
     /// `AttributesEx & 0x4` (`SPELL_ATTR_EX_IS_CHANNELED`), [`cancel_authorized`]'s second arm.
     pub channeled: bool,
     /// The caster's guid, 0 when unknown: `UnitAura`'s eighth return names it as a token
-    /// ([`caster_token`]), and the `PLAYER` filter keeps the player's own (`0x53bd70`).
+    /// ([`caster_token`]).
     pub caster: u64,
     /// `UnitAura`'s ninth return, which the view decides as `0x53d680` does: the player can
     /// steal it (Spellsteal's dispel mask `[0xbe5d68]`) from a hostile unit's helpful aura.
@@ -70,22 +70,22 @@ pub struct AuraFacts<'a> {
     pub cancelable: bool,
     /// In the finder's second list ([`AuraState::raid`]); false unless the walk asked for it.
     pub raid: bool,
-    /// The caster's guid, 0 when unknown.
-    pub caster: u64,
+    /// Ours (`0x53bd70`): cast by us or by a unit tied to us; false unless the walk asked for it.
+    pub ours: bool,
     /// The spell's name and rank text, `None` when the catalog lacks the id.
     pub name: Option<&'a str>,
     pub rank: Option<&'a str>,
 }
 
 impl<'a> AuraFacts<'a> {
-    /// A built aura's facts, for a fixture's list.
-    fn of(a: &'a AuraState) -> Self {
+    /// A built aura's facts, for a fixture's list: ours is `player`'s own cast.
+    fn of(a: &'a AuraState, player: u64) -> Self {
         Self {
             spell_id: a.spell_id,
             helpful: a.helpful,
             cancelable: a.cancelable,
             raid: a.raid,
-            caster: a.caster,
+            ours: player != 0 && a.caster == player,
             name: a.name.as_deref(),
             rank: a.rank.as_deref(),
         }
@@ -166,26 +166,22 @@ impl AuraFilter {
         }
     }
 
-    /// Whether the walk must decide each aura's [`AuraFacts::raid`].
+    /// Whether the walk is the finder's second list's (`0x72ca24`).
     fn raid(self) -> bool {
         self.0 & Self::RAID != 0
     }
 
-    /// The finder's per-aura test (`0x72ca9e`-`0x72cae3`): the sign against `HELPFUL` alone, the
-    /// caster under `PLAYER`, then the cancelable flag. `RAID` walks the finder's second list
-    /// (`+0xdd4 + 0x84`, `0x72c9b0`), whose auras keep the main list's order, so here it keeps the
-    /// auras that list holds ([`AuraFacts::raid`]).
-    fn admits(self, a: &AuraFacts, player: u64) -> bool {
+    /// Whether the walk must decide each aura's [`AuraFacts::ours`].
+    fn player(self) -> bool {
+        self.0 & Self::PLAYER != 0
+    }
+
+    /// The finder's per-aura test (`0x72ca9e`-`0x72cae3`): the sign against `HELPFUL` alone, ours
+    /// under `PLAYER` (`0x53bd70`), then the cancelable flag. `RAID` walks the second list
+    /// ([`AuraFacts::raid`]).
+    fn admits(self, a: &AuraFacts) -> bool {
         let helpful = self.0 & Self::HELPFUL != 0;
-        if a.helpful != helpful {
-            return false;
-        }
-        if self.0 & Self::RAID != 0 && !a.raid {
-            return false;
-        }
-        // `0x53bd70`: the caster is the player. Its second arm, a caster the player created or
-        // summoned, is not modelled: `AuraState` holds the caster's guid alone.
-        if self.0 & Self::PLAYER != 0 && (player == 0 || a.caster != player) {
+        if a.helpful != helpful || (self.raid() && !a.raid) || (self.player() && !a.ours) {
             return false;
         }
         let refused = if a.cancelable {
@@ -285,10 +281,9 @@ pub(crate) fn find(model: &Model, q: &AuraQuery) -> Option<AuraState> {
         return None;
     }
     let guid = q.guid(model)?;
-    let player = model.player_guid();
     let mut found = 0i64;
     let mut pick = |a: &AuraFacts| {
-        if !q.filter.admits(a, player) {
+        if !q.filter.admits(a) {
             return false;
         }
         if q.index >= 0 {
@@ -302,7 +297,7 @@ pub(crate) fn find(model: &Model, q: &AuraQuery) -> Option<AuraState> {
                     .is_none_or(|r| same_text(a.rank.unwrap_or(""), r))
         })
     };
-    walk(model, guid, q.filter.raid(), &mut pick)
+    walk(model, guid, q.filter, &mut pick)
 }
 
 /// Walk `guid`'s listed auras in order through the lent view, building the first `pick` takes;
@@ -310,18 +305,19 @@ pub(crate) fn find(model: &Model, q: &AuraQuery) -> Option<AuraState> {
 fn walk(
     model: &Model,
     guid: u64,
-    raid: bool,
+    filter: AuraFilter,
     pick: &mut dyn FnMut(&AuraFacts) -> bool,
 ) -> Option<AuraState> {
     let now = model.now;
+    let (raid, player) = (filter.raid(), filter.player());
     if let Some(found) =
-        super::live::read_live(|l| l.find_unit_aura(guid, now, raid, pick)).flatten()
+        super::live::read_live(|l| l.find_unit_aura(guid, now, raid, player, pick)).flatten()
     {
         return found;
     }
     fixture_list(model, guid)?
         .iter()
-        .find(|a| pick(&AuraFacts::of(a)))
+        .find(|a| pick(&AuraFacts::of(a, model.player_guid())))
         .cloned()
 }
 
@@ -329,7 +325,7 @@ fn walk(
 /// (`0x6b22a0`).
 pub(in crate::script) fn held_auras(model: &Model, guid: u64) -> Vec<(Option<String>, u32)> {
     let mut auras = Vec::new();
-    walk(model, guid, false, &mut |a| {
+    walk(model, guid, AuraFilter::parse(None), &mut |a| {
         auras.push((a.name.map(str::to_string), a.spell_id));
         false
     });
@@ -510,7 +506,7 @@ impl super::UiScript {
         let model = self.model_ref();
         let mut ids = Vec::new();
         if let Some(guid) = model.token_guid(token) {
-            walk(&model, guid, false, &mut |a| {
+            walk(&model, guid, AuraFilter::parse(None), &mut |a| {
                 if a.helpful == helpful {
                     ids.push(a.spell_id);
                 }
