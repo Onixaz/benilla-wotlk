@@ -963,8 +963,7 @@ pub(crate) struct SwingMessage {
     /// 8 deflect.
     pub(crate) victim_state: u32,
     pub(crate) damage: u32,
-    /// `0x754fd0`'s display verdict: it gates only the floating number (`0x755a60`); animation,
-    /// flinch, blood, sounds and timers run regardless.
+    /// `0x754fd0`'s display verdict: it gates the floating number and the weapon's hit sound (`0x755a87`) alone.
     pub(crate) displayed: bool,
     /// The first sub-damage's school mask, the round's `UNIT_COMBAT` school (`0x5133b0`).
     pub(crate) school: u32,
@@ -1498,8 +1497,8 @@ pub(crate) use spline_tier::{
 /// The model event-keyframe scanner.
 pub(crate) mod events;
 pub(crate) use events::{
-    advance_track, footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound,
-    scan_events, AnimSoundEvent, EffectSound, EventFrame, TrackMemory,
+    footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound, AnimSoundEvent,
+    EffectSound, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.
@@ -1509,7 +1508,7 @@ use breath::{classify_breath, fire_breath};
 mod impact;
 pub(crate) use impact::route_swing_impacts;
 pub(crate) use impact::{
-    defends, DefenseAnim, PendingImpacts, SpellClang, SwingImpact, SwingSlowdown,
+    defends, DefenseAnim, PendingImpacts, SpellClang, SwingImpact, SwingSlowdown, UnansweredHit,
 };
 
 /// The melee blood spurt.
@@ -1518,22 +1517,24 @@ mod env_damage;
 pub(crate) mod net;
 pub(crate) mod spell_visual;
 use blood::{blood_spurts, load_blood_tables};
-use env_damage::{hard_landing_dust, load_env_damage_table};
-pub(crate) use env_damage::{lands_hard, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
-pub(crate) use spell_visual::area_kit_models;
+use env_damage::{bump_flight_ceiling, hard_landing_dust, load_env_damage_table};
+pub(crate) use env_damage::{
+    lands_hard, CeilingBump, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT,
+};
 use spell_visual::{
     apply_anim_kit_effects, arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch,
     arm_mount_poof_fx, arm_unit_edge_fx, load_spell_visuals, play_delayed_area_kits,
     play_dest_loc_casts, play_state_done_kits, replay_morph_kit, route_cast_visuals,
     track_violence_level, MorphLatch, StateDoneKit,
 };
+pub(crate) use spell_visual::{area_kit_models, kit_makes_no_model};
 // `crate::aura_visual`'s tests drive the aura-slot watcher directly.
 #[cfg(test)]
 pub(crate) use spell_visual::arm_aura_state_fx as arm_aura_state_fx_for_test;
 pub(crate) use spell_visual::{
-    held_strike_sound, BeamKitWaits, ChainProcPlay, ChannelSpellLeft, EffectListClear, FxClass,
-    FxStage, KitEffectClear, KitPush, LoopHold, MissileRelease, MissileSpawn, ReleaseKind,
-    SpellEffectClear, SpellKitFx, SpellKitShake, SpellKitSound, SpellVisuals, UnitEffectClear,
+    effect_order, BeamKitWaits, ChainProcPlay, ChannelSpellLeft, EffectListClear, FxClass, FxStage,
+    KitEffectClear, KitPush, LoopHold, MissileRelease, MissileSpawn, ReleaseKind, SpellEffectClear,
+    SpellKitFx, SpellKitShake, SpellKitSound, SpellVisuals, StrikeSounds, UnitEffectClear,
     UnitKitLanes,
 };
 
@@ -2111,6 +2112,7 @@ impl Plugin for CreatureAnimPlugin {
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
+            .add_message::<UnansweredHit>()
             .add_message::<DefenseAnim>()
             .add_message::<SpellClang>()
             .add_message::<SwingSlowdown>()
@@ -2147,6 +2149,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<crate::aura_visual::AuraProc>()
             .add_message::<crate::aura_visual::BodyProcPlay>()
             .add_message::<HardLanding>()
+            .add_message::<CeilingBump>()
             // The pending-morph latch, the reference's per-unit `[+0xd54]`.
             .init_resource::<MorphLatch>()
             // The kit plays waiting on a beam, held and played by the cast router.
@@ -2187,7 +2190,7 @@ impl Plugin for CreatureAnimPlugin {
                     // burst.
                     (arm_morph_latch, replay_morph_kit).chain(),
                     blood_spurts,
-                    hard_landing_dust,
+                    (hard_landing_dust, bump_flight_ceiling).chain(),
                     emote_to_anim,
                     gesture::drive_gestures,
                     emote_queue::set_emote_queues,

@@ -19,6 +19,7 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_world::lighting::GameClock;
 
+use super::advanced::AdvancedSounds;
 use super::kit::{play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
 use super::mixer::{self, StreamingSoundHandle};
 use super::zone_slots::{self, DesiredMusic, ZoneSoundSlots};
@@ -398,7 +399,7 @@ pub(super) fn zone_audio(
     // The screen's raise (`0x40ab70`) stops no sound: what plays runs on until `on_screen_drop`.
     if config.world_hold {
         under_loading_screen(zone, slots, &mut out, &config, cx);
-        feed_streams(zone, &config, f64::from(real.delta_secs()));
+        feed_streams(zone, &config, &out.advanced, f64::from(real.delta_secs()));
         return;
     }
 
@@ -466,7 +467,7 @@ pub(super) fn zone_audio(
     }
     land_ambience(zone, &mut out, &config);
 
-    feed_streams(zone, &config, f64::from(real.delta_secs()));
+    feed_streams(zone, &config, &out.advanced, f64::from(real.delta_secs()));
 }
 
 /// The frame under the loading screen (`0x40a958`): fades and callbacks run on, nothing is picked.
@@ -507,10 +508,16 @@ fn ended(state: kira::sound::PlaybackState) -> bool {
     )
 }
 
-/// The streams' frame: the watches, and the volumes, live on a fading stream too (`0x87a402`).
-fn feed_streams(zone: &mut ZoneAudio, config: &SoundConfig, real_dt: f64) {
-    let music = config.category_amp(SoundCategory::Music);
-    let ambience = config.category_amp(SoundCategory::Ambience);
+/// The streams' frame: the watches, and the volumes under the advanced sounds' ducking (`0x4cb220`, `0x87a402`).
+fn feed_streams(
+    zone: &mut ZoneAudio,
+    config: &SoundConfig,
+    advanced: &AdvancedSounds,
+    real_dt: f64,
+) {
+    let level = |c| config.category_amp(c) * advanced.duck(c, None);
+    let music = level(SoundCategory::Music);
+    let ambience = level(SoundCategory::Ambience);
     let tracks = zone.music_next.iter_mut().chain(&mut zone.music_ending);
     let beds = zone
         .ambience_next
@@ -868,7 +875,8 @@ fn start_music_stream(
             return false;
         }
     };
-    let start_amp = config.category_amp(SoundCategory::Music) * kit_vol;
+    let duck = out.advanced.duck(SoundCategory::Music, None);
+    let start_amp = config.category_amp(SoundCategory::Music) * duck * kit_vol;
     play_music_stream(
         zone,
         data,
@@ -1022,7 +1030,8 @@ fn open_lua_music(
             return false;
         }
     };
-    let start_amp = config.category_amp(SoundCategory::Music) * LUA_MUSIC_VOLUME;
+    let duck = out.advanced.duck(SoundCategory::Sfx, None);
+    let start_amp = config.category_amp(SoundCategory::Music) * duck * LUA_MUSIC_VOLUME;
     match mixer_ref.play_stream(data.volume(mixer::amp_to_db(start_amp))) {
         Ok(h) => {
             info!("Lua music: {path}");
@@ -1386,7 +1395,8 @@ fn land_ambience(zone: &mut ZoneAudio, out: &mut SoundOutput, config: &SoundConf
         return;
     };
     let kit = zone.ambience_kit;
-    let ambience_amp = config.category_amp(SoundCategory::Ambience);
+    let ambience_amp = config.category_amp(SoundCategory::Ambience)
+        * out.advanced.duck(SoundCategory::Ambience, None);
     start_bed(zone, opened, kit, ambience_amp, |data| {
         out.mixer
             .as_mut()
@@ -1619,16 +1629,18 @@ fn lua_music(
         }
     }
 
-    feed_lua_streams(zone, &config);
+    feed_lua_streams(zone, &config, &out.advanced);
     if let Some(h) = zone.lua_music.as_ref() {
         zone.lua_music_watch.feed(h, f64::from(real.delta_secs()));
     }
 }
 
-/// The music slider and the enable on the Lua streams, the fading ones included (`0x87a402`).
-fn feed_lua_streams(zone: &mut ZoneAudio, config: &SoundConfig) {
+/// The music slider on the Lua streams, the fading ones too (`0x87a402`); naming no group, they duck with the effects (`0x4cb282`).
+fn feed_lua_streams(zone: &mut ZoneAudio, config: &SoundConfig, advanced: &AdvancedSounds) {
     zone.lua_music_ending.retain(|h| !ended(h.state()));
-    let amp = mixer::amp_to_db(config.category_amp(SoundCategory::Music) * LUA_MUSIC_VOLUME);
+    let duck = advanced.duck(SoundCategory::Sfx, None);
+    let amp = config.category_amp(SoundCategory::Music) * duck * LUA_MUSIC_VOLUME;
+    let amp = mixer::amp_to_db(amp);
     for h in zone.lua_music.iter_mut().chain(&mut zone.lua_music_ending) {
         h.set_volume(amp, mixer::glide());
     }
@@ -1745,6 +1757,9 @@ fn leave_world(
 
 /// A new world's load clears the screen effect (`0x403bb7`) and weather kit (`0x403be9`) sounds.
 pub(crate) fn clear_for_new_world(world: &mut World) {
+    if let Some(mut out) = world.get_non_send_resource_mut::<SoundOutput>() {
+        super::kit::clear_advanced(&mut out);
+    }
     if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
         // The next update writes the destination's own.
         zone.screen_effect = None;
@@ -4909,8 +4924,8 @@ mod tests {
             let mut zone = ZoneAudio::default();
             put(&mut zone, manager.play(data).expect("plays"));
             let mut level = |zone: &mut ZoneAudio, config: &crate::sound::SoundConfig| {
-                super::feed_streams(zone, config, 0.0);
-                super::feed_lua_streams(zone, config);
+                super::feed_streams(zone, config, &Default::default(), 0.0);
+                super::feed_lua_streams(zone, config, &Default::default());
                 for _ in 0..12 {
                     // 35 ms, past the 15 ms glide; the wait lets the decoder keep ahead.
                     pump(&mut manager, 1);
@@ -4970,10 +4985,10 @@ mod tests {
         assert!(zone.lua_music.is_none() && !zone.lua_slot_live());
         // 344.5 chunks a second.
         pump(&mut manager, 140);
-        super::feed_lua_streams(&mut zone, &config);
+        super::feed_lua_streams(&mut zone, &config, &Default::default());
         assert_eq!(zone.lua_music_ending.len(), 1);
         pump(&mut manager, 50);
-        super::feed_lua_streams(&mut zone, &config);
+        super::feed_lua_streams(&mut zone, &config, &Default::default());
         assert!(zone.lua_music_ending.is_empty());
     }
 
@@ -5117,6 +5132,87 @@ mod tests {
         assert!(zone(&app).lua_slot_live(), "the drop's own frame");
         app.update();
         assert!(zone(&app).lua_slot_live(), "and the next");
+    }
+
+    /// A rig whose one advanced sound ducks the effects to 0.25 and the music and ambience to 0.5.
+    fn ducking_rig() -> crate::sound::test_rig::Rig {
+        let hum = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..crate::sound::test_rig::kit(1, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [0.25, 0.5, 0.5],
+            influence: [30.0, 30.0],
+            outer_radius_2d: 1.0,
+            ..Default::default()
+        };
+        let mut rig = crate::sound::test_rig::Rig::with([hum], [row]);
+        rig.play(1, Some(bevy::prelude::Vec3::X), Default::default());
+        rig.frames(3, 0.1);
+        rig
+    }
+
+    /// A new world's load drops the advanced sounds and their ducking (`0x40665a`).
+    #[test]
+    fn a_new_world_load_drops_the_advanced_sounds() {
+        let mut rig = ducking_rig();
+        assert!(!rig.out().advanced.idle());
+        super::clear_for_new_world(&mut rig.world);
+        assert!(rig.out().advanced.idle());
+    }
+
+    /// A ducking sound lowers the zone's streams by their own group's level (`0x4cb2a9`), and a Lua track by the effects' (`0x4cb2bc`).
+    #[test]
+    fn a_ducking_sound_lowers_the_streams() {
+        use std::sync::atomic::Ordering;
+        type Put = fn(&mut ZoneAudio, StreamingSoundHandle<FromFileError>);
+        let slots: [(&str, f32, Put); 2] = [
+            ("ambience", 0.5, |z, mut handle| {
+                handle.pause(mixer::fade(60_000));
+                z.ambience_ending.push(super::EndingBed {
+                    handle,
+                    kit: 7,
+                    kit_vol: 1.0,
+                    fade_out_ms: 60_000,
+                });
+            }),
+            ("Lua music", 0.25, |z, h| z.lua_music = Some(h)),
+        ];
+        for (name, ducked, put) in slots {
+            let (mut manager, last) = mixer::tests::metered_manager();
+            let wav = mixer::tests::pcm16_wav(22_050, 1, 2, 22_050, |_| 8_000);
+            let data = mixer::stream_from_bytes(wav).expect("opens");
+            let mut zone = ZoneAudio::default();
+            let stream = manager.play(data.loop_region(..)).expect("plays");
+            put(&mut zone, stream);
+            let config = crate::sound::SoundConfig {
+                music: 1.0,
+                ambience: 1.0,
+                ..Default::default()
+            };
+            let mut level = |advanced: &crate::sound::advanced::AdvancedSounds| {
+                super::feed_streams(&mut zone, &config, advanced, 0.0);
+                super::feed_lua_streams(&mut zone, &config, advanced);
+                for _ in 0..12 {
+                    // 35 ms, past the 15 ms glide; the wait lets the decoder keep ahead.
+                    pump(&mut manager, 1);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                f32::from_bits(last.load(Ordering::Relaxed))
+            };
+            let mut whole = 0.0;
+            for _ in 0..200 {
+                whole = level(&Default::default());
+                if whole > 0.0 {
+                    break;
+                }
+            }
+            whole = whole.max(level(&Default::default()));
+            let mut rig = ducking_rig();
+            let under = level(&rig.out().advanced) / whole;
+            assert!((under - ducked).abs() < 0.03, "{name}: {under}");
+        }
     }
 
     /// A unit's pushed object sound follows it (`0x746ab3`), flat on our own it does not

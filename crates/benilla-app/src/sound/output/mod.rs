@@ -268,6 +268,9 @@ impl<T> Drop for Returning<T> {
 }
 
 enum Stage {
+    /// No device: a test renders by hand ([`OutputBackend::render`]).
+    #[cfg(test)]
+    ByHand(Box<Renderer>),
     /// `setup` ran; `start` has not.
     Set(Device),
     Running {
@@ -303,6 +306,10 @@ impl Backend for OutputBackend {
     type Error = anyhow::Error;
 
     fn setup(mut settings: Self::Settings, _internal_buffer_size: usize) -> Result<(Self, u32)> {
+        #[cfg(test)]
+        if settings.device.as_deref() == Some(NO_DEVICE) {
+            return Ok((Self::without_device(settings), TEST_RATE));
+        }
         let mut pending = Vec::new();
         let device = match chosen(settings.device.as_deref()) {
             Ok(device) => device,
@@ -334,6 +341,11 @@ impl Backend for OutputBackend {
     }
 
     fn start(&mut self, renderer: Renderer) -> Result<()> {
+        #[cfg(test)]
+        if self.settings.device.as_deref() == Some(NO_DEVICE) {
+            self.stage = Stage::ByHand(Box::new(renderer));
+            return Ok(());
+        }
         let Stage::Set(device) = std::mem::replace(&mut self.stage, Stage::Dead) else {
             anyhow::bail!("output backend started twice");
         };
@@ -369,6 +381,43 @@ impl Backend for OutputBackend {
             self.pending.push(event);
         }
         Ok(())
+    }
+}
+
+/// The device name of a test that opens none.
+#[cfg(test)]
+pub(super) const NO_DEVICE: &str = "no device";
+/// The sample rate without a device.
+#[cfg(test)]
+const TEST_RATE: u32 = 8_000;
+
+#[cfg(test)]
+impl OutputBackend {
+    fn without_device(settings: OutputSettings) -> Self {
+        Self {
+            buffer_frames: settings.device_buffer_frames,
+            settings,
+            shared: Arc::default(),
+            stage: Stage::Dead,
+            sample_rate: TEST_RATE,
+            render: None,
+            pending: Vec::new(),
+            overloads_seen: 0,
+            stream_errors: 0,
+        }
+    }
+
+    /// Mix `secs` of sound into nowhere, as the device would ask for it.
+    pub(super) fn render(&mut self, secs: f32) {
+        let Stage::ByHand(renderer) = &mut self.stage else {
+            panic!("a device renders this output");
+        };
+        let mut frames = [0.0; 256];
+        for _ in 0..(secs * TEST_RATE as f32 / 128.0).ceil() as u32 {
+            renderer.on_start_processing();
+            renderer.process(&mut frames, 2);
+        }
+        renderer.on_start_processing();
     }
 }
 

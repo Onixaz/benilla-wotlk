@@ -275,6 +275,8 @@ mod footsteps;
 pub use footsteps::{load_footprint_textures, load_footstep_catalog, FootstepCatalog};
 mod death_thud;
 pub use death_thud::{load_death_thud_catalog, DeathThudCatalog};
+mod sound_advanced;
+pub use sound_advanced::{load_sound_advanced, SoundAdvancedCatalog, SoundAdvancedRow};
 mod sound_entries;
 pub use sound_entries::{load_sound_kit_catalog, sound_kit_flags, SoundKit, SoundKitCatalog};
 mod sound_provider;
@@ -397,8 +399,9 @@ pub use terrain::{
     adt_to_tile_mesh, area_id_at, chunk_tile_of, find_tile_near, ground_effect_at,
     ground_effect_tile_of, impassable_at, load_tile_mesh, load_tile_mesh_with, load_tiles_around,
     mcsh_shadowed_at, terrain_height_at, terrain_tile_of, triangle_z_at, ChunkLiquidGrid,
-    ChunkMesh, Doodad, MapTiles, TerrainLiquid, TileMesh, WmoInstance, ALPHA_MAP_SIZE, CHUNK_SIZE,
-    MCCV_NEUTRAL, SHADOW_MAP_SIZE, STORMWIND_XY, TERRAIN_LAYER_TILES, TILE_SIZE,
+    ChunkMesh, Doodad, MapTiles, SoundEmitter, TerrainLiquid, TileMesh, WmoInstance,
+    ALPHA_MAP_SIZE, CHUNK_SIZE, MCCV_NEUTRAL, SHADOW_MAP_SIZE, STORMWIND_XY, TERRAIN_LAYER_TILES,
+    TILE_SIZE,
 };
 mod wdl;
 /// World (x, y) to ADT tile `(col, row)`; minimap `map<X>_<Y>.blp` names use the same order.

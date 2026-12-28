@@ -234,6 +234,8 @@ pub struct McnkHeader {
     /// `AreaTable.dbc` id of the chunk's zone or subzone (`+0x34`).
     pub area_id: u32,
     pub holes_low_res: u16,
+    /// How many entries MCSE holds (`+0x5c`, `0x7c3afb`).
+    pub sound_emitters: u32,
     /// How many of MCRF's entries are MDDF indices (`+0x10`); the rest are MODF indices.
     pub doodad_refs: u32,
     /// How many MODF indices follow them in MCRF (`+0x38`).
@@ -266,6 +268,19 @@ pub struct McnkChunk {
     /// MCRF in disk order: [`McnkHeader::doodad_refs`] MDDF indices, then
     /// [`McnkHeader::map_object_refs`] MODF indices; the chunks a placement reaches into.
     pub refs: Vec<u32>,
+    /// MCSE in disk order: the sounds placed in the chunk.
+    pub emitters: Vec<SoundEmitter>,
+}
+
+/// MCSE: a placed sound (28 bytes, `0x7c6060`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoundEmitter {
+    /// The `SoundEntries.dbc` id.
+    pub kit: u32,
+    /// In world coordinates, X north, Y west and Z up.
+    pub position: [f32; 3],
+    /// The direction the sound's cone faces; all 0 is no cone.
+    pub direction: [f32; 3],
 }
 
 /// MDDF: a placed M2 doodad (36 bytes).
@@ -556,6 +571,7 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         index_y: h.u32_at(0x08).ok_or(Error::Truncated("MCNK header"))?,
         area_id: h.u32_at(0x34).ok_or(Error::Truncated("MCNK header"))?,
         holes_low_res: h.u16_at(0x3C).ok_or(Error::Truncated("MCNK header"))?,
+        sound_emitters: h.u32_at(0x5C).ok_or(Error::Truncated("MCNK header"))?,
         doodad_refs: h.u32_at(0x10).ok_or(Error::Truncated("MCNK header"))?,
         map_object_refs: h.u32_at(0x38).ok_or(Error::Truncated("MCNK header"))?,
         pred_tex: h
@@ -590,6 +606,7 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         vertex_colors: None,
         liquids: Vec::new(),
         refs: Vec::new(),
+        emitters: Vec::new(),
     };
 
     // Sub-chunks sit at the header's offsets, not in sequence (AhnQiraj's are not contiguous).
@@ -708,6 +725,14 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         let colors = sub.as_chunks::<4>().0.iter().take(145).copied().collect();
         chunk.vertex_colors = Some(MccvChunk { colors });
     }
+    // MCSE at the header's `0x58`, kept only when the header counts any (`0x7c3afb`).
+    if let Some((p, n)) = locate(
+        h.u32_at(0x58).ok_or(Error::Truncated("MCNK header"))?,
+        b"ESCM",
+    ) {
+        let count = chunk.header.sound_emitters as usize;
+        chunk.emitters = read_mcse(slice(p, n), count);
+    }
     // MCLQ's length is the header's `size_liquid` too: its own declared size is always 0. The
     // reference takes the blocks only past 8 bytes (`0x7c3a10`).
     let size_liquid = h.u32_at(0x64).ok_or(Error::Truncated("MCNK header"))? as usize;
@@ -721,6 +746,20 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
     }
 
     Ok(chunk)
+}
+
+/// The first `count` MCSE entries `sub` holds whole.
+fn read_mcse(sub: &[u8], count: usize) -> Vec<SoundEmitter> {
+    let entry = |e: &[u8; 28]| {
+        let f = |i: usize| e.f32_at(4 + i * 4);
+        Some(SoundEmitter {
+            kit: e.u32_at(0)?,
+            position: [f(0)?, f(1)?, f(2)?],
+            direction: [f(3)?, f(4)?, f(5)?],
+        })
+    };
+    let entries = sub.as_chunks::<28>().0;
+    entries.iter().take(count).filter_map(entry).collect()
 }
 
 /// Bytes per MCLQ block: `{f32 min, f32 max, 81×8B verts, 64B cell flags, u32 nFlow, 2×40B flow}`.
@@ -820,6 +859,40 @@ mod tests {
         );
         let ParsedAdt::Root(none) = parse(&chunk(b"KNCM", &mcnk_with_mcvt())).expect("parses");
         assert_eq!(none.shadow_shift, 0, "no header is no shift");
+    }
+
+    /// MCSE at the header's `0x58`, as many entries as its `0x5c` counts.
+    #[test]
+    fn mcse_parses_the_counted_emitters() {
+        let mut data = mcnk_with_mcvt();
+        let at = data.len() as u32;
+        data[0x58..0x5C].copy_from_slice(&at.to_le_bytes());
+        let mut payload = Vec::new();
+        for kit in [7u32, 8, 9] {
+            payload.extend(kit.to_le_bytes());
+            payload.extend(
+                [1.0f32, 2.0, 3.0, 0.0, 0.0, 1.0]
+                    .map(f32::to_le_bytes)
+                    .concat(),
+            );
+        }
+        data.extend(chunk(b"ESCM", &payload));
+        let emitters = |count: u32| {
+            let mut data = data.clone();
+            data[0x5C..0x60].copy_from_slice(&count.to_le_bytes());
+            let ParsedAdt::Root(root) = parse(&chunk(b"KNCM", &data)).expect("parses");
+            root.mcnk_chunks[0].emitters.clone()
+        };
+        assert_eq!(emitters(0), []);
+        let two = emitters(2);
+        assert_eq!(two.iter().map(|e| e.kit).collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(two[1].position, [1.0, 2.0, 3.0]);
+        assert_eq!(two[1].direction, [0.0, 0.0, 1.0]);
+        assert_eq!(
+            emitters(9).len(),
+            3,
+            "a count past the payload reads what is there"
+        );
     }
 
     /// MCCV at the header's `0x74`: 145 colours, D3DCOLOR bytes turned to RGBA.

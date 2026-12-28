@@ -244,6 +244,18 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
   `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
+## File names
+
+Benilla runs on several platforms, so a file name takes `/` and `\` alike wherever it is looked
+up. 12340 takes both only where the name reaches the archives or Windows:
+
+| Where the name goes | 12340 | benilla |
+|---|---|---|
+| The loose-file index (an open that allows the disk) | keys hold `\` from the folder walk, and the lookup keeps a `/` as it is (`0x430600` -> `0x425da0`, upper-casing a-z only, `0x88b68d`), so a `/` name misses the disk copy | takes `/` for `\` |
+| The archives, after a miss | fall through with the disk bits cleared (`0x424a8f` -> `0x460ea0`; `0x45fa9b` skips the disk); the name hash folds `/` to `\` (`0x42c28b`-`0x42c28f`), so the archives' copy answers | the same |
+| An absolute name (`\\…` or `X:…`) | skips the index; the install folder answers it with the whole name glued on, then with the part after the last `\`, then below `Data\` and the locale folder (`0x421d4d`-`0x421ee3`), then the archives (`0x4247c9`-`0x4247dc` -> `0x421cc0`, `0x421f10`). Only `\\` counts as a network name | `//`, `\/` and `/\` count as `\\` too, and the last part is the one after the last `\` or `/`. A name with one leading separator, such as `/home/…`, is no absolute name in either, and the index holds no key that starts with one, so the archives answer it |
+| A `..` part in an absolute name | glued on unchecked (`0x421cc0` -> `0x433650` -> `GetFileAttributesExA`), so Windows folds `<install>\C:\..\..\x` to a file outside the install | finds nothing on disk, so no name from an addon leaves the install folder; the archives answer it. Only a part that is `..` as written: Windows reads `.` and `..` before it trims trailing dots and spaces and keeps three dots or more as a name, so `.. `, `...` and ` ..` are plain names, as in 12340. A security deviation, the same on every platform |
+
 ## Performance gates
 
 Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
@@ -708,6 +720,69 @@ means and records the difference here.
   and an in-range slot with no row loads null (`0x4d248d`). `0x4d2494` then tests its flags with
   `test BYTE PTR [esi+0x8],0x80`, a read of address `0x8` through null.
 - **benilla:** drops the candidate when its liquid type has no record.
+
+### Advanced sounds: the random offset leaves the slopes out
+
+- **12340:** A sound whose `SoundEntriesAdvanced` row keeps hours moves them by a random offset
+  drawn once (`0x4cb69e`). The window test adds it (`0x4c9cf0`), but the slopes read the row's
+  hours without it (`0x4caa91`, `0x4caae3`). Moved early, the sound starts before its hour at the
+  clamp's silence and is cut off at the window's end part way down; moved late, it starts part way
+  up.
+- **benilla:** moves the slopes with the window (`volume_at`).
+
+### Spell effects: an advanced loop does not follow its unit
+
+- **12340:** A spell effect attaches its kit's sound to its unit right after the play (`0x6f7fb6`),
+  and the attach returns when the sound has no open channel (`0x4c5c91`). A loop with a
+  `SoundEntriesAdvanced` row opens only at the next sound update, so it is never attached: it stays
+  where it began while its unit walks away, where a plain loop goes along.
+- **benilla:** moves the loop with its unit, a plain one's way.
+
+### Spell effects: a repeating sound with no model never plays
+
+- **12340:** An effect whose kit makes no model ends once its sound is not playing (`0x6fa367`,
+  `0x6fa37c`). A sound whose `SoundEntriesAdvanced` row repeats on an interval opens only at a later
+  sound update, so the effect ends first and takes the sound off the list unheard.
+- **benilla:** keeps the sound until the unit's effects or the kit's are cleared, as a loop's is.
+
+### Spell effects: a kit whose weapon effect sounds plays its sound twice
+
+- **12340:** The effect that plays its kit's sound marks the kit's flags as sounded (`0x74485a`), and
+  the later ones look at the mark (`0x6f986d`). The step that makes the weapon effects gets the flags
+  by value (`0x745942` -> `0x73a6c0`), so its mark is lost: an effect made after it, or the unit's own
+  play when there is none (`0x73b4c2`), sounds the kit again.
+- **benilla:** sounds it once, from the weapon effect.
+
+### Advanced sounds: a sound that leaves the list jumps to full volume
+
+- **12340:** A channel's volume takes its hour's part from its listed sound (`0x4cb26f`) and 1.0 once
+  the sound is off the list (`0x4cb277`). A sound taken off it while its channel rings or fades out
+  part way up an hour slope jumps to full volume first.
+- **benilla:** keeps the last volume to the channel's end.
+
+### Object effects: a gone GameObject's loops sound on
+
+- **12340:** A unit out of range or destroyed leaves its effect states at once (`0x735088`). A
+  GameObject's disable (`0x7130a0`) leaves none, so its engine's loop sounds on where it stood until
+  the object itself is freed (`0x745ffb`). The one loop its model's keys start has the same fault on
+  a capture point and a destructible building: their disables (`0x70ca30`, `0x70b6e0`) do not stop it,
+  as the animated types' does (`0x70c362`).
+- **benilla:** ends them all with the object, as a unit's.
+
+### Object effects: a gone unit's looping one-shot sounds on
+
+- **12340:** The disable of a unit ends the sounds of its loop effects alone (`0x735088` ->
+  `0x6f61d0`). A one-shot effect whose kit loops by its advanced row, as the wound kit 13813, sounds
+  on where the unit stood until the unit itself is freed (`0x745ffb`).
+- **benilla:** fades it out over the row's 3 s from the disable on.
+
+### Sounds: a faded copy's end lets a kit double
+
+- **12340:** A kit of flag `0x20` is refused while its number stands in a list (`0x4c6c63`). A stop
+  takes the number out before the fade (`0x4c63de`), so the kit can play again at once, and the new
+  copy puts it back. The end of the faded copy then takes it out again (`0x4c6325`), and a third copy
+  sounds over the second.
+- **benilla:** refuses the third while the second sounds.
 
 ### Terrain shadow query: a reduced bitmap's row stride
 

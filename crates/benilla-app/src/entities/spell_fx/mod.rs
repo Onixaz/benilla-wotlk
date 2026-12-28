@@ -619,6 +619,8 @@ pub(super) fn arm_effect_rig(
 
 /// One live (or pending) effect-model instance on a unit.
 struct FxInstance {
+    /// Its number, no other instance's: what the kit's sound names the model it ends with by.
+    id: u64,
     /// The reap key (the effect node's `+0x18`); the lootable-corpse sparkle uses `u32::MAX`.
     spell_id: u32,
     /// Reaped by spell id (precast, channel) rather than self-terminating (cast release).
@@ -760,6 +762,7 @@ impl FxAttached {
     pub(super) fn holding_for_tests(spell_id: u32, root: Option<Entity>) -> Self {
         Self {
             instances: vec![FxInstance {
+                id: 0,
                 spell_id,
                 persistent: true,
                 class: FxClass::Precast,
@@ -782,6 +785,46 @@ impl FxAttached {
                 }),
             }],
         }
+    }
+
+    /// The `(effect, tag)` models of `spell_id`'s kit `kit_id`, played once.
+    #[cfg(test)]
+    pub(crate) fn played_once_for_tests(spell_id: u32, kit_id: u32, models: &[(u32, u16)]) -> Self {
+        let of = |(n, &(effect, tag)): (usize, &(u32, u16))| {
+            let mut one = Self::holding_for_tests(spell_id, None).instances;
+            let i = one.remove(0);
+            FxInstance {
+                id: n as u64 + 1,
+                persistent: false,
+                stage: FxStage::OneShot,
+                precast: None,
+                tag,
+                effect,
+                kit_id,
+                ..i
+            }
+        };
+        Self {
+            instances: models.iter().enumerate().map(of).collect(),
+        }
+    }
+
+    /// The one model of [`Self::played_once_for_tests`] as a looping kit's, numbered `id`.
+    #[cfg(test)]
+    pub(crate) fn held_for_tests(mut self, id: u64) -> Self {
+        for i in &mut self.instances {
+            (i.persistent, i.id) = (true, id);
+        }
+        self
+    }
+
+    /// The models set to playing their `Decay` out.
+    #[cfg(test)]
+    pub(crate) fn decaying_for_tests(mut self) -> Self {
+        for i in &mut self.instances {
+            i.decaying = true;
+        }
+        self
     }
 
     /// The test hold re-keyed to a cast count and a stamp.
@@ -828,6 +871,66 @@ impl FxAttached {
             .filter(|i| i.class != FxClass::AuraState)
             .filter_map(|i| i.kit_anim)
     }
+
+    /// The model that carries the sound of the spell's kit just played: the first made (`0x745230`) of its latest play.
+    pub(crate) fn voice_of(&self, spell_id: u32, kit_id: u32, held: bool) -> Option<u64> {
+        let played = |i: &&FxInstance| {
+            i.spell_id == spell_id
+                && i.kit_id == kit_id
+                && i.persistent == held
+                && !i.decaying
+                && i.precast.is_none()
+        };
+        let order = |i: &&FxInstance| {
+            let made = crate::creature_anim::effect_order(i.tag, i.attach.is_some());
+            (made, std::cmp::Reverse(i.id))
+        };
+        let first = self.instances.iter().filter(played).min_by_key(order)?;
+        Some(first.id)
+    }
+
+    /// Whether the model [`Self::voice_of`] named is still there, playing its `Decay` out or not.
+    pub(crate) fn has(&self, id: u64) -> bool {
+        self.instances.iter().any(|i| i.id == id)
+    }
+
+    /// Whether it plays its `Decay` out.
+    pub(crate) fn decays(&self, id: u64) -> bool {
+        self.instances.iter().any(|i| i.id == id && i.decaying)
+    }
+}
+
+/// Ready `world` for [`resolve_for_tests`], the model at `path` having a `Decay`.
+#[cfg(test)]
+pub(crate) fn resolver_for_tests(world: &mut World, path: &str) {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<benilla_assets::M2Model>();
+    world.insert_resource(app.world().resource::<AssetServer>().clone());
+    world.init_resource::<Time>();
+    world.init_resource::<SpellFx>();
+    world.init_resource::<Messages<SpellKitFx>>();
+    let model = DisplayModel {
+        animations: Some(lifecycle::decaying_anims()),
+        ..crate::entities::display::empty_shell()
+    };
+    let mut fx = world.resource_mut::<SpellFx>();
+    fx.models.insert(path.into(), model);
+}
+
+/// Resolve the frame's kit models, each new one standing at once, and return how many `unit` has.
+#[cfg(test)]
+pub(crate) fn resolve_for_tests(world: &mut World, unit: Entity) -> usize {
+    world.run_system_cached(resolve_spell_fx).expect("it runs");
+    let count = world
+        .get::<FxAttached>(unit)
+        .map_or(0, |a| a.instances.len());
+    for at in 0..count {
+        let root = world.spawn_empty().id();
+        let mut att = world.get_mut::<FxAttached>(unit).expect("its models");
+        att.instances[at].root.get_or_insert(root);
+    }
+    count
 }
 
 /// An emitter of the instance `root`, for the tests of how its particles end.
@@ -977,7 +1080,8 @@ pub(super) fn resolve_spell_fx(
     asset_server: Res<AssetServer>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
     bodies: Query<(Has<crate::entities::VisualAttached>, Option<&BoneAttach>)>,
-    points: Query<(Entity, &super::dest_fx::GroundFx)>,
+    mut points: Query<(Entity, &mut super::dest_fx::GroundFx)>,
+    mut made: Local<u64>,
     (mut list_clears, spells): (
         MessageReader<UnitEffectClear>,
         Option<Res<crate::ui_action::Spells>>,
@@ -989,6 +1093,10 @@ pub(super) fn resolve_spell_fx(
         return;
     };
     let now = time.elapsed_secs();
+    let mut new_id = || {
+        *made += 1;
+        *made
+    };
     let mut ops: EntityHashMap<Vec<&SpellKitFx>> = EntityHashMap::default();
     for ev in events.read() {
         let entity = match ev {
@@ -1047,19 +1155,6 @@ pub(super) fn resolve_spell_fx(
                     effects,
                     ..
                 } => {
-                    // A persistent Begin first reaps the same (spell, class): a re-applied aura's
-                    // old node decays out while the new one is born, as in the reference.
-                    if *persistent {
-                        reap_matching(
-                            &mut instances,
-                            *spell_id,
-                            *class,
-                            &fx,
-                            now,
-                            &mut commands,
-                            &mut emitters,
-                        );
-                    }
                     for FxSlot {
                         tag,
                         effect,
@@ -1071,14 +1166,14 @@ pub(super) fn resolve_spell_fx(
                         kit_anim,
                     } in effects
                     {
-                        // Per slot, as the reference's effect add opens with the same-slot replace.
+                        // Each add opens with the replace, and no play clears its spell (`0x6f9515`).
                         replace_same_slot(
                             &mut instances,
-                            SlotKey {
-                                effect: *effect,
-                                tag: *tag,
+                            &SlotKey {
                                 spell_id: *spell_id,
                                 kit_id: *kit_id,
+                                effect: *effect,
+                                tag: *tag,
                                 attach_row: attach.map(|a| a.id),
                             },
                             &mut commands,
@@ -1086,6 +1181,7 @@ pub(super) fn resolve_spell_fx(
                         );
                         ensure_model(&mut fx, &asset_server, path);
                         instances.push(FxInstance {
+                            id: new_id(),
                             spell_id: *spell_id,
                             persistent: *persistent,
                             class: *class,
@@ -1117,6 +1213,15 @@ pub(super) fn resolve_spell_fx(
                         &mut commands,
                         &mut emitters,
                     );
+                    if *class == FxClass::AuraState {
+                        replay_decays(&mut instances, *spell_id, &fx, now, &mut commands);
+                        // A targeting kit's models at a point are on the list too.
+                        for (root, mut point) in &mut points {
+                            if point.held_by(entity, *spell_id) && !point.clear(now) {
+                                end_root(&mut commands, &mut emitters, root);
+                            }
+                        }
+                    }
                 }
                 SpellKitFx::Hold {
                     spell_id,
@@ -1143,6 +1248,7 @@ pub(super) fn resolve_spell_fx(
                     };
                     ensure_model(&mut fx, &asset_server, &slot.path);
                     instances.push(FxInstance {
+                        id: new_id(),
                         spell_id: *spell_id,
                         persistent: true,
                         class: FxClass::Precast,
@@ -1203,41 +1309,40 @@ fn drain_instance_emitters(
     }
 }
 
-/// What a new effect replaces by ([`replace_same_slot`]); 0 for no spell or no kit.
-#[derive(Clone, Copy)]
+/// What a new model is matched by against those on the unit's list (`0x6f8a60`).
 struct SlotKey {
-    effect: u32,
-    tag: u16,
+    /// 0 for a play that names no spell.
     spell_id: u32,
     kit_id: u32,
+    effect: u32,
+    tag: u16,
     attach_row: Option<u32>,
 }
 
-/// The same-slot replace (`0x6f8a60`): destroy each node with the same `SpellVisualEffectName` record
-/// at the same tag, without a decay, which keeps the effect count flat in the number of hits. It
-/// must be the new effect's spell, where that has one; a node of a kit matches only that kit, and
-/// one placed by a `SpellVisualKitModelAttach` row only that row. The walk reads no state, so a
-/// node in its `Decay` goes too. The world-plant tag (-1) is exempt.
+impl SlotKey {
+    fn replaces(&self, i: &FxInstance) -> bool {
+        // The held missile model is no effect (`0x722a3f`).
+        i.precast.is_none()
+            && i.effect == self.effect // `0x6f8a94`
+            && (i.kit_id == 0 || i.kit_id == self.kit_id) // `0x6f8a9b`, `0x6f8aa2`
+            && i.attach.is_none_or(|a| Some(a.id) == self.attach_row) // `0x6f8aac`, `0x6f8ab0`
+            && (self.spell_id == 0 || i.spell_id == self.spell_id) // `0x6f8ab4`, `0x6f8ab9`
+            && i.tag == self.tag // `0x6f8ac1`
+    }
+}
+
+/// End each model `key` matches at once, decaying or not; a world plant is exempt (`0x6f8a67`).
 fn replace_same_slot(
     instances: &mut Vec<FxInstance>,
-    SlotKey {
-        effect,
-        tag,
-        spell_id,
-        kit_id,
-        attach_row,
-    }: SlotKey,
+    key: &SlotKey,
     commands: &mut Commands,
     emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
 ) {
-    if tag == benilla_formats::WORLD_EFFECT_TAG {
+    if key.tag == benilla_formats::WORLD_EFFECT_TAG {
         return;
     }
     instances.retain(|i| {
-        let row_matches = i.attach.is_none_or(|a| Some(a.id) == attach_row);
-        let spell_matches = spell_id == 0 || i.spell_id == spell_id;
-        let kit_matches = i.kit_id == 0 || i.kit_id == kit_id;
-        if i.effect != effect || i.tag != tag || !row_matches || !spell_matches || !kit_matches {
+        if !key.replaces(i) {
             return true;
         }
         if let Some(root) = i.root {
@@ -1323,6 +1428,33 @@ fn reap_matching(
         lifecycle::trace_leg("decay", root, lifecycle::ANIM_DECAY);
         true
     });
+}
+
+/// The spell's clear starts over the `Decay` that an earlier one left a model playing (`0x743298`).
+fn replay_decays(
+    instances: &mut [FxInstance],
+    spell_id: u32,
+    fx: &SpellFx,
+    now: f32,
+    commands: &mut Commands,
+) {
+    let of = |i: &&mut FxInstance| {
+        i.decaying && i.persistent && i.precast.is_none() && i.spell_id == spell_id
+    };
+    for i in instances.iter_mut().filter(of) {
+        let anims = fx.models.get(&i.path).and_then(|dm| dm.animations.as_ref());
+        let decay = anims.and_then(|a| a.find(lifecycle::ANIM_DECAY));
+        let (Some(root), Some(decay)) = (i.root, decay) else {
+            continue;
+        };
+        let expires = Some(now + decay.duration);
+        // This clear's own reap set it already.
+        if i.expires != expires {
+            i.expires = expires;
+            let life = lifecycle::FxAnimLife::Settled(decay.node);
+            commands.entity(root).try_insert((FxDecay, life));
+        }
+    }
 }
 
 /// Spawn pending instances whose model has built, and run the self-termination clock. A root hangs
@@ -2180,6 +2312,7 @@ mod tests {
     /// One spawned instance of Ice Barrier's state model.
     fn instance(root: Entity, persistent: bool) -> FxInstance {
         FxInstance {
+            id: 0,
             spell_id: 13033, // Ice Barrier
             persistent,
             class: FxClass::AuraState,
@@ -2807,6 +2940,57 @@ mod tests {
         }
     }
 
+    /// A second clear of the spell plays a model's `Decay` from its start again (`0x743298`).
+    #[test]
+    fn a_second_spell_clear_replays_the_decay() {
+        const PATH: &str = "decay.m2";
+        let (mut app, unit) = resolving();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(250),
+        ));
+        app.world_mut().resource_mut::<SpellFx>().models.insert(
+            PATH.into(),
+            DisplayModel {
+                animations: Some(lifecycle::decaying_anims()),
+                ..crate::entities::display::empty_shell()
+            },
+        );
+        let mut play = begin(unit, 5, 1, PATH);
+        if let SpellKitFx::Begin {
+            persistent, class, ..
+        } = &mut play
+        {
+            (*persistent, *class) = (true, FxClass::AuraState);
+        }
+        send(&mut app, play);
+        let root = app.world_mut().spawn_empty().id();
+        let list = |app: &mut App| -> Vec<Option<f32>> {
+            let att = app.world().get::<FxAttached>(unit).unwrap();
+            att.instances.iter().map(|i| i.expires).collect()
+        };
+        app.world_mut()
+            .get_mut::<FxAttached>(unit)
+            .unwrap()
+            .instances[0]
+            .root = Some(root);
+        let clear = || SpellKitFx::Reap {
+            entity: unit,
+            spell_id: 0,
+            class: FxClass::AuraState,
+        };
+        for _ in 0..2 {
+            // As the animator leaves a decaying root.
+            app.world_mut()
+                .entity_mut(root)
+                .remove::<lifecycle::FxAnimLife>();
+            send(&mut app, clear());
+            let now = app.world().resource::<Time>().elapsed_secs();
+            assert_eq!(list(&mut app), [Some(now + 1.0)]);
+        }
+        let root = app.world().entity(root);
+        assert!(root.contains::<FxDecay>() && root.contains::<lifecycle::FxAnimLife>());
+    }
+
     /// A kit's clear on the old channel object takes that kit's models there, no other kit's and none
     /// on the new object (`0x744ca0`).
     #[test]
@@ -3067,46 +3251,66 @@ mod tests {
         assert_eq!(slots_of(&app, unit), vec![(SPURT, FRONT)]);
     }
 
-    /// A reaped model in its `Decay` gives way as well.
+    /// The replace wants the kit, unless the old model has none, and a named spell (`0x6f8a96`-`0x6f8ab9`).
     #[test]
-    fn a_replay_replaces_a_reaped_model_in_its_decay() {
-        let (mut app, unit) = resolving();
-        send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
-        let mut att = app.world_mut().get_mut::<FxAttached>(unit).unwrap();
-        att.instances[0].persistent = true;
-        att.instances[0].decaying = true;
-        send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
-        assert_eq!(slots_of(&app, unit), vec![(SPURT, FRONT)]);
-    }
-
-    /// One model at one tag stacks across two spells and across two kits (`0x6f8aa0`, `0x6f8ab6`);
-    /// a play with no spell takes any spell's, and a node of no kit gives way to any kit.
-    #[test]
-    fn a_replay_replaces_only_its_own_spells_and_kits_model() {
-        let of = |unit, spell, kit| {
-            let mut play = begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx");
-            let SpellKitFx::Begin {
+    fn the_replace_matches_the_kit_and_the_spell() {
+        let slot = |spell, kit| {
+            let mut play = begin(Entity::PLACEHOLDER, SPURT, FRONT, "a.m2");
+            if let SpellKitFx::Begin {
                 spell_id, effects, ..
             } = &mut play
-            else {
-                unreachable!()
-            };
-            *spell_id = spell;
-            effects[0].kit_id = kit;
+            {
+                (*spell_id, effects[0].kit_id) = (spell, kit);
+            }
             play
         };
         for (first, second, left) in [
-            ((1, 7), (1, 7), 1),
-            ((1, 7), (2, 7), 2),
-            ((1, 7), (1, 8), 2),
-            ((1, 7), (0, 7), 1),
-            ((1, 0), (1, 8), 1),
-            ((0, 7), (1, 7), 2),
+            ((1, 5), (1, 5), 1),
+            ((1, 5), (2, 5), 2),
+            ((1, 5), (1, 6), 2),
+            ((1, 5), (0, 5), 1),
+            ((1, 5), (0, 0), 2),
+            ((0, 0), (0, 5), 1),
+            ((0, 0), (1, 5), 2),
         ] {
             let (mut app, unit) = resolving();
-            send(&mut app, of(unit, first.0, first.1));
-            send(&mut app, of(unit, second.0, second.1));
+            for (spell, kit) in [first, second] {
+                let mut play = slot(spell, kit);
+                if let SpellKitFx::Begin { entity, .. } = &mut play {
+                    *entity = unit;
+                }
+                send(&mut app, play);
+            }
             assert_eq!(slots_of(&app, unit).len(), left, "{first:?} {second:?}");
+        }
+        let (mut app, _) = resolving();
+        let unit = bodied(&mut app, &[0x15], true);
+        send(&mut app, hold(unit, 1, 1, Some(held_slot(3839))));
+        send(&mut app, begin(unit, 3839, 0x15, "Spells\\Frostbolt.mdx"));
+        assert_eq!(slots_of(&app, unit).len(), 2, "the held model stays");
+    }
+
+    /// A held play replaces its last model, decaying or not (`0x6f8ac3`), and no world plant.
+    #[test]
+    fn a_held_replay_replaces_its_model_and_clears_nothing() {
+        let world = benilla_formats::WORLD_EFFECT_TAG;
+        for decaying in [false, true] {
+            let (mut app, unit) = resolving();
+            let held = |tag| {
+                let mut play = begin(unit, SPURT, tag, "a.m2");
+                if let SpellKitFx::Begin { persistent, .. } = &mut play {
+                    *persistent = true;
+                }
+                play
+            };
+            send(&mut app, held(world));
+            send(&mut app, held(FRONT));
+            let mut att = app.world_mut().get_mut::<FxAttached>(unit).unwrap();
+            att.instances[1].decaying = decaying;
+            let old = att.instances[1].id;
+            send(&mut app, held(FRONT));
+            assert_eq!(slots_of(&app, unit), [(SPURT, world), (SPURT, FRONT)]);
+            assert!(!app.world().get::<FxAttached>(unit).unwrap().has(old));
         }
     }
 
@@ -3575,6 +3779,7 @@ mod tests {
                 GlobalTransform::default(),
                 FxAttached {
                     instances: vec![FxInstance {
+                        id: 0,
                         spell_id: 9032,
                         persistent: true,
                         class: FxClass::AuraState,

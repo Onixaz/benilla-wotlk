@@ -5,14 +5,15 @@
 //!   nonzero, crit bit as class, rolled unless a crit.
 //! - `$CSS`, the whoosh: victimState alone picks it ([`whiffed`]), the miss whoosh by handedness or
 //!   `WeaponSwingSounds2` by weapon weight ([`swing_weight`]).
-//! - Contact, at the `$AH0-3`/`$CAH` crossing ([`SwingImpact`]): first the attacker's weapon-sound
-//!   block (the natural-weapon `CustomAttack[n]` column, else the landed impact for the victim's
-//!   slot), then the victim dispatch (the parry or block clang, the deflect and absorb stubs, the
-//!   injury vocal). `$CAH` drives the victim's injury, never the attacker's exertion.
+//! - Contact, at the `$AH0-3`/`$CAH` crossing ([`SwingImpact`]): first the natural weapon's
+//!   `CustomAttack[n]` column on an `$AHn` (`0x7562ec`), then the weapon's impact for the victim's
+//!   slot (`0x755df5`), each only for a round with damage, then the victim dispatch (the parry or
+//!   block clang, the deflect and absorb stubs, the injury vocal).
+//! - A hit key with no round waiting ([`UnansweredHit`]): a player's cast strikes (`0x7563f1`), any
+//!   other unit exerts itself, neither rolled nor muted (`0x756415`).
 //!
-//! Metal vs wood is `Material.dbc`'s `Flags & 1` throughout. Untraced: whether the generic impact
-//! also plays under a clang and whether the natural-weapon column plays on a whiff; benilla plays
-//! neither. A `text_only` flush plays nothing. `$CPP` and `$CST` are not audio.
+//! Metal vs wood is `Material.dbc`'s `Flags & 1` throughout. A `text_only` flush plays nothing. `$CPP` and
+//! `$CST` are not audio.
 
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -20,14 +21,16 @@ use bevy::prelude::*;
 use benilla_formats::{impact_slot, WeaponImpactCatalog};
 
 use crate::creature_anim::{
-    AnimDriver, AnimSoundEvent, SpellClang, SwingImpact, SwingMessage, Wielded,
+    AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact, SwingMessage, UnansweredHit,
+    Wielded,
 };
 use crate::net::{ActiveMover, Embodied, NetEntity, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 
-use super::creature::{own_vocal, CreatureVoices};
+use super::anim_events::strike_play;
+use super::creature::{own_vocal, vocal_point, Voices};
 use super::kit::{
     bark_chance_pass, object_sound_playing, play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory,
     SoundKits, Volume, EXERTION_CHANCE_CREATURE, EXERTION_CHANCE_PLAYER, INJURY_CHANCE_CREATURE,
@@ -39,6 +42,7 @@ use super::{AudioListener, SoundConfig, SoundOutput};
 const HITINFO_MISS: u32 = benilla_protocol::messages::hit_info::MISS;
 const HITINFO_CRITICAL: u32 = benilla_protocol::messages::hit_info::CRIT;
 const HITINFO_CRUSHING: u32 = benilla_protocol::messages::hit_info::CRUSHING;
+const HITINFO_FAKE_DAMAGE: u32 = benilla_protocol::messages::hit_info::FAKE_DAMAGE;
 // vmangos `VictimState`.
 const VICTIM_DODGE: u32 = 2;
 const VICTIM_PARRY: u32 = 3;
@@ -199,6 +203,13 @@ fn no_contact(swing: &SwingMessage) -> bool {
         )
 }
 
+/// Whether a round plays the weapon's hit sound (`0x755a60`): damage or the faked kind, no missed melee spell and no word (`0x755a87`).
+fn weapon_hits(swing: &SwingMessage) -> bool {
+    swing.displayed
+        && (swing.damage > 0 || swing.hit_info & HITINFO_FAKE_DAMAGE != 0)
+        && matches!(swing.victim_state, 0 | 1 | 4)
+}
+
 /// Parry or block: the sound is the victim's clang ([`defense_clang`]), not the weapon impact.
 fn defended(victim_state: u32) -> bool {
     matches!(victim_state, VICTIM_PARRY | VICTIM_BLOCK)
@@ -282,18 +293,23 @@ const MISS_ATTACH: u16 = 1;
 
 /// The DBC tables the melee sounds read, each optional: a missing one silences its own branch.
 #[derive(bevy::ecs::system::SystemParam)]
-struct MeleeTables<'w> {
+struct MeleeTables<'w, 's> {
     impacts: Option<Res<'w, WeaponImpacts>>,
     swing_sounds: Option<Res<'w, WeaponSwings>>,
     materials: Option<Res<'w, super::Materials>>,
     /// Owned by the tooltip; the whoosh reads the same rows' weight column.
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
-    voices: Option<Res<'w, CreatureVoices>>,
+    voices: Voices<'w, 's>,
+    strikes: StrikeSounds<'w, 's>,
 }
 
 fn combat_sounds(
     mut swings: MessageReader<SwingMessage>,
-    (mut contacts, mut clangs): (MessageReader<SwingImpact>, MessageReader<SpellClang>),
+    (mut contacts, mut clangs, mut unanswered): (
+        MessageReader<SwingImpact>,
+        MessageReader<SpellClang>,
+        MessageReader<UnansweredHit>,
+    ),
     mut events: MessageReader<AnimSoundEvent>,
     mut last: Local<LastSwing>,
     (units, drivers): (Query<CombatUnit>, Query<&AnimDriver>),
@@ -321,7 +337,9 @@ fn combat_sounds(
     if last.0.len() > 128 {
         last.0.retain(|e, _| units.contains(*e));
     }
-    if events.is_empty() && contacts.is_empty() && clangs.is_empty() && exertions.is_empty() {
+    let keys =
+        !(events.is_empty() && contacts.is_empty() && clangs.is_empty() && unanswered.is_empty());
+    if !keys && exertions.is_empty() {
         return;
     }
     let MeleeTables {
@@ -330,10 +348,9 @@ fn combat_sounds(
         materials,
         sub_classes,
         voices,
+        mut strikes,
     } = tables;
-    let (Some(impacts), Some(voices), Some(mut kits), Some(assets)) =
-        (impacts, voices, kits, assets)
-    else {
+    let (Some(impacts), Some(mut kits), Some(assets)) = (impacts, kits, assets) else {
         return;
     };
     let listener = listener.pos;
@@ -385,9 +402,8 @@ fn combat_sounds(
                 continue;
             }
         }
-        let vocal = net
-            .display_id
-            .and_then(|d| voices.0.for_display(d))
+        let vocal = voices
+            .of(attacker)
             .map(|v| v.exertion[usize::from(crit)])
             .unwrap_or(0);
         let voice_filter = player_voice_filter(&out, net, store);
@@ -395,7 +411,7 @@ fn combat_sounds(
             &mut kits,
             &mut out,
             vocal,
-            tr.translation,
+            vocal_point(net.kind, tr.translation),
             PlayExtras {
                 bus: Bus::EXERTION,
                 own: own_vocal(net.kind, is_you, moved),
@@ -404,6 +420,30 @@ fn combat_sounds(
             },
             "exertion",
         );
+    }
+
+    for UnansweredHit { unit, pos } in unanswered.read().copied() {
+        let Ok((tr, _, net, ..)) = units.get(unit) else {
+            continue;
+        };
+        if net.kind == EntityKind::Player {
+            if let Some(kit) = strikes.of(unit) {
+                let (at, extras) = strike_play(tr.translation);
+                play(&mut kits, &mut out, kit, at, extras, "strike"); // `0x763655`
+            }
+        } else if net.kind == EntityKind::Unit {
+            // No handle and no near test, the pushes at `0x756407`-`0x756411`.
+            let extras = PlayExtras {
+                once: true,
+                stacks: true,
+                ..default()
+            };
+            let (kit, at) = (
+                voices.of(unit).map_or(0, |v| v.exertion[0]),
+                pos.unwrap_or(tr.translation),
+            );
+            play(&mut kits, &mut out, kit, at, extras, "hit key"); // `0x756404`
+        }
     }
 
     // `$CSS`: the miss whoosh on bus 0, or `WeaponSwingSounds2` on bus 10 (cap 2).
@@ -511,70 +551,61 @@ fn combat_sounds(
             continue;
         };
         let crit = swing.hit_info & HITINFO_CRITICAL != 0;
+        // The attacker's weapon row; `None` for a wand or thrown weapon.
+        let offhand = swing.hit_info & HITINFO_LEFTSWING != 0;
+        let (subclass, metal) = swing_weapon(attacker.and_then(|(_, w, ..)| w), offhand, mats);
+        let row = impacts.0.get(subclass, metal);
+
+        // The natural weapon's sound, for a round with damage (`0x7562f3`) and the attacker's own row (`0x756308`).
+        if let Some(n) = imp.natural.filter(|_| swing.damage > 0) {
+            let own = voices.own(swing.attacker);
+            let kit = own.and_then(|v| v.custom_attack.get(usize::from(n)).copied());
+            play(
+                &mut kits,
+                &mut out,
+                kit.unwrap_or(0),
+                pos,
+                PlayExtras {
+                    bus: Bus::MELEE_IMPACT,
+                    once: true,
+                    ..default()
+                },
+                "natural impact",
+            );
+        }
+
+        // The weapon's own hit sound at the victim (`0x755dc8`), beside a natural weapon's too; it wants both units (`0x755d91`).
+        if let (true, Some(row), Some(_), Some((at, _, net, _, store, _))) =
+            (weapon_hits(swing), row, attacker, victim)
+        {
+            // A player victim presents its chest armor, self-only.
+            let slot = match mats.filter(|_| net.kind == EntityKind::Player) {
+                Some(mats) => items
+                    .as_deref()
+                    .and_then(|it| super::worn_chest_material(store, &objects, it, &net_commands))
+                    .map_or(impact_slot::FLESH, |m| mats.armor_impact_slot(m) as usize),
+                None => creature_impact_slot(
+                    swing
+                        .victim
+                        .and_then(|v| voices.own(v))
+                        .map_or(0, |v| v.impact_type),
+                ),
+            };
+            play(
+                &mut kits,
+                &mut out,
+                landed_impact(row, slot, crit),
+                at.translation,
+                PlayExtras {
+                    bus: Bus::MELEE_IMPACT,
+                    ..default()
+                },
+                "impact",
+            );
+        }
+
         if !no_contact(swing) {
-            // The attacker's weapon row; `None` for a wand or thrown weapon.
-            let offhand = swing.hit_info & HITINFO_LEFTSWING != 0;
-            let (subclass, metal) = swing_weapon(attacker.and_then(|(_, w, ..)| w), offhand, mats);
-            let row = impacts.0.get(subclass, metal);
             let defended = defended(swing.victim_state);
-
-            // The reference's weapon-sound block, before the victim dispatch: the `$AHn` column,
-            // else the generic impact behind the `SWINGNOHITSOUND` latch. Under a parry or block
-            // benilla plays no generic impact; the reference's side is untraced.
-            if let Some(n) = imp.natural {
-                // The natural-weapon sound replaces the generic weapon impact.
-                let vocal = attacker
-                    .and_then(|(_, _, net, ..)| net.display_id)
-                    .and_then(|d| voices.0.for_display(d))
-                    .and_then(|v| v.custom_attack.get(usize::from(n)).copied())
-                    .unwrap_or(0);
-                play(
-                    &mut kits,
-                    &mut out,
-                    vocal,
-                    pos,
-                    PlayExtras {
-                        bus: Bus::MELEE_IMPACT,
-                        ..default()
-                    },
-                    "natural impact",
-                );
-            } else if !defended {
-                if let Some(row) = row {
-                    // A player victim presents its chest armor, self-only.
-                    let slot = match (victim, mats) {
-                        (Some((_, _, vnet, _, vstore, _)), Some(mats))
-                            if vnet.kind == EntityKind::Player =>
-                        {
-                            items
-                                .as_deref()
-                                .and_then(|it| {
-                                    super::worn_chest_material(vstore, &objects, it, &net_commands)
-                                })
-                                .map_or(impact_slot::FLESH, |m| mats.armor_impact_slot(m) as usize)
-                        }
-                        _ => creature_impact_slot(
-                            victim
-                                .and_then(|(_, _, net, ..)| net.display_id)
-                                .and_then(|d| voices.0.for_display(d))
-                                .map_or(0, |v| v.impact_type),
-                        ),
-                    };
-                    let kit = landed_impact(row, slot, crit);
-                    play(
-                        &mut kits,
-                        &mut out,
-                        kit,
-                        pos,
-                        PlayExtras {
-                            bus: Bus::MELEE_IMPACT,
-                            ..default()
-                        },
-                        "impact",
-                    );
-                }
-            }
-
             // The clang at the victim, reached on every impact tag through the shared tail, natural
             // weapons included. No defending item skips only the clang: the wound vocal below still
             // runs.
@@ -662,9 +693,8 @@ fn combat_sounds(
                 }
                 // A zero column plays nothing, with no fallback to another class: the reference
                 // tests the id once, as does the player twin.
-                let vocal = net
-                    .display_id
-                    .and_then(|d| voices.0.for_display(d))
+                let vocal = (swing.victim)
+                    .and_then(|v| voices.of(v))
                     .map(|v| v.injury[if crushing { 2 } else { usize::from(crit) }])
                     .unwrap_or(0);
                 // Your own wounds take bus 12 (cap 1), everyone else's bus 11 (cap 2).
@@ -678,7 +708,7 @@ fn combat_sounds(
                     &mut kits,
                     &mut out,
                     vocal,
-                    victim_tr.translation,
+                    vocal_point(net.kind, victim_tr.translation),
                     PlayExtras {
                         bus,
                         own: own_vocal(net.kind, is_you, moved),
@@ -722,6 +752,8 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entities::mount::{MountBody, MountChild};
+    use crate::sound::creature::CreatureVoices;
 
     /// The reference's whoosh split is `{0, 2, 6}`; immune and deflect take the connecting swing.
     #[test]
@@ -1074,6 +1106,88 @@ mod tests {
         assert_eq!(hit(0), 143, "no chest / unstreamed → flesh");
     }
 
+    /// A hit key with no round: a creature's unrolled exertion (`0x756415`), or a player's strike while a cast runs (`0x763570`).
+    #[test]
+    fn an_unanswered_hit_key_exerts_a_creature_and_strikes_for_a_player() {
+        use bevy::ecs::system::RunSystemOnce;
+        const GNOLL: u32 = 123;
+        const WOLF: u32 = 161;
+        const MINING: u32 = 2575;
+        const STRIKE: u32 = 1143;
+        let data = benilla_formats::wow_data_or_skip!();
+        let unit = EntityKind::Unit;
+        let player = EntityKind::Player;
+        // The kind, a mount, a running cast; the gnoll's exertion, the mount's, the strike.
+        for (kind, mounted, casts, heard) in [
+            (unit, false, true, [true, false, false]),
+            (unit, true, false, [false, true, false]),
+            (player, false, true, [false, false, true]),
+            (player, false, false, [false; 3]),
+        ] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+            let exertion = |display| voices.for_display(display).expect("a voice").exertion[0];
+            let kits = [exertion(GNOLL), exertion(WOLF), STRIKE];
+            assert!(kits[0] != 0 && kits[1] != 0 && kits[0] != kits[1]);
+            let mut world = World::new();
+            super::super::deviceless_rig(&mut world, chain);
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(WeaponImpacts(impacts));
+            world.init_resource::<crate::net::GuidIndex>();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
+            let visual = benilla_formats::VisualStages {
+                strike_sound: Some(STRIKE),
+                ..Default::default()
+            };
+            let visuals = [(93, visual)].into();
+            world.insert_resource(crate::creature_anim::SpellVisuals(
+                benilla_formats::SpellVisualCatalog::from_tables(visuals, Default::default()),
+            ));
+            let display = benilla_formats::SpellDisplay {
+                visual: 93,
+                ..Default::default()
+            };
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays([(MINING, display)].into()),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            world.init_resource::<Messages<SwingMessage>>();
+            world.init_resource::<Messages<SwingImpact>>();
+            world.init_resource::<Messages<UnansweredHit>>();
+            world.init_resource::<Messages<SpellClang>>();
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            let net = |kind, display| NetEntity {
+                kind,
+                display_id: Some(display),
+                scale: 1.0,
+            };
+            let unit = world.spawn((net(kind, GNOLL), Transform::default())).id();
+            if mounted {
+                let body = MountBody { host: unit };
+                let mount = world.spawn((net(EntityKind::Unit, WOLF), body)).id();
+                world.entity_mut(unit).insert(MountChild(mount));
+            }
+            if casts {
+                world
+                    .entity_mut(unit)
+                    .insert(crate::creature_anim::Casting {
+                        spell_id: MINING,
+                        cast_count: 1,
+                        until: None,
+                        listed: true,
+                        hidden: false,
+                    });
+            }
+            world.write_message(UnansweredHit { unit, pos: None });
+            world.run_system_once(combat_sounds).unwrap();
+            let opened = world.resource::<SoundKits>();
+            let got = kits.map(|kit| opened.opened(kit));
+            assert_eq!(got, heard, "{kind:?}, mounted {mounted}, casts {casts}");
+        }
+    }
+
     /// The swing and wound vocals are our own unit's for our character and for a creature we move
     /// (`0x747310`, `0x7631a0`).
     #[test]
@@ -1097,6 +1211,7 @@ mod tests {
             world.insert_resource(crate::net::NetCommands(tx));
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
+            world.init_resource::<Messages<UnansweredHit>>();
             world.init_resource::<Messages<SpellClang>>();
             world.init_resource::<Messages<AnimSoundEvent>>();
             let net = NetEntity {
@@ -1129,6 +1244,149 @@ mod tests {
             let kits = world.resource::<SoundKits>();
             let got = [EXERTION, WOUND].map(|kit| kits.opened(kit));
             assert_eq!(got, [own; 2], "{kind:?} {case:?}");
+        }
+    }
+    /// A natural weapon sounds for a round with damage and the attacker's own row (`0x7562f3`, `0x756308`), beside the weapon's.
+    #[test]
+    fn a_natural_weapon_sounds_for_damage_beside_the_weapons_hit() {
+        const ABSORB: u32 = benilla_protocol::messages::hit_info::FULL_ABSORB;
+        const ROWLESS: u32 = 999_999;
+        let data = benilla_formats::wow_data_or_skip!();
+        // The outcome, its flags, the damage, an attacker with a row; the natural, the hit.
+        for (state, hit_info, damage, voiced, heard) in [
+            (1, 0, 5, true, [true, true]),
+            (1, 0, 5, false, [false, true]),
+            (VICTIM_PARRY, 0, 0, true, [false, false]),
+            (VICTIM_BLOCK, 0, 0, true, [false, false]),
+            (1, ABSORB, 0, true, [false, false]),
+            (1, HITINFO_FAKE_DAMAGE, 0, true, [false, true]),
+            // Damage under a word's outcome: the natural weapon's alone (`0x755a90`).
+            (VICTIM_BLOCK, 0, 5, true, [true, false]),
+        ] {
+            let (mut world, display, kits) = natural_rig(&data);
+            let attacker = if voiced { display } else { ROWLESS };
+            let place = Vec3::ZERO;
+            strike(&mut world, attacker, (state, hit_info, damage), [place; 2]);
+            let opened = world.resource::<SoundKits>();
+            let got = kits.map(|kit| opened.opened(kit));
+            assert_eq!(got, heard, "{state} {hit_info:#x} {damage} {voiced}");
+        }
+    }
+
+    /// The natural weapon's sound is at the key's point, the weapon's hit at the victim (`0x755dc8`).
+    #[test]
+    fn the_weapons_hit_is_at_the_victim_and_the_natural_weapon_at_the_key() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let far = Vec3::X * 1.0e6;
+        for (places, heard) in [
+            ([Vec3::ZERO, far], [true, false]),
+            ([far, Vec3::ZERO], [false, true]),
+        ] {
+            let (mut world, display, kits) = natural_rig(&data);
+            strike(&mut world, display, (1, 0, 5), places);
+            let opened = world.resource::<SoundKits>();
+            assert_eq!(kits.map(|kit| opened.opened(kit)), heard);
+        }
+    }
+
+    /// The world the round's sounds read, with a display's first natural weapon and the unarmed hit's kit.
+    fn natural_rig(data: &std::path::Path) -> (World, u32, [u32; 2]) {
+        let mut chain = benilla_formats::open_chain(data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+        let (display, natural) = (1..40_000)
+            .find_map(|d| Some((d, voices.for_display(d)?.custom_attack[0])).filter(|k| k.1 != 0))
+            .expect("a natural weapon");
+        let unarmed = impacts.get(UNARMED_SUBCLASS, false).expect("a row");
+        let hit = landed_impact(unarmed, impact_slot::FLESH, false);
+        assert!(hit != 0 && hit != natural);
+        let mut world = World::new();
+        super::super::deviceless_rig(&mut world, chain);
+        world.insert_resource(CreatureVoices(voices));
+        world.insert_resource(WeaponImpacts(impacts));
+        world.init_resource::<crate::net::GuidIndex>();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(crate::net::NetCommands(tx));
+        world.init_resource::<Messages<SwingMessage>>();
+        world.init_resource::<Messages<SwingImpact>>();
+        world.init_resource::<Messages<UnansweredHit>>();
+        world.init_resource::<Messages<SpellClang>>();
+        world.init_resource::<Messages<AnimSoundEvent>>();
+        (world, display, [natural, hit])
+    }
+
+    /// Runs one round's `$AH0` at the first place on a rowless victim at the second.
+    fn strike(
+        world: &mut World,
+        attacker: u32,
+        (victim_state, hit_info, damage): (u32, u32, u32),
+        [key, at]: [Vec3; 2],
+    ) {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut spawn = |display, at| {
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(display),
+                scale: 1.0,
+            };
+            world.spawn((net, Transform::from_translation(at))).id()
+        };
+        let (attacker, victim) = (spawn(attacker, key), spawn(999_999, at));
+        world.write_message(SwingImpact {
+            swing: SwingMessage {
+                attacker,
+                victim: Some(victim),
+                hit_info,
+                victim_state,
+                damage,
+                displayed: true,
+                school: 1,
+                seq: 0,
+            },
+            text_only: false,
+            natural: Some(0),
+            pos: Some(key),
+        });
+        world.run_system_once(combat_sounds).unwrap();
+    }
+
+    /// A melee spell's round that did not hit plays no hit sound (`0x755a75`-`0x755a87`).
+    #[test]
+    fn a_melee_spells_round_that_did_not_hit_has_no_hit_sound() {
+        for (melee_spell_id, victim_state, hits) in [
+            (0, 0, true),
+            (0, 4, true),
+            (7, 0, false),
+            (7, 4, false),
+            (7, 1, true),
+        ] {
+            let round = benilla_protocol::messages::AttackerState {
+                hit_info: 0,
+                attacker: 1,
+                victim: 2,
+                damage: 5,
+                overkill: 0,
+                victim_state,
+                absorb: 0,
+                resist: 0,
+                blocked: 0,
+                melee_spell_id,
+                school_mask: 1,
+            };
+            for (damage, hit_info) in [(5, 0), (0, HITINFO_FAKE_DAMAGE)] {
+                let swing = SwingMessage {
+                    attacker: Entity::PLACEHOLDER,
+                    victim: None,
+                    hit_info,
+                    victim_state,
+                    damage,
+                    displayed: round.displayed(),
+                    school: 1,
+                    seq: 0,
+                };
+                let case = (melee_spell_id, victim_state, damage);
+                assert_eq!(weapon_hits(&swing), hits, "{case:?}");
+            }
         }
     }
 }

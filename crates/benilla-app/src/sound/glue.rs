@@ -86,6 +86,7 @@ pub(crate) fn test_rig(world: &mut World) {
     world.insert_non_send_resource(SoundOutput {
         mixer: None,
         channels: Vec::new(),
+        advanced: Default::default(),
         probe: None,
         zone_streams: 0,
         glue_streams: 0,

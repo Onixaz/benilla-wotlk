@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use benilla_formats::{
     adt_to_tile_mesh, blp_bytes_to_mip_chain, blp_bytes_to_native_chain, Chain, ChunkMesh, Doodad,
-    TerrainLiquid, WdtReader, WmoInstance, WowVersion, ALPHA_MAP_SIZE, SHADOW_MAP_SIZE,
+    SoundEmitter, TerrainLiquid, WdtReader, WmoInstance, WowVersion, ALPHA_MAP_SIZE,
+    SHADOW_MAP_SIZE,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext, RenderAssetUsages};
@@ -67,6 +68,8 @@ pub struct AdtTile {
     pub chunks: Vec<ChunkMesh>,
     /// MFBO, the tile's flight bounds: nine ceiling heights, then nine floor heights.
     pub flight_bounds: Option<[[i16; 9]; 2]>,
+    /// The chunks' MCSE sounds (raw WoW coords).
+    pub sound_emitters: Vec<SoundEmitter>,
     /// The map's WDT big-alpha bit: the layers blend as a weighted sum, not one over another.
     pub big_alpha: bool,
     /// Pre-built 4×4 cell meshes (`ADT_CELLS_PER_TILE` slots), taken once as the furnisher paces
@@ -91,6 +94,7 @@ impl AdtTile {
             wmos: Vec::new(),
             chunks,
             flight_bounds: None,
+            sound_emitters: Vec::new(),
             big_alpha: false,
             prebuilt_cells: Mutex::new(Vec::new()),
         }
@@ -524,6 +528,7 @@ impl AssetLoader for AdtLoader {
             wmos: tile.wmos,
             chunks: tile.chunks,
             flight_bounds: tile.flight_bounds,
+            sound_emitters: tile.sound_emitters,
             big_alpha,
             prebuilt_cells: Mutex::new(prebuilt_cells),
         })

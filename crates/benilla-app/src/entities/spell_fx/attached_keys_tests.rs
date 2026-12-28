@@ -90,6 +90,7 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
         .id();
     app.world_mut().entity_mut(unit).insert(FxAttached {
         instances: vec![FxInstance {
+            id: 0,
             spell_id: 1,
             persistent: true,
             class: FxClass::AuraState,

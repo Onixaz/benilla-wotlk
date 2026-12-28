@@ -151,6 +151,7 @@ fn a_kit_effect_ranks_under_the_unit_it_plays_on() {
     );
     app.add_systems(Update, attach_spell_fx);
     let instance = |tag| FxInstance {
+        id: 0,
         spell_id: 1,
         persistent: true,
         class: FxClass::AuraState,

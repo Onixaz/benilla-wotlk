@@ -172,6 +172,24 @@ impl super::ChatSink for ArmVm<'_> {
     }
 }
 
+/// The spell a `/castvis` start on `entity` replaces (`0x80545c`); `started` keeps the running one.
+pub(super) fn castvis_replaces(
+    started: &mut Option<(Entity, u32)>,
+    entity: Entity,
+    spell_id: u32,
+    kind: crate::creature_anim::CastEventKind,
+) -> Option<u32> {
+    let last = started.filter(|&(on, _)| on == entity).map(|(_, id)| id);
+    if matches!(kind, crate::creature_anim::CastEventKind::Start { .. }) {
+        *started = Some((entity, spell_id));
+        return last.filter(|&id| id != spell_id);
+    }
+    if last == Some(spell_id) {
+        *started = None;
+    }
+    None
+}
+
 /// One parsed line that runs no Lua: its sends go out in the call, its lines wait in [`ArmLines`].
 fn chat_arm(
     In((msg, parsed, emote)): In<(String, ParsedChat, Option<benilla_ui::script::EmoteTarget>)>,
@@ -186,6 +204,8 @@ fn chat_arm(
     self_player: Query<(Entity, &MovementState, &GlobalTransform), With<SelfPlayer>>,
     mut cast_events: MessageWriter<crate::creature_anim::CastEvent>,
     mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
+    // The unit and spell `/castvis` last started.
+    mut vis_started: Local<Option<(Entity, u32)>>,
     mut go_targets: MessageWriter<crate::creature_anim::SpellGoTargets>,
     mut chat_out: ChatOut,
     probes: ChatProbes,
@@ -816,6 +836,15 @@ fn chat_arm(
             match subject {
                 Some(entity) => {
                     info!("castvis: spell {spell_id} {kind:?} ground={ground} on {entity}");
+                    if let Some(last) = castvis_replaces(&mut vis_started, entity, spell_id, kind) {
+                        cast_events.write(crate::creature_anim::CastEvent {
+                            entity,
+                            spell_id: last,
+                            kind: crate::creature_anim::CastEventKind::Replaced,
+                            cast_count: 0,
+                            seq: play_seq.next(),
+                        });
+                    }
                     cast_events.write(crate::creature_anim::CastEvent {
                         entity,
                         spell_id,

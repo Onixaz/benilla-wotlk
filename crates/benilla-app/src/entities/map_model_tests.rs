@@ -193,6 +193,7 @@ fn burst(app: &mut App, at: [f32; 3]) -> Entity {
         kit_id: 0,
         looping: false,
         ride: None,
+        voice: None,
     });
     let before: Vec<Entity> = bursts(app);
     app.update();

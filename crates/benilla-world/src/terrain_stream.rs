@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::{AdtTile, M2Model, WdtIndex, WmoModel};
-use benilla_formats::{Doodad, WmoInstance};
+use benilla_formats::{Doodad, SoundEmitter, WmoInstance};
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
@@ -74,6 +74,10 @@ const SPAWN_BUDGET: Duration = Duration::from_millis(4);
 /// placements, and attaching finished colliders. Large enough to saturate CPU instead of idling
 /// between 60 Hz VSync intervals while keeping the loading screen responsive (~20 Hz).
 const COVER_SPAWN_BUDGET: Duration = Duration::from_millis(50);
+
+/// The sounds the map places in a tile's chunks, on the tile's root until it unloads.
+#[derive(Component)]
+pub struct TileSounds(pub Vec<SoundEmitter>);
 
 /// On the root of a tile with a sliding ground layer: while one is resident, the shared light blob
 /// carries the slides' offsets ([`crate::lighting`]'s `GroundSlide`).
@@ -880,6 +884,9 @@ fn stream_terrain(
                 PickOccluder,
                 WalkGround,
             ));
+        }
+        if !adt.sound_emitters.is_empty() {
+            tile_ent.insert(TileSounds(adt.sound_emitters.clone()));
         }
         tile.entity = Some(tile_ent.id());
         tile.wall = wall_data.map(|(verts, tris)| {
