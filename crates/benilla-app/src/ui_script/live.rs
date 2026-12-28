@@ -996,7 +996,8 @@ impl LiveState for LiveView<'_, '_> {
         }
     }
 
-    /// Kept against our `PLAYER_FLAGS` bit at the call, which the server's answer moves.
+    /// Kept against our `PLAYER_FLAGS` bit at the call, which the server's answer moves; a show
+    /// asks for the item's record.
     fn dress_worn(&mut self, cloak: bool, show: bool) {
         let Some((guid, flags)) = self
             .self_guid
@@ -1006,6 +1007,19 @@ impl LiveState for LiveView<'_, '_> {
         else {
             return;
         };
+        // Showing looks the helm or cloak up first, asking on a miss, whatever the bit and the
+        // form gate (`0x6e0e1a`, `0x6e0f10`): a repeat call while shown asks too.
+        if show {
+            let slot = if cloak { 14 } else { 0 };
+            let entry = self
+                .unit(guid)
+                .and_then(|f| f.player_visible_item_entry(slot))
+                .unwrap_or(0);
+            let cache = self.items.as_deref().zip(self.net.as_deref());
+            if let Some((items, net)) = cache.filter(|_| entry != 0) {
+                let _ = items.held(entry, net);
+            }
+        }
         let Some(worn) = self.lent.worn.as_mut() else {
             return;
         };

@@ -604,6 +604,58 @@ fn the_player_verbs_send_inside_their_call() {
     assert_eq!(sent, ["helm true"]);
 }
 
+/// `ShowHelm` and `ShowCloak` with a true argument look our helm or cloak up inside the call,
+/// asking for an uncached one, before the bit's test and the form gate (`0x51c0eb` -> `0x6e0e1a`,
+/// `0x51c13b` -> `0x6e0f10`): so a call while it is already shown, morphed, asks too. A hide looks
+/// nothing up (`0x51c0f5` -> `0x6dd0f0`, `0x51c145` -> `0x6dd1b0`).
+#[test]
+fn showing_our_helm_or_cloak_asks_for_it_inside_the_call() {
+    let item = benilla_protocol::field::player_visible_item_entry_field;
+    // A gnome (native 1563) in a human man's display (49), as `.morph 49` leaves it, so its own
+    // load asks for nothing; its helm 130 and cloak 230 uncached, and shown.
+    let fields = [
+        OBJECT_TYPE_PLAYER,
+        (benilla_protocol::field::FIELD_UNIT_DISPLAYID, 49),
+        (benilla_protocol::field::FIELD_UNIT_NATIVEDISPLAYID, 1563),
+        (item(0), 130),
+        (item(14), 230),
+    ];
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &fields) else {
+        return;
+    };
+    rig.run(2);
+    let asked = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<u32> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ItemQuery { entry, .. } => Some(entry),
+                _ => None,
+            })
+            .filter(|e| [130, 230].contains(e))
+            .collect()
+    };
+    assert_eq!(
+        asked(&rx),
+        Vec::<u32>::new(),
+        "neither asked before the calls"
+    );
+    let mut call = |lua: &str| {
+        super::live::with_live_world(rig.app.world_mut(), |s| s.run(lua).unwrap()).expect("a VM");
+        asked(&rx)
+    };
+    // Each step asks for entries no step asked before, which a pending ask would hide.
+    assert_eq!(
+        call("ShowHelm(1)"),
+        [130],
+        "the helm, already shown, and not the cloak"
+    );
+    assert_eq!(
+        call("ShowCloak(0)"),
+        Vec::<u32>::new(),
+        "a hide asks nothing"
+    );
+    assert_eq!(call("ShowCloak()"), [230], "the cloak shown");
+}
+
 /// The guild record's callback (`0x61ddd0`) builds the tooltip again on the guid it holds
 /// (`0x61de0d`), no token involved: a guilded player's tooltip set through `"target"` gets its
 /// guild line after the target is cleared, while the object is held, and hides once the object is

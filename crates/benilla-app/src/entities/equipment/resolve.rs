@@ -1557,8 +1557,9 @@ mod tests {
 
     /// Through a closed form gate a hidden helm or cloak is asked for when its hide bit turns to
     /// shown, as the show halves look the item up (`0x6e0e1a`, `0x6e0f10`) before the gate
-    /// (`0x6e0e25`, `0x6e0f1b`); hiding asks nothing (`0x6dd0f0`, `0x6dd1b0` read no item), and
-    /// the body still wears neither.
+    /// (`0x6e0e25`, `0x6e0f1b`); one already shown is not asked for when the other is, hiding asks
+    /// nothing (`0x6dd0f0`, `0x6dd1b0` read no item), and the body still wears neither. Each step
+    /// checks entries no step asked for before, since a pending one is not asked again.
     #[test]
     fn a_morphed_player_asks_for_a_helm_or_cloak_shown_again() {
         let flags = |app: &mut App, player: Entity, bits: u32| {
@@ -1569,20 +1570,35 @@ mod tests {
                 .merge(ObjectFields::from_pairs(&[(PLAYER_FLAGS, bits)]));
             app.update();
         };
-        // Morphed, in an uncached helm 120 and cloak 220, both hidden: nothing asked at load.
-        let mut store = shown_in(49, 1563, &[(0, 120), (4, 310), (14, 220)]);
-        store
-            .0
-            .merge(ObjectFields::from_pairs(&[(PLAYER_FLAGS, 0x400 | 0x800)]));
-        let (mut app, player, rx) = dress_app(store, 49, None);
-        assert_eq!(asked(&rx), Vec::<u32>::new(), "no ask at the model's load");
-        // The helm shown again: only the helm is asked for.
+        // A morphed player with an uncached helm and cloak, the hide bits `hidden` at load:
+        // nothing asked then.
+        let morphed = |helm: u32, cloak: u32, hidden: u32| {
+            let mut store = shown_in(49, 1563, &[(0, helm), (4, 310), (14, cloak)]);
+            store
+                .0
+                .merge(ObjectFields::from_pairs(&[(PLAYER_FLAGS, hidden)]));
+            let (app, player, rx) = dress_app(store, 49, None);
+            assert_eq!(asked(&rx), Vec::<u32>::new(), "no ask at the model's load");
+            (app, player, rx)
+        };
+        // Both hidden, the helm shown again: only the helm is asked for.
+        let (mut app, player, rx) = morphed(120, 220, 0x400 | 0x800);
         flags(&mut app, player, 0x800);
-        assert_eq!(asked(&rx), vec![120], "the helm shown again is asked for");
-        // The cloak shown again: only the cloak.
+        assert_eq!(
+            asked(&rx),
+            vec![120],
+            "the helm shown again, not the hidden cloak"
+        );
+        // The helm shown all along, the cloak shown again: only the cloak.
+        let (mut app, player, rx) = morphed(130, 230, 0x800);
         flags(&mut app, player, 0);
-        assert_eq!(asked(&rx), vec![220], "the cloak shown again is asked for");
-        // Hidden again: nothing asked, and nothing dresses the body.
+        assert_eq!(
+            asked(&rx),
+            vec![230],
+            "the cloak shown again, not the shown helm"
+        );
+        // Both shown, then hidden: nothing asked, and nothing dresses the body.
+        let (mut app, player, rx) = morphed(140, 240, 0);
         flags(&mut app, player, 0x400 | 0x800);
         assert_eq!(asked(&rx), Vec::<u32>::new(), "hiding asks nothing");
         let eq = *app.world().get::<Equipment>(player).unwrap();
