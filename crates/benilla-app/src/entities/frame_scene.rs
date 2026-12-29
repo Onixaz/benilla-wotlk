@@ -71,13 +71,25 @@ impl<'a> SceneOf<'a> {
 
     /// Puts the frame's layer and scene mark on `entity`; a world model's entities keep neither.
     pub(crate) fn place(self, commands: &mut Commands, entity: Entity) {
-        self.place_on(&mut commands.entity(entity));
+        if let Self::Frame(l) = self {
+            commands
+                .entity(entity)
+                .insert((l.clone(), FrameSceneMember));
+        }
     }
 
-    /// [`Self::place`] on an entity being built.
-    pub(crate) fn place_on(self, entity: &mut bevy::ecs::system::EntityCommands<'_>) {
-        if let Self::Frame(l) = self {
-            entity.insert((l.clone(), FrameSceneMember));
+    /// Spawns a model entity of this scene in one command: `common`, plus the world scene's marks
+    /// (`world`, built only for the world) or the frame's layer and scene mark. A world entity
+    /// gets the same single spawn it had before frames shared the path.
+    pub(crate) fn spawn<'c, B: Bundle, W: Bundle>(
+        self,
+        commands: &'c mut Commands,
+        common: B,
+        world: impl FnOnce() -> W,
+    ) -> bevy::ecs::system::EntityCommands<'c> {
+        match self {
+            Self::World => commands.spawn((common, world())),
+            Self::Frame(l) => commands.spawn((common, l.clone(), FrameSceneMember)),
         }
     }
 }

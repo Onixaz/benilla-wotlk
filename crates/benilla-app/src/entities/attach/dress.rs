@@ -317,41 +317,43 @@ pub(super) fn spawn_part(
         _ => part.mesh.clone(),
     };
     let world = dress.scene.is_world();
-    let mut child = commands.spawn((
-        Mesh3d(mesh),
-        MeshMaterial3d(init_mat),
-        Transform::default(),
-        ChildOf(dress.unit),
-        ModelPart {
-            kind: dress.kind,
-            blend: part.blend,
-        },
-        dress.object.clone(),
-        DressedPart {
-            index: index as u32,
-            card: None,
-        },
-    ));
-    dress.scene.place_on(&mut child);
-    if world {
-        child.insert((
-            // The portrait booth's mirror: both mesh twins (the booth poses the skinned one at Stand)
-            // and the steady material, never a fade variant.
-            crate::portrait::PortraitPart {
-                static_mesh: part.mesh.clone(),
-                skinned_mesh: part.skinned_mesh.clone(),
-                material: mats.steady.clone(),
-                loops: part.booth_loops(),
-                sort: part.geometry.sort,
-                twins: crate::portrait::BoothTwins {
-                    blend: set.blend.cloned(),
-                    zfill: set.zfill.cloned(),
-                },
+    let mut child = dress.scene.spawn(
+        commands,
+        (
+            Mesh3d(mesh),
+            MeshMaterial3d(init_mat),
+            Transform::default(),
+            ChildOf(dress.unit),
+            ModelPart {
+                kind: dress.kind,
+                blend: part.blend,
             },
-            // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
-            benilla_world::interact::PickMesh(part.geometry.clone()),
-        ));
-    }
+            dress.object.clone(),
+            DressedPart {
+                index: index as u32,
+                card: None,
+            },
+        ),
+        || {
+            (
+                // The portrait booth's mirror: both mesh twins (the booth poses the skinned one
+                // at Stand) and the steady material, never a fade variant.
+                crate::portrait::PortraitPart {
+                    static_mesh: part.mesh.clone(),
+                    skinned_mesh: part.skinned_mesh.clone(),
+                    material: mats.steady.clone(),
+                    loops: part.booth_loops(),
+                    sort: part.geometry.sort,
+                    twins: crate::portrait::BoothTwins {
+                        blend: set.blend.cloned(),
+                        zfill: set.zfill.cloned(),
+                    },
+                },
+                // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
+                benilla_world::interact::PickMesh(part.geometry.clone()),
+            )
+        },
+    );
     // The model's batches rank inside one transparent group.
     if let Some(sort) =
         benilla_world::model_render::M2BatchSort::of(&part.geometry, dress.unit.to_bits())
@@ -458,18 +460,16 @@ fn spawn_billboard_part(
     };
     let set = mats.fade_set(part.geometry.always_transparent);
     let world = dress.scene.is_world();
-    let anchor = commands
-        .spawn((
-            Transform::default(),
-            Visibility::default(),
-            ChildOf(dress.unit),
-        ))
-        .id();
-    dress.scene.place(commands, anchor);
-    if world {
-        commands
-            .entity(anchor)
-            .insert(crate::portrait::PortraitBillboard {
+    let anchor = dress
+        .scene
+        .spawn(
+            commands,
+            (
+                Transform::default(),
+                Visibility::default(),
+                ChildOf(dress.unit),
+            ),
+            || crate::portrait::PortraitBillboard {
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
                 bone: info.bone,
@@ -485,8 +485,9 @@ fn spawn_billboard_part(
                     blend: set.blend.cloned(),
                     zfill: set.zfill.cloned(),
                 },
-            });
-    }
+            },
+        )
+        .id();
     let (owner, at_joint) = match dress.anchors.get(&info.bone).copied() {
         Some(j) => (j, true),
         None => (anchor, false),
@@ -498,22 +499,22 @@ fn spawn_billboard_part(
     };
     let effective = PartFade::resolve(dress.fade, &set);
     let (init_mat, tag_alpha) = effective.seed(&set, dress.now);
-    let mut card = commands.spawn((
-        Mesh3d(part.mesh.clone()),
-        MeshMaterial3d(init_mat),
-        Transform::default(),
-        ModelPart {
-            kind: dress.kind,
-            blend: part.blend,
-        },
-        dress.object.clone(),
-        card_follow,
-    ));
-    dress.scene.place_on(&mut card);
-    if world {
+    let mut card = dress.scene.spawn(
+        commands,
+        (
+            Mesh3d(part.mesh.clone()),
+            MeshMaterial3d(init_mat),
+            Transform::default(),
+            ModelPart {
+                kind: dress.kind,
+                blend: part.blend,
+            },
+            dress.object.clone(),
+            card_follow,
+        ),
         // The picker's triangles, centred at the pivot like the render form.
-        card.insert(benilla_world::interact::PickMesh(part.geometry.clone()));
-    }
+        || benilla_world::interact::PickMesh(part.geometry.clone()),
+    );
     // The model's batches rank inside one transparent group.
     if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
         &part.geometry,
