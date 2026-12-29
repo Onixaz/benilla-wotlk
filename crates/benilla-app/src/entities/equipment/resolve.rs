@@ -675,7 +675,8 @@ pub(in crate::entities) fn resolve_equipment(
         // item models: the reference's attach lives on the character component.
         let char_component = net_entity.kind != EntityKind::Player
             || display_model.is_none_or(|dm| dm.is_character_body);
-        // `CreatureModelData.Flags & 0x10` keeps hand items off the model (`0x72dbd2`).
+        // `CreatureModelData.Flags & 0x10` keeps the weapons off the model (`0x72dbd2`, the ranged
+        // one `0x72b802`), and with the bow the quiver (`0x72b9ac`).
         let show_hand_items = char_component
             && !net_entity
                 .display_id
@@ -856,9 +857,10 @@ pub(in crate::entities) fn resolve_equipment(
         if current_dress != Some(&dress) {
             commands.entity(entity).insert(dress);
         }
-        // The nocked ammo, per shot from `SMSG_SPELL_START` for any caster (`ammo_attach`).
+        // The nocked ammo, per shot from `SMSG_SPELL_START` for any caster (`ammo_attach`); its
+        // attach reads no model flag (`0x756675`), so it shows where the bow is kept off.
         if let (true, Some(ammo), Some(attach)) =
-            (show_hand_items, nocked, ammo_attach(ranged_inv_type))
+            (char_component, nocked, ammo_attach(ranged_inv_type))
         {
             ensure_item_model_mut(
                 &mut held,
@@ -890,7 +892,7 @@ pub(in crate::entities) fn resolve_equipment(
         // on the ranged slot's sheath so it arrives with the bow it feeds; the two are a few
         // hundred ms apart in one clip and never seen apart.
         if net_entity.kind == EntityKind::Player
-            && char_component
+            && show_hand_items
             && sheath_of(2, ranged_inv_type.unwrap_or(0)) == 2
         {
             let mut quiver_display = None;
@@ -2429,6 +2431,7 @@ mod tests {
     const VIRTUAL_ITEM: u16 = benilla_protocol::field::FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID;
     const UNIT_BYTES_2: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_2;
 
+    /// [`creature_setup`] after its first equipment pass.
     fn creature_app(items: &[(u16, u32)], sheath: u8) -> (App, Entity) {
         let (mut app, creature) = creature_setup(3167, items, sheath);
         app.update();
@@ -2534,6 +2537,7 @@ mod tests {
 
     #[test]
     fn creature_model_flag_keeps_the_hands_empty() {
+        use super::attach_id::HAND_ARROW;
         use crate::creature_anim::Wielded;
 
         let (mut app, unit) = armed_creature(BARE_DISPLAY);
@@ -2541,8 +2545,10 @@ mod tests {
         assert!(items(&app).iter().all(Option::is_none));
         assert_eq!(app.world().get::<Wielded>(unit).unwrap().main, Some((2, 7)));
 
+        // The bow stays off too; its arrow reads no flag.
         draw_bow(&mut app, unit);
-        assert!(items(&app).iter().all(Option::is_none));
+        assert!(items(&app)[..HELD_SLOTS].iter().all(Option::is_none));
+        assert_eq!(held_slot(&app, unit, 6), Some((955, HAND_ARROW)));
     }
 
     #[test]
