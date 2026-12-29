@@ -950,7 +950,7 @@ pub(in crate::net) fn mark_swimming_creatures(
                             depth,
                             swim_enter_depth(height.0),
                             store.0.unit_flags(),
-                        ) && (was || !super::body::rising(&b.block));
+                        ) && (was || !benilla_movement::fall::rising(&b.block));
                         if b.swim_owed != SwimOwed::None {
                             b.swim_owed = SwimOwed::None;
                         }
@@ -2142,27 +2142,6 @@ mod server_moved_players {
         assert!(swims_after(&mut app, unit, mark), "past the apex");
         let b = block(&app, unit);
         assert_eq!(b.block.flags & (SWIMMING | FALLING), SWIMMING);
-    }
-
-    /// The rising test's bounds (`0x986ea0`): no fall, or a fall without a start speed, never
-    /// rises; a jump rises until `t = v·1/g`; a downward start never rises.
-    #[test]
-    fn the_rising_test() {
-        use super::super::body::rising;
-        let mut b = benilla_movement::block::MoveBlock::default();
-        assert!(!rising(&b), "no fall");
-        assert!(b.start_falling(0.0));
-        assert!(!rising(&b), "a fall from rest");
-        b.fall_velocity = -7.0; // apex at 0.3629 s
-        b.fall_time_ms = 362;
-        assert!(rising(&b));
-        b.fall_time_ms = 363;
-        assert!(!rising(&b));
-        b.fall_velocity = 7.0;
-        b.fall_time_ms = 0;
-        assert!(!rising(&b), "downward");
-        b.fall_velocity = f32::NAN;
-        assert!(!rising(&b), "NaN");
     }
 
     /// A GameObject is stamped on its first visit, so the mark's gate stops walking it each frame.

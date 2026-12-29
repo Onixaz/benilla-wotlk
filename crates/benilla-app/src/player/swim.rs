@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use benilla_world::world_point::{Subject, WorldPoint};
 
-use super::{Player, GRAVITY};
+use super::Player;
 use benilla_assets::coords::bevy_to_wow;
 
 /// The share of the unit's collision height the water must cover to swim.
@@ -58,12 +58,12 @@ pub(super) fn surface_over_feet(world: &WorldPoint, feet: Vec3) -> Option<f32> {
 /// strict `depth > 0.75·h`, leave on `depth < 0.75·h - 1/36` or no liquid at all, unless flying
 /// (`0x730e83`). Both legs ask that the mover may swim: its `UNIT_FIELD_FLAGS` admit it
 /// ([`may_swim`]) and it rides no transport (`0x730d75`). Entry also waits out a rising launch
-/// until its apex ([`rising`]). `now` is `Time::elapsed_secs`. Never touches [`Player::settling`],
-/// the terrain streamer's.
+/// until its apex: the rising test (`0x986ea0` at `0x730dd5`) on the mover's block as the last
+/// update left it, its fall time and start speed, with no clock of its own. Never touches
+/// [`Player::settling`], the terrain streamer's.
 pub(super) fn update_swimming(
     player: &mut Player,
     surface_y: Option<f32>,
-    now: f32,
     unit_flags: u32,
 ) -> bool {
     // The second word's `0x4` skips the whole decision (`0x730d1f`).
@@ -78,18 +78,12 @@ pub(super) fn update_swimming(
     player.swimming = if player.swimming {
         player.flying || (depth.is_some_and(|d| d >= swim_exit_depth(h)) && can_swim)
     } else {
-        depth.is_some_and(|d| d > swim_enter_depth(h)) && can_swim && !rising(player, now)
+        depth.is_some_and(|d| d > swim_enter_depth(h))
+            && can_swim
+            && !benilla_movement::fall::rising(&player.driven.block)
     };
     stop_pitch(player, was);
     player.swimming
-}
-
-/// Still rising from a launch (`0x986ea0`): falling with a take-off speed, and short of the apex,
-/// `t < v0 / g` up-positive. A fall without a launch, or a downward one, never rises.
-fn rising(player: &Player, now: f32) -> bool {
-    player
-        .airborne_since
-        .is_some_and(|t0| player.jump_zspeed != 0.0 && now - t0 < player.jump_zspeed / GRAVITY)
 }
 
 /// The swim decision (`0x730d10`): the latch, and from `was` dry (`0x730db9`) the active mover's swim
@@ -97,12 +91,11 @@ fn rising(player: &Player, now: f32) -> bool {
 pub(super) fn decide(
     player: &mut Player,
     surface_y: Option<f32>,
-    now: f32,
     unit_flags: u32,
     was: bool,
     commands: &mut Commands,
 ) -> bool {
-    let swimming = update_swimming(player, surface_y, now, unit_flags);
+    let swimming = update_swimming(player, surface_y, unit_flags);
     if swimming && !was {
         crate::tutorial::swim_start(commands);
     }
@@ -172,12 +165,9 @@ mod tests {
     fn a_unit_that_may_not_swim_or_rides_a_transport_leaves_the_water() {
         let deep = Some(swim_enter_depth(HUMAN_MALE) + 1.0);
         let mut p = player_at(0.0);
-        assert!(!update_swimming(&mut p, deep, 0.0, PLAYER | 0x4000));
-        assert!(update_swimming(&mut p, deep, 0.0, PLAYER));
-        assert!(
-            !update_swimming(&mut p, deep, 0.0, PLAYER | 0x4000),
-            "and stops"
-        );
+        assert!(!update_swimming(&mut p, deep, PLAYER | 0x4000));
+        assert!(update_swimming(&mut p, deep, PLAYER));
+        assert!(!update_swimming(&mut p, deep, PLAYER | 0x4000), "and stops");
         let mut rider = player_at(0.0);
         rider.ride = Some(super::super::state::PlayerRide {
             entity: Entity::PLACEHOLDER,
@@ -185,9 +175,9 @@ mod tests {
             local_pos: Vec3::ZERO,
             boat_yaw: 0.0,
         });
-        assert!(!update_swimming(&mut rider, deep, 0.0, PLAYER));
+        assert!(!update_swimming(&mut rider, deep, PLAYER));
         rider.swimming = true;
-        assert!(!update_swimming(&mut rider, deep, 0.0, PLAYER), "and stops");
+        assert!(!update_swimming(&mut rider, deep, PLAYER), "and stops");
         // A vehicle's seat is a transport as well.
         let mut seated = player_at(0.0);
         seated.seat = Some(super::super::state::SeatHold {
@@ -206,7 +196,7 @@ mod tests {
         });
         for swimming in [false, true] {
             seated.swimming = swimming;
-            assert!(!update_swimming(&mut seated, deep, 0.0, PLAYER));
+            assert!(!update_swimming(&mut seated, deep, PLAYER));
         }
     }
 
@@ -216,9 +206,9 @@ mod tests {
         let mut p = player_at(0.0);
         p.swimming = true;
         p.flying = true;
-        assert!(update_swimming(&mut p, None, 0.0, PLAYER));
+        assert!(update_swimming(&mut p, None, PLAYER));
         p.flying = false;
-        assert!(!update_swimming(&mut p, None, 0.0, PLAYER));
+        assert!(!update_swimming(&mut p, None, PLAYER));
     }
 
     #[test]
@@ -232,28 +222,28 @@ mod tests {
         let mut p = player_at(0.0); // feet at 0, so the surface height is the depth
         let mid_band = (enter + exit) * 0.5;
         assert!(
-            !update_swimming(&mut p, Some(enter), 0.0, PLAYER),
+            !update_swimming(&mut p, Some(enter), PLAYER),
             "exactly at the enter depth does not yet swim (strict >)"
         );
         assert!(
-            !update_swimming(&mut p, Some(mid_band), 0.0, PLAYER),
+            !update_swimming(&mut p, Some(mid_band), PLAYER),
             "a depth in the band, entered from walking, stays walking"
         );
         assert!(
-            update_swimming(&mut p, Some(enter + 0.01), 0.0, PLAYER),
+            update_swimming(&mut p, Some(enter + 0.01), PLAYER),
             "past the enter depth starts swimming"
         );
         assert!(
-            update_swimming(&mut p, Some(mid_band), 0.0, PLAYER),
+            update_swimming(&mut p, Some(mid_band), PLAYER),
             "the same in-band depth, now entered from swimming, keeps swimming (hysteresis)"
         );
         assert!(
-            !update_swimming(&mut p, Some(exit - 0.01), 0.0, PLAYER),
+            !update_swimming(&mut p, Some(exit - 0.01), PLAYER),
             "dropping below the leave threshold returns to walking"
         );
-        assert!(update_swimming(&mut p, Some(enter + 0.5), 0.0, PLAYER));
+        assert!(update_swimming(&mut p, Some(enter + 0.5), PLAYER));
         assert!(
-            !update_swimming(&mut p, None, 0.0, PLAYER),
+            !update_swimming(&mut p, None, PLAYER),
             "no liquid over the feet stops swimming (the binary's inLiquid == 0 → STOP)"
         );
     }
@@ -266,20 +256,20 @@ mod tests {
         swimmer.swimming = true;
         swimmer.modes.flags2 = 0x4;
         assert!(
-            update_swimming(&mut swimmer, None, 0.0, PLAYER),
+            update_swimming(&mut swimmer, None, PLAYER),
             "no liquid stops nothing"
         );
         let mut dry = player_at(0.0);
         dry.modes.flags2 = 0x4;
         let deep = Some(swim_enter_depth(HUMAN_MALE) + 1.0);
         assert!(
-            !update_swimming(&mut dry, deep, 0.0, PLAYER),
+            !update_swimming(&mut dry, deep, PLAYER),
             "nor does depth start"
         );
         swimmer.modes.flags2 = 0;
         swimmer.modes.levitating = true;
         assert!(
-            !update_swimming(&mut swimmer, None, 0.0, PLAYER),
+            !update_swimming(&mut swimmer, None, PLAYER),
             "gravity is no skip"
         );
     }
@@ -293,46 +283,58 @@ mod tests {
         ] {
             let mut p = player_at(0.0);
             p.settling = true;
-            update_swimming(&mut p, surface, 0.0, PLAYER);
+            update_swimming(&mut p, surface, PLAYER);
             assert!(p.settling, "{name} must leave the hold to the streamer");
         }
     }
 
-    /// A launch blocks entry until its apex, `t < v0 / g` (`0x986ea0`), whatever its velocity
-    /// reads; a fall without a launch speed never blocks.
+    /// A launch blocks entry while the block's fall time is short of its apex, `t·0.001 < v·−1/g`
+    /// (`0x986ea0` at `0x730dd5`), whatever a clock or the velocity reads; a fall without a launch
+    /// speed, or a downward one, never blocks.
     #[test]
-    fn a_launch_blocks_the_swim_start_until_its_apex() {
-        let apex = SWIM_JUMP_SPEED / GRAVITY;
+    fn a_launch_blocks_the_swim_start_until_its_block_passes_the_apex() {
         let deep = Some(swim_enter_depth(HUMAN_MALE) + 1.0);
-        let launched = || {
+        // The swim jump tops out at 471.55 ms.
+        let launched = |speed: f32, ms: u32| {
             let mut p = player_at(0.0);
-            p.airborne_since = Some(0.0);
-            p.jump_zspeed = SWIM_JUMP_SPEED;
+            assert!(p.driven.block.start_falling(speed));
+            p.driven.block.fall_time_ms = ms;
             p
         };
+        let up = -SWIM_JUMP_SPEED;
         assert!(
-            !update_swimming(&mut launched(), deep, apex * 0.5, PLAYER),
-            "half way up"
+            !update_swimming(&mut launched(up, 0), deep, PLAYER),
+            "at the take-off"
         );
         assert!(
-            !update_swimming(&mut launched(), deep, apex - 1e-3, PLAYER),
-            "just short of the apex"
+            !update_swimming(&mut launched(up, 471), deep, PLAYER),
+            "short of the apex"
         );
         assert!(
-            update_swimming(&mut launched(), deep, apex + 1e-3, PLAYER),
+            update_swimming(&mut launched(up, 472), deep, PLAYER),
             "past the apex"
         );
-        let mut fall = launched();
-        fall.jump_zspeed = 0.0;
+        // The body's airborne clock is no input: past the apex by it, short of it by the block.
+        let mut clocked = launched(up, 400);
+        clocked.airborne_since = Some(-1.0);
         assert!(
-            update_swimming(&mut fall, deep, 0.01, PLAYER),
+            !update_swimming(&mut clocked, deep, PLAYER),
+            "the block decides"
+        );
+        assert!(
+            update_swimming(&mut launched(0.0, 10), deep, PLAYER),
             "a fall without a launch"
         );
-        let mut down = launched();
-        down.jump_zspeed = -SWIM_JUMP_SPEED;
         assert!(
-            update_swimming(&mut down, deep, 0.01, PLAYER),
+            update_swimming(&mut launched(SWIM_JUMP_SPEED, 10), deep, PLAYER),
             "a downward launch"
+        );
+        // A swimmer keeps its swim whatever the block's fall says (`0x730db9`).
+        let mut swimmer = launched(up, 0);
+        swimmer.swimming = true;
+        assert!(
+            update_swimming(&mut swimmer, deep, PLAYER),
+            "the stay leg has no rising test"
         );
     }
 
@@ -356,7 +358,7 @@ mod tests {
             w.run_system_once(move |mut commands: Commands| {
                 let mut player = player_at(0.0);
                 player.swimming = was;
-                let swimming = decide(&mut player, Some(deep), 0.0, PLAYER, was, &mut commands);
+                let swimming = decide(&mut player, Some(deep), PLAYER, was, &mut commands);
                 status_edge(&mut commands, was, swimming && !breach);
             })
             .unwrap();
