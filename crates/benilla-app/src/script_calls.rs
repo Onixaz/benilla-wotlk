@@ -4639,4 +4639,553 @@ mod tests {
             "the repeat key drops"
         );
     }
+
+    /// `UseAction(1)` presses `spell`.
+    fn slot_one(f: &mut Frame, spell: u32) {
+        let button = ActionButton {
+            slot: 0,
+            action: spell,
+            kind: ACTION_KIND_SPELL,
+        };
+        let world = f.app.world_mut();
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(0, button);
+    }
+
+    /// The next attempt's cast count.
+    fn next_count(f: &Frame) -> u8 {
+        let pending = f.app.world().resource::<crate::spell::PendingCast>();
+        pending.next_count()
+    }
+
+    /// [`cast_end_log`] with the mana and cooldown lines the player's own handler reads.
+    fn pin_log(call: &str) -> String {
+        format!(
+            "ERR_OUT_OF_MANA = 'Not enough mana'\n\
+             ERR_SPELL_COOLDOWN = 'Spell is not ready yet.'\n{}",
+            cast_end_log(call)
+        )
+    }
+
+    /// The cast and cancel packets sent since the last call.
+    fn cast_packets(f: &Frame) -> Vec<ClientCommand> {
+        let sent = f.rx.try_iter();
+        sent.filter(|c| {
+            matches!(
+                c,
+                ClientCommand::CastSpell { .. }
+                    | ClientCommand::PetCastSpell { .. }
+                    | ClientCommand::CancelCast { .. }
+                    | ClientCommand::CancelAutoRepeat
+            )
+        })
+        .collect()
+    }
+
+    const PINNED: u32 = 9201;
+    const PIN_NEXT: u32 = 9202;
+    const REPEATER: u32 = 9203;
+
+    /// A spell that costs mana we do not have, so its press is refused ahead of the send.
+    fn unpaid(name: &str) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            name: name.into(),
+            targets: 0x2,
+            mana_cost: 10,
+            ..Default::default()
+        }
+    }
+
+    /// An auto-repeat spell that asks nothing.
+    fn repeater() -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            name: "Repeater".into(),
+            targets: 0x2,
+            attributes: 0x2,
+            attributes_ex2: 0x20,
+            ..Default::default()
+        }
+    }
+
+    /// A press refused again inside 3 s shows no second line but still ends its cast and chains (`0x808af2` -> `0x808b44`).
+    #[test]
+    fn a_repeated_refusal_without_its_line_still_ends_and_finishes_the_cast() {
+        let mut f = frame(true);
+        let first = next_count(&f);
+        let refused = benilla_formats::SpellDisplay {
+            modal_next_spell: PIN_NEXT,
+            ..unpaid("Sting")
+        };
+        let next = benilla_formats::SpellDisplay {
+            name: "Next".into(),
+            targets: 0x2,
+            ..Default::default()
+        };
+        f.app
+            .world_mut()
+            .insert_resource(chain_spells(PINNED, PIN_NEXT, refused, next));
+        slot_one(&mut f, PINNED);
+        run(&mut f, &pin_log("UseAction(1)"));
+        assert!(chain_events(&mut f).starts_with("UI_ERROR_MESSAGE,"));
+        assert_eq!(casts(&f), [(PIN_NEXT, Some(OLD))]);
+        run(&mut f, "Seen = {} UseAction(1)");
+        assert_eq!(
+            chain_events(&mut f),
+            format!(
+                "UNIT_SPELLCAST_FAILED:player:Sting::{},UNIT_SPELLCAST_SENT:player:Next,\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+                first + 2
+            )
+        );
+        assert_eq!(casts(&f), [(PIN_NEXT, Some(OLD))]);
+    }
+
+    /// A line that waits for its item's record ends the cast quietly in its place (`0x8086db` -> `0x808705`).
+    #[test]
+    fn a_refusal_whose_line_waits_for_an_item_ends_the_cast_quietly() {
+        let mut f = frame(true);
+        let count = next_count(&f);
+        let spell = benilla_formats::SpellDisplay {
+            name: "Totem".into(),
+            totems: [5175, 0],
+            ..Default::default()
+        };
+        f.app.world_mut().insert_resource(chain_spells(
+            PINNED,
+            PIN_NEXT,
+            spell,
+            Default::default(),
+        ));
+        slot_one(&mut f, PINNED);
+        run(&mut f, &pin_log("UseAction(1)"));
+        assert_eq!(
+            chain_events(&mut f),
+            format!(
+                "UNIT_SPELLCAST_FAILED_QUIET:player:Totem::{count},\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+            )
+        );
+    }
+
+    /// A refused press of the very spell being cast ends its own count alone: the running cast has another (`0x7fed8c`, `0x7fee38`).
+    #[test]
+    fn a_refused_press_of_the_running_spell_leaves_its_running_cast() {
+        let mut f = frame(true);
+        let count = next_count(&f);
+        f.app.world_mut().insert_resource(chain_spells(
+            PINNED,
+            PIN_NEXT,
+            unpaid("Bolt"),
+            Default::default(),
+        ));
+        slot_one(&mut f, PINNED);
+        crate::ui_cast::apply_edge(
+            f.app.world_mut(),
+            crate::ui_cast::CastBarEdge::Start {
+                caster: ME,
+                spell_id: PINNED,
+                cast_count: count + 7,
+                cast_time_ms: 1500,
+                target: None,
+                immunities: None,
+                hidden: false,
+            },
+        );
+        run(&mut f, &pin_log("UseAction(1)"));
+        assert_eq!(
+            chain_events(&mut f),
+            format!(
+                "UI_ERROR_MESSAGE,UNIT_SPELLCAST_FAILED:player:Bolt::{count},\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+            )
+        );
+        run(&mut f, "Casting = UnitCastingInfo('player')");
+        let script = f.app.world().non_send_resource::<UiScript>();
+        assert_eq!(script.eval::<String>("return Casting").unwrap(), "Bolt");
+    }
+
+    /// A press refused ahead of the send runs no attempt tail: no repeat is armed (`0x739650`'s false -> `0x80d249`, past `0x80d99b`).
+    #[test]
+    fn a_repeat_spell_refused_before_its_send_arms_no_repeat() {
+        let mut f = frame(true);
+        let count = next_count(&f);
+        let spell = benilla_formats::SpellDisplay {
+            mana_cost: 10,
+            ..repeater()
+        };
+        f.app.world_mut().insert_resource(chain_spells(
+            REPEATER,
+            PIN_NEXT,
+            spell,
+            Default::default(),
+        ));
+        slot_one(&mut f, REPEATER);
+        run(&mut f, &pin_log("UseAction(1)"));
+        assert_eq!(
+            chain_events(&mut f),
+            format!(
+                "UI_ERROR_MESSAGE,UNIT_SPELLCAST_FAILED:player:Repeater::{count},\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+            )
+        );
+        let repeat = f.app.world().resource::<crate::spell::AutoRepeatActive>();
+        assert_eq!(repeat.0, None);
+    }
+
+    /// `press` refused for mana or, with `cooling`, not ready, while a repeat spell with `ex3` runs: the events, and whether each cancel was sent.
+    fn refused_beside_a_repeat(ex3: u32, cooling: bool) -> (String, Vec<ClientCommand>) {
+        let mut f = frame(true);
+        let spell = benilla_formats::SpellDisplay {
+            mana_cost: if cooling { 0 } else { 10 },
+            ..unpaid("Bolt")
+        };
+        let repeat = benilla_formats::SpellDisplay {
+            attributes_ex3: ex3,
+            ..repeater()
+        };
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(PINNED, REPEATER, spell, repeat));
+        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(REPEATER);
+        if cooling {
+            world
+                .resource_mut::<crate::spell::Cooldowns>()
+                .start_recovery(PINNED, 30_000, std::time::Instant::now());
+        }
+        slot_one(&mut f, PINNED);
+        let log =
+            pin_log("UseAction(1)").replace("'START_AUTOREPEAT_SPELL'", "'STOP_AUTOREPEAT_SPELL'");
+        run(&mut f, &log);
+        let events = chain_events(&mut f);
+        (events, cast_packets(&f))
+    }
+
+    /// A press refused not ready cancels a running repeat whose spell has `AttributesEx3` 0x400000, with both packets, ahead of the line (`0x808234`-`0x808304`).
+    #[test]
+    fn a_press_refused_not_ready_cancels_the_running_wand_before_its_line() {
+        let (events, sent) = refused_beside_a_repeat(0x40_0000, true);
+        assert!(
+            events.starts_with("STOP_AUTOREPEAT_SPELL,UI_ERROR_MESSAGE,UNIT_SPELLCAST_FAILED:"),
+            "{events}"
+        );
+        assert!(
+            matches!(
+                sent[..],
+                [
+                    ClientCommand::CancelCast {
+                        spell_id: REPEATER,
+                        count: 0
+                    },
+                    ClientCommand::CancelAutoRepeat
+                ]
+            ),
+            "{sent:?}"
+        );
+        for (ex3, cooling, why) in [
+            (!0x40_0000, true, "a repeat without the bit (0x808279)"),
+            (0x40_0000, false, "another reason (0x808245)"),
+        ] {
+            let (events, sent) = refused_beside_a_repeat(ex3, cooling);
+            assert!(events.starts_with("UI_ERROR_MESSAGE,"), "{why}: {events}");
+            assert!(sent.is_empty(), "{why}: {sent:?}");
+        }
+    }
+
+    /// The fizzle sounds written since the last call.
+    fn fizzles(f: &mut Frame) -> Vec<u32> {
+        let mut sounds = f
+            .app
+            .world_mut()
+            .resource_mut::<Messages<crate::net::ServerSoundMessage>>();
+        sounds.drain().map(|s| s.sound_id).collect()
+    }
+
+    /// Every refusal we are told of fizzles once on us, a press's and the server's; `DONT_REPORT` is silent (`0x808325`-`0x80832f`).
+    #[test]
+    fn a_refused_cast_fizzles_once_unless_unreported() {
+        use benilla_protocol::SessionEvent;
+        const FIZZLE: u32 = 1103;
+        let mut f = frame(true);
+        let spell = benilla_formats::SpellDisplay {
+            school_mask: 1,
+            ..unpaid("Bolt")
+        };
+        let mut spells = chain_spells(PINNED, PIN_NEXT, spell, Default::default());
+        spells.catalog =
+            spells
+                .catalog
+                .with_fizzle_sounds([Some(FIZZLE), None, None, None, None, None, None]);
+        f.app.world_mut().insert_resource(spells);
+        slot_one(&mut f, PINNED);
+        run(&mut f, "UseAction(1)");
+        assert_eq!(fizzles(&mut f), [FIZZLE], "the press");
+        for (wire, want) in [(0x6f, vec![FIZZLE]), (0x1b, vec![])] {
+            let failed = SessionEvent::CastResult {
+                cast_count: 9,
+                spell_id: PINNED,
+                success: false,
+                reason: Some(benilla_protocol::messages::wotlk_cast_fail_shared(wire)),
+                arg: None,
+                arg2: None,
+                wire_reason: Some(wire),
+            };
+            crate::net::handlers::dispatch(f.app.world_mut(), vec![failed]);
+            assert_eq!(fizzles(&mut f), want, "the server's {wire:#x}");
+        }
+    }
+
+    /// A pet's cast refused ahead of its send ends for the pet and chains with the pet as caster (`0x808b5e`, `0x80558d`).
+    #[test]
+    fn a_pets_cast_refused_before_its_send_ends_and_chains_as_the_pet() {
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
+        const PET_GUID: u64 = 0x51;
+        let mut f = frame(true);
+        with_controlled_pet(&mut f, PET_GUID, PINNED);
+        let count = next_count(&f);
+        let refused = benilla_formats::SpellDisplay {
+            attributes_ex4: 0x20,
+            modal_next_spell: PIN_NEXT,
+            ..unpaid("Bite")
+        };
+        let next = benilla_formats::SpellDisplay {
+            name: "Next".into(),
+            targets: 0x2,
+            attributes_ex4: 0x20,
+            ..Default::default()
+        };
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(PINNED, PIN_NEXT, refused, next));
+        world.resource_mut::<crate::ui_pet::PetBar>().spells.bar[0] =
+            PetActionEntry::from(PINNED | (u32::from(PET_ACT_ENABLED) << 24));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                ActionButton {
+                    slot: 0,
+                    action: 0,
+                    kind: crate::ui_action::ACTION_KIND_PET,
+                },
+            );
+        run(&mut f, &pin_log("UseAction(1)"));
+        let events = chain_events(&mut f);
+        let ends = events.matches("UNIT_SPELLCAST_FAILED").count();
+        assert_eq!(ends, 1, "{events}");
+        assert!(
+            events.starts_with(&format!(
+                "UI_ERROR_MESSAGE,UNIT_SPELLCAST_FAILED:pet:Bite::{count},"
+            )),
+            "{events}"
+        );
+        let sent = cast_packets(&f);
+        assert!(
+            matches!(
+                sent[..],
+                [ClientCommand::PetCastSpell {
+                    spell_id: PIN_NEXT,
+                    ..
+                }]
+            ),
+            "{sent:?}"
+        );
+    }
+
+    /// An item use's cursor refusal ends for the player, whose cast it is, not for the item its record names (`0x80cdd9`, `0x808b5e`).
+    #[test]
+    fn an_item_uses_refused_cursor_click_ends_for_the_player() {
+        let mut f = frame(true);
+        let spell = benilla_formats::SpellDisplay {
+            name: "Bandage".into(),
+            targets: 0x2,
+            target_aura_state: 1,
+            ..Default::default()
+        };
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(PINNED, PIN_NEXT, spell, Default::default()));
+        let count = world
+            .resource_mut::<crate::spell::PendingCast>()
+            .take_count();
+        let commit = CastCommit::Item {
+            bag_index: 0xff,
+            slot: 23,
+            entry: 1251,
+            item_guid: 0x4000_0000_0000_0001,
+            on_object: None,
+        };
+        let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+        targeting.enter(PINNED, commit, 0x2);
+        targeting.count_at_commit(count);
+        run(&mut f, &pin_log(r#"SpellTargetUnit("party1")"#));
+        assert_eq!(
+            chain_events(&mut f),
+            format!(
+                "UI_ERROR_MESSAGE,UNIT_SPELLCAST_FAILED:player:Bandage::{count},\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+            )
+        );
+        let pending = f.app.world().resource::<crate::spell::PendingCast>();
+        assert!(pending.records().is_empty(), "the record is released");
+    }
+
+    /// The events and casts of a cancelled pet record cast by `caster`, its spell in the table or not, chaining to [`PIN_NEXT`].
+    fn cancelled_pet_record(caster: u64, known: bool) -> (String, usize) {
+        let mut f = frame(true);
+        let cancelled = benilla_formats::SpellDisplay {
+            name: "Bite".into(),
+            modal_next_spell: PIN_NEXT,
+            ..Default::default()
+        };
+        let id = if known { PINNED } else { PINNED + 90 };
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(id, PIN_NEXT, cancelled, Default::default()));
+        // The gone caster is the unit we control, so only its absence stops the finish.
+        let me = world.resource::<GuidIndex>().0[&ME];
+        let summon = (benilla_protocol::field::FIELD_UNIT_SUMMON, 0x99);
+        let mut store = world.get_mut::<ObjectStore>(me).expect("our fields");
+        store
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(&[summon]));
+        let new = world.resource::<GuidIndex>().0[&NEW];
+        world
+            .entity_mut(new)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            ])));
+        world
+            .resource_mut::<crate::spell::PendingCast>()
+            .file(crate::spell::PendingRecord {
+                pet: true,
+                target: OLD,
+                ..crate::spell::PendingRecord::player(PINNED, 7, caster)
+            });
+        run(&mut f, &pin_log(""));
+        crate::spell::cancel_casts_at(f.app.world_mut(), OLD);
+        crate::ui_script::live::fire_handler_events(f.app.world_mut());
+        let casts = cast_packets(&f).len();
+        (chain_events(&mut f), casts)
+    }
+
+    /// A cancelled record ends for its own caster, which neither chains nor updates the selection when it is not ours (`0x805518`); a gone caster (`0x806345`) and a missing spell row (`0x80622d`) end nothing.
+    #[test]
+    fn a_cancelled_record_of_another_or_gone_caster_runs_no_finish() {
+        assert_eq!(
+            cancelled_pet_record(NEW, true),
+            ("UNIT_SPELLCAST_FAILED:party1:Bite::7".to_string(), 0)
+        );
+        assert_eq!(cancelled_pet_record(0x99, true), (String::new(), 0));
+        assert_eq!(cancelled_pet_record(NEW, false), (String::new(), 0));
+    }
+
+    /// A cancelled cast chains at the unit its record names, not at the selection (`0x805587`-`0x805595`).
+    #[test]
+    fn a_cancelled_record_chains_at_its_own_target() {
+        let mut f = frame(true);
+        let cancelled = benilla_formats::SpellDisplay {
+            modal_next_spell: PIN_NEXT,
+            ..Default::default()
+        };
+        let next = benilla_formats::SpellDisplay {
+            targets: 0x2,
+            ..Default::default()
+        };
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(PINNED, PIN_NEXT, cancelled, next));
+        world
+            .resource_mut::<crate::spell::PendingCast>()
+            .file(crate::spell::PendingRecord {
+                target: NEW,
+                ..crate::spell::PendingRecord::player(PINNED, 7, ME)
+            });
+        crate::spell::cancel_casts_at(world, NEW);
+        crate::ui_script::live::fire_handler_events(world);
+        assert_eq!(casts(&f), [(PIN_NEXT, Some(NEW))]);
+    }
+
+    /// A refused shot's chained repeat ends the melee swing when it starts, and leaves it when it already runs (`0x800a0c` ahead of `0x800a5d`).
+    #[test]
+    fn a_chained_repeat_already_running_leaves_the_melee_swing() {
+        for (running, stops) in [(None, 1), (Some(REPEATER), 0)] {
+            let mut f = frame(true);
+            let shot = benilla_formats::SpellDisplay {
+                modal_next_spell: REPEATER,
+                ..unpaid("Shot")
+            };
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(PINNED, REPEATER, shot, repeater()));
+            world.resource_mut::<crate::spell::AutoRepeatActive>().0 = running;
+            world
+                .resource_mut::<crate::creature_anim::SwingFlags>()
+                .sent = true;
+            slot_one(&mut f, PINNED);
+            run(&mut f, "UseAction(1)");
+            let sent: Vec<_> = f.rx.try_iter().collect();
+            let count = |of: fn(&ClientCommand) -> bool| sent.iter().filter(|c| of(c)).count();
+            assert_eq!(
+                count(|c| matches!(
+                    c,
+                    ClientCommand::CastSpell {
+                        spell_id: REPEATER,
+                        ..
+                    }
+                )),
+                1,
+                "{running:?}: {sent:?}"
+            );
+            assert_eq!(
+                count(|c| matches!(c, ClientCommand::AttackStop)),
+                stops,
+                "{running:?}: {sent:?}"
+            );
+        }
+    }
+
+    /// Our own fields' packet with `field` at `value` over a button whose reagents are never carried: the usable signals, each with what `IsUsableAction` answers.
+    fn usable_after(field: u16, value: u32, spell: benilla_formats::SpellDisplay) -> String {
+        let mut f = frame(false);
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(PINNED, PIN_NEXT, spell, Default::default()));
+        world
+            .resource_mut::<crate::spell::SpellModifiers>()
+            .set_class_family(7);
+        let me = world.resource::<GuidIndex>().0[&ME];
+        let mut store = world.get_mut::<ObjectStore>(me).expect("our fields");
+        store.0 = std::mem::take(&mut store.0)
+            .into_created(benilla_protocol::messages::ObjectType::Player);
+        slot_one(&mut f, PINNED);
+        run(
+            &mut f,
+            r#"Seen = {}
+            local l = CreateFrame("Frame")
+            l:RegisterEvent('ACTIONBAR_UPDATE_USABLE')
+            l:SetScript("OnEvent", function() table.insert(Seen, IsUsableAction(1) and 'lit' or 'grey') end)"#,
+        );
+        let changed = benilla_protocol::SessionEvent::ObjectValues {
+            guid: ME,
+            fields: benilla_protocol::ObjectFields::from_pairs(&[(field, value)]),
+        };
+        crate::net::handlers::dispatch(f.app.world_mut(), vec![changed]);
+        chain_events(&mut f)
+    }
+
+    /// Each no-reagent-cost word's change repaints the bar in its packet (`0x6cde10`), which reads the waiver.
+    #[test]
+    fn a_no_reagent_cost_word_lights_the_button_in_its_packet() {
+        use benilla_protocol::field::FIELD_PLAYER_NO_REAGENT_COST_1;
+        let mut reagents = [(0, 0); 8];
+        reagents[0] = (17056, 1);
+        for word in 0..3u16 {
+            let spell = benilla_formats::SpellDisplay {
+                spell_family: 7,
+                spell_family_flags: 1 << (32 * word),
+                reagents,
+                ..Default::default()
+            };
+            let field = FIELD_PLAYER_NO_REAGENT_COST_1 + word;
+            assert_eq!(usable_after(field, 1, spell), "lit", "word {word}");
+        }
+    }
 }

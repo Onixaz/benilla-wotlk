@@ -1169,6 +1169,30 @@ mod tests {
         );
     }
 
+    /// Two aimed casts refused in one frame each end and finish on their own, the first whole before the second (`0x808b75`, `0x808b7f`).
+    #[test]
+    fn each_refused_trajectory_cast_ends_and_finishes_in_turn() {
+        let (mut app, _sent, _mover) = trajectory_signal_app(false, true);
+        for count in [1, 2] {
+            app.world_mut()
+                .resource_mut::<crate::vehicle::TrajectoryCasts>()
+                .0
+                .push(crate::vehicle::TrajectoryCast {
+                    caster: SIGNAL_PET,
+                    spell_id: 0xDEAD,
+                    count,
+                });
+        }
+        app.update();
+        assert_eq!(
+            seen(&app),
+            "UNIT_SPELLCAST_FAILED_QUIET:pet::1,\
+             ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+             UNIT_SPELLCAST_FAILED_QUIET:pet::2,\
+             ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+        );
+    }
+
     /// A released cast's GO is ours once: it is found by caster and spell, then spent.
     #[test]
     fn a_released_cast_s_go_is_spent_once() {

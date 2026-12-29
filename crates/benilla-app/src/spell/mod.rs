@@ -28,6 +28,8 @@ mod range_check;
 mod range_units;
 mod rank_pick;
 #[cfg(test)]
+mod reagent_waiver_tests;
+#[cfg(test)]
 mod shapeshift_waiver_tests;
 pub(crate) mod targeting;
 pub(crate) mod text_caster;
