@@ -1103,14 +1103,12 @@ mod tests {
     fn a_billboard_bone_faces_its_scenes_own_camera() {
         let mut app = app();
         camera(&mut app, at(0.0, 0.0, 10.0));
+        // The frame's camera, east of the rig and looking back at it; its own placement, so the
+        // step that places the scene keeps it there.
+        let place = Transform::from_xyz(10.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
         let view = app
             .world_mut()
-            .spawn((
-                Transform::default(),
-                GlobalTransform::from(
-                    Transform::from_xyz(10.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
-                ),
-            ))
+            .spawn((place, GlobalTransform::from(place)))
             .id();
         let mut facing = joint(-1, Vec3::new(5.0, 1.0, 0.0));
         facing.billboard = Some(BillboardKind::LockZ);
