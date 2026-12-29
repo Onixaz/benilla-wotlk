@@ -676,7 +676,8 @@ pub(in crate::entities) fn resolve_equipment(
         let char_component = net_entity.kind != EntityKind::Player
             || display_model.is_none_or(|dm| dm.is_character_body);
         // `CreatureModelData.Flags & 0x10` keeps the weapons off the model (`0x72dbd2`, the ranged
-        // one `0x72b802`), and with the bow the quiver (`0x72b9ac`).
+        // one `0x72b802`), and with the bow the quiver (`0x72b9ac`). A creature's weapon
+        // field changing skips that test in 12340 (`0x725177`), not here: docs/DEVIATIONS.md.
         let show_hand_items = char_component
             && !net_entity
                 .display_id
@@ -2544,6 +2545,13 @@ mod tests {
         let items = |app: &App| app.world().get::<HeldItems>(unit).unwrap().slots;
         assert!(items(&app).iter().all(Option::is_none));
         assert_eq!(app.world().get::<Wielded>(unit).unwrap().main, Some((2, 7)));
+
+        // Nor does a weapon that changes under the standing model hang (`0x725177` hangs it).
+        let store = creature_store(&[(0, 501), (1, 504), (2, 502)], 1);
+        app.world_mut().entity_mut(unit).insert(store);
+        app.update();
+        assert!(items(&app).iter().all(Option::is_none));
+        assert_eq!(app.world().get::<Wielded>(unit).unwrap().main, Some((2, 8)));
 
         // The bow stays off too; its arrow reads no flag.
         draw_bow(&mut app, unit);
