@@ -364,7 +364,7 @@ fn spawn_slot(
         if let Some([top, bottom]) = dm.string_anchors {
             commands
                 .entity(root)
-                .insert(crate::weapon_trail::WeaponTrail::new(top.1, bottom.1));
+                .insert(crate::weapon_trail::WeaponTrail::new(top, bottom));
         }
     }
     // The fishing line's near anchor. The reference gates on class 2 subclass 20 and `$CCH`; only
@@ -686,6 +686,14 @@ fn spawn_slot(
                 },
             },
         ));
+        // A posed item's card rides its live bone, which bakes the pivot and the scale.
+        let follow = prop_pose
+            .as_mut()
+            .and_then(|p| p.anchor_for(commands, root, info.bone))
+            .map_or_else(
+                || BillboardCard::following(&info, root),
+                |joint| BillboardCard::following_joint(&info, joint),
+            );
         // A card joins the wearer's appear-fade like its mesh siblings.
         let set = item_fade_set(part);
         let effective = PartFade::resolve(joined, &set);
@@ -700,7 +708,7 @@ fn spawn_slot(
             },
             // The picker's triangles, pivot-centred by the caster like the bake.
             benilla_world::interact::PickMesh(part.geometry.clone()),
-            BillboardCard::following(&info, root),
+            follow,
         ));
         // Ranked as its mesh siblings are.
         if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
@@ -725,9 +733,13 @@ fn spawn_slot(
         ) {
             card.insert(lit);
         }
-        // The card's authored alpha, pinned as the mesh parts' is.
+        // The card's authored alpha, on the clock the mesh parts' is.
         if let Some(anim) = &part.alpha_anim {
-            card.insert(benilla_world::doodad_anim::MatAnim::resting(anim.clone()));
+            card.insert(if own_clock {
+                benilla_world::doodad_anim::MatAnim::following(anim.clone(), root)
+            } else {
+                benilla_world::doodad_anim::MatAnim::resting(anim.clone())
+            });
         }
         if part.uv_loops().animates() {
             card.insert(benilla_world::doodad_anim::AnimMatPart);
@@ -761,13 +773,19 @@ fn spawn_slot(
             .and_then(|p| p.anchor_for(commands, root, em.def.bone))
             .map(|anchor| (anchor, em.bone_pivot));
         let owner = match em.billboard {
-            Some(benilla_assets::EmitterBillboard { kind, pivot, .. }) => {
+            Some(benilla_assets::EmitterBillboard {
+                kind, pivot, bone, ..
+            }) => {
+                // On a posed item the frame rides the live bone, which bakes the pivot.
+                let (on, at) = prop_pose
+                    .as_mut()
+                    .and_then(|p| p.anchor_for(commands, root, bone))
+                    .map_or_else(
+                        || (root, benilla_assets::coords::wow_to_bevy(pivot)),
+                        |joint| (joint, Vec3::ZERO),
+                    );
                 let frame = commands
-                    .spawn(BillboardCard::frame_following(
-                        kind,
-                        benilla_assets::coords::wow_to_bevy(pivot),
-                        root,
-                    ))
+                    .spawn(BillboardCard::frame_following(kind, at, on))
                     .id();
                 let d = (0..3)
                     .map(|c| (em.def.position[c] - pivot[c]).powi(2))
@@ -811,8 +829,24 @@ fn spawn_slot(
             },
         );
     }
-    // The item's own M2 point lights (a held torch's glow), riding `root` like the emitters.
-    spawn_carried_lights(commands, &dm.lights, root, None, |_| None);
+    // The item's own M2 point lights (a held torch's glow): a posed item's ride their live bones,
+    // another's `root`.
+    let light_anchors: Vec<(i16, Entity)> = dm
+        .lights
+        .iter()
+        .filter(|l| l.spawns())
+        .filter_map(|l| {
+            let bone = u16::try_from(l.def.bone).ok()?;
+            let anchor = prop_pose.as_mut()?.anchor_for(commands, root, bone)?;
+            Some((l.def.bone, anchor))
+        })
+        .collect();
+    spawn_carried_lights(commands, &dm.lights, root, None, |bone| {
+        light_anchors
+            .iter()
+            .find(|(b, _)| *b == bone)
+            .map(|&(_, a)| a)
+    });
     // The ribbons sample the item model's own bone state (`0x830785`-`0x83078f`): a posed item's
     // the sequence its player plays (a flexing prop's BowPull/BowRelease, another's rolled idle
     // variation), a resting item's Stand slot 0.
@@ -822,11 +856,16 @@ fn spawn_slot(
         benilla_world::ribbons::RibbonSeq::Fixed(0)
     };
     for rb in &dm.ribbons {
+        // A posed item's trail leaves its live bone, another's `root`.
+        let (owner, use_pivot) = prop_pose
+            .as_mut()
+            .and_then(|p| p.anchor_for(commands, root, rb.def.bone))
+            .map_or((root, false), |j| (j, true));
         benilla_world::ribbons::spawn_ribbon_linked(
             commands,
             rb,
-            root,
-            false,
+            owner,
+            use_pivot,
             ctx.scale,
             ribbon_seq,
             // The item root, chained to the wearer, for its alpha.
@@ -1810,6 +1849,91 @@ mod tests {
             at.length() > 0.15,
             "…well away from the bind pose's placement at the attachment, or this proves nothing"
         );
+    }
+
+    /// What hangs on a posed item takes its bone's live matrix, as 12340 hangs every child
+    /// (`0x82e625`-`0x82e647`): its cards, trails and lights ride the bone's anchor. On a resting
+    /// item they ride its root.
+    #[test]
+    fn what_hangs_on_a_posed_item_rides_its_bone() {
+        for posed in [false, true] {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins);
+            app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            app.init_resource::<Assets<Mesh>>();
+            app.init_resource::<Assets<bevy::image::Image>>();
+            app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            wear_helm(&mut app, 0, posed.then_some(Vec3::Y * -0.2), false);
+            {
+                let mut displays = app.world_mut().resource_mut::<ItemDisplays>();
+                let dm = displays
+                    .models
+                    .get_mut(&(7, ItemModelKind::Helm { race: 1, sex: 0 }))
+                    .expect("the helm's display");
+                let mut card = part(false);
+                card.billboard = Some(benilla_assets::BillboardInfo {
+                    pivot: Vec3::ZERO,
+                    bone: 0,
+                    kind: benilla_formats::BillboardKind::Spherical,
+                    scale_anim: None,
+                    seq_translations: Vec::new(),
+                });
+                dm.parts.as_mut().expect("the helm's parts").push(card);
+                dm.ribbons.push(benilla_assets::ModelRibbon {
+                    def: benilla_world::testing::plain_ribbon_def(),
+                    texture: Some(Handle::default()),
+                    bone_pivot: [0.0; 3],
+                    owner_reach: 0.0,
+                    water_bound: (Vec3::ZERO, 0.0),
+                });
+                dm.lights.push(benilla_assets::ModelLight {
+                    def: benilla_formats::M2Light {
+                        light_type: 1,
+                        bone: 0,
+                        position: [0.0; 3],
+                        bone_z: [0.0, 0.0, 1.0],
+                        ambient_color: [1.0; 3],
+                        ambient_intensity: 0.0,
+                        diffuse_color: [1.0; 3],
+                        diffuse_intensity: 1.0,
+                        attenuation_start: 1.0,
+                        attenuation_end: 2.0,
+                        visibility_off: false,
+                    },
+                    bone_pivot: [0.0; 3],
+                    anim: None,
+                });
+            }
+            app.update();
+
+            let (root, _) = helm_rider(&mut app);
+            let world = app.world_mut();
+            let on = match world.get::<benilla_world::rig_anim::RigPose>(root) {
+                Some(pose) => {
+                    assert!(posed);
+                    pose.anchors[0].1
+                }
+                None => {
+                    assert!(!posed);
+                    root
+                }
+            };
+            let card = world
+                .query::<&BillboardCard>()
+                .single(world)
+                .expect("the card");
+            assert_eq!(card.follows(), Some(on), "the card, posed {posed}");
+            let trail = world
+                .query::<&benilla_world::ribbons::RibbonTrail>()
+                .single(world)
+                .expect("the trail");
+            assert_eq!(trail.owner(), Some(on), "the trail, posed {posed}");
+            let light = world
+                .query_filtered::<&ChildOf, With<benilla_world::lighting::WorldPointLight>>()
+                .single(world)
+                .expect("the light");
+            assert_eq!(light.parent(), on, "the light, posed {posed}");
+        }
     }
 
     /// A card's booth mirror seats at the attach point plus its pivot, the emitters' at the attach

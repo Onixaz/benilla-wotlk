@@ -63,17 +63,17 @@ pub(crate) struct TrailArm {
 /// hand. A model missing either marker gets none.
 #[derive(Component)]
 pub(crate) struct WeaponTrail {
-    /// `$WTT`, the blade tip, in the prop root's frame.
-    top: Vec3,
+    /// `$WTT`, the blade tip, as (bone, model-space point).
+    top: (u16, Vec3),
     /// `$WTB`, the blade base.
-    bottom: Vec3,
+    bottom: (u16, Vec3),
     /// The live `SWING`, boxed so an idle weapon costs a pointer, not the ring.
     swing: Option<Box<Swing>>,
 }
 
 impl WeaponTrail {
     /// The component a spawned weapon prop takes, given its model's baked anchors.
-    pub(crate) fn new(top: Vec3, bottom: Vec3) -> Self {
+    pub(crate) fn new(top: (u16, Vec3), bottom: (u16, Vec3)) -> Self {
         Self {
             top,
             bottom,
@@ -268,6 +268,7 @@ fn draw_weapon_trails(
         &mut WeaponTrail,
         &GlobalTransform,
         &benilla_world::model_fade::ParentModel,
+        Option<&benilla_world::rig_anim::RigPose>,
     )>,
     shown: benilla_world::scene_draw::SceneShown,
 ) {
@@ -277,7 +278,7 @@ fn draw_weapon_trails(
     // The scene's ambient; before the first lighting resolve, the authored colour.
     let scene = lighting.as_deref().map_or([1.0; 3], |l| l.ambient);
     let now_ms = time.elapsed().as_millis() as u32;
-    for (entity, mut trail, prop, wearer) in &mut trails {
+    for (entity, mut trail, prop, wearer, pose) in &mut trails {
         // Checked through `&` first, so an idle weapon is not marked changed.
         if trail.swing.is_none() {
             continue;
@@ -288,8 +289,12 @@ fn draw_weapon_trails(
             .get(wearer.0)
             .map_or(scene, |a| a.0)
             .map(|c| c.clamp(0.0, 1.0));
-        let bottom = prop.transform_point(trail.bottom);
-        let top = prop.transform_point(trail.top);
+        // Each marker at its live bone, as the callback reads it (`0x8317e0`).
+        let marker = |(bone, point): (u16, Vec3)| {
+            pose.and_then(|p| p.posed_point(prop, bone, point - p.bind_pivot(bone)?))
+                .unwrap_or_else(|| prop.transform_point(point))
+        };
+        let (bottom, top) = (marker(trail.bottom), marker(trail.top));
         let Some(swing) = trail.swing.as_mut() else {
             continue;
         };
