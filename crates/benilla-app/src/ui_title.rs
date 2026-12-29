@@ -10,7 +10,6 @@ use benilla_protocol::field::FIELD_PLAYER_KNOWN_TITLES;
 use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
 use benilla_ui::script::{PlayerTitles, TitleRow};
 
-use crate::names::NameCache;
 use crate::net::{NetHandlerApp, ObjectStore, SelfPlayer};
 use crate::ui_quest::rewards::QuestRewardTablesRes;
 
@@ -84,7 +83,23 @@ fn on_title_earned(In(ev): In<SessionEvent>, world: &mut World) {
     let SessionEvent::TitleEarned { mask_id, earned } = ev else {
         return;
     };
-    let Ok(Some(title)) = world.run_system_cached_with(earned_title, mask_id) else {
+    // The player and the row first (`0x50c59a`, `0x50c5a2`): with either missing there is no line,
+    // and no name is asked.
+    let Ok(Some((me, row, female))) = world.run_system_cached_with(earned_title_row, mask_id)
+    else {
+        return;
+    };
+    // Then our name with `follow` on (`0x50c5cc`, `0x50c5e7`, `0x50c60d`, `0x50c61b` ->
+    // `0x72a000`): under an image aura it is the aura's caster's; empty while it is not cached.
+    let name = crate::nameplates::world_unit_name(world, me, true).unwrap_or_default();
+    let Some(title) = benilla_ui::script::chosen_title_name(
+        |_| Some(row),
+        mask_id as i32,
+        female,
+        0,
+        &name,
+        |_| None,
+    ) else {
         return;
     };
     let key = if earned {
@@ -100,30 +115,172 @@ fn on_title_earned(In(ev): In<SessionEvent>, world: &mut World) {
     crate::ui_chat::add_chat_line_now(world, 0, template.replacen("%s", &title, 1));
 }
 
-/// The title `mask_id` names for our player, filled with our name (`0x50c567`, `0x72a000`).
-fn earned_title(
+/// Our player's guid, the row `mask_id` names (`0x719900`) and our gender (`PLAYER_BYTES_3` byte
+/// 0): `None` with no player or no row (`0x50c59a`, `0x50c5a2`), or for a mask id not above 0.
+fn earned_title_row(
     In(mask_id): In<u32>,
     tables: Option<Res<QuestRewardTablesRes>>,
-    names: Res<NameCache>,
     self_q: Query<(&crate::net::Guid, &ObjectStore), With<SelfPlayer>>,
-) -> Option<String> {
+) -> Option<(u64, TitleRow, bool)> {
     let tables = tables?;
     let (guid, store) = self_q.iter().next()?;
-    let name = names.peek(guid.0).unwrap_or_default();
-    let female = store.0.player_gender_byte() == Some(1);
-    benilla_ui::script::chosen_title_name(
-        |mask| title_row(&tables.0, mask),
-        mask_id as i32,
-        female,
-        0,
-        name,
-        |_| None,
-    )
+    let mask = mask_id as i32;
+    if mask <= 0 {
+        return None;
+    }
+    let row = title_row(&tables.0, i64::from(mask))?;
+    Some((guid.0, row, store.0.player_gender_byte() == Some(1)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::NameCache;
+    use crate::net::{ClientCommand, GuidIndex, NetCommands};
+    use bevy::ecs::system::RunSystemOnce;
+
+    const IMAGE_SPELL: u32 = 58836;
+
+    fn player_guid(counter: u64) -> u64 {
+        counter | (u64::from(benilla_protocol::guid::HIGH_PLAYER) << 48)
+    }
+
+    /// The handler's inputs without stock data: our player `me` in view, one `CharTitles.dbc` row
+    /// (mask 1), the two lines' strings, and the receiver of what is sent.
+    fn title_world(me: u64) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
+        let mut world = World::new();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<crate::names::NameWaits>();
+        world.init_resource::<GuidIndex>();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(QuestRewardTablesRes(
+            QuestRewardTables::from_rows(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .with_char_titles(vec![benilla_formats::CharTitle {
+                id: 1,
+                name: "%s the Patient".into(),
+                name1: "%s the Patient".into(),
+                mask_id: 1,
+            }]),
+        ));
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(r#"NEW_TITLE_EARNED = "Earned: %s" OLD_TITLE_LOST = "Lost: %s""#)
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let held = world
+            .spawn((crate::net::Guid(me), ObjectStore::default(), SelfPlayer))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(me, held);
+        (world, rx)
+    }
+
+    fn lines(world: &World) -> Vec<String> {
+        world
+            .resource::<crate::ui_chat::ChatLog>()
+            .pending_events()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn name_queries(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<u64> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::NameQuery { guid } => Some(guid),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn earned(world: &mut World, mask_id: u32) {
+        let ev = SessionEvent::TitleEarned {
+            mask_id,
+            earned: true,
+        };
+        world.run_system_once_with(on_title_earned, ev).unwrap();
+    }
+
+    /// `0x50c520` takes our player and the title's row first (`0x50c59a`, `0x50c5a2`) and only then
+    /// reads our name (`0x72a000`, which asks on a miss): a mask id no row has gives no line and
+    /// sends no name query, even with our name not cached. A known row with the name not cached asks
+    /// once, and the line shows the title with an empty name.
+    #[test]
+    fn an_unknown_title_asks_no_name() {
+        let me = player_guid(1);
+        let (mut world, rx) = title_world(me);
+        earned(&mut world, 99);
+        assert!(lines(&world).is_empty(), "no row: no line");
+        assert_eq!(
+            name_queries(&rx),
+            Vec::<u64>::new(),
+            "no row: nothing asked"
+        );
+        earned(&mut world, 0);
+        assert_eq!(
+            name_queries(&rx),
+            Vec::<u64>::new(),
+            "mask 0: nothing asked"
+        );
+        earned(&mut world, 1);
+        assert_eq!(name_queries(&rx), vec![me], "a row: our name is asked");
+        assert_eq!(
+            lines(&world),
+            ["Earned:  the Patient"],
+            "empty while not cached"
+        );
+    }
+
+    /// The title line names our player with `follow` on (`0x50c5cc`, `0x50c5e7`, `0x50c60d`,
+    /// `0x50c61b` -> `0x72a000`): under an applied aura 279 (`SPELL_AURA_INITIALIZE_IMAGES`) the
+    /// title carries its caster's name.
+    #[test]
+    fn the_title_line_names_us_by_our_image_auras_caster() {
+        let (me, mage) = (player_guid(1), player_guid(2));
+        let (mut world, _rx) = title_world(me);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(me, "Probesix".into(), None);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(mage, "Jaina".into(), None);
+        earned(&mut world, 1);
+        assert_eq!(lines(&world), ["Earned: Probesix the Patient"]);
+        let held = world.resource::<GuidIndex>().0[&me];
+        world
+            .entity_mut(held)
+            .insert(crate::unit_auras::UnitAuras::of(
+                mage,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [279, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        earned(&mut world, 1);
+        assert_eq!(
+            lines(&world),
+            ["Earned: Probesix the Patient", "Earned: Jaina the Patient"],
+            "the title carries the caster's name"
+        );
+    }
 
     #[test]
     fn each_known_titles_u64_is_one_watch() {
