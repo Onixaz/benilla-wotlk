@@ -168,6 +168,27 @@ impl ModelAnimations {
         self.idle_clip().map(|c| c.seq_index)
     }
 
+    /// Whether any clip the loader-idle arm can play moves a bone off its rest: every variation of
+    /// [`Self::idle_clip`]'s id, as the arm rolls one by frequency (`0x826e60` at `0x832cdf`) and
+    /// rolls again at each loop's end (`0x8320f6`). Unlike [`Self::first_seq`], which asks it of
+    /// Stand's head alone, this also follows the seed to the first sequence of a model with no
+    /// Stand.
+    pub fn idle_moves_bones(&self, skeleton: &super::ModelSkeleton) -> bool {
+        self.idle_variations().any(|c| {
+            self.pose
+                .node(c.node)
+                .and_then(|n| self.pose.clips.get(n.clip as usize))
+                .is_some_and(|clip| clip.moves_bones(skeleton))
+        })
+    }
+
+    /// The variations of [`Self::idle_clip`]'s id, in file order: the clips the idle arm rolls
+    /// among ([`Self::pick_variation`]).
+    pub fn idle_variations(&self) -> impl Iterator<Item = &AnimClip> {
+        let id = self.idle_clip().map(|c| c.anim_id);
+        self.clips.iter().filter(move |c| Some(c.anim_id) == id)
+    }
+
     /// The loader-idle seed's clip, which a spawn site arms to start the instance's sequence clock.
     pub fn idle_clip(&self) -> Option<&AnimClip> {
         let idle_id = self
@@ -395,6 +416,61 @@ mod tests {
             first_seq: None,
             pose: Default::default(),
         }
+    }
+
+    /// The idle moves a bone when any of its variations does, not only its head: 12340 rolls the
+    /// variation it plays by frequency at the arm and at each loop's end (`0x832cdf`, `0x8320f6`),
+    /// so `axe_2h_blacktemple_d_01`, whose Stand rests and whose second Stand moves, is posed half
+    /// the time. Only the idle id's variations count, not another id's clip.
+    #[test]
+    fn the_idle_moves_bones_when_any_variation_of_it_does() {
+        use crate::{PoseBone, PoseClip, PoseTrack};
+        let skeleton = crate::ModelSkeleton {
+            joints: vec![crate::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            ..Default::default()
+        };
+        let held = |key: Vec3| {
+            let mut c = PoseClip::default();
+            c.push(PoseBone {
+                bone: 0,
+                translation: PoseTrack::new(&[(0.0, key)]),
+                rotation: PoseTrack::default(),
+                scale: PoseTrack::default(),
+            });
+            c
+        };
+        // Clips in file order: Stand at rest, then `ids[1]` moving, each on its own node and clip.
+        let model = |ids: [u16; 2]| {
+            let mut a = test_anims(&ids, Vec::new());
+            let mut pose = crate::PoseSource::default();
+            for (i, c) in a.clips.iter_mut().enumerate() {
+                c.node = AnimationNodeIndex::new(1 + i);
+                c.seq_index = i;
+                pose.set_node(c.node, i as u32, 0);
+                pose.set_node_seq(c.node, i);
+            }
+            pose.clips.push(held(Vec3::ZERO));
+            pose.clips.push(held(Vec3::new(0.0, 0.0375, 0.0)));
+            a.pose = std::sync::Arc::new(pose);
+            a
+        };
+        let variations = model([0, 0]);
+        assert_eq!(variations.idle_variations().count(), 2);
+        assert!(
+            variations.idle_moves_bones(&skeleton),
+            "a Stand that rests with a second Stand that moves animates"
+        );
+        let other_id = model([0, 1]);
+        assert_eq!(other_id.idle_variations().count(), 1);
+        assert!(
+            !other_id.idle_moves_bones(&skeleton),
+            "a moving clip of another id is not played as the idle"
+        );
     }
 
     fn playable(resolved_id: u16, dir_flags: u16) -> PlayableAnim {

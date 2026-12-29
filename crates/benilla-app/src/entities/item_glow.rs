@@ -115,13 +115,15 @@ pub(crate) struct ItemGlowAttached;
 
 /// Spawn each pending item's glow instances, one per authored slot at that slot's attachment point
 /// on the item model; all or nothing, so the set waits while any of its models loads.
+#[allow(clippy::type_complexity)] // one query: the pending items and their two optional inputs
 pub(super) fn attach_item_glows(
     mut commands: Commands,
-    pending: Query<
+    mut pending: Query<
         (
             Entity,
             &ItemGlow,
             Option<&benilla_world::model_fade::ParentModel>,
+            Option<&mut benilla_world::rig_anim::RigPose>,
         ),
         Without<ItemGlowAttached>,
     >,
@@ -141,7 +143,7 @@ pub(super) fn attach_item_glows(
         return;
     };
     let now = time.elapsed_secs();
-    for (root, glow, wearer) in &pending {
+    for (root, glow, wearer, mut pose) in &mut pending {
         let Some(paths) = glows.effects(glow.visual) else {
             commands.entity(root).insert(ItemGlowAttached); // nothing to hang
             continue;
@@ -178,10 +180,21 @@ pub(super) fn attach_item_glows(
                 );
                 continue;
             };
+            // On a posed item the glow rides the attachment's live bone, turn and all
+            // (`0x82e625`-`0x82e647`): most enchantable blades spin only these bones.
+            let (seat_on, local) = item
+                .attachments
+                .iter()
+                .find(|a| a.id == slot as u16)
+                .and_then(|a| {
+                    let anchor = pose.as_mut()?.anchor_for(&mut commands, root, a.bone)?;
+                    Some((anchor, a.offset))
+                })
+                .unwrap_or((root, at));
             let instance = commands
-                .spawn((Transform::from_translation(at), Visibility::default()))
+                .spawn((Transform::from_translation(local), Visibility::default()))
                 .id();
-            commands.entity(root).add_child(instance);
+            commands.entity(seat_on).add_child(instance);
             // The portrait mirrors, at the item's seat plus this slot's point. The shared spell-fx
             // lane stamps none, as a spell's effect must never reach a portrait, so the glow's
             // come from here; 32 of the 35 shipped glow models are pure emitters.
@@ -335,9 +348,9 @@ mod tests {
         assert_eq!(effective_visual(&glows, None, 0, [1]), 0);
     }
 
-    /// A glow ranks in the transparent order of the item's wearer, two links up (`0x82e371`).
-    #[test]
-    fn a_glow_ranks_under_the_wearer() {
+    /// An item, posed or at rest, whose attachment 3 sits 0.1 yd off a bone 0.5 yd up, with a
+    /// one-batch glow on it, after the attach. Returns its wearer and its root.
+    fn glowing_item(posed: bool) -> (App, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<WowModelMaterial>()
@@ -370,12 +383,12 @@ mod tests {
                 attachments: vec![benilla_assets::ModelAttachment {
                     id: 3,
                     bone: 0,
-                    offset: Vec3::ZERO,
+                    offset: Vec3::X * 0.1,
                 }],
                 skeleton: benilla_assets::ModelSkeleton {
                     joints: vec![benilla_assets::ModelJoint {
                         parent: -1,
-                        local_translation: Vec3::ZERO,
+                        local_translation: Vec3::Y * 0.5,
                         billboard: None,
                         parent_arm: None,
                     }],
@@ -386,7 +399,7 @@ mod tests {
         );
         app.insert_resource(items);
         let wearer = app.world_mut().spawn_empty().id();
-        app.world_mut().spawn((
+        let root = app.world_mut().spawn((
             Transform::default(),
             Visibility::default(),
             benilla_world::model_fade::ParentModel(wearer),
@@ -399,7 +412,43 @@ mod tests {
                 attach: 1,
             },
         ));
+        let root = root.id();
+        if posed {
+            let pose = benilla_world::testing::test_rig_pose(root, &[Vec3::Y * 0.5]);
+            app.world_mut().entity_mut(root).insert(pose);
+        }
         app.update();
+        (app, wearer, root)
+    }
+
+    /// The glow hangs on its attachment's bone, whose live matrix it takes (`0x82e625`-`0x82e647`):
+    /// on a posed item under that bone's anchor, on a resting one under the root at the bind point.
+    #[test]
+    fn a_glow_rides_its_attachments_bone_on_a_posed_item() {
+        for posed in [false, true] {
+            let (app, _, root) = glowing_item(posed);
+            let world = app.world();
+            let (on, at) = match world.get::<benilla_world::rig_anim::RigPose>(root) {
+                Some(pose) => (pose.anchors[0].1, Vec3::X * 0.1),
+                None => (root, Vec3::new(0.1, 0.5, 0.0)),
+            };
+            assert_eq!(on == root, !posed);
+            let glow = world.get::<Children>(on).and_then(|c| {
+                c.iter().find(|&e| {
+                    e != on
+                        && world
+                            .get::<Transform>(e)
+                            .is_some_and(|t| t.translation == at)
+                })
+            });
+            assert!(glow.is_some(), "the glow's instance, posed {posed}");
+        }
+    }
+
+    /// A glow ranks in the transparent order of the item's wearer, two links up (`0x82e371`).
+    #[test]
+    fn a_glow_ranks_under_the_wearer() {
+        let (mut app, wearer, _) = glowing_item(false);
         let world = app.world_mut();
         let sort = world
             .query::<&benilla_world::model_render::M2BatchSort>()
