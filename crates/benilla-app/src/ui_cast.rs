@@ -67,6 +67,12 @@ pub(crate) enum CastBarEdge {
         cast_count: u8,
         reason: u8,
     },
+    /// A cast attempt ended with result `0xbb` before any send (`0x8055c0`): the profession opener (`0x80d0b8`) signals `UNIT_SPELLCAST_SUCCEEDED` through `0x7fecc0` and finishes (`0x8054f0`).
+    Succeeded {
+        caster: u64,
+        spell_id: u32,
+        cast_count: u8,
+    },
     /// Our cancel (`0x806200`) by its reason (`0x7fedd0`): quiet for Esc's `0x1b` (`0x809aa8`), interrupted for a move's `0x28` (`0x8066ce`).
     Cancelled { caster: u64, reason: u8 },
     /// The targeting cursor's cast cancelled (`0x809a60` -> `0x806200`, reason `0x1b`), its caster `None` for the active player: the end and the finish when the caster resolves (`0x806345`), then the repeat stop (`0x806375`).
@@ -342,6 +348,17 @@ impl PressSignals<'_> {
             edges.0.push(CastBarEdge::Refused {
                 fail,
                 tail: Some(tail),
+            });
+        }
+    }
+
+    /// A cast attempt ended with result `0xbb` before any send (`0x8055c0`): its `SUCCEEDED` signal.
+    pub(crate) fn succeeded(&mut self, caster: u64, spell_id: u32, cast_count: u8) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::Succeeded {
+                caster,
+                spell_id,
+                cast_count,
             });
         }
     }
@@ -1159,6 +1176,7 @@ fn edge_system(
     clock: Res<crate::ui_script::UiClock>,
     mut ui: ResMut<UiEvents>,
     last_failure: Option<ResMut<crate::ui_action::LastFailure>>,
+    mut targeting: Option<ResMut<crate::spell::SpellTargeting>>,
 ) {
     if *crate::net::CAST_TRACE {
         info!("cast-trace: UNIT_SPELLCAST edge {edge:?}");
@@ -1265,21 +1283,41 @@ fn edge_system(
                 cast_count,
                 "UNIT_SPELLCAST_SUCCEEDED",
             );
+            end_cursor_record(&mut targeting, spell_id, cast_count);
         }
         CastBarEdge::Failed {
             caster,
             spell_id,
             cast_count,
             reason,
-        } => end_cast(
-            &mut ui,
-            units,
-            spells,
+        } => {
+            end_cast(
+                &mut ui,
+                units,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
+                end_event(reason),
+            );
+            end_cursor_record(&mut targeting, spell_id, cast_count);
+        }
+        CastBarEdge::Succeeded {
             caster,
             spell_id,
             cast_count,
-            end_event(reason),
-        ),
+        } => {
+            end_cast(
+                &mut ui,
+                units,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
+                "UNIT_SPELLCAST_SUCCEEDED",
+            );
+            end_cursor_record(&mut targeting, spell_id, cast_count);
+        }
         CastBarEdge::Cancelled { caster, reason } => {
             let Some(run) = units.casts.get(&caster).copied() else {
                 return;
@@ -1293,6 +1331,7 @@ fn edge_system(
                 run.cast_count,
                 cancel_event(reason),
             );
+            end_cursor_record(&mut targeting, run.spell_id, run.cast_count);
         }
         CastBarEdge::Delayed { caster, delay_ms } => {
             let Some(run) = units.casts.get_mut(&caster) else {
@@ -1594,6 +1633,17 @@ impl ShieldInputs<'_, '_> {
             aura_spells,
         );
         units.not_interruptible.insert(caster, bit);
+    }
+}
+
+/// `0x7fee74`-`0x7fee85`: the ended cast was the cursor's record, so its word and mode clear.
+fn end_cursor_record(
+    targeting: &mut Option<ResMut<crate::spell::SpellTargeting>>,
+    spell_id: u32,
+    cast_count: u8,
+) {
+    if let Some(t) = targeting.as_deref_mut() {
+        t.end_cursor_record(spell_id, cast_count);
     }
 }
 

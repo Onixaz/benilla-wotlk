@@ -171,6 +171,10 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) predicted: Predicted,
     /// Every carried entry's count for the frame ([`crate::ui_items::carried_counts`]).
     pub(crate) carried: &'a std::collections::HashMap<u32, u32>,
+    /// `TotemCategory.dbc`, for leg 3's tool categories (`0x80923a`); absent without the table.
+    pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    /// The carried items' `TotemCategory` ids (`0x80923a`), for leg 3's tool leg.
+    pub(crate) carried_tools: &'a [u32],
     /// The rune table and costs leg 12 reads for a rune spell; `None` when the caster is not the
     /// active player, which the power check refuses (`0x80182d`).
     pub(crate) runes: Option<RuneCheck<'a>>,
@@ -775,6 +779,18 @@ pub(crate) fn item_usable(
     spell_usable(spell_id, d, spells, ctx, objects, items, commands)
 }
 
+/// The count a reagent slot needs (`0x809241`, `0x8092b4`-`0x80931a`): its own count plus one for each reagent-item spell block naming `spell_id` with charges.
+pub(crate) fn reagent_required(spell_id: u32, required: u32, entry: u32, items: &Items) -> u32 {
+    let extra = items.template_cached(entry).map_or(0, |template| {
+        template
+            .spells
+            .iter()
+            .filter(|s| s.spell_id == spell_id && s.charges != 0)
+            .count() as u32
+    });
+    required + extra
+}
+
 /// The walk; returns the `IsUsableAction` pair `(usable, not_enough_mana)`.
 pub(crate) fn spell_usable(
     spell_id: u32,
@@ -794,7 +810,7 @@ pub(crate) fn spell_usable(
         return (false, false);
     }
     // Leg 3 (`0x80b7c3` -> the token check `0x8091d0`): only the active player needs tokens; its
-    // totems stay required, then the reagents are waived when `0x800d60` holds.
+    // totems and tool categories stay required, then the reagents are waived when `0x800d60` holds.
     if ctx
         .active_player
         .store
@@ -806,9 +822,19 @@ pub(crate) fn spell_usable(
                 return (false, false);
             }
         }
+        // `0x809220`-`0x809250`: each required tool category must be covered by a carried tool.
+        if let Some(categories) = ctx.tool_categories {
+            for &category in &d.totem_categories {
+                if category != 0
+                    && !categories.covered_by(category, ctx.carried_tools.iter().copied())
+                {
+                    return (false, false);
+                }
+            }
+        }
         if !has_no_reagent_cost(d, ctx.store, ctx.spell_mods) {
             for &(entry, count) in &d.reagents {
-                if entry != 0 && carried(entry) < count {
+                if entry != 0 && carried(entry) < reagent_required(spell_id, count, entry, items) {
                     return (false, false);
                 }
             }
@@ -1402,6 +1428,8 @@ mod tests {
             party: &crate::target::NoGroup,
             cooldowns,
             carried,
+            tool_categories: None,
+            carried_tools: &[],
             spell_mods,
             predicted: ON,
             runes: None,
@@ -3019,6 +3047,8 @@ mod tests {
                 party: &crate::target::NoGroup,
                 cooldowns: &cooldowns,
                 carried: &carried,
+                tool_categories: None,
+                carried_tools: &[],
                 spell_mods: &SpellModifiers::default(),
                 predicted: ON,
                 runes: None,
@@ -3253,5 +3283,67 @@ mod tests {
         ]));
         assert!(!walk(&excluded, &with!(Some(&wounded), true)));
         assert!(walk(&excluded, &with!(Some(&ally), true)));
+    }
+
+    /// `0x8092b4`-`0x80931a`: leg 3 raises the count a reagent slot needs for each of the reagent item's spell blocks naming the cast spell with charges.
+    #[test]
+    fn a_reagent_items_own_cast_charges_raise_the_usable_walks_count() {
+        use benilla_protocol::messages::ItemSpellEntry;
+        let store = ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            100,
+        )]));
+        let mut items = Items::default();
+        let mut template = crate::items::test_template("Charged reagent");
+        template.spells = vec![ItemSpellEntry {
+            index: 0,
+            spell_id: 130,
+            trigger: 0,
+            charges: 1,
+            cooldown_ms: 0,
+            category: 0,
+            category_cooldown_ms: 0,
+        }];
+        items.insert_template(17056, Some(template));
+        let mut carried = std::collections::HashMap::new();
+        carried.insert(17056u32, 2u32);
+        let cooldowns = Cooldowns::default();
+        let reputations = Reputations(Vec::new(), Vec::new());
+        let spells = Spells::empty_for_tests();
+        let spell_mods = SpellModifiers::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut objs = crate::ui_items::TestObjects::new();
+        let objects = objs.get();
+        let d = SpellDisplay {
+            reagents: [
+                (17056, 2),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+            ],
+            ..Default::default()
+        };
+        let c = UsableCtx {
+            active_player: ActivePlayer {
+                store: Some(&store),
+                auras: None,
+            },
+            ..ctx(&store, &cooldowns, &reputations, &carried, &spell_mods)
+        };
+        assert_eq!(
+            spell_usable(130, &d, &spells, &c, &objects, &items, &commands),
+            (false, false),
+            "two held is short of the three this spell's own charged block needs"
+        );
+        assert_eq!(
+            spell_usable(131, &d, &spells, &c, &objects, &items, &commands),
+            (true, false),
+            "another spell needs only the two held"
+        );
     }
 }

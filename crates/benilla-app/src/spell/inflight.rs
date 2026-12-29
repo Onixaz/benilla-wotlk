@@ -163,6 +163,15 @@ impl PendingCast {
         self.release_where(|r| r.spell_id == spell_id)
     }
 
+    /// Release every record of `spell_id` but `except`, oldest first (`0x806440`, leaving the record a refusal displays to its own display).
+    pub(crate) fn release_spell_except(
+        &mut self,
+        spell_id: u32,
+        except: Option<(u32, u8)>,
+    ) -> Vec<PendingRecord> {
+        self.release_where(|r| r.spell_id == spell_id && except != Some((r.spell_id, r.count)))
+    }
+
     /// Release every record cast at `target`, oldest first (`0x8063e0`'s walk); none for 0.
     pub(crate) fn release_target(&mut self, target: u64) -> Vec<PendingRecord> {
         if target == 0 {
@@ -304,12 +313,7 @@ pub(crate) fn cancel_records(
                         cast_count: record.count,
                         caster: unit,
                         unit: (Some(unit) != active).then_some(unit),
-                        gate: crate::spell::selects_unit(
-                            active,
-                            controlled,
-                            Some(unit),
-                            record.count,
-                        ),
+                        gate: crate::spell::finishes_for(active, controlled, Some(unit)),
                         target: record.target,
                     },
                 ));
@@ -810,12 +814,7 @@ impl SelfCancel<'_, '_> {
                                 cast_count: r.count,
                                 caster,
                                 unit: None,
-                                gate: crate::spell::selects_unit(
-                                    Some(caster),
-                                    None,
-                                    Some(caster),
-                                    r.count,
-                                ),
+                                gate: crate::spell::finishes_for(Some(caster), None, Some(caster)),
                                 target: r.target,
                             });
                             press.cancelled(caster, reason, !moved, finish);

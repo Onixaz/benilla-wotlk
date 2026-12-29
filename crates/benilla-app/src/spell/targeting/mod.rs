@@ -316,6 +316,23 @@ impl SpellTargeting {
             .is_some_and(|(spell_id, word)| unit_in_reach(checks, spell_id, word, entity))
     }
 
+    /// Whether `spell_id` with `count` is the cursor's pending cast (`[0xd3f4e4]`, `0x7fee74`).
+    pub(crate) fn is_cursor_record(&self, spell_id: u32, count: u8) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|t| t.spell_id == spell_id && t.count == count)
+    }
+
+    /// `0x7fee7c`-`0x7fee85`: the ended record was the cursor's; its word and mode clear.
+    pub(crate) fn end_cursor_record(&mut self, spell_id: u32, count: u8) -> bool {
+        if !self.is_cursor_record(spell_id, count) {
+            return false;
+        }
+        self.0 = None;
+        self.3 = false;
+        true
+    }
+
     /// Hold a stopped cursor's record for its end's signal (`0x7fee2c`), the word not yet cleared (`0x7fee85`).
     pub(crate) fn hold_while_ending(&mut self, record: CursorRecord) {
         self.2 = Some(record);
@@ -660,11 +677,7 @@ fn bind_target_unit(
     );
 }
 
-/// The target bind's merge: a bind whose mask is in `0x8202`, a unit or a corpse, runs the range
-/// test. Out of range raises "Out of range." or "Target too close" and binds nothing; otherwise the
-/// emptied word commits (the cast send). The reference's range failure also aborts the cast, which
-/// sends CMSG_CANCEL_CAST and strands the cursor until a cancel: a bug, not copied; targeting stays
-/// armed and working.
+/// The target bind's merge: a bind whose mask is in `0x8202`, a unit or a corpse, runs the range test; out of range raises the line through `0x808200` with the clicked unit on the record (`0x80c2de`, zeroed after at `0x80c2e9`), the cast's end clearing the cursor (`0x7fee74`-`0x7fee85`).
 fn merge(
     ladder: &mut crate::spell::CastLadder,
     spell_id: u32,
@@ -674,10 +687,16 @@ fn merge(
 ) {
     if let Some(reason) = range {
         debug!("ui_action: cast {spell_id} not bound at {bound:x?} — range ({reason:#x})");
+        let target = match bound {
+            super::cast_send::TargetedBind::Unit(guid)
+            | super::cast_send::TargetedBind::Object(guid)
+            | super::cast_send::TargetedBind::Corpse(guid, _) => Some(guid),
+            _ => None,
+        };
         ladder.refuse_targeted(
             spell_id,
             commit,
-            None,
+            target,
             crate::ui_action::CastFail::local(spell_id, reason),
         );
         return;

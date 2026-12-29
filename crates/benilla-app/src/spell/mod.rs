@@ -39,9 +39,9 @@ pub(crate) mod validator;
 // The one cast path: every caster takes [`CastLadder`] and commits through [`CastCommit`];
 // `send_spell_cast` is private to `cast_send`, so no second send path can exist.
 pub(crate) use cast_send::{
-    attack_pick_step, cast_speed, owner_casts, run_ladder_rest, run_send_commit, run_send_tail,
-    selects_unit, start_pet_gcd, stop_for_cast, CastCommit, CastLadder, HeldCast, HeldForPick,
-    LadderRest, RefusalFinish, SendCommit, SendTail, TargetedBind,
+    attack_pick_step, cast_speed, finishes_for, owner_casts, run_ladder_rest, run_send_commit,
+    run_send_tail, selects_unit, start_pet_gcd, stop_for_cast, CastCommit, CastLadder, HeldCast,
+    HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail, TargetedBind,
 };
 pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,

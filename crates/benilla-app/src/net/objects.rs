@@ -4693,12 +4693,7 @@ fn track_in_form(world: &mut World, form: u8) {
     });
 }
 
-/// The usable updates (`0x53cf10`) a field change on our own player runs, one per site: health
-/// (`0x73f44e`); the flags' combat, control and disarm bits (`0x728f9e`, `0x728fab`, `0x73c4ea`)
-/// and the preparation bit (`0x800d73`) the no-reagent-cost waiver reads; the off-hand and ranged
-/// disarm bits of flags 2 (`0x73c756`, `0x73c7e3`); stealth among the vis flags (`0x73c8a4`); the
-/// player flags' `0x1800000` (`0x6e1217`); the override spells (`0x6d1c53`) and the no-reagent-cost
-/// words (`0x6cde10`).
+/// The usable updates (`0x53cf10`) a field change on our own player runs: health (`0x73f44e`), the flags' combat/control/disarm bits (`0x728f9e`, `0x728fab`, `0x73c4ea`, never the preparation bit `0x800d73` that only the aura packet repaints at `0x72fbfb`), flags 2's disarm bits (`0x73c756`, `0x73c7e3`), stealth (`0x73c8a4`), player flags `0x1800000` (`0x6e1217`), override spells (`0x6d1c53`) and the no-reagent-cost words (`0x6cde10`).
 fn usable_updates(e: &FieldChanged, own: bool) -> u8 {
     use benilla_protocol::field::{
         FIELD_PLAYER_FIELD_BYTES2, FIELD_PLAYER_FLAGS, FIELD_PLAYER_NO_REAGENT_COST_1,
@@ -4713,7 +4708,7 @@ fn usable_updates(e: &FieldChanged, own: bool) -> u8 {
     if e.unit_field(FIELD_UNIT_HEALTH) {
         1
     } else if e.unit_field(FIELD_UNIT_FLAGS) {
-        bit(0x01C2_0000) + bit(0x0008_0000) + bit(0x0020_0000) + bit(0x20)
+        bit(0x01C2_0000) + bit(0x0008_0000) + bit(0x0020_0000)
     } else if e.unit_field(FIELD_UNIT_FLAGS_2) {
         bit(0x80) + bit(0x400)
     } else if e.unit_field(FIELD_UNIT_BYTES_1) {
@@ -5000,10 +4995,9 @@ fn speed_changed(
 mod tests {
     use super::*;
 
-    /// A change of the `PLAYER_NO_REAGENT_COST` words (`0x6cde10`) and of the preparation bit the
-    /// waiver reads (`0x800d73`) repaints the action bar; other flag bits do not.
+    /// A change of the `PLAYER_NO_REAGENT_COST` words (`0x6cde10`) repaints the action bar; the preparation bit (`0x800d73`) is not in the own-flags watch's masks (`0x728f96`, `0x728fa3`, `0x73c4ea`) — its aura packet repaints (`0x72fbfb`) — and other bits do not.
     #[test]
-    fn the_usable_updates_cover_the_no_reagent_words_and_preparation_flag() {
+    fn the_usable_updates_cover_the_no_reagent_words_not_the_preparation_flag() {
         use benilla_protocol::field::{FIELD_PLAYER_NO_REAGENT_COST_1, FIELD_UNIT_FLAGS};
         use benilla_protocol::messages::ObjectType;
         let changed = |index: u16, old: u32, new: u32| FieldChanged {
@@ -5023,8 +5017,8 @@ mod tests {
         }
         assert_eq!(
             usable_updates(&changed(FIELD_UNIT_FLAGS, 0, 0x20), true),
-            1,
-            "the preparation bit"
+            0,
+            "the preparation bit repaints through its aura's packet, not the flags watch"
         );
         assert_eq!(
             usable_updates(&changed(FIELD_UNIT_FLAGS, 0, 0x40), true),

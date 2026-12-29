@@ -138,13 +138,17 @@ fn a_missing_totem_refuses_a_spell_whose_reagents_are_waived() {
     assert!(!r.usable(ASKED, false));
 }
 
-/// A missing tool category refuses too (`0x809241`).
+/// A missing tool category refuses too (`0x809241`), on the press and in the usable walk (`0x80b7c3`).
 #[test]
 fn a_missing_tool_refuses_a_spell_whose_reagents_are_waived() {
     let mut r = tool_rig();
     assert_eq!(
         r.press(ASKED, false).1.first().map(|f| (f.reason, f.arg)),
         Some((0x9c, Some(TOOL)))
+    );
+    assert!(
+        !r.usable(ASKED, false),
+        "the usable walk asks the token check's tool leg"
     );
 }
 

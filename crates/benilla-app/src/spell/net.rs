@@ -647,8 +647,20 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
             .filter(|&c| c != 0 && Some(c) != r.self_guid.0);
         if !success {
             if let Some(reason) = reason {
+                let state = crate::ui_action::RepeatState {
+                    repeat: ladder.auto_repeat.0,
+                    ranged: ladder.auto_repeat.1,
+                };
                 r.ui.world(move |world| {
-                    crate::ui_action::cancel_repeat_on_refusal(world, reason);
+                    crate::ui_action::cancel_repeat_on_refusal(
+                        world,
+                        spell_id,
+                        reason,
+                        state,
+                        true,
+                        false,
+                        Some((spell_id, cast_count)),
+                    );
                 });
             }
         }
@@ -669,6 +681,7 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
             &ladder.commands,
             r.play_seq.next(),
             &mut cancels,
+            false,
             false,
         );
         // The routine's signals in its order: the hold's release, the auto-repeat cancel, the
@@ -797,8 +810,9 @@ fn finish_ours(
 
 /// A refused cast's finish (`0x8054f0`): the chain at the held record's target (`0x805587`-`0x805595`)
 /// with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`), then the selection
-/// update (`0x8055b5`), all behind the caster gate (`0x805501`-`0x805518`). The record's caster
-/// must resolve to a unit (`0x808b5e`); a missing one skips the finish.
+/// update (`0x8055b5`) when the count is nonzero (`0x8055ab`), behind the caster gate
+/// (`0x805501`-`0x805518`). The record's caster must resolve to a unit (`0x808b5e`); a missing one
+/// skips the finish.
 pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
     use crate::net::handlers::step;
     let super::RefusalFinish {
@@ -823,7 +837,7 @@ pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
         unit,
         target,
         Some((spell_id, cast_count)),
-        gate,
+        gate && cast_count != 0,
     );
 }
 
@@ -1924,6 +1938,7 @@ fn cast_result(
     seq: u64,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
     release: bool,
+    cancel_repeat: bool,
 ) {
     debug!("net: cast result — spell {spell_id} success={success} reason={reason:?}");
     if !success {
@@ -1955,7 +1970,8 @@ fn cast_result(
         // `0x80838c`-`0x8083ea`: cancel auto-repeat on failure of the repeating spell, read on
         // the wire reason: never on `DONT_REPORT`, and for the auto-ranged spell only on the
         // fatal reasons of the `0x808bf8` table.
-        if auto_repeat.0 == Some(spell_id)
+        if cancel_repeat
+            && auto_repeat.0 == Some(spell_id)
             && should_cancel_repeat_on_failure(auto_repeat, spell_id, wire_reason)
         {
             crate::creature_anim::cancel_auto_repeat_local(
@@ -4511,6 +4527,7 @@ mod tests {
                             1,
                             &mut Vec::new(),
                             true,
+                            true,
                         );
                     },
                 )
@@ -5285,6 +5302,7 @@ mod tests {
                             1,
                             &mut Vec::new(),
                             true,
+                            true,
                         );
                     },
                 )
@@ -6030,6 +6048,7 @@ mod tests {
                             &crate::net::NetCommands(tx.clone()),
                             1,
                             &mut Vec::new(),
+                            true,
                             true,
                         );
                     },

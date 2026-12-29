@@ -420,7 +420,7 @@ impl CastFailShow<'_, '_> {
                     // No self store yet: name the first tool.
                     .or_else(|| d.totems.iter().copied().find(|&t| t != 0))?,
                 None => self_store
-                    .and_then(|s| first_short_reagent(d, s, objects))
+                    .and_then(|s| first_short_reagent(spell_id, d, s, objects, items))
                     .or_else(|| d.reagents.iter().map(|&(id, _)| id).find(|&id| id != 0))?,
             };
             let cached = items.template(failing, 0, commands).map(|i| i.name.clone());
@@ -616,66 +616,166 @@ pub(crate) fn play_refusal_fizzle(world: &mut World, spell_id: u32) {
     }
 }
 
-/// `0x808234`-`0x808304`: a not-ready (`0x43`) or in-progress (`0x69`) refusal cancels a running repeat whose spell holds `AttributesEx3 0x400000`, with `CMSG_CANCEL_CAST` count 0 then the local repeat cancel (`0x807560` with its args), before the line.
-pub(crate) fn cancel_repeat_on_refusal(world: &mut World, reason: u8) {
-    if !matches!(reason, 0x3c | 0x61) {
-        return;
+/// The auto-repeat cells a refusal reads: the running repeat (`[0xd397d0]`) and the auto-ranged spell (`[0xd397cc]`), read before a handler clears them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RepeatState {
+    pub(crate) repeat: Option<u32>,
+    pub(crate) ranged: Option<u32>,
+}
+
+impl RepeatState {
+    /// The cells as they stand now.
+    pub(crate) fn read(world: &World) -> Self {
+        world
+            .get_resource::<crate::spell::AutoRepeatActive>()
+            .map_or(Self::default(), |a| Self {
+                repeat: a.0,
+                ranged: a.1,
+            })
     }
-    let Some(cached) = world
-        .get_resource::<crate::spell::AutoRepeatActive>()
-        .and_then(|a| a.0)
-    else {
+}
+
+/// Whether `reason` (shared numbering) is one of `wire`'s 12340 reasons.
+fn shared_reason(reason: u8, wire: &[u8]) -> bool {
+    wire.iter()
+        .any(|&w| benilla_protocol::messages::wotlk_cast_fail_shared(w) == reason)
+}
+
+/// The reasons whose failure ends the ranged mode (`0x808376`-`0x808385`).
+const RANGED_MODE_WIRE: [u8; 7] = [0x2f, 0x34, 0x35, 0x36, 0x61, 0x80, 0x86];
+/// The auto-ranged failure reasons that keep the repeat (`0x8083aa`-`0x8083b9`'s table).
+const AUTO_RANGED_FATAL_WIRE: [u8; 11] = [
+    0x0b, 0x0c, 0x17, 0x1c, 0x1d, 0x1e, 0x1f, 0x34, 0x61, 0x80, 0x86,
+];
+/// The reasons that also call the ranged mode's end after the cancel (`0x8083cb`-`0x8083e6`).
+const CANCEL_RANGED_AFTER_WIRE: [u8; 7] = [0x1d, 0x34, 0x35, 0x36, 0x61, 0x80, 0x86];
+
+/// Whether the active player object exists (`0x4d3790`, `0x808346`).
+fn active_player_present(world: &mut World) -> bool {
+    world
+        .query_filtered::<(), (With<ObjectStore>, With<SelfPlayer>)>()
+        .iter(world)
+        .next()
+        .is_some()
+}
+
+/// Our player's entity, the unit the ranged mode ends on (`0x8083e4`).
+fn self_entity(world: &World) -> Option<Entity> {
+    let guid = world.get_resource::<SelfGuid>().and_then(|g| g.0)?;
+    world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+}
+
+/// `0x72afe0`: the active player's ranged mode ends (the nock latch and the nocked ammo drop).
+fn cancel_ranged_mode(world: &mut World) {
+    let Some(entity) = self_entity(world) else {
         return;
     };
-    let cancels = world
-        .get_resource::<Spells>()
-        .and_then(|s| s.catalog.get(cached))
-        .is_some_and(|d| d.casting_cancels_autorepeat());
-    if !cancels {
-        return;
+    if let Ok(mut e) = world.get_entity_mut(entity) {
+        e.remove::<(
+            crate::creature_anim::AutoRepeatArmed,
+            crate::creature_anim::RangedHold,
+            crate::creature_anim::NockedAmmo,
+            crate::creature_anim::NockLatch,
+        )>();
     }
+}
+
+/// `0x807560` with its send: `CMSG_CANCEL_AUTO_REPEAT`, the ranged mode's end, `spell_id`'s other pending records cancelled through `0x806440` (`0x806200`, reason `0x1b`), the repeat cleared and `STOP_AUTOREPEAT_SPELL`; `current` is left to its own display.
+fn clear_repeat_with_cancel(world: &mut World, spell_id: u32, current: Option<(u32, u8)>) {
     if let Some(net) = world.get_resource::<NetCommands>() {
-        let _ = net.0.send(crate::net::ClientCommand::CancelCast {
-            spell_id: cached,
-            count: 0,
-        });
+        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
     }
-    let self_e = world
-        .get_resource::<SelfGuid>()
-        .and_then(|g| g.0)
-        .and_then(|g| {
-            world
-                .get_resource::<crate::net::GuidIndex>()
-                .and_then(|i| i.0.get(&g).copied())
+    cancel_ranged_mode(world);
+    let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+    let records: Vec<_> = world
+        .get_resource_mut::<crate::spell::PendingCast>()
+        .map_or_else(Vec::new, |mut pending| {
+            pending.release_spell_except(spell_id, current)
         });
-    let (held, stop) = match world.get_resource_mut::<crate::spell::AutoRepeatActive>() {
+    if !records.is_empty() {
+        let records: Vec<_> = records
+            .into_iter()
+            .map(|r| {
+                let unit = if r.pet { r.caster } else { me.unwrap_or(0) };
+                (r, unit)
+            })
+            .collect();
+        crate::spell::cancel_records(world, &records, 0x1b, true);
+    }
+    let (_, stop) = match world.get_resource_mut::<crate::spell::AutoRepeatActive>() {
         Some(mut a) => {
             let held = a.0.take().is_some();
             (held, held && a.1.is_none())
         }
         None => (false, false),
     };
-    if !held {
-        return;
-    }
-    if let Some(e) = self_e {
-        if let Ok(mut entity) = world.get_entity_mut(e) {
-            entity.remove::<(
-                crate::creature_anim::AutoRepeatArmed,
-                crate::creature_anim::RangedHold,
-                crate::creature_anim::NockedAmmo,
-                crate::creature_anim::NockLatch,
-            )>();
-        }
-    }
-    if let Some(net) = world.get_resource::<NetCommands>() {
-        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
-    }
     if stop {
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
             ui.fire("STOP_AUTOREPEAT_SPELL", Vec::new());
         }
         crate::ui_script::live::fire_handler_events(world);
+    }
+}
+
+/// `0x808200`'s repeat arms before its line: `0x808234`-`0x808304` cancels a repeating spell holding `AttributesEx3 0x400000` on not-ready or in-progress; `0x808360`-`0x8083e6` cancels the repeat when the refused spell is the running one and ends the ranged mode for the ranged reasons on any other spell; `reset_cooldown` is 12340's argument (true from `0x809bcd`, false locally).
+pub(crate) fn cancel_repeat_on_refusal(
+    world: &mut World,
+    spell_id: u32,
+    reason: u8,
+    state: RepeatState,
+    reset_cooldown: bool,
+    cursor_record: bool,
+    current: Option<(u32, u8)>,
+) {
+    // `0x808234`-`0x808304`: the repeat spell's row holds `AttributesEx3 0x400000`.
+    let mut repeat = state.repeat;
+    if let Some(cached) = repeat {
+        if shared_reason(reason, &[0x43, 0x69])
+            && world
+                .get_resource::<Spells>()
+                .and_then(|s| s.catalog.get(cached))
+                .is_some_and(|d| d.casting_cancels_autorepeat())
+        {
+            if let Some(net) = world.get_resource::<NetCommands>() {
+                let _ = net.0.send(crate::net::ClientCommand::CancelCast {
+                    spell_id: cached,
+                    count: 0,
+                });
+            }
+            clear_repeat_with_cancel(world, cached, current);
+            repeat = None;
+        }
+    }
+    // `0x808346`: the arms below need the active player object.
+    if !active_player_present(world) {
+        return;
+    }
+    // `0x808360`-`0x8083e6`: the targeting record compares its spell alone; the repeating spell's record cancels the repeat; another spell's ranged reasons end the ranged mode.
+    let mut auto_repeat = false;
+    let mut ranged_mode = false;
+    if cursor_record {
+        auto_repeat = repeat == Some(spell_id);
+    } else if repeat == Some(spell_id) {
+        auto_repeat = true;
+    } else {
+        ranged_mode = shared_reason(reason, &RANGED_MODE_WIRE);
+    }
+    if auto_repeat {
+        let cancel = reason != cast_fail::DONT_REPORT;
+        let mut check = true;
+        if state.ranged == Some(spell_id) && reset_cooldown {
+            check = shared_reason(reason, &AUTO_RANGED_FATAL_WIRE);
+        }
+        if check && cancel {
+            clear_repeat_with_cancel(world, spell_id, current);
+            if shared_reason(reason, &CANCEL_RANGED_AFTER_WIRE) {
+                cancel_ranged_mode(world);
+            }
+        }
+    } else if ranged_mode {
+        cancel_ranged_mode(world);
     }
 }
 
@@ -688,7 +788,21 @@ pub(crate) fn show_refusal_edge(
     tail: Option<crate::ui_cast::RefusalTail>,
 ) {
     const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
-    cancel_repeat_on_refusal(world, fail.reason);
+    let current = tail.map(|t| (fail.spell_id, t.count));
+    let cursor_record = tail.is_some_and(|t| {
+        world
+            .get_resource::<crate::spell::SpellTargeting>()
+            .is_some_and(|g| g.is_cursor_record(fail.spell_id, t.count))
+    });
+    cancel_repeat_on_refusal(
+        world,
+        fail.spell_id,
+        fail.reason,
+        RepeatState::read(world),
+        false,
+        cursor_record,
+        current,
+    );
     if fail.reason != DONT_REPORT {
         play_refusal_fizzle(world, fail.spell_id);
     }
@@ -863,7 +977,8 @@ mod tests {
             catalog,
             ..super::Spells::empty_for_tests()
         });
-        super::play_refusal_fizzle(&mut world, 133);
+        // Through the refusal display (`0x808200`): the fizzle plays on the active player before the line.
+        super::show_refusal_edge(&mut world, super::CastFail::local(133, 0x3c), None);
         let sounds: Vec<_> = world
             .resource_mut::<Messages<crate::net::ServerSoundMessage>>()
             .drain()

@@ -58,6 +58,8 @@ pub(crate) struct LiveView<'w, 's> {
     items: Option<Res<'w, crate::items::Items>>,
     /// `ItemLimitCategory.dbc`, the carried-count check's category rows (`0x754e49`).
     limits: Option<Res<'w, crate::ui_trade::ItemLimitCategories>>,
+    /// `TotemCategory.dbc`, the usable walk's tool leg (`0x80923a`).
+    totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
