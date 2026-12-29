@@ -209,6 +209,10 @@ struct GxVsOut {
     @location(5) color: vec4<f32>,
     // A unified WMO item's lamps in its MOHD-ambient pass, as wow_model.wgsl's `wmo_amb_lamps`.
     @location(6) amb_lamps: vec3<f32>,
+    // The fog factors (`vertex_fog`), per vertex as the reference's programs write
+    // `result.fogcoord`, then interpolated: x the item's own fog, y the scene fog of a unified
+    // TRANS item's lit pass.
+    @location(7) fog: vec2<f32>,
 }
 
 @vertex
@@ -225,6 +229,7 @@ fn vertex(v: GxVertex) -> GxVsOut {
         out.lit_primary = vec3<f32>(0.0);
         out.color = vec4<f32>(1.0);
         out.amb_lamps = vec3<f32>(0.0);
+        out.fog = vec2<f32>(1.0);
         return out;
     }
     // Camera-relative for f32 precision: the recentred vertex plus (cell origin - camera).
@@ -260,6 +265,9 @@ fn vertex(v: GxVertex) -> GxVsOut {
     let amb = vec3<f32>(f32(rec.y & 0xffu), f32((rec.y >> 8u) & 0xffu), f32((rec.y >> 16u) & 0xffu))
         / 255.0;
     out.amb_lamps = wmo_amb_lamps(amb, point_lit);
+    // The interior triple keys on the per-frame record bit 14, not `WORD_INTERIOR`: the client
+    // sets it per group.
+    out.fog = vertex_fog((rec.w & 16384u) != 0u, -view_pos.z);
     return out;
 }
 
@@ -355,13 +363,24 @@ fn gx_lit_primary(
     return clamp(ambient + direct * nl + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
-// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1). The
-// reference raises per vertex and interpolates; per pixel here, which agrees exactly only at rate 1.
+// The reference's fog curve, as every model vertex program computes it from c30, which the fog
+// setter builds from start, end and rate (`0x873210`, uploaded at `0x8733cb`): the linear factor
+// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1).
 fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
     let linear = clamp((span.y - eye_z) / max(span.y - span.x, 0.001), 0.0, 1.0);
     let r = select(1.0, rate, rate > 0.0);
     return select(pow(linear, r), linear, r == 1.0);
+}
+
+// One vertex's fog factors at planar eye depth `eye_z`, as wow_model.wgsl's `vertex_fog`: x the
+// item's own fog, the interior triple under `interior`, else the scene's; y the scene fog. The
+// reference writes the factor per vertex and its pixel programs take it interpolated.
+fn vertex_fog(interior: bool, eye_z: f32) -> vec2<f32> {
+    let span = select(wow_light.fog_params.xy, wow_light.wmo_fog_params.xy, interior);
+    let rate = select(wow_light.point_count.z, wow_light.point_count.w, interior);
+    let own = fog_curve(span, rate, eye_z);
+    let scene = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
+    return vec2<f32>(own, scene);
 }
 
 // The item's texture under its two wrap modes; explicit gradients, so only the active one samples.
@@ -519,23 +538,15 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             rgb = rgb * shade_k;
         }
     }
-    // Planar eye-Z fog; other fog modes belong to blends never admitted here. The interior triple
-    // keys on the per-frame record bit, not `WORD_INTERIOR`: the client sets it per group under
-    //.
-    var fog_color = wow_light.fog_color;
-    var fog_span = wow_light.fog_params.xy;
-    var fog_rate = wow_light.point_count.z;
-    if ((rec.w & 16384u) != 0u) {
-        fog_color = wow_light.wmo_fog_color;
-        fog_span = wow_light.wmo_fog_params.xy;
-        fog_rate = wow_light.point_count.w;
-    }
+    // Planar eye-Z fog; other fog modes belong to blends never admitted here. The factors are the
+    // vertex stage's, interpolated (`vertex_fog`); the colour is the same record bit's triple.
+    let fog_color = select(wow_light.fog_color, wow_light.wmo_fog_color, (rec.w & 16384u) != 0u);
     if (fog_color.w > 0.5 && (in.word & WORD_FOG_OFF) == 0u) {
-        let factor = fog_curve(fog_span, fog_rate, eye_z);
+        let factor = in.fog.x;
         rgb = mix(fog_color.xyz, rgb, factor);
         if (two_pass) {
             // The lit pass always takes the scene fog (mode 2), the ambient pass the item's.
-            let lit_factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
+            let lit_factor = in.fog.y;
             rgb = mix(
                 mix(fog_color.xyz, pass_amb * shade_k, factor),
                 mix(wow_light.fog_color.xyz, pass_lit * shade_lit, lit_factor),
