@@ -1487,6 +1487,92 @@ pub(super) mod tests {
         assert_eq!(trail.sort_group(), top);
     }
 
+    /// A round portrait's copy is a still: its scene is walked at the time it was made, never
+    /// advanced, so each model's particle step is by zero (`0x828ccc`-`0x828cfe`, the model's time
+    /// taken from the scene at `0x834828`; no `0x81c9c0` in the portrait) and its body model's own
+    /// emitters (`0x828eca` → `0x8309c0`) and ribbons (`0x828e8a`) give nothing. The still's body
+    /// spawns its batch and card but no cloud or trail; a pane's copy of the same display, whose
+    /// scene advances (`0x960313`), spawns both.
+    #[test]
+    fn a_stills_body_spawns_no_cloud_or_trail() {
+        use super::super::frame_scene::{FrameBody, FrameClock};
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let part = |billboard| super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            ..super::super::display_mirror_tests::part(billboard)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part(None), part(Some(0))]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(Update, attach_entity_visuals);
+        let framed = |app: &mut App, clock: FrameClock| {
+            app.world_mut()
+                .spawn((
+                    FrameBody {
+                        net: NetEntity {
+                            kind: EntityKind::Unit,
+                            display_id: Some(DISPLAY),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                    clock,
+                    Transform::default(),
+                    Visibility::default(),
+                ))
+                .id()
+        };
+        let pane = framed(&mut app, FrameClock::Live);
+        let still = framed(&mut app, FrameClock::Still);
+        app.update();
+
+        let world = app.world_mut();
+        let mut groups: Vec<_> = world
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .iter(world)
+            .map(|s| s.group)
+            .collect();
+        groups.sort_unstable();
+        let mut want = vec![
+            pane.to_bits(),
+            pane.to_bits(),
+            still.to_bits(),
+            still.to_bits(),
+        ];
+        want.sort_unstable();
+        assert_eq!(groups, want, "each copy draws the batch and the card");
+        let clouds: Vec<_> = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(world)
+            .map(|c| c.sort_group())
+            .collect();
+        assert_eq!(clouds, [Some(pane.to_bits())], "the pane's cloud alone");
+        let trails: Vec<_> = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(world)
+            .map(|t| t.sort_group())
+            .collect();
+        assert_eq!(trails, [Some(pane.to_bits())], "the pane's trail alone");
+    }
+
     /// A model frame's unit is built by the world's dressing path (12340 builds a frame's model
     /// with the world's model code, in the frame's own scene, `0x81c080`/`0x81f970`): the same
     /// batches, card, cloud and trail as a world unit of that display, each on the frame's layer,
