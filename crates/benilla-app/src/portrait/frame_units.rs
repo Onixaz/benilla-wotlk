@@ -25,18 +25,25 @@ pub(super) enum FrameLight {
     /// A `<PlayerModel>` pane's light, its class constructor's (`0x597370`, on at `0x597450`):
     /// [`light::model_pane_light`].
     Pane,
+    /// The glue model frame's: its scene's light callback (`0x4e3a20`), which lights the
+    /// background, the character and the pet from the scene's rig
+    /// ([`super::glue_booth::CreateScene`]).
+    Scene,
 }
 
 /// The booth a frame unit's layer belongs to, by its slot token, and the light it draws with: the
 /// 17 round-portrait layers, the six `<PlayerModel>` panes and the dressing room, a
-/// `<PlayerModel>` too (`DressUpModel`, vtable `0xa146c0`). The glue scene builds no frame units
-/// yet.
+/// `<PlayerModel>` too (`DressUpModel`, vtable `0xa146c0`), and the glue screens' model frame
+/// (vtable `0x9f66d0`), lit by its scene.
 pub(super) fn frame_booth(layers: &RenderLayers) -> Option<(&'static str, FrameLight)> {
     let layer = layers.iter().next()?;
     if let Some(i) = layer.checked_sub(super::PORTRAIT_LAYER_BASE) {
         if let Some(&token) = super::SLOTS.get(i) {
             return Some((token, FrameLight::Studio));
         }
+    }
+    if layer == super::GLUE_LAYER {
+        return Some((super::GLUE_SLOT, FrameLight::Scene));
     }
     let token = match layer {
         super::PAPERDOLL_LAYER => super::PAPERDOLL_SLOT,
@@ -98,6 +105,7 @@ type FrameBatch = (
     Option<&'static FrameLoops>,
     Option<&'static mut AlphaTwin>,
     &'static mut FrameRelit,
+    Option<&'static mut BoothMatAlpha>,
 );
 
 /// Gives each new batch of a frame unit its frame's light and alpha, once:
@@ -139,6 +147,15 @@ pub(super) fn frame_lights(
         ),
     >,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+    // The glue frame's scene light ([`FrameLight::Scene`]); absent off the glue booths.
+    mut scene: Option<ResMut<super::glue_booth::CreateScene>>,
+    // A batch's model: the nearest ancestor that is a frame unit or an attached model, and its
+    // composed alpha.
+    (parents, models, alphas): (
+        Query<&ChildOf>,
+        Query<(), ModelRoot>,
+        benilla_world::model_fade::ModelAlphas,
+    ),
     (mut poses, cams): (
         Query<
             (
@@ -164,7 +181,8 @@ pub(super) fn frame_lights(
         };
         pose.view = cams.iter().find(|(_, c)| c.0 == token).map(|(e, _)| e);
     }
-    for (entity, layers, mut material, fade, mut vis, loops, alpha_twin, mut relit) in &mut batches
+    for (entity, layers, mut material, fade, mut vis, loops, alpha_twin, mut relit, mark) in
+        &mut batches
     {
         if relit.0 {
             continue;
@@ -172,9 +190,19 @@ pub(super) fn frame_lights(
         let Some((token, which)) = frame_booth(layers) else {
             continue;
         };
-        let rig = match which {
-            FrameLight::Studio => &mut lights.studio,
-            FrameLight::Pane => &mut lights.pane,
+        let mut rig = match which {
+            FrameLight::Studio => Lit::Rig(&mut lights.studio),
+            FrameLight::Pane => Lit::Rig(&mut lights.pane),
+            FrameLight::Scene => match scene.as_deref_mut() {
+                Some(s) => Lit::Scene(s),
+                // No glue scene to light it: hidden, as an unready twin, and retried.
+                None => {
+                    if *vis != Visibility::Hidden {
+                        *vis = Visibility::Hidden;
+                    }
+                    continue;
+                }
+            },
         };
         let steady = rig.variant(&material.0, &mut mats.materials);
         let twins = fade.as_deref().map(|fm| {
@@ -255,6 +283,14 @@ pub(super) fn frame_lights(
         if *vis == Visibility::Hidden {
             *vis = Visibility::Inherited;
         }
+        // The model's own alpha (a ghost's, a pet's display alpha) under its frame's, as the walk
+        // multiplies the model's `+0x178` into each of its batches (`0x82e1d6`-`0x82e2c1`).
+        if let Some(mut mark) = mark {
+            let base = model_of(entity, &parents, &models).map_or(1.0, |m| alphas.get(m));
+            if mark.base != base {
+                mark.base = base;
+            }
+        }
         relit.0 = true;
         if animates {
             commands
@@ -269,6 +305,7 @@ pub(super) fn frame_lights(
         let buffer = match which {
             FrameLight::Studio => lights.studio.buffer.clone(),
             FrameLight::Pane => lights.pane.buffer.clone(),
+            FrameLight::Scene => scene.as_deref().and_then(|s| s.light_buffer()),
         };
         let mut effect = commands.entity(entity);
         effect.insert(BoothEmitter {
@@ -280,6 +317,74 @@ pub(super) fn frame_lights(
             ));
         }
     }
+}
+
+/// The light a frame batch is relit onto: a booth light, or the glue frame's scene.
+enum Lit<'a> {
+    Rig(&'a mut light::BoothRig),
+    Scene(&'a mut super::glue_booth::CreateScene),
+}
+
+impl Lit<'_> {
+    /// The batch material's twin on this light; while its source is not resident, the source,
+    /// with [`Self::take_unready`] set.
+    fn variant(
+        &mut self,
+        world: &Handle<WowModelMaterial>,
+        materials: &mut Assets<WowModelMaterial>,
+    ) -> Handle<WowModelMaterial> {
+        match self {
+            Self::Rig(rig) => rig.variant(world, materials),
+            Self::Scene(scene) => scene.lit(world, materials),
+        }
+    }
+
+    /// The fade twins' twins on this light, as [`light::BoothRig::relight`] relights them.
+    fn relight(
+        &mut self,
+        twins: &BoothTwins,
+        materials: &mut Assets<WowModelMaterial>,
+    ) -> BoothTwins {
+        match self {
+            Self::Rig(rig) => rig.relight(twins, materials),
+            Self::Scene(scene) => BoothTwins {
+                blend: twins.blend.as_ref().map(|m| scene.lit(m, materials)),
+                zfill: twins.zfill.as_ref().map(|m| scene.lit(m, materials)),
+            },
+        }
+    }
+
+    /// Whether a twin could not be built since the last call.
+    fn take_unready(&mut self) -> bool {
+        match self {
+            Self::Rig(rig) => rig.take_unready(),
+            Self::Scene(scene) => scene.take_unready(),
+        }
+    }
+}
+
+/// What a model's root carries: a frame unit's body, an attached model's link or a declared fade.
+type ModelRoot = Or<(
+    With<crate::entities::frame_scene::FrameBody>,
+    With<benilla_world::model_fade::ParentModel>,
+    With<benilla_world::model_fade::ModelFade>,
+)>;
+
+/// The model `batch` draws for: itself or its nearest ancestor that is a model's root
+/// ([`ModelRoot`]). The walk is bounded, as a model's tree is shallow.
+fn model_of(
+    batch: Entity,
+    parents: &Query<&ChildOf>,
+    models: &Query<(), ModelRoot>,
+) -> Option<Entity> {
+    let mut at = batch;
+    for _ in 0..32 {
+        if models.contains(at) {
+            return Some(at);
+        }
+        at = parents.get(at).ok()?.parent();
+    }
+    None
 }
 
 #[cfg(test)]
@@ -544,6 +649,128 @@ mod tests {
             .0
             .id();
         assert_eq!(drawn, world.get::<FadeMaterials>(pane).unwrap().blend.id());
+    }
+
+    /// A batch's frame alpha starts from its model's own (`[copy+0x178]`, multiplied into each of
+    /// its batches and of what hangs on it by the walk, `0x82e1d6`-`0x82e2c1`): a pane's unit,
+    /// which declares none, gives 1, as before; a glue unit that declares one (a ghost's kit
+    /// alpha, a pet's display alpha) gives it to its own batches and to its attached models'. The
+    /// glue frame's batches and emitters take its scene's light (`0x4e3a20`), and wait hidden while
+    /// the scene has none.
+    #[test]
+    fn a_frame_batch_takes_its_models_own_alpha_and_the_glue_frame_its_scenes_light() {
+        use crate::entities::frame_scene::FrameBody;
+        use benilla_world::model_fade::{ModelFade, ParentModel};
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = bevy::render::renderer::RenderDevice::from(device);
+        let (world_buf, pane_buf, scene_buf) = (buffer(&device), buffer(&device), buffer(&device));
+        let mut lights = light::BoothLight::default();
+        lights.pane.buffer = Some(pane_buf.clone());
+        let mut store = Assets::<WowModelMaterial>::default();
+        let steady = store.add(built(&world_buf));
+        let mut app = App::new();
+        app.register_required_components::<Mesh3d, Visibility>();
+        app.insert_resource(store)
+            .insert_resource(lights)
+            .init_resource::<Booths>()
+            .init_resource::<crate::model_frame::ModelFrameAlphas>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        let unit = |app: &mut App, layer: usize, fade: Option<f32>| {
+            let mut e = app.world_mut().spawn((
+                FrameBody {
+                    net: crate::net::NetEntity {
+                        kind: benilla_protocol::EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    layer: RenderLayers::layer(layer),
+                    source: None,
+                },
+                Transform::IDENTITY,
+            ));
+            if let Some(a) = fade {
+                e.insert(ModelFade(a));
+            }
+            e.id()
+        };
+        let batch = |app: &mut App, layer: usize, parent: Entity| {
+            let e = app
+                .world_mut()
+                .spawn((
+                    Mesh3d(Handle::default()),
+                    MeshMaterial3d(steady.clone()),
+                    bevy::mesh::MeshTag(0),
+                    RenderLayers::layer(layer),
+                    FrameSceneMember,
+                    ChildOf(parent),
+                ))
+                .id();
+            born(app, e, layer)
+        };
+        let pane_unit = unit(&mut app, super::super::PAPERDOLL_LAYER, None);
+        let pane = batch(&mut app, super::super::PAPERDOLL_LAYER, pane_unit);
+        let glue = super::super::GLUE_LAYER;
+        let ghost = unit(&mut app, glue, Some(0.5));
+        let body = batch(&mut app, glue, ghost);
+        // A held item: its root links to the body, its batch under a joint of its own.
+        let item = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ParentModel(ghost), ChildOf(ghost)))
+            .id();
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(item)))
+            .id();
+        let held = batch(&mut app, glue, joint);
+        app.add_systems(
+            Update,
+            (frame_lights, super::super::booth::push_booth_mat_alpha).chain(),
+        );
+
+        // No scene up: the glue batches wait hidden, the pane's is relit.
+        app.update();
+        let relit = |app: &App, e: Entity| app.world().get::<FrameRelit>(e).unwrap().0;
+        assert!(relit(&app, pane));
+        assert!(
+            !relit(&app, body) && !relit(&app, held),
+            "no scene: retried"
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(body).unwrap(),
+            Visibility::Hidden
+        );
+
+        let scene = super::super::glue_booth::CreateScene::lit_by(
+            Entity::PLACEHOLDER,
+            Entity::PLACEHOLDER,
+            scene_buf.clone(),
+        );
+        app.insert_resource(scene);
+        app.update();
+        let world = app.world();
+        let base = |e: Entity| world.get::<BoothMatAlpha>(e).map(|m| m.base);
+        assert_eq!(base(pane), Some(1.0), "a pane's unit declares no alpha");
+        assert_eq!(base(body), Some(0.5), "the ghost's own alpha");
+        assert_eq!(
+            base(held),
+            Some(0.5),
+            "…and its held item's, composed onto it"
+        );
+        let lit_by = |e: Entity| {
+            let mat = world.get::<MeshMaterial3d<WowModelMaterial>>(e).unwrap();
+            let mats = world.resource::<Assets<WowModelMaterial>>();
+            mats.get(&mat.0).unwrap().extension.light_buf.id()
+        };
+        assert_eq!(lit_by(pane), pane_buf.id());
+        assert_eq!(lit_by(body), scene_buf.id(), "the glue frame's scene light");
+        assert_eq!(lit_by(held), scene_buf.id());
+        assert_eq!(
+            world.get::<BoothMatAlpha>(body).map(|m| m.slot),
+            Some(Some(ModelSlot::GlueScene))
+        );
     }
 
     /// An effect batch with an alpha of its own (an item glow's or a hung kit's solid batch) keeps

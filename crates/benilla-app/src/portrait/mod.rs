@@ -47,16 +47,15 @@ pub(crate) use booth::stand_stage;
 /// Translucency twins, one type for the preview and booth halves of a batch so they agree.
 pub(crate) use booth::BoothTwins;
 use booth::{
-    clear_booth_rig, spawn_booth_effects, spawn_booth_model, spawn_booth_own_emitters,
-    BoothBillboardSpec, BoothEffects, BoothInstance, BoothMotion, BoothPart, BoothRider,
+    clear_booth_rig, spawn_booth_model, spawn_booth_own_emitters, BoothBillboardSpec,
+    BoothInstance, BoothMotion, BoothPart,
 };
 mod dressup;
 pub(crate) use dressup::DressUpPreview;
 mod glue_booth;
 pub(crate) use glue_booth::{
-    CreateLook, GhostKit, GlueLook, GluePetBake, GluePreview, GluePreviewBake, GlueScene,
-    PaneLights, PetLook, PreviewBillboard, PreviewEffects, PreviewLoops, PreviewPart, PreviewRider,
-    SceneFog, SelectLook, GLUE_SLOT,
+    CreateLook, GhostEffect, GhostKit, GlueCharWant, GlueLook, GluePetWant, GluePreview, GlueScene,
+    GlueUnits, PaneLights, PetLook, PreviewLoops, SceneFog, SelectLook, GLUE_SLOT,
 };
 mod frame_units;
 pub(crate) use frame_units::{batch_marks, FrameLoops, FrameRelit};
@@ -1048,8 +1047,8 @@ impl Plugin for PortraitPlugin {
             .init_resource::<StableBooth>()
             .init_resource::<CompanionBooth>()
             .init_resource::<glue_booth::GluePreview>()
-            .init_resource::<glue_booth::GluePreviewBake>()
-            .init_resource::<glue_booth::GluePetBake>()
+            .init_resource::<glue_booth::GlueUnits>()
+            .init_resource::<glue_booth::GlueHost>()
             .init_resource::<dressup::DressUpPreview>()
             .init_resource::<Booths>()
             .init_resource::<BoothPanes>()
@@ -1091,13 +1090,13 @@ impl Plugin for PortraitPlugin {
                     // The scene before the character standing in it: they commit as one pair
                     // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
                     glue_booth::sync_glue_scene,
-                    glue_booth::sync_glue_booth,
+                    glue_booth::sync_glue_units,
+                    // A ghost's kit models, at the points its built model has.
+                    glue_booth::hang_glue_ghost_kits,
                     // The glue screens' FFX state, off the same look every screen already writes.
                     glue_booth::sync_glue_ffx,
                     // After the scene's framing: the viewport and clear it decided.
                     glue_booth::pillarbox_glue_scene,
-                    // After the scene: the pet's seat and its light are the scene's to publish.
-                    glue_booth::sync_glue_pet,
                     // After the shown pane's model and facing are read as its model frame renders.
                     dressup::sync_dressup_booth.after(crate::ui_dressup::sync_dressup_booth),
                     // The frames' light and alpha on the copies the dressing path built, before the
@@ -1113,6 +1112,21 @@ impl Plugin for PortraitPlugin {
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
                     .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender),
+            )
+            // A ghost record's glue character takes its kit's tint over the units' own tint pass,
+            // which writes identity on each new rig slot; drawn with the model frames (`0x495410`).
+            // The UI render's step follows the scene's, so the tint lands after the units'
+            // pre-animate (`0x494f30` at `0x495456`).
+            .add_systems(
+                PostUpdate,
+                glue_booth::tint_glue_ghosts
+                    .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .run_if(
+                        bevy::ecs::schedule::common_conditions::any_with_component::<
+                            glue_booth::GlueGhostTint,
+                        >,
+                    ),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(

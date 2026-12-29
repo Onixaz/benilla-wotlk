@@ -31,7 +31,7 @@ mod attach;
 pub(crate) mod frame_scene;
 #[cfg(test)]
 pub(crate) use attach::appear_ramps;
-use attach::{build_glue_pet, build_glue_preview};
+use attach::build_glue_units;
 
 /// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
 /// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
@@ -457,18 +457,6 @@ impl Creatures {
         })
     }
 
-    /// A built display's rig, for the booth to pose a fresh instance at Stand as the reference's
-    /// bake does, not the unit's live pose; a WMO display's skeleton is empty.
-    pub(crate) fn display_rig(&self, display_id: u32) -> Option<DisplayRig<'_>> {
-        let dm = self.models.get(&display_id)?;
-        dm.parts.as_ref()?; // not yet built
-        Some(DisplayRig {
-            skeleton: &dm.skeleton,
-            inverse_bindposes: dm.inverse_bindposes.clone(),
-            animations: dm.animations.as_ref(),
-        })
-    }
-
     /// A catalog-less cache of loaded models, each a display id with its own emitters and ribbons.
     #[cfg(test)]
     pub(crate) fn with_effects(
@@ -492,14 +480,6 @@ impl Creatures {
             models: models.collect(),
         }
     }
-}
-
-/// The skeleton/animation surface the portrait booth poses a bake with ([`Creatures::display_rig`]).
-pub(crate) struct DisplayRig<'a> {
-    pub(crate) skeleton: &'a benilla_assets::ModelSkeleton,
-    /// `None` only for a WMO or model-less display, whose skeleton is empty.
-    pub(crate) inverse_bindposes: Option<Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-    pub(crate) animations: Option<&'a benilla_assets::ModelAnimations>,
 }
 
 /// The `GameObjectDisplayInfo` catalog and per-display [`DisplayModel`] cache.
@@ -1096,11 +1076,9 @@ impl Plugin for EntitiesPlugin {
                     tick_shard_emitters.after(arm_ground_effects),
                 ),
                 update_display_models.in_set(DisplayBuildSet),
-                // The glue screens' character, assembled from the display built just above.
-                build_glue_preview,
-                // The select screen's pet, on its own latch so a slow pet model never holds the
-                // character back.
-                build_glue_pet,
+                // The glue screens' character and pet as frame units, from the look; their
+                // dressing runs with every frame unit's below.
+                build_glue_units,
                 // A model frame's copy arms its own first sequence once its model is built, then
                 // hangs the effect models it copied from its unit.
                 (
