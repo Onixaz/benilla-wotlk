@@ -335,21 +335,21 @@ pub(super) fn spawn_part(
     dress.scene.place_on(&mut child);
     if world {
         child.insert((
-        // The portrait booth's mirror: both mesh twins (the booth poses the skinned one at Stand)
-        // and the steady material, never a fade variant.
-        crate::portrait::PortraitPart {
-            static_mesh: part.mesh.clone(),
-            skinned_mesh: part.skinned_mesh.clone(),
-            material: mats.steady.clone(),
-            loops: part.booth_loops(),
-            sort: part.geometry.sort,
-            twins: crate::portrait::BoothTwins {
-                blend: set.blend.cloned(),
-                zfill: set.zfill.cloned(),
+            // The portrait booth's mirror: both mesh twins (the booth poses the skinned one at Stand)
+            // and the steady material, never a fade variant.
+            crate::portrait::PortraitPart {
+                static_mesh: part.mesh.clone(),
+                skinned_mesh: part.skinned_mesh.clone(),
+                material: mats.steady.clone(),
+                loops: part.booth_loops(),
+                sort: part.geometry.sort,
+                twins: crate::portrait::BoothTwins {
+                    blend: set.blend.cloned(),
+                    zfill: set.zfill.cloned(),
+                },
             },
-        },
-        // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
-        benilla_world::interact::PickMesh(part.geometry.clone()),
+            // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
+            benilla_world::interact::PickMesh(part.geometry.clone()),
         ));
     }
     // The model's batches rank inside one transparent group.
@@ -361,7 +361,11 @@ pub(super) fn spawn_part(
     if let Some(group) = group {
         child.insert(group);
     }
-    if let Some(&room) = dress.rooms.filter(|_| world).and_then(|rooms| rooms.get(index)) {
+    if let Some(&room) = dress
+        .rooms
+        .filter(|_| world)
+        .and_then(|rooms| rooms.get(index))
+    {
         child.insert(benilla_world::wmo_portal::WmoGroupVis::of_object(
             dress.unit, room,
         ));
@@ -416,8 +420,8 @@ pub(super) fn spawn_part(
     // Indoor lighting, anchored at the unit root so every part shares its verdict: the footprint
     // MOCV bake, with the matte ×1.0 as the bake's miss fallback. The world's rooms light only the
     // world's scene.
-    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit)
-        .filter(|_| world)
+    if let Some(lit) =
+        part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit).filter(|_| world)
     {
         child.insert(lit);
     }
@@ -455,12 +459,17 @@ fn spawn_billboard_part(
     let set = mats.fade_set(part.geometry.always_transparent);
     let world = dress.scene.is_world();
     let anchor = commands
-        .spawn((Transform::default(), Visibility::default(), ChildOf(dress.unit)))
+        .spawn((
+            Transform::default(),
+            Visibility::default(),
+            ChildOf(dress.unit),
+        ))
         .id();
     dress.scene.place(commands, anchor);
     if world {
-        commands.entity(anchor).insert(
-            crate::portrait::PortraitBillboard {
+        commands
+            .entity(anchor)
+            .insert(crate::portrait::PortraitBillboard {
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
                 bone: info.bone,
@@ -476,8 +485,7 @@ fn spawn_billboard_part(
                     blend: set.blend.cloned(),
                     zfill: set.zfill.cloned(),
                 },
-            },
-        );
+            });
     }
     let (owner, at_joint) = match dress.anchors.get(&info.bone).copied() {
         Some(j) => (j, true),
@@ -532,8 +540,8 @@ fn spawn_billboard_part(
     if let Some(aabb) = part.aabb {
         card.insert(aabb);
     }
-    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit)
-        .filter(|_| world)
+    if let Some(lit) =
+        part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit).filter(|_| world)
     {
         card.insert(lit);
     }

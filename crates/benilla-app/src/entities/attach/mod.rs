@@ -557,56 +557,56 @@ pub(super) fn attach_entity_visuals(
             // The world scene's marks on the root: its light node, bounds and culls' inputs, link
             // anchors and picking volumes. A frame's scene has none of them.
             if world {
-            commands
-                .entity(entity)
-                .insert_if_new(match (shared, net.kind) {
-                    (Some(node), _) => node.shared(),
-                    (None, EntityKind::Unit | EntityKind::Player | EntityKind::GameObject) => {
-                        benilla_world::entity_shade::GroundShade::default()
+                commands
+                    .entity(entity)
+                    .insert_if_new(match (shared, net.kind) {
+                        (Some(node), _) => node.shared(),
+                        (None, EntityKind::Unit | EntityKind::Player | EntityKind::GameObject) => {
+                            benilla_world::entity_shade::GroundShade::default()
+                        }
+                        (None, _) => benilla_world::entity_shade::GroundShade::unstepped(),
+                    });
+                // A GameObject's attach point ([`benilla_world::interior::ContainmentAttach`]).
+                commands
+                    .entity(entity)
+                    .insert(benilla_world::interior::BodyBakeCenter(bake_center));
+                // The box and sphere the object update places in the scene (`0x780240`); without a
+                // model, a point at the origin.
+                match dm {
+                    Some(d) => {
+                        commands
+                            .entity(entity)
+                            .insert(benilla_world::scene_list::SceneBounds {
+                                bbox: d.bbox_local,
+                                radius: d.sphere_radius_local,
+                            });
                     }
-                    (None, _) => benilla_world::entity_shade::GroundShade::unstepped(),
-                });
-            // A GameObject's attach point ([`benilla_world::interior::ContainmentAttach`]).
-            commands
-                .entity(entity)
-                .insert(benilla_world::interior::BodyBakeCenter(bake_center));
-            // The box and sphere the object update places in the scene (`0x780240`); without a
-            // model, a point at the origin.
-            match dm {
-                Some(d) => {
-                    commands
-                        .entity(entity)
-                        .insert(benilla_world::scene_list::SceneBounds {
-                            bbox: d.bbox_local,
-                            radius: d.sphere_radius_local,
-                        });
+                    None => {
+                        commands
+                            .entity(entity)
+                            .remove::<benilla_world::scene_list::SceneBounds>();
+                    }
                 }
-                None => {
-                    commands
-                        .entity(entity)
-                        .remove::<benilla_world::scene_list::SceneBounds>();
+                // A display of the stalker model carries the map entity flag `0x4000` (`0x781c41`).
+                if dm.is_some_and(|d| is_stalker(&display_label(&d.handle))) {
+                    commands.entity(entity).insert(super::StalkerModel);
+                } else {
+                    commands.entity(entity).remove::<super::StalkerModel>();
                 }
-            }
-            // A display of the stalker model carries the map entity flag `0x4000` (`0x781c41`).
-            if dm.is_some_and(|d| is_stalker(&display_label(&d.handle))) {
-                commands.entity(entity).insert(super::StalkerModel);
-            } else {
-                commands.entity(entity).remove::<super::StalkerModel>();
-            }
-            // The light node's attach mode (`[node+0x90]` bit 13): a GameObject by containment at
-            // its bounds centre, a unit by down-ray at its position.
-            match net.kind {
-                EntityKind::GameObject => {
-                    commands
-                        .entity(entity)
-                        .insert(benilla_world::interior::ContainmentAttach);
+                // The light node's attach mode (`[node+0x90]` bit 13): a GameObject by containment at
+                // its bounds centre, a unit by down-ray at its position.
+                match net.kind {
+                    EntityKind::GameObject => {
+                        commands
+                            .entity(entity)
+                            .insert(benilla_world::interior::ContainmentAttach);
+                    }
+                    _ => {
+                        commands
+                            .entity(entity)
+                            .remove::<benilla_world::interior::ContainmentAttach>();
+                    }
                 }
-                _ => {
-                    commands
-                        .entity(entity)
-                        .remove::<benilla_world::interior::ContainmentAttach>();
-                }
-            }
             }
             let object = WorldObject {
                 kind,
@@ -634,10 +634,7 @@ pub(super) fn attach_entity_visuals(
                     // node.
                     let mut joints_root = rider_root;
                     // The tilt follows the world's ground: a frame's unit stands untilted.
-                    if let Some(spec) = d
-                        .conform_spec()
-                        .filter(|_| world && rider_root == entity)
-                    {
+                    if let Some(spec) = d.conform_spec().filter(|_| world && rider_root == entity) {
                         joints_root = super::conform::spawn_node(
                             &mut commands,
                             entity,
@@ -1544,7 +1541,11 @@ pub(super) mod tests {
                 || e.contains::<benilla_world::particles::ParticleEmitter>()
                 || e.contains::<benilla_world::ribbons::RibbonTrail>()
             {
-                assert_eq!(e.get::<RenderLayers>(), Some(&layer), "on the frame's layer");
+                assert_eq!(
+                    e.get::<RenderLayers>(),
+                    Some(&layer),
+                    "on the frame's layer"
+                );
             }
             assert!(
                 e.contains::<benilla_world::scene_list::FrameSceneMember>(),
@@ -1565,7 +1566,10 @@ pub(super) mod tests {
         }
         let root = world.entity(framed);
         assert!(root.contains::<VisualAttached>(), "built");
-        assert!(root.contains::<crate::portrait::StageRig>(), "a stage's rig");
+        assert!(
+            root.contains::<crate::portrait::StageRig>(),
+            "a stage's rig"
+        );
         assert!(
             !(root.contains::<NetEntity>()
                 || root.contains::<SceneBounds>()
@@ -1582,7 +1586,10 @@ pub(super) mod tests {
         // The world unit is the world's as before.
         for &e in &world_parts {
             let e = world.entity(e);
-            assert!(e.get::<RenderLayers>().is_none(), "the world's default layer");
+            assert!(
+                e.get::<RenderLayers>().is_none(),
+                "the world's default layer"
+            );
             if e.contains::<ModelPart>() {
                 assert!(e.contains::<PickMesh>() && e.contains::<CreaturePickPart>());
                 assert!(e.contains::<BaseModelPart>());
