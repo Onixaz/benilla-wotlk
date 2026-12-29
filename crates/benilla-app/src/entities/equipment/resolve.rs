@@ -401,7 +401,11 @@ pub(in crate::entities) fn resolve_equipment(
             visual_sheath: visual_sheath.map(|v| v.0),
             nocked: nocked.map(|n| n.display_id),
         };
-        if !caches_moved && !store.is_changed() && current_key == Some(&key) && unit_edges.is_none()
+        if !caches_moved
+            && !store.is_changed()
+            && current_key == Some(&key)
+            && current_dress.is_some_and(|d| d.display_id == net_entity.display_id)
+            && unit_edges.is_none()
         {
             continue;
         }
@@ -592,10 +596,13 @@ pub(in crate::entities) fn resolve_equipment(
         // A player in a non-character display (a form, a morph) resolves `Wielded` but attaches no
         // item models: the reference's attach lives on the character component.
         let char_component = net_entity.kind != EntityKind::Player
-            || net_entity
+            || display_model.is_none_or(|dm| dm.is_character_body);
+        // `CreatureModelData.Flags & 0x10` keeps hand items off the model (`0x72dbd2`).
+        let show_hand_items = char_component
+            && !net_entity
                 .display_id
-                .and_then(|d| creatures.as_deref()?.models.get(&d))
-                .is_none_or(|dm| dm.is_character_body);
+                .zip(creatures.as_deref())
+                .is_some_and(|(d, c)| c.hides_hand_effects(d));
         let mut slots: [Option<HeldSlot>; ATTACH_SLOTS] = [None; ATTACH_SLOTS];
         let mut wielded = Wielded {
             // Read where the reference's weapon getter reads it.
@@ -699,7 +706,7 @@ pub(in crate::entities) fn resolve_equipment(
             let Some((display, inv_type, item_sheath, _, _, _)) = resolved[slot] else {
                 continue;
             };
-            if !char_component {
+            if !show_hand_items {
                 continue;
             }
             // The chair takes a shield off our own arm (`0x52fa5d`).
@@ -773,7 +780,7 @@ pub(in crate::entities) fn resolve_equipment(
         }
         // The nocked ammo, per shot from `SMSG_SPELL_START` for any caster (`ammo_attach`).
         if let (true, Some(ammo), Some(attach)) =
-            (char_component, nocked, ammo_attach(ranged_inv_type))
+            (show_hand_items, nocked, ammo_attach(ranged_inv_type))
         {
             ensure_item_model_mut(
                 &mut held,
@@ -1721,8 +1728,15 @@ mod tests {
     const VIRTUAL_ITEM: u16 = benilla_protocol::field::FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID;
     const UNIT_BYTES_2: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_2;
 
-    /// A creature holding `items` (slot, entry); rows: hip sword 500, back 2H 501, bow 502, 503 display 0.
     fn creature_app(items: &[(u16, u32)], sheath: u8) -> (App, Entity) {
+        let (mut app, creature) = creature_setup(3167, items, sheath);
+        app.update();
+        (app, creature)
+    }
+
+    /// A creature holding `items` (slot, entry) before its first equipment pass.
+    /// Rows: hip sword 500, back 2H 501, bow 502, 503 display 0, shield 504.
+    fn creature_setup(display_id: u32, items: &[(u16, u32)], sheath: u8) -> (App, Entity) {
         use benilla_formats::ItemDbcRow;
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
@@ -1746,6 +1760,7 @@ mod tests {
             (501, row(951, 2, 8, 1, 17, 1)),
             (502, row(952, 2, 2, 2, 15, 0)),
             (503, row(0, 2, 7, 1, 21, 3)),
+            (504, row(954, 4, 6, 1, 14, 4)),
         ]
         .into();
         app.insert_resource(displays);
@@ -1754,14 +1769,13 @@ mod tests {
             .spawn((
                 NetEntity {
                     kind: EntityKind::Unit,
-                    display_id: Some(3167),
+                    display_id: Some(display_id),
                     scale: 1.0,
                 },
                 creature_store(items, sheath),
             ))
             .id();
         app.add_systems(Update, resolve_equipment);
-        app.update();
         (app, creature)
     }
 
@@ -1777,6 +1791,93 @@ mod tests {
             .get::<HeldItems>(creature)
             .and_then(|h| h.slots[slot].as_ref())
             .map(|s| (s.display, s.attach))
+    }
+
+    const ARMED_DISPLAY: u32 = 1;
+    const BARE_DISPLAY: u32 = 2;
+
+    fn armed_creature(display_id: u32) -> (App, Entity) {
+        use super::super::{attach_held_items, BoneAttach};
+        use super::attach_id::{HAND_ARROW, HAND_LEFT, HAND_RIGHT, SHIELD};
+        use crate::entities::Creatures;
+        use benilla_formats::CreatureCatalog;
+
+        let (mut app, creature) = creature_setup(display_id, &[(0, 500), (1, 504), (2, 502)], 1);
+        app.insert_resource(Creatures::from_catalog(CreatureCatalog::from_footfalls([
+            (ARMED_DISPLAY, 0x8, -1, 0),
+            (BARE_DISPLAY, 0x8 | 0x10, -1, 0),
+        ])));
+        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        app.init_resource::<Assets<Mesh>>();
+        app.world_mut().entity_mut(creature).insert((
+            BoneAttach {
+                points: [HAND_RIGHT, HAND_LEFT, SHIELD, HAND_ARROW]
+                    .map(|id| (id, (0, Vec3::ZERO)))
+                    .into(),
+                markers: default(),
+            },
+            benilla_world::testing::test_rig_pose(creature, &[Vec3::ZERO]),
+        ));
+        app.add_systems(Update, attach_held_items.after(resolve_equipment));
+        app.update();
+        (app, creature)
+    }
+
+    fn draw_bow(app: &mut App, creature: Entity) {
+        app.world_mut().entity_mut(creature).insert((
+            super::VisualSheath([2; 2]),
+            super::NockedAmmo { display_id: 955 },
+        ));
+        app.update();
+    }
+
+    #[test]
+    fn creature_model_flag_keeps_the_hands_empty() {
+        use crate::creature_anim::Wielded;
+
+        let (mut app, unit) = armed_creature(BARE_DISPLAY);
+        let items = |app: &App| app.world().get::<HeldItems>(unit).unwrap().slots;
+        assert!(items(&app).iter().all(Option::is_none));
+        assert_eq!(app.world().get::<Wielded>(unit).unwrap().main, Some((2, 7)));
+
+        draw_bow(&mut app, unit);
+        assert!(items(&app).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn creature_model_without_the_flag_hangs_its_weapon() {
+        use super::attach_id::{HAND_ARROW, HAND_LEFT, HAND_RIGHT, SHIELD};
+
+        let (mut app, unit) = armed_creature(ARMED_DISPLAY);
+        assert_eq!(held_slot(&app, unit, 0), Some((950, HAND_RIGHT)));
+        assert_eq!(held_slot(&app, unit, 1), Some((954, SHIELD)));
+
+        draw_bow(&mut app, unit);
+        assert_eq!(held_slot(&app, unit, 2), Some((952, HAND_LEFT)));
+        assert_eq!(held_slot(&app, unit, 6), Some((955, HAND_ARROW)));
+    }
+
+    #[test]
+    fn creature_model_change_drops_and_restores_the_weapon() {
+        use super::super::HeldAttached;
+
+        let (mut app, unit) = armed_creature(ARMED_DISPLAY);
+        let hangs = |app: &App| {
+            app.world()
+                .get::<HeldAttached>(unit)
+                .unwrap()
+                .hangs_at_hand(false)
+        };
+        assert!(hangs(&app));
+        // Only the display changes: the item fields and sheath stay put.
+        for (display, expected) in [(BARE_DISPLAY, false), (ARMED_DISPLAY, true)] {
+            app.world_mut()
+                .get_mut::<NetEntity>(unit)
+                .unwrap()
+                .display_id = Some(display);
+            app.update();
+            assert_eq!(hangs(&app), expected);
+        }
     }
 
     #[test]
