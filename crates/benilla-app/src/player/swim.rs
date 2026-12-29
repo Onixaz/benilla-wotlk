@@ -45,13 +45,21 @@ pub(super) fn swim_exit_depth(h: f32) -> f32 {
     swim_enter_depth(h) - SWIM_HYSTERESIS
 }
 
-/// The Bevy-Y surface of any liquid over the feet: magma and slime are swum in like water. The
-/// subject is the player, so its own interior claim picks which room's liquid answers.
+/// The level of any liquid over the feet, as the liquid query gives it (`0x77f1e0`): the
+/// reference's Z, which is Bevy Y. Magma and slime are swum in like water. The subject is the
+/// player, so its own interior claim picks which room's liquid answers. Each reader takes its own
+/// depth from the level and the feet, as the reference does: [`depth_over_feet`] for the swim
+/// decision, the unrounded difference for the jump key's deep test and the walk's pitch.
 pub(super) fn surface_over_feet(world: &WorldPoint, feet: Vec3) -> Option<f32> {
-    let wow = bevy_to_wow(feet);
     world
-        .liquid_at(Subject::Player, wow)
-        .map(|hit| feet.y + (hit.surface_z - wow[2]))
+        .liquid_at(Subject::Player, bevy_to_wow(feet))
+        .map(|hit| hit.surface_z)
+}
+
+/// The swim decision's depth over the feet (`0x730d5d`-`0x730d63`): `level - z` on the 53-bit x87,
+/// stored once as an f32, which the start, the stay and the hop read (`[ebp-0x4]`).
+pub(super) fn depth_over_feet(level: f32, z: f32) -> f32 {
+    (f64::from(level) - f64::from(z)) as f32
 }
 
 /// Latches [`Player::swimming`] as the swim decision (`0x730d10`) does and returns it: enter on a
@@ -73,7 +81,7 @@ pub(super) fn update_swimming(
     let was = player.swimming;
     let can_swim = may_swim(unit_flags) && !player.on_transport();
     // No liquid reads as depth 0 (`0x730d42`), which enters nothing.
-    let depth = surface_y.map(|surface| surface - player.pos.y);
+    let depth = surface_y.map(|level| depth_over_feet(level, player.pos.y));
     let h = player.collision_height.0;
     player.swimming = if player.swimming {
         player.flying || (depth.is_some_and(|d| d >= swim_exit_depth(h)) && can_swim)
@@ -157,6 +165,51 @@ mod tests {
         }
         assert!(!may_swim(0), "no flags at all walks the lakebed");
         assert!(!may_swim(!(0x8 | 0x800 | 0x10 | 0x8000)));
+    }
+
+    /// The level over the feet is the liquid query's own (`0x77f1e0`), and each reader takes its
+    /// own depth from it and the feet: the swim decision `level - z` once as an f32 (`0x730d63`),
+    /// the jump key's deep test unrounded (`0x718a5d`). Near the feet's zero a level rebuilt as
+    /// `z + (level - z)` in f32 comes out an ulp low, which leaves the decision's depth as it was
+    /// but takes the deep test under half the height.
+    #[test]
+    fn the_level_over_the_feet_is_the_query_s_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let level = f32::from_bits(0x3ed9_751d); // 0.42472163
+        let z = f32::from_bits(0xbf17_3d40); // -0.59077835
+        let mut world = World::new();
+        benilla_world::world_point::init_world_point_resources(&mut world);
+        let still = benilla_formats::LiquidKind::Still;
+        benilla_world::world_point::lay_liquid_for_tests(&mut world, still, level);
+        let feet = benilla_assets::coords::wow_to_bevy([0.0, 0.0, z]);
+        let got = world
+            .run_system_once(move |point: WorldPoint| surface_over_feet(&point, feet))
+            .unwrap();
+        assert_eq!(
+            got.map(f32::to_bits),
+            Some(level.to_bits()),
+            "the level as laid"
+        );
+
+        // The decision's depth: one f32, 1.0155 (0x3f81fbe7), the same from either level.
+        let rebuilt = z + (level - z);
+        assert_eq!(
+            rebuilt.to_bits(),
+            0x3ed9_751c,
+            "a rebuilt level is an ulp low"
+        );
+        assert_eq!(depth_over_feet(level, z).to_bits(), 0x3f81_fbe7);
+        assert_eq!(depth_over_feet(rebuilt, z).to_bits(), 0x3f81_fbe7);
+        assert_eq!((rebuilt - z).to_bits(), 0x3f81_fbe7);
+
+        // The jump key's: 1.01549997926 over half of 2.031 (1.01549994946), from the level
+        // itself only.
+        let deep = crate::creature_anim::net::deep_in_liquid;
+        assert!(deep(got, z, HUMAN_MALE), "deep");
+        assert!(
+            !deep(Some(rebuilt), z, HUMAN_MALE),
+            "not from a rebuilt level"
+        );
     }
 
     /// A unit that may not swim neither enters nor stays, and neither does one on a transport

@@ -504,11 +504,12 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32, now: u32) -
     if !(player.swimming || player.flying) || delta.length_squared() <= STUCK * STUCK {
         return PitchStep::default();
     }
-    let at_surface = player.liquid_surface.is_some_and(|surface| {
-        let depth = surface - player.pos.y;
-        depth > 0.0
-            && (depth - super::swim::swim_enter_depth(player.collision_height.0)).abs()
-                < PITCH_DEADZONE
+    // On the 53-bit x87, nothing rounded: the level over the feet, and its depth within the
+    // deadzone of `0.75·h` (`0x72f22a`-`0x72f256`).
+    let at_surface = player.liquid_surface.is_some_and(|level| {
+        let (level, z) = (f64::from(level), f64::from(player.pos.y));
+        let line = f64::from(player.collision_height.0) * 0.75;
+        level > z && ((level - z) - line).abs() < f64::from(PITCH_DEADZONE)
     });
     if delta.y > 0.0 && at_surface {
         let set = player.mover_pitch != 0.0;
@@ -1567,6 +1568,42 @@ mod tests {
         assert_eq!(player.mover_pitch, 0.0);
         // A goal below dives as anywhere else.
         assert!(steer_pitch(&mut player, Vec3::new(0.0, -8.0, -8.0), 0.1, 0).pitching);
+    }
+
+    /// The surface test of the walk's pitch takes nothing rounded (`0x72f22a`-`0x72f256`): the
+    /// depth `level - z` and the line `0.75·h` on the 53-bit x87, against 0.001. Two depths an f32
+    /// puts on the other side of the deadzone.
+    #[test]
+    fn the_walk_s_surface_test_rounds_neither_depth_nor_line() {
+        let swimmer = |h: f32, level: u32, z: u32| Player {
+            swimming: true,
+            mover_pitch: 0.4,
+            liquid_surface: Some(f32::from_bits(level)),
+            pos: Vec3::new(0.0, f32::from_bits(z), 0.0),
+            collision_height: crate::entities::CollisionHeight(h),
+            ..Player::default()
+        };
+        let up = Vec3::new(0.0, 8.0, -8.0);
+        // 1.52224992216 against 1.52324992418: 0.00100000202 under the line, outside the deadzone,
+        // so it pitches up to the goal (in f32, -0.00099993 and level).
+        let mut out = swimmer(2.031, 0x3fd3_ba03, 0x3e07_0769);
+        assert!(
+            steer_pitch(&mut out, up, 0.1, 0).pitching,
+            "outside: it pitches"
+        );
+        // 1.50099999458 against 1.5: 0.00099999458 over, inside, so it levels (in f32, 0.00100005
+        // and a pitch).
+        let mut at = swimmer(2.0, 0x3fca_905a, 0x3da6_f957);
+        let step = steer_pitch(&mut at, up, 0.1, 0);
+        assert_eq!(
+            step,
+            PitchStep {
+                set: true,
+                ..default()
+            },
+            "inside: it levels"
+        );
+        assert_eq!(at.mover_pitch, 0.0);
     }
 
     /// A mover that may fly takes off for a goal over 45° and `sqrt 2` yd off (`0x731d91`).

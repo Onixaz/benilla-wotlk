@@ -1175,9 +1175,11 @@ fn jump_core(
         can_fly: player.modes.can_fly,
         moving,
         turning,
-        deep: player
-            .liquid_surface
-            .is_some_and(|s| s - player.pos.y > player.collision_height.0 * 0.5),
+        deep: crate::creature_anim::net::deep_in_liquid(
+            player.liquid_surface,
+            player.pos.y,
+            player.collision_height.0,
+        ),
     });
     (press, unit.map(|(e, _)| e))
 }
@@ -1241,6 +1243,43 @@ mod tests {
             forward,
             ..Head::default()
         }
+    }
+
+    /// The jump key's deep test (`0x72ec79` -> `0x718a20`) reads the level the last tick stored
+    /// and the feet unrounded: a still rider whose depth is over half its height by less than an
+    /// f32 can hold has its press eaten, not flourished.
+    #[test]
+    fn the_jump_key_s_deep_test_reads_the_depth_unrounded() {
+        use bevy::ecs::system::RunSystemOnce;
+        let field = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+        let press = |feet: f32| {
+            let mut world = World::new();
+            world.insert_resource(Player {
+                liquid_surface: Some(f32::from_bits(0x3fa9_4251)),
+                pos: Vec3::new(0.0, feet, 0.0),
+                collision_height: crate::entities::CollisionHeight(2.031),
+                ..Player::default()
+            });
+            world.spawn((
+                Embodied,
+                ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[(
+                    field, 14,
+                )])),
+            ));
+            world.run_system_once(jump_core).unwrap().0
+        };
+        let feet = f32::from_bits(0x3e9d_19a7);
+        use super::super::vertical::JumpPress;
+        assert_eq!(
+            press(feet),
+            JumpPress::Eaten,
+            "1.01549997926 over 1.01549994946"
+        );
+        assert_eq!(
+            press(feet.next_up()),
+            JumpPress::Flourish,
+            "a hair higher, not deep"
+        );
     }
 
     /// The forced run reads afloat off the movement block's own word (`0x74bbab`), so a vehicle

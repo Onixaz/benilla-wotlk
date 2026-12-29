@@ -394,7 +394,7 @@ pub(super) fn swim(feet_y: f32, surface_y: f32, swimming: bool, h: f32) {
         super::swim::swim_enter_depth(h),
         super::swim::swim_exit_depth(h),
     );
-    let depth = surface_y - feet_y;
+    let depth = super::swim::depth_over_feet(surface_y, feet_y);
     let band = if depth > enter {
         '>'
     } else if depth < exit {
