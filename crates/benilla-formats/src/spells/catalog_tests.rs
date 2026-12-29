@@ -689,6 +689,59 @@ fn spell_schema_decodes_token_float_columns() {
     );
 }
 
+/// Column 22 is read into [`SpellDisplay::exclude_caster_aura_state`] on every row.
+#[test]
+fn real_spell_catalog_reads_excluded_caster_aura_state() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    let raw = chain.read_file(SPELL).expect("Spell.dbc");
+    let set = parse(&raw, spell_schema(), "Spell.dbc").expect("parse Spell.dbc");
+    let mut rows = 0usize;
+    let mut nonzero = 0usize;
+    for r in set.records() {
+        let id = u32_at(r, 0).unwrap_or(0);
+        let Some(d) = cat.get(id) else { continue };
+        // The record's column 22 word (record `+0x58`), independent of the production constant.
+        let col = u32_at(r, 22).unwrap_or(0);
+        assert_eq!(d.exclude_caster_aura_state, col, "spell {id}");
+        rows += 1;
+        nonzero += usize::from(col != 0);
+    }
+    assert!(rows > 40_000);
+    assert!(nonzero > 0, "no 12340 row carries ExcludeCasterAuraState");
+}
+
+/// The excluded caster state is the record's word at `+0x58` (read at `0x73a1d1` and `0x80b8ee`), not a neighbouring column.
+#[test]
+fn the_excluded_caster_aura_state_is_the_records_word_at_0x58() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let spells = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    let raw = chain.read_file(SPELL).expect("Spell.dbc");
+    let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().expect("a word"));
+    let (rows, size) = (word(4) as usize, word(12) as usize);
+    let (mut seen, mut carriers) = (0, 0);
+    for row in 0..rows {
+        let at = 20 + row * size;
+        let Some(d) = spells.get(word(at)) else {
+            continue;
+        };
+        let states = [0x50, 0x54, 0x58, 0x5c].map(|offset| word(at + offset));
+        let read = [
+            d.caster_aura_state,
+            d.target_aura_state,
+            d.exclude_caster_aura_state,
+            d.exclude_target_aura_state,
+        ];
+        assert_eq!(read, states, "spell {}", word(at));
+        seen += 1;
+        carriers += usize::from(states[2] != 0 && states[2] != states[1]);
+    }
+    assert_eq!(seen, rows, "every row is in the catalog");
+    assert!(carriers > 0, "rows tell the column from its neighbours");
+}
+
 /// The attack-start masks: [`SpellDisplay::on_next_swing`] (`0x404`),
 /// [`SpellDisplay::initiates_auto_attack`] (adding `AttributesEx & 0x200`) and
 /// [`SpellDisplay::initiates_auto_attack_at_go`] (`AttributesEx2 & 0x100000`), whose union is

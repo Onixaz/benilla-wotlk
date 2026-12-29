@@ -147,19 +147,126 @@ pub(crate) fn cast_cc_refusal(
     None
 }
 
-/// The aura-spell legs of a press: `CASTER_AURASTATE` for the caster's, `TARGET_AURASTATE` for a
-/// bound unit's (the shared table's `0x12` and `0x67`).
+/// `0x739650`'s caster aura legs (`0x73a169`-`0x73a2a1`) from `0x73a185`: the combat, aura-state and aura-spell legs, each waived by the caster's aura 262 (`0x72aaf0`).
 pub(super) fn cast_aura_refusal(
     spell: &SpellDisplay,
     spells: &crate::ui_action::Spells,
-    caster: Option<&crate::unit_auras::UnitAuras>,
-    target: Option<&crate::unit_auras::UnitAuras>,
+    caster: &benilla_protocol::ObjectFields,
+    caster_auras: Option<&crate::unit_auras::UnitAuras>,
+    mut waived: impl FnMut() -> bool,
 ) -> Option<u8> {
-    if !super::usable::caster_aura_spells_met(spell, spells, caster) {
-        return Some(0x12);
+    if spell.attributes & benilla_formats::ATTR_NOT_IN_COMBAT != 0
+        && caster.unit_flags() & crate::player::UNIT_FLAG_IN_COMBAT != 0
+        && !waived()
+    {
+        return Some(benilla_protocol::messages::wotlk_cast_fail_shared(1));
     }
-    if !super::usable::target_aura_spells_met(spell, spells, target) {
-        return Some(0x67);
+    let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x16);
+    let state = caster.unit_aura_state();
+    if spell.caster_aura_state != 0
+        && !super::usable::holds_aura_state(state, spell.caster_aura_state)
+        && !waived()
+    {
+        return Some(reason);
+    }
+    if spell.exclude_caster_aura_state != 0
+        && super::usable::holds_aura_state(state, spell.exclude_caster_aura_state)
+        && !waived()
+    {
+        return Some(reason);
+    }
+    if !super::usable::caster_aura_spells_met(spell, spells, caster_auras, &mut waived) {
+        return Some(reason);
+    }
+    None
+}
+
+/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, and AttributesEx 0x100 (`0x80362a`) with 0x6e; its last leg from `0x80368d` is open as #2351.
+pub(super) fn cast_target_refusal(
+    spell: &SpellDisplay,
+    spells: &crate::ui_action::Spells,
+    target_bound: bool,
+    target: Option<(
+        &crate::net::ObjectStore,
+        Option<&crate::unit_auras::UnitAuras>,
+    )>,
+    caster: Option<(
+        &crate::net::ObjectStore,
+        Option<&crate::unit_auras::UnitAuras>,
+    )>,
+    mut waived: impl FnMut() -> bool,
+) -> Option<u8> {
+    // `0x80adc0`-`0x80ade9`: the caster joins the list when any implicit target is 1 (the unit itself).
+    let cast_self = spell
+        .effect_implicit_target_a
+        .iter()
+        .chain(spell.effect_implicit_target_b.iter())
+        .any(|&t| t == 1);
+    let count = usize::from(target_bound) + usize::from(cast_self);
+    if count == 0 {
+        return None; // `0x80350c`: no bound unit passes.
+    }
+    let target_id = spells.for_difficulty(spell.target_aura_spell);
+    let exclude_target_id = spells.for_difficulty(spell.exclude_target_aura_spell);
+    if spell.target_aura_state != 0
+        || spell.exclude_target_aura_state != 0
+        || target_id != 0
+        || exclude_target_id != 0
+    {
+        let mut valid = 0usize;
+        if let Some((store, auras)) = target.filter(|(s, _)| target_bound && s.0.is_unit()) {
+            let state = store.0.unit_aura_state();
+            let mut ok = true;
+            if spell.target_aura_state != 0
+                && !super::usable::holds_aura_state(state, spell.target_aura_state)
+                && !waived()
+            {
+                ok = false;
+            }
+            if ok
+                && spell.exclude_target_aura_state != 0
+                && super::usable::holds_aura_state(state, spell.exclude_target_aura_state)
+                && !waived()
+            {
+                ok = false;
+            }
+            if ok && target_id != 0 && !auras.is_some_and(|t| super::usable::has_aura(t, target_id))
+            {
+                ok = false;
+            }
+            if ok
+                && exclude_target_id != 0
+                && auras.is_some_and(|t| super::usable::has_aura(t, exclude_target_id))
+            {
+                ok = false;
+            }
+            if ok {
+                valid += 1;
+            }
+        }
+        if valid == 0 {
+            return Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6f));
+        }
+    }
+    if spell.attributes_ex & 0x100 != 0 {
+        let out_of_combat = |unit: Option<(
+            &crate::net::ObjectStore,
+            Option<&crate::unit_auras::UnitAuras>,
+        )>| {
+            unit.is_some_and(|(store, _)| {
+                store.0.is_unit() && store.0.unit_flags() & crate::player::UNIT_FLAG_IN_COMBAT == 0
+            })
+        };
+        let mut valid = 0usize;
+        if target_bound && out_of_combat(target) {
+            valid += 1;
+        }
+        if cast_self && out_of_combat(caster) {
+            valid += 1;
+        }
+        if valid == 0 {
+            return Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6e));
+        }
     }
     None
 }
@@ -1244,5 +1351,289 @@ mod cc_refusal_tests {
             check(PACIFIED, false, &with_attrs(2, 0x6_0008, 0x10_0000)),
             Some(0x5a)
         );
+    }
+
+    /// `0x739650`'s caster legs each refuse without the aura-262 waiver and pass with it.
+    #[test]
+    fn cast_aura_refusal_asks_the_262_waiver_on_each_caster_leg() {
+        use benilla_protocol::field::{FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
+        use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                6788u32,
+                SpellDisplay {
+                    difficulty_id: 3,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        spells.difficulties =
+            benilla_formats::SpellDifficultyCatalog::from_rows([(3, [6788, 6790, 0, 0])]);
+        let base = || SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let fields = |pairs: &[(u16, u32)]| benilla_protocol::ObjectFields::from_pairs(pairs);
+        let no = || false;
+        let yes = || true;
+        // Only out of combat: Attributes 0x10000000 under UNIT_FLAG_IN_COMBAT.
+        let combat = SpellDisplay {
+            attributes: benilla_formats::ATTR_NOT_IN_COMBAT,
+            ..base()
+        };
+        let fighting = fields(&[(FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_IN_COMBAT)]);
+        assert_eq!(
+            cast_aura_refusal(&combat, &spells, &fighting, None, no),
+            Some(shared(1))
+        );
+        assert_eq!(
+            cast_aura_refusal(&combat, &spells, &fighting, None, yes),
+            None
+        );
+        assert_eq!(
+            cast_aura_refusal(&combat, &spells, &fields(&[]), None, no),
+            None
+        );
+        // Required caster aura state missing, excluded state held.
+        let need_state = SpellDisplay {
+            caster_aura_state: 1,
+            ..base()
+        };
+        assert_eq!(
+            cast_aura_refusal(&need_state, &spells, &fields(&[]), None, no),
+            Some(shared(0x16))
+        );
+        assert_eq!(
+            cast_aura_refusal(&need_state, &spells, &fields(&[]), None, yes),
+            None
+        );
+        assert_eq!(
+            cast_aura_refusal(
+                &need_state,
+                &spells,
+                &fields(&[(FIELD_UNIT_AURASTATE, 1)]),
+                None,
+                no
+            ),
+            None
+        );
+        let exclude_state = SpellDisplay {
+            exclude_caster_aura_state: 1,
+            ..base()
+        };
+        let defended = fields(&[(FIELD_UNIT_AURASTATE, 1)]);
+        assert_eq!(
+            cast_aura_refusal(&exclude_state, &spells, &defended, None, no),
+            Some(shared(0x16))
+        );
+        assert_eq!(
+            cast_aura_refusal(&exclude_state, &spells, &defended, None, yes),
+            None
+        );
+        assert_eq!(
+            cast_aura_refusal(&exclude_state, &spells, &fields(&[]), None, no),
+            None
+        );
+        // Required and excluded caster aura spells, each waived and each through the difficulty.
+        let held = crate::unit_auras::UnitAuras::of(1, &[(0, 6788, 1)]);
+        let need_spell = SpellDisplay {
+            caster_aura_spell: 6788,
+            ..base()
+        };
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), None, no),
+            Some(shared(0x16))
+        );
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), Some(&held), no),
+            None
+        );
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), None, yes),
+            None
+        );
+        let exclude_spell = SpellDisplay {
+            exclude_caster_aura_spell: 6788,
+            ..base()
+        };
+        assert_eq!(
+            cast_aura_refusal(&exclude_spell, &spells, &fields(&[]), Some(&held), no),
+            Some(shared(0x16))
+        );
+        assert_eq!(
+            cast_aura_refusal(&exclude_spell, &spells, &fields(&[]), Some(&held), yes),
+            None
+        );
+        // Each read takes the map's difficulty variant (`0x802850`).
+        spells
+            .instance_difficulty
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        let variant = crate::unit_auras::UnitAuras::of(1, &[(0, 6790, 1)]);
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), Some(&variant), no),
+            None
+        );
+        assert_eq!(
+            cast_aura_refusal(&exclude_spell, &spells, &fields(&[]), Some(&variant), no),
+            Some(shared(0x16))
+        );
+        assert_eq!(
+            cast_aura_refusal(&need_spell, &spells, &fields(&[]), Some(&held), no),
+            Some(shared(0x16))
+        );
+    }
+
+    /// `0x803500`: target states are waived by aura 262, target aura spells are not, implicit target 1 skips the caster and AttributesEx 0x100 needs a unit out of combat.
+    #[test]
+    fn cast_target_refusal_waives_states_but_not_aura_spells_and_reads_the_flag() {
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
+        use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
+        let spells = crate::ui_action::Spells::empty_for_tests();
+        let base = || SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let unit = |pairs: &[(u16, u32)]| {
+            let mut all = vec![(FIELD_OBJECT_TYPE, 0x19)];
+            all.extend_from_slice(pairs);
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&all))
+        };
+        let target = unit(&[(FIELD_UNIT_AURASTATE, 0x2)]);
+        let plain = unit(&[]);
+        let passing = unit(&[(FIELD_UNIT_AURASTATE, 0x1)]);
+        let fighting = unit(&[(FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_IN_COMBAT)]);
+        let caster: Option<(
+            &crate::net::ObjectStore,
+            Option<&crate::unit_auras::UnitAuras>,
+        )> = Some((&plain, None));
+        let check = |d: &SpellDisplay,
+                     bound: bool,
+                     target: Option<(
+            &crate::net::ObjectStore,
+            Option<&crate::unit_auras::UnitAuras>,
+        )>,
+                     caster: Option<(
+            &crate::net::ObjectStore,
+            Option<&crate::unit_auras::UnitAuras>,
+        )>,
+                     waived: bool| {
+            cast_target_refusal(d, &spells, bound, target, caster, || waived)
+        };
+        let need_state = SpellDisplay {
+            target_aura_state: 1,
+            ..base()
+        };
+        assert_eq!(
+            check(&need_state, true, Some((&target, None)), caster, false),
+            Some(shared(0x6f))
+        );
+        assert_eq!(
+            check(&need_state, true, Some((&target, None)), caster, true),
+            None
+        );
+        let exclude_state = SpellDisplay {
+            exclude_target_aura_state: 2,
+            ..base()
+        };
+        assert_eq!(
+            check(&exclude_state, true, Some((&target, None)), caster, false),
+            Some(shared(0x6f))
+        );
+        assert_eq!(
+            check(&exclude_state, true, Some((&target, None)), caster, true),
+            None
+        );
+        // Target aura spells carry no waiver at the send, unlike the usable walk.
+        let table = crate::unit_auras::UnitAuras::of(1, &[(0, 6788, 1)]);
+        let need_spell = SpellDisplay {
+            target_aura_spell: 6788,
+            ..base()
+        };
+        assert_eq!(
+            check(&need_spell, true, Some((&plain, None)), caster, true),
+            Some(shared(0x6f))
+        );
+        assert_eq!(
+            check(
+                &need_spell,
+                true,
+                Some((&plain, Some(&table))),
+                caster,
+                true
+            ),
+            None
+        );
+        let exclude_spell = SpellDisplay {
+            exclude_target_aura_spell: 6788,
+            ..base()
+        };
+        assert_eq!(
+            check(
+                &exclude_spell,
+                true,
+                Some((&plain, Some(&table))),
+                caster,
+                true
+            ),
+            Some(shared(0x6f))
+        );
+        assert_eq!(
+            check(&exclude_spell, true, Some((&plain, None)), caster, true),
+            None
+        );
+        // AttributesEx 0x100: a bound unit out of combat passes, in combat refuses wire 0x6e.
+        let combat = SpellDisplay {
+            attributes_ex: 0x100,
+            ..base()
+        };
+        assert_eq!(
+            check(&combat, true, Some((&plain, None)), caster, false),
+            None
+        );
+        assert_eq!(
+            check(&combat, true, Some((&fighting, None)), caster, false),
+            Some(shared(0x6e))
+        );
+        // The 0x80adc0-0x80ade9 flag: implicit target 1 adds the caster, skipped for target states.
+        let self_state = SpellDisplay {
+            target_aura_state: 1,
+            effect_implicit_target_a: [1, 0, 0],
+            ..base()
+        };
+        assert_eq!(
+            check(&self_state, false, None, Some((&passing, None)), false),
+            Some(shared(0x6f))
+        );
+        let no_target = SpellDisplay {
+            target_aura_state: 1,
+            ..base()
+        };
+        assert_eq!(check(&no_target, false, None, caster, false), None);
+        assert_eq!(
+            check(
+                &self_state,
+                true,
+                Some((&passing, None)),
+                Some((&plain, None)),
+                false
+            ),
+            None
+        );
+        // AttributesEx 0x100 counts the caster element too when implicit target 1 is set.
+        let self_combat = SpellDisplay {
+            attributes_ex: 0x100,
+            effect_implicit_target_a: [1, 0, 0],
+            ..base()
+        };
+        assert_eq!(
+            check(&self_combat, false, None, Some((&fighting, None)), false),
+            Some(shared(0x6e))
+        );
+        assert_eq!(check(&self_combat, false, None, caster, false), None);
     }
 }

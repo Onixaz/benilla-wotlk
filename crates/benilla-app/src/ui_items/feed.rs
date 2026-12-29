@@ -350,10 +350,12 @@ impl ItemSetLive<'_, '_> {
             }) as i32
         };
         let auras = self.auras.single().ok();
+        let catalog = spells.map(|s| &s.catalog);
         let text_caster = me.map(|store| {
             crate::spell::text_caster::untracked(
                 store,
                 (known, auras),
+                catalog,
                 &operands,
                 mods,
                 &skill,
@@ -577,6 +579,7 @@ impl ItemRecordLive<'_, '_> {
         let caster = crate::spell::text_caster::untracked(
             store,
             (known, auras),
+            spells.map(|s| &s.catalog),
             &operands,
             mods,
             &skill,

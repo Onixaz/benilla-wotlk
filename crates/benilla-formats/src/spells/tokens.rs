@@ -32,6 +32,10 @@ pub trait Caster {
     fn power_cost_per_second(&self, d: &SpellDisplay) -> i32;
     /// `UNIT_MOD_CAST_SPEED`, which scales a hasted period.
     fn cast_speed(&self) -> f32;
+    /// The duration read's aura test (`0x800b51`): an applied aura of type `aura_type` names `d`.
+    fn affected_by_aura(&self, _aura_type: u32, _d: &SpellDisplay) -> bool {
+        false
+    }
 }
 
 /// A value supplied to a `%` hole.
@@ -179,18 +183,22 @@ const ATTR_EX5_START_PERIODIC_AT_APPLY: u32 = 0x200;
 const ATTR_EX3_IGNORE_HASTE: u32 = 0x2000_0000;
 /// `AttributesExB` `0x1000000`: a referenced spell scales by the player's level.
 const ATTR_EX2_PLAYER_LEVEL: u32 = 0x100_0000;
+/// The duration read's aura type `0x13c` (`0x800b4a`): opts a periodic spell into duration haste.
+const DURATION_HASTE_AURA: u32 = 316;
 
-/// A tick or duration scaled by cast speed, as the duration read and `$t` scale them: the spell is
-/// periodic, opts in and is not exempt, and the player's speed is at least 0.001; rounded to
-/// nearest. Deviation: the duration's haste (`0x800a70`) also opts in a spell an aura of type 316
-/// reaches, which the modifier tables here do not report.
-fn hasted(ctx: &TokenContext, d: &SpellDisplay, ms: i32) -> i32 {
+/// A tick or duration scaled by cast speed: the spell is periodic, opts in (`AttributesExE` `0x2000`, or type-316 aura `0x800b51` for the duration), not exempt (`AttributesExC` `0x20000000`), speed at least 0.001.
+fn hasted(ctx: &TokenContext, d: &SpellDisplay, ms: i32, duration: bool) -> i32 {
     let Some(caster) = ctx.caster else { return ms };
     let periodic = d.effect_amplitude.iter().any(|&p| p != 0);
-    if !periodic
-        || d.attributes_ex5 & ATTR_EX5_HASTE_AFFECTS_DURATION == 0
-        || d.attributes_ex3 & ATTR_EX3_IGNORE_HASTE != 0
+    if !periodic {
+        return ms;
+    }
+    if d.attributes_ex5 & ATTR_EX5_HASTE_AFFECTS_DURATION == 0
+        && (!duration || !caster.affected_by_aura(DURATION_HASTE_AURA, d))
     {
+        return ms;
+    }
+    if d.attributes_ex3 & ATTR_EX3_IGNORE_HASTE != 0 {
         return ms;
     }
     // Read only for a spell that scales, so a caller tracking the read sees it only where the
@@ -205,7 +213,7 @@ fn hasted(ctx: &TokenContext, d: &SpellDisplay, ms: i32) -> i32 {
 
 /// The duration read (`0x800a70`): 0 with no row, else the row's base plus its per-level term at
 /// the spell's own level less `baseLevel`, unfloored, capped at the row's maximum, then op 1 unless
-/// modifiers are off, then cast speed when `haste` asks for it.
+/// modifiers are off, then cast speed when `haste` asks for it (`0x800b40`-`0x800b91`).
 fn duration_ms(d: &SpellDisplay, ctx: &TokenContext, haste: bool) -> i32 {
     let Some(row) = ctx.durations.get(d.duration_index) else {
         return 0;
@@ -221,7 +229,7 @@ fn duration_ms(d: &SpellDisplay, ctx: &TokenContext, haste: bool) -> i32 {
         modify_int(ctx, d, 1, resolved)
     };
     if haste {
-        hasted(ctx, d, modified)
+        hasted(ctx, d, modified, true)
     } else {
         modified
     }
@@ -647,6 +655,7 @@ impl Parser<'_, '_> {
                         ctx,
                         spell,
                         modify_int(ctx, spell, 19, spell.effect_amplitude[slot] as i32),
+                        false,
                     )
                 };
                 if time_fraction_below(ms as f32, 0.01) {

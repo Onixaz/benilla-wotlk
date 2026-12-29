@@ -100,6 +100,8 @@ struct Player {
     known: Vec<u32>,
     auras: Vec<u32>,
     speed: f32,
+    /// Spells a type-316 aura names for the duration haste (`0x800b51`).
+    duration_aura: Vec<u32>,
 }
 
 impl Caster for Player {
@@ -126,12 +128,16 @@ impl Caster for Player {
     fn cast_speed(&self) -> f32 {
         self.speed
     }
+    fn affected_by_aura(&self, aura_type: u32, d: &SpellDisplay) -> bool {
+        aura_type == 316 && self.duration_aura.contains(&d.id)
+    }
 }
 
 static NOBODY: Player = Player {
     known: Vec::new(),
     auras: Vec::new(),
     speed: 1.0,
+    duration_aura: Vec::new(),
 };
 
 fn ctx<'a>(
@@ -713,6 +719,58 @@ fn haste_scales_a_periodic_spells_duration_and_tick() {
     assert_eq!(substitute("$d $t1", &exempt, &c), "<18sec> 3");
 }
 
+/// `0x800b51`: a type-316 aura hastens a periodic spell's `$d` under cast speed, not `$t`, and `0x20000000` exempts it.
+#[test]
+fn duration_haste_takes_a_type_316_aura_but_the_tick_does_not() {
+    let mut durations = SpellDurationCatalog::default();
+    durations.insert_for_tests(1, 18_000);
+    let radii = SpellRadiusCatalog::default();
+    let hastened = Player {
+        speed: 0.8,
+        duration_aura: vec![42],
+        ..Default::default()
+    };
+    let c = TokenContext {
+        caster: Some(&hastened),
+        ..ctx(&durations, &radii, &none_lookup)
+    };
+    let periodic = |attributes_ex3| SpellDisplay {
+        id: 42,
+        duration_index: 1,
+        effect_amplitude: [3000, 0, 0],
+        attributes_ex3,
+        ..points(3)
+    };
+    // Present: the duration and the expression's duration lengthen, the tick stays.
+    let d = periodic(0);
+    assert_eq!(substitute("$d $t1 $o1", &d, &c), "<14.40sec> 3 18");
+    // Another spell's aura does not name it.
+    let other = SpellDisplay {
+        id: 43,
+        ..periodic(0)
+    };
+    assert_eq!(substitute("$d $t1", &other, &c), "<18sec> 3");
+    // Absent.
+    let plain = Player {
+        speed: 0.8,
+        ..Default::default()
+    };
+    let bare = TokenContext {
+        caster: Some(&plain),
+        ..ctx(&durations, &radii, &none_lookup)
+    };
+    assert_eq!(substitute("$d $t1", &d, &bare), "<18sec> 3");
+    // AttributesExC `0x20000000` exempts the duration and the tick.
+    let exempt = periodic(0x2000_0000);
+    assert_eq!(substitute("$d $t1", &exempt, &c), "<18sec> 3");
+    // A non-periodic spell never hastens.
+    let instant = SpellDisplay {
+        effect_amplitude: [0, 0, 0],
+        ..periodic(0)
+    };
+    assert_eq!(substitute("$d", &instant, &c), "<18sec>");
+}
+
 /// `$t`: ProcFlags bit 0 is five seconds; else the amplitude through op 19, whole seconds or
 /// two decimals.
 #[test]
@@ -1074,6 +1132,7 @@ fn a_conditional_picks_its_arm() {
         known: vec![10, 11],
         auras: vec![20],
         speed: 1.0,
+        duration_aura: Vec::new(),
     };
     let c = TokenContext {
         caster: Some(&player),

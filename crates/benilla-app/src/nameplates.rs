@@ -332,7 +332,7 @@ impl<'a> OwnerName<'a> {
         } else {
             resolve_unit_name(
                 owner,
-                true,
+                !benilla_protocol::guid::is_pet(owner),
                 |g| held(g).filter(|s| s.0.is_unit()),
                 held_auras,
                 effect_auras,
@@ -2299,6 +2299,33 @@ mod tests {
             &net,
         );
         assert_eq!(go_who.name, Some("Ritual Brazier"));
+    }
+
+    /// `0x74d750`: a pet guid (`0xF140`) takes the pet name cache alone (`0x74d820`-`0x74d849`), never the aura-279 follow.
+    #[test]
+    fn a_pet_guid_never_follows_an_image_aura() {
+        use crate::unit_auras::UnitAuras;
+        use benilla_protocol::guid;
+        const CASTER: u64 = 0x42;
+        const PET_NUMBER: u32 = 7;
+        const MIRROR_SPELL: u32 = 58836;
+        let pet = (u64::from(guid::HIGH_PET) << 48) | (u64::from(PET_NUMBER) << 24) | 1;
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut names = NameCache::default();
+        names.insert_player(CASTER, "Jaina".into(), None);
+        names.insert_pet(PET_NUMBER, "Rex".into());
+        let auras = UnitAuras::of(CASTER, &[(0, MIRROR_SPELL, 0x1)]);
+        let who = OwnerName::resolve(
+            pet,
+            |_| None,
+            |g| (g == pet).then_some(&auras),
+            |id| (id == MIRROR_SPELL).then_some([AURA_INITIALIZE_IMAGES, 0, 0]),
+            &names,
+            None,
+            &net,
+        );
+        assert_eq!(who.name, Some("Rex"));
     }
 
     /// The name gate skips its plate and bubble tests while the UI is hidden (`0x729cea`).

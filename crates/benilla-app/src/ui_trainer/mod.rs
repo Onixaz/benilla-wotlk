@@ -509,6 +509,7 @@ impl TrainerLive<'_, '_> {
             let caster = crate::spell::text_caster::untracked(
                 store,
                 (known, self.auras.single().ok()),
+                Some(&spells.catalog),
                 &operands,
                 mods,
                 &skill,
