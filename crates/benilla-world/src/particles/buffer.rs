@@ -22,7 +22,7 @@ pub struct EffectVertex {
     pub color: [f32; 4],
 }
 
-/// The lane's blends: [`ParticleBlend`]'s four, the multiplicative pair of decals and rain, and the
+/// The lane's blends: [`ParticleBlend`]'s six, the multiplicative pair of decals and rain, and the
 /// spell beams' two.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum EffectBlend {
@@ -47,6 +47,15 @@ pub enum EffectBlend {
     Shadow,
     /// `2·src·dst` as `(Dst, Src)`: rain's state.
     Mod2x,
+    /// The M2 Mod of particles and ribbons, device blend 4: `src·dst` as `(Dst, Zero)`, which reads
+    /// no alpha, behind an alpha test at 1/255: a particle's from its material's blend
+    /// (`0x81ff88`), a ribbon's from its device blend (`0x873ee0`, table `0xad8b7c`), applied as
+    /// `glAlphaFunc(GL_GEQUAL)` (`0x69cfa4`). So a texel of alpha 0 leaves what is behind it, and
+    /// any other draws at full strength. No depth write.
+    ModKeyed,
+    /// The M2 Mod2x of particles and ribbons, device blend 5: [`EffectBlend::Mod2x`]'s
+    /// `(Dst, Src)` behind [`EffectBlend::ModKeyed`]'s alpha test.
+    Mod2xKeyed,
 }
 
 impl EffectBlend {
@@ -74,6 +83,8 @@ impl From<ParticleBlend> for EffectBlend {
             ParticleBlend::Alpha => EffectBlend::Alpha,
             ParticleBlend::AlphaKey => EffectBlend::AlphaKey,
             ParticleBlend::Opaque => EffectBlend::Opaque,
+            ParticleBlend::Mod => EffectBlend::ModKeyed,
+            ParticleBlend::Mod2x => EffectBlend::Mod2xKeyed,
         }
     }
 }
@@ -232,6 +243,8 @@ impl EffectFog {
         } else if matches!(blend, ParticleBlend::Add) {
             EffectFog::Black
         } else {
+            // Deviation: Mod and Mod2x fog toward the scene colour too, where the batch state's
+            // per-blend table gives them white and grey (`0xa45390`).
             EffectFog::Scene
         }
     }

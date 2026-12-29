@@ -314,6 +314,21 @@ fn visibility_by_slot(
         .then_some(RibbonVisibility { per_slot })
 }
 
+/// A ribbon material's blend through the ribbon's own device table (`0xa45570`, built at load
+/// `0x8339b0`): {0, 1, 2, 10, 3, 4, 5}, so 5 is Mod and 6 Mod2x. Above 6 the index is unchecked and
+/// reads past the table; no stock ribbon has one.
+fn ribbon_blend(blend_mode: Option<u16>) -> ParticleBlend {
+    match blend_mode {
+        Some(3 | 4) => ParticleBlend::Add,
+        Some(2) => ParticleBlend::Alpha,
+        Some(1) => ParticleBlend::AlphaKey,
+        Some(5) => ParticleBlend::Mod,
+        Some(6) => ParticleBlend::Mod2x,
+        Some(_) => ParticleBlend::Opaque,
+        None => ParticleBlend::Add, // unresolved material: trails are near-always additive
+    }
+}
+
 /// A model's ribbon emitters; empty when it has none.
 pub fn parse_m2_ribbon_emitters(model: &M2Model) -> Result<Vec<RibbonEmitterDef>> {
     let bytes = model.bytes();
@@ -368,15 +383,7 @@ pub fn parse_m2_ribbon_emitters(model: &M2Model) -> Result<Vec<RibbonEmitterDef>
                 .filter(|&m| m < rf_count && rf_base + m * 4 + 4 <= bytes.len())
                 .map(|m| le_u16(bytes, rf_base + m * 4 + 2))
         };
-        // `ParticleBlend` has no Mod2x, so a Mod2x trail folds to `Opaque` and draws unblended,
-        // where the reference multiplies.
-        let blend = match blend_mode {
-            Some(3 | 4) => ParticleBlend::Add,
-            Some(2) => ParticleBlend::Alpha,
-            Some(1) => ParticleBlend::AlphaKey,
-            Some(_) => ParticleBlend::Opaque,
-            None => ParticleBlend::Add, // unresolved material: trails are near-always additive
-        };
+        let blend = ribbon_blend(blend_mode);
         let color = tracks.vec3(e + 0x24, [1.0; 3]).unwrap_or_default();
         // fix16 keys are signed; the draw clamps a negative to 0.
         let alpha = tracks.fixed16(e + 0x38, 0x7fff).unwrap_or_default();
@@ -736,6 +743,45 @@ mod tests {
         );
         assert!(vis.at_slot(slot(144), 0.0, 0.0), "InFlight (flying): lit");
         assert!(!vis.at_slot(slot(191), 0.0, 0.0), "Impact (landed): dark");
+    }
+
+    /// The twelve stock Mod2x trails (material blend 6, render flags 0x17): six on
+    /// `ShadowWordDominate_Chest.m2`, six on `ShadowWordFumble_Head.m2`. The ribbon table
+    /// (`0xa45570`) draws them as device blend 5.
+    #[test]
+    fn the_shadow_word_trails_are_mod2x() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        for path in [
+            "SPELLS\\ShadowWordDominate_Chest.m2",
+            "SPELLS\\ShadowWordFumble_Head.m2",
+        ] {
+            let model = crate::read_m2(&chain, path).unwrap_or_else(|e| panic!("{path}: {e:#}"));
+            let defs = parse_m2_ribbon_emitters(&model).expect("parse ribbons");
+            assert_eq!(defs.len(), 6, "{path}");
+            for r in &defs {
+                assert_eq!(r.blend_mode, Some(6), "{path}");
+                assert_eq!(r.blend, ParticleBlend::Mod2x, "{path}");
+            }
+        }
+    }
+
+    /// The ribbon table's 5 and 6 are Mod and Mod2x; a byte past it stays `Opaque`.
+    #[test]
+    fn a_ribbon_material_blend_maps_through_the_ribbon_table() {
+        for (mode, want) in [
+            (0, ParticleBlend::Opaque),
+            (1, ParticleBlend::AlphaKey),
+            (2, ParticleBlend::Alpha),
+            (3, ParticleBlend::Add),
+            (4, ParticleBlend::Add),
+            (5, ParticleBlend::Mod),
+            (6, ParticleBlend::Mod2x),
+            (7, ParticleBlend::Opaque),
+        ] {
+            assert_eq!(ribbon_blend(Some(mode)), want, "blend {mode}");
+        }
+        assert_eq!(ribbon_blend(None), ParticleBlend::Add);
     }
 
     /// `G_FrostTrap.m2`: four low ribbons light 534 ms into Spawn and stay lit through Closed;

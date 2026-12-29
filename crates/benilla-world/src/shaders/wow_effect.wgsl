@@ -12,7 +12,10 @@
 //   α = 1.
 // - BLEND_SHADOW:   (shade, 1) under BLEND_MULTIPLY's state, the blob shadow's (`shadow_shade`).
 // - BLEND_MOD2X:    (rgb, 1) under (Dst, Src) = `2·src·dst`, rain's state; reads no alpha.
-//   EffectBlend::ModAdd shares it under (Dst, One), and AlphaDepthWrite shares BLEND_ALPHA.
+//   EffectBlend::ModAdd shares it under (Dst, One), and the M2 pair ModKeyed and Mod2xKeyed
+//   under (Dst, Zero) and (Dst, Src), behind EFFECT_MOD_KEY; AlphaDepthWrite shares BLEND_ALPHA.
+// - EFFECT_MOD_KEY: the alpha test at 1/255 (GEQUAL) that 12340 gives M2 Mod and Mod2x particles
+//   and ribbons, the only place their alpha reaches.
 
 #import bevy_render::view::View
 
@@ -46,6 +49,9 @@ struct EffectParams {
     streak: vec4<f32>,
 };
 @group(1) @binding(3) var<uniform> wow_params: EffectParams;
+
+// The M2 Mod/Mod2x alpha test, 1/255 less a rounding margin (wow_model.wgsl's MULTIPLY_ALPHA_REF).
+const MOD_KEY_REF: f32 = 0.0039;
 
 // The rain pass's forced fog colour: 0x80808080 → grey (render-state 0x0d).
 const RAIN_FOG_GREY: vec3<f32> = vec3<f32>(0.50196078, 0.50196078, 0.50196078);
@@ -488,6 +494,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(shadow_shade(disc, in.color.r, in.color.a), 1.0);
 #else
     let c = textureSampleBias(effect_texture, effect_sampler, in.uv, view.mip_bias) * in.color;
+#ifdef EFFECT_MOD_KEY
+    // Render state 0x07 at 1/255 (`0x81ff88` particles, `0x873ee0` ribbons), `GL_GEQUAL`: a texel
+    // of alpha 0 leaves what is behind it; any other multiplies at full strength.
+    if (c.a < MOD_KEY_REF) {
+        discard;
+    }
+#endif
 #ifdef BLEND_ALPHAKEY
     // The fixed-function alpha test (render state 0x08, `glAlphaFunc(GL_GEQUAL, ref/255)`): the
     // draw sets ref = round(instanceAlpha × 224), 224 at full alpha, and `c.a` is the reference's

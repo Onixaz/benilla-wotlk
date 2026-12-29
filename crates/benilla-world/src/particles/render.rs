@@ -300,6 +300,93 @@ pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServe
     });
 }
 
+/// A blend's pipeline state: the colour target's blend, depth write, and its shader defs.
+fn blend_state(blend: EffectBlend) -> (Option<BlendState>, bool, &'static [&'static str]) {
+    match blend {
+        EffectBlend::Add => (
+            Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            false,
+            &["BLEND_ADD"],
+        ),
+        EffectBlend::Alpha => (Some(BlendState::ALPHA_BLENDING), false, &["BLEND_ALPHA"]),
+        EffectBlend::AlphaDepthWrite => (Some(BlendState::ALPHA_BLENDING), true, &["BLEND_ALPHA"]),
+        // `(DESTCOLOR, ONE)`; the shader's Mod2x arm writes the plain `(rgb, 1)` it needs.
+        EffectBlend::ModAdd => (
+            Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::Dst,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+            &["BLEND_MOD2X"],
+        ),
+        EffectBlend::Opaque => (None, true, &["BLEND_OPAQUE"]),
+        // EGxBlend 1: Opaque's state, its alpha test in the shader (wgpu has no `glAlphaFunc`).
+        EffectBlend::AlphaKey => (None, true, &["BLEND_ALPHAKEY"]),
+        EffectBlend::Multiply | EffectBlend::Shadow => (
+            Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::Dst,
+                    dst_factor: BlendFactor::OneMinusSrcAlpha,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent::OVER,
+            }),
+            false,
+            if blend == EffectBlend::Shadow {
+                &["BLEND_SHADOW"]
+            } else {
+                &["BLEND_MULTIPLY"]
+            },
+        ),
+        // The M2 pair: `(DST_COLOR, ZERO)` and `(DST_COLOR, SRC_COLOR)` over the shader's plain
+        // `(rgb, 1)`, its alpha test under `EFFECT_MOD_KEY`; the target's alpha is kept.
+        EffectBlend::ModKeyed | EffectBlend::Mod2xKeyed => (
+            Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::Dst,
+                    dst_factor: if blend == EffectBlend::ModKeyed {
+                        BlendFactor::Zero
+                    } else {
+                        BlendFactor::Src
+                    },
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+            &["BLEND_MOD2X", "EFFECT_MOD_KEY"],
+        ),
+        EffectBlend::Mod2x => (
+            Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::Dst,
+                    dst_factor: BlendFactor::Src,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+            &["BLEND_MOD2X"],
+        ),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EffectPipelineKey {
     samples: u32,
@@ -342,68 +429,9 @@ impl SpecializedRenderPipeline for EffectPipeline {
             // The drop's position and velocity, in world space.
             vec![VertexFormat::Float32x3, VertexFormat::Float32x3],
         );
-        let (blend, depth_write, blend_def) = match key.blend {
-            EffectBlend::Add => (
-                Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                false,
-                "BLEND_ADD",
-            ),
-            EffectBlend::Alpha => (Some(BlendState::ALPHA_BLENDING), false, "BLEND_ALPHA"),
-            EffectBlend::AlphaDepthWrite => (Some(BlendState::ALPHA_BLENDING), true, "BLEND_ALPHA"),
-            // `(DESTCOLOR, ONE)`; the shader's Mod2x arm writes the plain `(rgb, 1)` it needs.
-            EffectBlend::ModAdd => (
-                Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::Dst,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                }),
-                false,
-                "BLEND_MOD2X",
-            ),
-            EffectBlend::Opaque => (None, true, "BLEND_OPAQUE"),
-            // EGxBlend 1: Opaque's state, its alpha test in the shader (wgpu has no `glAlphaFunc`).
-            EffectBlend::AlphaKey => (None, true, "BLEND_ALPHAKEY"),
-            EffectBlend::Multiply | EffectBlend::Shadow => (
-                Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::Dst,
-                        dst_factor: BlendFactor::OneMinusSrcAlpha,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent::OVER,
-                }),
-                false,
-                if key.blend == EffectBlend::Shadow {
-                    "BLEND_SHADOW"
-                } else {
-                    "BLEND_MULTIPLY"
-                },
-            ),
-            EffectBlend::Mod2x => (
-                Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::Dst,
-                        dst_factor: BlendFactor::Src,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                }),
-                false,
-                "BLEND_MOD2X",
-            ),
-        };
-        let mut shader_defs = vec![blend_def.into()];
+        let (blend, depth_write, blend_defs) = blend_state(key.blend);
+        let mut shader_defs: Vec<bevy::shader::ShaderDefVal> =
+            blend_defs.iter().map(|&d| d.into()).collect();
         if key.particles {
             shader_defs.push("EFFECT_PARTICLES".into());
         }
@@ -1187,6 +1215,77 @@ mod tests {
              (worst {worst_route_over_bias:.2}× across the sweep) — a decal would not need its \
              receiver's matrix"
         );
+    }
+
+    /// 12340 draws M2 blend 5 and 6 particles (loader switch `0x833e21`) and ribbons (table
+    /// `0xa45570`) as device blends 4 `(DST_COLOR, ZERO)` and 5 `(DST_COLOR, SRC_COLOR)`, with no
+    /// depth write: stock `UnstableAffliction_Impact_Chest.m2` emitter 1 and
+    /// `ShadowWordDominate_Chest.m2`'s trails, through the conversion the emitter and trail
+    /// commits take (`def.blend.into()`) to the pipeline's state.
+    #[test]
+    fn mod_particles_and_trails_multiply_what_is_behind() {
+        use super::blend_state;
+        use crate::particles::buffer::EffectBlend;
+        use bevy::render::render_resource::{
+            BlendComponent, BlendFactor, BlendOperation, BlendState,
+        };
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = benilla_formats::open_chain(&data).expect("open chain");
+        let read = |path: &str| {
+            benilla_formats::read_m2(&chain, path).unwrap_or_else(|e| panic!("{path}: {e:#}"))
+        };
+        let emitter = benilla_formats::parse_m2_particle_emitters(&read(
+            "SPELLS\\UnstableAffliction_Impact_Chest.m2",
+        ))
+        .expect("parse emitters")[1]
+            .blend;
+        let trail =
+            benilla_formats::parse_m2_ribbon_emitters(&read("SPELLS\\ShadowWordDominate_Chest.m2"))
+                .expect("parse ribbons")[0]
+                .blend;
+        let keep_alpha = BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        };
+        for (blend, dst_factor) in [(emitter, BlendFactor::Zero), (trail, BlendFactor::Src)] {
+            let (state, depth_write, defs) = blend_state(EffectBlend::from(blend));
+            assert_eq!(
+                state,
+                Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::Dst,
+                        dst_factor,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: keep_alpha,
+                }),
+                "{blend:?}"
+            );
+            assert!(!depth_write, "{blend:?} writes no depth");
+            assert_eq!(defs, ["BLEND_MOD2X", "EFFECT_MOD_KEY"], "{blend:?}");
+        }
+    }
+
+    /// The alpha reaches a Mod or Mod2x particle or trail only through the alpha test at 1/255
+    /// (`0x81ff88`, `0x873ee0`), `GL_GEQUAL` (`0x69cfa4`): the colour goes out whole, `(rgb, 1)`.
+    #[test]
+    fn a_mod_particle_reads_alpha_only_in_its_test() {
+        let shader = include_str!("../shaders/wow_effect.wgsl");
+        let at = shader.find("#ifdef EFFECT_MOD_KEY\n").expect("the key");
+        let key = &shader[at..at + shader[at..].find("#endif").expect("closed")];
+        assert!(
+            key.contains("if (c.a < MOD_KEY_REF) {\n        discard;"),
+            "{key}"
+        );
+        let at = shader.find("const MOD_KEY_REF: f32 = ").expect("the ref");
+        let value = &shader[at..][..shader[at..].find(';').expect("closed")];
+        let value: f32 = value.rsplit(' ').next().unwrap().parse().expect("a float");
+        assert!(0.5 / 255.0 < value && value <= 1.0 / 255.0, "{value}");
+        let at = shader
+            .find("#ifdef BLEND_MOD2X\n    return")
+            .expect("the output");
+        assert!(shader[at..].starts_with("#ifdef BLEND_MOD2X\n    return vec4<f32>(rgb, 1.0);"));
     }
 
     /// The blob shadow's shader has its own arm, which lerps from white to the disc by the vertex
