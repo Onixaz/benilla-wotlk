@@ -13,6 +13,7 @@ use crate::math::{Bounds, Vec3};
 use crate::matrix;
 use crate::portal::{self, Portals};
 use crate::wmo::{BspNode, Group, Model, PlacedWmo, LEAF, NO_CHILD};
+use crate::x87::{store, MS_TO_S};
 
 /// How far over the unit's link point the ray starts (`0x9e3004`).
 pub const LIFT: f32 = 0.1;
@@ -159,27 +160,32 @@ pub fn links(defs: &[Arc<PlacedWmo>], pose: Pose, ground: Option<f32>) -> Links 
 /// the way down's start is no nearer than (`0x7c2a03`); and with nothing met and no ground, the
 /// way up's, which the ground does not race.
 fn race(defs: &[Arc<PlacedWmo>], pose: Pose, ground: Option<f32>) -> [Option<Nearest>; 2] {
-    // Ground over the start is none (`0x7c2953`).
-    let ground = ground
-        .map(|z| ground_share(pose.down.from.z, z))
-        .filter(|t| *t >= 0.0);
+    // Ground over the start is none (`0x7c2953`), read on the share before its store: a NaN
+    // ground stays, and one a hair over the start goes though its share stores as -0.
+    let ground = ground.and_then(|z| {
+        let share = ground_share(pose.down.from.z, z);
+        (share >= 0.0 || share.is_nan()).then(|| store(share))
+    });
     let hits = cast(defs, pose.down, pose.both);
     if ground.is_none() && hits.iter().all(|h| h.near().is_none()) {
         let hits = cast(defs, pose.up, pose.both);
         return hits.map(|h| h.near().is_some().then_some(h));
     }
     hits.map(|h| {
-        let near = h.near().is_some_and(|t| ground.is_none_or(|g| g >= t));
+        // Only ground nearer clears a record (`0x7c2a03`, `test ah,5`): a tie or a NaN keeps it.
+        let near = h
+            .near()
+            .is_some_and(|t| ground.is_none_or(|g| g >= t || g.is_nan()));
         near.then_some(h)
     })
 }
 
-/// The ground's share of the ray when it lies at `z` under a start at `from_z` (`0x7c293e`-`0x7c2950`):
-/// the drop times a thousandth (`0x9e1134`), at the unit's 53 bits, then kept as an `f32`. Not
-/// the drop over [`REACH`], which can round to the next `f32`.
-fn ground_share(from_z: f32, z: f32) -> f32 {
-    const THOUSANDTH: f32 = 0.001;
-    ((f64::from(from_z) - f64::from(z)) * f64::from(THOUSANDTH)) as f32
+/// The ground's share of the ray when it lies at `z` under a start at `from_z`
+/// (`0x7c293e`-`0x7c294a`): the drop times the `f32` thousandth (`0x9e1134`), at the unit's 53
+/// bits, before its store (`0x7c2950`). Not the drop over [`REACH`], which can round to another
+/// `f32`.
+fn ground_share(from_z: f32, z: f32) -> f64 {
+    (f64::from(from_z) - f64::from(z)) * f64::from(MS_TO_S)
 }
 
 /// The nearest faces on the way `leg` (`0x7c2700`), of the moved defs, then of the others;
@@ -587,11 +593,44 @@ mod tests {
         let mut z = -3.0f32;
         while z < from {
             let x87 = ((f64::from(from) - f64::from(z)) * f64::from(0.001f32)) as f32;
-            assert_eq!(ground_share(from, z).to_bits(), x87.to_bits(), "at {z}");
+            assert_eq!(
+                store(ground_share(from, z)).to_bits(),
+                x87.to_bits(),
+                "at {z}"
+            );
             differ += usize::from((from - z) / REACH != x87);
             z += 0.001;
         }
         assert!(differ > 0, "some heights round apart");
+    }
+
+    /// The ground over the start is none by its share before the store (`0x7c2953`): ground a
+    /// hair over a start at 0, whose share stores as -0, is none, so the cast looks up; and only
+    /// ground nearer than a record clears it (`0x7c2a03`), so a NaN ground is ground that clears
+    /// nothing and leaves no way up.
+    #[test]
+    fn the_ground_over_the_start_is_read_before_its_store() {
+        let over = || [Arc::new(wmo(vec![(OUTDOOR, floor(5.0, SOLID, 0))]))];
+        // A start at -0.1 + 0.1 = 0, and the least ground over it.
+        let at = Vec3::new(1.0, 2.0, -0.1);
+        assert_eq!(Pose::unit(at).down.from.z, 0.0);
+        let hair = f32::from_bits(1);
+        assert_eq!(
+            store(ground_share(0.0, hair)).to_bits(),
+            (-0.0f32).to_bits()
+        );
+        assert_eq!(under(&over(), at, Some(hair)), Floor::Wmo(Some(7)));
+        let up = links(&over(), Pose::unit(at), Some(hair)).placed;
+        assert_eq!(up, Some(Link { def: 0, group: 0 }));
+        // A NaN ground: no way up, and nothing under.
+        let at = Vec3::new(1.0, 2.0, 1.0);
+        assert_eq!(under(&over(), at, Some(f32::NAN)), Floor::Ground);
+        assert_eq!(under(&over(), at, None), Floor::Wmo(Some(7)));
+        // Nor does it clear a floor under the start.
+        let under_it = [Arc::new(wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]))];
+        assert_eq!(under(&under_it, at, Some(f32::NAN)), Floor::Wmo(Some(7)));
+        let kept = links(&under_it, Pose::unit(at), Some(f32::NAN)).placed;
+        assert_eq!(kept, Some(Link { def: 0, group: 0 }));
     }
 
     #[test]
