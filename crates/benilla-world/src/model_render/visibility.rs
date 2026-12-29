@@ -106,12 +106,16 @@ pub(super) fn apply_model_visibility(
     // verdict on its body turned, as a change under a left-out body is not judged.
     mut active_parts: Query<
         PartRow,
-        Or<(
-            Without<super::park::ParkedMesh>,
-            With<crate::doodad_anim::MatAnim>,
-            With<crate::billboard::BillboardCard>,
-            With<RenderFade>,
-        )>,
+        (
+            Or<(
+                Without<super::park::ParkedMesh>,
+                With<crate::doodad_anim::MatAnim>,
+                With<crate::billboard::BillboardCard>,
+                With<RenderFade>,
+            )>,
+            // A model frame's parts are its scene's, never the world's.
+            Without<crate::scene_list::FrameSceneMember>,
+        ),
     >,
     mut parked_static: Query<
         PartRow,
@@ -120,6 +124,7 @@ pub(super) fn apply_model_visibility(
             Without<crate::doodad_anim::MatAnim>,
             Without<crate::billboard::BillboardCard>,
             Without<RenderFade>,
+            Without<crate::scene_list::FrameSceneMember>,
         ),
     >,
     // Parked static parts that moved this frame: a doodad riding a transport parks while the ship

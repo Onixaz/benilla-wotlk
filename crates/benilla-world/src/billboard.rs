@@ -273,7 +273,11 @@ pub(crate) fn face_billboards(
             // This frame's draw verdict: the model `Visibility` authority runs in `Update`.
             Ref<Visibility>,
         ),
-        crate::view::SceneObject,
+        // A model frame's cards face its own camera, not the world's.
+        (
+            crate::view::SceneObject,
+            Without<crate::scene_list::FrameSceneMember>,
+        ),
     >,
 ) {
     let Ok(cam_tf) = cam.single() else {

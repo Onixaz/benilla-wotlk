@@ -27,6 +27,8 @@ use display::{
 
 /// Attaching a visual to each net entity: skeleton, animation, character geosets and skin, fade.
 mod attach;
+// A model frame's units, dressed by `attach` as world units are.
+pub(crate) mod frame_scene;
 #[cfg(test)]
 pub(crate) use attach::appear_ramps;
 use attach::{attach_entity_visuals, build_dressup_preview, build_glue_pet, build_glue_preview};

@@ -230,6 +230,10 @@ impl<'a> PartMaterials<'a> {
 
 /// Everything a part's spawn reads from its unit, gathered once per visual.
 pub(super) struct PartDress<'a> {
+    /// The scene the model is built in: a frame's parts take its layer and none of the world
+    /// scene's marks (picking, interior light, the base-model hide, WMO room culls, the booth
+    /// mirrors).
+    pub(super) scene: crate::entities::frame_scene::SceneOf<'a>,
     /// The parent, the interior classifier's anchor and the clock every `MatAnim` follows.
     pub(super) unit: Entity,
     /// On a mount, the unit it carries: the two are one chain of models and rank as one.
@@ -312,6 +316,7 @@ pub(super) fn spawn_part(
         Some(sm) if skinned => sm.clone(),
         _ => part.mesh.clone(),
     };
+    let world = dress.scene.is_world();
     let mut child = commands.spawn((
         Mesh3d(mesh),
         MeshMaterial3d(init_mat),
@@ -321,6 +326,15 @@ pub(super) fn spawn_part(
             kind: dress.kind,
             blend: part.blend,
         },
+        dress.object.clone(),
+        DressedPart {
+            index: index as u32,
+            card: None,
+        },
+    ));
+    dress.scene.place_on(&mut child);
+    if world {
+        child.insert((
         // The portrait booth's mirror: both mesh twins (the booth poses the skinned one at Stand)
         // and the steady material, never a fade variant.
         crate::portrait::PortraitPart {
@@ -334,14 +348,10 @@ pub(super) fn spawn_part(
                 zfill: set.zfill.cloned(),
             },
         },
-        dress.object.clone(),
         // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
         benilla_world::interact::PickMesh(part.geometry.clone()),
-        DressedPart {
-            index: index as u32,
-            card: None,
-        },
-    ));
+        ));
+    }
     // The model's batches rank inside one transparent group.
     if let Some(sort) =
         benilla_world::model_render::M2BatchSort::of(&part.geometry, dress.unit.to_bits())
@@ -351,15 +361,17 @@ pub(super) fn spawn_part(
     if let Some(group) = group {
         child.insert(group);
     }
-    if let Some(&room) = dress.rooms.and_then(|rooms| rooms.get(index)) {
+    if let Some(&room) = dress.rooms.filter(|_| world).and_then(|rooms| rooms.get(index)) {
         child.insert(benilla_world::wmo_portal::WmoGroupVis::of_object(
             dress.unit, room,
         ));
     }
-    insert_pick_marker(&mut child, dress.kind, part.geometry.hit_skip);
+    if world {
+        insert_pick_marker(&mut child, dress.kind, part.geometry.hit_skip);
+    }
     // The unit's base model batches carry its flag `0x4000` hide (`0x73e3e1`-`0x73e3fe`); an
     // attached model's do not.
-    if matches!(dress.kind, ModelKind::Creature) {
+    if world && matches!(dress.kind, ModelKind::Creature) {
         child.insert(benilla_world::model_render::BaseModelPart {
             unit: dress.unit,
             hidden: false,
@@ -402,8 +414,11 @@ pub(super) fn spawn_part(
         child.insert(aabb);
     }
     // Indoor lighting, anchored at the unit root so every part shares its verdict: the footprint
-    // MOCV bake, with the matte ×1.0 as the bake's miss fallback.
-    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit) {
+    // MOCV bake, with the matte ×1.0 as the bake's miss fallback. The world's rooms light only the
+    // world's scene.
+    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit)
+        .filter(|_| world)
+    {
         child.insert(lit);
     }
     // Animated material alpha, authored per sequence: it samples the unit's own `AnimationPlayer`,
@@ -438,11 +453,13 @@ fn spawn_billboard_part(
         None => part_materials(part, dress.char_mats),
     };
     let set = mats.fade_set(part.geometry.always_transparent);
+    let world = dress.scene.is_world();
     let anchor = commands
-        .spawn((
-            Transform::default(),
-            Visibility::default(),
-            ChildOf(dress.unit),
+        .spawn((Transform::default(), Visibility::default(), ChildOf(dress.unit)))
+        .id();
+    dress.scene.place(commands, anchor);
+    if world {
+        commands.entity(anchor).insert(
             crate::portrait::PortraitBillboard {
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
@@ -460,8 +477,8 @@ fn spawn_billboard_part(
                     zfill: set.zfill.cloned(),
                 },
             },
-        ))
-        .id();
+        );
+    }
     let (owner, at_joint) = match dress.anchors.get(&info.bone).copied() {
         Some(j) => (j, true),
         None => (anchor, false),
@@ -482,10 +499,13 @@ fn spawn_billboard_part(
             blend: part.blend,
         },
         dress.object.clone(),
-        // The picker's triangles, centred at the pivot like the render form.
-        benilla_world::interact::PickMesh(part.geometry.clone()),
         card_follow,
     ));
+    dress.scene.place_on(&mut card);
+    if world {
+        // The picker's triangles, centred at the pivot like the render form.
+        card.insert(benilla_world::interact::PickMesh(part.geometry.clone()));
+    }
     // The model's batches rank inside one transparent group.
     if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
         &part.geometry,
@@ -494,8 +514,10 @@ fn spawn_billboard_part(
     ) {
         card.insert(dress.ranked(sort));
     }
-    insert_pick_marker(&mut card, dress.kind, part.geometry.hit_skip);
-    if matches!(dress.kind, ModelKind::Creature) {
+    if world {
+        insert_pick_marker(&mut card, dress.kind, part.geometry.hit_skip);
+    }
+    if world && matches!(dress.kind, ModelKind::Creature) {
         card.insert(benilla_world::model_render::BaseModelPart {
             unit: dress.unit,
             hidden: false,
@@ -510,7 +532,9 @@ fn spawn_billboard_part(
     if let Some(aabb) = part.aabb {
         card.insert(aabb);
     }
-    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit) {
+    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit)
+        .filter(|_| world)
+    {
         card.insert(lit);
     }
     // The batch's per-sequence alpha, off the same unit clock as the mesh parts.
@@ -653,6 +677,7 @@ mod tests {
         };
         let empty: CharSkinMaterials = (None, None, None, (None, None));
         let dress = PartDress {
+            scene: crate::entities::frame_scene::SceneOf::World,
             rooms: None,
             unit,
             mounted_by: None,
@@ -756,6 +781,7 @@ mod tests {
         }));
         for kind in [ModelKind::Creature, ModelKind::GameObject] {
             let dress = PartDress {
+                scene: crate::entities::frame_scene::SceneOf::World,
                 unit,
                 mounted_by: None,
                 kind,
@@ -820,6 +846,7 @@ mod tests {
         };
         let empty: CharSkinMaterials = (None, None, None, (None, None));
         let dress = PartDress {
+            scene: crate::entities::frame_scene::SceneOf::World,
             rooms: None,
             unit,
             mounted_by: None,
@@ -898,6 +925,7 @@ mod tests {
             };
             let empty: CharSkinMaterials = (None, None, None, (None, None));
             let dress = PartDress {
+                scene: crate::entities::frame_scene::SceneOf::World,
                 rooms: None,
                 unit,
                 mounted_by: None,
@@ -977,6 +1005,7 @@ mod tests {
             };
             let empty: CharSkinMaterials = (None, None, None, (None, None));
             let dress = PartDress {
+                scene: crate::entities::frame_scene::SceneOf::World,
                 rooms: None,
                 unit,
                 mounted_by: None,

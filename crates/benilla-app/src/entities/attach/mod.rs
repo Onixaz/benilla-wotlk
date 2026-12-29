@@ -309,7 +309,8 @@ pub(super) fn attach_entity_visuals(
     pending: Query<
         (
             Entity,
-            &NetEntity,
+            // A world unit's `NetEntity`, or a model frame's unit (`frame_scene`).
+            super::frame_scene::Body,
             Option<&super::Equipment>,
             Has<super::equipment::Reattached>,
             Option<&super::mount::MountChild>,
@@ -385,7 +386,7 @@ pub(super) fn attach_entity_visuals(
     let mut dropped: Vec<Entity> = Vec::new();
     for (
         entity,
-        net,
+        body,
         equipment,
         reattached,
         mount_child,
@@ -401,6 +402,10 @@ pub(super) fn attach_entity_visuals(
         if dropped.contains(&entity) {
             continue;
         }
+        let (net, frame) = super::frame_scene::body(body);
+        // The scene the model is built in: only the world's gets the world scene's marks.
+        let scene = super::frame_scene::SceneOf::of(frame);
+        let world = scene.is_world();
         // The appear ramp's origin: the unit's arrival, however long its visual waited to build.
         let arrived = arrival.map_or(now, |a| a.0);
         // A player attaches once its equipment settles, so it never flashes naked.
@@ -498,7 +503,9 @@ pub(super) fn attach_entity_visuals(
             // A mounted unit is two skeletons: the mount is a child entity this system builds like
             // any beast, and the rider's rig roots at its attachment-0 seat. The unit waits for
             // the mount; a mount change on a standing unit is `mount::reseat_mounts`' job.
+            // A mount child is a world unit of its own (`NetEntity`); a frame's unit seats none.
             let mount_display = match net.kind {
+                _ if !world => 0,
                 EntityKind::Unit | EntityKind::Player => stores
                     .get(entity)
                     .map_or(0, |s| s.0.unit_mount_display_id()),
@@ -547,6 +554,9 @@ pub(super) fn attach_entity_visuals(
                 .map(|m| m.host)
                 .or(mount_child.map(|&super::mount::MountChild(c)| c));
             let shared = partner.and_then(|p| nodes.get(p).ok());
+            // The world scene's marks on the root: its light node, bounds and culls' inputs, link
+            // anchors and picking volumes. A frame's scene has none of them.
+            if world {
             commands
                 .entity(entity)
                 .insert_if_new(match (shared, net.kind) {
@@ -597,6 +607,7 @@ pub(super) fn attach_entity_visuals(
                         .remove::<benilla_world::interior::ContainmentAttach>();
                 }
             }
+            }
             let object = WorldObject {
                 kind,
                 label: dm.map(|d| display_label(&d.handle)).unwrap_or_default(),
@@ -622,7 +633,11 @@ pub(super) fn attach_entity_visuals(
                     // gets one: the reference transforms the mount's model and tilts through its
                     // node.
                     let mut joints_root = rider_root;
-                    if let Some(spec) = d.conform_spec().filter(|_| rider_root == entity) {
+                    // The tilt follows the world's ground: a frame's unit stands untilted.
+                    if let Some(spec) = d
+                        .conform_spec()
+                        .filter(|_| world && rider_root == entity)
+                    {
                         joints_root = super::conform::spawn_node(
                             &mut commands,
                             entity,
@@ -652,7 +667,7 @@ pub(super) fn attach_entity_visuals(
                 {
                     // The corpse transforms its model as a unit does, on its own held normal
                     // (`0x7068d0`): Dead holds Death, whose flags tilt it fully.
-                    let joints_root = d.conform_spec().map_or(entity, |spec| {
+                    let joints_root = d.conform_spec().filter(|_| world).map_or(entity, |spec| {
                         super::conform::spawn_node(
                             &mut commands,
                             entity,
@@ -720,7 +735,7 @@ pub(super) fn attach_entity_visuals(
                 if let Some(anims) = anims {
                     arm_sequence_clock(&mut commands, entity, anims, net.kind, go_state_machine);
                 }
-                if anims.and_then(ModelAnimations::idle_clip).is_none() {
+                if world && anims.and_then(ModelAnimations::idle_clip).is_none() {
                     if let Some((center, radius)) = dm.and_then(|d| d.idle_seq_bounds) {
                         commands
                             .entity(entity)
@@ -829,12 +844,12 @@ pub(super) fn attach_entity_visuals(
                 .filter(|c| c.bounds_max.cmpgt(c.bounds_min).all())
                 .map(|c| bevy::camera::primitives::Aabb::from_min_max(c.bounds_min, c.bounds_max))
                 .or_else(|| union_aabb(model.unwrap_or_default().iter().filter_map(|p| p.aabb)));
-            if let Some(aabb) = election_bound {
+            if let Some(aabb) = election_bound.filter(|_| world) {
                 commands.entity(entity).insert(super::ModelBound(aabb));
             }
             // A GameObject links to its WMO rooms from its collision-box centre and by its header
             // box (`0x7438e0`).
-            if net.kind == EntityKind::GameObject {
+            if world && net.kind == EntityKind::GameObject {
                 if let Some(d) = dm.filter(|_| named_a_model) {
                     commands.entity(entity).insert(super::LinkAnchor(
                         benilla_world::world_unit::ObjectLink {
@@ -871,6 +886,7 @@ pub(super) fn attach_entity_visuals(
             };
             let dress = PartDress {
                 rooms,
+                scene,
                 unit: entity,
                 mounted_by,
                 kind,
@@ -883,7 +899,8 @@ pub(super) fn attach_entity_visuals(
                 now,
                 // A fresh visual fades in when `0x716650` holds; a rebuild (`Reattached`: a mount
                 // transition, a display swap) or a unit failing `0x716650` spawns steady.
-                fade: if reattached || !ramps {
+                // A frame's model has no appear ramp: the world object's fade is the world's.
+                fade: if reattached || !ramps || !world {
                     JoinedFade::Steady
                 } else {
                     JoinedFade::Pending {
@@ -951,16 +968,20 @@ pub(super) fn attach_entity_visuals(
                 .entity(entity)
                 .insert(dm.map_or_else(CameraPivot::default, |d| d.camera_pivot));
             // The overhead fallback for a model with no PlayerName attachment.
-            commands.entity(entity).insert(super::OverheadFallback(
-                dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
-            ));
+            if world {
+                commands.entity(entity).insert(super::OverheadFallback(
+                    dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
+                ));
+            }
             // Emitters ride their host bone's anchor, origin rebased into the bone frame
             // (`position − pivot`), as a doodad's do; an unrigged model's follow the entity.
             // The scene animate list's membership gates the tick (`0x821bfd` -> `0x828a00`).
-            let link_root = matches!(
-                net.kind,
-                EntityKind::Unit | EntityKind::Player | EntityKind::GameObject
-            )
+            // A frame's unit is in no list of the world's: its effects follow its own scene.
+            let link_root = (world
+                && matches!(
+                    net.kind,
+                    EntityKind::Unit | EntityKind::Player | EntityKind::GameObject
+                ))
             .then_some(entity);
             {
                 for em in emitters {
@@ -968,7 +989,7 @@ pub(super) fn attach_entity_visuals(
                         .as_mut()
                         .and_then(|rb| rb.pose.anchor_for(&mut commands, entity, em.def.bone))
                         .map_or((entity, [0.0; 3]), |j| (j, em.bone_pivot));
-                    particles::spawn_emitter(
+                    let spawned = particles::spawn_emitter(
                         &mut commands,
                         em,
                         placement,
@@ -982,8 +1003,9 @@ pub(super) fn attach_entity_visuals(
                             // The unit's render alpha multiplies its clouds.
                             alpha: Some(entity),
                             // The entity is the light node, filled whether or not a batch reads
-                            // it; a lit emitter consumes it as a lit batch does.
-                            light_node: Some(entity),
+                            // it; a lit emitter consumes it as a lit batch does. A frame's unit is
+                            // no world light node.
+                            light_node: world.then_some(entity),
                             sort_group: Some(mounted_by.unwrap_or(entity).to_bits()),
                             sort_host: mounted_by,
                             link_root,
@@ -991,6 +1013,9 @@ pub(super) fn attach_entity_visuals(
                         // Rate and enable read the instance's playing sequence.
                         particles::EmitClock::Host(entity),
                     );
+                    if let Some(e) = spawned {
+                        scene.place(&mut commands, e);
+                    }
                 }
             }
             // The model's point lights ride their bones, as the reference re-registers each at its
@@ -1006,13 +1031,16 @@ pub(super) fn attach_entity_visuals(
                         .map(|a| (l.def.bone, a))
                 })
                 .collect();
-            super::spawn_carried_lights(
-                &mut commands,
-                model_lights,
-                entity,
-                Some(entity),
-                |bone| light_anchors.get(&bone).copied(),
-            );
+            // A carried light lights the world's scene; a frame's unit spawns none into it.
+            if world {
+                super::spawn_carried_lights(
+                    &mut commands,
+                    model_lights,
+                    entity,
+                    Some(entity),
+                    |bone| light_anchors.get(&bone).copied(),
+                );
+            }
             // Ribbon trails, on the same host-bone ride; each despawns with its owner.
             {
                 for rb in dm.map(|d| d.ribbons.as_slice()).unwrap_or_default() {
@@ -1022,7 +1050,7 @@ pub(super) fn attach_entity_visuals(
                         .map_or((entity, false), |j| (j, true));
                     // The `+0xc0` enable gate reads the instance's live sequence: a GameObject
                     // changes state under its own trails.
-                    benilla_world::ribbons::spawn_ribbon_linked(
+                    let spawned = benilla_world::ribbons::spawn_ribbon_linked(
                         &mut commands,
                         rb,
                         owner,
@@ -1041,6 +1069,9 @@ pub(super) fn attach_entity_visuals(
                             ),
                         )),
                     );
+                    if let Some(e) = spawned {
+                        scene.place(&mut commands, e);
+                    }
                 }
             }
             // The pose lands last, with every anchor the build resolved into it.
@@ -1049,7 +1080,7 @@ pub(super) fn attach_entity_visuals(
             }
             // A GameObject with a hull collides; an anchored transport stays Kinematic, as its arm
             // labelled it, since its body moves every frame.
-            if matches!(net.kind, EntityKind::GameObject) {
+            if world && matches!(net.kind, EntityKind::GameObject) {
                 if let Some(col) = dm.and_then(|d| d.collider.clone()) {
                     let body = if anchored {
                         RigidBody::Kinematic
@@ -1073,7 +1104,8 @@ pub(super) fn attach_entity_visuals(
             // nothing: every type reaches the same batch loop, and its trip count is the view's
             // texUnit count.
             let fallback = match net.kind {
-                _ if named_a_model => None,
+                // A frame shows no stand-in for a gap of ours.
+                _ if named_a_model || !world => None,
                 EntityKind::Player => {
                     Some((assets.player_mat.clone(), assets.player_mesh.clone(), 1.0))
                 }
@@ -1134,15 +1166,25 @@ pub(super) fn attach_entity_visuals(
                 .map_or(0, |s| s.0.unit_mount_display_id());
             commands
                 .entity(entity)
-                .insert(super::mount::AppliedMount(applied))
-                // The unit visibility check's verdict (`0x730fa4`-`0x730fd9`), kept by the
-                // pre-animate's base-model pass.
-                .insert(benilla_world::model_render::UnitModelHidden::default());
+                .insert(super::mount::AppliedMount(applied));
+            // The unit visibility check's verdict (`0x730fa4`-`0x730fd9`), kept by the
+            // pre-animate's base-model pass over the world's units.
+            if world {
+                commands
+                    .entity(entity)
+                    .insert(benilla_world::model_render::UnitModelHidden::default());
+            }
+        }
+        // The world's animate list membership, which the world's culls write; a frame's unit is
+        // on its own scene's list, never the world's.
+        if world {
+            commands
+                .entity(entity)
+                .insert(benilla_world::scene_list::SceneAnimLinked::default());
         }
         commands
             .entity(entity)
             .insert(VisualAttached)
-            .insert(benilla_world::scene_list::SceneAnimLinked::default())
             // The display the visual was built with, for `refresh_live_display` to diff.
             .insert(super::live_display::AppliedDisplay(net.display_id))
             .remove::<(
@@ -1377,6 +1419,188 @@ pub(super) mod tests {
             .single(world)
             .expect("one trail");
         assert_eq!(trail.sort_group(), top);
+    }
+
+    /// A model frame's unit is built by the world's dressing path (12340 builds a frame's model
+    /// with the world's model code, in the frame's own scene, `0x81c080`/`0x81f970`): the same
+    /// batches, card, cloud and trail as a world unit of that display, each on the frame's layer,
+    /// and none of the world scene's marks, so no world system reads it. The world unit beside it
+    /// is built as before.
+    #[test]
+    fn a_frame_unit_is_dressed_by_the_world_path_on_its_frames_layer_alone() {
+        use benilla_world::interact::{CreaturePickPart, GoPickPart, PickMesh};
+        use benilla_world::model_fade::{PendingAppearFade, RenderFade, UnitAppearFade};
+        use benilla_world::model_render::{BaseModelPart, ModelPart, UnitModelHidden};
+        use benilla_world::scene_list::{SceneAnimLinked, SceneBounds};
+        use bevy::camera::visibility::RenderLayers;
+
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let part = |billboard| super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            ..super::super::display_mirror_tests::part(billboard)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part(None), part(Some(0))]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(Update, attach_entity_visuals);
+        let net = NetEntity {
+            kind: EntityKind::Unit,
+            display_id: Some(DISPLAY),
+            scale: 1.0,
+        };
+        let layer = RenderLayers::layer(9);
+        let framed = app
+            .world_mut()
+            .spawn((
+                super::super::frame_scene::FrameBody {
+                    net,
+                    layer: layer.clone(),
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        let in_world = app
+            .world_mut()
+            .spawn((net, Transform::default(), Visibility::default()))
+            .id();
+        app.update();
+
+        let world = app.world_mut();
+        // Every entity of a unit's model: its batches and anchors under it, and the card, cloud and
+        // trail the build spawns at the root, which name their unit by their sort group.
+        let mut of_unit = |unit: Entity| -> Vec<Entity> {
+            let mut out: Vec<Entity> = world
+                .query::<(Entity, &ChildOf)>()
+                .iter(world)
+                .filter(|(_, c)| c.parent() == unit)
+                .map(|(e, _)| e)
+                .collect();
+            let group = Some(unit.to_bits());
+            out.extend(
+                world
+                    .query::<(Entity, &benilla_world::model_render::M2BatchSort)>()
+                    .iter(world)
+                    .filter(|(_, s)| Some(s.group) == group)
+                    .map(|(e, _)| e),
+            );
+            out.extend(
+                world
+                    .query::<(Entity, &benilla_world::particles::ParticleEmitter)>()
+                    .iter(world)
+                    .filter(|(_, c)| c.sort_group() == group)
+                    .map(|(e, _)| e),
+            );
+            out.extend(
+                world
+                    .query::<(Entity, &benilla_world::ribbons::RibbonTrail)>()
+                    .iter(world)
+                    .filter(|(_, t)| t.sort_group() == group)
+                    .map(|(e, _)| e),
+            );
+            out.sort();
+            out.dedup();
+            out
+        };
+        let framed_parts = of_unit(framed);
+        let world_parts = of_unit(in_world);
+        let kinds = |world: &mut World, es: &[Entity]| {
+            let mut n = [0usize; 4];
+            for &e in es {
+                let e = world.entity(e);
+                n[0] += usize::from(e.contains::<ModelPart>());
+                n[1] += usize::from(e.contains::<benilla_world::billboard::BillboardCard>());
+                n[2] += usize::from(e.contains::<benilla_world::particles::ParticleEmitter>());
+                n[3] += usize::from(e.contains::<benilla_world::ribbons::RibbonTrail>());
+            }
+            n
+        };
+        assert_eq!(
+            kinds(world, &framed_parts),
+            [2, 1, 1, 1],
+            "two batches (the mesh and the card), a card, a cloud and a trail"
+        );
+        assert_eq!(kinds(world, &world_parts), kinds(world, &framed_parts));
+
+        for &e in &framed_parts {
+            let e = world.entity(e);
+            if e.contains::<ModelPart>()
+                || e.contains::<benilla_world::particles::ParticleEmitter>()
+                || e.contains::<benilla_world::ribbons::RibbonTrail>()
+            {
+                assert_eq!(e.get::<RenderLayers>(), Some(&layer), "on the frame's layer");
+            }
+            assert!(
+                e.contains::<benilla_world::scene_list::FrameSceneMember>(),
+                "the world scene's walk passes over it"
+            );
+            assert!(
+                !(e.contains::<PickMesh>()
+                    || e.contains::<CreaturePickPart>()
+                    || e.contains::<GoPickPart>()
+                    || e.contains::<BaseModelPart>()
+                    || e.contains::<benilla_world::interior::InteriorLit>()
+                    || e.contains::<PendingAppearFade>()
+                    || e.contains::<RenderFade>()
+                    || e.contains::<crate::portrait::PortraitPart>()
+                    || e.contains::<crate::portrait::PortraitBillboard>()),
+                "no world scene's mark on a frame's part"
+            );
+        }
+        let root = world.entity(framed);
+        assert!(root.contains::<VisualAttached>(), "built");
+        assert!(root.contains::<crate::portrait::StageRig>(), "a stage's rig");
+        assert!(
+            !(root.contains::<NetEntity>()
+                || root.contains::<SceneBounds>()
+                || root.contains::<SceneAnimLinked>()
+                || root.contains::<GroundShade>()
+                || root.contains::<UnitModelHidden>()
+                || root.contains::<UnitAppearFade>()
+                || root.contains::<benilla_world::interior::BodyBakeCenter>()
+                || root.contains::<super::super::OverheadFallback>()
+                || root.contains::<super::super::ModelBound>()),
+            "no world object, and none of the world scene's marks"
+        );
+
+        // The world unit is the world's as before.
+        for &e in &world_parts {
+            let e = world.entity(e);
+            assert!(e.get::<RenderLayers>().is_none(), "the world's default layer");
+            if e.contains::<ModelPart>() {
+                assert!(e.contains::<PickMesh>() && e.contains::<CreaturePickPart>());
+                assert!(e.contains::<BaseModelPart>());
+            }
+        }
+        let root = world.entity(in_world);
+        assert!(
+            root.contains::<SceneBounds>()
+                && root.contains::<SceneAnimLinked>()
+                && root.contains::<GroundShade>()
+                && root.contains::<UnitModelHidden>()
+        );
+        // What a world-only system reads finds the world unit alone.
+        let nets: Vec<Entity> = world
+            .query_filtered::<Entity, With<NetEntity>>()
+            .iter(world)
+            .collect();
+        assert_eq!(nets, [in_world]);
     }
 
     #[test]

@@ -259,6 +259,7 @@ pub(in crate::entities) fn redress_player_looks(
             None => std::collections::HashMap::new(),
         };
         let dress = PartDress {
+            scene: crate::entities::frame_scene::SceneOf::World,
             rooms: None,
             unit: entity,
             mounted_by: None,

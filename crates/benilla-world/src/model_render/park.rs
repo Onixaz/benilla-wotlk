@@ -51,6 +51,7 @@ pub(super) fn park_hidden_parts(
         (
             With<ModelPart>,
             Or<(Changed<Visibility>, Added<ModelPart>, Changed<ChildOf>)>,
+            Without<crate::scene_list::FrameSceneMember>,
         ),
     >,
     nodes: Query<

@@ -298,7 +298,8 @@ pub(crate) fn cull_scene_anim_list(
     rooms: SceneRooms,
     mut doodads: Query<CullDoodad>,
     gos: Query<CullGo, KeyedGo>,
-    units: Query<ScannedUnit>,
+    // A model frame's units are on its own scene's list, never the world's.
+    units: Query<ScannedUnit, Without<benilla_world::scene_list::FrameSceneMember>>,
     unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
     (mut links, mut kept_marks, movers, stalkers): CullMarks<'_, '_>,
     map_orders: Query<&'static MapLinkOrder>,
@@ -645,7 +646,14 @@ pub(crate) fn fire_scene_anim_keys(
     doodads: Query<ScannedDoodad>,
     // A key's callback drops the key of an object that is gone, its model still fading (`0x734a58`, `0x70cad7`).
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
-    units: Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+    // A model frame's units are on its own scene's list, never the world's.
+    units: Query<
+        (ScannedUnit, Option<&MountBody>),
+        (
+            Without<DespawnFade>,
+            Without<benilla_world::scene_list::FrameSceneMember>,
+        ),
+    >,
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
