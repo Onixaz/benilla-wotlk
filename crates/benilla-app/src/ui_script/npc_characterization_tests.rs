@@ -2223,12 +2223,17 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         Some(8000),
         "the answer runs the pane's callback"
     );
-    let look = rig
+    let look = match rig
         .app
         .world()
         .resource::<crate::portrait::DressUpPreview>()
-        .look
-        .expect("the shown pane draws its model");
+        .unit
+        .expect("the shown pane draws its model")
+        .what
+    {
+        crate::portrait::PaneUnitKind::Look(look) => look,
+        other => panic!("the player's look, not {other:?}"),
+    };
     assert_eq!(
         (look.equipment[0].display_id, look.equipment[4].display_id),
         (8000, 7000)
@@ -2241,7 +2246,7 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         rig.app
             .world()
             .resource::<crate::portrait::DressUpPreview>()
-            .look
+            .unit
             .is_none(),
         "and the booth draws none"
     );

@@ -601,6 +601,7 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
                     m.unit = None;
                     m.path = None;
                     m.creature = entry;
+                    m.creature_set = m.creature_set.wrapping_add(1);
                 }
             })
         })?,
@@ -967,6 +968,43 @@ mod set_unit_tests {
             assert_eq!(byte(s), 102, "a hidden pane the parent's show reaches");
             s.run("pm:Show() pm:SetAlpha(0.5) pm:Show()").unwrap();
             assert_eq!(byte(s), 127, "visible already: a show changes nothing");
+        });
+    }
+
+    /// `SetCreature` (`0x597960`) sets the pane only for a creature whose record is cached, and
+    /// each such call builds a new model of its display (`0x597700`), the same creature again
+    /// too, so each counts a set; a miss changes nothing and counts none (`0x5979dc`), and
+    /// `SetUnit` drops the creature.
+    #[test]
+    fn a_cache_miss_set_creature_keeps_the_pane() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent)"#)
+            .unwrap();
+        let mut view = TestView::default();
+        view.companions.critters.push(crate::script::CompanionView {
+            creature_id: 7,
+            name: Some("Kitten".into()),
+            ..Default::default()
+        });
+        s.with_live(&mut view, |s| {
+            let pane = |s: &UiScript| {
+                let m = s.model_pane("PM").unwrap();
+                (m.creature, m.creature_set)
+            };
+            assert_eq!(pane(s), (None, 0));
+            s.run("pm:SetCreature(7)").unwrap();
+            assert_eq!(pane(s), (Some(7), 1), "a cached record sets the pane");
+            s.run("pm:SetCreature(8)").unwrap();
+            assert_eq!(pane(s), (Some(7), 1), "a miss keeps it and builds nothing");
+            s.run("pm:SetCreature(7)").unwrap();
+            assert_eq!(
+                pane(s),
+                (Some(7), 2),
+                "the same creature again is a new model"
+            );
+            s.run(r#"pm:SetUnit("player")"#).unwrap();
+            assert_eq!(pane(s).0, None, "SetUnit drops it");
         });
     }
 }

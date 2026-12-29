@@ -9,6 +9,7 @@ use crate::creature_anim::{NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED
 use crate::items::Items;
 use crate::net::{NetCommands, NetEntity, ObjectStore};
 
+use super::super::frame_scene::{CreatureDress, FrameLook};
 use super::super::item_glow::{self, ItemGlows};
 use super::super::Creatures;
 use super::swap::{ItemSwaps, SwapGate};
@@ -94,6 +95,72 @@ fn resolve_glow(
     let visual = item_glow::effective_visual(glows, enchant_rows, base, enchants);
     item_glow::ensure_glow_models(glows, visual, asset_server);
     visual
+}
+
+/// One held slot's model, the per-slot fill the world resolve and a model frame's look
+/// ([`dress_frame_looks`]) share: the item's model asked for, then its glow (`visual`, which may
+/// ask for the glow's models) on the slot.
+fn held_model(
+    held: &mut ResMut<ItemDisplays>,
+    (display, kind, attach): (u32, ItemModelKind, u16),
+    asset_server: &AssetServer,
+    visual: impl FnOnce(&ItemDisplays) -> i32,
+) -> HeldSlot {
+    ensure_item_model_mut(held, display, kind, asset_server);
+    HeldSlot {
+        display,
+        kind,
+        attach,
+        visual: visual(held),
+    }
+}
+
+/// The quiver's model at its point, with no glow.
+fn quiver_model(
+    held: &mut ResMut<ItemDisplays>,
+    display: u32,
+    asset_server: &AssetServer,
+) -> HeldSlot {
+    held_model(
+        held,
+        (display, ItemModelKind::Quiver, attach_id::QUIVER),
+        asset_server,
+        |_| NO_GLOW,
+    )
+}
+
+/// The helm and the shoulder pair `(helm, shoulder, race, sex)` into their slots, each with its
+/// glow (`[helm, shoulder]`); a 0 display hangs nothing. The world's and a model frame's look
+/// share it.
+fn head_models(
+    held: &mut ResMut<ItemDisplays>,
+    slots: &mut [Option<HeldSlot>; ATTACH_SLOTS],
+    (helm, shoulder, race, sex): (u32, u32, u8, u8),
+    [helm_visual, shoulder_visual]: [i32; 2],
+    asset_server: &AssetServer,
+) {
+    if helm != 0 {
+        let kind = ItemModelKind::Helm { race, sex };
+        slots[3] = Some(held_model(
+            held,
+            (helm, kind, attach_id::HELM),
+            asset_server,
+            |_| helm_visual,
+        ));
+    }
+    if shoulder != 0 {
+        for (kind, attach, idx) in [
+            (ItemModelKind::ShoulderLeft, attach_id::SHOULDER_LEFT, 4),
+            (ItemModelKind::ShoulderRight, attach_id::SHOULDER_RIGHT, 5),
+        ] {
+            slots[idx] = Some(held_model(
+                held,
+                (shoulder, kind, attach),
+                asset_server,
+                |_| shoulder_visual,
+            ));
+        }
+    }
 }
 
 /// The resolve inputs outside the descriptor and global caches. Skipping a unit on them is sound
@@ -823,25 +890,25 @@ pub(in crate::entities) fn resolve_equipment(
             let Some(attach) = attach else {
                 continue;
             };
-            ensure_item_model_mut(&mut held, display, kind, &asset_server);
             let enchants = (net_entity.kind == EntityKind::Player).then(|| {
                 // The permanent and temporary enchants, the two the slot broadcasts.
                 (0..2u8).filter_map(|j| s.player_visible_item_enchant(PLAYER_HELD_SLOTS[slot], j))
             });
-            let visual = resolve_glow(
-                glows.as_deref_mut(),
-                enchant_rows,
-                &held,
-                display,
-                enchants.into_iter().flatten(),
+            slots[slot] = Some(held_model(
+                &mut held,
+                (display, kind, attach),
                 &asset_server,
-            );
-            slots[slot] = Some(HeldSlot {
-                display,
-                kind,
-                attach,
-                visual,
-            });
+                |held| {
+                    resolve_glow(
+                        glows.as_deref_mut(),
+                        enchant_rows,
+                        held,
+                        display,
+                        enchants.into_iter().flatten(),
+                        &asset_server,
+                    )
+                },
+            ));
         }
         // `held_ready` counts only placed slots: a stowed ranged weapon requests no model, and
         // counting it would keep the pane re-taking for ever.
@@ -863,27 +930,22 @@ pub(in crate::entities) fn resolve_equipment(
         if let (true, Some(ammo), Some(attach)) =
             (char_component, nocked, ammo_attach(ranged_inv_type))
         {
-            ensure_item_model_mut(
-                &mut held,
-                ammo.display_id,
-                ItemModelKind::Ammo,
-                &asset_server,
-            );
             // The ammo model's own visual; ammo carries no enchants.
-            let visual = resolve_glow(
-                glows.as_deref_mut(),
-                enchant_rows,
-                &held,
-                ammo.display_id,
-                [],
+            slots[6] = Some(held_model(
+                &mut held,
+                (ammo.display_id, ItemModelKind::Ammo, attach),
                 &asset_server,
-            );
-            slots[6] = Some(HeldSlot {
-                display: ammo.display_id,
-                kind: ItemModelKind::Ammo,
-                attach,
-                visual,
-            });
+                |held| {
+                    resolve_glow(
+                        glows.as_deref_mut(),
+                        enchant_rows,
+                        held,
+                        ammo.display_id,
+                        [],
+                        &asset_server,
+                    )
+                },
+            ));
         }
         // The quiver, players only, while the ranged weapon is drawn: the first ItemClass 11 bag in
         // the unit's own bag slots, at attachment 26. Those slots are private fields
@@ -911,13 +973,7 @@ pub(in crate::entities) fn resolve_equipment(
                 }
             }
             if let Some(display) = quiver_display {
-                ensure_item_model_mut(&mut held, display, ItemModelKind::Quiver, &asset_server);
-                slots[7] = Some(HeldSlot {
-                    display,
-                    kind: ItemModelKind::Quiver,
-                    attach: attach_id::QUIVER,
-                    visual: NO_GLOW,
-                });
+                slots[7] = Some(quiver_model(&mut held, display, &asset_server));
             }
         }
         // Helm and shoulders: a player's visible items, or an NPC's CreatureDisplayInfoExtra, a
@@ -981,31 +1037,8 @@ pub(in crate::entities) fn resolve_equipment(
             },
             _ => None,
         };
-        if let Some((helm, shoulder, race, sex)) = head_shoulder {
-            if helm != 0 {
-                let kind = ItemModelKind::Helm { race, sex };
-                ensure_item_model_mut(&mut held, helm, kind, &asset_server);
-                slots[3] = Some(HeldSlot {
-                    display: helm,
-                    kind,
-                    attach: attach_id::HELM,
-                    visual: NO_GLOW,
-                });
-            }
-            if shoulder != 0 {
-                for (kind, attach, idx) in [
-                    (ItemModelKind::ShoulderLeft, attach_id::SHOULDER_LEFT, 4),
-                    (ItemModelKind::ShoulderRight, attach_id::SHOULDER_RIGHT, 5),
-                ] {
-                    ensure_item_model_mut(&mut held, shoulder, kind, &asset_server);
-                    slots[idx] = Some(HeldSlot {
-                        display: shoulder,
-                        kind,
-                        attach,
-                        visual: NO_GLOW,
-                    });
-                }
-            }
+        if let Some(head) = head_shoulder {
+            head_models(&mut held, &mut slots, head, [NO_GLOW; 2], &asset_server);
         }
         let next = HeldItems { slots };
         // A weapon at a hand's attachment closes that hand; a forearm shield does not.
@@ -1030,6 +1063,166 @@ pub(in crate::entities) fn resolve_equipment(
             commands.entity(entity).insert(sw);
         }
     }
+}
+
+/// A model frame's own units, dressed by the world's fill: a [`FrameLook`] body's worn set and
+/// held models, re-dressed in place whenever its look is replaced, and a creature display's
+/// ([`CreatureDress`]) bare set, or its extra row's when the dressing room builds it and the row
+/// names a baked texture (`0x598c77`-`0x598db2`: the look, then the eleven item displays through
+/// `0x4f2830` with visual 0, no weapons). A pane's look closes its hands by what it holds at the
+/// hand points (`0x5976a0`-`0x5976e4`).
+///
+/// A look's worn pieces go in as the try-on worker adds them (`0x4ee460`, then `0x4f2830(slot,
+/// display, visual)` for each body slot, `0x598429`-`0x5984c9`); its held pieces through the
+/// hand attach the world calls (`0x4eacd0` at `0x59874d`; the world's `0x705e7b`, `0x725177`),
+/// glowing with the visual passed, else the display's own.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(in crate::entities) fn dress_frame_looks(
+    mut commands: Commands,
+    looks: Query<
+        (Entity, &FrameLook, &super::super::frame_scene::FrameClock),
+        // Replaced, or not dressed yet (the item tables were not up).
+        Or<(Changed<FrameLook>, Without<Equipment>)>,
+    >,
+    creatures_q: Query<
+        (
+            Entity,
+            &super::super::frame_scene::FrameBody,
+            &CreatureDress,
+        ),
+        Without<Equipment>,
+    >,
+    held: Option<ResMut<ItemDisplays>>,
+    mut glows: Option<ResMut<ItemGlows>>,
+    creatures: Option<Res<Creatures>>,
+    asset_server: Res<AssetServer>,
+) {
+    let mut held = held;
+    for (entity, look, clock) in &looks {
+        // Without the item tables nothing is worn yet: the look waits, as a player does.
+        let Some(held) = held.as_mut() else {
+            break;
+        };
+        let (eq, items) = frame_look_dress(look, held, glows.as_deref_mut(), &asset_server);
+        let mut unit = commands.entity(entity);
+        if *clock == super::super::frame_scene::FrameClock::Live {
+            unit.insert(items.grip());
+        }
+        unit.insert((eq, items));
+    }
+    for (entity, body, dress) in &creatures_q {
+        let Some(dm) = body
+            .net
+            .display_id
+            .and_then(|d| creatures.as_deref()?.models.get(&d))
+        else {
+            continue;
+        };
+        let bare = Equipment {
+            settled: true,
+            ..default()
+        };
+        let npc = dm
+            .npc_appearance
+            .as_ref()
+            .filter(|n| *dress == CreatureDress::Extra && n.bake_name.is_some());
+        let Some(npc) = npc else {
+            commands.entity(entity).insert(bare);
+            continue;
+        };
+        let Some(held) = held.as_mut() else {
+            continue;
+        };
+        let mut slots = [None; ATTACH_SLOTS];
+        head_models(
+            held,
+            &mut slots,
+            (npc.equipment[0], npc.equipment[1], npc.race, npc.sex.min(1)),
+            [NO_GLOW; 2],
+            &asset_server,
+        );
+        commands
+            .entity(entity)
+            .insert((npc_equipment(npc), HeldItems { slots }));
+    }
+}
+
+/// A [`FrameLook`]'s worn set and held models.
+fn frame_look_dress(
+    look: &FrameLook,
+    held: &mut ResMut<ItemDisplays>,
+    mut glows: Option<&mut ItemGlows>,
+    asset_server: &AssetServer,
+) -> (Equipment, HeldItems) {
+    let e = &look.equipment;
+    let mut eq = Equipment {
+        cloak: e[14].display_id,
+        helm: e[0].display_id,
+        emblem: look.emblem,
+        look: Some([
+            look.skin,
+            look.face,
+            look.hair_style,
+            look.hair_color,
+            look.facial_hair,
+        ]),
+        settled: true,
+        ..default()
+    };
+    for (slot, idx) in COMPOSITE_SLOTS {
+        eq.bodyslots[idx] = e[usize::from(slot)].display_id;
+    }
+    let mut slots = [None; ATTACH_SLOTS];
+    for (slot, hold) in look.held.iter().enumerate() {
+        let Some((item, attach)) = *hold else {
+            continue;
+        };
+        if item.display_id == 0 {
+            continue;
+        }
+        let kind = if item.inventory_type == 14 {
+            ItemModelKind::Shield
+        } else {
+            ItemModelKind::Weapon
+        };
+        let passed = item.enchant_visual as i32;
+        slots[slot] = Some(held_model(
+            held,
+            (item.display_id, kind, attach),
+            asset_server,
+            |held| {
+                // The hand attach glows with the visual it is passed, else the display's own
+                // (`0x4eacd0`).
+                let visual = match passed {
+                    0 => held
+                        .catalog
+                        .get(item.display_id)
+                        .map_or(0, |d| d.item_visual),
+                    v => v,
+                };
+                if let Some(g) = glows.as_deref_mut() {
+                    item_glow::ensure_glow_models(g, visual, asset_server);
+                }
+                visual
+            },
+        ));
+    }
+    head_models(
+        held,
+        &mut slots,
+        (e[0].display_id, e[2].display_id, look.race, look.sex.min(1)),
+        [e[0].enchant_visual as i32, e[2].enchant_visual as i32],
+        asset_server,
+    );
+    if let Some(glows) = glows {
+        for v in [e[0].enchant_visual, e[2].enchant_visual] {
+            item_glow::ensure_glow_models(glows, v as i32, asset_server);
+        }
+    }
+    if let Some(quiver) = look.bags_quiver.filter(|&q| q != 0) {
+        slots[7] = Some(quiver_model(held, quiver, asset_server));
+    }
+    (eq, HeldItems { slots })
 }
 
 /// A corpse's dress: the reference loops its 19 `CORPSE_FIELD_ITEM` slots, each
@@ -2712,5 +2905,184 @@ mod tests {
             [true, false, false],
             "the main hand is the one hidden"
         );
+    }
+
+    /// A model frame's look ([`super::super::super::frame_scene::FrameLook`]) is dressed by the
+    /// world's own fill (the component calls `0x4f2830` and the hand attach `0x4eacd0` are the
+    /// world's, `0x7237d6` and `0x705e7b`): a look wearing what a world player wears, its sword
+    /// in hand as a drawn player's, gets the same worn set and the same held models, slot for
+    /// slot.
+    #[test]
+    fn a_frame_look_resolves_its_items_as_the_world_does() {
+        use super::super::super::frame_scene::{FrameClock, FrameLook};
+        use benilla_protocol::CharEnumItem;
+        // The world: helm 900, shoulders 600, chest 700 and a sword 950, melee drawn.
+        let mut pairs = vec![
+            (BYTES_0, 1 | 1 << 8),
+            (benilla_protocol::field::FIELD_UNIT_DISPLAYID, 49),
+            (benilla_protocol::field::FIELD_UNIT_NATIVEDISPLAYID, 49),
+            // Sheath state 1, melee drawn.
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+        ];
+        for (slot, entry) in [(0u8, 100), (2, 400), (4, 300), (15, 500)] {
+            pairs.push((
+                benilla_protocol::field::player_visible_item_entry_field(slot),
+                entry,
+            ));
+        }
+        let store = ObjectStore(ObjectFields::from_pairs(&pairs));
+        let (world_app, player, _rx) = dress_app(store, 49, None);
+        let w = world_app.world();
+        let world_eq = *w.get::<Equipment>(player).expect("the world's worn set");
+        let world_held = w
+            .get::<HeldItems>(player)
+            .cloned()
+            .expect("its held models");
+        assert!(world_held.slots[0].is_some() && world_held.slots[3].is_some());
+
+        // The frame: the same pieces, the sword where the dressing room hangs it.
+        let item = |display_id, inventory_type| CharEnumItem {
+            display_id,
+            inventory_type,
+            enchant_visual: 0,
+        };
+        let mut equipment = [CharEnumItem::default(); 19];
+        equipment[0] = item(900, 1);
+        equipment[2] = item(600, 3);
+        equipment[4] = item(700, 5);
+        equipment[15] = item(950, 13);
+        let look = FrameLook {
+            display_id: 49,
+            race: 1,
+            sex: 0,
+            class: 1,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            held: FrameLook::drawn_held(&equipment),
+            equipment,
+            bags_quiver: None,
+            emblem: None,
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+        app.insert_resource(ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        ));
+        let unit = app.world_mut().spawn((look, FrameClock::Live)).id();
+        app.add_systems(Update, super::dress_frame_looks);
+        app.update();
+        let f = app.world();
+        let eq = *f.get::<Equipment>(unit).expect("the frame's worn set");
+        assert_eq!(
+            (eq.bodyslots, eq.helm, eq.cloak, eq.settled),
+            (
+                world_eq.bodyslots,
+                world_eq.helm,
+                world_eq.cloak,
+                world_eq.settled
+            )
+        );
+        assert!(
+            f.get::<HeldItems>(unit) == Some(&world_held),
+            "the same held models, slot for slot"
+        );
+        let grip = f.get::<crate::creature_anim::HandGrip>(unit).copied();
+        assert!(
+            grip.is_some_and(|g| g.right && !g.left),
+            "the sword closes the right hand"
+        );
+    }
+
+    /// A creature display a frame builds: a `<PlayerModel>`'s wears nothing of its extra row, as
+    /// its `SetModel` (`0x9600e0`) builds no component; the dressing room's wears the row's helm,
+    /// shoulders and armour (`0x598c77`-`0x598db2`), but only when the row names a baked texture,
+    /// and holds no weapon.
+    #[test]
+    fn a_dress_up_creature_is_dressed_by_its_extra_row_only_with_a_bake_name() {
+        use super::super::super::frame_scene::{spawn_creature_unit, CreatureDress, FrameCreature};
+        use super::super::npc_equipment;
+        let npc = |bake: Option<&str>| benilla_formats::NpcAppearance {
+            race: 1,
+            sex: 0,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            equipment: [900, 600, 0, 700, 0, 0, 0, 0, 0, 0],
+            cape: 800,
+            bake_name: bake.map(str::to_string),
+            flags: 0,
+        };
+        let display = |n| {
+            let mut dm = super::super::super::display::empty_shell();
+            dm.npc_appearance = Some(n);
+            dm
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+        app.insert_resource(ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        ));
+        app.insert_resource(super::super::super::Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([
+                (10, display(npc(Some("Bake.blp")))),
+                (11, display(npc(None))),
+            ]),
+        });
+        let parent = app.world_mut().spawn_empty().id();
+        let mut unit = |app: &mut App, display_id, dress| {
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            let world = app.world_mut();
+            let e = spawn_creature_unit(
+                &mut Commands::new(&mut queue, world),
+                FrameCreature {
+                    display_id,
+                    layer: bevy::camera::visibility::RenderLayers::layer(9),
+                    clock: super::super::super::frame_scene::FrameClock::Live,
+                    dress,
+                },
+                parent,
+            );
+            queue.apply(world);
+            e
+        };
+        let pane = unit(&mut app, 10, CreatureDress::Skins);
+        let room = unit(&mut app, 10, CreatureDress::Extra);
+        let unbaked = unit(&mut app, 11, CreatureDress::Extra);
+        app.add_systems(Update, super::dress_frame_looks);
+        app.update();
+        let w = app.world();
+        let bare = Equipment {
+            settled: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            w.get::<Equipment>(pane),
+            Some(&bare),
+            "the pane wears nothing"
+        );
+        assert!(w.get::<HeldItems>(pane).is_none());
+        assert_eq!(
+            w.get::<Equipment>(unbaked),
+            Some(&bare),
+            "no bake name, no dress"
+        );
+        assert!(w.get::<HeldItems>(unbaked).is_none());
+        assert_eq!(
+            w.get::<Equipment>(room),
+            Some(&npc_equipment(&npc(Some("Bake.blp")))),
+            "the dressing room wears the row"
+        );
+        let held = w
+            .get::<HeldItems>(room)
+            .expect("the row's helm and shoulders");
+        assert_eq!(held.slots[3].map(|s| s.display), Some(900));
+        assert_eq!(held.slots[4].map(|s| s.display), Some(600));
+        assert!(held.slots[..3].iter().all(Option::is_none), "no weapon");
     }
 }

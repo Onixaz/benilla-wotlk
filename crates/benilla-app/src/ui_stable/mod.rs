@@ -322,6 +322,7 @@ pub(crate) fn sync_stable_booth(
     // A closed stable hides the pane, which draws nothing.
     let pane = open.npc().and_then(|_| script.model_pane("PetStableModel"));
     let yaw = pane.as_ref().map_or(0.61, |m| m.facing);
+    let call = pane.as_ref().map_or(0, |m| m.creature_set);
     let display = pane
         .and_then(|m| m.creature)
         .and_then(|entry| names.creature_record(entry))
@@ -332,6 +333,9 @@ pub(crate) fn sync_stable_booth(
     }
     if booth.display_id != display {
         booth.display_id = display;
+    }
+    if booth.call != call {
+        booth.call = call;
     }
 }
 

@@ -32,7 +32,7 @@ use dress::{spawn_group, PartDress};
 pub(super) use merge::MergedFormsCache;
 mod preview;
 pub(crate) use preview::equip_slot;
-pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_preview};
+pub(super) use preview::{build_glue_pet, build_glue_preview};
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]
@@ -320,8 +320,12 @@ pub(super) fn attach_entity_visuals(
             Option<&super::mirror_image::MirrorLookOf>,
             Option<&super::model_scale::ModelScale>,
             Has<Collider>,
-            // A model frame's unit's clock.
-            Option<&super::frame_scene::FrameClock>,
+            // A model frame's unit's clock, and the look or creature dress its frame gave it.
+            (
+                Option<&super::frame_scene::FrameClock>,
+                Option<&super::frame_scene::FrameLook>,
+                Option<&super::frame_scene::CreatureDress>,
+            ),
         ),
         // A torn-down unit gets no model: the reference frees it at once.
         (
@@ -398,7 +402,7 @@ pub(super) fn attach_entity_visuals(
         mirror,
         model_scale,
         collides,
-        clock,
+        (clock, frame_look, creature_dress),
     ) in &pending
     {
         if dropped.contains(&entity) {
@@ -410,8 +414,11 @@ pub(super) fn attach_entity_visuals(
         let world = scene.is_world();
         // The appear ramp's origin: the unit's arrival, however long its visual waited to build.
         let arrived = arrival.map_or(now, |a| a.0);
-        // A player attaches once its equipment settles, so it never flashes naked.
-        if net.kind == EntityKind::Player && !equipment.is_some_and(|e| e.settled) {
+        // A player attaches once its equipment settles, so it never flashes naked; a frame's
+        // creature once its frame's dress has been decided (`super::equipment::dress_frame_looks`).
+        if (net.kind == EntityKind::Player || creature_dress.is_some())
+            && !equipment.is_some_and(|e| e.settled)
+        {
             continue;
         }
         // A corpse waits for `resolve_corpse_equipment`: it is never re-dressed, so a body
@@ -464,7 +471,11 @@ pub(super) fn attach_entity_visuals(
             // A frame's copy reads its source unit's object, as the copy takes its look from
             // its source at load (`0x832ea0`).
             let object = frame.and_then(|f| f.source).unwrap_or(entity);
-            resolve_char_look(net, dm, object, &stores, mirror, equipment, tables)
+            let given = char_skin::FrameDress {
+                look: frame_look,
+                creature: creature_dress,
+            };
+            resolve_char_look(net, dm, object, &stores, mirror, equipment, tables, given)
         });
         // A body whose composite is still running is not built: nothing of it draws, its mount
         // included, until it can draw dressed, as the reference's render gate answers the
@@ -2116,6 +2127,133 @@ pub(super) mod tests {
         assert!(
             world.entity(rider).contains::<VisualAttached>(),
             "the rider builds on foot"
+        );
+    }
+
+    /// A creature pane's model is built by the world's creature path (`0x597700` → `0x4f20c0`,
+    /// the world's `0x6f8473`): the display's batches with its own skins, which the display's
+    /// model carries ([`DisplayModel::parts`]), and its emitters and ribbons, which run on the
+    /// pane's clock (`0x960313`), each on the pane's layer. The extra row of a humanoid display
+    /// reaches none of it: no look, no worn item (`0x9600e0` builds no component).
+    #[test]
+    fn a_creature_pane_unit_carries_its_models_emitters_and_display_skins() {
+        use super::super::frame_scene::{
+            spawn_creature_unit, CreatureDress, FrameClock, FrameCreature,
+        };
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let skin: Handle<benilla_assets::materials::WowModelMaterial> =
+            Handle::from(bevy::asset::uuid::Uuid::from_u128(0x5c1d_0007));
+        let part = super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            material: skin.clone(),
+            ..super::super::display_mirror_tests::part(None)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    npc_appearance: Some(benilla_formats::NpcAppearance {
+                        race: 1,
+                        sex: 0,
+                        skin: 0,
+                        face: 0,
+                        hair_style: 0,
+                        hair_color: 0,
+                        facial_hair: 0,
+                        equipment: [900, 600, 0, 700, 0, 0, 0, 0, 0, 0],
+                        cape: 800,
+                        bake_name: Some("Bake.blp".into()),
+                        flags: 0,
+                    }),
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(
+            Update,
+            (
+                super::super::equipment::dress_frame_looks,
+                attach_entity_visuals,
+            )
+                .chain(),
+        );
+        let stage = app.world_mut().spawn_empty().id();
+        let layer = RenderLayers::layer(9);
+        let unit = {
+            let mut queue = CommandQueue::default();
+            let world = app.world_mut();
+            let e = spawn_creature_unit(
+                &mut Commands::new(&mut queue, world),
+                FrameCreature {
+                    display_id: DISPLAY,
+                    layer: layer.clone(),
+                    clock: FrameClock::Live,
+                    dress: CreatureDress::Skins,
+                },
+                stage,
+            );
+            queue.apply(world);
+            e
+        };
+        // The dress, then the build.
+        app.update();
+        app.update();
+
+        let world = app.world_mut();
+        assert!(world.entity(unit).contains::<VisualAttached>(), "built");
+        let group = Some(unit.to_bits());
+        let batches: Vec<_> = world
+            .query::<(
+                &benilla_world::model_render::M2BatchSort,
+                &MeshMaterial3d<benilla_assets::materials::WowModelMaterial>,
+                &RenderLayers,
+            )>()
+            .iter(world)
+            .filter(|(s, ..)| Some(s.group) == group)
+            .map(|(_, m, l)| (m.0.id(), l.clone()))
+            .collect();
+        assert_eq!(
+            batches,
+            [(skin.id(), layer.clone())],
+            "the display's own skins"
+        );
+        let clouds: Vec<_> = world
+            .query::<(&benilla_world::particles::ParticleEmitter, &RenderLayers)>()
+            .iter(world)
+            .filter(|(c, _)| c.sort_group() == group)
+            .map(|(_, l)| l.clone())
+            .collect();
+        assert_eq!(clouds, [layer.clone()], "its emitter, in the pane's scene");
+        let trails = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(world)
+            .filter(|t| t.sort_group() == group)
+            .count();
+        assert_eq!(trails, 1, "its ribbon");
+        let e = world.entity(unit);
+        assert!(
+            e.get::<Equipment>().is_some_and(|eq| *eq
+                == Equipment {
+                    settled: true,
+                    ..Default::default()
+                }),
+            "no extra row's armour"
+        );
+        assert!(
+            !e.contains::<super::super::equipment::HeldItems>(),
+            "no helm"
         );
     }
 }

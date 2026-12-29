@@ -359,6 +359,10 @@ pub struct ModelState {
     /// `PlayerModel:SetCreature`'s creature entry (`0x597960`), drawn from its cached record's
     /// display; `SetUnit`, `SetModel` and `ClearModel` drop it.
     pub creature: Option<u32>,
+    /// Counts the calls that set [`Self::creature`] (`SetCreature`, `SetPetStablePaperdoll`):
+    /// each builds a new model of the record's display (`0x597700`, `0x81f8f0` at `0x597772`),
+    /// the same creature again included, so the host rebuilds on each.
+    pub creature_set: u32,
     /// The last `SetSequence` id (`[bone0 block + 0xf8]`); what plays is [`Self::armed`].
     pub sequence: i32,
     /// The pane's own scene clock in ms: its `OnUpdate` adds `trunc(elapsed · 1000)` only while
@@ -473,6 +477,7 @@ impl Default for ModelState {
             path: None,
             unit: None,
             creature: None,
+            creature_set: 0,
             sequence: 0,
             clock_ms: 0,
             armed: None,
