@@ -231,6 +231,12 @@ impl GuildCache {
         evicted
     }
 
+    /// [`Self::insert`] for another module's tests: a guild's record as if it had answered.
+    #[cfg(test)]
+    pub(crate) fn answer_for_tests(&mut self, response: &GuildQueryResponse) {
+        self.insert(response);
+    }
+
     /// `SMSG_GUILD_QUERY_RESPONSE`'s record, an empty name as a negative.
     fn insert(&mut self, response: &GuildQueryResponse) {
         self.identities.insert(
