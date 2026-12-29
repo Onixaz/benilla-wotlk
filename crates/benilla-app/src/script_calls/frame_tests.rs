@@ -2484,6 +2484,88 @@ fn a_cursors_stop_chains_its_next_spell_before_the_selection_update() {
     );
 }
 
+/// A pet cursor's stop hands the finish the record's resolved caster (`0x806327`-`0x806340`,
+/// `0x80635d`, `0x806366`): the `modalNextSpell` chain goes out from the pet (`0x80558d`,
+/// `0x805599` -> `0x80cce0`), ahead of the selection update.
+#[test]
+fn a_pet_cursors_stop_chains_its_next_spell_as_the_pet() {
+    let setup = |world: &mut World| {
+        let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
+        let mut q = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        q.single_mut(world).expect("our player").0.merge(
+            benilla_protocol::ObjectFields::from_pairs(&[(summon, PET as u32), (summon + 1, 0)]),
+        );
+        let pet = world.resource::<GuidIndex>().0[&PET];
+        world.get_mut::<ObjectStore>(pet).expect("our pet").0.merge(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            ]),
+        );
+        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+        spells.catalog = SpellCatalog::from_displays(HashMap::from([
+            (
+                BOLT,
+                SpellDisplay {
+                    name: "Bolt".into(),
+                    implicit_target_a1: 6,
+                    start_recovery_category: 133,
+                    start_recovery_ms: 1500,
+                    ..Default::default()
+                },
+            ),
+            (
+                NOVA,
+                SpellDisplay {
+                    name: "Nova".into(),
+                    modal_next_spell: BOLT,
+                    ..Default::default()
+                },
+            ),
+        ]));
+    };
+    let commit = crate::spell::CastCommit::Pet { caster: PET };
+    let Some((order, up, sent)) = cursor_run(NOVA, commit, setup, |rig| {
+        rig.lua("TICK_DO = function() SpellStopTargeting() TICK_DO = nil end");
+        rig.frame();
+    }) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(!up, "the stop clears the word");
+    assert_eq!(
+        order,
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET:pet:5@1",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+            "UPDATE_TRADESKILL_RECAST@nil",
+        ],
+        "the pet's chain's selection update ahead of the finish's"
+    );
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::PetCastSpell {
+                pet_guid, spell_id, target, ..
+            } if *pet_guid == PET
+                && *spell_id == BOLT
+                && *target == benilla_protocol::messages::UseItemTarget::Unit(OLD)
+        )),
+        "the pet casts the chain at the selection: {sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+        "the player never casts it: {sent:?}"
+    );
+}
+
 /// A listener on `event`, raised by the call `call` makes inside an `OnUpdate`, that targets
 /// `party1` and reads the target back inside the listener: what it read, and the selection after.
 fn listener_selects(rig: &mut Rig, event: &str, call: &str) -> (Option<String>, Option<u64>) {

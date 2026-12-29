@@ -24,7 +24,7 @@ use crate::ui_script::live::UiEvents;
 /// local cancel.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CastBarEdge {
-    /// Our `CMSG_CAST_SPELL` went out (`UNIT_SPELLCAST_SENT`, `0x80b556`), at a unit or none.
+    /// Our `CMSG_CAST_SPELL` went out (`UNIT_SPELLCAST_SENT`, `0x80b556`), at the bound target or none.
     Sent { spell_id: u32, target: Option<u64> },
     /// `SMSG_SPELL_START`; an instant (`cast_time_ms == 0`) opens no cast (`0x805409`).
     Start {
@@ -108,6 +108,9 @@ pub(crate) enum CastBarEdge {
     Line(crate::ui_action::UiError),
     /// The cast send's rest after its `SENT` (`0x80b573`, `0x80b583`), run at its step.
     SendTail(crate::spell::SendTail),
+    /// A refused cast's finish (`0x8054f0`): the `modalNextSpell` chain, the record's release and
+    /// the selection update, at its step ahead of the attempt tail.
+    RefusalFinish(crate::spell::RefusalFinish),
     /// The cast attempt's rungs below the targeting cursor's stop, run after the stop's selection update (`0x80d3ce`, `0x8054f0`).
     LadderRest(crate::spell::LadderRest),
     /// The cast attempt's attack pick (`0x80d661`), its rest queued behind its setter's signals.
@@ -137,6 +140,7 @@ impl CastBarEdge {
         matches!(
             self,
             Self::SendTail(_)
+                | Self::RefusalFinish(_)
                 | Self::LadderRest(_)
                 | Self::AttackPick(_)
                 | Self::SendCommit(_)
@@ -215,6 +219,9 @@ impl PressEdges {
                 CastBarEdge::SendTail(tail) => world
                     .run_system_cached_with(crate::spell::run_send_tail, tail)
                     .expect("the tail runs"),
+                CastBarEdge::RefusalFinish(finish) => {
+                    crate::spell::net::finish_refused(world, finish)
+                }
                 CastBarEdge::LadderRest(rest) => world
                     .run_system_cached_with(crate::spell::run_ladder_rest, rest)
                     .expect("the ladder's rest runs"),
@@ -301,6 +308,13 @@ impl PressSignals<'_> {
     pub(crate) fn selection(&mut self) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Selection);
+        }
+    }
+
+    /// A refused cast's finish (`0x8054f0`), run at the press's step ahead of the attempt tail.
+    pub(crate) fn finish_refused(&mut self, finish: crate::spell::RefusalFinish) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::RefusalFinish(finish));
         }
     }
 
@@ -802,10 +816,44 @@ pub(crate) struct SentTarget<'w, 's> {
     names: Res<'w, crate::names::NameCache>,
     commands: Res<'w, NetCommands>,
     stores: Query<'w, 's, &'static ObjectStore>,
+    auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
+    spells: Option<Res<'w, Spells>>,
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
+    script: Option<NonSend<'w, UiScript>>,
 }
 
 impl SentTarget<'_, '_> {
-    /// `("player", name, rank, target)`, the target's name or `""` (`0x80b533`).
+    /// `0x74d750`'s object name: GameObject template (`0x74d856`), unit name cache with aura-279 follow (`0x74d891` -> `0x72a000`), `None` for a corpse or uncached name (`0x74d8ef`).
+    fn object_name(&self, guid: u64, index: &GuidIndex) -> Option<String> {
+        let held = |g: u64| index.0.get(&g).and_then(|&e| self.stores.get(e).ok());
+        let held_auras = |g: u64| index.0.get(&g).and_then(|&e| self.auras.get(e).ok());
+        let effect_auras = |id: u32| {
+            self.spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(id))
+                .map(|d| d.effect_apply_aura)
+        };
+        crate::nameplates::OwnerName::resolve(
+            guid,
+            held,
+            held_auras,
+            effect_auras,
+            &self.names,
+            self.go_templates.as_deref(),
+            &self.commands,
+        )
+        .text_or_none()
+    }
+
+    /// The `UNKNOWNOBJECT` text, else the literal (`0x74d8ef`-`0x74d90b`).
+    fn unknown_object(&self) -> String {
+        self.script
+            .as_deref()
+            .and_then(|s| crate::ui_chat::combat::global_string(s, "UNKNOWNOBJECT"))
+            .unwrap_or_else(|| "UKNOWNOBJECT".to_owned())
+    }
+
+    /// `("player", name, rank, target)`, the target's name (`0x74d750`) or `""` (`0x80b533`).
     fn args(
         &self,
         index: &GuidIndex,
@@ -813,13 +861,12 @@ impl SentTarget<'_, '_> {
         spell_id: u32,
         target: Option<u64>,
     ) -> Vec<ScriptValue> {
-        let target = target
-            .and_then(|g| {
-                let store = index.0.get(&g).and_then(|&e| self.stores.get(e).ok());
-                self.names.resolve_unit(g, store, &self.commands)
-            })
-            .unwrap_or_default()
-            .to_string();
+        let target = match target.filter(|&g| g != 0) {
+            Some(g) => self
+                .object_name(g, index)
+                .unwrap_or_else(|| self.unknown_object()),
+            None => String::new(),
+        };
         let (name, rank) = name_rank(spells, spell_id);
         vec![
             ScriptValue::Str("player".into()),
@@ -884,6 +931,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     if let CastBarEdge::SendTail(tail) = edge {
         let ran = world.run_system_cached_with(crate::spell::run_send_tail, tail);
         step_ran(ran, "a cast send's tail");
+        return;
+    }
+    if let CastBarEdge::RefusalFinish(finish) = edge {
+        crate::spell::net::finish_refused(world, finish);
         return;
     }
     if let CastBarEdge::LadderRest(rest) = edge {
@@ -955,18 +1006,33 @@ fn cursor_stop(
         .iter(world)
         .next()
         .map(|(g, store)| (g.0, store.and_then(crate::ui_arena::pet_of_store)));
-    // The object lookup (`0x80633b`): the active player is our object while it is held.
-    let resolved = match caster {
-        None => me.map(|(g, _)| g),
-        Some(g) => world
-            .get_resource::<GuidIndex>()
-            .is_some_and(|i| i.0.contains_key(&g))
-            .then_some(g),
-    };
     let active = world
         .get_resource::<SelfGuid>()
         .and_then(|s| s.0)
         .or(me.map(|(g, _)| g));
+    let spell_def = world
+        .get_resource::<Spells>()
+        .and_then(|s| s.catalog.get(spell_id));
+    // The record's caster guid (`[record+0x10]`, `0x80cdd4`): an `0x40000` spell's owner (`0x80cd3e`), else the pet; the object lookup (`0x80633b`) resolves it, else there is no caster (`0x806345`).
+    let resolved = match caster {
+        None => me.map(|(g, _)| g),
+        Some(pet) => {
+            let caster = if crate::spell::owner_casts(spell_def) {
+                world
+                    .get_resource::<GuidIndex>()
+                    .and_then(|i| i.0.get(&pet).copied())
+                    .and_then(|e| world.get::<ObjectStore>(e))
+                    .and_then(|s| s.0.unit_owner(benilla_protocol::OwnerFallback::CreatedBy))
+            } else {
+                Some(pet)
+            };
+            caster.filter(|&g| {
+                world
+                    .get_resource::<GuidIndex>()
+                    .is_some_and(|i| i.0.contains_key(&g))
+            })
+        }
+    };
     // The finish's selection gate: the active player (`0x805504`), else our pet with our object held (`0x7fe8d0`).
     let selects = resolved.is_some_and(|g| {
         Some(g) == active
@@ -1001,9 +1067,10 @@ fn cursor_stop(
                 }
             });
         }
-        // The finish for the caster its gate takes: the next-spell chain, then the selection update (`0x8054f0`); the count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
+        // The finish for the caster its gate takes: the next-spell chain cast as the resolved caster when not the active player (`0x80635d`, `0x80558d`), then the selection update (`0x8054f0`); the count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
         if selects {
-            ui.world(move |world| crate::spell::net::finish_stopped_cursor(world, spell_id));
+            let unit = resolved.filter(|&g| Some(g) != active);
+            ui.world(move |world| crate::spell::net::finish_stopped_cursor(world, spell_id, unit));
         }
     }
     ui.world(crate::ui_tradeskill::stop_recast);
@@ -1072,6 +1139,7 @@ fn edge_system(
         | CastBarEdge::Line(_)
         | CastBarEdge::CastItemCancelled(_)
         | CastBarEdge::SendTail(_)
+        | CastBarEdge::RefusalFinish(_)
         | CastBarEdge::LadderRest(_)
         | CastBarEdge::AttackPick(_)
         | CastBarEdge::SendCommit(_)
@@ -1798,6 +1866,100 @@ mod tests {
             end_event(shared("SPELL_FAILED_BAD_TARGETS")),
             "UNIT_SPELLCAST_FAILED"
         );
+    }
+
+    /// `0x74d750` names `UNIT_SPELLCAST_SENT`'s target from its template, name cache or aura-279 caster, else `UNKNOWNOBJECT` (`0x74d8ef`-`0x74d90b`), `""` with none (`0x80b533`).
+    #[test]
+    fn unit_spellcast_sent_names_its_target() {
+        use benilla_protocol::guid;
+        const CORPSE: u64 = 0xF101_0000_0000_002A;
+        const CREATURE: u64 = 0xF130_0000_0000_0042;
+        const IMAGE: u64 = 0xF130_0000_0000_0088;
+        const MAGE: u64 = 0x1234;
+        const MIRROR_SPELL: u32 = 58836;
+        let mut app = feed_app();
+        let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (7u64 << 24) | 1;
+        let mut templates = crate::go_templates::GameObjectTemplates::default();
+        templates.insert(7, 5, 0, "Chest".into(), &[0; 24]);
+        app.insert_resource(templates);
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .insert_player(MAGE, "Jaina".into(), None);
+        {
+            let mut spells = app.world_mut().resource_mut::<Spells>();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [
+                    (
+                        HEAL,
+                        SpellDisplay {
+                            name: "Lesser Heal".into(),
+                            rank: Some("Rank 1".into()),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        MIRROR_SPELL,
+                        SpellDisplay {
+                            effect_apply_aura: [279, 0, 0],
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+        }
+        let image = app
+            .world_mut()
+            .spawn((
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x19,
+                )])),
+                crate::unit_auras::UnitAuras::of(MAGE, &[(0, MIRROR_SPELL, 1)]),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(IMAGE, image);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "SENT_TARGETS = {} UNKNOWNOBJECT = 'Unknown' \
+                 local s = CreateFrame('Frame') \
+                 s:RegisterEvent('UNIT_SPELLCAST_SENT') \
+                 s:SetScript('OnEvent', function(_, event, unit, name, rank, target) \
+                     SENT_TARGETS[#SENT_TARGETS + 1] = target \
+                 end)",
+            )
+            .unwrap();
+        let sent = |app: &mut App, target: Option<u64>| -> String {
+            let mut ui = app.world_mut().resource_mut::<UiEvents>();
+            ui.cast_edge(CastBarEdge::Sent {
+                spell_id: HEAL,
+                target,
+            });
+            crate::ui_script::live::fire_handler_events(app.world_mut());
+            app.world_mut()
+                .non_send_resource::<UiScript>()
+                .eval::<String>("local t = SENT_TARGETS[#SENT_TARGETS] SENT_TARGETS = {} return t")
+                .unwrap()
+        };
+        assert_eq!(sent(&mut app, Some(go)), "Chest");
+        assert_eq!(
+            sent(&mut app, Some(IMAGE)),
+            "Jaina",
+            "an aura-279 holder is its caster"
+        );
+        assert_eq!(sent(&mut app, Some(CORPSE)), "Unknown");
+        assert_eq!(sent(&mut app, Some(CREATURE)), "Unknown");
+        assert_eq!(sent(&mut app, None), "", "no object target");
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("UNKNOWNOBJECT = ''")
+            .unwrap();
+        assert_eq!(sent(&mut app, Some(CORPSE)), "UKNOWNOBJECT");
     }
 
     /// Kick: an interrupt (effect 68) of the physical school.

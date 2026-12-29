@@ -17,7 +17,7 @@ use crate::names::NameCache;
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::vis_chain::VisChainOnly;
 
-use super::motion::body as unit_body;
+use super::motion::body::{self as unit_body, SwimOwed};
 use super::motion::UnitBody;
 use super::motion::{
     create_spline, gameobject_rotation, monster_move_spline, pose_transform, resolve_facing,
@@ -347,7 +347,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             && fields.dynamicobject_bytes().unwrap_or(0) & 0xff == FAR_SIGHT_FOCUS
             && sc.self_guid.0.is_some()
             && fields.dynamicobject_caster() == sc.self_guid.0;
-        let body = created_body(
+        let mut body = created_body(
             kind,
             sc.self_guid.0 == Some(guid),
             transport,
@@ -359,6 +359,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             Some(init_tier),
             unit_body::now_ms(&sc.real),
         );
+        // A revived unit runs no constructor (`0x4d6c44`), so only a new one has yet to take its box.
+        if let Some(b) = body.as_mut().filter(|b| b.swim_owed != SwimOwed::None) {
+            b.swim_owed = SwimOwed::Create;
+        }
         object_create(
             guid,
             kind,
@@ -712,6 +716,9 @@ fn created_body(
         now,
     );
     unit_body::init_hover(&mut body, init_tier);
+    if kind == EntityKind::Unit {
+        body.swim_owed = SwimOwed::Status;
+    }
     Some(body)
 }
 

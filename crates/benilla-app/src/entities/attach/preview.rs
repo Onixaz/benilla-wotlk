@@ -545,6 +545,7 @@ fn glue_ghost_arm(
         };
         // `SpellVisualEffectName.dbc`'s scale (`+0x10`) as is, no bounds (`0x4e2c97`).
         let scale = visuals.effect_scale(effect_id).map_or(1.0, |s| s.scale);
+        let rig = super::super::equipment::booth_rider_rig(dm);
         for part in parts {
             match &part.billboard {
                 Some(info) => billboards.push(PreviewBillboard {
@@ -572,6 +573,7 @@ fn glue_ghost_arm(
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
                     },
+                    pose: posed(&rig, part),
                 }),
             }
         }
@@ -589,6 +591,19 @@ fn glue_ghost_arm(
         riders,
         billboards,
         effects,
+    })
+}
+
+/// A rider part's skinned twin on its model's booth rig, when the model has one
+/// ([`super::super::equipment::booth_rider_rig`]) and the part a skinned twin.
+fn posed(
+    rig: &Option<std::sync::Arc<crate::portrait::RiderPose>>,
+    part: &EntityPart,
+) -> Option<crate::portrait::PosedRider> {
+    let rig = rig.as_ref()?;
+    Some(crate::portrait::PosedRider {
+        skinned: part.skinned_mesh.clone()?,
+        rig: rig.clone(),
     })
 }
 
@@ -775,6 +790,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
             let Some(item_parts) = item.parts.as_deref() else {
                 continue;
             };
+            // An item whose own bones move draws posed, as in the world.
+            let rig = super::super::equipment::booth_rider_rig(item);
             for p in item_parts.iter() {
                 // A billboard batch rides as a card at the attach point plus its own pivot: an item
                 // model gets no rig here to bake it.
@@ -804,6 +821,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                             blend: p.fade_blend.clone(),
                             zfill: p.zfill.clone(),
                         },
+                        pose: posed(&rig, p),
                     }),
                 }
             }
@@ -837,6 +855,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                     continue;
                 };
                 let offset = point.offset + at;
+                let glow_rig = super::super::equipment::booth_rider_rig(glow);
                 for p in glow.parts.iter().flatten() {
                     // Split as above: `Sparkle_A.m2` is one additive billboard quad and nothing
                     // else.
@@ -866,6 +885,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                                 blend: p.fade_blend.clone(),
                                 zfill: p.zfill.clone(),
                             },
+                            pose: posed(&glow_rig, p),
                         }),
                     }
                 }
@@ -1169,6 +1189,43 @@ pub(in crate::entities) struct DressUpState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dressing room's and the glue screens' items, their glows and the ghost's effect models
+    /// all ride the same way: a model whose own bones move gets one rig for all its parts, each
+    /// part riding as its skinned twin on it, as 12340's attachment pass animates every child of a
+    /// model frame's scene (`0x82e550`); a resting model, or a part with no skinned twin, rides at
+    /// its bind pose.
+    #[test]
+    fn a_preview_poses_the_parts_of_a_model_whose_bones_move() {
+        let moving = crate::entities::display_mirror_tests::model_whose_idle(true);
+        let rig = crate::entities::equipment::booth_rider_rig(&moving);
+        assert!(rig.is_some(), "a model whose idle moves a bone has a rig");
+        let parts = moving.parts.as_deref().expect("set above");
+        let riders: Vec<_> = parts.iter().map(|p| posed(&rig, p)).collect();
+        let (Some(a), Some(b)) = (&riders[0], &riders[1]) else {
+            panic!("each part rides posed");
+        };
+        assert!(
+            std::sync::Arc::ptr_eq(&a.rig, &b.rig),
+            "…on the model's one rig"
+        );
+        assert_eq!(Some(&a.skinned), parts[0].skinned_mesh.as_ref());
+
+        let mut unskinned = parts[0].clone();
+        unskinned.skinned_mesh = None;
+        assert!(
+            posed(&rig, &unskinned).is_none(),
+            "a part without a skinned twin rides at its bind pose"
+        );
+
+        let resting = crate::entities::display_mirror_tests::model_whose_idle(false);
+        let rig = crate::entities::equipment::booth_rider_rig(&resting);
+        assert!(rig.is_none(), "a model whose bones rest has no rig");
+        assert!(
+            posed(&rig, &parts[0]).is_none(),
+            "…and rides at its bind pose"
+        );
+    }
 
     /// Against the shipped `SpellVisualKit.dbc`: row 989's `+0x3c` reads
     /// `01 00 00 00  0e 00 00 00  ff ff ff ff  ff ff ff ff  fd b9 0c 4b  00 00 00 3f`, and it fills

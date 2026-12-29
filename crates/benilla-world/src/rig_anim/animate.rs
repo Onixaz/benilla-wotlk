@@ -92,6 +92,11 @@ pub(super) struct Pass<'a, 'w, 's> {
     anchors: &'a Anchors<'w, 's>,
     parents: &'a Query<'w, 's, &'static ChildOf>,
     seats: &'a Query<'w, 's, (&'static RigAnchor, &'static ChildOf)>,
+    /// Whether [`Self::rig`] walks under every seated anchor, moved or not: a pane's paint poses
+    /// what hangs on its models every time, as 12340 animates each attached model whose point is
+    /// set whether or not its bone moved (`0x82e608`, `0x82e6fd`). The scene's own
+    /// animate walks only under moved anchors: it samples every unparked rig on its own step.
+    every_seat: bool,
 }
 
 impl Pass<'_, '_, '_> {
@@ -252,7 +257,7 @@ impl Pass<'_, '_, '_> {
                     |w| shift(lane.composed.worlds[w.bones.start + bone], w.origin),
                 );
             lane.work.parts += 1;
-            if global.set_if_neq(world) {
+            if global.set_if_neq(world) || self.every_seat {
                 // SAFETY: the anchor is this rig's alone, and so is what hangs under it.
                 unsafe { self.tree(children, world, lane) };
             }
@@ -347,6 +352,7 @@ pub(super) fn animate_models(
         anchors,
         parents,
         seats,
+        every_seat: false,
     };
     for root in &mut moved.roots {
         while let Ok(up) = parents.get(*root) {
@@ -447,6 +453,8 @@ pub struct PaneAnimate<'w, 's> {
     animated: Res<'w, Animated>,
     ticks: SystemChangeTick,
     players: Query<'w, 's, Sampled, Without<AnimParked>>,
+    /// When each rig's skin was put on: one put on since the scene's animate has no rows yet.
+    skins: Query<'w, 's, Ref<'static, RigSkin>>,
 }
 
 impl PaneAnimate<'_, '_> {
@@ -457,6 +465,7 @@ impl PaneAnimate<'_, '_> {
             animated,
             ticks,
             players,
+            skins,
         } = self;
         let written = |player: &Ref<AnimationPlayer>| {
             player
@@ -483,6 +492,7 @@ impl PaneAnimate<'_, '_> {
             anchors,
             parents,
             seats,
+            every_seat: true,
         };
         let lane = &mut *lanes.borrow_local_mut();
         for &root in roots {
@@ -509,8 +519,30 @@ impl PaneAnimate<'_, '_> {
                     pose_one(None, &player, anims, &mut rig, keys);
                 }
                 let held = parked || rig.unlinked;
+                // A rig whose bones and frame are those of the last animate that posed it holds
+                // the rows that animate wrote, so its bones are not composed again: the paint
+                // walks under every seat to reach the rigs that changed, and leaves the rest as
+                // they stand. A bone that faces the camera or is rebuilt from the model's root is
+                // composed every time, and so is a rig whose skin was put on since the scene's
+                // animate, which may have posed it without one.
+                let kept = !held
+                    && !rig.pose_dirty
+                    && !rig.has_special
+                    && rig.last_root.is_some()
+                    && rig.last_root == pass.frame(rig.joints_root).map(|f| f.affine())
+                    && skins.get(holder).ok().is_none_or(|s| {
+                        !s.last_changed().is_newer_than(animated.0, ticks.this_run())
+                    });
                 // SAFETY: as above.
-                unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), held, lane) };
+                unsafe {
+                    pass.rig(
+                        holder,
+                        &mut rig,
+                        skin.filter(|_| !rider && !kept),
+                        held,
+                        lane,
+                    );
+                };
             }
         }
         write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
@@ -1356,5 +1388,136 @@ mod tests {
             ..default()
         };
         assert_eq!(got, want);
+    }
+
+    /// A pane's paint under a still seat leaves a rig whose bones, frame and skin are those its
+    /// rows were written for as it stands, and composes one whose pose changed, whose frame moved
+    /// or whose skin was put on since the scene's animate.
+    #[test]
+    fn a_paint_composes_only_a_rig_that_changed_since_its_rows() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y)]);
+        let body = app.world_mut().spawn((SceneMover, at(1.0, 0.0, 0.0))).id();
+        let seat = rig(&mut app, body, body, &sk, &[0])[0];
+        let item = app
+            .world_mut()
+            .spawn((at(0.0, 0.0, 1.0), ChildOf(seat)))
+            .id();
+        let ibp = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let skin = |app: &mut App| {
+            let skin = RigSkin::allocate_bones(
+                &mut app.world_mut().resource_mut::<RigPalettes>(),
+                1,
+                ibp.clone(),
+            )
+            .unwrap();
+            let at = (skin.slot, skin.base());
+            app.world_mut().entity_mut(item).insert(skin);
+            at
+        };
+        let (slot, base) = skin(&mut app);
+        rig(&mut app, item, item, &sk, &[]);
+        let bone = |app: &App, slot: u16| {
+            app.world()
+                .resource::<RigPalettes>()
+                .world_palette(slot, 1)
+                .unwrap()[0]
+                .w_axis
+                .truncate()
+        };
+        let spoil = |app: &mut App, slot: u16, base: u32| {
+            app.world_mut()
+                .resource_mut::<RigPalettes>()
+                .write_raw_rows(slot, base, &[[[9.0; 4]; 3]]);
+        };
+        app.update();
+        assert_eq!(
+            bone(&app, slot),
+            Vec3::new(1.0, 2.0, 1.0),
+            "the scene's animate"
+        );
+
+        spoil(&mut app, slot, base);
+        let spoilt = bone(&app, slot);
+        super::super::animate_trees(app.world_mut(), &[body]);
+        assert_eq!(bone(&app, slot), spoilt, "nothing changed: the rows stand");
+
+        turn(&mut app, item, 0, 0.5);
+        super::super::animate_trees(app.world_mut(), &[body]);
+        assert_eq!(
+            bone(&app, slot),
+            Vec3::new(1.0, 2.0, 1.0),
+            "its pose changed"
+        );
+
+        spoil(&mut app, slot, base);
+        app.world_mut()
+            .get_mut::<Transform>(body)
+            .unwrap()
+            .translation
+            .x = 3.0;
+        super::super::animate_trees(app.world_mut(), &[body]);
+        assert_eq!(
+            bone(&app, slot),
+            Vec3::new(3.0, 2.0, 1.0),
+            "its frame moved"
+        );
+
+        let (slot, _) = skin(&mut app);
+        super::super::animate_trees(app.world_mut(), &[body]);
+        assert_eq!(
+            bone(&app, slot),
+            Vec3::new(3.0, 2.0, 1.0),
+            "a skin put on since"
+        );
+    }
+
+    /// A rig with a bone that faces the camera is composed by every paint, its bones, frame and
+    /// skin as they were: the camera turns on its own, and the rows follow it.
+    #[test]
+    fn a_paint_composes_a_rig_that_faces_the_camera_however_still_it_stands() {
+        let mut app = app();
+        let cam = camera(&mut app, at(0.0, 0.0, 10.0));
+        let mut facing = joint(-1, Vec3::new(5.0, 1.0, 0.0));
+        facing.billboard = Some(BillboardKind::LockZ);
+        let sk = skeleton(vec![facing]);
+        let body = app.world_mut().spawn((SceneMover, at(1.0, 0.0, 0.0))).id();
+        let ibp = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let skin =
+            RigSkin::allocate_bones(&mut app.world_mut().resource_mut::<RigPalettes>(), 1, ibp)
+                .unwrap();
+        let (slot, base) = (skin.slot, skin.base());
+        app.world_mut().entity_mut(body).insert(skin);
+        rig(&mut app, body, body, &sk, &[]);
+        let row = |app: &App| {
+            app.world()
+                .resource::<RigPalettes>()
+                .world_palette(slot, 1)
+                .unwrap()[0]
+        };
+        app.update();
+        let faced = row(&app);
+
+        // The rows spoilt by hand, the camera turned, the rig's own state unchanged.
+        app.world_mut()
+            .resource_mut::<RigPalettes>()
+            .write_raw_rows(slot, base, &[[[9.0; 4]; 3]]);
+        let spoilt = row(&app);
+        *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() = GlobalTransform::from(
+            Transform::from_xyz(10.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
+        );
+        super::super::animate_trees(app.world_mut(), &[body]);
+        let painted = row(&app);
+        assert_ne!(
+            painted, spoilt,
+            "the paint composes a rig that faces the camera"
+        );
+        assert_ne!(painted, faced, "to the turned camera");
     }
 }

@@ -20,25 +20,25 @@ use crate::ui_action::{take_refusals, CastFail, Spells};
 use crate::ui_script::live::with_world_view;
 use crate::ui_spell_info::CallReads;
 
-const ME: u64 = 0x10;
-const PET: u64 = 0xF140_0000_0000_0020;
-const ASKED: u32 = 900;
+pub(super) const ME: u64 = 0x10;
+pub(super) const PET: u64 = 0xF140_0000_0000_0020;
+pub(super) const ASKED: u32 = 900;
 /// The waiving aura's spell, and one more for the walks past an aura.
-const WAIVER: u32 = 901;
-const OTHER: u32 = 902;
+pub(super) const WAIVER: u32 = 901;
+pub(super) const OTHER: u32 = 902;
 /// A true shapeshift, one whose row carries `0x400`, and two stances (row flag `0x1`).
 const BEAST: u8 = 1;
 const NO_CASTS: u8 = 2;
 const STANCE_A: u8 = 17;
 const STANCE_B: u8 = 18;
-const FAMILY: u32 = 4;
+pub(super) const FAMILY: u32 = 4;
 const SHAPESHIFTED: u8 = 0x3d;
 const NEEDS_FORM: u8 = 0x56;
-const NEEDS_STEALTH: u8 = 0x57;
-const ONLY_STEALTHED: u32 = 0x2_0000;
+pub(super) const NEEDS_STEALTH: u8 = 0x57;
+pub(super) const ONLY_STEALTHED: u32 = 0x2_0000;
 
 /// A spell of [`FAMILY`] whose family flags are bit 3 of the first word.
-fn asked() -> SpellDisplay {
+pub(super) fn asked() -> SpellDisplay {
     SpellDisplay {
         spell_family: FAMILY,
         spell_family_flags: 1 << 3,
@@ -144,16 +144,16 @@ fn gates(d: &SpellDisplay) -> SpellDisplay {
     }
 }
 
-struct Rig {
-    app: App,
-    sent: Receiver<ClientCommand>,
-    me: Entity,
+pub(super) struct Rig {
+    pub(super) app: App,
+    pub(super) sent: Receiver<ClientCommand>,
+    pub(super) me: Entity,
 }
 
 impl Rig {
     /// Our player in `form`, with `rows` as the spell table and the packet handler in place;
     /// `autoUnshift` off, so every form refusal shows.
-    fn new(rows: Vec<(u32, SpellDisplay)>, form: u8) -> Self {
+    pub(super) fn new(rows: Vec<(u32, SpellDisplay)>, form: u8) -> Self {
         let mut spells = Spells::empty_for_tests();
         spells.catalog = SpellCatalog::from_displays(rows.into_iter().collect());
         for (id, flags) in [(BEAST, 0), (NO_CASTS, 0x400), (STANCE_A, 1), (STANCE_B, 1)] {
@@ -166,7 +166,7 @@ impl Rig {
         Self::with_spells(spells, form)
     }
 
-    fn with_spells(spells: Spells, form: u8) -> Self {
+    pub(super) fn with_spells(spells: Spells, form: u8) -> Self {
         let (tx, sent) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.insert_resource(NetCommands(tx))
@@ -211,7 +211,7 @@ impl Rig {
     }
 
     /// `guid`'s descriptor: a living unit with `fields`.
-    fn stream(&mut self, guid: u64, entity: Entity, fields: &[(u16, u32)]) {
+    pub(super) fn stream(&mut self, guid: u64, entity: Entity, fields: &[(u16, u32)]) {
         let mut all = vec![
             (FIELD_OBJECT_TYPE, 0x19),
             (FIELD_UNIT_HEALTH, 100),
@@ -226,7 +226,7 @@ impl Rig {
     }
 
     /// A pet of ours in `form`, its bar up.
-    fn pet(&mut self, form: u8) {
+    pub(super) fn pet(&mut self, form: u8) {
         let pet = self.app.world_mut().spawn_empty().id();
         self.stream(PET, pet, &Self::player(form));
         let me = self.me;
@@ -244,7 +244,7 @@ impl Rig {
     }
 
     /// One aura packet for `unit`: `slot` takes `(spell, flags)` or empties.
-    fn aura(&mut self, unit: u64, slot: u8, aura: Option<(u32, u8)>) {
+    pub(super) fn aura(&mut self, unit: u64, slot: u8, aura: Option<(u32, u8)>) {
         let record = aura.map(|(spell_id, flags)| AuraRecord {
             spell_id,
             flags,
@@ -265,14 +265,14 @@ impl Rig {
     }
 
     /// `IsUsableSpell`'s first return.
-    fn usable(&mut self, spell: u32, pet: bool) -> bool {
+    pub(super) fn usable(&mut self, spell: u32, pet: bool) -> bool {
         with_world_view(self.app.world_mut(), |l| l.spell_usable(spell, pet))
             .expect("the walk's inputs")
             .0
     }
 
     /// The press of `spell` on the live context: the spells and aura cancels sent, and the refusals.
-    fn press(&mut self, spell: u32, pet: bool) -> (Vec<Sent>, Vec<CastFail>) {
+    pub(super) fn press(&mut self, spell: u32, pet: bool) -> (Vec<Sent>, Vec<CastFail>) {
         let world = self.app.world_mut();
         world
             .run_system_once(move |targeting: CastTargeting, mut ladder: CastLadder| {
@@ -288,17 +288,27 @@ impl Rig {
     }
 
     /// The targeting cursor's click that sends `spell` at `unit`.
-    fn click(&mut self, spell: u32, unit: u64) -> (Vec<Sent>, Vec<CastFail>) {
+    pub(super) fn click(&mut self, spell: u32, unit: u64) -> (Vec<Sent>, Vec<CastFail>) {
+        self.click_commit(spell, CastCommit::Spell, unit)
+    }
+
+    /// The cursor's click with `commit` as its caster.
+    pub(super) fn click_commit(
+        &mut self,
+        spell: u32,
+        commit: CastCommit,
+        unit: u64,
+    ) -> (Vec<Sent>, Vec<CastFail>) {
         self.app
             .world_mut()
             .run_system_once(move |mut ladder: CastLadder| {
-                ladder.commit_targeted(spell, CastCommit::Spell, TargetedBind::Unit(unit));
+                ladder.commit_targeted(spell, commit, TargetedBind::Unit(unit));
             })
             .expect("the click runs");
         self.outcome()
     }
 
-    fn outcome(&mut self) -> (Vec<Sent>, Vec<CastFail>) {
+    pub(super) fn outcome(&mut self) -> (Vec<Sent>, Vec<CastFail>) {
         let world = self.app.world_mut();
         crate::ui_cast::PressEdges::run_tails(world);
         world.insert_resource(super::PendingCast::default());
@@ -317,16 +327,16 @@ impl Rig {
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
-enum Sent {
+pub(super) enum Sent {
     Cast(u32),
     Cancel(u32),
 }
 
 /// The press went out, or was refused here with `reason` and sent nothing.
-fn cast() -> (Vec<Sent>, Vec<CastFail>) {
+pub(super) fn cast() -> (Vec<Sent>, Vec<CastFail>) {
     (vec![Sent::Cast(ASKED)], vec![])
 }
-fn refused(reason: u8) -> (Vec<Sent>, Vec<CastFail>) {
+pub(super) fn refused(reason: u8) -> (Vec<Sent>, Vec<CastFail>) {
     (vec![], vec![CastFail::local(ASKED, reason)])
 }
 

@@ -2,19 +2,12 @@
 //! grey tint. Any tripped gate answers `(usable, oom) = (false, false)`; only the power leg, the
 //! last, sets `notEnoughMana`.
 //!
-//! Built: the TRADE_SKILL early-out, dead (leg 1), reagents and totems (3), the equipped item (4),
-//! combo points (5), shapeshift form (6), only-stealthed (7), not-in-combat (8), CasterAuraState
-//! (9), the target legs (10: the four target aura fields on the current target or, under
-//! `autoSelfCast`, the active player, then the attack, assist and party checks), the bit-25 cooldown fold (11), the place legs (indoors or outdoors only, then the
-//! flyable zone) and power (12), which the caller runs after the walk (`0x5a8e40`'s
-//! power check).
+//! Built: legs 1-12 of `0x80b5d0` through power (`0x5a8e40`), including ExcludeCasterAuraState and the aura-262 waiver (`0x72aaf0`) every aura leg asks.
 //!
 //! Not built, each answering usable: leg 2's caster aura-immunity helpers, leg 4's `AttributesEx3`
 //! sub-conditions, and the legs of `0x80b5d0` between the cooldown fold and the place legs (the
 //! pet-actions check, the aura-interrupt pair on client flag `0x200000`) and after them (the
 //! battleground-only `AttributesExC & 0x800` and not-in-raid `AttributesExF & 0x800` map tests).
-//! Nor are `ExcludeCasterAuraState` or the caster's aura-state exemption (aura 262), which every
-//! aura leg of `0x80b5d0` asks.
 
 use benilla_protocol::messages::ItemUseSpell;
 
@@ -120,9 +113,13 @@ const UNIT_FLAG_PVP_ATTACKABLE: u32 = 0x8;
 /// The creature type flag the party-or-raid test passes outright (`0x718d70`).
 const CREATURE_TYPE_FLAG_PARTY_UNIT: u32 = 0x0400_0000;
 
-/// Resolves a unit's descriptor store by guid for the controller walk (`0x718b70`).
+/// Resolves a unit's descriptor store and aura table by guid for the controller (`0x718b70`) and creator (`0x72aaf0`) walks.
 pub(crate) trait UnitStoreLookup {
     fn store(&self, guid: u64) -> Option<&ObjectStore>;
+    /// The unit's live aura table by guid, `None` when it holds none.
+    fn auras(&self, _guid: u64) -> Option<&crate::unit_auras::UnitAuras> {
+        None
+    }
 }
 
 /// The active player as leg 10 reads it: `autoSelfCast`'s fallback unit, whoever casts.
@@ -214,14 +211,19 @@ fn target_legs_met(d: &SpellDisplay, spells: &Spells, ctx: &UsableCtx) -> bool {
         return d.target_aura_state == 0 && wants_aura == 0;
     };
     let state = unit.0.unit_aura_state();
-    let holds = |s: u32| state & (1 << (s - 1)) != 0;
-    if d.target_aura_state != 0 && !holds(d.target_aura_state) {
+    if d.target_aura_state != 0
+        && !holds_aura_state(state, d.target_aura_state)
+        && !aura_262_waived(ctx, spells, d)
+    {
         return false;
     }
-    if d.exclude_target_aura_state != 0 && holds(d.exclude_target_aura_state) {
+    if d.exclude_target_aura_state != 0
+        && holds_aura_state(state, d.exclude_target_aura_state)
+        && !aura_262_waived(ctx, spells, d)
+    {
         return false;
     }
-    if !target_aura_spells_met(d, spells, auras) {
+    if !target_aura_spells_met(d, spells, auras, || aura_262_waived(ctx, spells, d)) {
         return false;
     }
     match d.implicit_target_a1 {
@@ -316,28 +318,55 @@ pub(crate) fn has_aura(table: &crate::unit_auras::UnitAuras, id: u32) -> bool {
     table.iter().any(|a| a.spell_id == id)
 }
 
-/// The caster's aura-spell legs: a required aura missing, or an excluded one present.
+/// `0x716160`: bit `state - 1` of `UNIT_FIELD_AURASTATE`.
+pub(crate) fn holds_aura_state(aura_state: u32, state: u32) -> bool {
+    state != 0 && aura_state & 1u32.wrapping_shl(state.wrapping_sub(1)) != 0
+}
+
+/// `0x72aaf0`: the caster's aura-262 waiver for `d` on the last unit of its `UNIT_FIELD_CREATEDBY` chain.
+fn aura_262_waived(ctx: &UsableCtx, spells: &Spells, d: &SpellDisplay) -> bool {
+    let unit = |guid: u64| -> Option<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>)> {
+        let lookup = ctx.unit_store?;
+        let store = lookup.store(guid)?;
+        store.0.is_unit().then(|| (store, lookup.auras(guid)))
+    };
+    super::aura_waiver::waives_aura_state((ctx.store, ctx.self_auras), unit, &spells.catalog, d)
+}
+
+/// The caster's aura-spell legs (`0x80b934`, `0x80b960`; `0x73a233`, `0x73a27b`), lifted by the aura-262 waiver.
 pub(crate) fn caster_aura_spells_met(
     d: &SpellDisplay,
     spells: &Spells,
     auras: Option<&crate::unit_auras::UnitAuras>,
+    mut waived: impl FnMut() -> bool,
 ) -> bool {
-    let Some(table) = auras else { return true };
     let need = spells.for_difficulty(d.caster_aura_spell);
+    if need != 0 && !auras.is_some_and(|t| has_aura(t, need)) && !waived() {
+        return false;
+    }
     let bar = spells.for_difficulty(d.exclude_caster_aura_spell);
-    (need == 0 || has_aura(table, need)) && (bar == 0 || !has_aura(table, bar))
+    if bar != 0 && auras.is_some_and(|t| has_aura(t, bar)) && !waived() {
+        return false;
+    }
+    true
 }
 
-/// The target's aura-spell legs, the same two tests.
+/// The target's aura-spell legs, the same two tests with the caller's waiver.
 pub(crate) fn target_aura_spells_met(
     d: &SpellDisplay,
     spells: &Spells,
     auras: Option<&crate::unit_auras::UnitAuras>,
+    mut waived: impl FnMut() -> bool,
 ) -> bool {
-    let Some(table) = auras else { return true };
     let need = spells.for_difficulty(d.target_aura_spell);
+    if need != 0 && !auras.is_some_and(|t| has_aura(t, need)) && !waived() {
+        return false;
+    }
     let bar = spells.for_difficulty(d.exclude_target_aura_spell);
-    (need == 0 || has_aura(table, need)) && (bar == 0 || !has_aura(table, bar))
+    if bar != 0 && auras.is_some_and(|t| has_aura(t, bar)) && !waived() {
+        return false;
+    }
+    true
 }
 
 /// The player's runes and `SpellRuneCost.dbc`, for [`RuneCheck::has_runes`].
@@ -753,12 +782,15 @@ pub(crate) fn spell_usable(
     if !equipped_item_fits(d, ctx.store, objects, items, commands) {
         return (false, false);
     }
-    // Leg 5 (`0x80b5d0`): a finishing move (`AttributesEx & 0x500000`, one any-of test) fails while
-    // the caster holds no combo points on the current target, so a point banked on another mob
-    // greys the button. No class gate, unlike Lua `GetComboPoints`: a warrior's Overpower greys
-    // here. The player's aura-262 exemption is not built.
+    // Leg 5 (`0x80b7eb`-`0x80b857`): a finishing move with no combo points fails, waived for the active player on aura 262 (`0x80b818`), not the pet (`0x80b857`).
     if d.needs_combo_points() && ctx.combo_points == 0 {
-        return (false, false);
+        let active_player = ctx
+            .active_player
+            .store
+            .is_some_and(|p| std::ptr::eq(p, ctx.store));
+        if !active_player || !aura_262_waived(ctx, spells, d) {
+            return (false, false);
+        }
     }
     // Leg 6, the form check (`0x72bac0`): the form's `SpellShapeshiftForm.dbc` flags decide whether
     // it counts as shapeshifted and whether it refuses every unnamed spell; each of its four
@@ -782,19 +814,31 @@ pub(crate) fn spell_usable(
     {
         return (false, false);
     }
-    // Leg 8: not-in-combat spells grey under `UNIT_FLAG_IN_COMBAT`.
-    if d.attributes & ATTR_NOT_IN_COMBAT != 0 && ctx.store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0
+    // Leg 8: not-in-combat spells grey under `UNIT_FLAG_IN_COMBAT`, waived by aura 262 (`0x80b8ba`).
+    if d.attributes & ATTR_NOT_IN_COMBAT != 0
+        && ctx.store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0
+        && !aura_262_waived(ctx, spells, d)
     {
         return (false, false);
     }
-    // Leg 9: the caster's own aura state.
+    // Leg 9: the caster's required and excluded aura states (`0x80b8c7`, `0x80b8ee`), waived by aura 262 (`0x80b8e1`, `0x80b908`).
+    let caster_state = ctx.store.0.unit_aura_state();
     if d.caster_aura_state != 0
-        && ctx.store.0.unit_aura_state() & (1 << (d.caster_aura_state - 1)) == 0
+        && !holds_aura_state(caster_state, d.caster_aura_state)
+        && !aura_262_waived(ctx, spells, d)
+    {
+        return (false, false);
+    }
+    if d.exclude_caster_aura_state != 0
+        && holds_aura_state(caster_state, d.exclude_caster_aura_state)
+        && !aura_262_waived(ctx, spells, d)
     {
         return (false, false);
     }
     // The caster's aura-spell legs, each through the difficulty's variant.
-    if !caster_aura_spells_met(d, spells, ctx.self_auras) {
+    if !caster_aura_spells_met(d, spells, ctx.self_auras, || {
+        aura_262_waived(ctx, spells, d)
+    }) {
         return (false, false);
     }
     if !target_legs_met(d, spells, ctx) {
@@ -1280,19 +1324,28 @@ mod tests {
             ..Default::default()
         };
         let t = Some(&table);
-        assert!(caster_aura_spells_met(&need(7), &spells, t));
-        assert!(!caster_aura_spells_met(&need(8), &spells, t));
-        assert!(!caster_aura_spells_met(&bar(7), &spells, t));
-        assert!(caster_aura_spells_met(&bar(8), &spells, t));
-        assert!(caster_aura_spells_met(&need(8), &spells, None), "no table");
+        assert!(caster_aura_spells_met(&need(7), &spells, t, || false));
+        assert!(!caster_aura_spells_met(&need(8), &spells, t, || false));
+        assert!(!caster_aura_spells_met(&bar(7), &spells, t, || false));
+        assert!(caster_aura_spells_met(&bar(8), &spells, t, || false));
+        assert!(
+            !caster_aura_spells_met(&need(8), &spells, None, || false),
+            "no table holds no aura"
+        );
+        assert!(
+            caster_aura_spells_met(&need(8), &spells, None, || true),
+            "the aura-262 waiver lifts it"
+        );
         // Heroic turns the required 7 into 71, which the unit does not have.
         spells.instance_difficulty.store(2, Relaxed);
-        assert!(!caster_aura_spells_met(&need(7), &spells, t));
+        assert!(!caster_aura_spells_met(&need(7), &spells, t, || false));
+        assert!(caster_aura_spells_met(&need(7), &spells, t, || true));
         let target = SpellDisplay {
             exclude_target_aura_spell: 70,
             ..Default::default()
         };
-        assert!(!target_aura_spells_met(&target, &spells, t));
+        assert!(!target_aura_spells_met(&target, &spells, t, || false));
+        assert!(target_aura_spells_met(&target, &spells, t, || true));
     }
 
     fn ctx<'a>(
@@ -2310,6 +2363,368 @@ mod tests {
             .forms
             .insert(2, benilla_formats::ShapeshiftForm::default());
         spells
+    }
+
+    const AURA_262: u32 = 2620;
+
+    /// A catalog holding the type-262 aura `AURA_262` with family 7 and effect-0 mask `mask`.
+    fn waiver_262_spells(mask: u32) -> Spells {
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                AURA_262,
+                SpellDisplay {
+                    spell_family: 7,
+                    effect_apply_aura: [262, 0, 0],
+                    effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        spells
+    }
+
+    /// The asked spell in family 7, flag 5, named by `waiver_262_spells(1 << 5)`.
+    fn asked_262() -> SpellDisplay {
+        SpellDisplay {
+            spell_family: 7,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        }
+    }
+
+    /// A unit with the unit bit set, plus `fields`.
+    fn unit(fields: &[(u16, u32)]) -> ObjectStore {
+        let mut pairs = vec![
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, 1 << 3),
+        ];
+        pairs.extend_from_slice(fields);
+        ObjectStore(ObjectFields::from_pairs(&pairs))
+    }
+
+    /// Units by guid with their aura tables, for the creator walk (`0x72aaf0`).
+    struct Units<'a> {
+        stores: &'a [(u64, &'a ObjectStore)],
+        auras: &'a [(u64, &'a crate::unit_auras::UnitAuras)],
+    }
+
+    impl UnitStoreLookup for Units<'_> {
+        fn store(&self, guid: u64) -> Option<&ObjectStore> {
+            self.stores.iter().find(|e| e.0 == guid).map(|e| e.1)
+        }
+
+        fn auras(&self, guid: u64) -> Option<&crate::unit_auras::UnitAuras> {
+            self.auras.iter().find(|e| e.0 == guid).map(|e| e.1)
+        }
+    }
+
+    /// The usable walk with auras, a target, combo points, a unit lookup and the active player.
+    #[allow(clippy::too_many_arguments)] // the walk's inputs, each read at the call
+    fn walk_waiver<'a>(
+        spells: &Spells,
+        d: &SpellDisplay,
+        store: &'a ObjectStore,
+        self_auras: Option<&'a crate::unit_auras::UnitAuras>,
+        target: Option<(&'a ObjectStore, Option<&'a crate::unit_auras::UnitAuras>)>,
+        combo_points: u8,
+        lookup: Option<&'a dyn UnitStoreLookup>,
+        active_player: Option<&'a ObjectStore>,
+    ) -> (bool, bool) {
+        let cooldowns = Cooldowns::default();
+        let reputations = Reputations(Vec::new(), Vec::new());
+        let items = Items::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut objs = crate::ui_items::TestObjects::new();
+        let objects = objs.get();
+        let carried = crate::ui_items::carried_counts(&store.0, &objects);
+        let spell_mods = SpellModifiers::default();
+        let mut c = ctx(store, &cooldowns, &reputations, &carried, &spell_mods);
+        c.self_auras = self_auras;
+        c.target_store = target.map(|(s, _)| s);
+        c.target_auras = target.and_then(|(_, a)| a);
+        c.combo_points = combo_points;
+        c.unit_store = lookup;
+        if let Some(player) = active_player {
+            c.active_player.store = Some(player);
+        }
+        spell_usable(1, d, spells, &c, &objects, &items, &commands)
+    }
+
+    /// `0x80b5d0` caster legs lifted by aura 262, while a disjoint mask or absent aura refuses.
+    #[test]
+    fn aura_262_waives_the_usable_caster_legs() {
+        use crate::unit_auras::UnitAuras;
+        let matching = waiver_262_spells(1 << 5);
+        let disjoint = waiver_262_spells(1 << 6);
+        let held = UnitAuras::of(1, &[(0, AURA_262, 1)]);
+        let empty = UnitAuras::default();
+        let fighting = unit(&[(
+            benilla_protocol::field::FIELD_UNIT_FLAGS,
+            UNIT_FLAG_IN_COMBAT,
+        )]);
+        let plain = unit(&[]);
+        let check =
+            |spells: &Spells, d: &SpellDisplay, caster: &ObjectStore, auras: Option<&UnitAuras>| {
+                walk_waiver(spells, d, caster, auras, None, 0, None, None).0
+            };
+        // Leg 5: a finishing move with no combo points, active player caster (`0x80b818`).
+        let finisher = SpellDisplay {
+            attributes_ex: 0x0050_0000,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &finisher, &plain, None));
+        assert!(check(&matching, &finisher, &plain, Some(&held)));
+        assert!(!check(&disjoint, &finisher, &plain, Some(&held)));
+        // Leg 8: not-in-combat under UNIT_FLAG_IN_COMBAT (`0x80b8ba`).
+        let combat = SpellDisplay {
+            attributes: ATTR_NOT_IN_COMBAT,
+            ..asked_262()
+        };
+        assert!(check(&matching, &combat, &plain, None));
+        assert!(!check(&matching, &combat, &fighting, None));
+        assert!(check(&matching, &combat, &fighting, Some(&held)));
+        assert!(!check(&disjoint, &combat, &fighting, Some(&held)));
+        // Leg 9: CasterAuraState missing (`0x80b8e1`), ExcludeCasterAuraState held (`0x80b908`).
+        let need_state = SpellDisplay {
+            caster_aura_state: 1,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &need_state, &plain, None));
+        assert!(check(&matching, &need_state, &plain, Some(&held)));
+        assert!(!check(&disjoint, &need_state, &plain, Some(&held)));
+        assert!(check(
+            &matching,
+            &need_state,
+            &unit(&[(benilla_protocol::field::FIELD_UNIT_AURASTATE, 0x1)]),
+            None
+        ));
+        let exclude_state = SpellDisplay {
+            exclude_caster_aura_state: 1,
+            ..asked_262()
+        };
+        let defended = unit(&[(benilla_protocol::field::FIELD_UNIT_AURASTATE, 0x1)]);
+        assert!(!check(&matching, &exclude_state, &defended, None));
+        assert!(check(&matching, &exclude_state, &defended, Some(&held)));
+        assert!(!check(&disjoint, &exclude_state, &defended, Some(&held)));
+        assert!(check(&matching, &exclude_state, &plain, None));
+        // CasterAuraSpell missing (`0x80b934`), ExcludeCasterAuraSpell present (`0x80b960`).
+        let need_spell = SpellDisplay {
+            caster_aura_spell: 6788,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &need_spell, &plain, None));
+        assert!(!check(&matching, &need_spell, &plain, Some(&empty)));
+        assert!(check(&matching, &need_spell, &plain, Some(&held)));
+        assert!(!check(&disjoint, &need_spell, &plain, Some(&held)));
+        let with_spell = UnitAuras::of(1, &[(1, 6788, 1)]);
+        assert!(check(&disjoint, &need_spell, &plain, Some(&with_spell)));
+        let both = UnitAuras::of(1, &[(0, AURA_262, 1), (1, 6788, 1)]);
+        assert!(check(&matching, &need_spell, &plain, Some(&both)));
+        let exclude_spell = SpellDisplay {
+            exclude_caster_aura_spell: 6788,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &exclude_spell, &plain, Some(&with_spell)));
+        assert!(check(&matching, &exclude_spell, &plain, Some(&both)));
+        assert!(!check(&disjoint, &exclude_spell, &plain, Some(&both)));
+    }
+
+    /// `0x80b5d0` target legs lifted by the caster's aura 262: both states and both aura spells.
+    #[test]
+    fn aura_262_waives_the_usable_target_legs() {
+        use crate::unit_auras::UnitAuras;
+        let matching = waiver_262_spells(1 << 5);
+        let disjoint = waiver_262_spells(1 << 6);
+        let held = UnitAuras::of(1, &[(0, AURA_262, 1)]);
+        let me = unit(&[]);
+        let plain = unit(&[]);
+        let wounded = unit(&[(benilla_protocol::field::FIELD_UNIT_AURASTATE, 0x2)]);
+        let empty = UnitAuras::default();
+        let exposed = UnitAuras::of(1, &[(1, 6788, 1)]);
+        let check = |spells: &Spells,
+                     d: &SpellDisplay,
+                     caster_auras: Option<&UnitAuras>,
+                     target: &ObjectStore,
+                     target_auras: Option<&UnitAuras>| {
+            walk_waiver(
+                spells,
+                d,
+                &me,
+                caster_auras,
+                Some((target, target_auras)),
+                0,
+                None,
+                None,
+            )
+            .0
+        };
+        let need_state = SpellDisplay {
+            target_aura_state: 2,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &need_state, None, &plain, None));
+        assert!(check(&matching, &need_state, Some(&held), &plain, None));
+        assert!(!check(&disjoint, &need_state, Some(&held), &plain, None));
+        assert!(check(&matching, &need_state, None, &wounded, None));
+        let exclude_state = SpellDisplay {
+            exclude_target_aura_state: 2,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &exclude_state, None, &wounded, None));
+        assert!(check(
+            &matching,
+            &exclude_state,
+            Some(&held),
+            &wounded,
+            None
+        ));
+        assert!(!check(
+            &disjoint,
+            &exclude_state,
+            Some(&held),
+            &wounded,
+            None
+        ));
+        assert!(check(&matching, &exclude_state, None, &plain, None));
+        let need_spell = SpellDisplay {
+            target_aura_spell: 6788,
+            ..asked_262()
+        };
+        assert!(!check(&matching, &need_spell, None, &plain, Some(&empty)));
+        assert!(check(
+            &matching,
+            &need_spell,
+            Some(&held),
+            &plain,
+            Some(&empty)
+        ));
+        assert!(!check(
+            &disjoint,
+            &need_spell,
+            Some(&held),
+            &plain,
+            Some(&empty)
+        ));
+        assert!(check(&matching, &need_spell, None, &plain, Some(&exposed)));
+        let exclude_spell = SpellDisplay {
+            exclude_target_aura_spell: 6788,
+            ..asked_262()
+        };
+        assert!(!check(
+            &matching,
+            &exclude_spell,
+            None,
+            &plain,
+            Some(&exposed)
+        ));
+        assert!(check(
+            &matching,
+            &exclude_spell,
+            Some(&held),
+            &plain,
+            Some(&exposed)
+        ));
+        assert!(!check(
+            &disjoint,
+            &exclude_spell,
+            Some(&held),
+            &plain,
+            Some(&exposed)
+        ));
+    }
+
+    /// `0x72aaf0`: a pet's cast asks its creator's aura 262, and the pet keeps no combo-point waiver (`0x80b857`).
+    #[test]
+    fn a_pet_cast_asks_its_creators_aura_262() {
+        use crate::unit_auras::UnitAuras;
+        const OWNER: u64 = 0x10;
+        let matching = waiver_262_spells(1 << 5);
+        let held = UnitAuras::of(1, &[(0, AURA_262, 1)]);
+        let owner = unit(&[]);
+        let pet = unit(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+            (benilla_protocol::field::FIELD_UNIT_CREATEDBY, OWNER as u32),
+            (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
+        ]);
+        let stores = [(OWNER, &owner)];
+        let owner_with = [(OWNER, &held)];
+        let owner_empty: [(u64, &UnitAuras); 0] = [];
+        let with_owner = Units {
+            stores: &stores,
+            auras: &owner_with,
+        };
+        let without_owner = Units {
+            stores: &stores,
+            auras: &owner_empty,
+        };
+        let state = SpellDisplay {
+            caster_aura_state: 1,
+            ..asked_262()
+        };
+        assert!(
+            walk_waiver(
+                &matching,
+                &state,
+                &pet,
+                None,
+                None,
+                0,
+                Some(&with_owner),
+                Some(&owner)
+            )
+            .0,
+            "the owner's aura waives the pet's state leg"
+        );
+        assert!(
+            !walk_waiver(
+                &matching,
+                &state,
+                &pet,
+                None,
+                None,
+                0,
+                Some(&without_owner),
+                Some(&owner)
+            )
+            .0
+        );
+        // The pet's own aura does not stand in for its known owner's.
+        assert!(
+            !walk_waiver(
+                &matching,
+                &state,
+                &pet,
+                Some(&held),
+                None,
+                0,
+                Some(&without_owner),
+                Some(&owner)
+            )
+            .0
+        );
+        // The pet's combo-point leg has no waiver (`0x80b857`).
+        let finisher = SpellDisplay {
+            attributes_ex: 0x0050_0000,
+            ..asked_262()
+        };
+        assert!(
+            !walk_waiver(
+                &matching,
+                &finisher,
+                &pet,
+                Some(&held),
+                None,
+                0,
+                Some(&with_owner),
+                Some(&owner)
+            )
+            .0
+        );
     }
 
     /// `0x7283a0`: a type-275 aura naming the spell lifts each of the form check's four refusals

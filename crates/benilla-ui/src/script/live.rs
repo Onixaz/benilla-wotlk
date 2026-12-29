@@ -446,7 +446,8 @@ pub trait LiveState {
     }
 
     /// Re-dress our model's helm (or cloak) shown or hidden, as `ShowHelm` and `ShowCloak` do at
-    /// the call ahead of the server's answer (`0x6e0e49`, `0x6dd10e`).
+    /// the call ahead of the server's answer (`0x6e0e49`, `0x6dd10e`); showing first asks for the
+    /// item's record on a miss (`0x6e0e1a`, `0x6e0f10`).
     fn dress_worn(&mut self, _cloak: bool, _show: bool) {}
 
     /// Store `SetUIVisibility`'s flag (`0x517c3b`).

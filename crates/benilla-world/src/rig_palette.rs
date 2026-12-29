@@ -717,6 +717,12 @@ impl RigSkin {
         self.len
     }
 
+    /// The rig's first row in its slot, for a test that writes its rows by hand.
+    #[cfg(test)]
+    pub(crate) fn base(&self) -> u32 {
+        self.base
+    }
+
     /// The rig's inverse bindposes, for `WOW_JITTER` to probe rows at each bone's bind position: a
     /// row's translation column lies up to a model's height away, magnifying a rotation ~10x.
     pub fn ibp(&self) -> &Handle<SkinnedMeshInverseBindposes> {

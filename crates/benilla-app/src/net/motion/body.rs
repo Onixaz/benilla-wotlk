@@ -57,8 +57,23 @@ pub(crate) struct UnitBody {
     pub(crate) tier_owed: Option<(u8, u32)>,
     /// The create's snap to the ground, owed until the world answers ([`snap_to_ground`]).
     pub(crate) snap_owed: bool,
+    /// The swim decision its last block of movement owes, until the world answers.
+    pub(crate) swim_owed: SwimOwed,
     /// The events and landings its moves ran, told to its cue by the frame's update.
     pub(crate) repick: Repicks,
+}
+
+/// The swim decision a unit's movement owes as it arrives; past it only a listed body is decided,
+/// by the frame's update (`0x6f0bba`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SwimOwed {
+    #[default]
+    None,
+    /// A create's, on the height the constructor set (`0x6ebd75`): it runs (`0x73fd0b`) before the
+    /// unit takes its own box (`0x73febf`).
+    Create,
+    /// A later status's, on the unit's own height (`0x6eb9a6`).
+    Status,
 }
 
 impl UnitBody {
@@ -602,6 +617,44 @@ pub(crate) fn spline_mode(
             }
         }
     }
+}
+
+/// The swim decision's verdict on a body the server moves (`0x730d10`): its swim start
+/// (`0x721210`) or stop (`0x721290`) for a unit we don't steer. At a still unit's status
+/// (`0x6eb9a6`) the verb runs at once (`0x6ebf70`, `0x6eb020`); in the frame's update (`0x6f0bba`)
+/// it is queued as event 21 or 22 (`0x6ee9f0`, `0x6eeb20`), which the next update runs
+/// (`0x6efed2`: `0x989660` and `0x6eb3b0`; `0x6eff11`: `0x98bff0`). A stop starts a fall from rest
+/// unless the body is falling or free, and lists it; a start ends the fall, and the next update
+/// takes the body off the list once nothing keeps it moving.
+pub(crate) fn swim_decided(body: &mut UnitBody, swims: bool) {
+    let b = &mut body.block;
+    if swims {
+        b.start_swim();
+        b.apply_pending();
+    } else {
+        b.stop_swim();
+        if b.flags & KEEPS_LISTED != 0 {
+            body.listed = true;
+        }
+    }
+}
+
+/// `-1/g` as the rising test scales a take-off speed by it (`0xaa33a8`).
+const RISE_PER_SPEED: f32 = f32::from_bits(0xbd54_536a);
+/// `0.001`: ms to s (`0x9e1134`).
+const MS: f32 = f32::from_bits(0x3a83_126f);
+
+/// Still rising from a take-off (`0x986ea0`), which keeps a swim from starting: falling with a
+/// start speed other than zero, and `fall_time · 0.001 < start speed · -1/g`; a downward speed,
+/// or a NaN on either side, never rises.
+pub(crate) fn rising(b: &MoveBlock) -> bool {
+    // `0x986eba`: an equal zero is no speed; a NaN goes on to the time test, which it fails.
+    if b.flags & mf::FALLING == 0 || f64::from(b.fall_velocity) == 0.0 {
+        return false;
+    }
+    let apex = f64::from(b.fall_velocity) * f64::from(RISE_PER_SPEED);
+    // `0x986ed0`: `fild` of the ms as unsigned.
+    f64::from(b.fall_time_ms) * f64::from(MS) < apex
 }
 
 /// `0x6eba60`: a body whose gravity went off, and is on no falling path, stops falling and

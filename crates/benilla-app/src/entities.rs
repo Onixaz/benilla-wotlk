@@ -128,10 +128,11 @@ pub(crate) use equipment::{BoneAttach, Equipment, LocalWornDisplay};
 pub(crate) use equipment::{ItemDisplays, FALLBACK_ITEM_ICON};
 // For the `WOW_DRESS_CENSUS` instrument: what a body wears against what it resolved.
 pub(crate) use equipment::{attach_id, DressKey, HeldAttached, ATTACH_SLOT_NAMES};
-pub(crate) use equipment::{hide_nocked_ammo, show_nocked_ammo};
-// Only the tests that build a `DressKey` name this type.
+pub(crate) use equipment::{hide_nocked_ammo, show_nocked_ammo, ItemIdleRoll};
+// Only the tests that build a `DressKey` name this type; the ranged weapon's tests run the roll
+// beside its key handler.
 #[cfg(test)]
-pub(crate) use equipment::ItemModelKind;
+pub(crate) use equipment::{roll_item_idle, ItemModelKind};
 
 /// The overhead attachment (`PlayerName`, id 18), where the name, combat text and quest marker sit.
 pub(crate) const ATTACH_OVERHEAD: u16 = 18;
@@ -1227,6 +1228,20 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::creature_anim::UnitKeyHandlers)
                 .after(crate::ranged_flex::flex_ranged_props)
                 .before(crate::creature_anim::drive_nock_latch),
+        )
+        // A posed item's idle variation rolls at the end of its loop, in the scene's time advance
+        // (`0x831fc0` at `0x832233`), ahead of the animate that poses it, and fades into it.
+        .add_systems(
+            PostUpdate,
+            equipment::roll_item_idle
+                .run_if(any_with_component::<equipment::ItemIdleRoll>)
+                .in_set(crate::creature_anim::UnitKeyHandlers)
+                // A completion callback (`0x832415`), as a GameObject's: after the keys' handlers,
+                // the ranged weapon's Stand re-arms among them, which it rolls the same frame, and
+                // the impacts' raise, which lends the whole World; on models disjoint from the
+                // GameObjects', whose completions it runs ahead of in a fixed order.
+                .after(crate::creature_anim::route_swing_impacts)
+                .before(crate::go_anim::GoCompletion),
         )
         .init_resource::<ChainLocations>()
         .init_resource::<ChainHopLists>()
@@ -2368,6 +2383,72 @@ mod own_alpha_tests {
 mod display_mirror_tests {
     use super::*;
     use crate::portrait::PortraitSeat;
+
+    /// A one-bone model whose Stand loops one sequence: `moves` says whether that Stand poses the
+    /// bone, as an item, a glow or an effect model may.
+    pub(super) fn model_whose_idle(moves: bool) -> crate::entities::display::DisplayModel {
+        let mut dm = crate::entities::display::empty_shell();
+        dm.parts = Some(vec![part(None), part(None)]);
+        dm.skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            ..Default::default()
+        };
+        dm.inverse_bindposes = Some(Handle::default());
+        // Stand's pose source: bone 0 keyed down from its rest, or at its rest.
+        let node = bevy::animation::graph::AnimationNodeIndex::new(1);
+        let mut pose = benilla_assets::PoseSource::default();
+        pose.set_node(node, 0, 0);
+        pose.set_node_seq(node, 0);
+        let mut clip = benilla_assets::PoseClip::default();
+        clip.push(benilla_assets::PoseBone {
+            bone: 0,
+            translation: benilla_assets::PoseTrack::new(&[(
+                0.0,
+                if moves {
+                    Vec3::new(0.0, -0.2, 0.0)
+                } else {
+                    Vec3::ZERO
+                },
+            )]),
+            rotation: benilla_assets::PoseTrack::default(),
+            scale: benilla_assets::PoseTrack::default(),
+        });
+        pose.clips.push(clip);
+        dm.animations = Some(benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node,
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: moves,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: vec![0],
+            global_bones: Vec::new(),
+            first_seq: moves.then_some(0),
+            pose: std::sync::Arc::new(pose),
+        });
+        dm
+    }
 
     /// One synthetic batch, plain or camera-facing on `bone`.
     pub(super) fn part(billboard: Option<u16>) -> crate::entities::display::EntityPart {

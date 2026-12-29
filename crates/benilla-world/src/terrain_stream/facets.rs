@@ -929,6 +929,16 @@ impl FacetMap {
         self.chunk_box(chunk_x, chunk_y)
     }
 
+    /// Whether the ground and liquid at WoW `(x, y)` are in, or never will be: false only
+    /// while its tile, or the map's one building, is still being read.
+    pub fn loaded_at(&self, x: f32, y: f32) -> bool {
+        if self.wmo_only {
+            return !self.building_pending;
+        }
+        let (chunk_x, chunk_y) = benilla_formats::world_to_chunk(x, y);
+        !matches!(self.tile(chunk_y >> 4, chunk_x >> 4), Tile::Pending)
+    }
+
     /// The query over this data, as a [`benilla_movement::world::FacetSource`].
     pub fn source(&self) -> Map<'_> {
         Map(self)

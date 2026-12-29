@@ -1182,6 +1182,7 @@ impl TradeSkillLive<'_, '_> {
         let caster = crate::spell::text_caster::untracked(
             store,
             (known, self.me().and_then(|(_, auras)| auras)),
+            Some(&spells.catalog),
             &operands,
             mods,
             &skill,

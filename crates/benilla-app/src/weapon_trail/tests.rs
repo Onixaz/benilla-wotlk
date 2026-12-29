@@ -11,7 +11,7 @@ fn kit_324() -> TrailProc {
 }
 
 fn armed(trail: TrailProc) -> WeaponTrail {
-    let mut t = WeaponTrail::new(Vec3::Y, Vec3::ZERO);
+    let mut t = WeaponTrail::new((0, Vec3::Y), (0, Vec3::ZERO));
     t.arm(trail, 0);
     t
 }
@@ -243,10 +243,10 @@ fn armed_app() -> (App, Entity, [Entity; 2]) {
         .add_systems(Update, fire_weapon_trails);
     let hands = [
         app.world_mut()
-            .spawn(WeaponTrail::new(Vec3::Y, Vec3::ZERO))
+            .spawn(WeaponTrail::new((0, Vec3::Y), (0, Vec3::ZERO)))
             .id(),
         app.world_mut()
-            .spawn(WeaponTrail::new(Vec3::Y, Vec3::ZERO))
+            .spawn(WeaponTrail::new((0, Vec3::Y), (0, Vec3::ZERO)))
             .id(),
     ];
     let mut spawned = [None; ATTACH_SLOT_NAMES.len()];
@@ -368,7 +368,7 @@ fn an_armed_trail_commits_a_strip_to_the_effect_stream() {
     let cam = app.world_mut().spawn(WorldCamera).id();
     let _ = cam;
     let wearer = app.world_mut().spawn_empty().id();
-    let mut trail = WeaponTrail::new(Vec3::Y, Vec3::ZERO);
+    let mut trail = WeaponTrail::new((0, Vec3::Y), (0, Vec3::ZERO));
     trail.arm(kit_324(), 0);
     let hand = app
         .world_mut()
@@ -444,7 +444,7 @@ fn a_hidden_weapon_draws_nothing() {
         .add_systems(Update, (begin_effect_frame, draw_weapon_trails).chain());
     app.world_mut().spawn(WorldCamera);
     let wearer = app.world_mut().spawn_empty().id();
-    let mut trail = WeaponTrail::new(Vec3::Y, Vec3::ZERO);
+    let mut trail = WeaponTrail::new((0, Vec3::Y), (0, Vec3::ZERO));
     trail.arm(kit_324(), 0);
     app.world_mut().spawn((
         trail,
@@ -496,7 +496,7 @@ fn an_indoor_wearers_committed_ambient_wins_over_the_scenes() {
             wearer.insert(benilla_world::interior::NodeAmbient(ROOM));
         }
         let wearer = wearer.id();
-        let mut trail = WeaponTrail::new(Vec3::Y, Vec3::ZERO);
+        let mut trail = WeaponTrail::new((0, Vec3::Y), (0, Vec3::ZERO));
         trail.arm(kit_324(), 0);
         let hand = app
             .world_mut()
@@ -536,4 +536,50 @@ fn an_indoor_wearers_committed_ambient_wins_over_the_scenes() {
         in_r > out_r && in_g < out_g,
         "the room is warmer AND redder than the sky — the hue flip is the visible half: {lit:?}"
     );
+}
+
+/// On a posed weapon the trail samples each marker at its live bone, as the callback does
+/// (`0x8317e0`): a blade whose bone sits 2 yd off its rest leaves its ribbon there.
+#[test]
+fn a_posed_weapons_trail_leaves_its_live_bone() {
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<EffectQuads>()
+        .add_systems(Startup, init_trail_white)
+        .add_systems(Update, (begin_effect_frame, draw_weapon_trails).chain());
+    app.world_mut().spawn(WorldCamera);
+    let wearer = app.world_mut().spawn_empty().id();
+    let mut trail = WeaponTrail::new((0, Vec3::Y), (0, Vec3::Y * 0.5));
+    trail.arm(kit_324(), 0);
+    let mut pose = benilla_world::testing::test_rig_pose(Entity::PLACEHOLDER, &[Vec3::Y * 0.5]);
+    pose.model[0].translation.x += 2.0;
+    app.world_mut().spawn((
+        trail,
+        pose,
+        Transform::default(),
+        GlobalTransform::default(),
+        Visibility::Inherited,
+        benilla_world::model_fade::ParentModel(wearer),
+    ));
+    for _ in 0..6 {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(16));
+        app.update();
+    }
+    let verts = &app.world().resource::<EffectQuads>().verts;
+    assert!(!verts.is_empty());
+    for v in verts {
+        assert!(
+            (v.pos[0] - 2.0).abs() < 1e-5,
+            "at the live bone: {:?}",
+            v.pos
+        );
+        assert!(
+            v.pos[1] > 0.49 && v.pos[1] < 1.01,
+            "its pivot once: {:?}",
+            v.pos
+        );
+    }
 }

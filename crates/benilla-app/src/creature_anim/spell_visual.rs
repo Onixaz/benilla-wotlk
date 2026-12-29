@@ -3133,12 +3133,11 @@ pub(super) fn route_cast_visuals(
                 repick_base(&mut commands, spells, &visuals.0, ev);
             }
             CastEventKind::Start { visuals: true } | CastEventKind::Sent => {
-                // A ranged-attribute START draws the ranged weapon; vmangos sends START once per
-                // auto-repeat activation (`Spell.cpp:3448`).
+                // A ranged-attribute START draws the ranged weapon (`0x7fa301`, Attributes & 0x2).
                 if spells
                     .catalog
                     .get(ev.spell_id)
-                    .is_some_and(|d| d.ranged_attack())
+                    .is_some_and(|d| d.ranged_slot())
                 {
                     out.sheaths.write(super::SheathRequest {
                         entity: ev.entity,
