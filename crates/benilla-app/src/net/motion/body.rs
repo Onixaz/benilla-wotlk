@@ -57,8 +57,23 @@ pub(crate) struct UnitBody {
     pub(crate) tier_owed: Option<(u8, u32)>,
     /// The create's snap to the ground, owed until the world answers ([`snap_to_ground`]).
     pub(crate) snap_owed: bool,
+    /// The swim decision its last block of movement owes, until the world answers.
+    pub(crate) swim_owed: SwimOwed,
     /// The events and landings its moves ran, told to its cue by the frame's update.
     pub(crate) repick: Repicks,
+}
+
+/// The swim decision a unit's movement owes as it arrives; past it only a listed body is decided,
+/// by the frame's update (`0x6f0bba`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SwimOwed {
+    #[default]
+    None,
+    /// A create's, on the height the constructor set (`0x6ebd75`): it runs (`0x73fd0b`) before the
+    /// unit takes its own box (`0x73febf`).
+    Create,
+    /// A later status's, on the unit's own height (`0x6eb9a6`).
+    Status,
 }
 
 impl UnitBody {
