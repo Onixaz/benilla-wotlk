@@ -334,6 +334,16 @@ impl SequenceFade {
         self.node
     }
 
+    /// The blend's length in seconds.
+    pub fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    /// The seconds from `now` to the blend's end; negative past it.
+    pub fn remaining(&self, now: f32) -> f32 {
+        self.end - now
+    }
+
     /// The outgoing weight at `now`, 1 at the blend's start and 0 at its end.
     pub fn weight(&self, now: f32) -> f32 {
         let t = ((self.end - now) / self.duration).clamp(0.0, 1.0);

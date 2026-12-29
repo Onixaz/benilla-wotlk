@@ -565,8 +565,6 @@ struct Booth {
     parked: bool,
     /// The frame's copy of its unit, a child of [`Self::root`] ([`FrameCopies`]).
     copy: Option<Entity>,
-    /// The copy [`Self::copy`] replaced, kept drawn until the new one is built.
-    outgoing: Option<Entity>,
     /// [`Self::copy`] has been seen built: its rigs exist for the park gate.
     copy_built: bool,
 }
@@ -605,7 +603,6 @@ impl Booth {
             parked: false,
             turn: Turn::default(),
             copy: None,
-            outgoing: None,
             copy_built: false,
         }
     }
@@ -640,10 +637,11 @@ struct FrameCopies<'w, 's> {
 }
 
 impl FrameCopies<'_, '_> {
-    /// Stands a fresh copy of `unit` in `booth`, as the frame's set-unit call releases its old
-    /// model and sets the copy (`0x9600e0`). The old copy stays drawn until the new one is built,
-    /// the reference's copy of a resident model being whole in the call; whatever else stood on
-    /// the stage goes at once. `false` for a unit that is no world unit.
+    /// Stands a fresh copy of `unit` in `booth`, as the frame's set-unit call sets the copy and
+    /// releases its old model at once (`0x9600e0`: the old `[frame+0x2a0]` freed at `0x9600fb`
+    /// before the new one is stored); the new one draws once it is built, as the reference's draws
+    /// once loaded. Whatever else stood on the stage goes at once too. `false` for a unit that is
+    /// no world unit.
     fn replace(
         &self,
         commands: &mut Commands,
@@ -662,9 +660,7 @@ impl FrameCopies<'_, '_> {
             return false;
         };
         if let Some(old) = booth.copy.replace(copy) {
-            if let Some(older) = booth.outgoing.replace(old) {
-                commands.entity(older).try_despawn();
-            }
+            commands.entity(old).try_despawn();
         }
         // The copy's rig stands in the scene: the gate parks it with the camera.
         booth.rigged = true;
@@ -673,16 +669,13 @@ impl FrameCopies<'_, '_> {
         true
     }
 
-    /// Lets the outgoing copy go once the booth's copy is built, and keeps the camera awake until
-    /// then, so a still never sleeps on a stage that has not built.
-    fn settle(&self, commands: &mut Commands, booth: &mut Booth) {
+    /// Keeps the camera awake until the booth's copy is built, so a still never sleeps on a stage
+    /// that has not built.
+    fn settle(&self, booth: &mut Booth) {
         let Some(copy) = booth.copy else {
             return;
         };
         if self.built.contains(copy) {
-            if let Some(old) = booth.outgoing.take() {
-                commands.entity(old).try_despawn();
-            }
             // Its rigs are up now: a parked scene parks them too ([`gate_booth_cameras`]).
             if !booth.copy_built {
                 booth.copy_built = true;
@@ -697,7 +690,6 @@ impl FrameCopies<'_, '_> {
 /// Forgets a booth's copies, whose entities the caller's stage teardown takes.
 fn forget_copies(booth: &mut Booth) {
     booth.copy = None;
-    booth.outgoing = None;
     booth.copy_built = false;
 }
 
@@ -1680,7 +1672,7 @@ fn sync_portraits(
     ent_q: Query<&NetEntity>,
     stores_q: Query<&crate::net::ObjectStore>,
     look: DressedLook,
-    mut wow_mats: ResMut<Assets<WowModelMaterial>>,
+    wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut cams: BoothCams,
     (interact, index, quest_giver): (
@@ -1946,7 +1938,7 @@ fn sync_portraits(
             booth.baked = Some(key);
             booth.baked_guid = occupant;
         }
-        look.copies.settle(&mut commands, booth);
+        look.copies.settle(booth);
         let live = booth.live();
         if portraits.0.get(token) != Some(&live) {
             portraits.0.insert(token.to_string(), live);
@@ -2531,7 +2523,7 @@ fn sync_body_booth(
         );
         booth.snap = Some(key);
     }
-    copies.settle(commands, booth);
+    copies.settle(booth);
     // The model root: the widget's `T(pos)·R(facing)·S(s)` with `pos` at the origin. `s`
     // (`framing::pane_root_scale`) is latched with the yaw: both move on a resize.
     //
@@ -4141,8 +4133,9 @@ mod tests {
 
     /// A live pane copies its unit into its scene (`PlayerModel:SetUnit`, `0x5975e0`): one copy of
     /// the unit under the stage, on the pane's clock (`0x59768f`), where the old booth mirrored
-    /// the unit's parts. A new model takes a fresh copy, the old one drawn until the new one is
-    /// built; a closed pane leaves no copy behind, and a reopened one copies anew.
+    /// the unit's parts. A new model takes a fresh copy and the old one goes at once (`0x9600fb`),
+    /// before the new one is built; a closed pane leaves no copy behind, and a reopened one copies
+    /// anew.
     #[test]
     fn a_pane_copies_its_unit_into_its_scene_and_leaves_no_copy_behind() {
         use crate::entities::frame_scene::{FrameBody, FrameClock};
@@ -4221,30 +4214,19 @@ mod tests {
         app.update();
         assert_eq!(copies(&app).len(), 1, "a settled pane copies nothing more");
 
-        // Another model takes the unit, as a morph does: the old copy draws until the new builds.
+        // Another model takes the unit, as a morph does: the old copy goes before the new builds.
         app.world_mut()
             .entity_mut(unit)
             .insert((net(49), ModelRevision(1)));
         app.update();
-        let both = copies(&app);
-        assert_eq!(
-            both.len(),
-            2,
-            "the old copy stays until the new one is built"
-        );
-        let fresh = both
-            .iter()
-            .find(|c| c.1 == Some(49))
-            .expect("a copy of the new model")
-            .0;
+        let now = copies(&app);
+        assert_eq!(now.len(), 1, "the old copy went at once");
+        assert_eq!(now[0].1, Some(49), "a copy of the new model");
+        let fresh = now[0].0;
         build(&mut app, fresh);
         app.update();
         let after: Vec<_> = copies(&app).into_iter().map(|c| c.0).collect();
-        assert_eq!(
-            after,
-            vec![fresh],
-            "the old copy went once the new one was built"
-        );
+        assert_eq!(after, vec![fresh]);
 
         // A closed pane leaves no copy; a reopened one copies anew.
         app.world_mut().resource_mut::<BoothPanes>().0.clear();

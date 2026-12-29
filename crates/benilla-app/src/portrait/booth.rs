@@ -8,6 +8,7 @@ use bevy::animation::RepeatAnimation;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
+use crate::entities::ItemIdleRoll;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::model_fade::FadeMaterials;
 
@@ -1094,6 +1095,12 @@ fn fade_frac(fade: &super::Fade, now: f64) -> f32 {
 ///
 /// Returns false, scheduling nothing, when the display does not author the id (most pets for the
 /// shuffles): the doll stays standing.
+///
+/// A frame's copy rolls its own Stand ([`ItemIdleRoll`], the pane's arm with variation -1,
+/// `0x826e60`, re-rolled at each loop's end, `0x8320a2`). The turn's arm takes the model from it:
+/// the variation the roll plays is the pose the arm fades out of, and the roll's own fade in
+/// flight the secondary slot the arm meets (`0x826c40`); the roll holds while a shuffle plays. An
+/// arm of Stand, again variation -1, hands the model back, so its loop's end rolls again.
 fn arm_turn(
     player: &mut AnimationPlayer,
     anims: &benilla_assets::ModelAnimations,
@@ -1102,12 +1109,8 @@ fn arm_turn(
     turn: &mut super::Turn,
     id: u16,
     now: f64,
+    mut idle: Option<(&mut ItemIdleRoll, f32)>,
 ) -> bool {
-    // The pose this arm fades out of: the last arm's clip, or before the first turn the bake's own
-    // Stand, the head variation.
-    let outgoing = turn
-        .playing
-        .or_else(|| anims.find(anims.resolve(STAND, catalog).id).map(|c| c.node));
     let res = anims.resolve(id, catalog);
     if res.id != id {
         return false;
@@ -1115,7 +1118,26 @@ fn arm_turn(
     let Some(clip) = anims.pick_variation(res.id, rng.draw()) else {
         return false;
     };
+    if let Some((roll, roll_now)) = idle.as_mut() {
+        if let Some((node, fade)) = roll.yield_to_arm() {
+            turn.playing = Some(node);
+            if turn.fade.is_none() {
+                // The roll's clock is the scene's, the turn's the wall's: carry what remains.
+                turn.fade = fade.map(|f| super::Fade {
+                    node: f.node(),
+                    until: now + f64::from(f.remaining(*roll_now)),
+                    span: f.duration(),
+                });
+            }
+        }
+    }
+    // The pose this arm fades out of: the last arm's clip, or before the first turn a stand-in's
+    // own Stand, the head variation.
+    let outgoing = turn
+        .playing
+        .or_else(|| anims.find(anims.resolve(STAND, catalog).id).map(|c| c.node));
     let (node, looping, blend) = (clip.node, clip.looping, clip.blend_time.max(0.0));
+    let (duration, rolled_stand) = (clip.duration, id == STAND);
     // The half-blend refusal: a running blend with λ > 0.5 is not re-seeded; the old secondary
     // keeps its window and the primary is dropped. λ equal to 0.5 re-seeds. A second arrow nudge
     // within 250 ms of a release meets it.
@@ -1168,6 +1190,9 @@ fn arm_turn(
     }
     turn.playing = Some(node);
     turn.fade = fade;
+    if let Some((roll, roll_now)) = idle.filter(|_| rolled_stand) {
+        roll.resume(node, roll_now, duration, looping);
+    }
     true
 }
 
@@ -1176,22 +1201,30 @@ fn arm_turn(
 /// 100 ms expiry are blended arms ([`arm_turn`]); the client's `rep movsd` copies the outgoing
 /// track's clock, so the shuffle keeps stepping under the whole fade. Body panes only
 /// ([`Booth::live`]); a booth root has no `AnimDriver`, so it fires no footstep sounds.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn drive_booth_turn(
     time: Res<Time<bevy::time::Real>>,
     mut booths: ResMut<super::Booths>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut rigs: ParamSet<(
-        Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
+        Query<(
+            &mut AnimationPlayer,
+            &benilla_assets::ModelAnimations,
+            Option<&mut ItemIdleRoll>,
+        )>,
         benilla_world::rig_anim::PaneAnimate,
     )>,
     // Variation -1 is a frequency-weighted roll off the CRT LCG, the same generator the world's
     // picks use.
     mut rng: ResMut<benilla_assets::AnimRng>,
+    // The clock a copy's own Stand roll runs on.
+    scene_time: Res<Time>,
 ) {
     let Some(anim_data) = anim_data.as_deref() else {
         return;
     };
     let now = time.elapsed_secs_f64();
+    let roll_now = scene_time.elapsed_secs();
     // The turns that write their player pose their doll again in this paint (`0x95ff39`).
     let mut turned = Vec::new();
     for booth in booths.0.values_mut() {
@@ -1202,7 +1235,7 @@ pub(super) fn drive_booth_turn(
         // mirror on the stage's root.
         let model = booth.copy.unwrap_or(booth.root);
         let mut players = rigs.p0();
-        let Ok((mut player, anims)) = players.get_mut(model) else {
+        let Ok((mut player, anims, mut idle)) = players.get_mut(model) else {
             // No rig: a turn in flight names nodes of a player that is gone.
             booth.turn.rebaked();
             continue;
@@ -1211,13 +1244,14 @@ pub(super) fn drive_booth_turn(
         if turn.spun.is_some() || turn.shuffle.is_some() || turn.fade.is_some() {
             turned.push(model);
         }
-        step_turn(
+        step_turn_with(
             &mut player,
             anims,
             &anim_data.0,
             &mut rng,
             &mut booth.turn,
             now,
+            idle.as_deref_mut().map(|r| (r, roll_now)),
         );
     }
     if !turned.is_empty() {
@@ -1226,6 +1260,7 @@ pub(super) fn drive_booth_turn(
 }
 
 /// One booth's turn for one frame, apart from the ECS so a test can step it at chosen times.
+#[cfg(test)]
 fn step_turn(
     player: &mut AnimationPlayer,
     anims: &benilla_assets::ModelAnimations,
@@ -1233,6 +1268,19 @@ fn step_turn(
     rng: &mut benilla_assets::AnimRng,
     turn: &mut super::Turn,
     now: f64,
+) {
+    step_turn_with(player, anims, catalog, rng, turn, now, None);
+}
+
+/// [`step_turn`] on a model whose Stand `idle` rolls on its own clock, at `idle`'s time.
+fn step_turn_with(
+    player: &mut AnimationPlayer,
+    anims: &benilla_assets::ModelAnimations,
+    catalog: &benilla_formats::AnimDataCatalog,
+    rng: &mut benilla_assets::AnimRng,
+    turn: &mut super::Turn,
+    now: f64,
+    mut idle: Option<(&mut ItemIdleRoll, f32)>,
 ) {
     // Arm: the reference compares the id against the root bone's, so a held direction arms once and
     // loops while a reversal restarts from t = 0.
@@ -1243,7 +1291,16 @@ fn step_turn(
             if let Some((_, until)) = turn.shuffle.as_mut() {
                 *until = now + SHUFFLE_HOLD_SECS;
             }
-        } else if arm_turn(player, anims, catalog, rng, turn, want, now) {
+        } else if arm_turn(
+            player,
+            anims,
+            catalog,
+            rng,
+            turn,
+            want,
+            now,
+            idle.as_mut().map(|(r, t)| (&mut **r, *t)),
+        ) {
             // Equal facings and NaN arm Stand, which schedules no expiry.
             turn.shuffle = (want != STAND).then_some((want, now + SHUFFLE_HOLD_SECS));
         }
@@ -1251,7 +1308,7 @@ fn step_turn(
     // Expire: the arrow came up, so back to Stand, re-rolled and blended.
     if let Some((_, until)) = turn.shuffle {
         if now > until {
-            arm_turn(player, anims, catalog, rng, turn, STAND, now);
+            arm_turn(player, anims, catalog, rng, turn, STAND, now, idle);
             turn.shuffle = None;
         }
     }
@@ -2642,6 +2699,65 @@ mod tests {
 
     fn weight(player: &AnimationPlayer, n: usize) -> Option<f32> {
         player.animation(node(n)).map(|a| a.weight())
+    }
+
+    /// A copy's first turn fades out of the Stand variation its own roll plays (`0x826e60`), not
+    /// the head one; the roll holds while the shuffle plays, so a Stand loop's end rolls nothing
+    /// over it, and the turn's return to Stand (variation -1) hands the model back, whose loop end
+    /// rolls again (`0x8320a2`).
+    #[test]
+    fn a_copys_first_turn_fades_out_of_the_stand_its_roll_plays() {
+        let anims = turning_model();
+        let catalog = benilla_formats::AnimDataCatalog::from_rows([]);
+        let mut rng = benilla_assets::AnimRng::default();
+        let mut player = AnimationPlayer::default();
+        let mut roll = ItemIdleRoll::new(STAND, 0.0);
+        roll.rearm(0.0);
+        roll.roll(0.0, &mut rng, &anims, &mut player);
+        assert_eq!(
+            roll.armed.map(|a| a.node),
+            Some(node(2)),
+            "the roll lands on the frequent variation"
+        );
+        let mut turn = super::super::Turn {
+            spun: Some(SHUFFLE_LEFT),
+            ..Default::default()
+        };
+        step_turn_with(
+            &mut player,
+            &anims,
+            &catalog,
+            &mut rng,
+            &mut turn,
+            1.0,
+            Some((&mut roll, 0.1)),
+        );
+        assert_eq!(turn.playing, Some(node(3)), "the shuffle plays");
+        assert_eq!(
+            turn.fade.map(|f| f.node),
+            Some(node(2)),
+            "it fades out of the rolled Stand"
+        );
+        assert!(player.animation(node(1)).is_none(), "the head never played");
+        // Past the Stand's loop end the held roll leaves the shuffle playing.
+        roll.roll(5.0, &mut rng, &anims, &mut player);
+        assert!(player.animation(node(3)).is_some(), "the roll holds");
+        // The arrow comes up: back to Stand, and the roll owns its loop ends again.
+        step_turn_with(
+            &mut player,
+            &anims,
+            &catalog,
+            &mut rng,
+            &mut turn,
+            1.2,
+            Some((&mut roll, 0.3)),
+        );
+        let back = turn.playing.expect("Stand armed");
+        assert_eq!(roll.armed.map(|a| a.node), Some(back), "handed back");
+        roll.roll(5.0, &mut rng, &anims, &mut player);
+        let rolled = roll.armed.expect("rolled at the loop end");
+        assert!(rolled.start > 0.3, "a new variation from a loop end");
+        assert!(player.animation(rolled.node).is_some());
     }
 
     /// The turn plays on the frame's copy of its unit, the frame's model (`SetRotation`), and not

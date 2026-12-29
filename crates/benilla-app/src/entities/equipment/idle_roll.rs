@@ -63,6 +63,41 @@ impl ItemIdleRoll {
         self.armed = None;
     }
 
+    /// A model frame's turn arms its copy (`SetRotation`, `0x832ab0` with blend on): the variation
+    /// this roll plays is the pose the turn fades out of and its fade in flight the turn's
+    /// secondary slot, and the roll holds until the turn arms Stand again ([`Self::resume`]).
+    /// `None` while held, or before the first roll.
+    pub(crate) fn yield_to_arm(&mut self) -> Option<(AnimationNodeIndex, Option<SequenceFade>)> {
+        if self.held {
+            return None;
+        }
+        let armed = self.armed?;
+        let fade = self.fade;
+        self.hold();
+        Some((armed.node, fade))
+    }
+
+    /// Another arm rolled this id's variation `node` at `start` with variation −1 (the turn's
+    /// return to Stand) and fades into it itself: the roll takes the player back, so the
+    /// variation's loop end rolls again (`0x8320a2`-`0x8320f6`).
+    pub(crate) fn resume(
+        &mut self,
+        node: AnimationNodeIndex,
+        start: f32,
+        duration: f32,
+        looping: bool,
+    ) {
+        self.held = false;
+        self.blend_in = false;
+        self.fade = None;
+        self.armed = Some(ArmedVariation {
+            node,
+            start,
+            duration,
+            looping,
+        });
+    }
+
     /// Another clip took the player with a fixed variation (the ranged weapon's BowPull or
     /// BowRelease, which stop what plays): no rolls and no fade until the next [`Self::rearm`].
     pub(crate) fn hold(&mut self) {

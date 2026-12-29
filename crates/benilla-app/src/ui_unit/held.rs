@@ -256,8 +256,9 @@ pub(crate) struct UnitLive<'w, 's> {
 }
 
 impl UnitLive<'_, '_> {
-    /// A held unit's model alpha (`0x715b50`): its display row's `CreatureModelAlpha / 255`, 1.0
-    /// with no row; `None` for a guid that is no held unit.
+    /// A held unit's model alpha (`0x715b50`): its display row's `CreatureModelAlpha / 255`;
+    /// `None` for a guid that is no held unit, or a unit with no model, whose copy is null and
+    /// sets no alpha (`0x597610`): a display with no model row behind it, or none known.
     pub(crate) fn model_alpha(&self, guid: u64) -> Option<f32> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;
         let store = self.stores.get(entity).ok()?;
@@ -265,14 +266,12 @@ impl UnitLive<'_, '_> {
             return None;
         }
         let (nets, creatures) = &self.displays;
-        let display = nets.get(entity).ok().and_then(|n| n.display_id);
-        Some(
-            creatures
-                .as_deref()
-                .zip(display)
-                .and_then(|(c, d)| c.display_base_alpha(d))
-                .unwrap_or(1.0),
-        )
+        let display = nets.get(entity).ok().and_then(|n| n.display_id)?;
+        let creatures = creatures.as_deref()?;
+        if !creatures.resolves_model(display) {
+            return None;
+        }
+        Some(creatures.display_base_alpha(display).unwrap_or(1.0))
     }
 
     /// The object lookup (`0x4d4db0`): `guid`'s held descriptor, whatever its type.

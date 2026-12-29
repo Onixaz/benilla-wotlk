@@ -329,6 +329,8 @@ pub(super) fn attach_entity_visuals(
             Option<&super::mirror_image::MirrorLookOf>,
             Option<&super::model_scale::ModelScale>,
             Has<Collider>,
+            // A model frame's unit's clock.
+            Option<&super::frame_scene::FrameClock>,
         ),
         // A torn-down unit gets no model: the reference frees it at once.
         (
@@ -405,6 +407,7 @@ pub(super) fn attach_entity_visuals(
         mirror,
         model_scale,
         collides,
+        clock,
     ) in &pending
     {
         if dropped.contains(&entity) {
@@ -412,7 +415,7 @@ pub(super) fn attach_entity_visuals(
         }
         let (net, frame) = super::frame_scene::body(body);
         // The scene the model is built in: only the world's gets the world scene's marks.
-        let scene = super::frame_scene::SceneOf::of(frame);
+        let scene = super::frame_scene::SceneOf::of(frame, clock);
         let world = scene.is_world();
         // The appear ramp's origin: the unit's arrival, however long its visual waited to build.
         let arrived = arrival.map_or(now, |a| a.0);
@@ -998,8 +1001,10 @@ pub(super) fn attach_entity_visuals(
                     EntityKind::Unit | EntityKind::Player | EntityKind::GameObject
                 ))
             .then_some(entity);
+            // A still's scene steps no particle ([`super::frame_scene::SceneOf::ticks_effects`]).
+            let effects = scene.ticks_effects();
             {
-                for em in emitters {
+                for em in emitters.iter().filter(|_| effects) {
                     let owner = skin
                         .as_mut()
                         .and_then(|rb| rb.pose.anchor_for(&mut commands, entity, em.def.bone))
@@ -1058,7 +1063,12 @@ pub(super) fn attach_entity_visuals(
             }
             // Ribbon trails, on the same host-bone ride; each despawns with its owner.
             {
-                for rb in dm.map(|d| d.ribbons.as_slice()).unwrap_or_default() {
+                for rb in dm
+                    .map(|d| d.ribbons.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|_| effects)
+                {
                     let (owner, use_pivot) = skin
                         .as_mut()
                         .and_then(|build| build.pose.anchor_for(&mut commands, entity, rb.def.bone))
