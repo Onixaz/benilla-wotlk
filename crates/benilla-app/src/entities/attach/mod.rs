@@ -1423,7 +1423,8 @@ pub(super) mod tests {
     /// with the world's model code, in the frame's own scene, `0x81c080`/`0x81f970`): the same
     /// batches, card, cloud and trail as a world unit of that display, each on the frame's layer,
     /// and none of the world scene's marks, so no world system reads it. The world unit beside it
-    /// is built as before.
+    /// is built as before, with every one of those marks, so their absence on the frame's unit is
+    /// the scene's doing and not the display's.
     #[test]
     fn a_frame_unit_is_dressed_by_the_world_path_on_its_frames_layer_alone() {
         use benilla_world::interact::{CreaturePickPart, GoPickPart, PickMesh};
@@ -1434,12 +1435,20 @@ pub(super) mod tests {
 
         const DISPLAY: u32 = 7;
         let mut app = build_app();
+        // Each batch has an interior twin, a blend twin and a box, so a world unit's batches take
+        // the interior light and the appear fade, and its root the model bound.
         let part = |billboard| super::super::EntityPart {
             geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
                 sort: Some(Default::default()),
                 ..Default::default()
             }),
             skinned_mesh: None,
+            material_interior: Some(Handle::default()),
+            fade_blend: Some(Handle::default()),
+            aabb: Some(bevy::camera::primitives::Aabb::from_min_max(
+                Vec3::splat(-1.0),
+                Vec3::ONE,
+            )),
             ..super::super::display_mirror_tests::part(billboard)
         };
         let (emitter, ribbon) = super::super::spell_fx::plain_effects();
@@ -1565,6 +1574,31 @@ pub(super) mod tests {
                 "no world scene's mark on a frame's part"
             );
         }
+        // Each part mark asserted absent above is on the world unit's model of the same display
+        // (`RenderFade` is armed by the ramp after the spawn, on neither unit yet: the pending
+        // fade it arms from is the one checked).
+        type MarkTest = fn(&EntityRef) -> bool;
+        let marks: [(&str, MarkTest); 7] = [
+            ("PickMesh", |e| e.contains::<PickMesh>()),
+            ("CreaturePickPart", |e| e.contains::<CreaturePickPart>()),
+            ("BaseModelPart", |e| e.contains::<BaseModelPart>()),
+            ("InteriorLit", |e| {
+                e.contains::<benilla_world::interior::InteriorLit>()
+            }),
+            ("PendingAppearFade", |e| e.contains::<PendingAppearFade>()),
+            ("PortraitPart", |e| {
+                e.contains::<crate::portrait::PortraitPart>()
+            }),
+            ("PortraitBillboard", |e| {
+                e.contains::<crate::portrait::PortraitBillboard>()
+            }),
+        ];
+        for (mark, has) in marks {
+            assert!(
+                world_parts.iter().any(|&e| has(&world.entity(e))),
+                "the world unit's model has {mark}"
+            );
+        }
         let root = world.entity(framed);
         assert!(root.contains::<VisualAttached>(), "built");
         assert!(
@@ -1602,6 +1636,11 @@ pub(super) mod tests {
                 && root.contains::<SceneAnimLinked>()
                 && root.contains::<GroundShade>()
                 && root.contains::<UnitModelHidden>()
+                && root.contains::<UnitAppearFade>()
+                && root.contains::<benilla_world::interior::BodyBakeCenter>()
+                && root.contains::<super::super::OverheadFallback>()
+                && root.contains::<super::super::ModelBound>(),
+            "the world unit has every root mark the frame's unit lacks"
         );
         // What a world-only system reads finds the world unit alone.
         let nets: Vec<Entity> = world

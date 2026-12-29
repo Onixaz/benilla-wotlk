@@ -260,6 +260,35 @@ mod tests {
         assert!(!w.entity(e).contains::<ParkedMesh>());
     }
 
+    /// A model frame's hidden part is its scene's to park, never the world's: the world's parker
+    /// takes its mesh from a hidden world part and leaves the frame's.
+    #[test]
+    fn the_worlds_parker_leaves_a_frame_scenes_part() {
+        let (mut w, world) = world();
+        let frame = w
+            .spawn((
+                ModelPart {
+                    kind: super::super::ModelKind::Doodad,
+                    blend: benilla_formats::ModelBlend::Opaque,
+                },
+                Mesh3d(Handle::default()),
+                Visibility::Hidden,
+                crate::scene_list::FrameSceneMember,
+            ))
+            .id();
+        let mut p = Parker::new(&mut w);
+        p.run(&mut w, PARK_AFTER_FRAMES as usize);
+        assert!(
+            w.entity(world).contains::<ParkedMesh>(),
+            "the world's parks"
+        );
+        assert!(
+            w.entity(frame).contains::<Mesh3d>(),
+            "the frame's keeps its mesh"
+        );
+        assert!(!w.entity(frame).contains::<ParkedMesh>());
+    }
+
     /// Only flips are written: a part hidden for good is parked once, however long it stays.
     #[test]
     fn a_still_hidden_part_is_written_once() {

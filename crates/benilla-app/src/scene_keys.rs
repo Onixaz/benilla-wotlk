@@ -2317,6 +2317,45 @@ mod tests {
         }
     }
 
+    /// A model frame's unit is on its own scene's list, never the world's (the world walks its
+    /// scene alone, `0x821a20` at `0x79ac13`): the world's culls never link it, beside a world
+    /// unit they link and whose key fires.
+    #[test]
+    fn the_worlds_culls_never_link_a_frame_scenes_unit() {
+        let mut app = key_app();
+        let world = spawn_walker(&mut app, true);
+        let frame = spawn_walker(&mut app, true);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        assert_eq!(fire_frame(&mut app, &[world, frame]), [world]);
+        assert_eq!(
+            app.world().resource::<AnimateList>().walked(),
+            [world],
+            "the frame's unit is not on the world's list"
+        );
+    }
+
+    /// With no world camera the key walk fires every unit its park lets animate, but never a model
+    /// frame's: its keys are its own scene's.
+    #[test]
+    fn the_cameraless_key_walk_never_fires_a_frame_scenes_unit() {
+        let mut app = key_app();
+        let mut cameras = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldCamera>>();
+        let camera = cameras.single(app.world()).expect("one world camera");
+        app.world_mut().despawn(camera);
+        let world = spawn_walker(&mut app, true);
+        let frame = spawn_walker(&mut app, true);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        assert_eq!(fire_frame(&mut app, &[world, frame]), [world]);
+    }
+
     /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked
     /// too, since the animate drains the list every frame (`0x821c09`-`0x821c28`).
     #[test]

@@ -1189,6 +1189,74 @@ mod tests {
         }
     }
 
+    /// The world's walk judges only the world's batches: a model frame's batch below the alpha
+    /// floor is its own scene's walk to skip (the frame walks its scene, `0x821a20` at
+    /// `0x95ff39`), beside a world batch the floor hides.
+    #[test]
+    fn the_worlds_walk_leaves_a_frame_scenes_active_batch() {
+        let mut app = visibility_app();
+        let world = app
+            .world_mut()
+            .spawn((part_bundle(), constant_alpha(0.00005)))
+            .id();
+        let frame = app
+            .world_mut()
+            .spawn((
+                part_bundle(),
+                constant_alpha(0.00005),
+                crate::scene_list::FrameSceneMember,
+            ))
+            .id();
+        let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        app.update();
+        assert_eq!(
+            vis(&app, world),
+            Visibility::Hidden,
+            "the world's is skipped"
+        );
+        assert_eq!(
+            vis(&app, frame),
+            Visibility::Inherited,
+            "the frame's is not judged"
+        );
+    }
+
+    /// The same for a parked static batch: the world's walk over its parked batches leaves a
+    /// frame's, beside a world one whose instance alpha of 0 it hides.
+    #[test]
+    fn the_worlds_walk_leaves_a_frame_scenes_parked_batch() {
+        let mut app = visibility_app();
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        let parked = || {
+            (
+                part_bundle(),
+                fade_materials(0.0),
+                super::super::park::ParkedMesh(Handle::default()),
+            )
+        };
+        let world = app.world_mut().spawn(parked()).id();
+        let frame = app
+            .world_mut()
+            .spawn((parked(), crate::scene_list::FrameSceneMember))
+            .id();
+        let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        app.update();
+        assert_eq!(
+            vis(&app, world),
+            Visibility::Hidden,
+            "the world's is hidden"
+        );
+        assert_eq!(
+            vis(&app, frame),
+            Visibility::Inherited,
+            "the frame's is not judged"
+        );
+    }
+
     /// The skip reads the full product: the writers' instance alpha (`FadeMaterials`, the armed
     /// `RenderFade` ramp, a pending appear ramp held at 0) times the colour-alpha × weight track.
     #[test]
