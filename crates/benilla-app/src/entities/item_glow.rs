@@ -621,4 +621,51 @@ mod tests {
             }
         }
     }
+
+    /// A still's glow holds its first frame: the round portrait never advances its scene (no
+    /// `0x81c9c0` in `0x619690`-`0x619d50`), and the glow's copy takes the scene's time when it is
+    /// made (`0x834828`), so its sequence and its global sequences stay at zero. A pane's glow runs
+    /// on its frame's clock. The glow here has a looping Stand and a global-sequence bone.
+    #[test]
+    fn a_stills_glow_holds_its_first_frame_and_a_panes_runs() {
+        use super::super::frame_scene::FrameClock;
+        use benilla_world::rig_anim::GlobalSeqDrive;
+        let animated = || {
+            let mut dm = crate::entities::display_mirror_tests::model_whose_idle(true);
+            if let Some(a) = dm.animations.as_mut() {
+                a.global_bones = vec![benilla_assets::GlobalBone {
+                    bone: 0,
+                    translation: None,
+                    rotation: None,
+                    scale: Some(benilla_assets::GlobalSeqChannel {
+                        period: 100.0,
+                        keys: vec![(0.0, Vec3::ONE), (100.0, Vec3::splat(2.0))],
+                    }),
+                }];
+            }
+            dm
+        };
+        for clock in [FrameClock::Live, FrameClock::Still] {
+            let (mut app, ..) = glowing_item_on(false, animated(), Some(clock));
+            let world = app.world_mut();
+            let glows: Vec<(bool, bool)> = world
+                .query::<(&AnimationPlayer, Has<GlobalSeqDrive>)>()
+                .iter(world)
+                .map(|(p, drive)| {
+                    let mut playing = p.playing_animations().peekable();
+                    assert!(playing.peek().is_some(), "the glow's Stand is armed");
+                    (playing.all(|(_, a)| a.is_paused()), drive)
+                })
+                .collect();
+            let want = match clock {
+                FrameClock::Live => (false, true),
+                FrameClock::Still => (true, false),
+            };
+            assert_eq!(
+                glows,
+                [want],
+                "{clock:?}: (paused, global sequences driven)"
+            );
+        }
+    }
 }
