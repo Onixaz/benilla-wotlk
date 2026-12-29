@@ -44,7 +44,8 @@ mod weapon_icon;
 pub(crate) struct ActionRanks;
 
 pub(crate) use cast_refusal::{
-    note_dont_report, refuse_then_end, show_refusal, CastRefusals, LastFailure,
+    note_dont_report, refusal_unit_present, refuse_then_end, show_refusal, show_refusal_edge,
+    CastRefusals, LastFailure,
 };
 #[cfg(test)]
 pub(crate) use cast_refusal::{take_refusals, RefusalsSeen};

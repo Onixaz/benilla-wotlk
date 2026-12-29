@@ -4386,8 +4386,8 @@ impl UiEvents {
     pub(crate) fn take_refusals(&mut self) -> Vec<crate::ui_action::CastFail> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
-            UiEvent::CastEdge(crate::ui_cast::CastBarEdge::Refused(f)) => {
-                out.push(*f);
+            UiEvent::CastEdge(crate::ui_cast::CastBarEdge::Refused { fail, .. }) => {
+                out.push(*fail);
                 false
             }
             _ => true,

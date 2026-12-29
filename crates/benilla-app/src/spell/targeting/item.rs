@@ -337,7 +337,12 @@ fn item_leg(
                             "ui_action: cast {spell_id} refused at the item bind ({reason:#x}) — \
                              the cursor stays up"
                         );
-                        ladder.press.push_local(spell_id, reason);
+                        ladder.refuse_targeted(
+                            spell_id,
+                            commit,
+                            None,
+                            crate::ui_action::CastFail::local(spell_id, reason),
+                        );
                     }
                     ItemBind::ConfirmBind => {
                         debug!(

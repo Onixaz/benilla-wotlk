@@ -676,7 +676,12 @@ fn merge(
 ) {
     if let Some(reason) = range {
         debug!("ui_action: cast {spell_id} not bound at {bound:x?} — range ({reason:#x})");
-        ladder.press.push_local(spell_id, reason);
+        ladder.refuse_targeted(
+            spell_id,
+            commit,
+            None,
+            crate::ui_action::CastFail::local(spell_id, reason),
+        );
         return;
     }
     debug!("ui_action: cast {spell_id} committed at {bound:x?}");
@@ -712,11 +717,18 @@ impl ScriptCursor<'_, '_> {
             Some((entity, guid)) => bind_target_unit(&mut self.ladder, &self.checks, entity, guid),
             None => {
                 debug!("ui_action: SpellTargetUnit({token}) names no unit — cast {spell_id} ends");
-                self.ladder
-                    .press
-                    .push_local(spell_id, super::validator::ERR_OUT_OF_RANGE);
+                let commit = self
+                    .ladder
+                    .ground
+                    .pending()
+                    .map_or(super::cast_send::CastCommit::Spell, |(_, c, _)| c);
+                self.ladder.refuse_targeted(
+                    spell_id,
+                    commit,
+                    None,
+                    crate::ui_action::CastFail::local(spell_id, super::validator::ERR_OUT_OF_RANGE),
+                );
                 self.ladder.ground.clear();
-                self.ladder.press.selection();
             }
         }
     }
@@ -742,9 +754,13 @@ impl ScriptCursor<'_, '_> {
             benilla_ui::script::GlyphPlacement::Fail(reason) => {
                 debug!("ui_action: glyph cast {spell_id} refused at socket {socket} ({reason:#x})");
                 let shared = benilla_protocol::messages::wotlk_cast_fail_shared(reason);
-                self.ladder.press.push_local(spell_id, shared);
+                self.ladder.refuse_targeted(
+                    spell_id,
+                    commit,
+                    None,
+                    crate::ui_action::CastFail::local(spell_id, shared),
+                );
                 self.ladder.ground.clear();
-                self.ladder.press.selection();
             }
             // No 12340 spell carries the glyph bit beside another, so it is the whole word.
             benilla_ui::script::GlyphPlacement::Bind

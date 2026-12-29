@@ -44,7 +44,7 @@ pub(crate) trait CastRefusals {
 
 impl CastRefusals for crate::ui_script::live::UiEvents {
     fn refuse(&mut self, fail: CastFail) {
-        self.cast_edge(crate::ui_cast::CastBarEdge::Refused(fail));
+        self.cast_edge(crate::ui_cast::CastBarEdge::Refused { fail, tail: None });
     }
 }
 
@@ -567,9 +567,63 @@ fn resolve_refusal(
     }
 }
 
+/// `0x808200`'s tail's unit lookup (`0x808b5e`): the streamed object at `guid` carries the unit
+/// type bit `0x8`; a missing or non-unit caster skips the end and the finish (`0x808b68`).
+pub(crate) fn refusal_unit_present(world: &World, guid: u64) -> bool {
+    if guid == 0 {
+        return false;
+    }
+    let Some(entity) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+    else {
+        return false;
+    };
+    world
+        .get::<crate::net::ObjectStore>(entity)
+        .is_some_and(|s| s.0.is_unit())
+}
+
+/// A local refusal's display and cast end (`0x808200`): the line and log first, then, with a
+/// record, `DONT_REPORT`'s early return (`0x80844d`) or the wire reason through `0x7fecc0`
+/// (`0x808b75`) when the record's caster resolves to a unit (`0x808b5e`).
+pub(crate) fn show_refusal_edge(
+    world: &mut World,
+    fail: CastFail,
+    tail: Option<crate::ui_cast::RefusalTail>,
+) {
+    const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
+    let quiet = if fail.reason == DONT_REPORT {
+        note_dont_report(world, fail.spell_id, fail.reason);
+        false
+    } else {
+        show_refusal(world, fail)
+    };
+    let Some(tail) = tail else {
+        return;
+    };
+    if !refusal_unit_present(world, tail.caster) {
+        return;
+    }
+    let reason = if quiet || fail.reason == DONT_REPORT {
+        DONT_REPORT
+    } else {
+        fail.reason
+    };
+    crate::ui_cast::apply_edge(
+        world,
+        crate::ui_cast::CastBarEdge::Failed {
+            caster: tail.caster,
+            spell_id: fail.spell_id,
+            cast_count: tail.count,
+            reason,
+        },
+    );
+}
+
 /// `0x808200` for our own failure: the line, then the cast's end on the wire reason, or on `DONT_REPORT` (wire 27) when the display took its silent exit (`0x808705`, `0x808b6c`).
 pub(crate) fn refuse_then_end(world: &mut World, fail: CastFail, caster: u64, cast_count: u8) {
-    const DONT_REPORT: u8 = 0x17;
+    const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
     let quiet = show_refusal(world, fail);
     let edge = crate::ui_cast::CastBarEdge::Failed {
         caster,

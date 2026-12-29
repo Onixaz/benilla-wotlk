@@ -20,6 +20,19 @@ use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 
+/// The pending record a local refusal ends and finishes (`0x808200`): its caster unit guid
+/// (`[record+0x10]`, `0x808b5e`), cast count (`[record+0x24]`), the chained cast's unit
+/// (`0x80558d`, the pet or the player), the finish's selection gate (`0x805501`) and the
+/// record's bound target (`[record+0x30]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RefusalTail {
+    pub(crate) caster: u64,
+    pub(crate) count: u8,
+    pub(crate) unit: Option<u64>,
+    pub(crate) gate: bool,
+    pub(crate) target: u64,
+}
+
 /// One edge of a unit's cast, queued by the spell's packet handlers, the cast send and the
 /// local cancel.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,8 +114,12 @@ pub(crate) enum CastBarEdge {
     LootRepick,
     /// A cancelled cast's item, which the trade's enchanting item is released against, ahead of the cancel's send and end (`0x806258`).
     CastItemCancelled(u64),
-    /// A refusal's line, shown where it is raised (`0x808200`).
-    Refused(crate::ui_action::CastFail),
+    /// A refusal's line, shown where it is raised (`0x808200`), and with a record its cast's end
+    /// (`0x808b75`).
+    Refused {
+        fail: crate::ui_action::CastFail,
+        tail: Option<RefusalTail>,
+    },
     /// A line the press raised through the message display (`0x5216f0`), such as an attack
     /// refusal.
     Line(crate::ui_action::UiError),
@@ -195,7 +212,7 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
 impl crate::ui_action::CastRefusals for PressSignals<'_> {
     fn refuse(&mut self, fail: crate::ui_action::CastFail) {
         if let Some(edges) = self.edges.as_mut() {
-            edges.0.push(CastBarEdge::Refused(fail));
+            edges.0.push(CastBarEdge::Refused { fail, tail: None });
         }
     }
 }
@@ -262,8 +279,8 @@ impl PressEdges {
     pub(crate) fn take_refusals(&mut self) -> Vec<crate::ui_action::CastFail> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
-            CastBarEdge::Refused(f) => {
-                out.push(*f);
+            CastBarEdge::Refused { fail, .. } => {
+                out.push(*fail);
                 false
             }
             _ => true,
@@ -315,6 +332,17 @@ impl PressSignals<'_> {
     pub(crate) fn finish_refused(&mut self, finish: crate::spell::RefusalFinish) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::RefusalFinish(finish));
+        }
+    }
+
+    /// A local refusal with its record's tail (`0x808200`): the line, then the cast's end, and the
+    /// finish the caller queues behind it (`0x8054f0`).
+    pub(crate) fn refuse_cast(&mut self, fail: crate::ui_action::CastFail, tail: RefusalTail) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::Refused {
+                fail,
+                tail: Some(tail),
+            });
         }
     }
 
@@ -881,8 +909,8 @@ impl SentTarget<'_, '_> {
 /// `World` lent between the events around it.
 pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     match edge {
-        CastBarEdge::Refused(fail) => {
-            crate::ui_action::show_refusal(world, fail);
+        CastBarEdge::Refused { fail, tail } => {
+            crate::ui_action::show_refusal_edge(world, fail, tail);
             return;
         }
         CastBarEdge::Line(line) => {
@@ -1135,7 +1163,7 @@ fn edge_system(
     match edge {
         // Run by `apply_edge` before this system.
         CastBarEdge::CooldownStart { .. }
-        | CastBarEdge::Refused(_)
+        | CastBarEdge::Refused { .. }
         | CastBarEdge::Line(_)
         | CastBarEdge::CastItemCancelled(_)
         | CastBarEdge::SendTail(_)

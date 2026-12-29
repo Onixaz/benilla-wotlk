@@ -228,6 +228,12 @@ pub(crate) fn cancel_records(
     wire_reason: u8,
     stops_repeat: bool,
 ) {
+    let active = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+    let controlled = world
+        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next()
+        .and_then(|s| s.0.unit_pet_guid());
     for &(record, unit) in records {
         let entity = world.resource::<GuidIndex>().0.get(&unit).copied();
         let sends = world
@@ -276,7 +282,17 @@ pub(crate) fn cancel_records(
                 cast_count: record.count,
                 reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
             });
-            ui.cast_edge(crate::ui_cast::CastBarEdge::Selection);
+            // `0x806366` -> `0x8054f0`: the whole finish, chain, release and gated selection.
+            ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
+                crate::spell::RefusalFinish {
+                    spell_id: record.spell_id,
+                    cast_count: record.count,
+                    caster: unit,
+                    unit: (unit != 0 && Some(unit) != active).then_some(unit),
+                    gate: crate::spell::selects_unit(active, controlled, Some(unit), record.count),
+                    target: record.target,
+                },
+            ));
             if stops_repeat {
                 ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
             }
@@ -525,19 +541,21 @@ impl ActiveChannel {
 pub(crate) struct AutoRepeatActive(pub Option<u32>, pub Option<u32>);
 
 impl AutoRepeatActive {
-    /// Set the spell (`0x800a00`): a new one signals the start while no auto-ranged spell is set.
+    /// Set the spell (`0x800a00`): a new one signals the start while no auto-ranged spell is set;
+    /// the same one returns false (`0x800a0c`), leaving the melee mode alone.
     pub(crate) fn set(
         &mut self,
         spell_id: u32,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
-    ) {
+    ) -> bool {
         if self.0 == Some(spell_id) {
-            return;
+            return false;
         }
         self.0 = Some(spell_id);
         if self.1.is_none() {
             sink.signal("START_AUTOREPEAT_SPELL");
         }
+        true
     }
 
     /// Clear it (`0x807560`): a held spell signals the stop while no auto-ranged spell is set.

@@ -773,9 +773,9 @@ const NOT_READY: u8 = 0x3c;
 const IN_PROGRESS: u8 = 0x61;
 const ERROR: u8 = 0x1c;
 
-/// The local failure of each refused trajectory cast (`0x808200`): its reason shown, `None` for an
-/// unreported one, its pending record released as the send's commands apply inside its step, and
-/// the held cast it names ended at once.
+/// The local failure of each refused trajectory cast (`0x808200`): the reason shown (`None` is
+/// `DONT_REPORT`, which shows nothing), the record's end (`0x808b75`), then its whole finish
+/// (`0x808b7f` -> `0x8054f0`: chain, release, gated selection), one finish per refused cast.
 fn refuse_casts(
     ecs: &mut Commands,
     targeting: &mut super::targeting::TrajectoryTargeting,
@@ -788,45 +788,53 @@ fn refuse_casts(
         targeting.refused(cast.caster, cast.count);
     }
     ecs.queue(move |world: &mut World| {
-        if let Some(mut pending) = world.get_resource_mut::<crate::spell::PendingCast>() {
-            for (cast, _) in &refused {
-                pending.release(cast.spell_id, cast.count);
-            }
-        }
-        let mut shown = false;
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            use crate::ui_action::CastRefusals;
-            for &(cast, reason) in &refused {
-                if let Some(reason) = reason {
-                    ui.push_local(cast.spell_id, reason);
-                    shown = true;
-                }
-            }
-        }
-        // `0x808b7f` -> `0x8054f0` -> `0x8055b5`: the failure finishes the cast and runs the selection update for our active player or controlled unit with a non-zero count.
-        let select = {
-            let active = world
-                .get_resource::<crate::net::SelfGuid>()
-                .and_then(|g| g.0);
-            let controlled = world
-                .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
-                .iter(world)
-                .next()
-                .and_then(|s| s.0.unit_pet_guid());
-            let index = world.get_resource::<crate::net::GuidIndex>();
-            refused.iter().any(|(cast, _)| {
-                index.is_some_and(|i| i.0.contains_key(&cast.caster))
-                    && crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count)
+        let active = world
+            .get_resource::<crate::net::SelfGuid>()
+            .and_then(|g| g.0);
+        let controlled = world
+            .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next()
+            .and_then(|s| s.0.unit_pet_guid());
+        let targets: Vec<u64> = refused
+            .iter()
+            .map(|&(cast, _)| {
+                world
+                    .get_resource::<crate::spell::PendingCast>()
+                    .and_then(|p| p.find(cast.spell_id, cast.count))
+                    .map_or(0, |r| r.target)
             })
+            .collect();
+        let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() else {
+            return;
         };
-        if shown || select {
-            if select {
-                if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-                    crate::ui_action::signals::selection(&mut ui);
-                }
-            }
-            crate::ui_script::live::fire_handler_events(world);
+        for (&(cast, reason), target) in refused.iter().zip(targets) {
+            let reason = reason.unwrap_or(crate::ui_action::cast_fail::DONT_REPORT);
+            let gate = crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count);
+            let tail = crate::ui_cast::RefusalTail {
+                caster: cast.caster,
+                count: cast.count,
+                unit: (Some(cast.caster) != active).then_some(cast.caster),
+                gate,
+                target,
+            };
+            ui.cast_edge(crate::ui_cast::CastBarEdge::Refused {
+                fail: crate::ui_action::CastFail::local(cast.spell_id, reason),
+                tail: Some(tail),
+            });
+            ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
+                crate::spell::RefusalFinish {
+                    spell_id: cast.spell_id,
+                    cast_count: cast.count,
+                    caster: cast.caster,
+                    unit: tail.unit,
+                    gate,
+                    target,
+                },
+            ));
         }
+        drop(ui);
+        crate::ui_script::live::fire_handler_events(world);
     });
 }
 

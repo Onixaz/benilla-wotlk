@@ -789,29 +789,44 @@ fn finish_ours(
 
 /// A refused cast's finish (`0x8054f0`): the chain at the held record's target (`0x805587`-`0x805595`)
 /// with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`), then the selection
-/// update (`0x8055b5`), all behind the caster gate (`0x805501`-`0x805518`).
+/// update (`0x8055b5`), all behind the caster gate (`0x805501`-`0x805518`). The record's caster
+/// must resolve to a unit (`0x808b5e`); a missing one skips the finish.
 pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
     use crate::net::handlers::step;
     let super::RefusalFinish {
         spell_id,
         cast_count,
+        caster,
         unit,
         gate,
         target,
     } = finish;
+    if !crate::ui_action::refusal_unit_present(world, caster) {
+        return;
+    }
     let action = if gate {
-        step(world, modal_chain, (spell_id, cast_count)).flatten()
+        step(world, chain_action, spell_id).flatten()
     } else {
         None
     };
     finish_steps(
         world,
-        action.map(|c| c.action),
+        action,
         unit,
         target,
         Some((spell_id, cast_count)),
         gate,
     );
+}
+
+/// The refused record's `modalNextSpell` action (`0x80551e`-`0x805536`): the record is held, so
+/// only the spell's column 38 and the modal spell `0x6d71e0` decide it.
+fn chain_action(
+    In(spell_id): In<u32>,
+    spells: Option<Res<Spells>>,
+    modal: crate::auto_combat::ModalNextSpell,
+) -> Option<ChainAction> {
+    next_of(spells.as_deref(), modal.get(), spell_id)
 }
 
 /// The finish's chain test (`0x80551e`-`0x805536`): our record still held names a spell whose
@@ -935,7 +950,7 @@ fn send_chained(
         } else {
             targeting.context()
         };
-        ladder.send(next, &ctx, CastCommit::Spell);
+        ladder.send_chained(next, &ctx, CastCommit::Spell);
     }
     ladder.press.defer(&mut ui);
 }
