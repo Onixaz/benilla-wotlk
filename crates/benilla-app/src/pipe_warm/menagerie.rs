@@ -1140,7 +1140,8 @@ mod tests {
     #[test]
     fn every_material_lane_has_a_warm_contributor() {
         // Lanes that never need the menagerie:
-        // - TerrainMaterial / WdlMaterial: always drawn under the entry cover, no variant axis.
+        // - TerrainMaterial / WdlMaterial: always drawn under the entry cover. Terrain has one
+        //   variant, the far-wall twin, and a cell in sight draws its base first, then its twin.
         // - AddUiMaterial: glue screens only, and every pre-world frame counts as covered.
         let families: [(&str, &[&str]); 3] = [
             ("MaterialPlugin::<", &["TerrainMaterial", "WdlMaterial"]),
