@@ -501,8 +501,6 @@ impl CastLadder<'_, '_> {
             );
             return;
         }
-        // The send clears the cursor's pending cast once the packet goes out (`0x80b4f6`).
-        self.ground.clear();
         let send = SendCommit {
             stands,
             cancel_auras,
@@ -535,6 +533,7 @@ impl CastLadder<'_, '_> {
             self.pending.as_mut(),
             self.queued_melee.as_mut(),
             &mut self.press,
+            self.ground.as_mut(),
         );
         if let Some(tail) = tail {
             self.finish_send(tail);
@@ -2001,7 +2000,7 @@ fn send_spell_cast(
         press.send_commit(send);
         return;
     }
-    if let Some(tail) = commit_send(send, ecs, commands, pending, queued_melee, press) {
+    if let Some(tail) = commit_send(send, ecs, commands, pending, queued_melee, press, ground) {
         finish_send(
             tail,
             spells,
@@ -2185,6 +2184,7 @@ fn commit_send(
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     press: &mut crate::ui_cast::PressSignals,
+    ground: &mut super::targeting::SpellTargeting,
 ) -> Option<SendTail> {
     for &spell_id in &send.cancel_auras {
         let _ = commands.0.send(ClientCommand::CancelAura { spell_id });
@@ -2200,6 +2200,10 @@ fn commit_send(
         press.sent(spell_id, target);
     }
     let _ = commands.0.send(send.packet.command(spell_id, count));
+    // The cursor's own send clears its pending cast once the packet goes out (`0x80b4f6`), after a deferred stand or form drop's listeners.
+    if matches!(send.packet, SendPacket::Cursor { .. }) {
+        ground.clear();
+    }
     pending.file(send.record);
     if send.on_next_swing {
         queued_melee.arm(spell_id, count);
@@ -2225,6 +2229,7 @@ pub(crate) fn run_send_commit(
         ladder.pending.as_mut(),
         ladder.queued_melee.as_mut(),
         &mut ladder.press,
+        ladder.ground.as_mut(),
     );
     if let Some(tail) = tail {
         ladder.finish_send(tail);

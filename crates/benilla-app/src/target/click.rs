@@ -415,6 +415,18 @@ enum MeleeApproach {
     Walk { at: Vec3, stop: f32 },
 }
 
+/// The skin cast at `guid` (`0x6d6feb` -> `0x80da40`): the shared cast attempt, its line, end, finish and tail in the click's step.
+fn skin_cast_step(
+    In((spell_id, guid)): In<(u32, u64)>,
+    targeting: crate::spell::cast_target::CastTargeting,
+    mut ladder: crate::spell::CastLadder,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let aim = crate::spell::cast_target::Aim::Unit(Some(guid));
+    ladder.send_spell(spell_id, &targeting.context_at(aim), aim.passed());
+    ladder.press.defer(&mut ui);
+}
+
 /// The dispatchers, which take the object: a right-click reaches them through
 /// [`act_on_right_click`] and a crate's [`Interact`] through [`act_on_interact`], both with Click
 /// to Move's walk, an approach's arrival through [`act_on_arrival`] without it.
@@ -1146,75 +1158,11 @@ impl Dispatch<'_, '_> {
             }
             return;
         }
-        // The cast's mounted check (reason `0x39`) past the auto-dismount check (`0x71b0c0`), the
-        // dismount leading the cast; the record comes off [`GoLockInputs`]' catalog, this system's
-        // only `Spells`.
-        let mounted = self.mounted();
-        let def = self
-            .go_inputs
-            .spells
-            .as_ref()
-            .and_then(|s| s.catalog.get(spell_id));
-        let needs_foot = crate::spell::validator::cast_mounted_refusal(mounted, def);
-        let own = self.self_store();
-        if needs_foot && own.is_some_and(|s| self.mounted_gate().refuses(s)) {
-            debug!("right-click skin: refused locally — mounted (0x39)");
-            let caster = self.me().map(|(_, g, _)| g);
-            let controlled = own.and_then(|s| s.0.unit_pet_guid());
-            let count = self.seam.pending.as_mut().map_or(0, |p| p.take_count());
-            let gate = crate::spell::finishes_for(caster, controlled, caster);
-            if let (Some(caster), Some(pending)) = (caster, self.seam.pending.as_mut()) {
-                pending.file(crate::spell::PendingRecord {
-                    target: guid,
-                    ..crate::spell::PendingRecord::player(spell_id, count, caster)
-                });
-            }
-            let fail = crate::ui_action::CastFail::local(spell_id, 0x39);
-            if let Some(caster) = caster {
-                // `0x80af31`: the line, the record's end (`0x7fecc0`) and its finish (`0x8054f0`).
-                self.feedback
-                    .ui
-                    .cast_edge(crate::ui_cast::CastBarEdge::Refused {
-                        fail,
-                        tail: Some(crate::ui_cast::RefusalTail {
-                            caster,
-                            count,
-                            unit: None,
-                            gate,
-                            target: guid,
-                        }),
-                    });
-                self.feedback
-                    .ui
-                    .cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
-                        crate::spell::RefusalFinish {
-                            spell_id,
-                            cast_count: count,
-                            caster,
-                            unit: None,
-                            gate,
-                            target: guid,
-                        },
-                    ));
-            } else {
-                crate::ui_action::CastRefusals::refuse(&mut *self.feedback.ui, fail);
-            }
-            self.feedback.fire_raised();
-        } else {
-            if own
-                .filter(|_| needs_foot)
-                .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
-            {
-                crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
-            }
-            debug!("right-click skin: {guid:#x} (spell {spell_id})");
-            crate::spell::stop_for_cast(&mut self.seam.ecs, None, spell_id);
-            let _ = self.seam.net.0.send(ClientCommand::CastSpell {
-                count: self.seam.pending.as_mut().map_or(0, |p| p.take_count()),
-                spell_id,
-                target: Some(guid),
-            });
-        }
+        debug!("right-click skin: {guid:#x} (spell {spell_id})");
+        // The skin is an ordinary cast attempt at the body (`0x6d6feb` -> `0x80da40` -> `0x80cce0`), through the shared ladder.
+        self.feedback.queue.queue(move |w: &mut World| {
+            crate::script_calls::press_step(w, skin_cast_step, (spell_id, guid));
+        });
     }
 
     /// `0x6ddbb0`: the NPC-service ladder. Out of the unit's interact reach it walks there when
@@ -5098,6 +5046,12 @@ mod tests {
         world.init_resource::<crate::ui_script::UiClock>();
         world.init_resource::<crate::ui_cast::UnitCasts>();
         world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::spell::Cooldowns>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::spell::HeldForPick>();
+        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
         world.init_resource::<crate::ui_action::RefusalsSeen>();
         world
             .resource_mut::<crate::net::GuidIndex>()
@@ -5186,6 +5140,221 @@ mod tests {
              ACTIONBAR_UPDATE_STATE",
             "the line, the cast's end for the player with its count, then the selection update"
         );
+        assert!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .is_empty(),
+            "the finish releases the refused record"
+        );
+    }
+
+    /// A skin-cast world: the right-click world with the cast resources, the dead skinnable unit
+    /// selected by the press and `SKIN` learned; `own_flags` go on our `UNIT_FIELD_FLAGS`.
+    fn skin_click_world(
+        own_flags: u32,
+        skin: u32,
+    ) -> (
+        World,
+        crossbeam_channel::Receiver<ClientCommand>,
+        Entity,
+        Entity,
+    ) {
+        use crate::net::NetEntity;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_ui::script::UiScript;
+        use std::collections::HashMap;
+        const DEAD: u64 = 0xF130_0000_0000_00AA;
+        let (mut world, _boar) = right_click_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert((
+            Transform::default(),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, own_flags),
+            ]),
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::spell::Cooldowns>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::spell::HeldForPick>();
+        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
+        world.init_resource::<crate::spell::cast_target::AutoDismount>();
+        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        world
+            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .skinning[0] = Some(skin);
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+            skin,
+            SpellDisplay {
+                name: "Skinning".into(),
+                targets: 0x2,
+                attributes_ex2: 1,
+                start_recovery_category: 133,
+                start_recovery_ms: 1500,
+                ..Default::default()
+            },
+        )]));
+        world.insert_resource(spells);
+        let dead = world
+            .spawn((
+                Guid(DEAD),
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x09),
+                    (F_HEALTH, 0),
+                    (F_MAXHEALTH, 100),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        cursor_mode::UNIT_FLAG_SKINNABLE,
+                    ),
+                ]),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(DEAD, dead);
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                target: Some(dead),
+                guid: Some(DEAD),
+                distance: 2.0,
+                ..Hovered::default()
+            },
+            cursor: WorldCursor {
+                kind: cursor_mode::CursorKind::Skin,
+                unable: false,
+            },
+            ..PressPick::default()
+        };
+        let vm = UiScript::new().unwrap();
+        world.insert_non_send_resource(vm);
+        (world, rx, me, dead)
+    }
+
+    /// The sent skin is an ordinary cast attempt at the body: its packet, `UNIT_SPELLCAST_SENT`,
+    /// record, start visuals and selection update all run through the shared cast path.
+    #[test]
+    fn a_sent_skin_click_casts_through_the_shared_path() {
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        let (mut world, rx, me, _dead) = skin_click_world(0x8, SKIN);
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"SEEN = {}
+                   local l = CreateFrame('Frame')
+                   l:RegisterEvent('UNIT_SPELLCAST_SENT')
+                   l:RegisterEvent('ACTIONBAR_UPDATE_STATE')
+                   l:SetScript('OnEvent', function(_, e, unit, name)
+                       table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name))
+                   end)"#,
+            )
+            .unwrap();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell {
+                    spell_id: SKIN,
+                    target: Some(guid),
+                    ..
+                } if *guid == 0xF130_0000_0000_00AA
+            )),
+            "the skin packet goes out at the body: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert!(
+            seen.starts_with("UNIT_SPELLCAST_SENT:player:Skinning,ACTIONBAR_UPDATE_STATE"),
+            "the sent event, then the selection update: {seen}"
+        );
+        let records: Vec<_> = world
+            .resource::<crate::spell::PendingCast>()
+            .records()
+            .iter()
+            .map(|r| (r.spell_id, r.target))
+            .collect();
+        assert_eq!(
+            records,
+            vec![(SKIN, 0xF130_0000_0000_00AA)],
+            "the sent skin files its record at the body"
+        );
+        assert!(
+            world.get::<crate::creature_anim::Casting>(me).is_some(),
+            "the start visuals take the hidden cast state"
+        );
+    }
+
+    /// A fleeing player's skin click is refused by the cast attempt's own rung (`0x80d154`) with
+    /// the line and the cast's end, and sends no packet.
+    #[test]
+    fn a_fleeing_skin_click_refuses_through_the_shared_path() {
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        let (mut world, rx, _me, _dead) = skin_click_world(0x0080_0000, SKIN);
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"SEEN = {}
+                   local l = CreateFrame('Frame')
+                   l:RegisterEvent('UNIT_SPELLCAST_FAILED')
+                   l:SetScript('OnEvent', function(_, e, unit, name, _, n)
+                       table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(n))
+                   end)"#,
+            )
+            .unwrap();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "no packet while fleeing: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert_eq!(seen, "UNIT_SPELLCAST_FAILED:player:Skinning:1");
         assert!(
             world
                 .resource::<crate::spell::PendingCast>()

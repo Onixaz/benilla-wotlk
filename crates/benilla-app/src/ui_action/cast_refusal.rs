@@ -794,9 +794,7 @@ pub(crate) fn show_refusal_edge(
         let active = world.get_resource::<SelfGuid>().and_then(|g| g.0);
         world
             .get_resource::<crate::spell::SpellTargeting>()
-            .is_some_and(|g| {
-                g.is_cursor_record(t.caster, fail.spell_id, t.count, spells, active)
-            })
+            .is_some_and(|g| g.is_cursor_record(t.caster, fail.spell_id, t.count, spells, active))
     });
     cancel_repeat_on_refusal(
         world,

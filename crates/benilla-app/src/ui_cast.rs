@@ -1718,9 +1718,7 @@ fn end_cursor_record(
             let spells = world.get_resource::<Spells>();
             world
                 .get_resource::<crate::spell::SpellTargeting>()
-                .is_some_and(|t| {
-                    t.is_cursor_record(caster, spell_id, cast_count, spells, active)
-                })
+                .is_some_and(|t| t.is_cursor_record(caster, spell_id, cast_count, spells, active))
         };
         if matched {
             if let Some(mut t) = world.get_resource_mut::<crate::spell::SpellTargeting>() {

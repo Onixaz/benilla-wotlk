@@ -5949,6 +5949,97 @@ mod tests {
         assert!(casts(&f).is_empty(), "no packet");
     }
 
+    /// `0x80b4f6` clears the cursor's record after the packet (`0x80b4ee`): a deferred send's
+    /// form-drop listener still reads `SpellIsTargeting()` true, and the `SENT` listener sees it gone.
+    #[test]
+    fn a_deferred_cursor_send_keeps_the_word_until_the_packet() {
+        use benilla_formats::{ShapeshiftForm, SpellDisplay};
+        use std::collections::HashMap;
+        const CURSOR: u32 = 9201;
+        const FORM_AURA: u32 = 9202;
+        let mut f = frame(true);
+        let count = f
+            .app
+            .world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .take_count();
+        {
+            let world = f.app.world_mut();
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+                (
+                    CURSOR,
+                    SpellDisplay {
+                        name: "Heal".into(),
+                        targets: 0x2,
+                        attributes: 0x0001_0000,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    FORM_AURA,
+                    SpellDisplay {
+                        name: "Bear Form".into(),
+                        shapeshift_form: Some(1),
+                        ..Default::default()
+                    },
+                ),
+            ]));
+            spells.forms.insert(1, ShapeshiftForm::default());
+            world.insert_resource(spells);
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(world)
+                .expect("our player");
+            world.entity_mut(me).insert((
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1u32 << 24),
+                ])),
+                crate::unit_auras::UnitAuras::of(
+                    ME,
+                    &[(
+                        0,
+                        FORM_AURA,
+                        benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE,
+                    )],
+                ),
+            ));
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(CURSOR, CastCommit::Spell, 0x2);
+            targeting.count_at_commit(count);
+        }
+        run(
+            &mut f,
+            r#"SEEN = {}
+               local l = CreateFrame('Frame')
+               l:RegisterEvent('UPDATE_SHAPESHIFT_FORM')
+               l:RegisterEvent('UNIT_SPELLCAST_SENT')
+               l:SetScript('OnEvent', function(_, e)
+                   table.insert(SEEN, e .. ':' .. tostring(SpellIsTargeting()))
+               end)
+               SpellTargetUnit('party1')"#,
+        );
+        let seen: String = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert_eq!(seen, "UPDATE_SHAPESHIFT_FORM:1,UNIT_SPELLCAST_SENT:nil");
+        assert_eq!(casts(&f), vec![(CURSOR, Some(NEW))]);
+        let after: Option<i64> = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return SpellIsTargeting()")
+            .unwrap();
+        assert_eq!(after, None, "cleared once the packet goes out");
+    }
+
     /// A cursor cast refused with the ranged out-of-range reason keeps the ranged mode: the record is still the cursor's when `0x808200` runs, so `0x808363` -> `0x80838c` skips `0x72afe0`, and the end clears the cursor.
     #[test]
     fn a_refused_cursor_cast_keeps_the_ranged_mode_and_ends_the_cursor() {

@@ -428,6 +428,13 @@ impl SpellTargeting {
         }
     }
 
+    /// Rewrite the standing record's spell to the rank the send's pick chose (`0x80ad73` bumps record+0x20), so a refusal of the picked rank still ends the cursor (`0x7fee74`).
+    pub(crate) fn rebind_spell(&mut self, spell_id: u32) {
+        if let Some(t) = &mut self.0 {
+            t.spell_id = spell_id;
+        }
+    }
+
     /// The standing cast's record `castCount`.
     pub(crate) fn count(&self) -> u8 {
         self.0.as_ref().map_or(0, |t| t.count)
@@ -659,7 +666,7 @@ fn bind_target_unit(
     let range = checks.range_refusal(spell_id, entity);
     // The send's rank pick (`0x53d9d0`) on the bound unit. The player's assist check stands in for
     // a pet caster's: the bind's relations are the player's.
-    let spell_id = match (range, commit) {
+    let picked = match (range, commit) {
         (None, super::cast_send::CastCommit::Spell) => ladder.rank_for(
             spell_id,
             None,
@@ -674,6 +681,10 @@ fn bind_target_unit(
         ),
         _ => spell_id,
     };
+    if range.is_none() && picked != spell_id {
+        ladder.ground.rebind_spell(picked);
+    }
+    let spell_id = picked;
     merge(
         ladder,
         spell_id,
@@ -1173,6 +1184,90 @@ mod tests {
             Some(RENEW_2)
         );
         assert!(errors(&mut world).is_empty());
+    }
+
+    /// The send's rank pick rewrites the cursor's own record (`0x80ad73` on record+0x20), so a
+    /// refusal of the picked rank still matches the record (`0x7fee74`) and ends the cursor.
+    #[test]
+    fn a_refused_cursor_bind_at_the_picked_rank_ends_the_cursor() {
+        use benilla_formats::{FactionCatalog, FactionTemplate, SpellDisplay};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH,
+            FIELD_UNIT_LEVEL, FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        const RENEW_2: u32 = 6074;
+        const RENEW_3: u32 = 6075;
+        let (mut world, rx, ally) = unit_world(10.0);
+        let renew = |id, spell_level| SpellDisplay {
+            id,
+            name: "Renew".into(),
+            spell_level,
+            range_index: 5,
+            implicit_target_a1: 21,
+            effect_apply_aura: [8, 0, 0],
+            ..Default::default()
+        };
+        let mut spells = std::mem::replace(
+            &mut *world.resource_mut::<crate::ui_action::Spells>(),
+            crate::ui_action::Spells::empty_for_tests(),
+        );
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+            (RENEW_2, renew(RENEW_2, 14)),
+            (RENEW_3, renew(RENEW_3, 20)),
+        ]));
+        world.insert_resource(spells);
+        world.insert_resource(crate::ui_action::PlayerActions {
+            spells: [RENEW_2, RENEW_3].into(),
+            ..Default::default()
+        });
+        world.insert_resource(crate::spell::cast_target::AutoDismount {
+            ground: false,
+            flying: false,
+        });
+        world.insert_resource(crate::target::Factions::from_catalog(
+            FactionCatalog::from_rows(
+                HashMap::from([(
+                    1,
+                    FactionTemplate {
+                        faction: 1,
+                        group_mask: 3,
+                        friend_group_mask: 2,
+                        enemy_group_mask: 12,
+                        enemies: [0; 4],
+                        friends: [0; 4],
+                    },
+                )]),
+                HashMap::new(),
+            ),
+        ));
+        let player = |level: u32, mount: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (FIELD_UNIT_FACTIONTEMPLATE, 1),
+                (FIELD_UNIT_FLAGS, 0x8),
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_LEVEL, level),
+                (FIELD_UNIT_MOUNTDISPLAYID, mount),
+            ]))
+        };
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .expect("the player");
+        world.entity_mut(me).insert(player(20, 14_337));
+        world.entity_mut(ally).insert(player(9, 0));
+        arm(&mut world, RENEW_3, 0x0100);
+        spell_target_unit(&mut world, "target");
+        assert!(rx.try_recv().is_err(), "no packet");
+        assert_eq!(
+            errors(&mut world),
+            vec![crate::ui_action::CastFail::local(RENEW_2, 0x39)],
+            "the mounted line at the picked rank"
+        );
+        assert!(
+            !world.resource::<SpellTargeting>().active(),
+            "the end clears the cursor at the picked rank"
+        );
     }
 
     /// `SpellTargetUnit` takes a `target` chain as the resolver does: `"pettarget"` and
