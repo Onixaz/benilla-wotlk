@@ -37,9 +37,9 @@ const FACE_MET: u8 = 0x80;
 /// The most faces one group query tests (`0xd2dbf8` against `0x2000`).
 const MAX_TESTED: usize = 0x2000;
 /// A BSP node's leaf flag.
-pub(crate) const LEAF: u16 = 4;
+pub const LEAF: u16 = 4;
 /// A BSP child slot without a child.
-pub(crate) const NO_CHILD: u16 = 0xffff;
+pub const NO_CHILD: u16 = 0xffff;
 /// The most faces a node may hold for its cached digest (`0x79aed4`).
 const DIGEST_FACES: usize = 300;
 /// The most distinct vertices a digest may hold (`0x79af5d`).
