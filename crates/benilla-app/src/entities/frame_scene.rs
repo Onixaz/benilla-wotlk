@@ -245,12 +245,7 @@ pub(crate) fn hang_frame_kit_models(
                 None,
             );
             if still {
-                commands.entity(root).queue(|mut e: EntityWorldMut| {
-                    if let Some(mut player) = e.get_mut::<AnimationPlayer>() {
-                        player.pause_all();
-                    }
-                    e.remove::<benilla_world::rig_anim::GlobalSeqDrive>();
-                });
+                hold_still(&mut commands, root);
             }
             false
         });
@@ -258,6 +253,18 @@ pub(crate) fn hang_frame_kit_models(
             commands.entity(copy).remove::<FrameKitModels>();
         }
     }
+}
+
+/// Holds an effect model hung on a still's copy at its first frame: the round portrait walks its
+/// scene at the time the copy was made and never advances it (no `0x81c9c0`), so the model's own
+/// sequence and global sequences stay at zero, as the copy's body does ([`arm_frame_units`]).
+pub(crate) fn hold_still(commands: &mut Commands, root: Entity) {
+    commands.entity(root).queue(|mut e: EntityWorldMut| {
+        if let Some(mut player) = e.get_mut::<AnimationPlayer>() {
+            player.pause_all();
+        }
+        e.remove::<benilla_world::rig_anim::GlobalSeqDrive>();
+    });
 }
 
 /// The dressing pass, then the frame's arm, so a frame unit is armed on the frame its model is

@@ -11,7 +11,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
-use benilla_world::model_fade::FadeMaterials;
+use benilla_world::model_fade::{AlphaTwin, FadeMaterials};
 use benilla_world::scene_list::FrameSceneMember;
 
 use super::booth::{BoothEmitter, BoothMatAlpha};
@@ -76,13 +76,15 @@ type FrameBatch = (
     Option<&'static mut FadeMaterials>,
     &'static mut Visibility,
     Option<&'static FrameLoops>,
+    Option<&'static mut AlphaTwin>,
 );
 
 /// Gives each new batch of a frame unit its frame's light and alpha, once:
 ///
 /// - its steady material and its fade twins become the frame light's twins ([`light::BoothRig`]),
-///   the light swapped and nothing else; a twin whose source is not resident yet keeps the batch
-///   hidden and its booth awake, and is retried, so no batch draws under the world's light;
+///   the light swapped and nothing else, an effect batch's own alpha twins ([`AlphaTwin`]) too; a
+///   twin whose source is not resident yet keeps the batch hidden and its booth awake, and is
+///   retried, so no batch draws under the world's light;
 /// - it takes its frame's alpha ([`BoothMatAlpha`], the pane's slot; none for a portrait);
 /// - its emitters and trails take the frame's light buffer and alpha ([`BoothEmitter`]);
 /// - the unit's rig rows reach the booth lights, which the relit batches bind, and its billboard
@@ -140,7 +142,7 @@ pub(super) fn frame_lights(
         };
         pose.view = cams.iter().find(|(_, c)| c.0 == token).map(|(e, _)| e);
     }
-    for (entity, layers, mut material, fade, mut vis, loops) in &mut batches {
+    for (entity, layers, mut material, fade, mut vis, loops, alpha_twin) in &mut batches {
         let Some((token, which)) = frame_booth(layers) else {
             continue;
         };
@@ -156,6 +158,20 @@ pub(super) fn frame_lights(
                     &BoothTwins {
                         blend: Some(fm.blend.clone()),
                         zfill: fm.zfill.clone(),
+                    },
+                    &mut mats.materials,
+                ),
+            )
+        });
+        // An effect batch with an alpha of its own blends through its twin while that is partial
+        // (`0x821f52`-`0x821f68`), in a frame's walk as in the world's (`0x95ff39` -> `0x821a20`).
+        let own = alpha_twin.as_deref().map(|t| {
+            (
+                rig.variant(&t.steady, &mut mats.materials),
+                rig.relight(
+                    &BoothTwins {
+                        blend: Some(t.blend.clone()),
+                        zfill: t.zfill.clone(),
                     },
                     &mut mats.materials,
                 ),
@@ -181,6 +197,13 @@ pub(super) fn frame_lights(
             fm.zfill = relit.zfill.clone();
             // A frame's scene has no interior light: its light is the frame's.
             fm.bake_blend = None;
+            lane = relit;
+        } else if let (Some(mut twin), Some((relit_steady, relit))) = (alpha_twin, own) {
+            twin.steady = relit_steady;
+            if let Some(blend) = relit.blend.clone() {
+                twin.blend = blend;
+            }
+            twin.zfill = relit.zfill.clone();
             lane = relit;
         }
         let animates = loops.is_some_and(|l| {
@@ -435,5 +458,241 @@ mod tests {
             .0
             .id();
         assert_eq!(drawn, world.get::<FadeMaterials>(pane).unwrap().blend.id());
+    }
+
+    /// An effect batch with an alpha of its own (an item glow's or a hung kit's solid batch) keeps
+    /// its own twins ([`AlphaTwin`]), and in a frame they are its frame's too: relit by the
+    /// frame's light, and picked by the frame's alpha, as the frame's walk picks any batch
+    /// (`0x95ff39` -> `0x821a20`): the blend twin while `A < 0.99999` (`0x821f52`-`0x821f68`), and
+    /// at every alpha for a base material blending above AlphaKey (`0x821f32`-`0x821f4c`).
+    #[test]
+    fn a_frames_effect_batch_blends_through_its_own_twin_in_its_frames_light() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = bevy::render::renderer::RenderDevice::from(device);
+        let (world_buf, pane_buf, studio_buf) = (buffer(&device), buffer(&device), buffer(&device));
+        let mut lights = light::BoothLight::default();
+        lights.pane.buffer = Some(pane_buf.clone());
+        lights.studio.buffer = Some(studio_buf.clone());
+        let mut store = Assets::<WowModelMaterial>::default();
+        let steady = store.add(built(&world_buf));
+        let blend = store.add(built(&world_buf));
+        let mut app = App::new();
+        app.register_required_components::<Mesh3d, Visibility>();
+        app.insert_resource(store)
+            .insert_resource(lights)
+            .init_resource::<Booths>()
+            .init_resource::<crate::model_frame::ModelFrameAlphas>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        let batch = |app: &mut App, layer: usize, always_transparent: bool| {
+            app.world_mut()
+                .spawn((
+                    Mesh3d(Handle::default()),
+                    MeshMaterial3d(steady.clone()),
+                    bevy::mesh::MeshTag(0),
+                    AlphaTwin {
+                        steady: steady.clone(),
+                        blend: blend.clone(),
+                        zfill: None,
+                        always_transparent,
+                    },
+                    RenderLayers::layer(layer),
+                    FrameSceneMember,
+                ))
+                .id()
+        };
+        let pane = batch(&mut app, super::super::PAPERDOLL_LAYER, false);
+        let portrait = batch(&mut app, super::super::PORTRAIT_LAYER_BASE, true);
+        app.add_systems(
+            Update,
+            (frame_lights, super::super::booth::push_booth_mat_alpha).chain(),
+        );
+        app.update();
+
+        let lit_by = |app: &App, h: &Handle<WowModelMaterial>| {
+            let mats = app.world().resource::<Assets<WowModelMaterial>>();
+            mats.get(h).unwrap().extension.light_buf.id()
+        };
+        let twins = |app: &App, e: Entity| {
+            let t = app.world().get::<AlphaTwin>(e).unwrap();
+            (t.steady.clone(), t.blend.clone())
+        };
+        let drawn = |app: &App, e: Entity| {
+            app.world()
+                .get::<MeshMaterial3d<WowModelMaterial>>(e)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let (pane_steady, pane_blend) = twins(&app, pane);
+        assert_eq!(
+            (lit_by(&app, &pane_steady), lit_by(&app, &pane_blend)),
+            (pane_buf.id(), pane_buf.id()),
+            "the pane's light on both twins"
+        );
+        assert_eq!(drawn(&app, pane), pane_steady, "whole, its steady material");
+        let (portrait_steady, portrait_blend) = twins(&app, portrait);
+        assert_eq!(
+            (
+                lit_by(&app, &portrait_steady),
+                lit_by(&app, &portrait_blend)
+            ),
+            (studio_buf.id(), studio_buf.id()),
+            "the portrait's light on both twins"
+        );
+        assert_eq!(
+            drawn(&app, portrait),
+            portrait_blend,
+            "blending above AlphaKey: its blend twin at every alpha"
+        );
+
+        let pane_slot = ModelSlot::Booth(super::super::PAPERDOLL_SLOT);
+        let set_alpha = |app: &mut App, a: f32| {
+            app.world_mut()
+                .resource_mut::<crate::model_frame::ModelFrameAlphas>()
+                .0
+                .insert(pane_slot, a);
+            app.update();
+        };
+        set_alpha(&mut app, 0.5);
+        assert_eq!(drawn(&app, pane), pane_blend, "partial: its blend twin");
+        set_alpha(&mut app, 1.0);
+        assert_eq!(
+            drawn(&app, pane),
+            pane_steady,
+            "whole again: its steady material"
+        );
+    }
+
+    /// The pick's edge and its product, and the relit depth twin: the frame's effect batch takes
+    /// its blend twin just under `0.99999` and its steady material at it (`0x821f52`-`0x821f68`,
+    /// `0xa45528`), on the product of its own alpha (colour × weight) and the frame's, which the
+    /// walk multiplies through the parent chain into `+0x19c` (`0x82f27f`-`0x82f28e`), each
+    /// factor whole enough alone; its z-fill twin takes the frame's light with the other two.
+    #[test]
+    fn a_frames_effect_batch_picks_its_twin_at_the_edge_on_its_whole_alpha() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = bevy::render::renderer::RenderDevice::from(device);
+        let (world_buf, pane_buf, studio_buf) = (buffer(&device), buffer(&device), buffer(&device));
+        let mut lights = light::BoothLight::default();
+        lights.pane.buffer = Some(pane_buf.clone());
+        lights.studio.buffer = Some(studio_buf.clone());
+        let mut store = Assets::<WowModelMaterial>::default();
+        let steady = store.add(built(&world_buf));
+        let blend = store.add(built(&world_buf));
+        let zfill = store.add(built(&world_buf));
+        let mut app = App::new();
+        app.register_required_components::<Mesh3d, Visibility>();
+        app.insert_resource(store)
+            .insert_resource(lights)
+            .init_resource::<Booths>()
+            .init_resource::<crate::model_frame::ModelFrameAlphas>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        // Its own alpha: a constant colour track, sampled to just over the edge.
+        let own_alpha = |current: f32| {
+            let anim = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: Some(benilla_formats::ScalarAnim {
+                    period: 0.0,
+                    step: false,
+                    wrap: true,
+                    gseq: false,
+                    keys: vec![(0.0, current)],
+                }),
+                weight: None,
+            }])
+            .map(std::sync::Arc::new)
+            .expect("a colour track");
+            let mut m = benilla_world::doodad_anim::MatAnim::driving_tag(anim, 0.0, None);
+            m.current = current;
+            m
+        };
+        let batch = |app: &mut App, own: Option<f32>| {
+            let mut e = app.world_mut().spawn((
+                Mesh3d(Handle::default()),
+                MeshMaterial3d(steady.clone()),
+                bevy::mesh::MeshTag(0),
+                AlphaTwin {
+                    steady: steady.clone(),
+                    blend: blend.clone(),
+                    zfill: Some(zfill.clone()),
+                    always_transparent: false,
+                },
+                RenderLayers::layer(super::super::PAPERDOLL_LAYER),
+                FrameSceneMember,
+            ));
+            if let Some(a) = own {
+                e.insert(own_alpha(a));
+            }
+            e.id()
+        };
+        let plain = batch(&mut app, None);
+        let own = batch(&mut app, Some(0.999_994));
+        app.add_systems(
+            Update,
+            (frame_lights, super::super::booth::push_booth_mat_alpha).chain(),
+        );
+        app.update();
+
+        let lit_by = |app: &App, h: &Handle<WowModelMaterial>| {
+            let mats = app.world().resource::<Assets<WowModelMaterial>>();
+            mats.get(h).unwrap().extension.light_buf.id()
+        };
+        let twin = |app: &App, e: Entity| app.world().get::<AlphaTwin>(e).unwrap().clone();
+        let drawn = |app: &App, e: Entity| {
+            app.world()
+                .get::<MeshMaterial3d<WowModelMaterial>>(e)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let t = twin(&app, plain);
+        assert_eq!(
+            lit_by(&app, t.zfill.as_ref().expect("a depth twin")),
+            pane_buf.id(),
+            "the depth twin takes the frame's light too"
+        );
+        assert_eq!(drawn(&app, plain), t.steady);
+        assert_eq!(
+            drawn(&app, own),
+            twin(&app, own).steady,
+            "its own alpha alone is whole"
+        );
+
+        let pane_slot = ModelSlot::Booth(super::super::PAPERDOLL_SLOT);
+        let set_alpha = |app: &mut App, a: f32| {
+            app.world_mut()
+                .resource_mut::<crate::model_frame::ModelFrameAlphas>()
+                .0
+                .insert(pane_slot, a);
+            app.update();
+        };
+        set_alpha(&mut app, 0.999_98);
+        assert_eq!(
+            drawn(&app, plain),
+            t.blend,
+            "just under the edge: its blend twin"
+        );
+        set_alpha(&mut app, 0.999_99);
+        assert_eq!(
+            drawn(&app, plain),
+            t.steady,
+            "at the edge: its steady material"
+        );
+        set_alpha(&mut app, 0.999_994);
+        assert_eq!(
+            drawn(&app, plain),
+            t.steady,
+            "the frame's alpha alone is whole"
+        );
+        assert_eq!(
+            drawn(&app, own),
+            twin(&app, own).blend,
+            "its own alpha times the frame's is under the edge: its blend twin"
+        );
     }
 }

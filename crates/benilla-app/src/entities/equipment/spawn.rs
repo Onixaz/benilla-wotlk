@@ -382,8 +382,10 @@ fn spawn_slot(
     }
     commands.entity(joint).add_child(root);
     // The glow hangs off the item's own attachment points, so it lives and dies with this root.
-    // A frame's copy hangs none yet: the glow's lane spawns into the world's scene alone.
-    if hs.visual != NO_GLOW && world {
+    // A frame's copy wears it too: the copy duplicates each attached model with its own children
+    // (`0x81f970` copies the item at `0x834860`-`0x8348b8` and calls `0x834810` again on it at
+    // `0x81f9a4`), so the glow hung on the item comes with it into the frame's scene.
+    if hs.visual != NO_GLOW {
         commands
             .entity(root)
             .insert(super::super::item_glow::ItemGlow {
@@ -1375,13 +1377,9 @@ mod tests {
         assert_eq!((riders, mirrors, effects), (1, 1, 1));
     }
 
-    /// A round portrait's copy is a still: its scene is walked at the time it was made, so each
-    /// model's particle step is by zero (`0x828ccc`-`0x828cfe`, the model's time taken from the
-    /// scene at `0x834828`) and no particle is born and no trail laid. The still's item spawns
-    /// its batches and card but no cloud or trail; a pane's copy wearing the same item spawns
-    /// both.
-    #[test]
-    fn a_stills_item_spawns_no_cloud_or_trail() {
+    /// A pane's copy and a still's copy, each wearing display 7 at the left shoulder with glow
+    /// `visual`, after the attach; display 7 is a batch, a card, a cloud and a trail.
+    fn framed_wearers(visual: i32) -> (App, Entity, Entity) {
         use crate::entities::frame_scene::{FrameBody, FrameClock};
         use bevy::camera::visibility::RenderLayers;
         const KIND: ItemModelKind = ItemModelKind::ShoulderLeft;
@@ -1407,7 +1405,7 @@ mod tests {
                 display: 7,
                 kind: KIND,
                 attach: attach_id::SHOULDER_LEFT,
-                visual: NO_GLOW,
+                visual,
             });
             let bones = BoneAttach {
                 points: HashMap::from([(attach_id::SHOULDER_LEFT, (3u16, Vec3::ZERO))]),
@@ -1439,7 +1437,17 @@ mod tests {
         let still = wear(&mut app, FrameClock::Still);
         app.add_systems(Update, attach_held_items);
         app.update();
+        (app, pane, still)
+    }
 
+    /// A round portrait's copy is a still: its scene is walked at the time it was made, so each
+    /// model's particle step is by zero (`0x828ccc`-`0x828cfe`, the model's time taken from the
+    /// scene at `0x834828`) and no particle is born and no trail laid. The still's item spawns
+    /// its batches and card but no cloud or trail; a pane's copy wearing the same item spawns
+    /// both.
+    #[test]
+    fn a_stills_item_spawns_no_cloud_or_trail() {
+        let (mut app, pane, still) = framed_wearers(NO_GLOW);
         let world = app.world_mut();
         let attached = world
             .query::<&HeldAttached>()
@@ -1465,6 +1473,30 @@ mod tests {
             .collect();
         assert_eq!(trails, [Some(pane.to_bits())], "the pane's trail alone");
         assert_ne!(pane, still);
+    }
+
+    /// A model frame's copy carries its items' glows: 12340's copy duplicates each attached model
+    /// and, through `0x834810` again at `0x81f9a4`, the models hung on it, the glow among them. So
+    /// a pane's and a still's item roots each take the glow to hang, in the frame's scene.
+    #[test]
+    fn a_frames_copy_carries_its_items_glow() {
+        let (mut app, pane, still) = framed_wearers(25);
+        let world = app.world_mut();
+        let mut wearers: Vec<_> = world
+            .query_filtered::<(
+                &benilla_world::model_fade::ParentModel,
+                &crate::entities::item_glow::ItemGlow,
+            ), With<benilla_world::scene_list::FrameSceneMember>>()
+            .iter(world)
+            .map(|(p, g)| (p.0, g.visual, g.attach))
+            .collect();
+        wearers.sort_unstable();
+        let mut want = vec![
+            (pane, 25, attach_id::SHOULDER_LEFT),
+            (still, 25, attach_id::SHOULDER_LEFT),
+        ];
+        want.sort_unstable();
+        assert_eq!(wearers, want, "each copy's item root takes the glow");
     }
 
     fn attach_a_welded_shoulder() -> Attached {

@@ -17,7 +17,7 @@ use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
 
 use super::equipment::{ItemDisplays, ItemModelKind};
-use super::spell_fx::{attach_effect_visuals, EffectHost, FxMaterials, FxTintAnims};
+use super::spell_fx::{EffectHost, FxMaterials, FxTintAnims};
 use super::{DisplayModel, ModelHandle};
 
 /// The joined `ItemVisuals`/`ItemVisualEffects` catalog and a path-keyed [`DisplayModel`] per glow
@@ -114,7 +114,11 @@ pub(in crate::entities) struct ItemGlow {
 pub(crate) struct ItemGlowAttached;
 
 /// Spawn each pending item's glow instances, one per authored slot at that slot's attachment point
-/// on the item model; all or nothing, so the set waits while any of its models loads.
+/// on the item model; all or nothing, so the set waits while any of its models loads. An item a
+/// model frame's copy wears glows in the frame's scene: the copy duplicates the item with the glow
+/// hung on it (`0x81f970` → `0x834810` at `0x81f9a4`), so the glow takes the frame's layer, and in a
+/// still's scene steps no particle and holds its first frame ([`super::frame_scene::SceneOf`]).
+/// The copy draws it itself, so it publishes no booth mirror.
 #[allow(clippy::type_complexity)] // one query: the pending items and their two optional inputs
 pub(super) fn attach_item_glows(
     mut commands: Commands,
@@ -127,6 +131,11 @@ pub(super) fn attach_item_glows(
         ),
         Without<ItemGlowAttached>,
     >,
+    // A model frame's copy as the wearer, and its frame's clock.
+    frames: Query<(
+        &super::frame_scene::FrameBody,
+        Option<&super::frame_scene::FrameClock>,
+    )>,
     glows: Option<Res<ItemGlows>>,
     items: Option<Res<ItemDisplays>>,
     time: Res<Time>,
@@ -144,6 +153,10 @@ pub(super) fn attach_item_glows(
     };
     let now = time.elapsed_secs();
     for (root, glow, wearer, mut pose) in &mut pending {
+        let frame = wearer.and_then(|w| frames.get(w.0).ok());
+        let scene = super::frame_scene::SceneOf::of(frame.map(|f| f.0), frame.and_then(|f| f.1));
+        let world = scene.is_world();
+        let still = frame.is_some_and(|f| f.1 == Some(&super::frame_scene::FrameClock::Still));
         let Some(paths) = glows.effects(glow.visual) else {
             commands.entity(root).insert(ItemGlowAttached); // nothing to hang
             continue;
@@ -201,7 +214,7 @@ pub(super) fn attach_item_glows(
             let seat = glow.offset + at;
             // The world arms the glow model's own rig (`arm_effect_rig`), so a booth poses it too.
             let booth_rig = super::equipment::booth_rider_rig(dm);
-            for p in dm.parts.iter().flatten() {
+            for p in dm.parts.iter().flatten().filter(|_| world) {
                 match &p.billboard {
                     Some(info) => {
                         commands.entity(instance).with_child((
@@ -253,7 +266,7 @@ pub(super) fn attach_item_glows(
                     }
                 }
             }
-            if !dm.emitters.is_empty() {
+            if world && !dm.emitters.is_empty() {
                 commands
                     .entity(instance)
                     .insert(crate::portrait::PortraitEffects {
@@ -263,7 +276,8 @@ pub(super) fn attach_item_glows(
                         emitters: dm.emitters.clone(),
                     });
             }
-            attach_effect_visuals(
+            super::spell_fx::attach_effect_visuals_in(
+                scene,
                 &mut commands,
                 instance,
                 dm,
@@ -275,6 +289,8 @@ pub(super) fn attach_item_glows(
                     parent: Some(root),
                     top: wearer.map(|w| w.0),
                     slot: Some(slot as u16),
+                    // A frame's scene casts no shadow.
+                    shadowless: !world,
                     ..Default::default()
                 },
                 // Not armed by the kit player: no kit stage, the plain single-clip arm.
@@ -289,6 +305,9 @@ pub(super) fn attach_item_glows(
                 &mut palettes,
                 None, // the glow models author one looping sequence
             );
+            if still {
+                super::frame_scene::hold_still(&mut commands, instance);
+            }
             spawned += 1;
         }
         commands.entity(root).insert(ItemGlowAttached);
@@ -359,6 +378,16 @@ mod tests {
     /// An item, posed or at rest, whose attachment 3 sits 0.1 yd off a bone 0.5 yd up, wearing the
     /// glow `glow_model` there, after the attach. Returns its wearer and its root.
     fn glowing_item(posed: bool, glow_model: DisplayModel) -> (App, Entity, Entity) {
+        glowing_item_on(posed, glow_model, None)
+    }
+
+    /// [`glowing_item`] worn by a model frame's copy on layer 9 running on `clock`, or by a world
+    /// unit for `None`.
+    fn glowing_item_on(
+        posed: bool,
+        glow_model: DisplayModel,
+        clock: Option<super::super::frame_scene::FrameClock>,
+    ) -> (App, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<WowModelMaterial>()
@@ -398,6 +427,20 @@ mod tests {
         );
         app.insert_resource(items);
         let wearer = app.world_mut().spawn_empty().id();
+        if let Some(clock) = clock {
+            app.world_mut().entity_mut(wearer).insert((
+                super::super::frame_scene::FrameBody {
+                    net: crate::net::NetEntity {
+                        kind: benilla_protocol::EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    layer: bevy::camera::visibility::RenderLayers::layer(9),
+                    source: None,
+                },
+                clock,
+            ));
+        }
         let root = app.world_mut().spawn((
             Transform::default(),
             Visibility::default(),
@@ -500,6 +543,81 @@ mod tests {
                     poses.iter().all(Option::is_none),
                     "a resting glow rides at its bind pose"
                 );
+            }
+        }
+    }
+
+    /// A model frame's copy wears its item's glow in the frame's scene: 12340's copy duplicates
+    /// each attached model with its own children (`0x81f970` → `0x834810` at `0x81f9a4`, the child
+    /// walk `0x834860`-`0x8348b8`), so the glow hung on the item comes with the item. Its batch takes
+    /// the frame's layer and scene mark and casts no shadow; the copy draws it, so no booth mirror is
+    /// published. A pane's glow emits and trails; a still's steps its particles by zero
+    /// (`0x828ccc`-`0x828cfe`) and spawns neither, and holds its first frame. A world unit's glow
+    /// keeps the world's scene and its booth mirrors.
+    #[test]
+    fn a_frames_copy_wears_its_items_glow_in_its_frames_scene() {
+        use super::super::frame_scene::FrameClock;
+        use benilla_world::scene_list::FrameSceneMember;
+        use bevy::camera::visibility::RenderLayers;
+        let emitting = || {
+            let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+            DisplayModel {
+                emitters: vec![emitter],
+                ribbons: vec![ribbon],
+                ..one_batch()
+            }
+        };
+        for clock in [None, Some(FrameClock::Live), Some(FrameClock::Still)] {
+            let (mut app, ..) = glowing_item_on(false, emitting(), clock);
+            let world = app.world_mut();
+            let batches: Vec<_> = world
+                .query_filtered::<(
+                    Option<&RenderLayers>,
+                    Has<FrameSceneMember>,
+                    Has<bevy::light::NotShadowCaster>,
+                ), With<benilla_world::model_render::ModelPart>>()
+                .iter(world)
+                .map(|(l, m, s)| (l.cloned(), m, s))
+                .collect();
+            let mirrors = world
+                .query_filtered::<(), Or<(
+                    With<crate::portrait::PortraitRider>,
+                    With<crate::portrait::PortraitEffects>,
+                )>>()
+                .iter(world)
+                .count();
+            let clouds: Vec<_> = world
+                .query_filtered::<Option<&RenderLayers>, With<benilla_world::particles::ParticleEmitter>>()
+                .iter(world)
+                .map(|l| l.cloned())
+                .collect();
+            let trails: Vec<_> = world
+                .query_filtered::<Option<&RenderLayers>, With<benilla_world::ribbons::RibbonTrail>>(
+                )
+                .iter(world)
+                .map(|l| l.cloned())
+                .collect();
+            let frame = Some(RenderLayers::layer(9));
+            match clock {
+                None => {
+                    assert_eq!(batches, [(None, false, false)], "the world's glow");
+                    assert_eq!(mirrors, 2, "its rider and effects mirrors");
+                    assert_eq!((clouds, trails), (vec![None], vec![None]));
+                }
+                Some(FrameClock::Live) => {
+                    assert_eq!(batches, [(frame.clone(), true, true)], "the pane's glow");
+                    assert_eq!(mirrors, 0, "the copy draws its own glow");
+                    assert_eq!((clouds, trails), (vec![frame.clone()], vec![frame]));
+                }
+                Some(FrameClock::Still) => {
+                    assert_eq!(batches, [(frame, true, true)], "the still's glow");
+                    assert_eq!(mirrors, 0, "the copy draws its own glow");
+                    assert_eq!(
+                        (clouds.len(), trails.len()),
+                        (0, 0),
+                        "no particle, no trail"
+                    );
+                }
             }
         }
     }

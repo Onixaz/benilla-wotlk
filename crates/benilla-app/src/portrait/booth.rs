@@ -1417,7 +1417,9 @@ pub(super) fn face_booth_billboards(
 /// `+0x178`, folded into the model's `+0x19c` at `0x82f1ad`/`0x82f288` and `+0x198` at
 /// `0x82f26e`). `A < 0.0001` hides it, since the reference culls before reading the blend mode; while
 /// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
-/// 1 its steady material.
+/// 1 its steady material. A frame's effect batch with an alpha of its own picks from its
+/// [`benilla_world::model_fade::AlphaTwin`] the same way, as the world's walk picks it, and a base
+/// material blending above AlphaKey takes the blend twin at every alpha (`0x821f32`-`0x821f4c`).
 /// The alpha field is written alone, keeping the rig slot. Writes on change only.
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -1431,11 +1433,12 @@ pub(super) fn push_booth_mat_alpha(
             &mut Visibility,
             Option<&FadeMaterials>,
             Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
+            Option<&benilla_world::model_fade::AlphaTwin>,
         ),
         With<BoothMatAlpha>,
     >,
 ) {
-    for (marker, anim, mut tag, mut vis, fm, mat) in &mut parts {
+    for (marker, anim, mut tag, mut vis, fm, mat, own) in &mut parts {
         let (anim_alpha, anim_factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
         let pane_alpha = marker
             .slot
@@ -1457,11 +1460,20 @@ pub(super) fn push_booth_mat_alpha(
         if tag.0 != bits {
             tag.0 = bits;
         }
-        if let (Some(fm), Some(mut mat)) = (fm, mat) {
-            fm.apply(
-                &mut mat,
-                benilla_world::model_render::is_partial_alpha(alpha),
-            );
+        let partial = benilla_world::model_render::is_partial_alpha(alpha);
+        match (fm, own, mat) {
+            (Some(fm), _, Some(mut mat)) => fm.apply(&mut mat, partial),
+            (None, Some(own), Some(mut mat)) => {
+                let want = if own.always_transparent || partial {
+                    &own.blend
+                } else {
+                    &own.steady
+                };
+                if mat.0 != *want {
+                    mat.0 = want.clone();
+                }
+            }
+            _ => {}
         }
     }
 }
