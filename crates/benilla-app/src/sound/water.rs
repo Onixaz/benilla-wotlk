@@ -123,9 +123,10 @@ impl Splasher {
         if std::mem::replace(&mut self.swims, swims) {
             return false;
         }
-        let line = SPLASH_DEPTH_FRAC * h;
+        // The line stays unrounded on the x87 (`0x730ded`-`0x730df3`): `0.4f · h` is exact in `f64`.
+        let line = f64::from(SPLASH_DEPTH_FRAC) * f64::from(h);
         let before = std::mem::replace(&mut self.depth, depth);
-        (line < depth) != (line < before)
+        (line < f64::from(depth)) != (line < f64::from(before))
     }
 }
 
@@ -328,6 +329,31 @@ mod tests {
         ] {
             assert_eq!(unit.decide(depth, 2.0, false), splashes, "to {depth}");
         }
+    }
+
+    /// The line is `0.4 · h` unrounded (`0x730ded`-`0x730e0c`), each compare strict, and a NaN depth is
+    /// never past it. A body 2.031 tall (`0x4001fbe7`) has its line at 0.81239997167, under its `f32`
+    /// (0.81239998341, `0x3f4ff972`): a depth of that `f32` is past the line, one step less is not.
+    #[test]
+    fn the_splash_line_is_unrounded() {
+        let h = f32::from_bits(0x4001fbe7);
+        let at = f32::from_bits(0x3f4ff972);
+        let under = f32::from_bits(0x3f4ff971);
+        let past = |depth| {
+            let mut unit = DRY;
+            unit.decide(depth, h, false)
+        };
+        assert!(past(at), "the line's f32 is past it");
+        assert!(!past(under), "one step less is not");
+        assert!(!past(f32::NAN), "a NaN depth is not past it");
+        let mut unit = DRY;
+        assert!(unit.decide(at, h, false));
+        assert!(unit.decide(under, h, false), "back over it");
+        assert!(unit.decide(1.5, h, false));
+        assert!(
+            unit.decide(f32::NAN, h, false),
+            "nor is a NaN after a deep one"
+        );
     }
 
     /// The decision that starts a swim splashes (a jump into deep water); none that finds the unit
