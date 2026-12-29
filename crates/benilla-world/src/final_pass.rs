@@ -11,9 +11,10 @@ use bevy::camera::{CameraOutputMode, Viewport};
 use bevy::color::LinearRgba;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_resource::{
-    Operations, RenderPassColorAttachment, TextureFormat, TextureView,
+    BindGroup, Operations, RenderPassColorAttachment, TextureFormat, TextureView, TextureViewId,
 };
 use bevy::render::view::ViewTarget;
+use std::sync::{Mutex, PoisonError};
 
 /// One final pass's source and destination for one view: [`Self::format`] at prepare for the
 /// pipeline, [`Self::resolve`] in the node for the pass.
@@ -70,5 +71,74 @@ impl<'a> FinalPassTarget<'a> {
                 viewport.physical_size.y,
             )
         })
+    }
+}
+
+/// A pass's bind groups by the main texture they read, kept from frame to frame. A view reads one
+/// or two of them in turn; a resize or a new sample count replaces them, and an entry that
+/// [`IDLE_LOOKUPS`] lookups in a row passed over goes, so none holds a texture no longer drawn.
+pub struct SourceBinds<K = TextureViewId, V = BindGroup>(Mutex<Vec<SourceBind<K, V>>>);
+
+/// How many lookups an entry of [`SourceBinds`] outlives its last use by.
+const IDLE_LOOKUPS: u8 = 4;
+
+struct SourceBind<K, V> {
+    source: K,
+    bind: V,
+    idle: u8,
+}
+
+impl<K, V> Default for SourceBinds<K, V> {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl<K: PartialEq, V: Clone> SourceBinds<K, V> {
+    /// The bind group that reads `source`, built by `build` the first time it is asked for.
+    pub fn get_or_insert(&self, source: K, build: impl FnOnce() -> V) -> V {
+        let mut binds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        binds.retain_mut(|b| {
+            b.idle = if b.source == source { 0 } else { b.idle + 1 };
+            b.idle < IDLE_LOOKUPS
+        });
+        if let Some(found) = binds.iter().find(|b| b.source == source) {
+            return found.bind.clone();
+        }
+        let bind = build();
+        binds.push(SourceBind {
+            source,
+            bind: bind.clone(),
+            idle: 0,
+        });
+        bind
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bind group holds its texture, so one of a size the window no longer has must go.
+    #[test]
+    fn a_bind_group_is_kept_while_its_texture_is_read_and_dropped_after() {
+        let binds = SourceBinds::<u32, u32>::default();
+        let built = std::cell::Cell::new(0);
+        let get = |source: u32| {
+            binds.get_or_insert(source, || {
+                built.set(built.get() + 1);
+                source * 10
+            })
+        };
+        for _ in 0..50 {
+            assert_eq!((get(1), get(2)), (10, 20), "a view that reads two in turn");
+        }
+        assert_eq!(built.get(), 2);
+
+        for _ in 0..50 {
+            assert_eq!(get(3), 30, "after a resize");
+        }
+        assert_eq!(built.get(), 3);
+        assert_eq!(binds.0.lock().unwrap().len(), 1, "the old size's are gone");
     }
 }
