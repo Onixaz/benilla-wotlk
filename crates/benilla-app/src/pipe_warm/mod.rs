@@ -437,21 +437,14 @@ fn run_warm_pass(
         commands.entity(warm_ortho.0).insert(WarmRig);
         // The effect lane's stand-in texture, held for the life of the pass.
         warm.effect_tex = Some(lanes.images.add(Image::default()));
-        // One real booth of each view key: a bake's (HDR) and a model frame's (not).
-        let booths: Vec<(Entity, bevy::camera::visibility::RenderLayers, bool)> = [true, false]
-            .into_iter()
-            .filter_map(|hdr| {
-                booth
-                    .iter()
-                    .find(|(_, _, h)| *h == hdr)
-                    .map(|(e, l, h)| (e, l.clone(), h))
-            })
-            .collect();
+        // One real booth: a bake's view key is a model frame's.
+        let booths: Vec<(Entity, bevy::camera::visibility::RenderLayers)> =
+            booth.iter().take(1).map(|(e, l)| (e, l.clone())).collect();
         // Every camera the menagerie hangs rigs on, for the census.
         warm.anchors = vec![cam, warm_booth.0, warm_frame.0, warm_ortho.0];
-        warm.anchors.extend(booths.iter().map(|(e, _, _)| *e));
+        warm.anchors.extend(booths.iter().map(|(e, _)| *e));
         warm.warming_views.clear();
-        let twins = [warm_booth.clone(), warm_frame.clone()];
+        let twins = [warm_booth.clone()];
         let count = spawn_menagerie(
             &mut commands,
             cam,

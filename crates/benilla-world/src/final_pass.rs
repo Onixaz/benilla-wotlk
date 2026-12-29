@@ -36,6 +36,32 @@ impl<'a> FinalPassTarget<'a> {
         }
     }
 
+    /// The format of a `Skip` camera's output through its plain view, which writes the bytes a pass
+    /// returns with no sRGB conversion; `None` where the output has none and the pass must decode.
+    pub fn plain_format(
+        output_mode: &CameraOutputMode,
+        target: &ViewTarget,
+    ) -> Option<TextureFormat> {
+        match output_mode {
+            CameraOutputMode::Skip => target.out_texture_plain_format(),
+            CameraOutputMode::Write { .. } => None,
+        }
+    }
+
+    /// [`Self::resolve`] into the plain view where [`Self::plain_format`] has one.
+    pub fn resolve_plain(camera: &'a ExtractedCamera, target: &'a ViewTarget) -> Self {
+        if Self::plain_format(&camera.output_mode, target).is_some() {
+            if let Some(destination) = target.out_texture_plain_attachment(Some(LinearRgba::NONE)) {
+                return Self {
+                    source: target.main_texture_view(),
+                    destination,
+                    scissor: camera.viewport.as_ref(),
+                };
+            }
+        }
+        Self::resolve(camera, target)
+    }
+
     /// Resolve a view's final pass target. Call once per view per frame: the `Write` arm takes the
     /// view's post-process write, which flips the main texture.
     pub fn resolve(camera: &'a ExtractedCamera, target: &'a ViewTarget) -> Self {

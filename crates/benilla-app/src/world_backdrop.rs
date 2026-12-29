@@ -2,7 +2,7 @@
 //! is the first draw of the UI camera's main pass, straight into the UI's byte target.
 //!
 //! The reference's fixed-function device blends in gamma bytes. The world lane emits gamma bytes,
-//! and the UI lane blends in an `Rgba8UnormSrgb` target, so every UI blend is arithmetic on the
+//! and the UI lane blends in an `Rgba8Unorm` target, so every UI blend is arithmetic on the
 //! gamma value (`alphaMode="ADD"` is `dst + texel·α`, clamped, as EGxBlend 3). Drawing the world
 //! inside that target keeps the UI-over-world blend in bytes too; composited through the sRGB
 //! swapchain it would run in linear and lighten every translucent UI pixel over the world (a docked

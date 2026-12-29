@@ -2,9 +2,10 @@
 //! [`ui_pass.wgsl`](shaders/ui_pass.wgsl) composite the UI in gamma bytes, as the reference's
 //! fixed-function device does into its 8-bit backbuffer: blends are gamma arithmetic clamped at
 //! each write, and `alphaMode="ADD"` is `dst + texel·α` (EGxBlend 3, `glBlendFunc(GL_SRC_ALPHA,
-//! GL_ONE)`). This node decodes the finished image to linear once, straight into the swapchain
-//! (output mode `Skip`, no blit), whose sRGB write re-encodes the client's byte. Without it the UI
-//! presents about 2.2 times too bright. [`UiGammaLane`] gates it off every other `Camera2d` on
+//! GL_ONE)`). This node writes the finished image straight into the swapchain (output mode `Skip`,
+//! no blit) through its plain view, which stores the client's byte as it is. Where the surface has
+//! no such view it decodes to linear and the sRGB write re-encodes the byte; undecoded, the UI would
+//! present about 2.2 times too bright. [`UiGammaLane`] gates it off every other `Camera2d` on
 //! `Core2d`.
 
 use bevy::core_pipeline::core_2d::graph::{Core2d, Node2d};
@@ -141,22 +142,41 @@ struct UiGammaPipeline {
     written_gamma: std::sync::Mutex<Option<u32>>,
 }
 
-impl SpecializedRenderPipeline for UiGammaPipeline {
-    type Key = TextureFormat;
+/// Where the pass writes, and whether that write converts to sRGB, which the shader must undo.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct UiGammaKey {
+    format: TextureFormat,
+    decode: bool,
+}
 
-    fn specialize(&self, format: Self::Key) -> RenderPipelineDescriptor {
+impl UiGammaKey {
+    /// `plain` is the output's format through its plain view, `format` the one it has otherwise.
+    fn new(plain: Option<TextureFormat>, format: TextureFormat) -> Self {
+        Self {
+            format: plain.unwrap_or(format),
+            decode: plain.is_none(),
+        }
+    }
+}
+
+impl SpecializedRenderPipeline for UiGammaPipeline {
+    type Key = UiGammaKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("ui_gamma_decode".into()),
             layout: vec![self.layout.clone()],
             vertex: self.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
-                shader_defs: vec![],
+                shader_defs: if key.decode {
+                    vec!["SRGB_OUT".into()]
+                } else {
+                    vec![]
+                },
                 entry_point: Some("fs_decode".into()),
-                // An 8-bit sRGB target either way (the swapchain, or a `Write` camera's non-`Hdr`
-                // main texture), so the lane clamps at every blend like the reference.
                 targets: vec![Some(ColorTargetState {
-                    format,
+                    format: key.format,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -179,8 +199,11 @@ fn prepare_view_pipelines(
     views: Query<(Entity, &ExtractedCamera, &ViewTarget), With<UiGammaLane>>,
 ) {
     for (entity, camera, target) in &views {
-        let format = FinalPassTarget::format(&camera.output_mode, target);
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, format);
+        let key = UiGammaKey::new(
+            FinalPassTarget::plain_format(&camera.output_mode, target),
+            FinalPassTarget::format(&camera.output_mode, target),
+        );
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
         commands.entity(entity).insert(ViewUiGammaPipeline(id));
     }
 }
@@ -269,7 +292,7 @@ impl ViewNode for UiGammaNode {
             }
         }
         // The swapchain for the `Skip` player-UI camera, the ping-pong target for a `Write` one.
-        let out = FinalPassTarget::resolve(camera, view_target);
+        let out = FinalPassTarget::resolve_plain(camera, view_target);
         let bind = pipelines.binds.get_or_insert(out.source.id(), || {
             render_context.render_device().create_bind_group(
                 "ui_gamma_decode",
@@ -358,5 +381,31 @@ impl Plugin for UiGammaPlugin {
                 Core2d,
                 (Node2d::EndMainPass, UiGammaLabel, Node2d::Upscaling),
             );
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    /// The shader undoes the sRGB write exactly where there is one: a decode into a plain view
+    /// darkens the frame, and none into an sRGB view brightens it.
+    #[test]
+    fn the_pass_decodes_only_for_an_srgb_view() {
+        let srgb = TextureFormat::Bgra8UnormSrgb;
+        let plain = UiGammaKey::new(Some(TextureFormat::Bgra8Unorm), srgb);
+        assert_eq!(
+            (plain.format, plain.decode),
+            (TextureFormat::Bgra8Unorm, false)
+        );
+        let fallback = UiGammaKey::new(None, srgb);
+        assert_eq!((fallback.format, fallback.decode), (srgb, true));
+
+        let wgsl = include_str!("shaders/ui_gamma.wgsl");
+        let (_, fragment) = wgsl.split_once("fn fs_decode").expect("the entry point");
+        let (before, rest) = fragment.split_once("#ifdef SRGB_OUT").expect("the def");
+        let (inside, after) = rest.split_once("#endif").expect("its end");
+        assert!(inside.contains("srgb_to_linear("));
+        assert!(!before.contains("srgb_to_linear(") && !after.contains("srgb_to_linear("));
     }
 }
