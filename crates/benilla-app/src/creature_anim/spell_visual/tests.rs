@@ -6960,7 +6960,6 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
     app.add_plugins((
         bevy::transform::TransformPlugin,
         bevy::asset::AssetPlugin::default(),
-        bevy::scene::ScenePlugin,
         avian3d::prelude::PhysicsPlugins::new(PostUpdate),
     ));
     app.init_asset::<Mesh>()

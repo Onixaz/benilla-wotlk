@@ -299,10 +299,13 @@ fn layer_texel(
 fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let eye_z = in.world_position.w;
     // The far-clip wall: the reference clips the detailed world per pixel at its far plane
-    // (`farclip`, about 777 yd). Discard beyond `fog_params.w` (0 disables) on planar eye-Z.
+    // (`farclip`, about 777 yd). Discard beyond `fog_params.w` (0 disables) on planar eye-Z. Off on
+    // a cell wholly inside the wall (`benilla_world::far_wall`).
+#ifdef WOW_FAR_WALL
     if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {
         discard;
     }
+#endif
 
     // Per-chunk array indices baked per vertex, COLOR the 4 layers and UV1.x the alpha; constant
     // across a chunk, so they interpolate back to the integer. A layer's flags are above its index,

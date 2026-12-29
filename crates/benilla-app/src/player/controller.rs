@@ -1488,7 +1488,6 @@ mod tests {
                 MinimalPlugins,
                 bevy::transform::TransformPlugin,
                 bevy::asset::AssetPlugin::default(),
-                bevy::scene::ScenePlugin,
                 PhysicsPlugins::new(PostUpdate),
             ))
             .init_asset::<Mesh>()

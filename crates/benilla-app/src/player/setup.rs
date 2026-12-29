@@ -95,8 +95,8 @@ pub(super) fn setup_player(
             fov: CAM_FOVY,
             ..default()
         }),
-        // A linear `Rgba16Float` target without tonemapping: the shaders light in clamped gamma
-        // space, so the output matches an 8-bit target.
+        // A linear `Rgba8Unorm` target (`ViewTarget::TEXTURE_FORMAT_HDR`) without tonemapping: the
+        // shaders light in clamped gamma space, matching 12340's 8-bit backbuffer.
         Hdr,
         Tonemapping::None,
         // FFXGlow, `scene + glow·blur²`: the blur here, the combine in the UI camera's ground pass.

@@ -202,20 +202,27 @@ fn emit_tri(
     }
 }
 
+/// The box a patch gathers for a decal that needs `need`: half as large again, and a yard at the
+/// least, so a walking unit's small shadow stays in it for a while too.
+fn gathered(need: &ParryAabb) -> ParryAabb {
+    const MARGIN: f32 = 1.5;
+    const SLACK: f32 = 1.0;
+    let half = need.half_extents();
+    let half = (half * MARGIN).max(half + Vec3::splat(SLACK));
+    ParryAabb::new(need.center() - half, need.center() + half)
+}
+
 /// The receiving triangles around a decal that grows, slides or spins, gathered over a box larger
 /// than it needs, so most frames re-clip without walking the surfaces. It holds no face that points
 /// down: the ground effects it serves pass the reference's projector mode 0 or 2 (`0x77f52c`).
 #[derive(Default)]
-pub(crate) struct GroundPatch {
+pub struct GroundPatch {
     tris: Vec<[Vec3; 3]>,
     /// The gathered box and the stamp of the receivers it was gathered from.
     covers: Option<(ParryAabb, ReceiverStamp)>,
 }
 
 impl GroundPatch {
-    /// The gathered box over the needed one, per axis.
-    const MARGIN: f32 = 1.5;
-
     /// Gather `need` with the margin unless it is held already; whether it walked.
     pub(crate) fn cover(
         &mut self,
@@ -228,8 +235,7 @@ impl GroundPatch {
             .as_ref()
             .is_some_and(|(b, stamp)| b.contains(&need) && *stamp == receivers.stamp_in(b))
         {
-            let half = need.half_extents() * Self::MARGIN;
-            let wide = ParryAabb::new(need.center() - half, need.center() + half);
+            let wide = gathered(&need);
             self.tris.clear();
             decals.for_each_tri(&wide, &mut |tri| {
                 if faces_up_or_out(tri) {
@@ -247,7 +253,7 @@ impl GroundPatch {
     }
 
     /// [`WorldDecal::project`] through the patch, for a frame that takes no face that points down.
-    pub(crate) fn project(
+    pub fn project(
         &mut self,
         out: &mut Vec<EffectVertex>,
         decals: &WorldDecal,
@@ -261,6 +267,47 @@ impl GroundPatch {
         }
         debug_assert!(!frame.down_faces, "the patch holds none");
         self.cover(decals, receivers, frame.gather_aabb());
+        for &tri in &self.tris {
+            emit_tri(out, tri, frame, &alpha, &uv);
+        }
+    }
+}
+
+/// The liquid triangles around a decal that moves, kept as [`GroundPatch`] keeps the ground's, but
+/// whichever way they face. A coast has a surface per map chunk, so a walk of them costs far more
+/// than the clip.
+#[derive(Default)]
+pub struct LiquidPatch {
+    tris: Vec<[Vec3; 3]>,
+    /// The gathered box and the stamp of the surfaces it was gathered from.
+    covers: Option<(ParryAabb, LiquidStamp)>,
+}
+
+impl LiquidPatch {
+    /// [`LiquidDecal::project`] through the patch, `stamp` being this frame's
+    /// [`LiquidDecal::stamp`].
+    pub fn project(
+        &mut self,
+        out: &mut Vec<EffectVertex>,
+        liquids: &LiquidDecal,
+        stamp: LiquidStamp,
+        frame: &DecalFrame,
+        alpha: impl Fn(Vec3) -> f32,
+        uv: impl Fn(f32, f32) -> [f32; 2],
+    ) {
+        if frame.is_empty() {
+            return;
+        }
+        let need = frame.gather_aabb();
+        if !self
+            .covers
+            .is_some_and(|(b, held)| held == stamp && b.contains(&need))
+        {
+            let wide = gathered(&need);
+            self.tris.clear();
+            liquids.for_each_tri(&wide, &mut |tri| self.tris.push(tri));
+            self.covers = Some((wide, stamp));
+        }
         for &tri in &self.tris {
             emit_tri(out, tri, frame, &alpha, &uv);
         }
@@ -550,7 +597,23 @@ impl Receivers<'_> {
 pub struct LiquidDecal<'w, 's> {
     /// A building's pool holds its surface in the building's space, a terrain's in the world's. Both
     /// are roots, so `Transform` is their pose from the frame they spawn on.
-    surfaces: Query<'w, 's, (&'static Collider, &'static Transform), With<LiquidSurface>>,
+    surfaces: Query<'w, 's, (Entity, &'static Collider, &'static Transform), With<LiquidSurface>>,
+}
+
+/// The liquid surfaces a projection was made from, for its cache key. It changes when one streams
+/// in or out, and when a building carries its pool along. A count alone does not tell: the sea has
+/// as many surfaces in every map tile, and one tile may leave as another arrives.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LiquidStamp {
+    surfaces: usize,
+    versions: u64,
+}
+
+impl LiquidStamp {
+    /// How many liquid surfaces are resident.
+    pub fn count(&self) -> usize {
+        self.surfaces
+    }
 }
 
 impl LiquidDecal<'_, '_> {
@@ -567,21 +630,43 @@ impl LiquidDecal<'_, '_> {
             return false;
         }
         let start = out.len();
-        let gather = frame.gather_aabb();
-        for (collider, pose) in &self.surfaces {
-            let mut emit = |tri| emit_tri(out, tri, frame, &alpha, &uv);
-            if *pose == Transform::IDENTITY {
-                for_each_collider_tri(collider, &gather, &mut emit);
-            } else {
-                for_each_posed_tri(collider, pose, &gather, &mut emit);
-            }
-        }
+        self.for_each_tri(&frame.gather_aabb(), &mut |tri| {
+            emit_tri(out, tri, frame, &alpha, &uv);
+        });
         out.len() > start
     }
 
-    /// How many liquid surfaces are resident.
-    pub fn receiver_count(&self) -> usize {
-        self.surfaces.iter().count()
+    /// Every liquid triangle whose bounds meet `gather`.
+    fn for_each_tri(&self, gather: &ParryAabb, f: &mut dyn FnMut([Vec3; 3])) {
+        for (_, collider, pose) in &self.surfaces {
+            if *pose == Transform::IDENTITY {
+                for_each_collider_tri(collider, gather, &mut *f);
+            } else {
+                for_each_posed_tri(collider, pose, gather, &mut *f);
+            }
+        }
+    }
+
+    /// The surfaces as they stand, to stamp this frame's decals by.
+    pub fn stamp(&self) -> LiquidStamp {
+        let mut stamp = LiquidStamp::default();
+        for (entity, _, pose) in &self.surfaces {
+            let version = if *pose == Transform::IDENTITY {
+                FixedHasher.hash_one(entity)
+            } else {
+                let pose = [
+                    pose.translation.extend(0.0),
+                    pose.rotation.into(),
+                    pose.scale.extend(0.0),
+                ]
+                .map(|v| v.to_array().map(f32::to_bits));
+                FixedHasher.hash_one((entity, pose))
+            };
+            stamp.surfaces += 1;
+            // A sum, as the query's order is no part of the answer.
+            stamp.versions = stamp.versions.wrapping_add(version);
+        }
+        stamp
     }
 }
 
@@ -798,7 +883,7 @@ mod tests {
             let mut state: SystemState<LiquidDecal> = SystemState::new(&mut world);
             let mut out = Vec::new();
             let decals = state.get(&world);
-            assert_eq!(decals.receiver_count(), 1);
+            assert_eq!(decals.stamp().count(), 1);
             let hit = decals.project(&mut out, &frame(), |_| 1.0, |x, z| [x, z]);
             assert_eq!(hit, !out.is_empty());
             out
@@ -810,6 +895,78 @@ mod tests {
         let out = pool(turned);
         assert!(!out.is_empty(), "under the decal");
         assert!(out.iter().all(|v| (v.pos[1] - 0.25).abs() < 1e-5));
+    }
+
+    /// A kept liquid patch projects what a fresh walk does as the decal wades through it, and
+    /// gathers again when a surface streams in, is exchanged for another or moves.
+    #[test]
+    fn a_kept_liquid_patch_projects_what_a_fresh_walk_does() {
+        use bevy::ecs::system::SystemState;
+        // Quads of water 4 yd wide in a row along x, each its own surface and at its own height.
+        let water = |i: i32| {
+            let (x, y) = (i as f32 * 4.0, (i % 3) as f32 * 0.1);
+            let corner = |dx: f32, z: f32| Vec3::new(x + dx, y, z);
+            (
+                Collider::trimesh(
+                    vec![
+                        corner(0.0, -9.0),
+                        corner(4.0, -9.0),
+                        corner(4.0, 9.0),
+                        corner(0.0, 9.0),
+                    ],
+                    vec![[0, 2, 1], [0, 3, 2]],
+                ),
+                LiquidSurface,
+                Transform::IDENTITY,
+            )
+        };
+        let mut world = World::new();
+        for i in -5..5 {
+            world.spawn(water(i));
+        }
+        let mut state: SystemState<LiquidDecal> = SystemState::new(&mut world);
+        let mut patch = LiquidPatch::default();
+        let mut gathers = 0;
+        let sorted = |v: &[EffectVertex]| {
+            let mut tris: Vec<Vec<u32>> = v
+                .chunks(3)
+                .map(|t| bytemuck::cast_slice::<_, u32>(t).to_vec())
+                .collect();
+            tris.sort_unstable();
+            tris
+        };
+        let mut step = |world: &World, x: f32| {
+            let liquids = state.get(world);
+            let frame = DecalFrame {
+                center: Vec3::new(x, 0.0, 0.0),
+                ..frame()
+            };
+            let before = patch.covers.map(|(b, _)| b);
+            let (mut kept, mut fresh) = (Vec::new(), Vec::new());
+            let stamp = liquids.stamp();
+            patch.project(&mut kept, &liquids, stamp, &frame, |_| 1.0, |x, z| [x, z]);
+            liquids.project(&mut fresh, &frame, |_| 1.0, |x, z| [x, z]);
+            gathers += usize::from(before != patch.covers.map(|(b, _)| b));
+            assert_eq!(sorted(&kept), sorted(&fresh), "at {x}");
+            fresh.len()
+        };
+        for i in 0..100 {
+            assert!(step(&world, i as f32 * 0.05) > 0);
+        }
+        // Past the last quad: dry until another streams in under the still decal.
+        assert_eq!(step(&world, 22.0), 0);
+        let last = world.spawn(water(5)).id();
+        assert!(step(&world, 22.0) > 0);
+        // One leaves as another arrives elsewhere, so there are as many as before.
+        world.despawn(last);
+        let far = world.spawn(water(40)).id();
+        assert_eq!(step(&world, 22.0), 0);
+        // One carried in under the still decal.
+        world
+            .entity_mut(far)
+            .insert(Transform::from_xyz(-140.0, 0.0, 0.0));
+        assert!(step(&world, 22.0) > 0);
+        assert!(gathers < 12, "{gathers} walks in 104 steps");
     }
 
     /// A storey takes a decal on its floor and its wall, and on its underside only from a caller

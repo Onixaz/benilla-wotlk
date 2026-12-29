@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 
 use crate::lighting::WowLighting;
-use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads};
+use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, StreakShape};
 use crate::view::WorldCamera;
 use crate::wmo_portal::{CameraInteriorClaim, WmoPvsSet};
 
@@ -24,7 +24,7 @@ use census::{census, profile};
 use mist::{push_mist, run_mist, Mist};
 pub(super) use pool::HeightCache;
 use pool::{run_kind, Pool};
-use render::{push_flakes, push_patters, push_streaks, FlakeView};
+use render::{push_flakes, push_patters, streaks, FlakeView};
 pub(crate) use wind::{wow_azimuth_to_bevy, WeatherWind};
 
 // ===== The reference's constants =====
@@ -462,10 +462,13 @@ fn push_precip(
         light: None,
         clip: None,
     };
-    let start = quads.begin();
-    push_streaks(&mut quads.verts, &precip.rain.drops, wind.tilt, cam_pos);
-    quads.commit_tris(
-        start,
+    quads.streak_shape = StreakShape {
+        tilt: wind.tilt,
+        half_width: STREAK_HALF_W,
+        tail: STREAK_TAIL,
+    };
+    quads.commit_streaks(
+        streaks(&precip.rain.drops),
         spec(&assets.streak, EffectBlend::Mod2x, EffectFog::Rain),
     );
     let start = quads.begin();

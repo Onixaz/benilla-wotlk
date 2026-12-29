@@ -3,7 +3,7 @@
 //   out  = lerp(screen, blur, z) + w · blur²
 // `w` is the zone's LightParams glow weight, `z` the drunk or underwater haze mix. Tap offsets
 // count source texels from texel-centre UVs, with no half-texel shift. The math runs on gamma
-// bytes, and every scene read clamps to 1.0 because the float target does not saturate.
+// bytes out of an 8-bit target, as the reference's does.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 

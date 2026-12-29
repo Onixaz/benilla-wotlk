@@ -16,7 +16,7 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
         bevy::tasks::available_parallelism(),
         if serial { Some(1) } else { compute_threads() },
     );
-    let plugins = DefaultPlugins
+    DefaultPlugins
         .set(WindowPlugin {
             primary_window: Some(primary_window),
             ..default()
@@ -68,31 +68,17 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
                 ..default()
             },
         })
-        // Sound is kira behind our own mixer; `bevy_audio` is off by feature (workspace
-        // `Cargo.toml`). Kept though they look idle: gizmos (bowstring, fishing line), sprites (the
-        // FrameXML quad pass), TextPlugin (glue text), PostProcessPlugin (glow bloom) and
-        // ScenePlugin (avian's collider backend reads `SceneSpawner`); the ForwardDecal family is
-        // registered inside `PbrPlugin::build`, so it cannot be disabled on its own.
+        // Unused Bevy plugins (`bevy_audio`, `bevy_gltf`, `bevy_anti_alias`, `bevy_post_process`,
+        // `bevy_scene`, `bevy_text`, `bevy_gilrs`, `bevy_input_focus`, `bevy_picking`) are off at
+        // compile time in the workspace `Cargo.toml`. Kept though they look idle: gizmos
+        // (bowstring, fishing line) and sprites (the FrameXML quad pass); the ForwardDecal family
+        // is registered inside `PbrPlugin::build`, so it cannot be disabled on its own.
         //
-        // M2/WMO/ADT load through our own `mpq://` loaders; there is no glTF.
-        .disable::<bevy::gltf::GltfPlugin>()
-        // No bevy AA: no Fxaa/TAA/SMAA/CAS component anywhere (MSAA is core render, unaffected).
-        .disable::<bevy::anti_alias::AntiAliasPlugin>()
-        // No gamepad input; 3.3.5a's bindings are keyboard/mouse.
-        .disable::<bevy::gilrs::GilrsPlugin>()
         // M2 bones are posed directly by `rig_anim::pose::evaluate_rig_poses`; `WorldFoundation`
         // registers only the clock/transition systems (`advance_transitions`, `advance_animations`,
         // `expire_completed_transitions`) without `animate_targets`, `thread_animation_graphs` or
         // `trigger_untargeted_animation_events`.
-        .disable::<bevy::animation::AnimationPlugin>();
-    // Bevy's own picking serves the dev build's debug panel alone; the game picks through
-    // `crate::interact`.
-    #[cfg(not(feature = "dev"))]
-    let plugins = plugins
-        .disable::<bevy::picking::input::PointerInputPlugin>()
-        .disable::<bevy::picking::PickingPlugin>()
-        .disable::<bevy::picking::InteractionPlugin>();
-    plugins
+        .disable::<bevy::animation::AnimationPlugin>()
 }
 
 /// The IO, async-compute and compute pools' thread counts on `cores`, with an optional compute

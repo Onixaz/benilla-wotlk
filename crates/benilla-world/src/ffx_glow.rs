@@ -27,7 +27,7 @@ use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewDepthTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
-use crate::final_pass::FinalPassTarget;
+use crate::final_pass::{FinalPassTarget, SourceBinds};
 use crate::view::WorldCamera;
 
 mod surround;
@@ -571,10 +571,12 @@ struct FfxGlowTextures {
     /// The combine's 32-byte uniform, `(gain, death, haze, dither)` then the wave phases,
     /// rewritten each frame by a queue write, which lands before the graph's submit.
     gain_buf: Buffer,
-    /// Cached: the Gauss passes bind only the ¼-res pair. The downsample and combine bind the main
-    /// texture, which `post_process_write` flips per call on a `Write` view, so bind per frame.
+    /// The Gauss passes bind only the ¼-res pair. The downsample and combine bind the main
+    /// texture, which `post_process_write` flips per call on a `Write` view.
     gauss_h_bind: BindGroup,
     gauss_v_bind: BindGroup,
+    down_binds: SourceBinds,
+    combine_binds: SourceBinds,
     /// This view's combine pair, keyed on its camera's output (`FinalPassTarget::format`), or
     /// `None` while an [`FfxBackdrop`] claims the view.
     combine: Option<FfxCombinePair>,
@@ -735,6 +737,8 @@ fn prepare_textures(
             gain_buf,
             gauss_h_bind,
             gauss_v_bind,
+            down_binds: SourceBinds::default(),
+            combine_binds: SourceBinds::default(),
             combine,
         });
     }
@@ -742,7 +746,8 @@ fn prepare_textures(
 
 /// `WOW_DITHER=1` arms the combine's deband dither (`ffx.lane.w`). Deviation, opt-in, off by
 /// default: the reference's 8-bit framebuffer is undithered, but a smooth gradient under slow
-/// motion steps visibly at 1/255. Bevy's own dither never runs under `Tonemapping::None`.
+/// motion steps visibly at 1/255. The scene target is 8-bit too, so it smooths only what the
+/// combine adds. Bevy's own dither never runs under `Tonemapping::None`.
 fn dither_armed() -> f32 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     match *ON.get_or_init(|| std::env::var_os("WOW_DITHER").is_some()) {
@@ -885,13 +890,14 @@ impl ViewNode for FfxGlowNode {
         // With both zero the filter passes are skipped, and the stale, finite ¼-res target is
         // multiplied by zero.
         if blur_read(&uniform) {
-            let layout_filter = pipeline_cache.get_bind_group_layout(&pipelines.layout_filter);
-            // Per frame: a `Write` view flips its main texture per call ([`FfxGlowTextures`]).
-            let down_bind = render_device.create_bind_group(
-                "ffx_glow_down_quarter",
-                &layout_filter,
-                &BindGroupEntries::sequential((source, &pipelines.sampler)),
-            );
+            let down_bind = textures.down_binds.get_or_insert(source.id(), || {
+                let layout_filter = pipeline_cache.get_bind_group_layout(&pipelines.layout_filter);
+                render_device.create_bind_group(
+                    "ffx_glow_down_quarter",
+                    &layout_filter,
+                    &BindGroupEntries::sequential((source, &pipelines.sampler)),
+                )
+            });
 
             // source → ¼a (one Box4), ¼a → ¼b (Gauss H), ¼b → ¼a (Gauss V), each in its own
             // diagnostic span; the journal's `gpu_glow` column is their sum.
@@ -948,20 +954,21 @@ impl ViewNode for FfxGlowNode {
             0,
             bytemuck::cast_slice(&uniform),
         );
-        // The combine into the view's output, bound per frame as the downsample is.
-        let layout_combine = pipeline_cache.get_bind_group_layout(&pipelines.layout_combine);
-        let bind = render_device.create_bind_group(
-            "ffx_glow_combine",
-            &layout_combine,
-            &BindGroupEntries::sequential((
-                out.source,
-                &pipelines.sampler,
-                &textures.quarter_a.default_view,
-                textures.gain_buf.as_entire_binding(),
-                &pipelines.wave_view,
-                &pipelines.wave_sampler,
-            )),
-        );
+        let bind = textures.combine_binds.get_or_insert(out.source.id(), || {
+            let layout_combine = pipeline_cache.get_bind_group_layout(&pipelines.layout_combine);
+            render_device.create_bind_group(
+                "ffx_glow_combine",
+                &layout_combine,
+                &BindGroupEntries::sequential((
+                    out.source,
+                    &pipelines.sampler,
+                    &textures.quarter_a.default_view,
+                    textures.gain_buf.as_entire_binding(),
+                    &pipelines.wave_view,
+                    &pipelines.wave_sampler,
+                )),
+            )
+        });
         let scissor = out.scissor_rect();
         let mut pass = render_context
             .command_encoder()
@@ -1120,20 +1127,22 @@ impl ViewNode for FfxTransparent2dNode {
                     0,
                     bytemuck::cast_slice(&uniform),
                 );
-                let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout_combine);
-                // The world view's finished main texture and this frame's ¼-res blur, per frame.
-                let bind = render_context.render_device().create_bind_group(
-                    "ffx_glow_combine",
-                    &layout,
-                    &BindGroupEntries::sequential((
-                        world_target.main_texture_view(),
-                        &pipelines.sampler,
-                        &textures.quarter_a.default_view,
-                        textures.gain_buf.as_entire_binding(),
-                        &pipelines.wave_view,
-                        &pipelines.wave_sampler,
-                    )),
-                );
+                let main_view = world_target.main_texture_view();
+                let bind = textures.combine_binds.get_or_insert(main_view.id(), || {
+                    let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout_combine);
+                    render_context.render_device().create_bind_group(
+                        "ffx_glow_combine",
+                        &layout,
+                        &BindGroupEntries::sequential((
+                            main_view,
+                            &pipelines.sampler,
+                            &textures.quarter_a.default_view,
+                            textures.gain_buf.as_entire_binding(),
+                            &pipelines.wave_view,
+                            &pipelines.wave_sampler,
+                        )),
+                    )
+                });
                 Some((combine, bind))
             });
 
@@ -1268,7 +1277,7 @@ impl Plugin for FfxGlowPlugin {
                 (
                     Node3d::StartMainPassPostProcessing,
                     FfxGlowLabel,
-                    Node3d::Bloom,
+                    Node3d::Tonemapping,
                 ),
             )
             // Bevy's transparent 2D node, replaced under its own label so the edges survive; the

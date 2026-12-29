@@ -43,7 +43,10 @@ use bevy::prelude::*;
 
 use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
-use benilla_world::decal::{DecalFrame, LiquidDecal, ReceiverStamp, WorldDecal};
+use benilla_world::decal::{
+    DecalFrame, GroundPatch, LiquidDecal, LiquidPatch, LiquidStamp, ReceiverStamp, Receivers,
+    WorldDecal,
+};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
 
@@ -73,7 +76,7 @@ struct ShadowKey {
     box_max: Vec3,
     alpha: f32,
     receivers: ReceiverStamp,
-    liquids: usize,
+    liquids: LiquidStamp,
     /// Placed by the mount's box and scale, which a dismount takes back.
     mounted: bool,
     /// There is a box to draw.
@@ -89,8 +92,7 @@ impl ShadowKey {
     /// quarter about the vertical (`0x7e2eb0`), takes the bounds' scale back and only then turns
     /// into the model's axes and divides by the box (`0x7e4804`-`0x7e488d`), so a tilted model's
     /// height enters turned too.
-    fn disc_uv(&self, at: Vec3) -> [f32; 2] {
-        let frame = self.frame();
+    fn disc_uv(&self, frame: &DecalFrame, at: Vec3) -> [f32; 2] {
         let d = at - self.feet - Vec3::Y * ((frame.min_y + frame.max_y) * 0.5);
         let turned = self.rotation.inverse() * Vec3::new(-d.z, d.y, d.x);
         let size = self.box_max - self.box_min;
@@ -137,6 +139,21 @@ impl ShadowKey {
 /// The world-space triangles of the last projection; empty over no ground.
 #[derive(Component, Default)]
 struct ShadowVerts(Vec<EffectVertex>);
+
+/// The surfaces around the unit, which most of a walking unit's projections find in here.
+#[derive(Component, Default)]
+struct ShadowPatch {
+    ground: GroundPatch,
+    liquid: LiquidPatch,
+}
+
+/// The surfaces a shadow falls on, as they stand this frame.
+struct Surfaces<'a, 'w, 's> {
+    decals: &'a WorldDecal<'w, 's>,
+    receivers: Receivers<'a>,
+    liquids: &'a LiquidDecal<'w, 's>,
+    liquid_stamp: LiquidStamp,
+}
 
 /// The shadow texture, kept so the census can report its load state: a missing texture draws the
 /// failed load's green ([`benilla_assets::FAILED_TEXTURE_RGBA`]).
@@ -243,6 +260,7 @@ fn sync_shadows(
             BlobShadow { owner },
             ShadowKey::default(),
             ShadowVerts::default(),
+            ShadowPatch::default(),
         ));
     }
 }
@@ -325,7 +343,7 @@ fn update_shadows(
     let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_box) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
     let receivers = decals.receivers();
-    let liquid_count = liquids.receiver_count();
+    let liquid_stamp = liquids.stamp();
     // Each pass leaves every placed shadow stamped as its receivers stand, so while none of them
     // changed, a settled one's stamp holds unasked.
     let all_receivers = receivers.stamp_all();
@@ -403,7 +421,7 @@ fn update_shadows(
             && !anims.is_changed()
             && !net.is_changed()
             && (key.alpha - alpha).abs() <= 1.0 / 255.0
-            && key.liquids == liquid_count
+            && key.liquids == liquid_stamp
             && (same_receivers || key.receivers == receivers.stamp(&key.frame()))
         {
             n_placed += 1;
@@ -442,7 +460,7 @@ fn update_shadows(
             box_max,
             alpha,
             receivers: ReceiverStamp::default(),
-            liquids: liquid_count,
+            liquids: liquid_stamp,
             mounted: mount.is_some(),
             placed: true,
             projected: false,
@@ -484,7 +502,7 @@ fn update_shadows(
         debug!(
             "blob shadows: {n_total} ({n_placed} placed, {n_no_owner} ownerless, {n_flagged} \
              flagged, {n_no_box} without a box; {} surfaces; texture {tex})",
-            receivers.count() + liquid_count
+            receivers.count() + liquid_stamp.count()
         );
     }
 }
@@ -567,7 +585,13 @@ fn push_shadows(
     (decals, liquids): (WorldDecal, LiquidDecal),
     scene: benilla_world::scene_draw::SceneShown,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
-    mut shadows: Query<(Entity, &BlobShadow, &mut ShadowKey, &mut ShadowVerts)>,
+    mut shadows: Query<(
+        Entity,
+        &BlobShadow,
+        &mut ShadowKey,
+        &mut ShadowVerts,
+        &mut ShadowPatch,
+    )>,
     own: Query<(), With<Embodied>>,
     // The own shadow's once-a-second census, beside [`update_shadows`]'.
     mut census_at: Local<f32>,
@@ -575,7 +599,7 @@ fn push_shadows(
     let Some(assets) = assets else { return };
     let Ok(cam) = cam.single() else { return };
     let mut drawn: Vec<DrawnShadow> = Vec::new();
-    for (entity, shadow, key, verts) in &mut shadows {
+    for (entity, shadow, key, verts, patch) in &mut shadows {
         if !key.placed || (key.projected && verts.0.is_empty()) || !scene.drawn(shadow.owner) {
             continue;
         }
@@ -584,18 +608,27 @@ fn push_shadows(
             owner: shadow.owner,
             key,
             verts,
+            patch,
         });
     }
     // The projections, the pass's whole cost, are independent: each reads the shared surfaces and
     // writes only its own record, so several that moved this frame spread over the pool; one or two
     // run here, as a pool dispatch costs more than they do.
     let mut moved: Vec<&mut DrawnShadow> = drawn.iter_mut().filter(|d| !d.key.projected).collect();
-    if moved.len() <= INLINE_PROJECTIONS {
-        moved.iter_mut().for_each(|d| d.project(&decals, &liquids));
-    } else {
-        benilla_world::fanout::for_each_chunk_mut(&mut moved, 1, |chunk| {
-            chunk.iter_mut().for_each(|d| d.project(&decals, &liquids));
-        });
+    if !moved.is_empty() {
+        let on = Surfaces {
+            receivers: decals.receivers(),
+            decals: &decals,
+            liquid_stamp: liquids.stamp(),
+            liquids: &liquids,
+        };
+        if moved.len() <= INLINE_PROJECTIONS {
+            moved.iter_mut().for_each(|d| d.project(&on));
+        } else {
+            benilla_world::fanout::for_each_chunk_mut(&mut moved, 1, |chunk| {
+                chunk.iter_mut().for_each(|d| d.project(&on));
+            });
+        }
     }
     let now = time.elapsed_secs();
     let census = now >= *census_at;
@@ -635,22 +668,30 @@ struct DrawnShadow<'a> {
     owner: Entity,
     key: Mut<'a, ShadowKey>,
     verts: Mut<'a, ShadowVerts>,
+    patch: Mut<'a, ShadowPatch>,
 }
 
 impl DrawnShadow<'_> {
     /// Projects the placed box onto the ground.
-    fn project(&mut self, decals: &WorldDecal, liquids: &LiquidDecal) {
+    fn project(&mut self, on: &Surfaces) {
         let frame = self.key.frame();
         let span_v = frame.max_y - frame.min_y;
-        self.verts.0.clear();
+        let out = &mut self.verts.0;
+        let patch = &mut *self.patch;
+        out.clear();
         if span_v > 0.0 {
             // Each adds what it hits; nothing hit is the reference's no-ground gate.
-            decals.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
-            liquids.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
+            let (alpha, uv) = (|_| 1.0, |_, _| [0.0; 2]);
+            patch
+                .ground
+                .project(out, on.decals, &on.receivers, &frame, alpha, uv);
+            patch
+                .liquid
+                .project(out, on.liquids, on.liquid_stamp, &frame, alpha, uv);
         }
-        for v in &mut self.verts.0 {
+        for v in out {
             let at = Vec3::from(v.pos);
-            v.uv = self.key.disc_uv(at);
+            v.uv = self.key.disc_uv(&frame, at);
             // The ramp's coordinate (`0x7e2f85`-`0x7e2fa8`): it bends within a tall face, so the
             // pixels take it, not the vertices.
             let height = (at.y - self.key.feet.y - frame.min_y) / span_v;
