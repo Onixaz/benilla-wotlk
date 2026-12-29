@@ -304,9 +304,11 @@ mod tests {
         assert!(!rising(&still), "a speed without FALLING");
         assert!(!rising(&falling(7.0, 0)), "downward");
         assert!(!rising(&falling(f32::NAN, 0)), "NaN");
-        // The jump's own apex, 412.39 ms: the compare is of the ms count, never a clock.
-        assert!(rising(&falling(JUMP, 412)));
-        assert!(!rising(&falling(JUMP, 413)));
+        // The jump's own speed (`0xaa33dc`) tops out at 412.39 ms: the compare is of the ms
+        // count, never a clock.
+        let jump = crate::block::JUMP_VELOCITY;
+        assert!(rising(&falling(jump, 412)));
+        assert!(!rising(&falling(jump, 413)));
     }
 
     #[test]

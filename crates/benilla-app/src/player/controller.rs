@@ -1665,9 +1665,9 @@ mod tests {
     /// update at `0x6f0bba`): the fall's own ms count against `v·−1/g`, never a clock a frame on.
     #[test]
     fn a_jump_into_deep_water_swims_once_its_fall_time_passes_the_apex() {
-        // The jump's launch speed, `−7.955547`: it tops out at 412.39 ms, risen 1.64 yd, still
-        // 3.36 yd under the surface.
-        const JUMP: f32 = f32::from_bits(0xc0fe_93d7);
+        // The jump's launch speed, `−7.9555473` (`0xaa33dc`): it tops out at 412.39 ms, risen
+        // 1.64 yd, still 3.36 yd under the surface.
+        const JUMP: f32 = benilla_movement::block::JUMP_VELOCITY;
         let (mut app, _rx) = world_with_a_lake(LAKE, 5.0, 0.0);
         no_tiles(&mut app);
         launch(&mut app, JUMP);
@@ -1698,7 +1698,7 @@ mod tests {
     /// rising test as the swim start's, on the fall's own ms count.
     #[test]
     fn a_flyer_s_jump_takes_off_once_its_fall_time_passes_the_apex() {
-        const JUMP: f32 = f32::from_bits(0xc0fe_93d7);
+        const JUMP: f32 = benilla_movement::block::JUMP_VELOCITY;
         // Dry, with nothing under it for the clearance probe to find.
         let (mut app, _rx) = world_with_a_lake(LAND, 0.0, 0.0);
         no_tiles(&mut app);
