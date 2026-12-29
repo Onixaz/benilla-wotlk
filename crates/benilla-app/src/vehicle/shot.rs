@@ -548,7 +548,7 @@ fn send_trajectory_casts_body(
     let active = self_guid.as_deref().and_then(|g| g.0);
     let controlled = own.iter().next().and_then(|s| s.0.unit_pet_guid());
     let selects = |cast: &TrajectoryCast| {
-        cast.count != 0 && (active == Some(cast.caster) || controlled == Some(cast.caster))
+        crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count)
     };
     for (cast, freed) in todo {
         // `0x80b3a6`: a caster that is not the active mover fails unreported.
@@ -815,9 +815,8 @@ fn refuse_casts(
                 .and_then(|s| s.0.unit_pet_guid());
             let index = world.get_resource::<crate::net::GuidIndex>();
             refused.iter().any(|(cast, _)| {
-                cast.count != 0
-                    && index.is_some_and(|i| i.0.contains_key(&cast.caster))
-                    && (active == Some(cast.caster) || controlled == Some(cast.caster))
+                index.is_some_and(|i| i.0.contains_key(&cast.caster))
+                    && crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count)
             })
         };
         if shown || select {

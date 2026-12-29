@@ -181,7 +181,7 @@ pub(super) fn cast_aura_refusal(
     None
 }
 
-/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80ae35`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, and AttributesEx 0x100 (`0x80362a`) with 0x6e.
+/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, and AttributesEx 0x100 (`0x80362a`) with 0x6e; its last leg from `0x80368d` is open as #2351.
 pub(super) fn cast_target_refusal(
     spell: &SpellDisplay,
     spells: &crate::ui_action::Spells,
@@ -196,7 +196,7 @@ pub(super) fn cast_target_refusal(
     )>,
     mut waived: impl FnMut() -> bool,
 ) -> Option<u8> {
-    // `0x80ae35`: the caster joins the list when any implicit target is 1 (the unit itself).
+    // `0x80adc0`-`0x80ade9`: the caster joins the list when any implicit target is 1 (the unit itself).
     let cast_self = spell
         .effect_implicit_target_a
         .iter()
@@ -1599,7 +1599,7 @@ mod cc_refusal_tests {
             check(&combat, true, Some((&fighting, None)), caster, false),
             Some(shared(0x6e))
         );
-        // The 0x80ae35 flag: implicit target 1 adds the caster, skipped for target states.
+        // The 0x80adc0-0x80ade9 flag: implicit target 1 adds the caster, skipped for target states.
         let self_state = SpellDisplay {
             target_aura_state: 1,
             effect_implicit_target_a: [1, 0, 0],

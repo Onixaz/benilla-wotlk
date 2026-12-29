@@ -81,6 +81,63 @@ fn bound_target(bound: TargetedBind) -> UseItemTarget {
     }
 }
 
+/// `0x8054f0`'s caster gate (`0x805501`-`0x805518`, `0x7fe8d0`) behind the count gate
+/// (`0x8055ab`): the active player or our controlled unit cast it.
+pub(crate) fn selects_unit(
+    active: Option<u64>,
+    controlled: Option<u64>,
+    caster: Option<u64>,
+    count: u8,
+) -> bool {
+    count != 0 && caster.is_some_and(|caster| active == Some(caster) || controlled == Some(caster))
+}
+
+/// `0x80cd3e`: `AttributesEx6 & 0x40000` casts as the pet's owner, the player.
+pub(crate) fn owner_casts(def: Option<&benilla_formats::SpellDisplay>) -> bool {
+    def.is_some_and(|d| d.attributes_ex6 & 0x4_0000 != 0)
+}
+
+/// The unit a cast's record names: the pet for its own cast, `None` for the player, an owner-cast
+/// pet spell (`0x80cd3e`) casting as the player.
+pub(crate) fn casts_as_pet(
+    commit: CastCommit,
+    def: Option<&benilla_formats::SpellDisplay>,
+) -> Option<u64> {
+    match commit {
+        CastCommit::Pet { caster } if !owner_casts(def) => Some(caster),
+        _ => None,
+    }
+}
+
+/// The record a targeting cursor's click files (`0x80cda8`): the item's guid for an item use, the
+/// pet for a pet's cast, else the click's casterless record.
+fn targeted_record(
+    spell_id: u32,
+    commit: CastCommit,
+    count: u8,
+    target: Option<u64>,
+) -> crate::spell::PendingRecord {
+    let target = target.unwrap_or(0);
+    match commit {
+        CastCommit::Item {
+            entry, item_guid, ..
+        } => crate::spell::PendingRecord {
+            target,
+            item: Some(entry),
+            ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
+        },
+        CastCommit::Pet { caster } => crate::spell::PendingRecord {
+            target,
+            pet: true,
+            ..crate::spell::PendingRecord::player(spell_id, count, caster)
+        },
+        _ => crate::spell::PendingRecord {
+            target,
+            ..crate::spell::PendingRecord::player(spell_id, count, 0)
+        },
+    }
+}
+
 /// The class byte the finisher rung tests (`0x80d57d`).
 const CLASS_WARRIOR: u8 = 1;
 
@@ -353,17 +410,13 @@ impl CastLadder<'_, '_> {
 
     /// `0x8054c0`-`0x8054e5` and `0x8055a7`-`0x8055b5`: the selection update for the active player or our controlled unit (`0x7fe8d0`) with a non-zero count.
     fn selects(&self, caster: Option<u64>, count: u8) -> bool {
-        count != 0
-            && caster.is_some_and(|caster| {
-                self.self_guid
-                    .as_deref()
-                    .is_some_and(|g| g.0 == Some(caster))
-                    || self
-                        .own
-                        .single()
-                        .ok()
-                        .is_some_and(|(store, _)| store.0.unit_pet_guid() == Some(caster))
-            })
+        let active = self.self_guid.as_deref().and_then(|g| g.0);
+        let controlled = self
+            .own
+            .single()
+            .ok()
+            .and_then(|(store, _)| store.0.unit_pet_guid());
+        selects_unit(active, controlled, caster, count)
     }
 
     /// A unit's aura table by guid, for the send's target check (`0x803500`).
@@ -377,13 +430,9 @@ impl CastLadder<'_, '_> {
     fn target_refusal(&self, spell_id: u32, commit: CastCommit, target: Option<u64>) -> Option<u8> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id)?;
-        // `0x80cd3e`: `AttributesEx6 & 0x40000` casts as the pet's owner, the player (`pet_context`'s `owner_casts`).
-        let owner_casts = d.attributes_ex6 & 0x4_0000 != 0;
-        let (caster_store, caster_auras) = match commit {
-            CastCommit::Pet { caster } if !owner_casts => {
-                (self.objects.store(caster)?, self.auras_of(caster))
-            }
-            _ => self.own.single().ok()?,
+        let (caster_store, caster_auras) = match casts_as_pet(commit, Some(d)) {
+            Some(pet) => (self.objects.store(pet)?, self.auras_of(pet)),
+            None => self.own.single().ok()?,
         };
         let unit = |guid: u64| -> Option<(&crate::net::ObjectStore, Option<&UnitAuras>)> {
             let store = self.objects.store(guid)?;
@@ -425,19 +474,22 @@ impl CastLadder<'_, '_> {
             debug!("spell: {spell_id} refused at the send — the target aura legs ({reason:#x})");
             self.ground.clear();
             self.press.push_local(spell_id, reason);
-            // `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): the selection update for the active player or our controlled unit with a non-zero count.
-            let owner_casts = self
-                .spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(spell_id))
-                .is_some_and(|d| d.attributes_ex6 & 0x4_0000 != 0);
-            let caster = match commit {
-                CastCommit::Pet { caster } if !owner_casts => Some(caster),
-                _ => self.self_guid.as_deref().and_then(|g| g.0),
-            };
-            if self.selects(caster, count) {
-                self.press.selection();
-            }
+            // `0x8054f0`: the chain and the selection update behind the caster gate, the record released after it.
+            let unit = casts_as_pet(
+                commit,
+                self.spells.as_deref().and_then(|s| s.catalog.get(spell_id)),
+            );
+            let caster = unit.or(self.self_guid.as_deref().and_then(|g| g.0));
+            let gate = self.selects(caster, count);
+            let record = targeted_record(spell_id, commit, count, target);
+            queue_refusal_finish(
+                &mut self.press,
+                self.pending.as_mut(),
+                &mut self.ecs,
+                record,
+                gate,
+                unit,
+            );
             return;
         }
         if let CastCommit::Pet { caster } = commit {
@@ -457,11 +509,21 @@ impl CastLadder<'_, '_> {
         self.ground.clear();
         let stands = prelude.stand && self.press.raises_at_step();
         let cancel_auras = prelude.send(&self.commands, &mut self.ecs, &mut self.press);
-        // A refusal ends the cursor's cast, then updates the selection (`0x7fee74`, `0x8055b5`).
+        // A refusal ends the cursor's cast, runs the finish (`0x7fee74`, `0x8054f0`) and updates the selection (`0x8055b5`).
         if let Some(reason) = refusal {
             debug!("spell: {spell_id} refused at the send ({reason:#x})");
             self.press.push_local(spell_id, reason);
-            self.press.selection();
+            let caster = self.self_guid.as_deref().and_then(|g| g.0);
+            let gate = self.selects(caster, count);
+            let record = targeted_record(spell_id, commit, count, target);
+            queue_refusal_finish(
+                &mut self.press,
+                self.pending.as_mut(),
+                &mut self.ecs,
+                record,
+                gate,
+                None,
+            );
             return;
         }
         let send = SendCommit {
@@ -818,16 +880,28 @@ impl CastLadder<'_, '_> {
                 "ui_pet: pet cast {spell_id} refused locally — the target aura legs ({reason:#x})"
             );
             self.press.push_local(spell_id, reason);
-            // `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): the selection update for the active player or our controlled unit with a non-zero count, ahead of the attempt tail.
-            if self.selects(ctx.self_guid, count) {
-                self.press.selection();
-            }
+            // `0x8054f0`: the chain and the selection update behind the caster gate, the record released after it.
+            let gate = self.selects(ctx.self_guid, count);
+            let unit = ctx.self_guid.filter(|&g| g == pet);
+            let record = crate::spell::PendingRecord {
+                pet: true,
+                target: target.unwrap_or(0),
+                ..crate::spell::PendingRecord::player(spell_id, count, pet)
+            };
+            queue_refusal_finish(
+                &mut self.press,
+                self.pending.as_mut(),
+                &mut self.ecs,
+                record,
+                gate,
+                unit,
+            );
             // The refused send still returns true (`0x80c8ad`), so the attempt tail runs (`0x80d8ef`).
             self.pending.mark_went(count);
             let tail = SendTail {
                 spell_id,
                 // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
-                caster: ctx.self_guid.filter(|&g| g == pet),
+                caster: unit,
                 visuals: false,
                 attack_at: target,
                 now,
@@ -904,14 +978,7 @@ impl CastLadder<'_, '_> {
         });
         start_sent_cast(&mut self.ecs, Some(pet), spell_id, count, aimed);
         // `0x805330`'s end (`0x8054c0`-`0x8054e5`): the selection update for our controlled unit with a non-zero count, at a plain send.
-        if !aimed
-            && count != 0
-            && self
-                .own
-                .single()
-                .ok()
-                .is_some_and(|(store, _)| store.0.unit_pet_guid() == Some(pet))
-        {
+        if !aimed && self.selects(Some(pet), count) {
             self.press.selection();
         }
         // An aimed cast starts its GCD at its own send ([`crate::vehicle`]'s): `0x809f80` is called inside `0x80ac90` at `0x80b406`, and its zero return (held or refused) skips the visuals and selection as well as the cooldown start (`0x80b188`).
@@ -1559,19 +1626,33 @@ fn send_spell_cast(
     if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
         debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
         press.push_local(spell_id, reason);
-        // `0x8054f0`'s end (`0x8055a7`-`0x8055b5`): the selection update for the active player or our controlled unit with a non-zero count, ahead of the attempt tail.
-        if refusal_selects {
-            press.selection();
-        }
+        // `0x8054f0`: the chain and the selection update behind the caster gate, the record released after it.
+        let unit = casts_as_pet(commit, send_def);
+        let record = crate::spell::PendingRecord {
+            target: object_target.unwrap_or(0),
+            ..match commit {
+                CastCommit::Item {
+                    entry, item_guid, ..
+                } => crate::spell::PendingRecord {
+                    item: Some(entry),
+                    ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
+                },
+                CastCommit::Pet { caster } => crate::spell::PendingRecord {
+                    pet: true,
+                    ..crate::spell::PendingRecord::player(spell_id, count, caster)
+                },
+                _ => {
+                    crate::spell::PendingRecord::player(spell_id, count, ctx.self_guid.unwrap_or(0))
+                }
+            }
+        };
+        queue_refusal_finish(press, pending, ecs, record, refusal_selects, unit);
         // `0x80c8a3` ignores the send's refusal and returns true (`0x80c8ad`), so `0x80d72f` runs the attempt tail (`0x80d8ef`-`0x80d9fa`).
         pending.mark_went(count);
         let tail = SendTail {
             spell_id,
-            caster: match commit {
-                // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
-                CastCommit::Pet { caster } if ctx.self_guid == Some(caster) => Some(caster),
-                _ => None,
-            },
+            // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
+            caster: unit,
             visuals: false,
             attack_at: target,
             now,
@@ -1925,6 +2006,44 @@ pub(crate) struct LadderRest {
     count: u8,
     /// The rung the rest enters at.
     from: Rung,
+}
+
+/// A refused cast's finish (`0x8054f0`): the `modalNextSpell` chain (`0x80551e`-`0x80559a`)
+/// behind the caster gate with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`),
+/// then the selection update (`0x8055b5`), at the press's step ahead of the attempt tail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RefusalFinish {
+    pub(crate) spell_id: u32,
+    pub(crate) cast_count: u8,
+    pub(crate) unit: Option<u64>,
+    pub(crate) gate: bool,
+}
+
+/// A refused cast's record (`0x80cda8`) and the finish (`0x8054f0`) that releases it: the record
+/// stays held through the chain (`0x80559a`), as the reference's pending record does (`0x8055a2`).
+pub(crate) fn queue_refusal_finish(
+    press: &mut crate::ui_cast::PressSignals,
+    pending: &mut crate::spell::PendingCast,
+    ecs: &mut Commands,
+    record: crate::spell::PendingRecord,
+    gate: bool,
+    unit: Option<u64>,
+) {
+    let finish = RefusalFinish {
+        spell_id: record.spell_id,
+        cast_count: record.count,
+        unit,
+        gate,
+    };
+    pending.file(record);
+    if press.raises_at_step() {
+        press.finish_refused(finish);
+    } else {
+        // A harness without the press's step queue runs the finish in place once commands apply.
+        ecs.queue(move |world: &mut World| {
+            crate::spell::net::finish_refused(world, finish);
+        });
+    }
 }
 
 /// The attempt's rest at its step, with the `World` lent: its edges queue behind it on `ui`.
@@ -4371,11 +4490,11 @@ mod tests {
                     waiting,
                     [
                         crate::ui_cast::CastBarEdge::Refused(_),
-                        crate::ui_cast::CastBarEdge::Selection,
+                        crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
-                    ]
+                    ] if finish.gate && finish.unit.is_none()
                 ),
-                "the refusal line, the selection update, then the attempt tail: {waiting:?}"
+                "the refusal line, the finish, then the attempt tail: {waiting:?}"
             );
         }
         crate::ui_cast::PressEdges::run_tails(&mut world);
@@ -4557,11 +4676,11 @@ mod tests {
                 waiting.as_slice(),
                 [
                     crate::ui_cast::CastBarEdge::Refused(_),
-                    crate::ui_cast::CastBarEdge::Selection,
+                    crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                     crate::ui_cast::CastBarEdge::SendTail(_)
-                ]
+                ] if finish.gate && finish.unit.is_none()
             ),
-            "the owner's refusal line, selection update and attempt tail: {waiting:?}"
+            "the owner's refusal line, finish as the player, and attempt tail: {waiting:?}"
         );
         assert!(
             sent.iter()
@@ -4586,10 +4705,11 @@ mod tests {
                 waiting.as_slice(),
                 [
                     crate::ui_cast::CastBarEdge::Refused(_),
+                    crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                     crate::ui_cast::CastBarEdge::SendTail(_)
-                ]
+                ] if !finish.gate && finish.unit == Some(PET)
             ),
-            "a pet's own refused cast runs no selection update: {waiting:?}"
+            "a pet's own refused cast whose caster is not ours fails the gate: {waiting:?}"
         );
         assert!(
             !sent
@@ -4678,9 +4798,9 @@ mod tests {
                     waiting.as_slice(),
                     [
                         crate::ui_cast::CastBarEdge::Refused(_),
-                        crate::ui_cast::CastBarEdge::Selection,
+                        crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
-                    ]
+                    ] if finish.gate && finish.unit == Some(PET)
                 ),
                 "{name}: {waiting:?}"
             );
@@ -4694,8 +4814,9 @@ mod tests {
                     waiting.as_slice(),
                     [
                         crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
-                    ]
+                    ] if !finish.gate
                 ),
                 "{name}: {waiting:?}"
             );

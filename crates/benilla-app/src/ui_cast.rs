@@ -108,6 +108,9 @@ pub(crate) enum CastBarEdge {
     Line(crate::ui_action::UiError),
     /// The cast send's rest after its `SENT` (`0x80b573`, `0x80b583`), run at its step.
     SendTail(crate::spell::SendTail),
+    /// A refused cast's finish (`0x8054f0`): the `modalNextSpell` chain, the record's release and
+    /// the selection update, at its step ahead of the attempt tail.
+    RefusalFinish(crate::spell::RefusalFinish),
     /// The cast attempt's rungs below the targeting cursor's stop, run after the stop's selection update (`0x80d3ce`, `0x8054f0`).
     LadderRest(crate::spell::LadderRest),
     /// The cast attempt's attack pick (`0x80d661`), its rest queued behind its setter's signals.
@@ -137,6 +140,7 @@ impl CastBarEdge {
         matches!(
             self,
             Self::SendTail(_)
+                | Self::RefusalFinish(_)
                 | Self::LadderRest(_)
                 | Self::AttackPick(_)
                 | Self::SendCommit(_)
@@ -215,6 +219,9 @@ impl PressEdges {
                 CastBarEdge::SendTail(tail) => world
                     .run_system_cached_with(crate::spell::run_send_tail, tail)
                     .expect("the tail runs"),
+                CastBarEdge::RefusalFinish(finish) => {
+                    crate::spell::net::finish_refused(world, finish)
+                }
                 CastBarEdge::LadderRest(rest) => world
                     .run_system_cached_with(crate::spell::run_ladder_rest, rest)
                     .expect("the ladder's rest runs"),
@@ -301,6 +308,13 @@ impl PressSignals<'_> {
     pub(crate) fn selection(&mut self) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Selection);
+        }
+    }
+
+    /// A refused cast's finish (`0x8054f0`), run at the press's step ahead of the attempt tail.
+    pub(crate) fn finish_refused(&mut self, finish: crate::spell::RefusalFinish) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::RefusalFinish(finish));
         }
     }
 
@@ -919,6 +933,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         step_ran(ran, "a cast send's tail");
         return;
     }
+    if let CastBarEdge::RefusalFinish(finish) = edge {
+        crate::spell::net::finish_refused(world, finish);
+        return;
+    }
     if let CastBarEdge::LadderRest(rest) = edge {
         let ran = world.run_system_cached_with(crate::spell::run_ladder_rest, rest);
         step_ran(ran, "a cast attempt's rest");
@@ -1105,6 +1123,7 @@ fn edge_system(
         | CastBarEdge::Line(_)
         | CastBarEdge::CastItemCancelled(_)
         | CastBarEdge::SendTail(_)
+        | CastBarEdge::RefusalFinish(_)
         | CastBarEdge::LadderRest(_)
         | CastBarEdge::AttackPick(_)
         | CastBarEdge::SendCommit(_)

@@ -732,6 +732,32 @@ enum ChainAction {
     Cast(u32),
 }
 
+/// The finish's steps (`0x8054f0`): the `modalNextSpell` chain's action (`0x80551e`-`0x80559a`)
+/// with `unit` casting it (`0x80558d`), the record's release when named (`0x8055a2`), then the
+/// selection update when `select` (`0x8055b5`).
+fn finish_steps(
+    world: &mut World,
+    action: Option<ChainAction>,
+    unit: Option<u64>,
+    release: Option<(u32, u8)>,
+    select: bool,
+) {
+    use crate::net::handlers::step;
+    match action {
+        Some(ChainAction::AttackIcon) => chain_attack_icon(world),
+        Some(ChainAction::Cast(next)) => {
+            step(world, send_chained, (next, unit));
+        }
+        None => {}
+    }
+    if let Some((spell_id, cast_count)) = release {
+        step(world, release_ours, (spell_id, cast_count));
+    }
+    if select {
+        step(world, select_now, ());
+    }
+}
+
 /// Our cast's finish (`0x8054f0`), each call a step: the `modalNextSpell` chain (`0x80551e`-`0x80559f`), then the record's release (`0x8055a2`), then the selection update when `select` (`0x8055b5`).
 /// `unit` names our controlled pet or vehicle when it cast: the chained spell goes out with that
 /// unit as caster (`0x805597`), the player's otherwise.
@@ -744,18 +770,28 @@ fn finish_ours(
 ) {
     use crate::net::handlers::step;
     ui.world(move |world| {
-        match step(world, modal_chain, (spell_id, cast_count)).flatten() {
-            Some(ChainAction::AttackIcon) => chain_attack_icon(world),
-            Some(ChainAction::Cast(next)) => {
-                step(world, send_chained, (next, unit));
-            }
-            None => {}
-        }
-        step(world, release_ours, (spell_id, cast_count));
-        if select {
-            step(world, select_now, ());
-        }
+        let action = step(world, modal_chain, (spell_id, cast_count)).flatten();
+        finish_steps(world, action, unit, Some((spell_id, cast_count)), select);
     });
+}
+
+/// A refused cast's finish (`0x8054f0`): the chain with `unit` casting it (`0x80558d`), the
+/// record's release (`0x8055a2`), then the selection update (`0x8055b5`), all behind the caster
+/// gate (`0x805501`-`0x805518`).
+pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
+    use crate::net::handlers::step;
+    let super::RefusalFinish {
+        spell_id,
+        cast_count,
+        unit,
+        gate,
+    } = finish;
+    let action = if gate {
+        step(world, modal_chain, (spell_id, cast_count)).flatten()
+    } else {
+        None
+    };
+    finish_steps(world, action, unit, Some((spell_id, cast_count)), gate);
 }
 
 /// The finish's chain test (`0x80551e`-`0x805536`): our record still held names a spell whose
@@ -832,14 +868,8 @@ fn chain_attack_icon(world: &mut World) {
 /// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559f`) on the cursor's record, held to the stop, then the selection update (`0x8055b5`).
 pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
     use crate::net::handlers::step;
-    match step(world, cursor_chain, spell_id).flatten() {
-        Some(ChainAction::AttackIcon) => chain_attack_icon(world),
-        Some(ChainAction::Cast(next)) => {
-            step(world, send_chained, (next, None));
-        }
-        None => {}
-    }
-    step(world, select_now, ());
+    let action = step(world, cursor_chain, spell_id).flatten();
+    finish_steps(world, action, None, None, true);
 }
 
 fn cursor_chain(
@@ -864,11 +894,8 @@ fn send_chained(
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     if let Some(unit) = unit {
-        let owner_casts = ladder
-            .spells
-            .as_ref()
-            .and_then(|s| s.catalog.get(next))
-            .is_some_and(|d| d.attributes_ex6 & 0x4_0000 != 0);
+        let owner_casts =
+            super::owner_casts(ladder.spells.as_ref().and_then(|s| s.catalog.get(next)));
         let ctx = targeting.pet_context(unit, None, owner_casts);
         ladder.send_pet(next, &ctx, unit);
     } else {
