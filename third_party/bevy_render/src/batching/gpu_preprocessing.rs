@@ -946,6 +946,11 @@ impl UntypedPhaseIndirectParametersBuffers {
         self.indexed.clear();
         self.non_indexed.clear();
     }
+
+    /// Returns `true` when neither indexed nor non-indexed buffers hold data to upload.
+    fn is_empty(&self) -> bool {
+        self.indexed.is_empty() && self.non_indexed.is_empty()
+    }
 }
 
 /// The buffers containing all the information that indirect draw commands use
@@ -1048,6 +1053,14 @@ where
     #[inline]
     pub fn batch_sets_buffer(&self) -> Option<&Buffer> {
         self.batch_sets.buffer()
+    }
+
+    /// Returns `true` when all four indirect parameter buffers are empty.
+    fn is_empty(&self) -> bool {
+        self.data.is_empty()
+            && self.cpu_metadata.is_empty()
+            && self.gpu_metadata.is_empty()
+            && self.batch_sets.is_empty()
     }
 
     /// Reserves space for `count` new batches.
@@ -2101,10 +2114,19 @@ pub fn write_indirect_parameters_buffers(
     render_queue: Res<RenderQueue>,
     mut indirect_parameters_buffers: ResMut<IndirectParametersBuffers>,
 ) {
+    if indirect_parameters_buffers
+        .values()
+        .all(UntypedPhaseIndirectParametersBuffers::is_empty)
+    {
+        return;
+    }
     let render_device = &*render_device;
     let render_queue = &*render_queue;
     ComputeTaskPool::get().scope(|scope| {
         for phase_indirect_parameters_buffers in indirect_parameters_buffers.values_mut() {
+            if phase_indirect_parameters_buffers.is_empty() {
+                continue;
+            }
             scope.spawn(async {
                 let _span = tracing::info_span!("indexed_data").entered();
                 phase_indirect_parameters_buffers
