@@ -35,7 +35,7 @@ mod verdict;
 mod views;
 mod world_view;
 
-pub(crate) use bevy_passes::drop_bevy_passes;
+pub(crate) use bevy_passes::{drop_bevy_passes, drop_prepass_and_oit};
 pub use layers::fill_layer_views;
 pub use parts::ShownParts;
 #[cfg(test)]
