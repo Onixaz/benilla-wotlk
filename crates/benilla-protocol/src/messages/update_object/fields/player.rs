@@ -768,6 +768,11 @@ impl ObjectFields {
         self.get_u32(FIELD_OBJECT_TYPE).unwrap_or(0) & 0x8 != 0
     }
 
+    /// `OBJECT_FIELD_TYPE`'s corpse bit `0x80`, the target bind's corpse arm (`0x80c1e5`).
+    pub fn is_corpse(&self) -> bool {
+        self.get_u32(FIELD_OBJECT_TYPE).unwrap_or(0) & 0x80 != 0
+    }
+
     /// The object's class from `OBJECT_FIELD_TYPE`, for updates with no `TypeId`; the player bit
     /// `0x10` is the reference's own is-player test (in its attack and interact checks).
     pub fn object_type(&self) -> Option<ObjectType> {

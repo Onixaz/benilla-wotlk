@@ -91,6 +91,16 @@ pub(crate) fn finishes_for(
     caster.is_some_and(|caster| active == Some(caster) || controlled == Some(caster))
 }
 
+/// A corpse target's range inputs (`0x801692`): the spell's own kind and the caster's reach,
+/// since the lookup has no unit to read the target reach from.
+fn corpse_range(mut range: cast_target::RangeInputs, helpful: bool) -> cast_target::RangeInputs {
+    range.target = Some(benilla_formats::RangeUnit {
+        assist: helpful,
+        ..benilla_formats::RangeUnit::still(range.caster.reach)
+    });
+    range
+}
+
 /// [`finishes_for`] behind the count gate (`0x8055ab`): only a nonzero count updates the selection.
 pub(crate) fn selects_unit(
     active: Option<u64>,
@@ -703,6 +713,7 @@ impl CastLadder<'_, '_> {
         };
         let mut pending_word = None;
         let mut deferred_refusal = None;
+        let mut corpse_target = None;
         let target = match cast_target::resolve_cast_target(
             Some(d),
             &candidates,
@@ -713,6 +724,10 @@ impl CastLadder<'_, '_> {
                 None
             }
             cast_target::CastWireTarget::Unit(guid) => Some(guid),
+            cast_target::CastWireTarget::Corpse(guid, bit) => {
+                corpse_target = Some(bit);
+                Some(guid)
+            }
             cast_target::CastWireTarget::Targeting(word) => {
                 pending_word = Some(word);
                 None
@@ -736,7 +751,11 @@ impl CastLadder<'_, '_> {
                 .spells
                 .as_ref()
                 .and_then(|s| s.ranges.get(d.range_index));
-            if let Some(reason) = ctx.range.refusal(d, row, &self.spell_mods) {
+            let range = match corpse_target {
+                Some(_) => corpse_range(ctx.range, d.is_helpful()),
+                None => ctx.range,
+            };
+            if let Some(reason) = range.refusal(d, row, &self.spell_mods) {
                 debug!("ui_pet: pet cast {spell_id} refused locally — range ({reason:#x})");
                 attempt.refuse(
                     &mut self.press,
@@ -930,7 +949,11 @@ impl CastLadder<'_, '_> {
             return;
         }
         let attack_at = target;
-        let target = target.map_or(UseItemTarget::SelfImplicit, UseItemTarget::Unit);
+        let target = match (target, corpse_target) {
+            (Some(unit), Some(bit)) => UseItemTarget::Corpse(bit, unit),
+            (Some(unit), None) => UseItemTarget::Unit(unit),
+            (None, _) => UseItemTarget::SelfImplicit,
+        };
         // The sent cast runs the attempt tail after its GCD start (`0x80c8ad` -> `0x80d8ef`).
         let tail = SendTail {
             spell_id,
@@ -1617,6 +1640,7 @@ fn send_spell_cast(
     // a passed guid pair.
     let mut pending_word = None;
     let mut item_target = None;
+    let mut corpse_target = None;
     let mut deferred_refusal = None;
     let explicit_object = match commit {
         CastCommit::Item { on_object, .. } => on_object,
@@ -1637,6 +1661,10 @@ fn send_spell_cast(
             match cast_target::resolve_cast_target(def, &candidates, ctx.auto_self_cast, &ctx.rel) {
                 cast_target::CastWireTarget::SelfImplicit => None,
                 cast_target::CastWireTarget::Unit(guid) => Some(guid),
+                cast_target::CastWireTarget::Corpse(guid, bit) => {
+                    corpse_target = Some(bit);
+                    Some(guid)
+                }
                 // The main-hand auto-pick: already bound, it commits in the item shape. Not a unit,
                 // so the range gate skips it (the reference tests `SPELLCAST+0x14 & 0x8202`).
                 cast_target::CastWireTarget::Item(guid) => {
@@ -1692,7 +1720,11 @@ fn send_spell_cast(
     if let Some(d) = def {
         if target.is_some() && target == ctx.selection_guid && target != ctx.self_guid {
             let row = spells.and_then(|s| s.ranges.get(d.range_index));
-            if let Some(reason) = ctx.range.refusal(d, row, spell_mods) {
+            let range = match corpse_target {
+                Some(_) => corpse_range(ctx.range, d.is_helpful()),
+                None => ctx.range,
+            };
+            if let Some(reason) = range.refusal(d, row, spell_mods) {
                 debug!("ui_action: cast {spell_id} refused locally — range ({reason:#x})");
                 attempt.refuse(
                     &mut *press,
@@ -1980,6 +2012,7 @@ fn send_spell_cast(
             explicit_object,
             item_target,
             target,
+            corpse: corpse_target,
         },
         sent: player_commit.then_some(object_target),
         record,
@@ -2022,12 +2055,13 @@ fn send_spell_cast(
 /// The pending send's packet, built from what the ladder or the cursor's click bound.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SendPacket {
-    /// The attempt's own send: a caller-bound GameObject, the main-hand item, or the unit.
+    /// The attempt's own send: a caller-bound GameObject, the main-hand item, a corpse, or the unit.
     Attempt {
         commit: CastCommit,
         explicit_object: Option<u64>,
         item_target: Option<u64>,
         target: Option<u64>,
+        corpse: Option<benilla_protocol::messages::CorpseTarget>,
     },
     /// The targeting cursor's commit, at what its click bound.
     Cursor {
@@ -2045,21 +2079,29 @@ impl SendPacket {
                 explicit_object,
                 item_target,
                 target,
+                corpse,
             } => match commit {
-                CastCommit::Spell => match (explicit_object, item_target) {
+                CastCommit::Spell => match (explicit_object, item_target, corpse) {
                     // A lock opener bound by its click; the target bind's GameObject arm fills it.
-                    (Some(go_guid), _) => ClientCommand::CastSpellGameObject {
+                    (Some(go_guid), _, _) => ClientCommand::CastSpellGameObject {
                         count,
                         spell_id,
                         go_guid,
                     },
                     // The item leg, bound by the main-hand auto-pick.
-                    (None, Some(item_guid)) => ClientCommand::CastSpellItem {
+                    (None, Some(item_guid), _) => ClientCommand::CastSpellItem {
                         count,
                         spell_id,
                         item_guid,
                     },
-                    (None, None) => ClientCommand::CastSpell {
+                    // The target bind's corpse arm: the corpse bit and its guid.
+                    (None, None, Some(bit)) => ClientCommand::CastSpellCorpse {
+                        count,
+                        spell_id,
+                        target: bit,
+                        corpse_guid: target.unwrap_or(0),
+                    },
+                    (None, None, None) => ClientCommand::CastSpell {
                         count,
                         spell_id,
                         target,
@@ -2077,11 +2119,12 @@ impl SendPacket {
                     slot,
                     spell_id,
                     item_guid,
-                    target: match (on_object, item_target, target) {
-                        (Some(go), _, _) => UseItemTarget::Object(go),
-                        (None, Some(item), _) => UseItemTarget::Item(item),
-                        (None, None, Some(unit)) => UseItemTarget::Unit(unit),
-                        (None, None, None) => UseItemTarget::SelfImplicit,
+                    target: match (on_object, item_target, target, corpse) {
+                        (Some(go), _, _, _) => UseItemTarget::Object(go),
+                        (None, Some(item), _, _) => UseItemTarget::Item(item),
+                        (None, None, Some(unit), Some(bit)) => UseItemTarget::Corpse(bit, unit),
+                        (None, None, Some(unit), None) => UseItemTarget::Unit(unit),
+                        (None, None, None, _) => UseItemTarget::SelfImplicit,
                     },
                 },
                 // The pet's casts take `CastLadder::send_pet`, never this ladder.

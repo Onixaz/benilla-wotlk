@@ -35,7 +35,9 @@ mod world;
 
 #[cfg(test)]
 pub(crate) use corpse::fixture as corpse_fixture;
-pub(crate) use corpse::{corpse_pick_admits, publish_corpse_pick, CorpsePick};
+pub(crate) use corpse::{
+    bind_arm, corpse_pick_admits, publish_corpse_pick, CorpseFacts, CorpsePick,
+};
 pub(crate) use cursor::{drive_targeting_cursor, ground_cast_radius};
 pub(crate) use item::{commit_item_pick, EnchantConfirmItem};
 pub(crate) use pick::{publish_unit_pick, PickChecks, UnitPick};
