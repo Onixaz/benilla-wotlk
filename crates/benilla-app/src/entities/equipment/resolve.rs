@@ -1786,17 +1786,18 @@ mod tests {
         (app, player)
     }
 
-    /// What [`morph_world`]'s player shows: its [`Equipment`], the helm model's display and kind,
-    /// the shoulders' display, and the mainhand's.
-    fn morph_shows(
-        app: &App,
-        player: Entity,
-    ) -> (
+    /// What [`morph_shows`] reads: the [`Equipment`], the helm model's display and kind, the
+    /// shoulders' display, and the mainhand's.
+    type MorphShows = (
         Equipment,
         Option<(u32, super::super::ItemModelKind)>,
         Option<u32>,
         Option<u32>,
-    ) {
+    );
+
+    /// What [`morph_world`]'s player shows: its [`Equipment`], the helm model's display and kind,
+    /// the shoulders' display, and the mainhand's.
+    fn morph_shows(app: &App, player: Entity) -> MorphShows {
         let w = app.world();
         let eq = *w.get::<Equipment>(player).expect("equipment resolved");
         let slots = w.get::<HeldItems>(player).map(|h| h.slots);
