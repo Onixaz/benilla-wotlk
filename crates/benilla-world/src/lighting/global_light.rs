@@ -73,6 +73,15 @@ pub fn commit_raw(rgb: [f32; 3]) -> [f32; 3] {
     rgb.map(|c| c.max(0.0))
 }
 
+/// A point light's committed colour: dividing by 4π undoes the spawn's premultiply, so it is the
+/// authored `colour × intensity`, committed raw ([`commit_raw`]). The packed table and the WMO
+/// groups' lamps ([`super::group_lamps`]) both upload it.
+pub(super) fn point_rgb(pl: &WorldPointLight) -> [f32; 3] {
+    let c = pl.color;
+    let s = pl.intensity / (4.0 * std::f32::consts::PI);
+    commit_raw([c[0] * s, c[1] * s, c[2] * s])
+}
+
 /// Capacity of the point-light table, fixed in the WGSL mirror structs (keep in sync); past it
 /// [`build_light_data`] keeps the lights nearest the camera.
 pub(super) const MAX_POINT_LIGHTS: usize = 256;
@@ -111,6 +120,12 @@ impl LightOwner {
         }
     }
 }
+
+/// An M2 light's index in its model's light table. A model's update re-files its lights in the
+/// scene's lamp grid in this order (`0x828a90`-`0x828bae`, `0x835690` at `0x828af4`), so it orders
+/// the lamps of one model in a cell ([`crate::lighting::group_lamps`]).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelLightIndex(pub u16);
 
 /// Whether a gated light's owner ([`LightOwner`]) is in this frame's scene. The
 /// reference links an M2's lights into its scene light table in the model's update, run for each
@@ -177,6 +192,9 @@ pub struct SharedLightBuffer(pub Buffer);
 pub(super) fn register(app: &mut App) {
     app.init_resource::<WowLightData>()
         .init_resource::<super::prop_probes::PropProbeExtract>()
+        .init_resource::<super::group_lamps::GroupLamps>()
+        .init_resource::<super::group_lamps::GroupLampExtract>()
+        .add_plugins(ExtractResourcePlugin::<super::group_lamps::GroupLampExtract>::default())
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
         .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
@@ -191,6 +209,16 @@ pub(super) fn register(app: &mut App) {
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(super::update_time_lighting),
         )
+        // The WMO groups' lamps (`0x7964a0`): once the lights are this frame's and marked, and
+        // the retained pass has baked its regions and claimed their slots. The entity path's
+        // batches take their slots as they spawn (`WmoLampSlot::for_batch`).
+        .add_systems(
+            PostUpdate,
+            super::group_lamps::pick_group_lamps
+                .in_set(crate::schedule::WorldWork::Render)
+                .after(mark_drawn_lights)
+                .after(crate::static_gx::StaticGxBake),
+        )
         // After the spawners (PostUpdate): publish the probe table for extraction on change.
         .add_systems(
             PostUpdate,
@@ -201,7 +229,11 @@ pub(super) fn register(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             Render,
-            (upload_light, super::prop_probes::upload_prop_probes)
+            (
+                upload_light,
+                super::prop_probes::upload_prop_probes,
+                super::group_lamps::upload_group_lamps,
+            )
                 .in_set(RenderSystems::PrepareResources),
         );
     }
@@ -219,12 +251,14 @@ pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
 }
 
 /// The shared light buffer's full size: the per-frame blob ([`LIGHT_HEADER_ROWS`] rows and the
-/// point table), the interior-prop probe region and the skin-palette regions. Every buffer bound
+/// point table), the interior-prop probe region, the WMO groups' lamp region and the skin-palette
+/// regions. Every buffer bound
 /// as `wow_light` must be this big: wgpu validates the bound size against `wow_model.wgsl`'s
 /// whole layout at each draw.
 pub fn light_blob_bytes() -> u64 {
     per_frame_blob_bytes()
         + (PROBE_ROWS * MAX_PROP_PROBES * 16) as u64
+        + super::group_lamps::region_bytes()
         + crate::rig_palette::palette_regions_bytes()
 }
 
@@ -325,12 +359,7 @@ fn build_light_data(
         .filter_map(|(pl, gt, ..)| {
             let p = gt.translation();
             let d2 = p.distance_squared(cam_pos);
-            (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
-                let c = pl.color;
-                let s = pl.intensity / (4.0 * std::f32::consts::PI);
-                let rgb = commit_raw([c[0] * s, c[1] * s, c[2] * s]);
-                (d2, p, pl.range, rgb)
-            })
+            (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| (d2, p, pl.range, point_rgb(pl)))
         })
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));

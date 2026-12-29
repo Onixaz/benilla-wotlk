@@ -499,8 +499,8 @@ impl CastLadder<'_, '_> {
     /// [`cast_target::CastContext`]: a passive never casts, the dead rung, the per-caster pending
     /// bail (`0x80d34b`), the targeting abort, the target bind and its range, the arena legs,
     /// cooldown, power, crowd control, then [`inhibit_legs`] (mounted, seated, water, moving, form,
-    /// aura spells, area), then the targeting cursor or the send. The player's own state (bags, combo points,
-    /// auto-repeat, the swing) is not the pet's and is not asked.
+    /// stealth, aura spells, area), then the targeting cursor or the send. The player's own state
+    /// (bags, combo points, auto-repeat, the swing) is not the pet's and is not asked.
     pub(crate) fn send_pet(&mut self, spell_id: u32, ctx: &cast_target::CastContext, pet: u64) {
         self.send_pet_from(spell_id, ctx, pet, None);
     }
@@ -1894,6 +1894,7 @@ fn attempt_tail(
                                 channel,
                                 spells,
                             ),
+                            ranged_cast: crate::spell::ranged_cast_pending(Some(pending), spells),
                         };
                         crate::creature_anim::start_attack_local(
                             e,
@@ -1967,7 +1968,7 @@ fn attempt_tail(
                     .into_iter()
                     .map(|r| (r, me))
                     .collect();
-                crate::spell::cancel_records(world, &records, WAND_END_REASON);
+                crate::spell::cancel_records(world, &records, WAND_END_REASON, true);
             });
         }
     }
@@ -2028,8 +2029,8 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 type Refusal = (u8, Option<u32>);
 
 /// The cast attempt's legs after crowd control (`0x739650`), on `ctx`'s caster, ours or the pet's:
-/// mounted, seated, water, moving, form, the aura spells and the area, the first refusal ending
-/// it, else what the send does first.
+/// mounted, seated, water, moving, form, stealth, the aura spells and the area, the first
+/// refusal ending it, else what the send does first.
 #[allow(clippy::too_many_arguments)] // the caster's facts and the tables the legs read
 fn inhibit_legs(
     spell_id: u32,
@@ -2079,6 +2080,19 @@ fn inhibit_legs(
         spells,
     )
     .map_err(|reason| (reason, None))?;
+    // The stealth leg (`0x73a13e` to `0x72bc20`), which a type-275 aura lifts (`0x72bc44`).
+    if let Some(d) = def {
+        let stealthed = ctx.rel.self_store.is_some_and(|s| s.0.unit_is_stealthed());
+        if d.attributes & benilla_formats::ATTR_ONLY_STEALTHED != 0
+            && !stealthed
+            && !spells.is_some_and(|s| {
+                super::aura_waiver::ignores_shapeshift(ctx.self_auras, &s.catalog, d)
+            })
+        {
+            debug!("ui_action: cast {spell_id} refused locally — the stealth gate (0x57)");
+            return Err((0x57, None));
+        }
+    }
     let prelude = CastPrelude {
         stand,
         dismount,
@@ -2161,12 +2175,17 @@ fn form_leg(
         .and_then(|s| s.forms.get(&u32::from(form)))
         .map_or(0, |f| f.flags);
     if let Some(refusal) = d.form_refusal(form, form_flags) {
-        if matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift) || !auto_unshift {
-            let reason = refusal.reason();
-            debug!("ui_action: cast {spell_id} refused locally — the form gate ({reason:#x})");
-            return Err(reason);
+        // Each of the four refusals passes when an aura of type 275 names the spell (`0x7283a0`).
+        let waived =
+            spells.is_some_and(|s| super::aura_waiver::ignores_shapeshift(auras, &s.catalog, d));
+        if !waived {
+            if matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift) || !auto_unshift {
+                let reason = refusal.reason();
+                debug!("ui_action: cast {spell_id} refused locally — the form gate ({reason:#x})");
+                return Err(reason);
+            }
+            cancel_form = true;
         }
-        cancel_form = true;
     }
     if d.effect_apply_aura
         .contains(&benilla_formats::SPELL_AURA_MOUNTED)
@@ -2806,6 +2825,155 @@ mod tests {
             } else {
                 assert!(sent.is_empty());
             }
+        }
+    }
+
+    /// `0x7283a0`: the cast ladder's form leg (`0x72bac0`) and stealth leg (`0x72bc20`) each ask
+    /// the type-275 waiver; a mask that misses the spell, another spell family or an unapplied
+    /// effect keeps the refusal.
+    #[test]
+    fn aura_275_waives_the_cast_ladder_form_and_stealth_refusals() {
+        use crate::net::ObjectStore;
+        use crate::unit_auras::UnitAuras;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::ObjectFields;
+        const SPELL: u32 = 100;
+        const AURA: u32 = 2750;
+
+        // Run one cast with the asked spell's form fields and an optional type-275 aura (flags):
+        // `None` no aura, `Some(1)` applied effect 0, `Some(2)` effect 0's bit clear. The aura
+        // spell is in `aura_family` with `mask` as its effect-0 family-flag word.
+        let run = |attributes: u32,
+                   stances_not: u32,
+                   stances: u32,
+                   form: u8,
+                   aura_family: u32,
+                   mask: u32,
+                   aura_flags: Option<u8>|
+         -> (Vec<ClientCommand>, Vec<CastFail>) {
+            let (mut world, rx) = world();
+            let asked = SpellDisplay {
+                attributes,
+                stances_not,
+                stances,
+                spell_family: 7,
+                spell_family_flags: 1 << 5,
+                ..Default::default()
+            };
+            let aura = SpellDisplay {
+                spell_family: aura_family,
+                effect_apply_aura: [275, 0, 0],
+                effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                ..Default::default()
+            };
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(SPELL, asked), (AURA, aura)].into_iter().collect(),
+            );
+            spells.forms.insert(
+                1,
+                benilla_formats::ShapeshiftForm {
+                    flags: 0x400,
+                    ..Default::default()
+                },
+            );
+            // Form 2's row carries no flag: only `StancesNot` or bit 16 can refuse there.
+            spells
+                .forms
+                .insert(2, benilla_formats::ShapeshiftForm::default());
+            world.insert_resource(spells);
+            let store: &'static ObjectStore =
+                Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_BYTES_2,
+                        u32::from(form) << 24,
+                    ),
+                ]))));
+            let auras: Option<&'static UnitAuras> = aura_flags.map(|flags| {
+                let table: &'static UnitAuras =
+                    Box::leak(Box::new(UnitAuras::of(1, &[(0, AURA, flags)])));
+                table
+            });
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let base = ctx();
+                    let c = cast_target::CastContext {
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(store),
+                            ..base.rel
+                        },
+                        self_auras: auras,
+                        auto_unshift: false,
+                        ..base
+                    };
+                    ladder.send(SPELL, &c, CastCommit::Spell);
+                })
+                .expect("one-shot");
+            crate::ui_cast::PressEdges::run_tails(&mut world);
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            (sent, crate::ui_action::take_refusals(&mut world))
+        };
+
+        // (name, attributes, StancesNot, Stances, form, shared refusal reason)
+        let cases = [
+            ("StancesNot", 0, 0x2, 0, 2u8, 0x3d),
+            (
+                "Attributes bit 16 in a shapeshift",
+                0x0001_0000,
+                0,
+                0,
+                2,
+                0x3d,
+            ),
+            ("form flag 0x400", 0, 0, 0, 1, 0x3d),
+            ("Stances unshifted", 0, 0, 0x1, 0, 0x56),
+            (
+                "only stealthed",
+                benilla_formats::ATTR_ONLY_STEALTHED,
+                0,
+                0,
+                0,
+                0x57,
+            ),
+        ];
+        for (name, attributes, stances_not, stances, form, reason) in cases {
+            let refused_local = [CastFail::local(SPELL, reason)];
+            let (sent, refused) = run(attributes, stances_not, stances, form, 7, 1 << 5, None);
+            assert!(sent.is_empty(), "{name}: no aura sends nothing");
+            assert_eq!(refused, refused_local, "{name}: no aura refuses");
+
+            let (sent, refused) = run(attributes, stances_not, stances, form, 7, 1 << 5, Some(1));
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [ClientCommand::CastSpell { spell_id, .. }] if *spell_id == SPELL
+                ),
+                "{name}: the matching aura casts: {sent:?}"
+            );
+            assert!(
+                refused.is_empty(),
+                "{name}: the aura refuses nothing: {refused:?}"
+            );
+
+            let (sent, refused) = run(attributes, stances_not, stances, form, 7, 1 << 5, Some(2));
+            assert!(
+                sent.is_empty() && refused == refused_local,
+                "{name}: an unapplied effect keeps the refusal"
+            );
+
+            let (sent, refused) = run(attributes, stances_not, stances, form, 8, 1 << 5, Some(1));
+            assert!(
+                sent.is_empty() && refused == refused_local,
+                "{name}: another spell family keeps the refusal"
+            );
+
+            let (sent, refused) = run(attributes, stances_not, stances, form, 7, 1 << 6, Some(1));
+            assert!(
+                sent.is_empty() && refused == refused_local,
+                "{name}: a mask that misses the spell keeps the refusal"
+            );
         }
     }
 

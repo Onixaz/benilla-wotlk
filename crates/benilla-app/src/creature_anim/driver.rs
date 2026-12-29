@@ -144,6 +144,38 @@ fn armed_id(
     })
 }
 
+/// What of a vehicle says whether its own anims outrank.
+type AnimatedVehicle = (
+    &'static crate::vehicle::Vehicle,
+    Option<&'static CastHold>,
+    Option<&'static ObjectStore>,
+    Option<&'static AnimDriver>,
+);
+
+/// The vehicles whose own anims keep others off (`0x7571c0`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct VehicleAnims<'w, 's> {
+    vehicles: Query<'w, 's, AnimatedVehicle>,
+    tables: Option<Res<'w, crate::vehicle::VehicleTables>>,
+}
+
+impl VehicleAnims<'_, '_> {
+    /// Whether `unit`'s own anims outrank: a seat's (`0x7571c0`), or a cast's under record flag `0x10000` (`0x7571d0`).
+    pub(super) fn outrank(&self, unit: Entity) -> bool {
+        let Ok((vehicle, hold, store, drv)) = self.vehicles.get(unit) else {
+            return false;
+        };
+        let Some(row) = self.tables.as_ref().and_then(|t| t.vehicle(vehicle.id)) else {
+            return false;
+        };
+        let channel = store.map_or(0, |s| s.0.unit_channel_spell());
+        drv.is_some_and(|d| d.arm.seat.is_some())
+            || row.cast_outranks_movement()
+                && (hold.is_some_and(|h| h.spell_id != channel)
+                    || drv.is_some_and(|d| d.arm.latch().is_some()))
+    }
+}
+
 /// The melee anim a swing parks behind (`0x7387be`-`0x7387d1`), an anim-kit effect's too: the torso's
 /// in its first pass there, else the base's in its own (`0x738795`-`0x7387b6`).
 fn combat_anim(

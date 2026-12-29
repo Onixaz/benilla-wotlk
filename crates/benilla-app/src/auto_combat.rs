@@ -406,6 +406,11 @@ fn set_ranged(
     }
 }
 
+/// [`melee_enter`] for a caller with the `World` lent.
+pub(crate) fn enter_melee(world: &mut World, me: Entity, target: u64) {
+    step(world, melee_enter, (me, target));
+}
+
 /// The melee enter at `target` (`0x6e2c8c` -> `0x6e2610`), reading us as it runs.
 fn melee_enter(
     In((me, target)): In<(Entity, u64)>,

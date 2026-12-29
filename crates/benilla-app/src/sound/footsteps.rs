@@ -50,7 +50,7 @@ use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
-use super::creature::CreatureVoices;
+use super::creature::Voices;
 use super::kit::{play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -128,7 +128,7 @@ fn footstep_sounds(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: a mount's steps fire on the mount child, whose local Transform is
     // seat-relative.
-    units: Query<(&NetEntity, &GlobalTransform)>,
+    units: Query<&GlobalTransform, With<NetEntity>>,
     // The state gates read the root unit: the reference's `this` is the unit the mount model's
     // events are registered against, the rider.
     parents: Query<&ChildOf>,
@@ -137,7 +137,7 @@ fn footstep_sounds(
     foley: FoleyTables,
     items: Option<Res<Items>>,
     net_commands: Res<NetCommands>,
-    voices: Option<Res<CreatureVoices>>,
+    voices: Voices,
     // One tuple for the same ceiling.
     places: (WorldPoint, UnitLiquids),
     kits: Option<ResMut<SoundKits>>,
@@ -151,9 +151,7 @@ fn footstep_sounds(
     }
     let (materials, creatures, displays) = foley;
     let (world, liquids) = places;
-    let (Some(footsteps), Some(voices), Some(mut kits), Some(assets)) =
-        (footsteps, voices, kits, assets)
-    else {
+    let (Some(footsteps), Some(mut kits), Some(assets)) = (footsteps, kits, assets) else {
         return;
     };
     let listener = listener.pos;
@@ -161,7 +159,7 @@ fn footstep_sounds(
         if !is_footstep_sound(&ev.ident) {
             continue;
         }
-        let Ok((net, transform)) = units.get(ev.entity) else {
+        let Ok(transform) = units.get(ev.entity) else {
             continue;
         };
         // The state gates on the root unit: hover, stealth, a vehicle's seat, player ghost.
@@ -220,8 +218,8 @@ fn footstep_sounds(
                 }
             }
         }
-        // The voice row's class; zero or no row is silent, with no default.
-        let class = match net.display_id.and_then(|d| voices.0.for_display(d)) {
+        // The unit's vocal row's class (`0x7472ab`), a mount's keys being its rider's; zero or no row is silent.
+        let class = match voices.of(voices.unit(ev.entity)) {
             Some(v) if v.footstep_class != 0 => v.footstep_class,
             _ => continue,
         };
@@ -269,6 +267,7 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::sound::creature::CreatureVoices;
     use benilla_assets::WmoModel;
     use benilla_movement::math::{Bounds, Matrix, Vec3 as MVec3};
     use benilla_movement::{doodad, wmo};

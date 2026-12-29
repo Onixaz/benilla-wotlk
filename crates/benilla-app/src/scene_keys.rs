@@ -17,8 +17,7 @@
 //! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
 //! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
 //! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
-//! plays the one-shots, claims the ambient emitter pool's 32 entries and draws a kit's file from
-//! the one random stream.
+//! plays the one-shots, starts the models' loops and draws a kit's file from the one random stream.
 //!
 //! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
 //! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
@@ -49,18 +48,16 @@
 //! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). That
 //! list membership is the doodad gate's animate edge too: a linked host's player runs and its
 //! park marker is absent, so one rejected inside 10 yd keeps animating and firing its keys. A
-//! doodad outside the list fires nothing and holds none of the pool's
-//! entries; scanning every resident doodad would let far, inaudible ones take the pool's channels
-//! by claim order. A bind-posed model with a sound marker gets a clock-only host
-//! (`doodad_anim::spawn_anim_host`). A registration is released only by `$DSE`, a `$DSL` naming
-//! another id, or the doodad's teardown, so a campfire behind the camera keeps sounding.
+//! doodad outside the list fires nothing and starts no loop. A bind-posed model with a sound
+//! marker gets a clock-only host (`doodad_anim::spawn_anim_host`). A loop ends only by `$DSE` or
+//! the doodad's teardown, so a campfire behind the camera keeps sounding.
 //!
 //! A doodad's clock is [`DoodadAnimHost::arm_clock`]'s, which the gate's resume seeks the player
 //! to. Its scan window is one frame wide off the absolute scene clock, which the reference advances
 //! whether or not the model is linked, with no persisted cursor: markers crossed while unlinked are
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped, and on its first walk back any model scans this frame's step alone
-//! ([`crate::creature_anim::events::relisted_track`]).
+//! ([`crate::creature_anim::events::scan_clip`]).
 
 use bevy::animation::transition::AnimationTransitions;
 use bevy::app::AnimationSystems;
@@ -70,7 +67,7 @@ use bevy::prelude::*;
 use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate, ObjectProp};
 use benilla_world::ext_shadow::EntityCasts;
 use benilla_world::interact::WorldObject;
-use benilla_world::model_fade::ParentModel;
+use benilla_world::model_fade::{DespawnFade, ParentModel};
 use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNodes};
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
@@ -83,11 +80,12 @@ use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
 use benilla_world::world_unit::{MovedObject, ObjectHidden};
 
-use crate::creature_anim::events::{fire_unit_keys, KeyOut, ScannedUnit, UnitTracks};
-use crate::creature_anim::{
-    advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
+use crate::creature_anim::events::{
+    fire_unit_keys, scan_doodad, DoodadArm, KeyOut, ScanStep, ScannedUnit, UnitTracks,
 };
+use crate::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
+use crate::entities::mount::MountBody;
 use crate::entities::spell_fx::FxAttached;
 use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::go_anim::{GoAnim, ScannedGo};
@@ -124,6 +122,8 @@ type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 type CullGo = (ScannedGo, PlacedGo, (Has<ObjectHidden>, Has<MovedObject>));
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
+/// The keyed objects whose keys still find an object; a transport's go to the map's callback.
+type HeardGo = (KeyedGo, Or<(Without<DespawnFade>, With<Transport>)>);
 /// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
 /// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (
@@ -259,7 +259,7 @@ impl AnimateList {
 /// A linked model's place in the walk from the head: the reverse of set order (`0x823f10` links at
 /// the head), ties carried by [`SetStep`] and entity.
 fn walk_key(step: SetStep, entity: Entity) -> std::cmp::Reverse<(SetStep, Entity)> {
-    std::cmp::Reverse((step, entity))
+    scene_list::walk_key(step, entity)
 }
 
 /// The verdicts a cull leaves on a model: kept for the draw, and reaching a shadow map.
@@ -273,12 +273,14 @@ type CullMarks<'w, 's> = (
     Stalkers<'w, 's>,
 );
 
-/// What the culls keep from frame to frame.
+/// What the culls keep from frame to frame, and the list's steps for the readers outside the key
+/// walk (the lamp grid's filing order).
 type CullState<'w> = (
     ResMut<'w, AnimateList>,
     ResMut<'w, scene_list::GroupCulls>,
     ResMut<'w, SceneDoodads>,
     Res<'w, EntityCasts>,
+    Option<ResMut<'w, scene_list::AnimateSteps>>,
 );
 
 /// The culls' half of the scene render's animate list: sets, stops and links the models this
@@ -302,11 +304,15 @@ pub(crate) fn cull_scene_anim_list(
     map_orders: Query<&'static MapLinkOrder>,
     placed: benilla_world::rig_anim::AskedPlace,
     mut commands: Commands,
-    (mut list, mut groups, mut scene_doodads, casts): CullState<'_>,
+    (mut list, mut groups, mut scene_doodads, casts, mut steps): CullState<'_>,
     mut gone: KeyedGone,
 ) {
     // A model that despawned or lost its clips leaves the list with its track memory.
     gone.forget(&mut list);
+    // The animate drained the list at the last frame's end (`0x821c09`-`0x821c28`).
+    if let Some(steps) = steps.as_deref_mut() {
+        steps.clear();
+    }
     // The stalker model with no model hung on it goes to the left-out list ahead of every test
     // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
     // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
@@ -528,6 +534,10 @@ pub(crate) fn cull_scene_anim_list(
         let step = as_stalker(entity, step);
         // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
         write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
+        // Its lights are filed at its place in the list, keyed or not.
+        if let (Some(steps), Some(step)) = (steps.as_deref_mut(), step.set()) {
+            steps.link(entity, step);
+        }
         if area {
             match step.set() {
                 Some(step) => list.linked.push((step, entity, Model::Area)),
@@ -552,6 +562,12 @@ pub(crate) fn cull_scene_anim_list(
             bounds.is_none() || step.kept(),
             !hidden && !emits && casts.takes_object(eye, at.centre, at.radius, moved),
         );
+    }
+    // The keyed models' steps for the readers outside the key walk.
+    if let Some(steps) = steps.as_deref_mut() {
+        for &(step, entity, _) in &list.linked {
+            steps.link(entity, step);
+        }
     }
     let (queries, volume_hits, buffer_hits) = occlusion.query_counts();
     trace!(
@@ -627,8 +643,10 @@ pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     doodads: Query<ScannedDoodad>,
-    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
-    units: Query<ScannedUnit>,
+    // A key's callback drops the key of an object that is gone, its model still fading (`0x734a58`, `0x70cad7`).
+    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
+    units: Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+    gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
     mut list: ResMut<AnimateList>,
@@ -642,13 +660,17 @@ pub(crate) fn fire_scene_anim_keys(
     if camera.single().is_err() {
         list.last.clear();
         list.walked_last.clear();
-        for (entity, anims, player, drv, parked, world, pose, _) in &units {
-            if parked {
+        for ((entity, anims, player, drv, parked, world, pose, _), mount) in &units {
+            if parked || mount.is_some_and(|m| gone.contains(m.host)) {
                 list.units.forget(entity);
                 continue;
             }
             let unit = (entity, anims, player, drv, world, pose);
-            fire_unit_keys(unit, &placed, catalog, &mut list.units, None, &mut out);
+            let step = ScanStep {
+                delta: time.delta_secs(),
+                relisted: false,
+            };
+            fire_unit_keys(unit, &placed, catalog, &mut list.units, step, &mut out);
         }
         return;
     }
@@ -663,7 +685,10 @@ pub(crate) fn fire_scene_anim_keys(
     } = list;
     fired.clear();
     runs.clear();
-    let relisted = |entity| (!walked_last.contains(&entity)).then(|| time.delta_secs());
+    let relisted = |entity| ScanStep {
+        delta: time.delta_secs(),
+        relisted: !walked_last.contains(&entity),
+    };
     for &(step, entity, model) in linked.iter() {
         let from = fired.len();
         match model {
@@ -697,6 +722,9 @@ pub(crate) fn fire_scene_anim_keys(
                     map_models.models.get(entity),
                     map_models.parents.get(entity),
                 ) {
+                    if gone.contains(object.parent()) {
+                        continue;
+                    }
                     let keys = &mut AreaKeys {
                         object: object.parent(),
                         out: fired,
@@ -705,7 +733,13 @@ pub(crate) fn fire_scene_anim_keys(
                 }
             }
             Model::Unit => {
-                if let Ok((entity, anims, player, drv, _, world, pose, _)) = units.get(entity) {
+                if let Ok(((entity, anims, player, drv, _, world, pose, _), mount)) =
+                    units.get(entity)
+                {
+                    // A mount's keys are its rider's.
+                    if mount.is_some_and(|m| gone.contains(m.host)) {
+                        continue;
+                    }
                     let unit = (entity, anims, player, drv, world, pose);
                     let back = relisted(entity);
                     fire_unit_keys(unit, &placed, catalog, unit_tracks, back, fired);
@@ -745,7 +779,7 @@ fn fire_object(
     (entity, anims, player, _, world, pose): bevy::ecs::query::ROQueryItem<'_, '_, ScannedGo>,
     placed: &benilla_world::rig_anim::KeyPlace,
     last: &mut TrackMemory,
-    relisted: Option<f32>,
+    step: ScanStep,
     out: &mut impl KeyOut,
 ) {
     let world = placed.of(entity).unwrap_or(*world);
@@ -754,7 +788,7 @@ fn fire_object(
         world: &world,
         rig: pose.zip(root.as_ref()),
     };
-    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, relisted, out);
+    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, step, out);
 }
 
 /// The shards' event callback (`0x7f9d80`): one count over every shard's keys, and a key plays only
@@ -782,8 +816,7 @@ impl KeyOut for AreaKeys<'_> {
     }
 }
 
-/// Fires the event keys a doodad host's armed clip crossed this frame. A variation re-roll changes
-/// the node, so [`advance_track`] sees a fresh arm and never scans across it.
+/// Fires the event keys a doodad host's armed clip crossed this frame.
 #[allow(clippy::too_many_arguments)] // one key walk's scan of one doodad
 fn fire_doodad(
     host: &DoodadAnimHost,
@@ -792,7 +825,7 @@ fn fire_doodad(
     time: &Time,
     frame: &EventFrame<'_>,
     last: &mut TrackMemory,
-    relisted: Option<f32>,
+    step: ScanStep,
     out: &mut impl KeyOut,
 ) {
     let Some((node, cur)) = host.arm_clock(time.elapsed_secs()) else {
@@ -802,18 +835,9 @@ fn fire_doodad(
         return;
     };
     // A clock-only host has no rig, so its keys resolve at the placement.
-    let prev = match relisted {
-        None => advance_track(last, entity, node, cur),
-        Some(delta) => {
-            // A zero-length clip's walk is skipped (`0x832341`-`0x832343`).
-            let step = if clip.duration > 0.0 { delta } else { 0.0 };
-            let lap = host.lapped(time.elapsed_secs()).then_some(clip.duration);
-            crate::creature_anim::events::relisted_track(last, entity, node, cur, step, lap)
-        }
-    };
-    if let Some(prev) = prev {
-        scan_events(clip, entity, prev, cur, frame, out);
-    }
+    let elapsed = host.play_time(time.elapsed_secs());
+    let arm = DoodadArm { clip, cur, elapsed };
+    scan_doodad(last, entity, anims, arm, step, frame, out);
 }
 
 /// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
@@ -955,6 +979,7 @@ fn slot_shown(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
+    app.init_resource::<scene_list::AnimateSteps>();
     app.init_resource::<benilla_world::rig_anim::MovedModels>();
     app.init_resource::<scene_list::GroupCulls>();
     app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
@@ -1509,6 +1534,172 @@ mod tests {
             .map(|ev| ev.entity)
             .collect();
         assert_eq!(fired, [visible], "the hidden object fires nothing");
+    }
+
+    /// A sequence played reversed (`0x826b00` mode 1) fires each key once, as its clock passes it.
+    #[test]
+    fn an_object_played_reversed_fires_its_key_once() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let mut player = AnimationPlayer::default();
+        player.play(node).set_speed(-1.0);
+        let ahead = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
+        let object = app
+            .world_mut()
+            .spawn((
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(ahead),
+                MapLinkOrder(-1),
+            ))
+            .id();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let mut fired = Vec::new();
+        for t in [0.9_f32, 0.8, 0.6, 0.4, 0.3, 0.1] {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(object).unwrap();
+            player.animation_mut(node).unwrap().seek_to(t);
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            fired.push(cursor.read(messages).count());
+        }
+        assert_eq!(fired, [0, 0, 0, 1, 0, 0]);
+    }
+
+    /// An object's ended sequence drops its frame's keys but one on its end (`0x82e7d6`), and the next fires its head in the next advance (`0x826bde`).
+    #[test]
+    fn an_objects_ended_sequence_drops_its_last_keys_and_the_next_fires_its_head() {
+        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+        use bevy::animation::{AnimationClip, RepeatAnimation};
+        for (tail, kept) in [(0.95_f32, 0), (0.999, 1)] {
+            let mut app = key_app();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ));
+            app.init_asset::<AnimationClip>()
+                .init_asset::<AnimationGraph>()
+                .add_systems(
+                    PostUpdate,
+                    bevy::animation::advance_animations.before(crate::go_anim::AnimKeyFire),
+                );
+            let mut clip = AnimationClip::default();
+            clip.set_duration(1.0);
+            let clip = app.world_mut().resource_mut::<Assets<_>>().add(clip);
+            let (graph, node) = AnimationGraph::from_clip(clip);
+            let graph = app.world_mut().resource_mut::<Assets<_>>().add(graph);
+            let mut anims = clip_anims(node.index(), 0.0);
+            let next = clip_anims(node.index(), tail).clips.remove(0);
+            anims.clips[0].events = [&anims.clips[0].events[..], &next.events[..]]
+                .concat()
+                .into();
+            let arm = |player: &mut AnimationPlayer| {
+                player.start(node).set_repeat(RepeatAnimation::Never);
+            };
+            let mut player = AnimationPlayer::default();
+            arm(&mut player);
+            let object = app
+                .world_mut()
+                .spawn((
+                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    anims,
+                    player,
+                    AnimationGraphHandle(graph),
+                    GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
+                        40.0, 0.0, 0.0,
+                    ])),
+                    MapLinkOrder(-1),
+                ))
+                .id();
+            let mut cursor = app
+                .world()
+                .resource::<Messages<AnimSoundEvent>>()
+                .get_cursor_current();
+            app.update(); // the clock's first update has no delta
+            let mut fired = Vec::new();
+            for _ in 0..12 {
+                app.update();
+                let mut player = app.world_mut().get_mut::<AnimationPlayer>(object).unwrap();
+                if player.animation(node).unwrap().is_finished() {
+                    arm(&mut player);
+                }
+                let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+                fired.push(cursor.read(messages).count());
+            }
+            let ended = fired.iter().rposition(|&n| n > 0).unwrap();
+            assert_eq!(fired[0], 1, "the arm's own frame: {fired:?}");
+            assert_eq!(fired[ended], 1, "the next arm's: {fired:?}");
+            assert_eq!(fired[ended - 1], kept, "a key at {tail}: {fired:?}");
+            assert_eq!(fired.iter().sum::<usize>(), 2 + kept, "{fired:?}");
+        }
+    }
+
+    /// A doodad's pass end drops its frame's keys but one on it (`0x82e7d6`), and a variation picked there never fires its head (`0x8310de`).
+    #[test]
+    fn a_doodads_pass_end_drops_its_last_keys_and_a_picked_head() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let anims_of = |tail: f32, node: usize, id: u16| {
+            let mut anims = clip_anims(0, tail);
+            let mut next = clip_anims(node, 0.0).clips.remove(0);
+            next.anim_id = id;
+            if node == 0 {
+                anims.clips[0].events = [&anims.clips[0].events[..], &next.events[..]]
+                    .concat()
+                    .into();
+            } else {
+                anims.clips.push(next);
+            }
+            anims
+        };
+        let host = |node, armed_at| {
+            let clip = Some((AnimationNodeIndex::new(node), 1.0));
+            DoodadAnimHost::staged(
+                1.0,
+                Vec3::ZERO,
+                Entity::PLACEHOLDER,
+                &[],
+                clip,
+                armed_at,
+                true,
+            )
+        };
+        // The first clip's key, the next clip's node and id, the last scan's time, the re-roll's, and the keys fired there and a frame on.
+        for (tail, (node, id), seen, now, owed) in [
+            (0.95_f32, (1, 7), 0.9_f32, 1.02_f32, 0),
+            (0.999, (1, 7), 0.9, 1.02, 1),
+            (0.95, (0, 7), 0.9, 1.02, 1),
+            (0.95, (1, 5), 0.5, 0.6, 1),
+        ] {
+            let anims = anims_of(tail, node, id);
+            let entity = Entity::from_raw_u32(1).unwrap();
+            let world = GlobalTransform::IDENTITY;
+            let frame = EventFrame {
+                world: &world,
+                rig: None,
+            };
+            let (mut last, mut out) = (TrackMemory::default(), Vec::new());
+            let mut time = Time::default();
+            let mut scan = |host: &DoodadAnimHost, at: f32, out: &mut Vec<AnimSoundEvent>| {
+                let delta = at - time.elapsed_secs();
+                time.advance_by(std::time::Duration::from_secs_f32(delta));
+                let step = ScanStep {
+                    delta,
+                    relisted: false,
+                };
+                fire_doodad(host, &anims, entity, &time, &frame, &mut last, step, out);
+            };
+            let first = host(0, 0.0);
+            scan(&first, 0.3, &mut out);
+            scan(&first, seen, &mut out);
+            out.clear();
+            let next = host(node, now);
+            scan(&next, now, &mut out);
+            scan(&next, now + 0.016, &mut out);
+            assert_eq!(out.len(), owed, "{tail} into {node}/{id}, at {now}");
+        }
     }
 
     /// Two exterior-group doodads of one group fire in reverse MODR order from their [`DoodadOrder`] components, so dropping the lookup falls back to entity order.
@@ -2084,6 +2275,38 @@ mod tests {
             "the sorted-models pass sets a after the bucket cull, so a links at the head"
         );
         assert_eq!(app.world().resource::<AnimateList>().walked(), [a, p]);
+    }
+
+    /// A model whose object is gone fires no key (`0x734a58`), a mount's with its rider; a transport's own still do (`0x7bd5a0`).
+    #[test]
+    fn a_gone_objects_fading_model_fires_no_key() {
+        for unit in [true, false] {
+            for (case, fires) in [("gone", 0), ("transport", 1), ("mount", 0)] {
+                if unit == (case == "transport") && case != "gone" {
+                    continue;
+                }
+                let mut app = key_app();
+                let model = spawn_walker(&mut app, unit);
+                let host = app.world_mut().spawn_empty().id();
+                if case == "transport" {
+                    app.world_mut()
+                        .entity_mut(model)
+                        .insert(Transport::parked());
+                }
+                if case == "mount" {
+                    app.world_mut().entity_mut(model).insert(MountBody { host });
+                }
+                app.update();
+                keys_at(&mut app, model, 0.1);
+                assert_eq!(keys_at(&mut app, model, 0.7), 1, "{case}, unit={unit}");
+                keys_at(&mut app, model, 0.1);
+                let object = if case == "mount" { host } else { model };
+                app.world_mut()
+                    .entity_mut(object)
+                    .insert(DespawnFade::default());
+                assert_eq!(keys_at(&mut app, model, 0.7), fires, "{case}, unit={unit}");
+            }
+        }
     }
 
     /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked

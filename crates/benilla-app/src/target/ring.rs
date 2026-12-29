@@ -47,6 +47,30 @@ pub(super) struct MoveRingState {
     shown: bool,
 }
 
+/// The ring under our pet's target for a second after the pet's target moves (`0x725bf0`):
+/// its projection, rebuilt each frame of that second, and the alpha of its diffuse.
+#[derive(Resource, Default)]
+pub(super) struct PetRingState {
+    verts: Vec<EffectVertex>,
+    feet: Vec3,
+    alpha: f32,
+    shown: bool,
+}
+
+/// When a unit's `UNIT_FIELD_TARGET` last moved, by the frame clock in milliseconds
+/// (`[unit+0x9e4]`, stamped by the field's mirror handler `0x716900`). A unit without it never
+/// moved its target since it came into view: its constructor starts the stamp a full window back
+/// (`0x73fbba`), so it opens none.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
+pub(crate) struct TargetMovedAt(pub(crate) u128);
+
+/// The ring under the pet's target lasts while `0 <= now - stamp < 1000` ms (`0x725c57`,
+/// `0x725c65`).
+const PET_RING_MS: u128 = 1000;
+/// Its diffuse, `0x6060FF` with the alpha of [`pet_ring_shape`] (`0x725c92`-`0x725cad`).
+const PET_RING_COLOR: [f32; 3] = [0.376, 0.376, 1.0];
+
 /// The ring texture; the draw waits until it loads.
 #[derive(Resource)]
 pub(super) struct RingAssets {
@@ -144,6 +168,7 @@ pub(super) fn setup_ring(mut commands: Commands, asset_server: Res<AssetServer>)
     commands.insert_resource(RingAssets { texture });
     commands.init_resource::<RingState>();
     commands.init_resource::<MoveRingState>();
+    commands.init_resource::<PetRingState>();
 }
 
 /// Load FactionTemplate.dbc once the MPQ chain is open; on failure the resource stays absent.
@@ -426,11 +451,21 @@ fn project_ring(
     radius: f32,
     fade_angle: f32,
 ) -> bool {
-    let frame = ring_frame(feet, radius, fade_angle);
+    project_ring_frame(out, decals, &ring_frame(feet, radius, fade_angle), radius)
+}
+
+/// [`project_ring`] through a given box of the ring's `radius`, the same alpha law over its own
+/// height.
+fn project_ring_frame(
+    out: &mut Vec<EffectVertex>,
+    decals: &WorldDecal<'_, '_>,
+    frame: &DecalFrame,
+    radius: f32,
+) -> bool {
     let vert = frame.max_y;
     decals.project(
         out,
-        &frame,
+        frame,
         |p| ((vert - p.y.abs()) / (1.5 * radius)).clamp(0.0, 1.0),
         |x, z| frame.rect_uv(x, z),
     )
@@ -441,6 +476,7 @@ pub(super) fn push_ring(
     assets: Option<Res<RingAssets>>,
     state: Option<Res<RingState>>,
     move_ring: Option<Res<MoveRingState>>,
+    pet_ring: Option<Res<PetRingState>>,
     world_ui: Res<crate::ui_script::WorldUiShown>,
     (circle, selection, me): (
         Res<super::SelectionCircle>,
@@ -456,7 +492,7 @@ pub(super) fn push_ring(
         return;
     };
     let Ok(cam) = cam.single() else { return };
-    let mut push = |verts: &[EffectVertex], anchor: Vec3, tint: [f32; 3]| {
+    let mut push = |verts: &[EffectVertex], anchor: Vec3, tint: [f32; 3], alpha: f32| {
         let mut batch = draw
             .batch(cam, assets.texture.id())
             .additive()
@@ -468,8 +504,9 @@ pub(super) fn push_ring(
         batch.extend(verts.iter().map(|v| EffectVertex {
             pos: v.pos,
             uv: v.uv,
-            // The tint as each vertex's diffuse, as in the reference; alpha is the fade.
-            color: [tint[0], tint[1], tint[2], v.color[3]],
+            // The tint as each vertex's diffuse, as in the reference; alpha is the fade, times the
+            // diffuse's own alpha.
+            color: [tint[0], tint[1], tint[2], v.color[3] * alpha],
         }));
         batch.tris();
     };
@@ -483,14 +520,143 @@ pub(super) fn push_ring(
             &state.verts,
             state.key.feet,
             [tint.red, tint.green, tint.blue],
+            1.0,
         );
+    }
+    // The pet's target's ring follows the target's in the same pass (`0x4f6fda`), reading neither
+    // the hidden UI nor `ObjectSelectionCircle` (`0x725bf0` has no such test, and `0x743f17`
+    // collects it apart from `0x743ef9`).
+    if let Some(ring) = pet_ring.filter(|r| r.shown && !r.verts.is_empty()) {
+        push(&ring.verts, ring.feet, PET_RING_COLOR, ring.alpha);
     }
     // The walk's ring is a step of drawing the body it moves (`0x793ac5`), so it goes with a body
     // the culls leave out.
     let walker_kept = mover.iter().any(|e| scene.kept(e));
     if let Some(ring) = move_ring.filter(|r| walker_kept && r.shown && !r.verts.is_empty()) {
-        push(&ring.verts, ring.center, MOVE_RING_COLOR);
+        push(&ring.verts, ring.center, MOVE_RING_COLOR, 1.0);
     }
+}
+
+/// Stamps [`TargetMovedAt`] on each unit whose `UNIT_FIELD_TARGET` moved this frame, either dword
+/// (`0x716900`, registered for the field's 8 bytes at `0x741fb1`).
+pub(super) fn stamp_target_moves(
+    mut commands: Commands,
+    mut edges: MessageReader<crate::net::FieldChanged>,
+    time: Res<Time>,
+) {
+    use benilla_protocol::field::FIELD_UNIT_TARGET;
+    let now = time.elapsed().as_millis();
+    for e in edges.read() {
+        if e.unit_field(FIELD_UNIT_TARGET) || e.unit_field(FIELD_UNIT_TARGET + 1) {
+            if let Ok(mut unit) = commands.get_entity(e.entity) {
+                unit.try_insert(TargetMovedAt(now));
+            }
+        }
+    }
+}
+
+/// How far into the pet ring's window `now` is, from the stamp of the unit `0x725bf0` reads: the
+/// pet off our descriptor, `UNIT_FIELD_CHARM` else `UNIT_FIELD_SUMMON` (`0x725c11`-`0x725c22`).
+/// `None` outside `0..1000` ms, or with no stamp.
+fn pet_ring_elapsed(now: u128, stamp: Option<TargetMovedAt>) -> Option<u128> {
+    let elapsed = now.checked_sub(stamp?.0)?;
+    (elapsed < PET_RING_MS).then_some(elapsed)
+}
+
+/// The pet ring's radius and diffuse alpha at `elapsed` ms into its second, for the unit's ring
+/// radius `base` (`[unit+0xb0c]`, the selection ring's): with `t = elapsed / 1000`, it closes from
+/// `1.5 * base + 2.3` to `base` as `base + (0.5 * base + 2.3) * (1 - t)^3`; its alpha byte rises as
+/// `255 * (4t)^2` over the first quarter, holds 255, and falls as `255 * (1 - (4 (t - 0.75))^2)`
+/// over the last, truncated (`0x725c76`-`0x725d46`).
+fn pet_ring_shape(base: f32, elapsed: u128) -> (f32, f32) {
+    let t = elapsed as f32 * 0.001;
+    let rest = 1.0 - t;
+    let radius = base + (base * 1.5 + 2.3 - base) * (rest * rest * rest);
+    let byte = if t > 0.75 {
+        let q = (t - 0.75) * 4.0;
+        ((1.0 - q * q) * 255.0) as u8
+    } else if t < 0.25 {
+        let q = t * 4.0;
+        (q * q * 255.0) as u8
+    } else {
+        255
+    };
+    (radius, byte as f32 / 255.0)
+}
+
+/// The pet ring's box: the selection ring's square for its radius, reaching two radii up and down,
+/// as the reference's half-heights are `(r, r, 2r)` around the feet (`0x725d4b`-`0x725d62`, the
+/// box by `0x6fc150`).
+fn pet_ring_frame(feet: Vec3, radius: f32, fade_angle: f32) -> DecalFrame {
+    let vert = 2.0 * radius;
+    DecalFrame {
+        min_y: -vert,
+        max_y: vert,
+        ..ring_frame(feet, radius, fade_angle)
+    }
+}
+
+/// The ring under our pet's target (`0x725bf0`, the unit's vtable `+0x70`, called from the render
+/// at `0x4f700a`): the unit whose guid is the target of the head of our pet list, unless it is our
+/// own character (`0x743f17`-`0x743f42`), for a second after our pet's target moved.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(super) fn update_pet_ring(
+    pets: Res<crate::ui_pet::PetList>,
+    (index, me): (Res<crate::net::GuidIndex>, Res<crate::net::SelfGuid>),
+    time: Res<Time>,
+    units: Query<
+        (
+            &Transform,
+            Option<&ObjectStore>,
+            Option<&NetEntity>,
+            Option<&crate::entities::mount::MountChild>,
+            Option<&TargetMovedAt>,
+        ),
+        With<Guid>,
+    >,
+    mounts: Query<&NetEntity, With<crate::entities::mount::MountBody>>,
+    creatures: Option<Res<crate::entities::Creatures>>,
+    self_store: Query<&ObjectStore, With<SelfPlayer>>,
+    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    decals: WorldDecal,
+    mut fade_angle: Local<f32>,
+    mut state: ResMut<PetRingState>,
+) {
+    let unit = |guid: u64| index.0.get(&guid).and_then(|&e| units.get(e).ok());
+    // The window, off the stamp of the pet on our descriptor.
+    let elapsed = self_store
+        .single()
+        .ok()
+        .and_then(|s| s.0.unit_pet_guid())
+        .and_then(unit)
+        .and_then(|(.., stamp)| pet_ring_elapsed(time.elapsed().as_millis(), stamp.copied()));
+    // The pet list's head's target (`0x5d33c0`), never ourselves.
+    let target = pets
+        .head()
+        .and_then(unit)
+        .and_then(|(_, store, ..)| store?.0.unit_target())
+        .filter(|&g| me.0 != Some(g));
+    state.verts.clear();
+    state.shown = false;
+    let (Some(elapsed), Some((tf, store, net, mount_child, _))) = (elapsed, target.and_then(unit))
+    else {
+        return;
+    };
+    let mount_scale = mount_child
+        .and_then(|mc| mounts.get(mc.0).ok())
+        .map_or(1.0, |mount| mount.scale);
+    let base = unit_ring_radius(
+        creatures.as_deref(),
+        net.and_then(|n| n.display_id),
+        store,
+        tf.scale.x * mount_scale,
+    );
+    let (radius, alpha) = pet_ring_shape(base, elapsed);
+    *fade_angle = ring_fade_angle(&camera).unwrap_or(*fade_angle);
+    let frame = pet_ring_frame(tf.translation, radius, *fade_angle);
+    state.feet = tf.translation;
+    state.alpha = alpha;
+    state.shown = project_ring_frame(&mut state.verts, &decals, &frame, radius);
 }
 
 /// The target's reaction toward our player as a rank `0..=6`, the direction every NPC colour uses
@@ -1110,6 +1276,256 @@ mod tests {
         can_attack_from_player, cooperates_with_player, plate_is_friendly, ring_reaction, Factions,
         NoGroup, UNIT_FLAG_PVP_ATTACKABLE,
     };
+
+    /// The pet ring lasts from the stamp to 999 ms after it (`0x725c57`, `0x725c65`), and needs a
+    /// stamp: a unit's constructor starts it a full window back (`0x73fbba`).
+    #[test]
+    fn the_pet_ring_lasts_one_second_from_the_stamp() {
+        use super::{pet_ring_elapsed, TargetMovedAt};
+        let at = Some(TargetMovedAt(5_000));
+        assert_eq!(pet_ring_elapsed(4_999, at), None, "before the stamp");
+        assert_eq!(pet_ring_elapsed(5_000, at), Some(0));
+        assert_eq!(pet_ring_elapsed(5_999, at), Some(999));
+        assert_eq!(pet_ring_elapsed(6_000, at), None, "a second on");
+        assert_eq!(pet_ring_elapsed(5_500, None), None, "no stamp");
+    }
+
+    /// The pet ring closes from `1.5 R + 2.3` to `R` as the cube of the time left, and its alpha
+    /// byte rises as `255 (4t)^2`, holds 255 from a quarter in to three quarters in, and falls as
+    /// `255 (1 - (4 (t - 0.75))^2)`, truncated (`0x725c76`-`0x725d46`).
+    #[test]
+    fn the_pet_ring_closes_in_and_fades_in_and_out() {
+        use super::pet_ring_shape;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let (r, a) = pet_ring_shape(2.0, 0);
+        assert!(close(r, 5.3), "1.5 * 2 + 2.3: {r}");
+        assert_eq!(a, 0.0);
+        let (r, _) = pet_ring_shape(2.0, 500);
+        assert!(close(r, 2.0 + 3.3 * 0.125), "{r}");
+        let (r, _) = pet_ring_shape(0.0, 900);
+        assert!(close(r, 2.3 * 0.001), "{r}");
+        let byte = |ms| (pet_ring_shape(1.0, ms).1 * 255.0).round() as u32;
+        assert_eq!(byte(100), 40, "255 * 0.16 = 40.8, truncated");
+        assert_eq!(byte(249), 252);
+        assert_eq!(byte(250), 255);
+        assert_eq!(byte(750), 255);
+        assert_eq!(byte(800), 244, "255 * (1 - 0.2^2) = 244.8, truncated");
+        assert_eq!(byte(999), 2, "255 * (1 - 0.996^2) = 2.03");
+    }
+
+    /// The pet ring's box reaches two radii up and down from the feet and one across, the
+    /// reference's half-heights `(r, r, 2r)` (`0x725d4b`-`0x725d62`), with the selection ring's
+    /// square, turn and mode.
+    #[test]
+    fn the_pet_rings_box_reaches_two_radii_up_and_down() {
+        let feet = bevy::prelude::Vec3::new(1.0, 2.0, 3.0);
+        let ring = super::ring_frame(feet, 1.5, 0.3);
+        let pet = super::pet_ring_frame(feet, 1.5, 0.3);
+        assert_eq!((pet.min_y, pet.max_y), (-3.0, 3.0));
+        assert_eq!(
+            (pet.min_x, pet.max_x, pet.min_z, pet.max_z),
+            (-1.5, 1.5, -1.5, 1.5)
+        );
+        assert_eq!(
+            (pet.center, pet.sin, pet.cos),
+            (ring.center, ring.sin, ring.cos)
+        );
+        assert!(pet.lifts && !pet.down_faces, "mode 1 too (`0x725db1`)");
+    }
+
+    /// Either dword of `UNIT_FIELD_TARGET` moving stamps its unit with the frame clock
+    /// (`0x716900`); another field, or another class's same index, stamps nothing.
+    #[test]
+    fn a_moved_target_field_stamps_its_unit() {
+        use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_TARGET};
+        use benilla_protocol::messages::ObjectType;
+        use bevy::prelude::*;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<crate::net::FieldChanged>()
+            .add_systems(Update, super::stamp_target_moves);
+        let mut edge = |index: u16, kind: ObjectType| {
+            let entity = app.world_mut().spawn_empty().id();
+            app.world_mut().write_message(crate::net::FieldChanged {
+                entity,
+                guid: 1,
+                kind,
+                index,
+                old: 0,
+                new: 9,
+            });
+            app.update();
+            app.world().get::<super::TargetMovedAt>(entity).is_some()
+        };
+        assert!(edge(FIELD_UNIT_TARGET, ObjectType::Unit), "low dword");
+        assert!(
+            edge(FIELD_UNIT_TARGET + 1, ObjectType::Player),
+            "high dword, a player"
+        );
+        assert!(!edge(FIELD_UNIT_HEALTH, ObjectType::Unit), "another field");
+        assert!(
+            !edge(FIELD_UNIT_TARGET, ObjectType::GameObject),
+            "not a unit block"
+        );
+    }
+
+    /// One `update_pet_ring` pass at 5300 ms over flat ground. Our character's descriptor holds
+    /// `charm` and `summon`, the units in `stamped` moved their target at 5000 ms, and the pet
+    /// list's head targets `target`; we and the summoned pet target [`OTHER`] all along. Where the
+    /// ring lies, when it is shown.
+    fn pet_ring_at(
+        charm: u64,
+        summon: u64,
+        stamped: &[u64],
+        target: u64,
+    ) -> Option<bevy::prelude::Vec3> {
+        use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_CHARM, FIELD_UNIT_SUMMON, FIELD_UNIT_TARGET,
+        };
+        use benilla_protocol::messages::ObjectType;
+        use benilla_protocol::ObjectFields;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+
+        let mut world = World::new();
+        world.spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-50.0, 0.0, -50.0),
+                    Vec3::new(50.0, 0.0, -50.0),
+                    Vec3::new(50.0, 0.0, 50.0),
+                    Vec3::new(-50.0, 0.0, 50.0),
+                ],
+                vec![[0, 2, 1], [0, 3, 2]],
+            ),
+        ));
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(5_300));
+        world.insert_resource(time);
+        world.init_resource::<super::PetRingState>();
+        let mut index = GuidIndex::default();
+        let units = [
+            (
+                ME,
+                0.0,
+                0x19,
+                vec![
+                    (FIELD_UNIT_CHARM, charm as u32),
+                    (FIELD_UNIT_SUMMON, summon as u32),
+                    (FIELD_UNIT_TARGET, OTHER as u32),
+                ],
+            ),
+            (HEAD, 2.0, 0x9, vec![(FIELD_UNIT_TARGET, target as u32)]),
+            (CHARMED, 4.0, 0x9, vec![]),
+            (SUMMONED, 6.0, 0x9, vec![(FIELD_UNIT_TARGET, OTHER as u32)]),
+            (MOB, 8.0, 0x9, vec![]),
+            (OTHER, 10.0, 0x9, vec![]),
+        ];
+        for (guid, x, kind, mut fields) in units {
+            fields.push((FIELD_OBJECT_TYPE, kind));
+            let class = if guid == ME {
+                ObjectType::Player
+            } else {
+                ObjectType::Unit
+            };
+            let mut unit = world.spawn((
+                Guid(guid),
+                Transform::from_xyz(x, 0.0, 0.0),
+                ObjectStore(ObjectFields::from_pairs(&fields).into_created(class)),
+            ));
+            if guid == ME {
+                unit.insert(SelfPlayer);
+            }
+            if stamped.contains(&guid) {
+                unit.insert(super::TargetMovedAt(5_000));
+            }
+            let entity = unit.id();
+            index.0.insert(guid, entity);
+        }
+        world.insert_resource(index);
+        world.insert_resource(SelfGuid(Some(ME)));
+        world.insert_resource(crate::ui_pet::PetList(vec![HEAD]));
+        world.run_system_once(super::update_pet_ring).unwrap();
+        let ring = world.resource::<super::PetRingState>();
+        ring.shown.then_some(ring.feet)
+    }
+
+    const ME: u64 = 1;
+    const HEAD: u64 = 2;
+    const CHARMED: u64 = 3;
+    const SUMMONED: u64 = 4;
+    const MOB: u64 = 5;
+    const OTHER: u64 = 6;
+    /// A guid that no object answers to.
+    const MISSING: u64 = 99;
+
+    /// The ring lies under the target of the head of our pet list (`0x5d33c0`), not ours nor the
+    /// summoned pet's, and never under our own character (`0x743f24`-`0x743f37`).
+    #[test]
+    fn the_pet_ring_lies_under_the_pet_list_heads_target_never_ours() {
+        let at = |target| pet_ring_at(0, SUMMONED, &[SUMMONED], target).map(|p| p.x);
+        assert_eq!(at(MOB), Some(8.0), "the head's target");
+        assert_eq!(at(CHARMED), Some(4.0), "another of the head's targets");
+        assert_eq!(at(ME), None, "our own character");
+        assert_eq!(at(0), None, "no target");
+    }
+
+    /// The window is the stamp of the pet on our descriptor, `UNIT_FIELD_CHARM` before
+    /// `UNIT_FIELD_SUMMON` (`0x725c11`-`0x725c22`).
+    #[test]
+    fn the_pet_rings_window_is_the_charms_stamp_before_the_summons() {
+        let shown =
+            |charm, summon, stamped: &[u64]| pet_ring_at(charm, summon, stamped, MOB).is_some();
+        assert!(shown(0, SUMMONED, &[SUMMONED]), "the summon, with no charm");
+        assert!(
+            !shown(0, SUMMONED, &[CHARMED]),
+            "a stamp on a unit we do not hold"
+        );
+        assert!(shown(CHARMED, SUMMONED, &[CHARMED]), "the charm");
+        assert!(
+            !shown(CHARMED, SUMMONED, &[SUMMONED]),
+            "the charm comes first"
+        );
+        assert!(!shown(0, 0, &[CHARMED, SUMMONED]), "no pet");
+        assert!(
+            !shown(MISSING, SUMMONED, &[SUMMONED]),
+            "a charm with no object draws none, and does not fall back to the summon"
+        );
+    }
+
+    /// `push_ring` draws the pet ring with the UI hidden and `ObjectSelectionCircle` at 0
+    /// (`0x725bf0` reads neither; `0x743ef9` gates only the target's ring).
+    #[test]
+    fn the_pet_ring_draws_with_the_ui_hidden_and_the_circle_off() {
+        use benilla_world::particles::buffer::EffectVertex;
+        let corner = EffectVertex {
+            pos: [0.0; 3],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        };
+        let drawn = |ui: bool, circle: bool, shown: bool| {
+            rings_drawn(false, false, |world| {
+                world.insert_resource(crate::ui_script::WorldUiShown(ui));
+                world.insert_resource(super::super::SelectionCircle(circle));
+                world.insert_resource(super::PetRingState {
+                    verts: vec![corner; 3],
+                    alpha: 1.0,
+                    shown,
+                    ..Default::default()
+                });
+            })
+        };
+        for (ui, circle) in [(true, true), (false, true), (true, false), (false, false)] {
+            assert_eq!(
+                drawn(ui, circle, true),
+                3,
+                "UI {ui}, ObjectSelectionCircle {circle}"
+            );
+        }
+        assert_eq!(drawn(true, true, false), 0, "not shown");
+    }
 
     /// The selection ring and the click-to-move ring have mode 1 (`0x725a6d`, `0x727716`): bit 0,
     /// so they land on the lifts in a building (`0x7e35f6`), and not on faces that point down.
@@ -1994,6 +2410,28 @@ mod tests {
             );
             crate::net::handlers::dispatch(world, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
             assert_eq!(acquire(world), None, "the fading model is not a candidate");
+        }
+
+        /// The unit the pick is passed becomes the selection and the target (`0x72c183`), for the pet's Attack as for a cast (`0x80d661`).
+        #[test]
+        fn a_foe_passed_to_the_attack_pick_becomes_the_selection() {
+            let (mut app, _mob, rx) = client_with_selected_mob();
+            let world = app.world_mut();
+            *world.resource_mut::<Selection>() = Selection::default();
+            let picked = world
+                .run_system_once(
+                    |mut pick: AttackPick,
+                     mut sel: ResMut<Selection>,
+                     mut seam: crate::creature_anim::AttackSeam| {
+                        pick.target(Some(MOB), &mut sel, &mut seam, false, &mut Vec::new())
+                    },
+                )
+                .expect("the pick runs on the built client");
+            assert_eq!(picked, Some(MOB));
+            assert_eq!(world.resource::<Selection>().guid, Some(MOB));
+            assert!(rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::SetSelection { guid: MOB })));
         }
 
         /// A respawn destroys and re-creates the guid in one tick: the create is a new object, and

@@ -7,7 +7,9 @@ use crate::net::Embodied;
 use crate::player::{head_height, CameraPivot, Player};
 use benilla_world::view::WorldCamera;
 
+mod advanced;
 mod anim_events;
+mod chunk_sound;
 mod cinematic;
 mod combat;
 mod creature;
@@ -41,6 +43,8 @@ pub(crate) mod probe;
 mod reverb;
 mod sheathe;
 mod spell;
+#[cfg(test)]
+mod test_rig;
 pub(crate) mod ui;
 mod vocal;
 mod water;
@@ -75,7 +79,7 @@ pub(crate) use zone::ExplorationSounds;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SoundPlays;
 
-/// The ambient emitters' pump, which moves its sounds to their sources after the plays.
+/// The pump of the placed models' loops and the map's own sounds, after the plays.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct EmitterPump;
 
@@ -118,9 +122,7 @@ pub(crate) struct SoundConfig {
     /// `Sound_EnableReverb` (default "0", `0x4d125b`): gates both the zone preset and the
     /// per-channel wet send. Read by [`reverb::zone_reverb`].
     pub reverb: bool,
-    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound starts,
-    /// since the reference blocks on its world load; sounds already playing, the zone's music and
-    /// ambience included, play on as the reference's do (`0x40ab70` stops none).
+    /// Not a CVar: set while the loading cover is up: no new sound is heard, an effect's waits for the drop, and those playing go on (`0x40ab70`).
     pub world_hold: bool,
     /// Not a CVar: the cinematic-in-progress flag `0xbd07fc` ([`feed_music_suppression`]), set at
     /// the start (`0x528bd6`) and cleared at the end after its world wait (`0x51d8d7`). No zone
@@ -303,6 +305,8 @@ pub(crate) struct SoundOutput {
     pub(crate) mixer: Option<Mixer>,
     /// Live kit channels, pumped by [`kit::pump_channels`].
     pub(crate) channels: Vec<kit::ActiveChannel>,
+    /// The kits playing through an advanced row ([`advanced`]).
+    pub(crate) advanced: advanced::AdvancedSounds,
     /// The `$WOW_SOUND_PROBE` recorder, here so the kit player can stamp every play.
     pub(crate) probe: Option<probe::Probe>,
     /// Live stream voices, rewritten each frame by their owners ([`zone`], [`glue`],
@@ -331,7 +335,7 @@ impl SoundOutput {
     /// loop its kit's louder copies silence is not counted: the reference's engine gives a silent
     /// channel the last place for its voices (`0x8e067e`).
     pub(crate) fn live_voices(&self) -> usize {
-        self.channels.iter().filter(|c| !c.crowded_silent()).count()
+        self.channels.iter().filter(|c| !c.voiceless()).count()
             + self.zone_streams
             + self.glue_streams
             + self.cinematic_streams
@@ -520,6 +524,7 @@ impl Plugin for SoundPlugin {
         app.insert_non_send_resource(SoundOutput {
             mixer,
             channels: Vec::new(),
+            advanced: Default::default(),
             probe,
             zone_streams: 0,
             glue_streams: 0,
@@ -858,10 +863,22 @@ fn stand_off(world: &mut World, unit: Entity, [you, moved, at_character]: [bool;
 /// ends at its decode, which [`SoundKits::opened`] tells.
 #[cfg(test)]
 fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    let advanced = benilla_formats::load_sound_advanced(&mut chain).expect("SoundEntriesAdvanced");
+    rig_over(world, chain, catalog, advanced);
+}
+
+/// [`deviceless_rig`] over tables of the caller's.
+#[cfg(test)]
+fn rig_over(
+    world: &mut World,
+    chain: benilla_formats::Chain,
+    catalog: benilla_formats::SoundKitCatalog,
+    advanced: benilla_formats::SoundAdvancedCatalog,
+) {
     glue::test_rig(world);
     world.init_resource::<AudioListener>();
-    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
-    world.insert_resource(SoundKits::new(catalog));
+    world.insert_resource(SoundKits::new(catalog).with_advanced(advanced));
     let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let light = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

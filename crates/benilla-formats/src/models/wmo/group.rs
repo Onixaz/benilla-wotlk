@@ -6,7 +6,7 @@ use std::io::Cursor;
 use anyhow::Result;
 use benilla_wmo::{parse_wmo, Color, ParsedWmo, WmoGroup, WmoLiquid};
 
-use super::{find_wmo_chunk, parse_wmo_root, WmoRoot};
+use super::{find_wmo_chunk, parse_wmo_root, WmoGroupInfo, WmoRoot};
 use crate::liquid::{LiquidKind, LiquidMesh};
 use crate::models::{
     remap_submesh, Combiner, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, WmoBatchClass,
@@ -784,6 +784,25 @@ fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<
 /// REPEAT or CLAMP_TO_EDGE (`0x69d66e`).
 fn texture1_wrap(flags: u32) -> (bool, bool) {
     (flags & 0x40 == 0, flags & 0x80 == 0)
+}
+
+/// Group `index`'s batches ([`wmo_group_submeshes`]), each carrying the group's light sphere
+/// ([`RenderSubmesh::wmo_sphere`], [`WmoGroupInfo::light_sphere`]): the reference gathers the M2
+/// point lights for every drawn group round it (`0x7964a0`), so every batch the group draws takes
+/// the same four. A group past the root's MOGI table gets none.
+pub fn wmo_group_submeshes_in(
+    group_bytes: &[u8],
+    root: &WmoRoot,
+    index: usize,
+) -> Result<Vec<RenderSubmesh>> {
+    let wmo_sphere = root
+        .group_infos()
+        .get(index)
+        .map(WmoGroupInfo::light_sphere);
+    Ok(wmo_group_submeshes(group_bytes, root)?
+        .into_iter()
+        .map(|s| RenderSubmesh { wmo_sphere, ..s })
+        .collect())
 }
 
 /// Build one group's render submeshes against `root`; empty if the bytes are not a group.

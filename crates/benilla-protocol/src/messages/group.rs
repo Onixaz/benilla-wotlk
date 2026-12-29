@@ -454,8 +454,9 @@ impl PartyMemberStatsInfo {
         self.cur_hp = Some(fields.unit_health().unwrap_or(0));
         self.max_hp = Some(fields.unit_max_health().unwrap_or(0));
         self.power_type = Some(power_type);
-        // The record holds `u16` power and level, each dword's low word (`0x6e13d8`-`0x6e1404`).
-        self.cur_power = Some(fields.unit_power(power_type).unwrap_or(0) as u16);
+        // The record holds `u16` power and level, each dword's low word (`0x6e13d8`-`0x6e1404`);
+        // the power is the field, never the predicted copy (`0x6e13d1`).
+        self.cur_power = Some(fields.unit_power_read(power_type, false).unwrap_or(0) as u16);
         self.max_power = Some(fields.unit_max_power(power_type).unwrap_or(0) as u16);
         self.level = Some(fields.unit_level().unwrap_or(0) as u16);
         self.auras = Some(

@@ -4,7 +4,7 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use super::binding_abi::{flag, ftol};
+use super::binding_abi::{bool_or_default, flag, ftol};
 use super::item_link::{item_hyperlink, reference_atoi, ItemLinkFields};
 use super::item_search::{find_item, held_count, ItemQuery, CARRIED};
 use super::item_stats::item_record;
@@ -56,18 +56,6 @@ fn template_of(lua: &Lua, v: &Value) -> mlua::Result<Option<ItemTemplateView>> {
     let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
     let id = item_arg(lua, &model, v)?;
     Ok(item_record(&model, id))
-}
-
-/// A Lua boolean argument as the reference's string-or-number read takes it: nil, false, 0 and
-/// `"0"` are off.
-fn bool_arg(v: &Value) -> bool {
-    match v {
-        Value::Nil | Value::Boolean(false) => false,
-        Value::Integer(0) => false,
-        Value::Number(n) => *n != 0.0,
-        Value::String(s) => s.to_string_lossy() != "0",
-        _ => true,
-    }
 }
 
 /// `GetItemStats`'s and `GetItemStatDelta`'s item: a link's template and fields (`0x6207a0`), read
@@ -127,14 +115,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // GetItemCount(item[, includeBank[, includeCharges]]) (`0x51c2e0`): counted through our
     // player's own inventory at the call (`0x754d00`), the bank flag adding the bank and the
-    // charges flag broken items, a charged item's charges and a reagent's uses. Without a live
-    // view, the stacks the containers' view holds.
+    // charges flag broken items, a charged item's charges and a reagent's uses, each the boolean
+    // argument (`0x815500`, an absent one off, `0x51c2f1`, `0x51c2fd`). Without a live view, the
+    // stacks the containers' view holds.
     g.set(
         "GetItemCount",
         lua.create_function(|lua, (item, bank, charges): (Value, Value, Value)| {
             let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
             let id = item_arg(lua, &model, &item)?;
-            let (bank, charges) = (bool_arg(&bank), bool_arg(&charges));
+            let bank = bool_or_default(Some(&bank), false);
+            let charges = bool_or_default(Some(&charges), false);
             let count = super::read_live(|l| l.item_count(id, bank, charges))
                 .flatten()
                 .unwrap_or_else(|| held_count(&model, id, bank, charges));

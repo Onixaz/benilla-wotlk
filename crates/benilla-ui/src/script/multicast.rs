@@ -5,7 +5,7 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::action::ACTION_KIND_SPELL;
-use super::binding_abi::number_arg;
+use super::binding_abi::{bool_or_default, number_arg};
 use super::Model;
 
 /// Action slot 133 in Lua (wire 132), the first of three pages of four element slots.
@@ -109,10 +109,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // The player's book (`0x53b4e0`), or the pet's book then its bar (`0x5d3560`).
+    // The player's book (`0x53b4e0`), or the pet's book then its bar (`0x5d3560`) by the
+    // boolean argument (`0x815500`, an absent one off, `0x53c3e1`).
     g.set(
         "IsSpellKnown",
-        lua.create_function(|lua, (v, is_pet): (Value, Option<Value>)| {
+        lua.create_function(|lua, (v, is_pet): (Value, Value)| {
             let usage = "Usage: IsSpellKnown(spellID[, isPet])";
             let id = number_arg(lua, v, usage)?;
             let Ok(id) =
@@ -122,7 +123,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             else {
                 return Err(mlua::Error::runtime(usage));
             };
-            let is_pet = is_pet.is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)));
+            let is_pet = bool_or_default(Some(&is_pet), false);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");

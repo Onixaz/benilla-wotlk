@@ -187,6 +187,8 @@ mod tests {
         ("cursor.rs", "last_ptr"),
         // The wheel's fraction toward its next notch, a fact about the device, not the VM.
         ("bindings.rs", "notches"),
+        // The spell `/castvis` last started on a unit, a fact about the world, not the VM.
+        ("ui_chat/input/mod.rs", "vis_started"),
     ];
 
     use crate::test_support::{fn_parameter_lists, rust_files};

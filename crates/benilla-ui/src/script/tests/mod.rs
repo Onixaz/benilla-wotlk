@@ -6,6 +6,7 @@ mod addon_index_space;
 mod addon_only;
 mod anchors;
 mod backdrop;
+mod bool_arguments;
 mod button;
 mod channel;
 pub(super) mod common;

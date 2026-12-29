@@ -4048,3 +4048,32 @@ fn list_channels_adds_its_packed_line_in_the_call() {
         ["", "[1. General - Elwynn Forest] [3. Charz] "]
     );
 }
+
+/// A `/castvis` start ends another spell's running cast first (`0x80545c`), not an ended one's or another unit's.
+#[test]
+fn a_castvis_start_replaces_the_last_spell_s() {
+    use super::input::castvis_replaces;
+    use crate::creature_anim::CastEventKind::{Go, Start};
+    let [a, b] = [1, 2].map(bevy::prelude::Entity::from_bits);
+    let start = Start { visuals: true };
+    let mut started = None;
+    assert_eq!(castvis_replaces(&mut started, a, 133, start), None);
+    assert_eq!(
+        castvis_replaces(&mut started, a, 133, start),
+        None,
+        "the same spell"
+    );
+    assert_eq!(castvis_replaces(&mut started, a, 116, start), Some(133));
+    assert_eq!(
+        castvis_replaces(&mut started, b, 133, start),
+        None,
+        "another unit"
+    );
+    let go = Go { ends_cast: true };
+    assert_eq!(castvis_replaces(&mut started, b, 133, go), None);
+    assert_eq!(
+        castvis_replaces(&mut started, b, 116, start),
+        None,
+        "an ended one"
+    );
+}

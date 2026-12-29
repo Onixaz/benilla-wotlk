@@ -3,15 +3,15 @@
 use mlua::{Lua, Table, Value, Variadic};
 
 use crate::layout::{Anchor, Point};
-use crate::script::binding_abi::optional_string;
+use crate::script::binding_abi::{bool_or_default, optional_string};
 use crate::script::object::{decode_id, frame_handle_of};
 use crate::script::region::region_handle_of;
 use crate::widget::{KindState, TooltipAnchor, TOOLTIP_LINE_GAP, TOOLTIP_PAD};
 
 use super::{
-    append_line, bool_arg, clear_content, display_name, fire_cleared, hide_tooltip,
-    parse_line_color, parse_line_tail, reset_position, set_owner_core, set_shown, text_of, tip_mut,
-    with_tip, write_cell, REG_TOOLTIP_METHODS,
+    append_line, clear_content, display_name, fire_cleared, hide_tooltip, parse_line_color,
+    parse_line_tail, reset_position, set_owner_core, set_shown, text_of, tip_mut, with_tip,
+    write_cell, REG_TOOLTIP_METHODS,
 };
 
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -140,9 +140,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetText(text, r, g, b, alpha, wrap): alpha has its own number gate, default 1, and a text
-    // that is neither string nor number raises the binding's usage error. It clears, writes line 1
-    // and shows: the empty-slot hover calls no Show after it (PaperDollFrame.lua:747).
+    // SetText(text, r, g, b, alpha, wrap): alpha has its own number gate, default 1, wrap is the
+    // boolean argument (`0x815500`, an absent one off, `0x62055b`), and a text that is neither
+    // string nor number raises the binding's usage error. It clears, writes line 1 and shows: the
+    // empty-slot hover calls no Show after it (PaperDollFrame.lua:747).
     m.set(
         "SetText",
         lua.create_function(|lua, (this, args): (Table, Variadic<Value>)| {
@@ -162,7 +163,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(Value::Integer(i)) => *i as f32,
                 _ => 1.0,
             };
-            let wrap = bool_arg(args.get(5));
+            let wrap = bool_or_default(args.get(5), false);
             {
                 let mut model = crate::script::model_mut_of(lua);
                 clear_content(&mut model, h);
@@ -332,11 +333,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             super::add_texture(lua, &this, texture, coords, [1.0; 4])
         })?,
     )?;
-    // SetMinimumWidth(w [, force]): the auto-size floor `SetTooltipMoney` raises (`0x61d040`).
+    // SetMinimumWidth(w [, force]): the auto-size floor `SetTooltipMoney` raises (`0x61d040`);
+    // force is the boolean argument (`0x815500`, an absent one off, `0x61d0a7`).
     m.set(
         "SetMinimumWidth",
         lua.create_function(|lua, (this, w, force): (Table, f32, Value)| {
-            let force = !matches!(force, Value::Nil | Value::Boolean(false));
+            let force = bool_or_default(Some(&force), false);
             with_tip(lua, &this, |t| {
                 t.min_width = w.max(0.0);
                 t.min_width_forced = force;

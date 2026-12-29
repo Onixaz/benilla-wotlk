@@ -1,5 +1,5 @@
 //! The aura reads the bindings make at the call (`0x6147c0`): a held unit's [`UnitAuras`] table
-//! in display order (`0x72c510`) through the display filter, or, for a unit the object manager does
+//! in display order (`0x72c510`), or, for a unit the object manager does
 //! not hold, its roster record's block. [`AuraLive`] is the live view's part that walks them.
 
 use bevy::ecs::system::SystemParam;
@@ -9,13 +9,14 @@ use benilla_formats::{SpellCatalog, SpellDisplay, SpellDurationCatalog};
 use benilla_protocol::messages::{
     RecordAura, AURA_UPDATE_FLAG_HARMFUL, AURA_UPDATE_FLAG_SELF_CAST,
 };
+use benilla_protocol::{ObjectFields, OwnerFallback};
 use benilla_ui::script::{AuraFacts, AuraState, UnitAuraSlots};
 
 use crate::char_select::ClientState;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, Reputations};
 use crate::target::{is_friendly, Factions};
 use crate::ui_action::Spells;
-use crate::unit_auras::{UnitAura, UnitAuras};
+use crate::unit_auras::{AuraRank, ListRules, UnitAura, UnitAuras};
 
 /// Adds the session's tracking reset.
 pub(crate) struct UiAuraPlugin;
@@ -59,7 +60,7 @@ struct ListCtx<'a> {
     durations: Option<&'a SpellDurationCatalog>,
     viewer: Viewer,
     clock_offset: f64,
-    /// What the `RAID` list reads off the book; `None` lists nothing there.
+    /// What the `RAID` list and the rank read off the book; `None` lists nothing under `RAID`.
     raid: Option<RaidBook<'a>>,
     /// The book's steal mask where we can attack the unit walked, else 0 (`0x53d683`, `0x53d6b5`).
     steal_mask: u32,
@@ -72,6 +73,13 @@ struct RaidBook<'a> {
     known: &'a std::collections::BTreeSet<u32>,
     pet: &'a [benilla_protocol::messages::PetActionEntry],
     dispel_types: &'a [i32],
+}
+
+impl RaidBook<'_> {
+    /// A spell of ours or our pet's.
+    fn knows(&self, spell: u32) -> bool {
+        self.known.contains(&spell) || self.pet.iter().any(|e| e.action() == spell)
+    }
 }
 
 /// The dispel types the book registers at learn (`0x542170`): each `SPELL_EFFECT_DISPEL` (38)
@@ -90,6 +98,21 @@ pub(crate) fn dispel_types(
         }
     }
     out
+}
+
+/// The creature entries the book registers at learn (`0x54208c`-`0x542136`): the misc value of a
+/// first effect that summons (28) or summons a pet (56).
+pub(crate) fn summon_entries(
+    known: &std::collections::BTreeSet<u32>,
+    catalog: &SpellCatalog,
+) -> Vec<u32> {
+    known
+        .iter()
+        .filter_map(|&id| catalog.get(id))
+        .filter(|d| matches!(d.effects[0], 28 | 56))
+        .filter_map(|d| u32::try_from(d.effect_misc_value[0]).ok())
+        .filter(|&entry| entry != 0)
+        .collect()
 }
 
 /// The steal mask a known spell registers at learn (`0x542222`-`0x542270`): its first effect steals
@@ -142,13 +165,10 @@ fn in_raid_list(
     if harmful {
         return i32::try_from(d.dispel).is_ok_and(|t| book.dispel_types.contains(&t));
     }
-    (book.known.contains(&spell_id) || book.pet.iter().any(|e| e.action() == spell_id))
+    book.knows(spell_id)
         && d.attributes_ex3 & 0x4000 == 0
         && d.effect_implicit_target_a[0] != 1
-        && !d
-            .effects
-            .iter()
-            .any(|e| matches!(e, 27 | 35 | 65 | 119 | 128 | 129 | 143))
+        && !d.effects.iter().any(|e| AREA_AURA_EFFECTS.contains(e))
 }
 
 /// What the aura-show check (`0x53d580`) reads off the active player: the casters its caster-only
@@ -208,30 +228,94 @@ fn aura_state(ctx: ListCtx, a: &AuraInput) -> AuraState {
     }
 }
 
-/// The facts the finder's filter and name match read off `a` (`0x72ca9e`-`0x72cae3`).
-fn aura_facts<'a>(ctx: ListCtx<'a>, a: &AuraInput) -> AuraFacts<'a> {
+/// The facts the finder's filter and name match read off `a` (`0x72ca9e`-`0x72cae3`), with its
+/// `RAID` membership and whether it is ours as the walk found them.
+fn aura_facts<'a>(ctx: ListCtx<'a>, a: &AuraInput, raid: bool, ours: bool) -> AuraFacts<'a> {
     let display = ctx.catalog.and_then(|cat| cat.get(a.spell_id));
-    let harmful = a.flags & AURA_UPDATE_FLAG_HARMFUL != 0;
     AuraFacts {
         spell_id: a.spell_id,
-        helpful: !harmful,
+        helpful: a.flags & AURA_UPDATE_FLAG_HARMFUL == 0,
         cancelable: a.flags & benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE != 0,
-        raid: in_raid_list(ctx.raid, display, a.spell_id, harmful),
-        caster: a.caster,
+        raid,
+        ours,
         name: display.map(|d| d.name.as_str()),
         rank: display.and_then(|d| d.rank.as_deref()),
     }
 }
 
-/// A unit's listed auras through the display filter.
-fn table_inputs<'a>(
-    table: &'a UnitAuras,
+/// Whether an aura is ours (`0x53bd70`): cast by us, by a unit that charms or summons us, or by one
+/// whose charmer, else creator, is us. `fields` are the caster's where we hold it as a unit.
+fn is_ours(me: u64, caster: u64, fields: Option<&ObjectFields>) -> bool {
+    me != 0
+        && caster != 0
+        && (caster == me
+            || fields.and_then(ObjectFields::unit_pet_guid) == Some(me)
+            || fields.and_then(|c| c.unit_owner(OwnerFallback::CreatedBy)) == Some(me))
+}
+
+/// The rebuild's rules on a held unit: `caster` finds a held unit's fields and `known_creature`
+/// whether an entry's creature record came.
+struct TableRules<'a, C, K> {
     ctx: ListCtx<'a>,
-) -> impl Iterator<Item = AuraInput> + 'a {
-    table
-        .listed()
-        .filter(move |a| shown_in_aura_ui(ctx, a.spell_id, a.flags, a.caster))
-        .map(AuraInput::from)
+    /// The creature entries our summon spells name (`0xbe8e44`).
+    summon_entries: &'a [u32],
+    caster: C,
+    known_creature: K,
+}
+
+impl<'a, C, K> TableRules<'a, C, K>
+where
+    C: Fn(u64) -> Option<&'a ObjectFields>,
+    K: Fn(u32) -> bool,
+{
+    /// Whether we could apply it (`0x53d750`): a known spell of ours or our pet's with an aura
+    /// effect (`0x76bd50`), or the cast of a controlled creature, its record held (`0x53d830`), of a
+    /// kind our spells summon.
+    fn applicable(&self, a: &UnitAura, caster: Option<&ObjectFields>) -> bool {
+        let book = self.ctx.raid.as_ref();
+        let known = book.is_some_and(|b| b.knows(a.spell_id));
+        let applies = known
+            && self
+                .ctx
+                .catalog
+                .and_then(|c| c.get(a.spell_id))
+                .is_some_and(|d| {
+                    d.effects
+                        .iter()
+                        .any(|&e| e == 6 || AREA_AURA_EFFECTS.contains(&e))
+                });
+        applies
+            || caster
+                .filter(|c| c.unit_owner(OwnerFallback::CreatedBy).is_some())
+                .and_then(ObjectFields::object_entry)
+                .is_some_and(|e| self.summon_entries.contains(&e) && (self.known_creature)(e))
+    }
+}
+
+impl<'a, C, K> ListRules for TableRules<'a, C, K>
+where
+    C: Fn(u64) -> Option<&'a ObjectFields>,
+    K: Fn(u32) -> bool,
+{
+    fn shown(&self, a: &UnitAura) -> bool {
+        shown_in_aura_ui(self.ctx, a.spell_id, a.flags, a.caster)
+    }
+
+    fn raid(&self, a: &UnitAura) -> bool {
+        let display = self.ctx.catalog.and_then(|c| c.get(a.spell_id));
+        in_raid_list(self.ctx.raid, display, a.spell_id, a.is_harmful())
+    }
+
+    fn rank(&self, a: &UnitAura) -> AuraRank {
+        let caster = (self.caster)(a.caster);
+        if is_ours(self.ctx.viewer.player, a.caster, caster) {
+            AuraRank::Ours
+        } else if self.applicable(a, caster) {
+            AuraRank::Applicable
+        } else {
+            AuraRank::Other
+        }
+    }
 }
 
 /// A roster record's aura block as `UnitAura`'s record walk reads it (`0x614a80`-`0x614b9c`):
@@ -339,11 +423,12 @@ fn shown_in_aura_ui(ctx: ListCtx, spell_id: u32, flags: u8, caster: u64) -> bool
             || u32::from(viewer.vision) & 1u32.wrapping_shl(d.required_aura_vision - 1) != 0)
 }
 
-/// What a walk reads off the book: the player's known spells and the dispel types the book update
-/// registered, and its pet's guid and spells.
+/// What a walk reads off the book: the player's known spells, the dispel types and the summoned
+/// creatures the book update registered, and its pet's guid and spells.
 pub(crate) struct AuraBook<'a> {
     pub(crate) known: Option<&'a std::collections::BTreeSet<u32>>,
     pub(crate) dispel_types: &'a [i32],
+    pub(crate) summon_entries: &'a [u32],
     pub(crate) steal_mask: u32,
     pub(crate) pet: u64,
     pub(crate) pet_spells: &'a [benilla_protocol::messages::PetActionEntry],
@@ -380,12 +465,14 @@ impl AuraLive<'_, '_> {
     }
 
     /// `UnitAura`'s walk (`0x6147c0`): a held unit's listed auras behind its unit gate, else the
-    /// roster record's block; the first aura `pick` takes is built.
+    /// roster record's block, which knows no `PLAYER`; the first aura `pick` takes is built. `raid`
+    /// and `player` are the filter's bits.
     pub(crate) fn find(
         &self,
         guid: u64,
         ui_now: f64,
         raid: bool,
+        player: bool,
         book: AuraBook,
         pick: &mut dyn FnMut(&AuraFacts<'_>) -> bool,
     ) -> Option<AuraState> {
@@ -425,14 +512,13 @@ impl AuraLive<'_, '_> {
                 vision: my_store.and_then(|s| s.0.player_aura_vision()).unwrap_or(0),
             },
             clock_offset: self.clock_offset(ui_now),
-            raid: raid.then_some(RaidBook {
+            raid: Some(RaidBook {
                 known: book.known.unwrap_or(&empty),
                 pet: book.pet_spells,
                 dispel_types: book.dispel_types,
             }),
             steal_mask,
         };
-        let mut take = |a: &AuraInput| pick(&aura_facts(ctx, a));
         let found = match held {
             Some((entity, store)) => {
                 // A unit no aura packet has reached lists nothing.
@@ -454,11 +540,36 @@ impl AuraLive<'_, '_> {
                 {
                     return None;
                 }
-                table_inputs(table, ctx).find(|a| take(a))
+                let caster = |guid: u64| self.held(guid).map(|(_, s)| &s.0);
+                let rules = TableRules {
+                    ctx,
+                    summon_entries: book.summon_entries,
+                    caster,
+                    known_creature: |entry| {
+                        self.names
+                            .as_ref()
+                            .is_some_and(|n| n.creature_record(entry).is_some())
+                    },
+                };
+                table
+                    .find_listed(raid, &rules, |a| {
+                        let ours = player && is_ours(me, a.caster, caster(a.caster));
+                        pick(&aura_facts(ctx, &a.into(), raid, ours))
+                    })
+                    .map(|a| AuraInput::from(&a))
             }
             None => {
                 let group = self.group.as_deref()?;
-                record_inputs(group.roster_auras(guid), ctx).find(|a| take(a))
+                record_inputs(group.roster_auras(guid), ctx).find(|a| {
+                    let listed = raid
+                        && in_raid_list(
+                            ctx.raid,
+                            catalog.and_then(|c| c.get(a.spell_id)),
+                            a.spell_id,
+                            a.flags & AURA_UPDATE_FLAG_HARMFUL != 0,
+                        );
+                    pick(&aura_facts(ctx, a, listed, true))
+                })
             }
         };
         found.map(|a| aura_state(ctx, &a))
@@ -611,9 +722,25 @@ mod tests {
         inputs.iter().map(|a| aura_state(ctx, a)).collect()
     }
 
+    /// `table`'s listed auras under `ctx`, no caster held.
+    fn table_inputs(table: &UnitAuras, ctx: ListCtx) -> Vec<AuraInput> {
+        let rules = TableRules {
+            ctx,
+            summon_entries: &[],
+            caster: |_| None,
+            known_creature: |_| false,
+        };
+        let mut out = Vec::new();
+        table.find_listed(false, &rules, |a| {
+            out.push(a.into());
+            false
+        });
+        out
+    }
+
     /// [`table_inputs`] as the list.
     fn other_unit_auras(table: &UnitAuras) -> Vec<AuraState> {
-        let inputs: Vec<AuraInput> = table_inputs(table, NO_SPELLS).collect();
+        let inputs = table_inputs(table, NO_SPELLS);
         aura_list(NO_SPELLS, &inputs)
     }
 
@@ -740,7 +867,7 @@ mod tests {
             catalog: Some(&catalog),
             ..NO_SPELLS
         };
-        let inputs: Vec<AuraInput> = table_inputs(&table, ctx).collect();
+        let inputs = table_inputs(&table, ctx);
         let listed: Vec<(u32, Option<String>)> = aura_list(ctx, &inputs)
             .into_iter()
             .map(|a| (a.spell_id, a.name))
@@ -765,7 +892,8 @@ mod tests {
         assert_eq!(roster, [6673]);
 
         // No catalog at all: nothing is known to be missing, so both stay.
-        assert_eq!(table_inputs(&table, NO_SPELLS).count(), 2);
+        let table = UnitAuras::of(7, &[(1, 5302, 0x39), (2, 6673, 0x3b)]);
+        assert_eq!(table_inputs(&table, NO_SPELLS).len(), 2);
     }
 
     /// The aura-show check's viewer legs (`0x53d580`): a caster-only aura lists only when the

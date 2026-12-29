@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use crate::char_select::ClientState;
 
+pub(crate) mod aura_waiver;
 mod bind_gates;
 mod cast_send;
 pub(crate) mod cast_target;
@@ -24,6 +25,8 @@ pub(crate) mod net;
 mod range_check;
 mod range_units;
 mod rank_pick;
+#[cfg(test)]
+mod shapeshift_waiver_tests;
 pub(crate) mod targeting;
 pub(crate) mod text_caster;
 pub(crate) mod usable;
@@ -42,9 +45,9 @@ pub(crate) use cast_target::{
 pub(crate) use combo::ComboPoints;
 pub(crate) use cooldowns::Cooldowns;
 pub(crate) use inflight::{
-    cancel_casts_at, cancel_records, cast_interrupted_by_combat, inflight, pet_setter_cancel,
-    ActiveChannel, AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
-    SPELL_INTERRUPT_MOVEMENT,
+    cancel_casts_at, cancel_ranged_casts, cancel_records, cast_interrupted_by_combat, inflight,
+    pet_setter_cancel, ranged_cast_pending, ActiveChannel, AutoRepeatActive, PendingCast,
+    PendingRecord, QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_DURATION, OP_GCD, OP_RADIUS};
 #[cfg(test)]

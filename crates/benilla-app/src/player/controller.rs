@@ -175,7 +175,7 @@ fn relative_move(
     let held = rig.look.is_some() && camera::look_holds_cursor(&rig, window.focused);
     let any = binds.control_word() != 0 || rig.world_mouse.scripted();
     if held && any {
-        camera::charge_click_tests(&mut tests, m.delta, *look_cfg);
+        camera::charge_click_tests(&mut tests, m.delta, *look_cfg, window.size());
     }
     // The mouse bits as this pass's bindings leave them: the clear that lets go the last one puts
     // the mouse back to the cursor (`0x512dc0` at `0x5fa569`), so later motion is the cursor's and
@@ -1375,7 +1375,10 @@ pub(super) fn seat(
         box_aspect(&rect, projection),
         benilla_world::view::NEAR_CLIP,
     );
-    rig.dive_tilt.follow(followed.target(&view, s.moved));
+    let target = followed.target(&view, s.moved);
+    rig.dive_tilt.follow(target);
+    // Held whatever the setting, which only decides whether it is asked (`0x6075d7`).
+    let held = followed.keeps_view(&view, &player, &mut rig.held_transport, target, s.dt);
     let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
     camera::seat_on_subject(
         s.dt,
@@ -1399,7 +1402,7 @@ pub(super) fn seat(
             smooth_style: follow_cfg.style,
             tracking_style: follow_cfg.tracking_style,
             subject: camera_dynamics::SubjectState {
-                keeps_view: !options.water_collision && followed.keeps_view(&view, &player),
+                keeps_view: !options.water_collision && held,
                 ..s.subject
             },
             // Of this frame's place: a teleport renews the unit's liquid (`0x7440f0`) before it makes

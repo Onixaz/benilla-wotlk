@@ -15,10 +15,7 @@ use crate::ui_social::SocialState;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{
-    play_kit_ext, stop_older_emote_voices, Follow, KitRef, Latch, PlayExtras, SoundCategory,
-    SoundKits,
-};
+use super::kit::{play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The race and sex a unit's voice kit is picked by: the descriptor's while the display is native,
@@ -177,8 +174,7 @@ fn voice_extras(voice: &EmoteVoice) -> PlayExtras {
     }
 }
 
-/// Play a voice, then stop the unit's previous emote voice (`[unit+0x934]`); a play that opens no
-/// channel stops nothing. Shared by the text-emote voice and the `$CSD` anim event. A Death
+/// Play a voice over the unit's previous emote voice (`[unit+0x934]`). Shared by the text-emote voice and the `$CSD` anim event. A Death
 /// Knight's takes its voice chain, except kit 6576 (`0x746f6f`).
 pub(super) fn play_emote_voice(
     kits: &mut SoundKits,
@@ -193,7 +189,6 @@ pub(super) fn play_emote_voice(
     const UNFILTERED_EMOTE_KIT: u32 = 6576;
     let EmoteVoice {
         kit,
-        unit,
         at,
         check_cvars,
         ..
@@ -211,7 +206,7 @@ pub(super) fn play_emote_voice(
             .flatten(),
         ..voice_extras(&voice)
     };
-    let opened = play_kit_ext(
+    play_kit_ext(
         kits,
         assets,
         out,
@@ -221,11 +216,7 @@ pub(super) fn play_emote_voice(
         Some(at),
         SoundCategory::Sfx,
         extras,
-    )?;
-    if opened {
-        stop_older_emote_voices(out, unit);
-    }
-    Ok(opened)
+    )
 }
 
 /// The text voice's form gate (`0x7470a3`): a shapeshift, a form row that is no stance (`0x721ca0`),

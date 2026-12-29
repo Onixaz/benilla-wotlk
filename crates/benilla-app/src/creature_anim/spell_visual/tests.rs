@@ -475,10 +475,7 @@ fn precast_kit_sound_rings_once_at_start() {
     assert!(
         matches!(
             played.as_slice(),
-            [
-                SpellKitSound::EndPrecast { spell_id: None, .. },
-                SpellKitSound::Play { kit_sound, .. }
-            ] if *kit_sound == HERB_SOUND
+            [SpellKitSound::Play { kit_sound, .. }] if *kit_sound == HERB_SOUND
         ),
         "START rings the precast kit's sound once (got {played:?})"
     );
@@ -548,11 +545,13 @@ fn held_strike_sound_reads_the_visuals_field_14() {
         ..crate::ui_action::Spells::empty_for_tests()
     };
     assert_eq!(
-        super::held_strike_sound(&spells, &visuals, MINING),
+        super::held_strike_sound(&spells, &visuals, MINING, || None),
         Some(1143)
     );
-    assert_eq!(super::held_strike_sound(&spells, &visuals, FIREBALL), None);
-    assert_eq!(super::held_strike_sound(&spells, &visuals, 999), None);
+    for silent in [FIREBALL, 999] {
+        let strike = super::held_strike_sound(&spells, &visuals, silent, || None);
+        assert_eq!(strike, None, "{silent}");
+    }
 }
 
 #[test]
@@ -1519,7 +1518,7 @@ fn a_targetless_dest_go_spawns_a_ground_missile_whose_arrival_sounds_at_the_poin
     assert!(
         matches!(
             sounds[..],
-            [SpellKitSound::PlayAt { pos, kit_sound, by_model: false, hold: None }] if pos == at && kit_sound == BOOM
+            [SpellKitSound::PlayAt { pos, kit_sound, by_model: false, .. }] if pos == at && kit_sound == BOOM
         ),
         "the area kit's sound, at the landing point: {sounds:?}"
     );
@@ -1576,11 +1575,12 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
         server_time: 0,
     });
     app.update();
+    // The world effect is made ahead of the base one, so it carries the sound (`0x745230`).
     let bursts: Vec<_> = app
         .world_mut()
         .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
         .drain()
-        .map(|b| (b.path, b.pos, b.owner, b.looping))
+        .map(|b| (b.path, b.pos, b.owner, b.looping, b.voice))
         .collect();
     // In the caster's effect list, for one pass (`0x745742`).
     let held = Some((caster, 2120));
@@ -1591,9 +1591,16 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
                 "Spells\\Flamestrike_Impact_Base.mdx".to_string(),
                 at,
                 held,
-                false
+                false,
+                None
             ),
-            ("Spells\\Blizzard_Spawn.mdx".to_string(), at, held, false),
+            (
+                "Spells\\Blizzard_Spawn.mdx".to_string(),
+                at,
+                held,
+                false,
+                Some(SPARK)
+            ),
         ]
     );
     let sounds: Vec<_> = app
@@ -2754,7 +2761,7 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter(|s| {
-                matches!(s, SpellKitSound::PlayAt { pos, kit_sound, hold: None, .. } if *pos == at && *kit_sound == BOOM)
+                matches!(s, SpellKitSound::PlayAt { pos, kit_sound, .. } if *pos == at && *kit_sound == BOOM)
             })
             .count()
     };
@@ -2897,12 +2904,7 @@ fn a_go_plays_the_area_kits_at_each_extra_point() {
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter_map(|s| match s {
-                SpellKitSound::PlayAt {
-                    pos,
-                    kit_sound,
-                    hold: None,
-                    ..
-                } => Some((kit_sound, pos)),
+                SpellKitSound::PlayAt { pos, kit_sound, .. } => Some((kit_sound, pos)),
                 _ => None,
             })
             .collect()
@@ -2973,10 +2975,11 @@ fn a_delayed_area_kit_on_a_transport_plays_where_it_has_moved() {
                 AREA_KIT,
                 VisualKit {
                     sound: Some(BOOM),
+                    world_effect: Some(5721),
                     ..Default::default()
                 },
             )]),
-            HashMap::new(),
+            HashMap::from([(5721, "Spells\\Ring.mdx".to_string())]),
         )))
         .add_systems(Update, super::play_delayed_area_kits);
     let deck = app
@@ -3339,7 +3342,6 @@ fn the_impact_kit_is_the_casters_on_the_caster_and_the_targets_elsewhere() {
         [SpellKitSound::PlayAt {
             pos,
             kit_sound: 100,
-            hold: None,
             ..
         }] => assert_eq!(*pos, at),
         other => panic!("one point sound of the impact kit, got {other:?}"),
@@ -4217,6 +4219,109 @@ fn an_area_kit_at_a_point_plays_only_its_head_base_and_world_slots() {
     assert_eq!(got, expected);
 }
 
+/// A point kit's sound goes with its first model, with none it is its unit's effect (`0x6f7e60`), with no caster silent (`0x802385`).
+#[test]
+fn a_point_kits_sound_is_its_models_or_its_units() {
+    use super::{LoopHold, SpellKitShake};
+    use crate::entities::dest_fx::GroundBurst;
+    use bevy::ecs::system::RunSystemOnce;
+    type Played = (Vec<Option<(Entity, u32, u32, LoopHold)>>, Vec<Option<u32>>);
+    let played = |model: bool, owner: Option<(Entity, u32)>| -> Played {
+        let mut kit = VisualKit {
+            id: 7,
+            sound: Some(77),
+            ..Default::default()
+        };
+        kit.effect_slots[2] = model.then_some(10);
+        let visuals = SpellVisualCatalog::from_tables_with_paths(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::from([(10, "Slot.m2".to_string())]),
+        );
+        let mut world = World::new();
+        world.init_resource::<Messages<SpellKitSound>>();
+        world.init_resource::<Messages<SpellKitShake>>();
+        world.init_resource::<Messages<GroundBurst>>();
+        let play = move |mut sounds: MessageWriter<SpellKitSound>,
+                         mut shakes: MessageWriter<SpellKitShake>,
+                         mut bursts: MessageWriter<GroundBurst>| {
+            super::play_area_kit_at(
+                &kit,
+                Vec3::X,
+                owner,
+                None,
+                &visuals,
+                &mut sounds,
+                &mut shakes,
+                &mut bursts,
+            );
+        };
+        world.run_system_once(play).expect("the play");
+        let mut sounds = world.resource_mut::<Messages<SpellKitSound>>();
+        let holds = sounds.drain().map(|s| match s {
+            SpellKitSound::PlayAt { hold, .. } => hold,
+            other => panic!("a point play, got {other:?}"),
+        });
+        let holds = holds.collect();
+        let mut bursts = world.resource_mut::<Messages<GroundBurst>>();
+        (holds, bursts.drain().map(|b| b.voice).collect())
+    };
+    let unit = Entity::from_raw_u32(1).unwrap();
+    let own = (unit, 9, 7, LoopHold::OneShot);
+    assert_eq!(played(true, Some((unit, 9))), (vec![None], vec![Some(77)]));
+    assert_eq!(played(true, None), (vec![None], vec![Some(77)]));
+    assert_eq!(played(false, Some((unit, 9))), (vec![Some(own)], vec![]));
+    assert_eq!(played(false, None), (vec![], vec![]));
+}
+
+/// A cast with no caster plants a kit's base model, with the sound, and its world model (`0x802385`, `0x8023ff`).
+#[test]
+fn a_no_caster_kit_plants_its_base_and_world_models() {
+    use crate::entities::dest_fx::GroundBurst;
+    use bevy::ecs::system::RunSystemOnce;
+    let kit = VisualKit {
+        id: 7,
+        sound: Some(77),
+        effect_slots: [Some(1), None, Some(2), None, None, None, None, None, None],
+        world_effect: Some(3),
+        ..Default::default()
+    };
+    let paths = (1..4).map(|i| (i, format!("{i}.m2"))).collect();
+    let row = benilla_formats::ModelAttach {
+        id: 1,
+        effect: 1,
+        attachment: -1,
+        ..Default::default()
+    };
+    let visuals = SpellVisualCatalog::from_tables_with_paths(HashMap::new(), HashMap::new(), paths)
+        .with_model_attach(7, &[row]);
+    let mut world = World::new();
+    world.init_resource::<Messages<SpellKitSound>>();
+    world.init_resource::<Messages<SpellKitShake>>();
+    world.init_resource::<Messages<GroundBurst>>();
+    let play = move |mut sounds: MessageWriter<SpellKitSound>,
+                     mut shakes: MessageWriter<SpellKitShake>,
+                     mut bursts: MessageWriter<GroundBurst>| {
+        super::play_area_kit_at(
+            &kit,
+            Vec3::X,
+            None,
+            None,
+            &visuals,
+            &mut sounds,
+            &mut shakes,
+            &mut bursts,
+        );
+    };
+    world.run_system_once(play).expect("the play");
+    let mut bursts = world.resource_mut::<Messages<GroundBurst>>();
+    let made: Vec<_> = bursts.drain().map(|b| (b.path, b.voice)).collect();
+    assert_eq!(
+        made,
+        [("2.m2".to_string(), Some(77)), ("3.m2".to_string(), None)]
+    );
+}
+
 /// What the router sends the hold and the missile spawner for one cast edge.
 #[derive(Debug, PartialEq)]
 enum HoldEdge {
@@ -4943,14 +5048,10 @@ fn an_all_aura_packet_re_adds_every_live_slot_through_the_applied_core() {
         )],
     };
     let apply = |app: &mut App, all: bool| {
-        let mut table = app
-            .world()
-            .entity(holder)
-            .get::<crate::unit_auras::UnitAuras>()
-            .cloned()
-            .unwrap();
-        table.apply(&packet(all), 0.0);
-        app.world_mut().entity_mut(holder).insert(table);
+        app.world_mut()
+            .get_mut::<crate::unit_auras::UnitAuras>(holder)
+            .unwrap()
+            .apply(&packet(all), 0.0);
         app.update();
     };
     apply(&mut app, false);
@@ -4977,10 +5078,8 @@ fn an_all_aura_packet_does_not_store_a_spell_without_a_row() {
     app.update();
     assert_eq!(beam_plays(&mut app).len(), 1, "the first add plays");
     let mut table = app
-        .world()
-        .entity(holder)
-        .get::<crate::unit_auras::UnitAuras>()
-        .cloned()
+        .world_mut()
+        .get_mut::<crate::unit_auras::UnitAuras>(holder)
         .unwrap();
     table.apply(
         &benilla_protocol::messages::AuraUpdate {
@@ -5000,7 +5099,6 @@ fn an_all_aura_packet_does_not_store_a_spell_without_a_row() {
         },
         0.0,
     );
-    app.world_mut().entity_mut(holder).insert(table);
     app.update();
     let (clears, _) = clears_and_done(&mut app);
     assert!(
@@ -5566,7 +5664,7 @@ fn a_beam_spells_flag_1_impact_kit_waits_for_the_beam_or_drops_at_the_timeout() 
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter(|s| {
-                matches!(s, SpellKitSound::PlayAt { pos, kit_sound: IMPACT_SOUND, hold: None, .. } if *pos == at)
+                matches!(s, SpellKitSound::PlayAt { pos, kit_sound: IMPACT_SOUND, .. } if *pos == at)
             })
             .count()
     };
@@ -7310,6 +7408,74 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
         [(cast, None)],
         "the cast kit plays once"
     );
+}
+
+/// A cast that replaces another clears the last one's precast kit, with an anim or without (`0x805392` -> `0x7fec2f`).
+#[test]
+fn a_replacing_cast_clears_the_last_ones_precast_kit() {
+    const KIT: u32 = 3;
+    for anim_id in [Some(123), None] {
+        let mut app = app();
+        let stages = VisualStages {
+            precast: KIT,
+            ..default()
+        };
+        let kit = VisualKit {
+            id: KIT,
+            anim_id,
+            ..default()
+        };
+        app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+            HashMap::from([(VISUAL, stages)]),
+            HashMap::from([(KIT, kit)]),
+        )));
+        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::default());
+        let caster = app.world_mut().spawn(store).id();
+        let mut route = |kinds: &[CastEventKind]| {
+            for &kind in kinds {
+                app.world_mut()
+                    .write_message(cast_event(caster, SPELL, kind));
+            }
+            app.update();
+            let clears = app
+                .world_mut()
+                .resource_mut::<Messages<super::KitEffectClear>>()
+                .drain()
+                .collect::<Vec<_>>();
+            let ends = app
+                .world_mut()
+                .resource_mut::<Messages<SpellKitSound>>()
+                .drain()
+                .filter(|s| {
+                    matches!(
+                        s,
+                        SpellKitSound::EndPrecast {
+                            spell_id: SPELL,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            (
+                clears,
+                ends,
+                app.world().entity(caster).contains::<CastHold>(),
+            )
+        };
+        let start = CastEventKind::Start { visuals: true };
+        assert_eq!(route(&[start]), (vec![], 0, anim_id.is_some()));
+        let clear = super::KitEffectClear {
+            entity: caster,
+            kit_id: KIT,
+            spell_id: None,
+            fade: None,
+        };
+        let replaced = route(&[CastEventKind::Replaced]);
+        assert_eq!(replaced, (vec![clear], 1, false), "{anim_id:?}");
+        route(&[start]);
+        let both = route(&[CastEventKind::Replaced, start]);
+        assert_eq!(both, (vec![clear], 1, anim_id.is_some()), "{anim_id:?}");
+    }
 }
 
 /// A changed channel object, or an ended channel, clears the old spell's state, impact, caster-impact

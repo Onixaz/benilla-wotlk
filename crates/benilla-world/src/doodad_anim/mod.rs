@@ -376,6 +376,15 @@ pub struct MoverGate {
 }
 
 impl MoverGate {
+    /// A point's gate, for a prop a test stages.
+    #[cfg(feature = "test-support")]
+    pub fn staged() -> Self {
+        Self {
+            center: Vec3::ZERO,
+            radius: 0.0,
+        }
+    }
+
     /// The gate's sphere this frame, from the anim root's world transform.
     fn sphere(&self, root: &GlobalTransform) -> crate::particles::EmitterFade {
         let (scale, _, _) = root.to_scale_rotation_translation();
@@ -399,6 +408,15 @@ pub struct ObjectProp {
 }
 
 impl ObjectProp {
+    /// A point's prop, for a test to stage.
+    #[cfg(feature = "test-support")]
+    pub fn staged() -> Self {
+        Self {
+            center: Vec3::ZERO,
+            radius: 0.0,
+        }
+    }
+
     /// Moves the culls' sphere of `host` to where its root stands.
     pub fn place(&self, host: &mut Mut<DoodadAnimHost>, root: &GlobalTransform) {
         let center = root.transform_point(self.center);
@@ -564,10 +582,9 @@ impl DoodadAnimHost {
         Some((node, seek))
     }
 
-    /// Whether the armed clip has played past its end once, so its seek has wrapped.
-    pub fn lapped(&self, now: f32) -> bool {
-        self.clip
-            .is_some_and(|(_, duration)| now - self.armed_at >= duration)
+    /// How long the armed clip has played, over its wraps.
+    pub fn play_time(&self, now: f32) -> f32 {
+        now - self.armed_at
     }
 }
 

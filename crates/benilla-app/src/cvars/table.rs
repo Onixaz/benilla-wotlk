@@ -715,7 +715,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "the first-run defaults pass (`0x78e1a0`) writes the far-clip table's entry \
          `2 × idx + cpu` (`0xadbf00`) of the matched `VideoHardware.dbc` row, and the \
          fallback row a modern GPU reaches (693 on the reference install's `Logs/gx.log`, index 4) \
-         on a multi-core CPU gives 777",
+         gives 777 on a processor it reads as faster than 1.5 GHz and 450 on any other; benilla \
+         takes 777 on all (`docs/DEVIATIONS.md`, \"First-run view distance\")",
     ),
     // `nearclip` (`0x78e53f`, flags 1) changes nothing: its callback (`0x78d7a0`) hands the value to
     // `0x77f490`, which stores 0.2 whatever it is given ([`benilla_world::view::NEAR_CLIP`]).
@@ -921,10 +922,9 @@ pub(crate) const REGISTERED: &[Registered] = &[
     //
     // `cameraYawMoveSpeed` is the MOUSE_LOOK_SPEED slider (`UIOptionsFrame.lua:89`); a nil there
     // raises in `slider:SetValue` and stops `UIOptionsFrame_Load`. The stock Save writes
-    // `cameraPitchMoveSpeed` as half of it (`:355-356`). The reference integrates OS-accelerated
-    // pixels where we take raw device deltas, so the unit factor lives in
-    // `camera::LOOK_YAW_PER_SPEED` and these defaults stay the reference's. The validator rejects
-    // values outside [0.1, 360] rather than clamping, and `player::camera::on_cvar` does the same.
+    // `cameraPitchMoveSpeed` as half of it (`:355-356`). Each scales the turn per pointer
+    // pixel (`camera::LOOK_YAW_PER_SPEED`). The validator rejects values outside
+    // [0.1, 360] rather than clamping, and `player::camera::on_cvar` does the same.
     same("cameraYawMoveSpeed", "180").per_account(),
     same("cameraPitchMoveSpeed", "90").per_account(),
     // MOUSE_SENSITIVITY (`UIOptionsFrame.lua:87`): FrameXML's spelling of the binary's

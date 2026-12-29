@@ -679,9 +679,15 @@ pub(crate) fn write_enable_state(identity: Option<&(String, String)>, rows: &[(S
     let Some(path) = enable_state_path(identity) else {
         return; // no character picked, or no state folder
     };
+    let created = !path.exists();
     match crate::local_state::write_atomic(&path, &render_enable_state(rows)) {
         Ok(()) => info!("addons: wrote {} ({} rows)", path.display(), rows.len()),
         Err(e) => warn!("addons: cannot write {}: {e}", path.display()),
+    }
+    // A file the writer creates drops the loose-file index; one it rewrites does not (`0x5f7750`,
+    // `0x5f782a`).
+    if created {
+        crate::loose_files::drop_index();
     }
 }
 
@@ -706,6 +712,8 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
     for dir in [&account, &character].into_iter().flatten() {
         let _ = std::fs::create_dir_all(dir);
     }
+    // Whether the save added a file or deleted one, which drops the loose-file index.
+    let mut changed = false;
     for (name, account_names, character_names) in script.addon_saved_variable_sets() {
         let scopes = [
             (&account, &account_names, None),
@@ -718,8 +726,11 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
                 for stale in
                     std::iter::once(path).chain(old_dir.map(|d| d.join(format!("{name}.lua"))))
                 {
-                    if stale.is_file() && std::fs::remove_file(&stale).is_ok() {
-                        info!("ui_script: deleted {}", stale.display());
+                    if stale.is_file() {
+                        changed = true;
+                        if std::fs::remove_file(&stale).is_ok() {
+                            info!("ui_script: deleted {}", stale.display());
+                        }
                     }
                 }
                 continue;
@@ -742,11 +753,17 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
                 .cloned()
                 .collect();
             let body = script.saved_variables_bytes_for(&names);
+            changed |= !path.exists();
             match crate::local_state::write_saved_file(&path, &body) {
                 Ok(()) => info!("ui_script: wrote {}", path.display()),
                 Err(e) => warn!("ui_script: cannot write {}: {e}", path.display()),
             }
         }
+    }
+    // A file created or deleted drops the loose-file index; one rewritten does not (`0x5f5921`,
+    // `0x5f5889`, `0x5f5a3f`, `0x5f5a8d`, `0x5f5ab9`).
+    if changed {
+        crate::loose_files::drop_index();
     }
 }
 
@@ -3155,6 +3172,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(per_char, "\r\nGramChar = 5\r\n");
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// The writers drop the loose-file index when they add a file or delete one, and keep it when
+    /// they only rewrite: `AddOns.txt` (`0x5f7750`, `0x5f782a`) and an addon's saved variables
+    /// (`0x5f5921`, `0x5f5a3f`, `0x5f5ab9`).
+    #[test]
+    fn a_file_added_or_deleted_drops_the_loose_file_index() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("loose-drop");
+        let _g = crate::loose_files::lay(Vec::new());
+        let built = || {
+            let _ = crate::loose_files::read("x");
+            crate::loose_files::is_built()
+        };
+        let id = ("Realm".to_string(), "Char".to_string());
+
+        assert!(built());
+        write_enable_state(Some(&id), &[("Kept".to_string(), false)]);
+        assert!(!crate::loose_files::is_built(), "a new AddOns.txt");
+        assert!(built());
+        // Rewritten with Kept enabled, so that it loads below and has saved variables to write.
+        write_enable_state(Some(&id), &[("Kept".to_string(), true)]);
+        assert!(crate::loose_files::is_built(), "AddOns.txt rewritten");
+
+        write_addon(
+            &home,
+            "Kept",
+            "## Interface: 30300\n## SavedVariables: KeptDB\nkept.lua\n",
+            &[("kept.lua", "KeptDB = 1\n")],
+        );
+        write_addon(&home, "Plain", "## Interface: 30300\n", &[]);
+        let mut script = UiScript::new().unwrap();
+        let _ = load_bare(&mut script, Some(&id), &[], true);
+        save_addon_variables(&mut script, Some(&id));
+        assert!(
+            !crate::loose_files::is_built(),
+            "a new saved-variables file"
+        );
+        assert!(built());
+        save_addon_variables(&mut script, Some(&id));
+        assert!(
+            crate::loose_files::is_built(),
+            "the saved variables rewritten"
+        );
+        let stale = home.join("WTF/Account/TESTACCT/SavedVariables/Plain.lua");
+        std::fs::write(&stale, "PlainDB = 1\n").unwrap();
+        save_addon_variables(&mut script, Some(&id));
+        assert!(!stale.exists());
+        assert!(
+            !crate::loose_files::is_built(),
+            "a saved-variables file deleted"
+        );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 

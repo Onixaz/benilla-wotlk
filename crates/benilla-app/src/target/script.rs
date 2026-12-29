@@ -157,20 +157,26 @@ impl ScriptSelect<'_, '_> {
 
     /// `PetAttack`'s unit (`0x5d55e1`-`0x5d561a`): a token's guid, held or not, else the closest attackable name's, else 0.
     pub(crate) fn pet_attack_guid(&self, unit: &str, exact: bool, vm: &UiScript) -> u64 {
+        self.pet_action_guid(unit, vm).unwrap_or_else(|| {
+            self.by_name
+                .attackable(unit, exact)
+                .map_or(0, |(_, guid)| guid)
+        })
+    }
+
+    /// `CastPetAction`'s unit (`0x5d68ca`): the guid of a token or a group member's name, held or not; `None` for any other string, with no search of the units around.
+    pub(crate) fn pet_action_guid(&self, unit: &str, vm: &UiScript) -> Option<u64> {
         let token = self.tokens.token_guid_or_unknown(
             unit,
             self.commit.selection.as_ref(),
             crate::ui_unit::VmUnits::of(vm),
         );
         match token {
-            Ok(Some(guid)) => guid,
+            Ok(Some(guid)) => Some(guid),
             // A token naming nobody keeps a guid of its own: `none` (`0x60afc9`), any other (`0x60b00c`).
-            Ok(None) if unit.eq_ignore_ascii_case("none") => u64::MAX,
-            Ok(None) => u64::MAX - 1,
-            Err(()) => self
-                .by_name
-                .attackable(unit, exact)
-                .map_or(0, |(_, guid)| guid),
+            Ok(None) if unit.eq_ignore_ascii_case("none") => Some(u64::MAX),
+            Ok(None) => Some(u64::MAX - 1),
+            Err(()) => None,
         }
     }
 

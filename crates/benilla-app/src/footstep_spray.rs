@@ -154,6 +154,7 @@ fn spray_footsteps(
             kit_id: 0,
             looping: false,
             ride: None,
+            voice: None,
         });
     }
 }

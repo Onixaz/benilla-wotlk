@@ -32,6 +32,42 @@ pub(crate) struct Passenger {
     pub(crate) state: u8,
 }
 
+/// The last change of seat the server made to a unit (`0x74cf30`), which its vehicle camera takes
+/// (`0x74d034` -> `0x75aac0`). The passenger's own steps, from one state to the next, call the state
+/// setter alone (`0x74afc4`, `0x74b002`, `0x74b038`, `0x74b07a`, `0x74ae29`) and don't reach that
+/// camera, so they leave this as it is. It outlives the [`Passenger`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeatChange {
+    /// Its number among the changes of all units ([`SeatChanges`]).
+    pub(crate) turn: u64,
+    /// The passenger state it began, 0 for the ground at once.
+    pub(crate) state: u8,
+    /// The vehicle boarded, else the one left (`0x747ff0`), 0 for none.
+    pub(crate) vehicle: u64,
+    /// The `Vehicle.dbc` id and slot of the seat row (`[record+0x54]`).
+    pub(crate) row: Option<(u32, u8)>,
+    /// Whether it may run its motion: `0x74b840`'s answer.
+    pub(crate) allowed: bool,
+    /// The unit's transport before it, which is stored after the change (`0x6ec50c`); 0 for none.
+    pub(crate) from: u64,
+    /// The transport it leads to, 0 for the ground.
+    pub(crate) to: u64,
+}
+
+/// How many changes of seat the server has made.
+#[derive(Resource, Default)]
+pub(crate) struct SeatChanges(pub(crate) u64);
+
+impl SeatChange {
+    /// Numbers the change and leaves it on `unit`.
+    pub(crate) fn put(mut self, world: &mut World, unit: Entity) {
+        let mut count = world.get_resource_or_init::<SeatChanges>();
+        count.0 += 1;
+        self.turn = count.0;
+        world.entity_mut(unit).insert(self);
+    }
+}
+
 /// A vehicle or a player guid, the transports a passenger rides (`0x74b8b0`): `HighGuid` `0xF150`,
 /// or a player's (top nibble clear and a non-zero counter).
 pub(crate) fn is_vehicle_transport(guid: u64) -> bool {
@@ -737,6 +773,22 @@ fn begin(world: &mut World, unit: Entity, seat: Option<Boarded>, to: Option<u64>
         }),
     };
     set_state(world, unit, next, record, to);
+    if world.get::<Guid>(unit).is_none() {
+        return;
+    }
+    // The ride is still the one before the change, whose store follows (`0x6ec50c`).
+    let from = world.get::<TransportRider>(unit);
+    let change = SeatChange {
+        turn: 0,
+        state: next.map_or(0, |p| p.state),
+        vehicle: record.vehicle,
+        row: record.row,
+        allowed,
+        from: from.map_or(0, |r| r.transport_guid),
+        // A seat leads to its vehicle, a create's too, which names no transport here.
+        to: to.or(seat.map(|s| s.vehicle)).unwrap_or(0),
+    };
+    change.put(world, unit);
 }
 
 /// The facing `unit` shows on its seat, where it turns there (`+0xaa0`).
@@ -1705,6 +1757,9 @@ mod tests {
         assert_eq!(w.entity(me).get::<Passenger>().unwrap().state, 1);
         let t = *w.entity(me).get::<Transit>().unwrap();
         assert_eq!(t.end_s, Some(t.start_s + 0.5));
+        // What the seat's camera takes, which the frame update's steps leave as it is.
+        let told = *w.entity(me).get::<SeatChange>().unwrap();
+        assert_eq!((told.state, told.allowed), (1, true));
         // Past the pre-delay: the motion, whose end the drawing fills; then seated.
         w.resource_mut::<Time<Real>>()
             .advance_by(std::time::Duration::from_secs(1));
@@ -1731,6 +1786,67 @@ mod tests {
                 "VEHICLE_PASSENGERS_CHANGED",
             ]
         );
+        assert_eq!(w.entity(me).get::<SeatChange>(), Some(&told));
+    }
+
+    /// What the server's changes tell the seat's camera ([`SeatChange`]): a create's seat, and exits
+    /// to the ground and onto a boat, each with the transport it leaves and leads to. The steps
+    /// between don't change it.
+    #[test]
+    fn the_server_s_changes_are_told_to_the_seat_s_camera() {
+        let (mut w, me, _) = world();
+        let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
+        let seat = cat.seats.get_mut(&7).unwrap();
+        seat.flags |= 0x8000;
+        seat.exit_speed = 2.0;
+        seat.exit_pre_delay = 0.5;
+        w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
+        // The stranger's create counts too, so only the order of the numbers is looked at.
+        let mut turn = 0;
+        let mut told = |w: &World, later: bool| {
+            let told = *w.entity(me).get::<SeatChange>().unwrap();
+            assert_eq!(told.turn > turn, later, "{} after {turn}", told.turn);
+            turn = told.turn;
+            SeatChange { turn: 0, ..told }
+        };
+        w.entity_mut(me).insert(rider(CART, 0));
+        frame(&mut w);
+        let seated = SeatChange {
+            turn: 0,
+            state: SEATED,
+            vehicle: CART,
+            row: Some((36, 0)),
+            allowed: false,
+            from: CART,
+            to: CART,
+        };
+        assert_eq!(told(&w, true), seated, "a create's");
+        set_ride(&mut w, me, None, true);
+        let left = SeatChange {
+            state: 4,
+            allowed: true,
+            to: 0,
+            ..seated
+        };
+        assert_eq!(told(&w, true), left, "its pre-delay");
+        w.resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_secs(1));
+        frame(&mut w);
+        assert_eq!(w.entity(me).get::<Passenger>().unwrap().state, 5);
+        w.entity_mut(me).get_mut::<Transit>().unwrap().end_s = Some(0.0);
+        frame(&mut w);
+        assert!(w.entity(me).get::<Passenger>().is_none());
+        assert_eq!(told(&w, false), left, "out");
+        const BOAT: u64 = 0x1fc0_0000_0000_0001;
+        set_ride(&mut w, me, Some(rider(CART, 0)), false);
+        set_ride(&mut w, me, Some(rider(BOAT, -1)), true);
+        let boat = SeatChange {
+            state: 0,
+            row: None,
+            to: BOAT,
+            ..left
+        };
+        assert_eq!(told(&w, true), boat, "onto a boat");
     }
 
     /// A server move onto an animated seat 200 yd off goes straight to the seat in one post, its
@@ -2170,5 +2286,62 @@ mod tests {
         assert_eq!(event_bits(1, 2), 0);
         assert_eq!(event_bits(4, 5), 0);
         assert_eq!(event_bits(0, 1), 1);
+    }
+
+    /// A unit that died seated runs its death anim's log, cry and our refresh once, as it leaves (`0x748cd6`-`0x748cf2`).
+    #[test]
+    fn a_dead_passenger_runs_its_death_as_it_leaves() {
+        use crate::sound::DeathSound;
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
+        for (health, animated, states) in [
+            (0, false, vec![0]),
+            (0, true, vec![5, 0]),
+            (9, true, vec![5, 0]),
+        ] {
+            let (mut w, me, _) = world();
+            w.init_resource::<Messages<DeathSound>>();
+            w.init_resource::<crate::ui_script::live::UiEvents>();
+            if animated {
+                seat_row(&mut w, |s| {
+                    s.flags |= 0x8000;
+                    s.exit_speed = 2.0;
+                });
+            }
+            set_ride(&mut w, me, Some(rider(CART, 0)), true);
+            frame(&mut w);
+            assert_eq!(state(&w, me), SEATED);
+            let pairs = [
+                (FIELD_OBJECT_TYPE, 0x9),
+                (FIELD_UNIT_MAXHEALTH, 100),
+                (FIELD_UNIT_HEALTH, health),
+            ];
+            let fields = ObjectFields::from_pairs(&pairs).into_created(ObjectType::Unit);
+            w.entity_mut(me).insert(ObjectStore(fields));
+            set_ride(&mut w, me, None, true);
+            let mut seen = vec![state(&w, me)];
+            let mut cries = vec![w.resource_mut::<Messages<DeathSound>>().drain().count()];
+            let deaths = |w: &mut World| {
+                let mut ui = w.resource_mut::<crate::ui_script::live::UiEvents>();
+                ui.take_fired("PLAYER_DEAD").len()
+            };
+            let mut told = deaths(&mut w);
+            for _ in 0..2 {
+                // No motion runs here to end the exit.
+                if let Some(mut exit) = w.get_mut::<Transit>(me) {
+                    exit.end_s = Some(1.0);
+                }
+                w.resource_mut::<Time<Real>>()
+                    .advance_by(std::time::Duration::from_secs(2));
+                frame(&mut w);
+                seen.push(state(&w, me));
+                cries.push(w.resource_mut::<Messages<DeathSound>>().drain().count());
+                told += deaths(&mut w);
+            }
+            seen.dedup();
+            assert_eq!(seen, states, "{health} {animated}");
+            let once = usize::from(health == 0);
+            assert_eq!(cries, [once, 0, 0], "{health} {animated}");
+            assert_eq!(told, once, "{health} {animated}");
+        }
     }
 }

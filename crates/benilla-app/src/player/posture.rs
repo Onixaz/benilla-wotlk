@@ -179,13 +179,15 @@ fn toggle_sheath_pick(
         return None;
     }
     // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all. The weapon
-    // getter's held read: a disarmed hand is not worn.
+    // getter's held read for all three slots (`0x6e253e`, `0x6e2550`, `0x6e2563`): a disarmed one
+    // is not worn, the ranged by `UNIT_FIELD_FLAGS_2 & 0x400` (`0x71f516`).
     let w = wielded.copied().unwrap_or_default();
     let class_flags = crate::creature_anim::class_flags(store, classes.as_deref());
     // `0x6e2565`-`0x6e2586`: the flag `0x8` clears the ranged candidate.
     let worn = (
         w.armed_main().is_some() || w.armed_off().is_some(),
-        w.ranged.is_some() && class_flags & crate::creature_anim::CLASS_FLAG_NO_RANGED_SHEATH == 0,
+        w.armed_ranged().is_some()
+            && class_flags & crate::creature_anim::CLASS_FLAG_NO_RANGED_SHEATH == 0,
     );
     let cur = drv.sheath_state().unwrap_or(0);
     let next = crate::creature_anim::toggle_sheath_next(cur, worn)?;
@@ -692,6 +694,34 @@ mod refusal_tests {
         // A spell with no row.
         assert_refused(&[(FIELD_UNIT_CHANNEL_SPELL, 7)], |_, _| {});
         assert_sits(&[(FIELD_UNIT_CHANNEL_SPELL, SITTABLE_CHANNEL)], |_, _| {});
+    }
+
+    /// The sheath toggle offers a ranged weapon only while the unit is not disarmed of it
+    /// (`0x71f516`): from melee it goes to the ranged state, or stows, and a stowed unit with
+    /// nothing else to draw stays as it is.
+    #[test]
+    fn the_sheath_toggle_skips_a_disarmed_ranged_weapon() {
+        use crate::creature_anim::{AnimDriver, Wielded};
+        let toggled = |cur: u8, melee: bool, disarm_ranged: bool| {
+            let (mut world, me, _rx) = rig(&[]);
+            world.entity_mut(me).insert((
+                AnimDriver::sheathed_as(cur),
+                Wielded {
+                    main: melee.then_some((2, 7)),
+                    ranged: Some((2, 2)),
+                    disarm_ranged,
+                    ..Default::default()
+                },
+            ));
+            world
+                .run_system_cached(toggle_sheath_pick)
+                .unwrap()
+                .map(|(_, state)| state)
+        };
+        assert_eq!(toggled(1, true, false), Some(2), "the bow");
+        assert_eq!(toggled(1, true, true), Some(0), "disarmed of it: stowed");
+        assert_eq!(toggled(0, false, false), Some(2), "the bow alone");
+        assert_eq!(toggled(0, false, true), None, "nothing to draw");
     }
 
     /// `SMSG_STANDSTATE_UPDATE` does not go through the setter.

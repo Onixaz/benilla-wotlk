@@ -1009,6 +1009,7 @@ fn warm_quad(colors: bool, skinned: bool, uv2: bool) -> RenderSubmesh {
         sidn: None,
         window: false,
         wmo_unified: None,
+        wmo_sphere: None,
         additive: false,
         no_depth_write: false,
         no_depth_test: false,

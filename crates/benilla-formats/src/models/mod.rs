@@ -115,6 +115,7 @@ fn remap_submesh(
             sidn: None,
             window: false,
             wmo_unified: None,
+            wmo_sphere: None,
             additive: false,
             no_depth_write: false,
             no_depth_test: false,

@@ -15,7 +15,7 @@ use benilla_protocol::{messages::ObjectFields, EntityKind};
 
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::mount::{MountBody, MountChild};
-use crate::entities::DisplaySwapped;
+use crate::entities::{AttachPoints, DisplaySwapped};
 use crate::net::{
     ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer, UNIT_FLAG2_FEIGN_DEATH,
 };
@@ -23,11 +23,13 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 
+use super::emote::VOICE_ATTACH;
 use super::kit::{
-    bark_chance_pass, fade_source_kit, object_sound_playing, play_kit, play_kit_ext,
-    stop_unit_voice, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
-    STAND_CHANCE, STAND_COOLDOWN,
+    bark_chance_pass, let_go, object_sound_playing, play_kit, play_kit_ext, stop_unit_voice,
+    too_close, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
+    BODY_LOOP_FADE_SECS, NEAR_SQ, STAND_CHANCE, STAND_COOLDOWN,
 };
+use super::math;
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The display→voice catalog (CreatureDisplayInfo.SoundID → CreatureSoundData).
@@ -207,6 +209,7 @@ fn death_vocals(
         Has<SelfPlayer>,
         Has<ActiveMover>,
     )>,
+    attach: AttachPoints,
     names: Option<Res<crate::names::NameCache>>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
@@ -267,7 +270,7 @@ fn death_vocals(
             &config,
             listener,
             unit,
-            transform.translation,
+            attach.point(unit, VOICE_ATTACH, transform.translation), // `0x7475f3`
             voice,
             BARK_DEATH,
             false,
@@ -281,7 +284,6 @@ fn death_vocals(
 type ReactionUnit = (
     &'static NetEntity,
     &'static Transform,
-    Option<&'static MountChild>,
     Option<&'static ObjectStore>,
     Has<SelfPlayer>,
     Has<ActiveMover>,
@@ -299,8 +301,8 @@ type ReactionUnit = (
 fn ai_reaction_vocals(
     mut reactions: MessageReader<crate::net::AiReactionMessage>,
     units: Query<ReactionUnit>,
-    mounts: Query<&NetEntity, With<MountBody>>,
-    voices: Option<Res<CreatureVoices>>,
+    attach: AttachPoints,
+    voices: Voices,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -310,25 +312,21 @@ fn ai_reaction_vocals(
     if reactions.is_empty() {
         return;
     }
-    let (Some(voices), Some(mut kits), Some(assets)) = (voices, kits, assets) else {
+    let (Some(mut kits), Some(assets)) = (kits, assets) else {
         return;
     };
     let listener = listener.pos;
     for r in reactions.read() {
-        let Ok((net, transform, mount_child, store, is_you, moved)) = units.get(r.unit) else {
+        let Ok((net, transform, store, is_you, moved)) = units.get(r.unit) else {
             continue;
         };
-        // ALERT reads the mount-preferred row (`+0xb44 ?: +0xb40`), so a mounted unit alerts in
-        // its mount's voice; HOSTILE, like death, reads the rider's own row.
-        let display = if r.hostile {
-            net.display_id
+        // HOSTILE, like death, reads the unit's own row (`0x7474dc`), ALERT the vocals' (`0x747375`).
+        let voice = if r.hostile {
+            voices.own(r.unit)
         } else {
-            mount_child
-                .and_then(|mc| mounts.get(mc.0).ok())
-                .and_then(|m| m.display_id)
-                .or(net.display_id)
+            voices.of(r.unit)
         };
-        let Some(voice) = display.and_then(|d| voices.0.for_display(d)) else {
+        let Some(voice) = voice else {
             continue;
         };
         // HOSTILE is the bark route.
@@ -344,7 +342,7 @@ fn ai_reaction_vocals(
                 &config,
                 listener,
                 r.unit,
-                transform.translation,
+                attach.point(r.unit, VOICE_ATTACH, transform.translation),
                 voice,
                 BARK_AGGRO,
                 store.is_some_and(|s| s.0.unit_pet_number() != 0),
@@ -373,9 +371,10 @@ fn ai_reaction_vocals(
             &config,
             listener,
             KitRef::Id(voice.alert),
-            Some(transform.translation),
+            Some(vocal_point(net.kind, transform.translation)),
             SoundCategory::Sfx,
             PlayExtras {
+                once: true,
                 own: own_vocal(net.kind, is_you, moved),
                 voice_filter,
                 ..default()
@@ -398,6 +397,7 @@ fn pet_talk_vocals(
         Option<&ObjectStore>,
         Has<ActiveMover>,
     )>,
+    attach: AttachPoints,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -425,7 +425,7 @@ fn pet_talk_vocals(
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
-        // The pet's own row: the reference reads the base `[unit+0xb40]`, not the mount redirect.
+        // The pet's own row (`0x7474dc`), not its mount's.
         let Some(voice) = net.display_id.and_then(|d| voices.0.for_display(d)) else {
             continue;
         };
@@ -436,7 +436,7 @@ fn pet_talk_vocals(
             &config,
             listener,
             t.unit,
-            transform.translation,
+            attach.point(t.unit, VOICE_ATTACH, transform.translation),
             voice,
             state,
             store.is_some_and(|s| s.0.unit_pet_number() != 0),
@@ -489,6 +489,85 @@ fn pet_dismiss_sounds(
     }
 }
 
+/// The voice rows of units.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Voices<'w, 's> {
+    rows: Option<Res<'w, CreatureVoices>>,
+    bodies: Query<
+        'w,
+        's,
+        (
+            &'static NetEntity,
+            Option<&'static ObjectStore>,
+            Option<&'static MountChild>,
+        ),
+    >,
+    mounts: Query<'w, 's, &'static MountBody>,
+}
+
+impl Voices<'_, '_> {
+    /// The unit a model's keys are handled by, a mount model's its rider (`0x734a40`).
+    pub(super) fn unit(&self, model: Entity) -> Entity {
+        self.mounts.get(model).map_or(model, |m| m.host)
+    }
+
+    /// The row a unit's vocals read (`0x71a3f0`).
+    pub(super) fn of(&self, unit: Entity) -> Option<&benilla_formats::CreatureVoice> {
+        let (net, store, mount) = self.bodies.get(unit).ok()?;
+        let mount = mount.and_then(|m| self.bodies.get(m.0).ok());
+        unit_voice(self.rows.as_deref()?, mount.map(|m| m.0), net, store)
+    }
+
+    /// The row a ceiling bump reads: a mounted unit's is its mount's alone (`0x73a973`).
+    fn bumped(&self, unit: Entity) -> Option<&benilla_formats::CreatureVoice> {
+        match self.bodies.get(unit).ok()?.2 {
+            Some(mount) => self.own(mount.0),
+            None => self.of(unit),
+        }
+    }
+
+    /// The row of a unit's own display (`+0x974`), whatever it rides.
+    pub(super) fn own(&self, unit: Entity) -> Option<&benilla_formats::CreatureVoice> {
+        let (net, ..) = self.bodies.get(unit).ok()?;
+        self.rows.as_deref()?.0.for_display(net.display_id?)
+    }
+}
+
+/// Where a unit's class vocal sounds: at its place, a player's 2 yd up (`0x76325f`).
+pub(super) fn vocal_point(kind: EntityKind, at: Vec3) -> Vec3 {
+    if kind == EntityKind::Player {
+        at + Vec3::Y * VOCAL_LIFT
+    } else {
+        at
+    }
+}
+
+/// How far up a player's vocals and any unit's fidgets sound (`0xa4040c`).
+const VOCAL_LIFT: f32 = 2.0;
+
+/// Whether a player's `PLAYER_FLAGS` keep its death cry and hard landing silent (`0x75621a`, `0x73d45e`).
+fn mute_player(net: &NetEntity, fields: &benilla_protocol::ObjectFields) -> bool {
+    net.kind == EntityKind::Player && fields.player_flags() & 0x4000 != 0
+}
+
+/// The voice of a unit's mount, else its own, a pet's by its own column (`0x71a3f0`).
+fn unit_voice<'a>(
+    voices: &'a CreatureVoices,
+    mount: Option<&NetEntity>,
+    net: &NetEntity,
+    store: Option<&ObjectStore>,
+) -> Option<&'a benilla_formats::CreatureVoice> {
+    let mounted = mount.and_then(|m| voices.0.for_display(m.display_id?));
+    mounted.or_else(|| {
+        let display = net.display_id?;
+        if store.is_some_and(|s| s.0.unit_pet_number() != 0) {
+            voices.0.for_pet(display)
+        } else {
+            voices.0.for_display(display)
+        }
+    })
+}
+
 /// The kit a unit's body loop holds, 0 none. A living unit's plays; a dead one's armed loop runs on
 /// until its death anim stops it (`0x756227`), a seated one's at its seat's exit, or the feign flag
 /// does (`0x73c627`). None starts on the dead (`0x74680b`-`0x74681c`), a rebuild's ask neither.
@@ -509,9 +588,6 @@ fn body_loop(
     }
 }
 
-/// The fade a unit's body loop stops with, 0.5 s (`0x746340`, `0x9e2ec4`).
-const BODY_LOOP_FADE_MS: u64 = 500;
-
 /// A unit's armed body loop.
 #[derive(Clone, Copy)]
 struct ArmedLoop {
@@ -520,19 +596,13 @@ struct ArmedLoop {
     seen: u32,
     /// The display it was last rebuilt with, which the rebuild's gate compares against.
     built: u32,
-    /// A rebuild's ask was refused: the unit is silent until its next ask.
+    /// The mount's display at the last ask, 0 for none.
+    mount: u32,
+    /// The last ask was refused beside a copy: the unit is silent until its next one (`0x746871`).
     refused: bool,
 }
 
-/// The body loop (column 23, an elemental's rumble, a shredder's engine) while alive, under the
-/// reference's gate ([`body_loop`]), the column nonzero. A unit is asked when it is created or its
-/// display, mount or descriptor changes, as the reference asks from its create, display, mount, life
-/// and flag handlers (`0x7467f0`); an armed loop is then tended each frame, which restarts it after an
-/// out-of-range cull. A display rebuild (`0x73e410`) fades it out and asks again; on the same kit that
-/// ask is refused, as one within 2.45 yd still sounds, its own fading one (`0x746871` -> `0x4cfe00`),
-/// and the unit stays silent until a later one: another rebuild, its next life or another loop. It
-/// loops whatever the kit's `0x200` flag, which half the column's kits omit: the
-/// reference never reads the kit's flags.
+/// The body loop (column 23), asked for at a unit's build and life edges (`0x7467f0`); one refused beside a copy waits for the next (`0x746871`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn creature_body_loops(
     units: Query<(
@@ -600,23 +670,21 @@ fn creature_body_loops(
     // What plays now, once: each unit asks about itself alone, and its own stop and play below
     // touch no other unit's answer (a per-unit channel scan was units × channels).
     playing.clear();
+    let channels = out.channels.iter().map(|c| c.tag());
+    let listed = out.advanced.sounds().iter().map(|s| s.tag);
     playing.extend(
-        out.channels
-            .iter()
-            .filter_map(|c| c.source().map(|s| (s, c.kit))),
+        channels
+            .chain(listed)
+            .filter_map(|t| Some((t.source?, t.kit))),
     );
     armed.retain(|&entity, _| units.contains(entity));
     for (entity, net, store, transform, mount_child, disabled) in units.iter_many(due.iter()) {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
-        // The mount-preferred row (`+0xb44 ?: +0xb40`): a mechanostrider's engine.
-        let display = mount_child
-            .and_then(|mc| mounts.get(mc.0).ok())
-            .and_then(|m| m.display_id)
-            .or(net.display_id);
-        let kit = display
-            .and_then(|d| voices.0.for_display(d))
+        // The mount's row first: a mechanostrider's engine.
+        let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
+        let kit = unit_voice(&voices, mount, net, Some(store))
             .map(|v| v.loop_sound)
             // A kit absent from SoundEntries is silent, as `0x4c6a40` returns 5 on it.
             .filter(|&k| kits.catalog().get(k).is_some())
@@ -632,24 +700,41 @@ fn creature_body_loops(
                 voices.0.rebuilds(p.built, display)
             }
         });
-        let runs = prev.filter(|p| !rebuilt && !p.refused).map(|p| p.kit);
-        let desired = body_loop(kit, runs, &store.0, ran.contains(&entity), disabled);
+        let mount = mount.and_then(|m| m.display_id).unwrap_or(0);
+        // Only a new ask ends the loop of a unit that is dead but whose death anim has not run.
+        let runs = prev.filter(|p| !rebuilt && !p.refused && p.mount == mount);
+        let ran = ran.contains(&entity);
+        let desired = body_loop(kit, runs.map(|p| p.kit), &store.0, ran, disabled);
+        let same = prev.is_some_and(|p| p.kit == desired);
         let sounding = prev.filter(|p| playing.contains(&(entity, p.kit)));
-        let refused = if rebuilt {
-            sounding.is_some_and(|p| p.kit == desired)
-        } else {
-            prev.is_some_and(|p| p.refused && p.kit == desired)
-        };
         // Stop a superseded loop: a rebuild, death, or a mount swap that changed the row.
         if let Some(prev) = sounding {
-            if rebuilt || prev.kit != desired {
-                fade_source_kit(&mut out, entity, prev.kit, BODY_LOOP_FADE_MS);
+            if rebuilt || !same {
+                let_go(&mut out, Some(BODY_LOOP_FADE_SECS), |t| {
+                    t.source == Some(entity) && t.kit == prev.kit
+                });
             }
         }
         if desired == 0 {
             armed.remove(&entity);
             continue;
         }
+        let near = |(&other, l): (&Entity, &ArmedLoop)| {
+            let at = units.get(other).map(|u| u.3.translation);
+            l.kit == desired
+                && !l.refused
+                && at.is_ok_and(|p| math::dist_sq(p, transform.translation) < NEAR_SQ)
+        };
+        let refused = match prev.filter(|_| same) {
+            // No ask since the last.
+            Some(p) if !rebuilt && p.mount == mount => p.refused,
+            // The rebuild's own fading loop refuses it; any other ask leaves a playing one alone.
+            Some(p) if !p.refused => rebuilt,
+            _ => {
+                armed.iter().filter(|(&o, _)| o != entity).any(near)
+                    || too_close(&out, desired, transform.translation)
+            }
+        };
         let built = prev.filter(|_| !rebuilt).map_or(display, |p| p.built);
         armed.insert(
             entity,
@@ -657,6 +742,7 @@ fn creature_body_loops(
                 kit: desired,
                 seen: display,
                 built,
+                mount,
                 refused,
             },
         );
@@ -685,13 +771,49 @@ fn creature_body_loops(
     }
 }
 
-/// Routes the CreatureSoundData anim tags (`0x7471a0`, `0x7461e0`). A mounted unit's tags fire on
-/// the mount child, which carries the mount's display, so they resolve the mount's voice.
+/// What a unit's vocal reads of it besides its voice: its place `T` and whose it is ([`own_vocal`]).
+type VocalUnit<T> = (
+    &'static NetEntity,
+    &'static T,
+    Has<SelfPlayer>,
+    Has<ActiveMover>,
+);
+
+/// Which row a sounding key reads, and whose sound it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyVoice {
+    /// The unit's own row, at the key's point (`0x732b0c`, `0x732ba8`, `0x732c78`, `0x732f99`).
+    Own,
+    /// A fidget: the vocals' row, 2 yd over the unit and never our own (`0x7462e0`).
+    Fidget,
+    /// A class vocal: the vocals' row, from the unit ([`own_vocal`]).
+    Class,
+}
+
+/// Reads a key's `CreatureSoundData` column.
+type KeyColumn = fn(&benilla_formats::CreatureVoice) -> u32;
+
+/// The kit column of each sounding key (`0x732650`); `$FD6`..`$FD9` read a row and play nothing (`0x747222`).
+fn key_voice(ident: &[u8; 4]) -> Option<(KeyVoice, KeyColumn)> {
+    Some(match ident {
+        b"$BRT" => (KeyVoice::Own, |v| v.birth),
+        b"$SCD" => (KeyVoice::Own, |v| v.directed_cast),
+        b"$SMG" => (KeyVoice::Own, |v| v.submerge),
+        b"$SMD" => (KeyVoice::Own, |v| v.submerged),
+        b"$FD1" => (KeyVoice::Fidget, |v| v.fidget[0]),
+        b"$FD2" => (KeyVoice::Fidget, |v| v.fidget[1]),
+        b"$FD3" => (KeyVoice::Fidget, |v| v.fidget[2]),
+        b"$FD4" => (KeyVoice::Fidget, |v| v.fidget[3]),
+        b"$FD5" => (KeyVoice::Fidget, |v| v.fidget[4]),
+        b"$FDX" => (KeyVoice::Class, |v| v.stand),
+        b"$WNG" => (KeyVoice::Class, |v| v.wing_flap),
+        b"$WGG" => (KeyVoice::Class, |v| v.wing_glide),
+        _ => return None,
+    })
+}
+
+/// Routes the CreatureSoundData anim tags ([`key_voice`]); a mount model's fire for its rider.
 ///
-/// - `$FD1..$FD4`: fidget columns 1 to 4, ungated; the reference reads `row[+0x38 + 4*(n-1)]`, and
-///   a zero column is silent. `$FD5..$FD9` are silent in the reference too, which reads only four
-///   fidget columns. The reference plays these and `$FDX` at the unit's origin + 2.0 z; here they
-///   play at the origin.
 /// - `$WNG`/`$WGG`: wing flap and glide, on the class route against a threshold of 100, so always
 ///   played, outside the mute set {0, 1, 2, 3, 8}.
 /// - `$FDX`: the stand vocal, never the local player's, then a [`STAND_CHANCE`] roll, then a
@@ -699,18 +821,12 @@ fn creature_body_loops(
 ///   Stand, so ungated it would croak every 4 s.
 fn creature_anim_vocals(
     mut events: MessageReader<AnimSoundEvent>,
-    // GlobalTransform: the mount child's local Transform is seat-relative.
-    units: Query<(
-        &NetEntity,
-        &GlobalTransform,
-        Has<SelfPlayer>,
-        Has<ActiveMover>,
-    )>,
-    mounts: Query<&MountBody>,
+    // GlobalTransform: a seated unit's local Transform is seat-relative.
+    units: Query<VocalUnit<GlobalTransform>>,
     // The class-5 window: one timestamp for the whole world, as in the reference.
     mut stand_window: Local<Option<std::time::Duration>>,
     time: Res<Time>,
-    voices: Option<Res<CreatureVoices>>,
+    voices: Voices,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -720,23 +836,28 @@ fn creature_anim_vocals(
     if events.is_empty() {
         return;
     }
-    let (Some(voices), Some(mut kits), Some(assets)) = (voices, kits, assets) else {
+    let (Some(mut kits), Some(assets)) = (kits, assets) else {
         return;
     };
     let listener = listener.pos;
     let now = time.elapsed();
     for ev in events.read() {
-        let Ok((net, transform, is_self, _)) = units.get(ev.entity) else {
+        // An attached effect's callback plays only its `$SND` (`0x6f7b37`).
+        let Some((from, column)) = key_voice(&ev.ident).filter(|_| ev.effect.is_none()) else {
             continue;
         };
-        let Some(voice) = net.display_id.and_then(|d| voices.0.for_display(d)) else {
+        let unit = voices.unit(ev.entity);
+        let Ok((net, transform, is_self, moved)) = units.get(unit) else {
             continue;
         };
+        if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
+            continue;
+        }
         // `$FDX`'s gates run before the zero-column bail, and any allowed attempt stamps the
         // window, even a silent or culled one.
         if ev.ident == *b"$FDX" {
             if is_self {
-                continue; //
+                continue; // `0x7465f8`
             }
             if !bark_chance_pass(STAND_CHANCE, kits.roll()) {
                 continue;
@@ -746,27 +867,26 @@ fn creature_anim_vocals(
             }
             *stand_window = Some(now);
         }
-        let kit = match &ev.ident {
-            b"$FD1" => voice.fidget[0],
-            b"$FD2" => voice.fidget[1],
-            b"$FD3" => voice.fidget[2],
-            b"$FD4" => voice.fidget[3],
-            b"$FDX" => voice.stand,
-            b"$WNG" => voice.wing_flap,
-            b"$WGG" => voice.wing_glide,
-            _ => 0,
+        let row = match from {
+            KeyVoice::Own => voices.own(unit),
+            KeyVoice::Fidget | KeyVoice::Class => voices.of(unit),
         };
+        let kit = row.map_or(0, column);
         if kit == 0 {
             continue;
         }
-        // The class vocals ask whose they are, a mount's keys for the rider; a fidget never does
-        // (`0x7462e0`).
-        let class_vocal = matches!(&ev.ident, b"$FDX" | b"$WNG" | b"$WGG");
-        let unit = mounts.get(ev.entity).map_or(ev.entity, |m| m.host);
-        let own = class_vocal
-            && units
-                .get(unit)
-                .is_ok_and(|(net, _, is_you, moved)| own_vocal(net.kind, is_you, moved));
+        let place = transform.translation();
+        let at = match from {
+            KeyVoice::Own => ev.pos.unwrap_or(place),
+            KeyVoice::Fidget => place + Vec3::Y * VOCAL_LIFT,
+            KeyVoice::Class => vocal_point(net.kind, place),
+        };
+        // None hands a sound handle over, so each plays once (`0x4c6cb2`).
+        let extras = PlayExtras {
+            own: from == KeyVoice::Class && own_vocal(net.kind, is_self, moved),
+            once: true,
+            ..default()
+        };
         if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
@@ -774,9 +894,9 @@ fn creature_anim_vocals(
             &config,
             listener,
             KitRef::Id(kit),
-            Some(transform.translation()),
+            Some(at),
             SoundCategory::Sfx,
-            PlayExtras { own, ..default() },
+            extras,
         ) {
             warn!("creature vocal (kit {kit}): {e:#}");
         }
@@ -784,40 +904,31 @@ fn creature_anim_vocals(
 }
 
 /// The hard-landing grunt: the reference's landing predictor voices a landing past the hard
-/// threshold with the class-2 wound vocal (column `+0xc`, `injury[0]`), predicted client-side;
+/// threshold with the class-13 vocal (`0x73d476`, column `+0xc`, `injury[0]`), predicted client-side;
 /// `SMSG_ENVIRONMENTALDAMAGELOG` plays nothing. The dust in `creature_anim::env_damage` shares
 /// [`crate::creature_anim::HardLanding`], which the landing decides ([`crate::creature_anim::lands_hard`]).
+/// A flyer's bump on the flight ceiling cries here too ([`crate::creature_anim::CeilingBump`]).
 fn fall_landing_vocals(
     mut landings: MessageReader<crate::creature_anim::HardLanding>,
-    units: Query<(&NetEntity, &Transform, Has<SelfPlayer>, Has<ActiveMover>)>,
-    voices: Option<Res<CreatureVoices>>,
+    mut bumps: MessageReader<crate::creature_anim::CeilingBump>,
+    units: Query<(VocalUnit<Transform>, Option<&ObjectStore>)>,
+    voices: Voices,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
 ) {
-    if landings.is_empty() {
+    if landings.is_empty() && bumps.is_empty() {
         return;
     }
-    let (Some(voices), Some(mut kits), Some(assets)) = (voices, kits, assets) else {
+    let (Some(mut kits), Some(assets)) = (kits, assets) else {
         return;
     };
     let listener = listener.pos;
-    for l in landings.read() {
-        if !l.voiced {
-            continue;
-        }
-        let Ok((net, transform, is_you, moved)) = units.get(l.entity) else {
-            continue;
-        };
-        let kit = net
-            .display_id
-            .and_then(|d| voices.0.for_display(d))
-            .map(|v| v.injury[0])
-            .unwrap_or(0);
+    let mut play = |kit: u32, at: Vec3, own: bool| {
         if kit == 0 {
-            continue;
+            return;
         }
         if let Err(e) = play_kit_ext(
             &mut kits,
@@ -826,16 +937,49 @@ fn fall_landing_vocals(
             &config,
             listener,
             KitRef::Id(kit),
-            Some(transform.translation),
+            Some(at),
             SoundCategory::Sfx,
             PlayExtras {
-                own: own_vocal(net.kind, is_you, moved),
+                own,
+                once: true,
                 ..default()
             },
         ) {
-            warn!("fall-landing vocal (kit {kit}): {e:#}");
+            warn!("landing or bump vocal (kit {kit}): {e:#}");
         }
+    };
+    for l in landings.read().filter(|l| l.voiced) {
+        let Ok(((net, transform, is_you, moved), store)) = units.get(l.entity) else {
+            continue;
+        };
+        // A dead player lands in silence too (`0x73d46a`).
+        let dead = |s: &ObjectStore| net.kind == EntityKind::Player && s.0.unit_health() == Some(0);
+        if store.is_some_and(|s| mute_player(net, &s.0) || dead(s)) {
+            continue;
+        }
+        play(
+            voices.of(l.entity).map_or(0, |v| v.injury[0]),
+            vocal_point(net.kind, transform.translation),
+            own_vocal(net.kind, is_you, moved),
+        );
     }
+    for &crate::creature_anim::CeilingBump(unit) in bumps.read() {
+        let Ok(((_, transform, is_you, _), _)) = units.get(unit) else {
+            continue;
+        };
+        // Our character's own (`0x73a99b`), unlike a class vocal at the unit's very place.
+        play(
+            voices.bumped(unit).map_or(0, |v| v.exertion[0]),
+            transform.translation,
+            is_you,
+        );
+    }
+}
+
+/// Run the frame's voice ends ([`death_vocals`]) in a rig's world.
+#[cfg(test)]
+pub(super) fn end_voices_for_tests(world: &mut World) {
+    world.run_system_cached(death_vocals).expect("the voices");
 }
 
 /// Registration hook for [`super::SoundPlugin`].
@@ -1177,7 +1321,7 @@ mod tests {
             wing_flap: 0,
             wing_glide: 0,
             alert: 1107,
-            fidget: [0; 4],
+            fidget: [0; 5],
             custom_attack: [0; 4],
             loop_sound: 0,
             impact_type: 0,
@@ -1186,6 +1330,11 @@ mod tests {
             pet_attack: 9097,
             pet_order: 9098,
             pet_dismiss: 9096,
+            birth: 0,
+            directed_cast: 0,
+            submerge: 0,
+            submerged: 0,
+            pet_row: 0,
         };
         assert_eq!(bark_kit(&voice, BARK_AGGRO), 694);
         assert_eq!(bark_kit(&voice, BARK_PET_ORDER), 9098);
@@ -1196,6 +1345,208 @@ mod tests {
         assert_eq!(bark_kit(&voice, 3), 0);
         assert_eq!(bark_kit(&voice, 5), 0);
         assert_eq!(bark_kit(&voice, 255), 0);
+    }
+
+    /// An advanced body loop is refused beside a neighbour's copy (`0x746871`), and the death ends it over 0.5 s (`0x746340`).
+    #[test]
+    fn a_body_loop_on_an_advanced_row_ends_with_the_death() {
+        use super::super::test_rig::Rig;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let body = |display| Some(voices.for_display(display)?.loop_sound).filter(|&kit| kit != 0);
+        let looped = (1..40_000).find_map(|display| Some((display, body(display)?)));
+        let (display, kit) = looped.expect("a creature with a body loop");
+        let hum = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..super::super::test_rig::kit(kit, 50.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([hum], [row]);
+        rig.world.insert_resource(CreatureVoices(voices));
+        rig.world.init_resource::<Messages<DisplaySwapped>>();
+        rig.world.init_resource::<Messages<DeathSound>>();
+        let store = |health| {
+            let health = (benilla_protocol::field::FIELD_UNIT_HEALTH, health);
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[health]))
+        };
+        let mut spawn = |x: f32| {
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(display),
+                scale: 1.0,
+            };
+            let place = Transform::from_xyz(x, 0.0, 0.0);
+            rig.world.spawn((net, store(100), place)).id()
+        };
+        let units = [spawn(3.0), spawn(4.0)];
+        let frames = |rig: &mut Rig, n: usize| {
+            for _ in 0..n {
+                let asked = rig.world.run_system_cached(creature_body_loops);
+                asked.expect("the body loops");
+                rig.frame(0.1);
+            }
+            let out = rig.out();
+            (out.channels.len(), out.advanced.sounds().len())
+        };
+        assert_eq!(frames(&mut rig, 40), (1, 1), "one of the two");
+        for entity in units {
+            rig.world.entity_mut(entity).insert(store(0));
+            let cries = false;
+            rig.world.write_message(DeathSound { entity, cries });
+        }
+        assert_eq!(frames(&mut rig, 3), (1, 0), "it fades");
+        assert_eq!(frames(&mut rig, 4), (0, 0));
+    }
+
+    /// The packet that ends a unit fades its body loop over 0.5 s (`0x735068`), and nothing starts it again on the fading model.
+    #[test]
+    fn a_gone_units_body_loop_fades_from_the_packet() {
+        use super::super::test_rig::{kit as row, Rig};
+        use benilla_protocol::SessionEvent;
+        let data = benilla_formats::wow_data_or_skip!();
+        for packet in [
+            SessionEvent::ObjectDestroyed(9),
+            SessionEvent::ObjectsRemoved(vec![9]),
+        ] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let kit = voices.for_display(69).expect("a voice").loop_sound;
+            let mut rig = Rig::in_client([row(kit, 50.0)], []);
+            rig.world.insert_resource(CreatureVoices(voices));
+            let unit = rig.object(9, EntityKind::Unit, Some(69));
+            let frame = |rig: &mut Rig, secs| -> Vec<_> {
+                end_voices_for_tests(&mut rig.world);
+                let asked = rig.world.run_system_cached(creature_body_loops);
+                asked.expect("the body loops");
+                rig.frame(secs);
+                let channels = rig.out().channels.iter();
+                channels
+                    .map(|c| (c.source(), c.fade.map(|f| f.level())))
+                    .collect()
+            };
+            assert_eq!(frame(&mut rig, 0.1), [(Some(unit), None)]);
+            rig.end_object(unit, packet);
+            assert_eq!(frame(&mut rig, 0.25), [(None, Some(0.5))]);
+            assert_eq!(frame(&mut rig, 0.3), []);
+            assert_eq!(frame(&mut rig, 0.1), [], "the model fades on, silent");
+        }
+    }
+
+    /// A pet takes the voice its own row names for one, its mount's first (`0x71a3f0`).
+    #[test]
+    fn a_pet_takes_its_rows_pet_voice() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let voices = CreatureVoices(voices);
+        let named = |&d: &u32| voices.0.for_display(d).is_some_and(|v| v.pet_row != 0);
+        let display = (1..40_000).find(named).expect("a voice with a pet's");
+        let net = |display| NetEntity {
+            kind: EntityKind::Unit,
+            display_id: Some(display),
+            scale: 1.0,
+        };
+        let store = |pet| {
+            let number = (benilla_protocol::field::FIELD_UNIT_PETNUMBER, pet);
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[number]))
+        };
+        let mount = net(69);
+        for (pet, mount, voice) in [
+            (0, None, voices.0.for_display(display)),
+            (7, None, voices.0.for_pet(display)),
+            (7, Some(&mount), voices.0.for_display(69)),
+        ] {
+            let got = unit_voice(&voices, mount, &net(display), Some(&store(pet)));
+            assert!(std::ptr::eq(got.unwrap(), voice.unwrap()), "pet {pet}");
+        }
+    }
+
+    /// A unit refused beside a neighbour's loop (`0x746871`) stays silent until its next ask (`0x7467f0`), however long that is gone.
+    #[test]
+    fn a_refused_body_loop_waits_for_the_next_ask() {
+        use super::super::test_rig::Rig;
+        let data = benilla_formats::wow_data_or_skip!();
+        let store = |health, flags2| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (HEALTH, health),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS_2, flags2),
+            ]))
+        };
+        for ask in ["mount", "rebuild", "life", "feign"] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            const DISPLAY: u32 = 69;
+            let kit = voices.for_display(DISPLAY).expect("a voice").loop_sound;
+            let mut rig = Rig::with([super::super::test_rig::kit(kit, 50.0)], []);
+            rig.world.insert_resource(CreatureVoices(voices));
+            rig.world.init_resource::<Messages<DisplaySwapped>>();
+            rig.world.init_resource::<Messages<DeathSound>>();
+            let net = || NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(DISPLAY),
+                scale: 1.0,
+            };
+            for x in [3.0, 4.0] {
+                let place = Transform::from_xyz(x, 0.0, 0.0);
+                rig.world.spawn((net(), store(100, 0), place));
+            }
+            let mut asked = IntoSystem::into_system(creature_body_loops);
+            asked.initialize(&mut rig.world);
+            let mut frames = |rig: &mut Rig, n: usize| -> Vec<Option<Entity>> {
+                for _ in 0..n {
+                    asked.run((), &mut rig.world).expect("the body loops");
+                    rig.frame(0.1);
+                }
+                rig.out().channels.iter().map(|c| c.source()).collect()
+            };
+            let sounding = frames(&mut rig, 3);
+            let [Some(winner)] = sounding[..] else {
+                panic!("one of the two sounds: {sounding:?}");
+            };
+            let mut units = rig.world.query_filtered::<Entity, With<ObjectStore>>();
+            let refused = units.iter(&rig.world).find(|&e| e != winner);
+            let refused = refused.expect("the neighbour");
+            rig.world.entity_mut(winner).insert(store(0, 0));
+            rig.world.write_message(DeathSound {
+                entity: winner,
+                cries: false,
+            });
+            assert_eq!(frames(&mut rig, 10), [], "{ask}: the first died");
+            rig.world.entity_mut(refused).insert(store(90, 0));
+            assert_eq!(frames(&mut rig, 3), [], "{ask}: health asks nothing");
+            match ask {
+                "mount" => {
+                    let body = MountBody { host: refused };
+                    let mount = rig.world.spawn((net(), body)).id();
+                    rig.world.entity_mut(refused).insert(MountChild(mount));
+                }
+                "rebuild" => {
+                    let swapped = DisplaySwapped { entity: refused };
+                    rig.world.write_message(swapped);
+                }
+                _ => {
+                    let away = if ask == "life" {
+                        store(0, 0)
+                    } else {
+                        store(90, UNIT_FLAG2_FEIGN_DEATH)
+                    };
+                    rig.world.entity_mut(refused).insert(away);
+                    assert_eq!(frames(&mut rig, 2), [], "{ask}");
+                    rig.world.entity_mut(refused).insert(store(90, 0));
+                }
+            }
+            assert_eq!(frames(&mut rig, 3), [Some(refused)], "{ask}");
+            // Feigning silences a sounding one.
+            rig.world
+                .entity_mut(refused)
+                .insert(store(90, UNIT_FLAG2_FEIGN_DEATH));
+            assert_eq!(frames(&mut rig, 10), [], "{ask}: feigning");
+        }
     }
 
     /// `UNIT_FIELD_HEALTH`.
@@ -1249,7 +1600,9 @@ mod tests {
     /// `(the old channel still live, the loop asked for again)` after the frame's run.
     fn after_run(world: &mut World, schedule: &mut Schedule, kit: u32) -> (bool, bool) {
         schedule.run(world);
-        let live = !world.non_send_resource::<SoundOutput>().channels.is_empty();
+        // A stopped loop fades with no owner.
+        let mut channels = world.non_send_resource::<SoundOutput>().channels.iter();
+        let live = channels.any(|c| c.source().is_some());
         (live, world.resource::<SoundKits>().opened(kit))
     }
 
@@ -1324,7 +1677,16 @@ mod tests {
         kit: u32,
         send: impl Fn(&mut World, Entity),
     ) -> bool {
-        use bevy::ecs::system::RunSystemOnce;
+        let mut world = vocal_world(data);
+        let unit = body(&mut world, kind, display);
+        super::super::stand_off(&mut world, unit, case);
+        send(&mut world, unit);
+        run_vocals(&mut world);
+        world.resource::<SoundKits>().opened(kit)
+    }
+
+    /// The world the vocal systems read, over the install's rows.
+    fn vocal_world(data: &std::path::Path) -> World {
         let mut chain = benilla_formats::open_chain(data).expect("open chain");
         let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
         let mut world = World::new();
@@ -1338,22 +1700,81 @@ mod tests {
         world.init_resource::<Messages<crate::net::AiReactionMessage>>();
         world.init_resource::<Messages<crate::net::PetTalkMessage>>();
         world.init_resource::<Messages<crate::creature_anim::HardLanding>>();
+        world.init_resource::<Messages<crate::creature_anim::CeilingBump>>();
+        world
+    }
+
+    fn body(world: &mut World, kind: EntityKind, display: u32) -> Entity {
         let net = NetEntity {
             kind,
             display_id: Some(display),
             scale: 1.0,
         };
-        let unit = world
-            .spawn((net, Transform::default(), GlobalTransform::default()))
-            .id();
-        super::super::stand_off(&mut world, unit, case);
-        send(&mut world, unit);
+        let place = (Transform::default(), GlobalTransform::default());
+        world.spawn((net, place)).id()
+    }
+
+    /// Puts `unit` on a mount of `display`.
+    fn ride(world: &mut World, unit: Entity, display: u32) -> Entity {
+        let mount = body(world, EntityKind::Unit, display);
+        world.entity_mut(mount).insert(MountBody { host: unit });
+        world.entity_mut(unit).insert(MountChild(mount));
+        mount
+    }
+
+    fn run_vocals(world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
         world.run_system_once(death_vocals).unwrap();
         world.run_system_once(creature_anim_vocals).unwrap();
         world.run_system_once(ai_reaction_vocals).unwrap();
         world.run_system_once(pet_talk_vocals).unwrap();
         world.run_system_once(fall_landing_vocals).unwrap();
+    }
+
+    /// The displays of the install whose row `wanted` takes.
+    fn display_where(
+        world: &World,
+        wanted: impl Fn(&benilla_formats::CreatureVoice) -> bool,
+    ) -> u32 {
+        let voices = &world.resource::<CreatureVoices>().0;
+        (1..40_000)
+            .find(|&d| voices.for_display(d).is_some_and(&wanted))
+            .expect("a display with such a row")
+    }
+
+    fn voice(world: &World, display: u32) -> benilla_formats::CreatureVoice {
+        let voices = &world.resource::<CreatureVoices>().0;
+        voices.for_display(display).expect("a row").clone()
+    }
+
+    fn opened(world: &World, kit: u32) -> bool {
         world.resource::<SoundKits>().opened(kit)
+    }
+
+    fn alert(world: &mut World, unit: Entity) {
+        world.write_message(crate::net::AiReactionMessage {
+            unit,
+            hostile: false,
+        });
+    }
+
+    fn land(world: &mut World, entity: Entity) {
+        world.write_message(crate::creature_anim::HardLanding {
+            entity,
+            descent: 20.0,
+            voiced: true,
+        });
+    }
+
+    fn change(world: &mut World, entity: Entity, index: u16, old: u32, new: u32) {
+        world.write_message(FieldChanged {
+            entity,
+            guid: 7,
+            kind: benilla_protocol::messages::ObjectType::Unit,
+            index,
+            old,
+            new,
+        });
     }
 
     fn key(entity: Entity, ident: &[u8; 4]) -> AnimSoundEvent {
@@ -1439,9 +1860,242 @@ mod tests {
                 let mount = world
                     .spawn((net, GlobalTransform::default(), MountBody { host }))
                     .id();
+                world.entity_mut(host).insert(MountChild(mount));
                 world.write_message(key(mount, b"$WNG"));
             });
             assert_eq!(got, own, "{kind:?} {case:?}");
+        }
+    }
+    /// Whose row a unit's vocals read (`0x71a3f0`): the mount's, or the rider's own without one; a ceiling bump's the mount's alone (`0x73a973`).
+    #[test]
+    fn a_mounted_units_vocals_are_its_mounts_or_its_own() {
+        const ROWLESS: u32 = 999_999;
+        let data = benilla_formats::wow_data_or_skip!();
+        type Send = fn(&mut World, Entity);
+        let sends: [(&str, Send, KeyColumn); 3] = [
+            ("landing", |w, unit| land(w, unit), |v| v.injury[0]),
+            ("alert", |w, unit| alert(w, unit), |v| v.alert),
+            (
+                "bump",
+                |w, unit| {
+                    w.write_message(crate::creature_anim::CeilingBump(unit));
+                },
+                |v| v.exertion[0],
+            ),
+        ];
+        for (what, send, column) in sends {
+            for mount in [None, Some(GRYPHON), Some(ROWLESS)] {
+                let mut world = vocal_world(&data);
+                let rider = display_where(&world, |v| {
+                    column(v) != 0 && v.wing_flap == 0 && v.injury[0] != 1374
+                });
+                let kits = [rider, GRYPHON].map(|d| column(&voice(&world, d)));
+                assert!(kits[1] != 0 && kits[0] != kits[1], "{what}");
+                let unit = body(&mut world, EntityKind::Unit, rider);
+                if let Some(display) = mount {
+                    ride(&mut world, unit, display);
+                }
+                send(&mut world, unit);
+                run_vocals(&mut world);
+                let want = match mount {
+                    None => [true, false],
+                    Some(GRYPHON) => [false, true],
+                    Some(_) => [what != "bump", false],
+                };
+                let got = kits.map(|kit| opened(&world, kit));
+                assert_eq!(got, want, "{what}, on {mount:?}");
+            }
+        }
+        // A key of the rowless mount's model is its rider's, and reads the rider's row too.
+        let mut world = vocal_world(&data);
+        let unit = body(&mut world, EntityKind::Unit, GRYPHON);
+        let mount = ride(&mut world, unit, ROWLESS);
+        world.write_message(key(mount, b"$WNG"));
+        run_vocals(&mut world);
+        assert!(opened(&world, voice(&world, GRYPHON).wing_flap));
+    }
+
+    /// A pet's alert is the row its own row names for one (`0x71a413`), any other unit's its own.
+    #[test]
+    fn a_pets_alert_is_its_rows_pet_row() {
+        let data = benilla_formats::wow_data_or_skip!();
+        // Rows of our own: the install's pet rows alert as the rows naming them do.
+        const KITS: [u32; 2] = [1377, 1107];
+        for pet in [0, 7] {
+            let mut world = vocal_world(&data);
+            let row = |alert, pet_row| benilla_formats::CreatureVoice {
+                alert,
+                pet_row,
+                ..default()
+            };
+            let rows = [(1, row(KITS[0], 2)), (2, row(KITS[1], 0))].into();
+            let voices = benilla_formats::CreatureVoiceCatalog::from_rows([(5, 1)].into(), rows);
+            world.insert_resource(CreatureVoices(voices));
+            let unit = body(&mut world, EntityKind::Unit, 5);
+            let number = (benilla_protocol::field::FIELD_UNIT_PETNUMBER, pet);
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[number]);
+            world.entity_mut(unit).insert(ObjectStore(fields));
+            alert(&mut world, unit);
+            run_vocals(&mut world);
+            let got = KITS.map(|kit| opened(&world, kit));
+            assert_eq!(got, [pet == 0, pet != 0], "pet number {pet}");
+        }
+    }
+
+    /// `$BRT`, `$SCD`, `$SMG` and `$SMD` play the unit's own row at the key's point, whatever it rides (`0x732f99`, `0x732b0c`).
+    #[test]
+    fn the_birth_cast_and_submerge_keys_play_the_units_own_row_at_the_key() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let far = Vec3::X * 1.0e6;
+        for ident in [b"$BRT", b"$SCD", b"$SMG", b"$SMD"] {
+            let (_, column) = key_voice(ident).expect("a sounding key");
+            for (mounted, near, heard) in [
+                (false, true, true),
+                (true, true, true),
+                (false, false, false),
+            ] {
+                let mut world = vocal_world(&data);
+                let display = display_where(&world, |v| column(v) != 0);
+                let kit = column(&voice(&world, display));
+                let unit = body(&mut world, EntityKind::Unit, display);
+                let model = if mounted {
+                    ride(&mut world, unit, GRYPHON)
+                } else {
+                    unit
+                };
+                // The unit out of range where its key is heard, and in range where it is not.
+                let (at, place) = if near {
+                    (Vec3::ZERO, far)
+                } else {
+                    (far, Vec3::ZERO)
+                };
+                *world.get_mut::<GlobalTransform>(unit).unwrap() =
+                    Transform::from_translation(place).into();
+                world.write_message(AnimSoundEvent {
+                    pos: Some(at),
+                    ..key(model, ident)
+                });
+                run_vocals(&mut world);
+                let name = String::from_utf8_lossy(ident);
+                assert_eq!(
+                    opened(&world, kit),
+                    heard,
+                    "{name}, mounted {mounted}, near {near}"
+                );
+            }
+        }
+    }
+
+    /// `$FD5` plays the fifth fidget (`0x7471f5`); `$FD6` to `$FD9` play none (`0x747222`).
+    #[test]
+    fn the_fidget_keys_play_their_five_columns() {
+        for (ident, want) in [
+            (b"$FD1", 1),
+            (b"$FD2", 2),
+            (b"$FD3", 3),
+            (b"$FD4", 4),
+            (b"$FD5", 5),
+        ] {
+            let row = benilla_formats::CreatureVoice {
+                fidget: [1, 2, 3, 4, 5],
+                ..default()
+            };
+            let (from, column) = key_voice(ident).expect("a sounding key");
+            assert!(from == KeyVoice::Fidget);
+            assert_eq!(column(&row), want);
+        }
+        for ident in [b"$FD6", b"$FD7", b"$FD8", b"$FD9"] {
+            assert!(key_voice(ident).is_none());
+        }
+    }
+
+    /// A player's class vocal is 2 yd up (`0x76325f`), a creature's at its place.
+    #[test]
+    fn a_players_vocals_are_two_yards_up() {
+        assert_eq!(
+            vocal_point(EntityKind::Player, Vec3::X),
+            Vec3::new(1.0, 2.0, 0.0)
+        );
+        assert_eq!(vocal_point(EntityKind::Unit, Vec3::X), Vec3::X);
+    }
+
+    /// A template refuses its cry (`0x7474cf`), a death's and a feign's alike (`0x73c630`).
+    #[test]
+    fn a_template_refuses_its_death_cry() {
+        const ENTRY: u32 = 5;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (feigns, refused) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut world = vocal_world(&data);
+            let mut names = crate::names::NameCache::default();
+            let record = crate::names::CreatureRecord {
+                type_flags: u32::from(refused) * crate::names::type_flags::NO_DEATH_CRY,
+                ..default()
+            };
+            names.insert_creature(ENTRY, Some(record));
+            world.insert_resource(names);
+            let entity = body(&mut world, EntityKind::Unit, GRYPHON);
+            let entry = (benilla_protocol::field::FIELD_OBJECT_ENTRY, ENTRY);
+            world
+                .entity_mut(entity)
+                .insert(ObjectStore(ObjectFields::from_pairs(&[entry])));
+            if feigns {
+                let flags2 = benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+                change(&mut world, entity, flags2, 0, 1);
+            } else {
+                let cries = true;
+                world.write_message(DeathSound { entity, cries });
+            }
+            run_vocals(&mut world);
+            assert_eq!(opened(&world, 1376), !refused, "feign {feigns}");
+        }
+    }
+
+    /// A player whose flags say so (`0x73d45e`) or who is dead (`0x73d46a`) lands hard in silence.
+    #[test]
+    fn a_mute_or_dead_player_lands_in_silence() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, flags, health, cries) in [
+            (EntityKind::Player, 0, 9, true),
+            (EntityKind::Player, 0x4000, 9, false),
+            (EntityKind::Player, 0, 0, false),
+            (EntityKind::Unit, 0, 0, true),
+        ] {
+            let mut world = vocal_world(&data);
+            let unit = body(&mut world, kind, GRYPHON);
+            let pairs = [
+                (benilla_protocol::field::FIELD_PLAYER_FLAGS, flags),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
+            ];
+            let fields = benilla_protocol::ObjectFields::from_pairs(&pairs);
+            world.entity_mut(unit).insert(ObjectStore(fields));
+            land(&mut world, unit);
+            run_vocals(&mut world);
+            let got = opened(&world, 1374);
+            assert_eq!(got, cries, "{kind:?} {flags:#x} {health}");
+        }
+    }
+
+    /// A dead unit's body loop goes on until its death anim runs (`0x756227`) or it feigns (`0x73c627`).
+    #[test]
+    fn a_dead_units_body_loop_goes_on_until_its_death_anim() {
+        const FLAGS_2: u16 = benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+        let data = benilla_formats::wow_data_or_skip!();
+        let dead =
+            |flags2| ObjectStore(ObjectFields::from_pairs(&[(HEALTH, 0), (FLAGS_2, flags2)]));
+        for feigns in [false, true] {
+            let (mut world, mut schedule, entity, kit, _device) = looping_unit(&data, 69);
+            world.entity_mut(entity).insert(dead(0));
+            for _ in 0..2 {
+                assert!(after_run(&mut world, &mut schedule, kit).0, "dead");
+            }
+            if feigns {
+                let flags2 = UNIT_FLAG2_FEIGN_DEATH;
+                world.entity_mut(entity).insert(dead(flags2));
+            } else {
+                let cries = false;
+                world.write_message(DeathSound { entity, cries });
+            }
+            assert!(!after_run(&mut world, &mut schedule, kit).0, "{feigns}");
         }
     }
 }

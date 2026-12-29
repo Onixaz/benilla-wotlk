@@ -1,486 +1,264 @@
-//! The ambient emitter pool: the reference's table and its pump.
-//!
-//! The reference voices sound ids, not doodads. A placed doodad's `$DSL`, a GameObject's `$DSL` and
-//! a GameObject's looping display slot (the `SoundEntries` flag `0x200` lane) all register a
-//! position as one record in the entry holding that id, one handle per owner. Each entry runs one
-//! channel at its record nearest the listener, moved, never restarted. The first four entries by
-//! index that sound hold a channel: claim order, not distance. Limits: 32 ids, 256 records per id,
-//! 4 sounding.
+//! The loops of placed models: a doodad's or a GameObject's `$DSL`, and a GameObject's looping
+//! display slot. Each owner holds one sound (doodad `+0x158`), started at its key's place while none
+//! plays and no copy sounds beside it (`0x4cfe00`), and moved with a GameObject (`0x70b24e`) or a
+//! moving map object (`0x7c15dc`). Out of range it stops here, where the reference mutes it.
 
 use std::collections::HashSet;
 
 use bevy::ecs::entity::EntityHashMap;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_assets::WorldAssets;
+use benilla_world::doodad_anim::{MoverGate, ObjectProp};
+use benilla_world::rig_anim::AskedPlace;
 use benilla_world::schedule::WorldStage;
 
+use super::advanced::Player;
+use super::chunk_sound::ChunkSounds;
 use super::kit::{
-    self, kit_name, play_kit_ext, set_source_kit_gain, source_kit_playing, stop_source, KitRef,
-    PlayExtras, SoundCategory, SoundKits,
+    self, let_go, play_kit_ext, too_close, within, ChannelFade, Follow, KitRef, Latch, PlayExtras,
+    SoundCategory, SoundKits, NEAR_SQ,
 };
 use super::{math, AudioListener, SoundConfig, SoundOutput};
+use crate::transport::Transport;
 
-/// 32 entries, one per distinct SoundEntries id (`0x1c200` over stride `0xe10`); a 33rd id gets
-/// handle 0 from the registrar and stays untracked until an entry frees.
-const POOL_ENTRIES: usize = 32;
-
-/// 256 emitter records per entry (`[entry+0xC00..+0xCFF]`).
-const RECORDS_PER_ENTRY: usize = 256;
-
-/// At most four entries hold a channel at once.
-const PLAYING_CAP: usize = 4;
-
-/// The fade a released or cap-evicted channel gets, in seconds (`3.0f` in the reference).
-const FADE_SECS: f32 = 3.0;
-
-/// The entity an entry's channel rides; moving its `Transform` is the reference's reposition
-/// through [`kit::pump_channels`]'s tracked follow.
-#[derive(Component)]
-struct PoolEmitter;
-
-/// One registered emitter (`[entry + 12·rec]`), held by a doodad's anim host or a GameObject.
-struct Record {
-    owner: Entity,
-    pos: Vec3,
+/// Which arm starts a loop, for its fades in and out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lane {
+    /// A placed model's `$DSL` (`0x7bd729`).
+    Doodad,
+    /// A GameObject's `$DSL` (`0x70c25e`).
+    GameObject,
+    /// A GameObject's looping display slot (`0x70c002`).
+    DisplaySlot,
 }
 
-/// One pool entry: a SoundEntries id, its emitters and the one channel they share.
-#[derive(Default)]
-struct Entry {
-    /// `[+0xE00]`, the SoundEntries id; 0 is free.
-    id: u32,
-    /// Deviation: the reference marks an unresolvable kit by negating the id (`[+0xE00] = -id`),
-    /// so the owner's next `$DSL` re-registers into a fresh entry every cycle; a flag keeps it in
-    /// place without the churn. Both are silent.
-    failed: bool,
-    /// `[+0xC00]`'s active set, in claim order.
-    records: Vec<Record>,
-    /// The entity carrying this entry's channel (`[+0xE04]`).
-    voice: Option<Entity>,
-}
-
-impl Entry {
-    /// The reference's entry test, steps 1-3: occupied, resolvable, with an emitter. This decides
-    /// whether the cap walk services the entry, not whether it counts ([`cap_step`]).
-    fn entitled(&self) -> bool {
-        self.id != 0 && !self.failed && !self.records.is_empty()
-    }
-
-    /// The nearest active record; a tie keeps the first.
-    fn nearest(&self, listener: Vec3) -> Option<Vec3> {
-        self.records
-            .iter()
-            .map(|r| (math::dist_sq(listener, r.pos), r.pos))
-            .reduce(|best, cand| if cand.0 < best.0 { cand } else { best })
-            .map(|(_, pos)| pos)
-    }
-}
-
-/// A channel fading out over [`FADE_SECS`], detached from its entry: the reference clears
-/// `[+0xE04]` as the fade starts, so the entry is free at once.
-struct Fading {
-    emitter: Entity,
-    kit: u32,
-    gain: f32,
-}
-
-/// The pool itself.
-#[derive(Resource)]
-pub(super) struct AmbientEmitterPool {
-    entries: [Entry; POOL_ENTRIES],
-    /// Each owner's entry, the reference's per-owner handle (doodad def `+0x168`,
-    /// `[handler+0x18]`); one per owner, so a GameObject's `$DSL` and its looping display slot
-    /// contend for it.
-    handles: EntityHashMap<usize>,
-    fading: Vec<Fading>,
-    /// Kit ids already warned about; a `$DSL` re-fires every animation cycle.
-    complained: HashSet<u32>,
-    /// The last logged `(kit id, live)` census, so the log line reports edges only.
-    last_census: Vec<(u32, bool)>,
-    /// The last logged ids withheld by the cap, part of the same edge key.
-    last_withheld: Vec<u32>,
-}
-
-impl Default for AmbientEmitterPool {
-    fn default() -> Self {
-        Self {
-            entries: std::array::from_fn(|_| Entry::default()),
-            handles: EntityHashMap::default(),
-            fading: Vec::new(),
-            complained: HashSet::new(),
-            last_census: Vec::new(),
-            last_withheld: Vec::new(),
+impl Lane {
+    fn fade(self) -> Option<ChannelFade> {
+        match self {
+            Lane::Doodad => Some(ChannelFade::from_silence(3.0, 0.0)),
+            Lane::GameObject => Some(ChannelFade::from_silence(1.0, 1.0)),
+            Lane::DisplaySlot => None,
         }
     }
+}
+
+/// One owner's loop.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    kit: u32,
+    pos: Vec3,
+    lane: Lane,
+    /// How far its kit is heard, 0 for any distance and for an advanced sound, which stays listed.
+    range: f32,
+    /// The kit's advanced row, 0 for none.
+    row: u32,
+    /// A channel or an advanced sound plays it, read off the output each frame.
+    live: bool,
+}
+
+/// The loops by owner.
+#[derive(Resource, Default)]
+pub(super) struct AmbientEmitterPool {
+    held: EntityHashMap<Held>,
+    /// Kit ids already warned about; a `$DSL` re-fires every animation cycle.
+    complained: HashSet<u32>,
 }
 
 impl AmbientEmitterPool {
-    /// The compare-and-swap registrar: a placed doodad's `$DSL` and the display-slot loop lane. The
-    /// same id only moves the record, so a loop never retriggers on wrap; a different id releases
-    /// and re-registers, so `bellows.m2`'s two `$DSL` ids alternate through one slot.
-    fn register(&mut self, owner: Entity, id: u32, pos: Vec3, listener: Vec3) {
-        if let Some(&e) = self.handles.get(&owner) {
-            if self.entries[e].id == id {
-                self.reposition(e, owner, pos);
-                return;
+    /// Give `owner` the loop of `kit` at `pos`, unless it holds one or a copy sounds too close.
+    pub(super) fn start(
+        &mut self,
+        out: &SoundOutput,
+        kits: &SoundKits,
+        owner: Entity,
+        kit: u32,
+        pos: Vec3,
+        lane: Lane,
+    ) {
+        if self.held.contains_key(&owner) {
+            return; // `0x7bd706`, `0x70c243`, `0x70bff2`
+        }
+        let Some(row) = kits.catalog().get(kit) else {
+            if self.complained.insert(kit) {
+                warn!("doodad loop kit {kit}: no SoundEntries row");
             }
-            self.release(owner);
-        }
-        // The entry already holding this id, else the first free one.
-        let Some(e) = self
-            .entries
-            .iter()
-            .position(|x| x.id == id)
-            .or_else(|| self.entries.iter().position(|x| x.id == 0))
-        else {
-            return; // all 32 entries hold other ids: untracked until one frees
-        };
-        if self.entries[e].id == 0 {
-            self.entries[e].id = id;
-            self.entries[e].failed = false;
-        }
-        if self.entries[e].records.len() >= RECORDS_PER_ENTRY {
-            // Evict the first record, in claim order, farther than the newcomer, or reject the
-            // newcomer when none is.
-            let d = math::dist_sq(listener, pos);
-            let Some(victim) = self.entries[e]
-                .records
-                .iter()
-                .position(|r| math::dist_sq(listener, r.pos) > d)
-            else {
-                return;
-            };
-            let gone = self.entries[e].records.remove(victim);
-            self.handles.remove(&gone.owner);
-        }
-        self.entries[e].records.push(Record { owner, pos });
-        self.handles.insert(owner, e);
-    }
-
-    /// A GameObject's `$DSL`: registers when it holds nothing, else only repositions; it never
-    /// compares the id, so a second id (Onyxia's lava trap's `$DSL(8682)`) never displaces the
-    /// first. Only the state dispatch or despawn clears it: GameObjects have no `$DSE` arm.
-    fn register_keeping_first(&mut self, owner: Entity, id: u32, pos: Vec3, listener: Vec3) {
-        if let Some(&e) = self.handles.get(&owner) {
-            self.reposition(e, owner, pos);
-            return;
-        }
-        self.register(owner, id, pos, listener);
-    }
-
-    /// Move `owner`'s record in entry `e`, leaving its id and channel alone.
-    fn reposition(&mut self, e: usize, owner: Entity, pos: Vec3) {
-        if let Some(r) = self.entries[e]
-            .records
-            .iter_mut()
-            .find(|r| r.owner == owner)
-        {
-            r.pos = pos;
-        }
-    }
-
-    /// Release `owner`'s record; the last one frees the entry and fades its channel. Reached from a
-    /// doodad's `$DSE`, a GameObject's state dispatch and a despawn. There is no map-change reset:
-    /// the reference's runs only at shutdown.
-    fn release(&mut self, owner: Entity) {
-        let Some(e) = self.handles.remove(&owner) else {
             return;
         };
-        let entry = &mut self.entries[e];
-        entry.records.retain(|r| r.owner != owner);
-        if !entry.records.is_empty() {
-            return;
+        // `0x4c6c63`: such a kit plays once anywhere.
+        let single = row.flags & benilla_formats::sound_kit_flags::NO_DUPLICATES != 0;
+        let taken = |h: &Held| h.kit == kit && (single || math::dist_sq(h.pos, pos) < NEAR_SQ);
+        if self.held.values().any(taken) || too_close(out, kit, pos) {
+            return; // `0x7bd71c`, `0x70c251`, `0x70c000`
         }
-        let (kit, voice) = (entry.id, entry.voice);
-        *entry = Entry::default();
-        if let Some(emitter) = voice {
-            self.fading.push(Fading {
-                emitter,
-                kit,
-                gain: 1.0,
-            });
-        }
+        let plain = row.advanced_id == 0;
+        let held = Held {
+            kit,
+            pos,
+            lane,
+            range: if plain { row.distance_cutoff } else { 0.0 },
+            row: row.advanced_id,
+            live: false,
+        };
+        self.held.insert(owner, held);
     }
 
-    /// The cap's eviction: fade the channel, keep the id and records.
-    fn retire(&mut self, e: usize) {
-        let (kit, voice) = {
-            let entry = &mut self.entries[e];
-            (entry.id, entry.voice.take())
-        };
-        if let Some(emitter) = voice {
-            self.fading.push(Fading {
-                emitter,
-                kit,
-                gain: 1.0,
+    /// End `owner`'s loop over its own fade (`0x7bd5f2`, `0x710bcb`).
+    pub(super) fn release(&mut self, out: &mut SoundOutput, owner: Entity) {
+        if self.held.remove(&owner).is_some() {
+            let_go(out, None, |t| {
+                t.latch == Latch::ObjectLoop && t.source == Some(owner)
             });
         }
     }
 }
 
-/// What the cap walk does with one entry, over ascending index.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum CapStep {
-    /// Not entitled: costs the cap nothing and gets no service.
-    Skip,
-    /// Under the cap: start or reposition, then count it if its channel is live.
-    Service,
-    /// Four are sounding: fade this channel and keep the entry.
-    Retire,
+/// A map object's doodad, which rides it or is listed by its groups.
+type ObjectDoodad = Or<(With<MoverGate>, With<ObjectProp>)>;
+
+/// Where the owners of the loops are.
+#[derive(SystemParam)]
+struct Owners<'w, 's> {
+    placed: AskedPlace<'w, 's>,
+    /// The doodads of the GameObjects that are map objects.
+    props: Query<'w, 's, (Ref<'static, Transform>, &'static ChildOf), ObjectDoodad>,
+    hulls: Query<'w, 's, (Ref<'static, Transform>, Has<Transport>)>,
 }
 
-/// One step of the cap walk. `sounding_so_far` counts entries whose channel is live and in range,
-/// in claim order: the reference counts an entry with a live channel that lacks the
-/// `DistanceCutoff` bit, which its cull sets as it stops an out-of-range channel. So a far ambience
-/// holds none of the four, but among audible ones a nearer fifth never takes over. A kit with
-/// `DistanceCutoff` 0 is never culled and holds a slot at any distance.
-const fn cap_step(entitled: bool, sounding_so_far: usize) -> CapStep {
-    if !entitled {
-        CapStep::Skip
-    } else if sounding_so_far >= PLAYING_CAP {
-        CapStep::Retire
-    } else {
-        CapStep::Service
+impl Owners<'_, '_> {
+    /// Where `owner` takes its loop this frame; `None` leaves it, as a lift's or a tram's own model does (`0x7b5870`).
+    fn place(&self, owner: Entity, lane: Lane) -> Option<Vec3> {
+        if lane == Lane::Doodad {
+            // A ship or a lift is placed every frame, docked or not (`0x71365a`), a building only while it rises or sinks (`0x70e750`).
+            let (prop, hull) = self.props.get(owner).ok()?;
+            let (at, transport) = self.hulls.get(hull.parent()).ok()?;
+            if !transport && !at.is_changed() && !prop.is_changed() {
+                return None;
+            }
+        }
+        self.placed.of(owner).map(|t| t.translation())
     }
 }
 
-/// The pump: fade the orphans, mark unresolvable kits, then service entries under the cap, starting
-/// a channel where there is none and otherwise only moving it.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn pump_emitters(
+/// Play every loop in range that has no sound yet or lost it out of range, and the map's own sounds.
+pub(super) fn pump_emitters(
+    mut chunks: ChunkSounds,
     mut pool: ResMut<AmbientEmitterPool>,
-    // An emitter is never a unit, which the foam reads.
-    mut emitters: Query<
-        (&mut Transform, &mut GlobalTransform),
-        (
-            With<PoolEmitter>,
-            Without<benilla_world::world_unit::WorldUnit>,
-            Without<ChildOf>,
-        ),
-    >,
-    time: Res<Time>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
-    mut commands: Commands,
 ) {
+    chunks.collect(&mut out);
+    // With no device a start cannot succeed; retrying it per frame would flood the log.
+    if out.mixer.is_none() || config.world_hold {
+        return;
+    }
     let (Some(mut kits), Some(assets)) = (kits, assets) else {
         return;
     };
-    // With no device a start cannot succeed; retrying it per frame would flood the log.
-    if out.mixer.is_none() {
+    let mut player = Player {
+        kits: &mut kits,
+        assets: &assets,
+        config: &config,
+        listener: listener.pos,
+    };
+    chunks.play(&mut out, &mut player);
+    if pool.held.is_empty() {
         return;
     }
-    let listener_pos = listener.pos;
-    let step = if FADE_SECS > 0.0 {
-        time.delta_secs() / FADE_SECS
-    } else {
-        1.0
-    };
-    let pool = &mut *pool;
-
-    // The orphans' fade-out.
-    pool.fading.retain_mut(|f| {
-        f.gain -= step;
-        // Faded out, or already culled or stolen: let the entity go now.
-        if f.gain <= 0.0 || !source_kit_playing(&out, f.emitter, f.kit) {
-            stop_source(&mut out, f.emitter);
-            commands.entity(f.emitter).despawn();
-            return false;
-        }
-        set_source_kit_gain(&mut out, f.emitter, f.kit, f.gain);
-        true
-    });
-
-    // The kit lookup finds no row: failed for good ([`Entry::failed`]). Before the cap walk, so a
-    // dead id never costs a live one its slot.
-    for entry in pool.entries.iter_mut() {
-        if entry.id != 0 && !entry.failed && kit_name(&kits, entry.id).is_none() {
-            entry.failed = true;
-            if pool.complained.insert(entry.id) {
-                warn!(
-                    "doodad emitter kit {}: no SoundEntries row — entry silenced permanently \
-                     (further reports for this kit suppressed)",
-                    entry.id
-                );
+    let AmbientEmitterPool { held, complained } = &mut *pool;
+    for h in held.values_mut() {
+        h.live = false;
+    }
+    let channels = out.channels.iter().map(|c| c.tag());
+    let sounds = out.advanced.sounds().iter().map(|s| s.tag);
+    for tag in channels.chain(sounds) {
+        if tag.latch == Latch::ObjectLoop {
+            if let Some(h) = tag.source.and_then(|s| held.get_mut(&s)) {
+                h.live = true;
             }
         }
     }
-
-    // The cap walk ([`cap_step`]): an out-of-range entry stays positioned but costs no slot.
-    let mut sounding = 0usize;
-    let mut census: Vec<(u32, bool)> = Vec::new();
-    let mut withheld: Vec<u32> = Vec::new();
-    for e in 0..POOL_ENTRIES {
-        match cap_step(pool.entries[e].entitled(), sounding) {
-            CapStep::Skip => {
-                pool.retire(e);
-                continue;
-            }
-            CapStep::Retire => {
-                withheld.push(pool.entries[e].id);
-                pool.retire(e);
-                continue;
-            }
-            CapStep::Service => {}
-        }
-        let id = pool.entries[e].id;
-        let Some(nearest) = pool.entries[e].nearest(listener_pos) else {
-            continue; // unreachable: `entitled()` guarantees a record
-        };
-
-        // Move the voice to the nearest record; a live channel follows without restarting.
-        let emitter = match pool.entries[e].voice {
-            Some(em) => {
-                match emitters.get_mut(em) {
-                    // Written on a move only, so its change mark means one.
-                    Ok((mut tf, mut global)) => {
-                        if tf.translation != nearest {
-                            tf.translation = nearest;
-                            // A root, placed by the step that moves it.
-                            *global = (*tf).into();
-                        }
-                    }
-                    // Only a query-filter mistake reaches this, freezing the ambience at its
-                    // first emitter, which is inaudible, so it warns.
-                    Err(err) => {
-                        if pool.complained.insert(id) {
-                            warn!(
-                                "doodad emitter {em}: transform unreachable ({err}) — kit {id} is \
-                                 stuck at its first emitter"
-                            );
-                        }
-                    }
-                }
-                em
-            }
-            None => {
-                let em = commands
-                    .spawn((
-                        PoolEmitter,
-                        Transform::from_translation(nearest),
-                        // Made in the render, past the animate: a root's place is its own.
-                        GlobalTransform::from_translation(nearest),
-                    ))
-                    .id();
-                pool.entries[e].voice = Some(em);
-                em
-            }
-        };
-        if source_kit_playing(&out, emitter, id) {
-            sounding += 1;
-            census.push((id, true));
+    for (&owner, h) in held.iter().filter(|(_, h)| !h.live) {
+        // What the play would refuse, without its variation spent (`0x4ca130`).
+        if !within(listener.pos, h.pos, h.range) || h.row != 0 && out.advanced.beside(h.row, h.pos)
+        {
             continue;
         }
-        // No channel: never started, or culled past the kit's `DistanceCutoff`, which the
-        // reference's cull also stops and re-plays back in range.
+        let extras = PlayExtras {
+            source: Some(owner),
+            latch: Latch::ObjectLoop,
+            // These arms always loop, whatever the kit's flag (`0x4c6dcc`).
+            force_loop: true,
+            follow: Follow::Stay,
+            fade: h.lane.fade(),
+            ..default()
+        };
         if let Err(err) = play_kit_ext(
             &mut kits,
             &assets,
             &mut out,
             &config,
-            listener_pos,
-            KitRef::Id(id),
-            Some(nearest),
+            listener.pos,
+            KitRef::Id(h.kit),
+            Some(h.pos),
             SoundCategory::Sfx,
-            PlayExtras {
-                source: Some(emitter),
-                // This lane always loops: the reference builds mode `0x1002` (`HW3D|LOOP_NORMAL`),
-                // whatever `SoundEntries.Flags` says; the one-shot path never does.
-                force_loop: true,
-                // `NO_DUPLICATES` (0x20) is the one-shot lane's; this lane dedupes by entry and
-                // must not be blocked by its own fading predecessor.
-                dedupe_exempt: true,
-                ..default()
-            },
+            extras,
         ) {
-            if pool.complained.insert(id) {
-                warn!("doodad emitter kit {id}: {err:#} (further reports for this kit suppressed)");
+            if complained.insert(h.kit) {
+                warn!("doodad loop kit {}: {err:#}", h.kit);
             }
         }
-        // Read back, not predicted: `play_kit_ext` succeeds without playing past the cutoff,
-        // under the loading cover or at the voice ceiling, and liveness is the cap's counter.
-        let live = source_kit_playing(&out, emitter, id);
-        if live {
-            sounding += 1;
-        }
-        census.push((id, live));
-    }
-
-    // Log the pool on each change: sounding, serviced but out of range (no slot spent), and
-    // withheld by the cap, each by name.
-    if census != pool.last_census || withheld != pool.last_withheld {
-        let entitled = pool.entries.iter().filter(|x| x.entitled()).count();
-        let named: Vec<String> = census
-            .iter()
-            .map(|(id, live)| {
-                let name = kit_name(&kits, *id).unwrap_or("?");
-                format!(
-                    "{id} ({name}){}",
-                    if *live { "" } else { " [out of range]" }
-                )
-            })
-            .collect();
-        let held: Vec<String> = withheld
-            .iter()
-            .map(|id| format!("{id} ({})", kit_name(&kits, *id).unwrap_or("?")))
-            .collect();
-        debug!(
-            "emitter pool: serviced [{}] — {} sounding, {entitled} entitled entr{}, withheld by \
-             the cap [{}], {} fading",
-            named.join(", "),
-            census.iter().filter(|(_, live)| *live).count(),
-            if entitled == 1 { "y" } else { "ies" },
-            held.join(", "),
-            pool.fading.len(),
-        );
-        pool.last_census = census;
-        pool.last_withheld = withheld;
     }
 }
 
-/// Register `owner`'s emitter for kit `id` at `pos`, compare-and-swap: a placed doodad's `$DSL` and
-/// a GameObject's looping display slot.
-pub(super) fn register(
-    pool: &mut AmbientEmitterPool,
-    owner: Entity,
-    id: u32,
-    pos: Vec3,
-    listener: Vec3,
-) {
-    pool.register(owner, id, pos, listener);
-}
-
-/// Register `owner`'s emitter, keeping any id it already holds: a GameObject's `$DSL`.
-pub(super) fn register_keeping_first(
-    pool: &mut AmbientEmitterPool,
-    owner: Entity,
-    id: u32,
-    pos: Vec3,
-    listener: Vec3,
-) {
-    pool.register_keeping_first(owner, id, pos, listener);
-}
-
-/// Release `owner`'s emitter: a placed doodad's `$DSE`, or a GameObject's state dispatch.
-pub(super) fn release(pool: &mut AmbientEmitterPool, owner: Entity) {
-    pool.release(owner);
-}
-
-/// Release the records of despawned owners (the reference's teardown leg for a doodad host); the
-/// sound stops only with the last emitter of its id.
-fn release_emitters_on_despawn(
+/// End the loops of despawned owners, a GameObject's at its disable (`0x70c362`), and take the others along (`0x4c5b90`).
+fn follow_and_release_emitters(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
+    mut disabled: RemovedComponents<crate::net::Guid>,
     // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
-    mut transports: RemovedComponents<crate::transport::Transport>,
+    mut transports: RemovedComponents<Transport>,
+    owners: Owners,
     mut pool: ResMut<AmbientEmitterPool>,
+    mut out: NonSendMut<SoundOutput>,
 ) {
     for entity in doodads.read().chain(gos.read()).chain(transports.read()) {
-        pool.release(entity);
+        pool.release(&mut out, entity);
+    }
+    for entity in disabled.read() {
+        // A transport's own model keeps its loop until it is gone, as a doodad does (`0x7c025d`).
+        if !owners.hulls.get(entity).is_ok_and(|(_, t)| t) {
+            pool.release(&mut out, entity);
+        }
+    }
+    let mut moved = false;
+    for (&owner, h) in &mut pool.held {
+        if let Some(pos) = owners.place(owner, h.lane).filter(|&p| p != h.pos) {
+            h.pos = pos;
+            moved = true;
+        }
+    }
+    if !moved {
+        return;
+    }
+    let place = |tag: &kit::Tag| {
+        let own = tag.latch == Latch::ObjectLoop;
+        let held = tag.source.filter(|_| own).and_then(|s| pool.held.get(&s));
+        held.map(|h| h.pos)
+    };
+    for c in &mut out.channels {
+        if let Some(pos) = place(&c.tag()) {
+            c.place(pos);
+        }
+    }
+    for s in out.advanced.sounds_mut() {
+        if let Some(pos) = place(&s.tag) {
+            s.pos = pos;
+        }
     }
 }
 
@@ -488,9 +266,8 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AmbientEmitterPool>().add_systems(
         PostUpdate,
         (
-            // The despawn release, then the plays and registrars, then the pump, then the frame
-            // pump: an arbitrary order would cost a frame of latency on a stop.
-            release_emitters_on_despawn.before(super::SoundPlays),
+            // The world update's moves (`0x4f69ca`) and releases, then the keys, the plays and the frame pump.
+            follow_and_release_emitters.before(super::SoundPlays),
             pump_emitters
                 .in_set(super::EmitterPump)
                 .after(super::SoundPlays)
@@ -502,250 +279,337 @@ pub(super) fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_rig::{self, Rig};
     use super::*;
+    use benilla_formats::{sound_kit_flags, SoundKitCatalog};
 
-    /// Entities are only identities here: the pool never looks one up.
-    fn doodads(n: u32) -> Vec<Entity> {
-        (0..n)
-            .map(Entity::from_raw_u32)
-            .map(Option::unwrap)
-            .collect()
+    const FIRE: u32 = 3378;
+    const LAMP: u32 = 8681;
+
+    fn kits() -> SoundKits {
+        SoundKits::new(SoundKitCatalog::from_rows([
+            test_rig::kit(FIRE, 30.0),
+            benilla_formats::SoundKit {
+                flags: sound_kit_flags::NO_DUPLICATES,
+                ..test_rig::kit(LAMP, 30.0)
+            },
+        ]))
     }
 
-    fn pool_with(entries: &[(u32, usize)]) -> AmbientEmitterPool {
+    fn owner(n: u32) -> Entity {
+        Entity::from_raw_u32(n).expect("valid entity id")
+    }
+
+    fn at(x: f32) -> Vec3 {
+        Vec3::new(x, 0.0, 0.0)
+    }
+
+    /// Every doodad holds its own loop, but one beside a copy of its kit starts none.
+    #[test]
+    fn a_doodad_too_close_to_a_copy_of_its_loop_starts_none() {
+        let (mut rig, kits) = (Rig::new(), kits());
         let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(entries.len() as u32 * 2);
-        for (i, (id, records)) in entries.iter().enumerate() {
-            for r in 0..*records {
-                pool.entries[i].records.push(Record {
-                    owner: ds[r % ds.len()],
-                    pos: Vec3::ZERO,
-                });
-            }
-            pool.entries[i].id = *id;
+        for (n, x) in [(1, 0.0), (2, 2.4), (3, 2.5)] {
+            pool.start(rig.out(), &kits, owner(n), FIRE, at(x), Lane::Doodad);
         }
-        pool
-    }
-
-    /// N doodads naming one kit share one entry, and so one channel.
-    #[test]
-    fn every_doodad_naming_one_kit_shares_a_single_entry() {
-        let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(30);
-        for (i, d) in ds.iter().enumerate() {
-            pool.register(*d, 3378, Vec3::new(i as f32, 0.0, 0.0), Vec3::ZERO);
-        }
-        assert_eq!(pool.entries.iter().filter(|e| e.id != 0).count(), 1);
-        assert_eq!(pool.entries[0].records.len(), 30);
-        // Its channel goes to the nearest of the thirty.
-        assert_eq!(
-            pool.entries[0]
-                .nearest(Vec3::new(29.0, 0.0, 0.0))
-                .unwrap()
-                .x,
-            29.0
-        );
-        assert_eq!(pool.entries[0].nearest(Vec3::ZERO).unwrap().x, 0.0);
-    }
-
-    /// The reference discards a candidate that is not strictly closer.
-    #[test]
-    fn a_tie_for_nearest_keeps_the_first_record() {
-        let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(2);
-        pool.register(ds[0], 7, Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
-        pool.register(ds[1], 7, Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO);
-        assert_eq!(pool.entries[0].nearest(Vec3::ZERO).unwrap().z, 5.0);
-    }
-
-    /// The same id only repositions.
-    #[test]
-    fn re_firing_the_same_id_only_moves_the_record() {
-        let mut pool = AmbientEmitterPool::default();
-        let d = doodads(1)[0];
-        pool.register(d, 3378, Vec3::ZERO, Vec3::ZERO);
-        pool.register(d, 3378, Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO);
-        assert_eq!(pool.entries[0].records.len(), 1);
-        assert_eq!(pool.entries[0].records[0].pos, Vec3::new(1.0, 2.0, 3.0));
-    }
-
-    /// The GameObject arm never swaps: Onyxia's lava trap's `$DSL(8682)` on Custom0 never displaces
-    /// its Stand `$DSL(8681)`.
-    #[test]
-    fn the_gameobject_arm_keeps_the_id_it_first_registered() {
-        let mut pool = AmbientEmitterPool::default();
-        let go = doodads(1)[0];
-        pool.register_keeping_first(go, 8681, Vec3::ZERO, Vec3::ZERO);
-        pool.register_keeping_first(go, 8682, Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO);
-        assert_eq!(pool.entries.iter().filter(|e| e.id != 0).count(), 1);
-        assert_eq!(pool.entries[0].id, 8681, "8682 must not displace it");
-        // The second marker still moved the record.
-        assert_eq!(pool.entries[0].records[0].pos, Vec3::new(1.0, 0.0, 0.0));
-        pool.release(go);
-        pool.register_keeping_first(go, 8682, Vec3::ZERO, Vec3::ZERO);
-        assert_eq!(pool.entries[0].id, 8682);
-    }
-
-    /// A GameObject's `$DSL` and looping display slot share `[handler+0x18]`, and the display
-    /// slot's compare-and-swap displaces.
-    #[test]
-    fn the_display_slot_lane_shares_the_owners_one_handle() {
-        let mut pool = AmbientEmitterPool::default();
-        let go = doodads(1)[0];
-        pool.register_keeping_first(go, 3880, Vec3::ZERO, Vec3::ZERO); // its `$DSL`
-        pool.register(go, 4694, Vec3::ZERO, Vec3::ZERO); // a looping display slot
-        assert_eq!(pool.entries.iter().filter(|e| e.id != 0).count(), 1);
-        assert_eq!(pool.entries[0].id, 4694);
-    }
-
-    /// `bellows.m2`: two `$DSL` ids alternate through the doodad's one handle.
-    #[test]
-    fn a_different_id_moves_the_doodads_one_registration() {
-        let mut pool = AmbientEmitterPool::default();
-        let d = doodads(1)[0];
-        pool.register(d, 1000, Vec3::ZERO, Vec3::ZERO);
-        pool.register(d, 2000, Vec3::ZERO, Vec3::ZERO);
-        assert_eq!(pool.entries.iter().filter(|e| e.id != 0).count(), 1);
-        assert_eq!(pool.entries.iter().find(|e| e.id != 0).unwrap().id, 2000);
-    }
-
-    /// Releasing the last record frees the entry.
-    #[test]
-    fn the_last_release_frees_the_entry() {
-        let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(2);
-        pool.register(ds[0], 42, Vec3::ZERO, Vec3::ZERO);
-        pool.register(ds[1], 42, Vec3::ZERO, Vec3::ZERO);
-        pool.release(ds[0]);
-        assert_eq!(pool.entries[0].id, 42, "one emitter left: the id stays");
-        pool.release(ds[1]);
-        assert_eq!(pool.entries[0].id, 0);
-        assert!(pool.handles.is_empty());
-    }
-
-    /// A 33rd id evicts nothing; its re-firing `$DSL` takes the next free entry.
-    #[test]
-    fn a_thirty_third_distinct_id_is_untracked_until_an_entry_frees() {
-        let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(POOL_ENTRIES as u32 + 1);
-        for (i, d) in ds.iter().enumerate() {
-            pool.register(*d, 100 + i as u32, Vec3::ZERO, Vec3::ZERO);
-        }
-        assert_eq!(pool.handles.len(), POOL_ENTRIES);
-        let late = ds[POOL_ENTRIES];
-        assert!(!pool.handles.contains_key(&late));
-
-        pool.release(ds[0]);
-        pool.register(late, 100 + POOL_ENTRIES as u32, Vec3::ZERO, Vec3::ZERO);
-        assert_eq!(pool.entries[0].id, 100 + POOL_ENTRIES as u32);
-    }
-
-    /// The first record in claim order farther than the newcomer goes.
-    #[test]
-    fn the_two_hundred_and_fifty_seventh_record_evicts_the_first_farther_one() {
-        let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(RECORDS_PER_ENTRY as u32 + 1);
-        // Records 0..255 at x = 255 down to 0: record 0 is the farthest, record 255 the nearest.
-        for (i, d) in ds.iter().take(RECORDS_PER_ENTRY).enumerate() {
-            let x = (RECORDS_PER_ENTRY - 1 - i) as f32;
-            pool.register(*d, 9, Vec3::new(x, 0.0, 0.0), Vec3::ZERO);
-        }
-        assert_eq!(pool.entries[0].records.len(), RECORDS_PER_ENTRY);
-
-        // A newcomer at x = 10: record 0 (x = 255) is the first farther one and goes.
-        let late = ds[RECORDS_PER_ENTRY];
-        pool.register(late, 9, Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO);
-        assert_eq!(pool.entries[0].records.len(), RECORDS_PER_ENTRY);
+        assert!(pool.held.contains_key(&owner(1)));
         assert!(
-            !pool.handles.contains_key(&ds[0]),
-            "the evicted one loses its handle"
+            !pool.held.contains_key(&owner(2)),
+            "2.4 yd squared is under 6"
         );
-        assert_eq!(
-            pool.entries[0].records[0].pos.x,
-            (RECORDS_PER_ENTRY - 2) as f32
-        );
-        assert_eq!(pool.entries[0].records.last().unwrap().pos.x, 10.0);
+        assert!(pool.held.contains_key(&owner(3)));
     }
 
-    /// A newcomer farther than every incumbent is rejected.
+    /// A frame of the owners, the emitters and the pump; where the one channel sounds, if one does.
+    fn frame(rig: &mut Rig) -> Option<Vec3> {
+        follow(rig);
+        play(rig)
+    }
+
+    fn follow(rig: &mut Rig) {
+        let followed = rig.world.run_system_cached(follow_and_release_emitters);
+        followed.expect("the owners' moves");
+    }
+
+    /// The frame past its keys.
+    fn play(rig: &mut Rig) -> Option<Vec3> {
+        let played = rig.world.run_system_cached(pump_emitters);
+        played.expect("the plays");
+        rig.frame(0.1);
+        let channels = &rig.out().channels;
+        assert!(channels.len() < 2, "one loop");
+        channels.first().map(|c| c.pos().expect("placed"))
+    }
+
+    /// A rig over [`FIRE`] and [`LAMP`], the lamp's row advanced, whose `owner` holds a loop of `kit` from a key at `key`.
+    fn rig_with(kit: u32, lane: Lane, key: Vec3, owner: impl Fn(&mut World) -> Entity) -> Rig {
+        let advanced = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..test_rig::kit(LAMP, 30.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([test_rig::kit(FIRE, 30.0), advanced], [row]);
+        rig.world.init_resource::<AmbientEmitterPool>();
+        let owner = owner(&mut rig.world);
+        follow(&mut rig);
+        let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+        pool.start(rig.out(), &kits(), owner, kit, key, lane);
+        rig.world.insert_resource(pool);
+        assert_eq!(play(&mut rig), Some(key), "{kit} at its key");
+        rig
+    }
+
+    /// A root as the step that moves it leaves it.
+    fn placed(pos: Vec3) -> (Transform, GlobalTransform) {
+        let at = Transform::from_translation(pos);
+        (at, at.into())
+    }
+
+    fn move_to(rig: &mut Rig, entity: Entity, pos: Vec3) {
+        rig.world.entity_mut(entity).insert(placed(pos));
+    }
+
+    /// A GameObject's loop starts at its key and is at the object from the next frame on (`0x70b24e`), on both kinds of kit (`0x4c5ba4`).
     #[test]
-    fn a_record_farther_than_all_of_them_is_rejected() {
-        let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(RECORDS_PER_ENTRY as u32 + 1);
-        for d in ds.iter().take(RECORDS_PER_ENTRY) {
-            pool.register(*d, 9, Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO);
+    fn a_gameobjects_loop_rides_the_object() {
+        for (kit, lane) in [
+            (FIRE, Lane::GameObject),
+            (FIRE, Lane::DisplaySlot),
+            (LAMP, Lane::GameObject),
+        ] {
+            let go = std::cell::Cell::new(Entity::PLACEHOLDER);
+            let mut rig = rig_with(kit, lane, at(7.0), |world| {
+                go.set(world.spawn(placed(at(5.0))).id());
+                go.get()
+            });
+            let go = go.get();
+            assert_eq!(frame(&mut rig), Some(at(5.0)), "{kit} at the object");
+            move_to(&mut rig, go, at(20.0));
+            assert_eq!(frame(&mut rig), Some(at(20.0)), "{kit} rides");
+            move_to(&mut rig, go, at(90.0));
+            assert_eq!(frame(&mut rig), None, "{kit} rode out of range");
+            move_to(&mut rig, go, at(10.0));
+            assert_eq!(frame(&mut rig), Some(at(10.0)), "{kit} rode back in");
         }
-        let late = ds[RECORDS_PER_ENTRY];
-        pool.register(late, 9, Vec3::new(500.0, 0.0, 0.0), Vec3::ZERO);
-        assert_eq!(pool.entries[0].records.len(), RECORDS_PER_ENTRY);
-        assert!(!pool.handles.contains_key(&late));
     }
 
-    /// [`cap_step`] folded as [`pump_emitters`] folds it, with liveness given; returns
-    /// `(sounding, withheld)` indices.
-    fn walk(pool: &AmbientEmitterPool, live: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<usize>) {
-        let (mut sounding, mut withheld) = (Vec::new(), Vec::new());
-        for e in 0..POOL_ENTRIES {
-            match cap_step(pool.entries[e].entitled(), sounding.len()) {
-                CapStep::Skip => {}
-                CapStep::Retire => withheld.push(e),
-                CapStep::Service => {
-                    if live(e) {
-                        sounding.push(e);
-                    }
+    /// A GameObject's loop ends with the packet that ends it (`0x70c362`), a transport's own model's once that is gone.
+    #[test]
+    fn a_gone_gameobjects_loop_ends_from_the_packet() {
+        use benilla_protocol::{EntityKind, SessionEvent};
+        for (transport, lane) in [(false, Lane::GameObject), (true, Lane::Doodad)] {
+            let mut rig = Rig::in_client([test_rig::kit(FIRE, 30.0)], []);
+            let go = rig.object(9, EntityKind::GameObject, None);
+            let at_five = placed(at(5.0));
+            rig.world.entity_mut(go).insert(at_five);
+            if transport {
+                rig.world.entity_mut(go).insert(Transport::parked());
+            }
+            follow(&mut rig);
+            let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+            pool.start(rig.out(), &kits(), go, FIRE, at(5.0), lane);
+            rig.world.insert_resource(pool);
+            assert_eq!(play(&mut rig), Some(at(5.0)));
+            rig.end_object(go, SessionEvent::ObjectDestroyed(9));
+            follow(&mut rig);
+            let owned = rig.out().channels.iter().any(|c| c.source() == Some(go));
+            assert_eq!(owned, transport);
+        }
+    }
+
+    /// A `kind` of prop of a map object at 5 yards, 1 yard from it.
+    fn prop(world: &mut World, kind: impl Bundle) -> (Entity, Entity) {
+        let hull = world.spawn(placed(at(5.0))).id();
+        let place = (Transform::from_translation(at(1.0)), ChildOf(hull));
+        (hull, world.spawn((place, kind)).id())
+    }
+
+    /// The loop of a ship's prop is at the prop from the next frame on, docked or under way (`0x71365a` -> `0x7c15dc`).
+    #[test]
+    fn a_ships_props_loop_rides_the_ship() {
+        for kit in [FIRE, LAMP] {
+            let ship = std::cell::Cell::new(Entity::PLACEHOLDER);
+            let mut rig = rig_with(kit, Lane::Doodad, at(7.0), |world| {
+                let (hull, prop) = prop(world, MoverGate::staged());
+                world.entity_mut(hull).insert(Transport::parked());
+                ship.set(hull);
+                prop
+            });
+            assert_eq!(frame(&mut rig), Some(at(6.0)), "{kit} docked");
+            move_to(&mut rig, ship.get(), at(20.0));
+            assert_eq!(frame(&mut rig), Some(at(21.0)), "{kit} under way");
+        }
+    }
+
+    /// The loop of a still map object's prop stays at its key until the object moves, as a rising building does (`0x70e750`).
+    #[test]
+    fn a_buildings_props_loop_moves_with_the_building() {
+        let house = std::cell::Cell::new(Entity::PLACEHOLDER);
+        let mut rig = rig_with(FIRE, Lane::Doodad, at(7.0), |world| {
+            let (hull, prop) = prop(world, ObjectProp::staged());
+            house.set(hull);
+            prop
+        });
+        for _ in 0..3 {
+            assert_eq!(frame(&mut rig), Some(at(7.0)));
+        }
+        move_to(&mut rig, house.get(), at(4.0));
+        assert_eq!(frame(&mut rig), Some(at(5.0)));
+    }
+
+    /// A lift's own model leaves its loop where it started (`0x7b5870`).
+    #[test]
+    fn a_lifts_own_loop_stays_where_it_started() {
+        let car = std::cell::Cell::new(Entity::PLACEHOLDER);
+        let mut rig = rig_with(FIRE, Lane::Doodad, at(7.0), |world| {
+            car.set(world.spawn((placed(at(5.0)), Transport::parked())).id());
+            car.get()
+        });
+        move_to(&mut rig, car.get(), at(20.0));
+        assert_eq!(frame(&mut rig), Some(at(7.0)));
+    }
+
+    /// A doodad's key beside a loop that moved there starts none (`0x7bd71c`).
+    #[test]
+    fn a_moved_loop_counts_where_it_is() {
+        let go = std::cell::Cell::new(Entity::PLACEHOLDER);
+        let mut rig = rig_with(FIRE, Lane::GameObject, at(5.0), |world| {
+            go.set(world.spawn(placed(at(5.0))).id());
+            go.get()
+        });
+        frame(&mut rig);
+        move_to(&mut rig, go.get(), at(15.0));
+        frame(&mut rig);
+        let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+        pool.start(rig.out(), &kits(), owner(900), FIRE, at(15.0), Lane::Doodad);
+        pool.start(rig.out(), &kits(), owner(901), FIRE, at(5.0), Lane::Doodad);
+        assert!(!pool.held.contains_key(&owner(900)));
+        assert!(pool.held.contains_key(&owner(901)));
+    }
+
+    /// A key that fires again moves nothing and swaps nothing.
+    #[test]
+    fn an_owner_keeps_the_loop_it_holds() {
+        let (mut rig, kits) = (Rig::new(), kits());
+        let mut pool = AmbientEmitterPool::default();
+        pool.start(rig.out(), &kits, owner(1), FIRE, at(0.0), Lane::GameObject);
+        pool.start(rig.out(), &kits, owner(1), LAMP, at(9.0), Lane::GameObject);
+        let held = pool.held[&owner(1)];
+        assert_eq!((held.kit, held.pos), (FIRE, at(0.0)));
+    }
+
+    /// A kit with flag 0x20 plays once, however far its second doodad stands.
+    #[test]
+    fn a_loop_that_does_not_double_plays_once_anywhere() {
+        let mut rig = Rig::new();
+        let kits = kits();
+        let mut pool = AmbientEmitterPool::default();
+        pool.start(rig.out(), &kits, owner(1), LAMP, at(0.0), Lane::Doodad);
+        pool.start(rig.out(), &kits, owner(2), LAMP, at(500.0), Lane::Doodad);
+        assert_eq!(pool.held.len(), 1);
+        pool.release(rig.out(), owner(1));
+        pool.start(rig.out(), &kits, owner(2), LAMP, at(500.0), Lane::Doodad);
+        assert!(pool.held.contains_key(&owner(2)));
+    }
+
+    /// A loop refused a voice, or a place beside its row's (`0x4ca130`), spends no variation and starts once it can.
+    #[test]
+    fn a_refused_loop_spends_no_variation() {
+        let of = |id, advanced_id| benilla_formats::SoundKit {
+            advanced_id,
+            files: (0..3).map(|i| (format!("{id}{i}.wav"), 1)).collect(),
+            ..test_rig::kit(id, 30.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        const OTHER: u32 = 77;
+        let kits_of = |row| [of(FIRE, row), of(OTHER, row)];
+        for row_id in [0, 1] {
+            let mut rig = Rig::with(kits_of(row_id), [row]);
+            let doodad = rig.world.spawn_empty().id();
+            let looping = PlayExtras {
+                force_loop: true,
+                ..default()
+            };
+            assert!(rig.play(OTHER, Some(at(6.0)), looping));
+            rig.frame(0.1);
+            rig.out().engine.voices = 1;
+            let kits = SoundKits::new(benilla_formats::SoundKitCatalog::from_rows(kits_of(row_id)));
+            let mut pool = AmbientEmitterPool::default();
+            pool.start(rig.out(), &kits, doodad, FIRE, at(5.0), Lane::Doodad);
+            assert!(pool.held.contains_key(&doodad));
+            rig.world.insert_resource(pool);
+            let mut frames = |n| {
+                for _ in 0..n {
+                    let pumped = rig.world.run_system_cached(pump_emitters);
+                    pumped.expect("the emitters");
+                    rig.frame(0.1);
                 }
-            }
+                let live = rig.out().channels.iter().any(|c| c.kit == FIRE);
+                let left = rig.world.resource::<SoundKits>().picks_left(FIRE);
+                (live, left)
+            };
+            assert_eq!(frames(10), (false, None), "{row_id}: refused");
+            kit::stop_all(rig.out());
+            kit::clear_advanced(rig.out());
+            let pumped = rig.world.run_system_cached(pump_emitters);
+            pumped.expect("the emitters");
+            rig.frame(0.1);
+            assert!(rig.out().channels.iter().any(|c| c.kit == FIRE), "{row_id}");
         }
-        (sounding, withheld)
     }
 
-    /// The cap picks by entry index and stops at four sounding entries.
+    /// A doodad's `$DSL` loops whatever its kit's row (`0x4c6e4e`), and its `$DSE` fades it out over 3 s (`0x7bd5f2`).
     #[test]
-    fn the_cap_admits_the_first_four_sounding_entries_by_index() {
-        let pool = pool_with(&[(10, 1), (20, 1), (30, 1), (40, 1), (50, 1), (60, 1)]);
-        let (sounding, withheld) = walk(&pool, |_| true);
-        assert_eq!(sounding, vec![0, 1, 2, 3]);
-        assert_eq!(withheld, vec![4, 5]);
-    }
-
-    /// A serviced entry with no live channel consumes no slot. The ids are four out-of-range
-    /// Stratholme ambiences ahead of an in-range fire.
-    #[test]
-    fn a_serviced_but_silent_entry_does_not_consume_a_cap_slot() {
-        let pool = pool_with(&[(3255, 1), (3379, 1), (4694, 1), (4855, 1), (6437, 1)]);
-        let (sounding, withheld) = walk(&pool, |e| e == 4); // only the fire is in range
-        assert_eq!(sounding, vec![4], "the audible fifth sounds");
-        assert!(
-            withheld.is_empty(),
-            "nothing was ever withheld: {withheld:?}"
-        );
-    }
-
-    /// Free, emitter-less and failed entries cost the cap nothing.
-    #[test]
-    fn unentitled_entries_do_not_consume_a_cap_slot() {
-        let mut pool = pool_with(&[(10, 1), (0, 0), (30, 0), (40, 1), (50, 1), (60, 1), (70, 1)]);
-        pool.entries[3].failed = true;
-        let (sounding, _) = walk(&pool, |_| true);
-        assert_eq!(sounding, vec![0, 4, 5, 6]);
-    }
-
-    /// Among audible entries distance does not arbitrate: a fifth on the listener stays silent
-    /// behind four earlier ones still inside their cutoffs.
-    #[test]
-    fn distance_never_promotes_a_fifth_entry_over_an_earlier_audible_one() {
+    fn a_doodads_advanced_loop_fades_out_over_its_own_three_seconds() {
+        let torch = benilla_formats::SoundKit {
+            advanced_id: 1,
+            ..test_rig::kit(FIRE, 30.0)
+        };
+        let row = benilla_formats::SoundAdvancedRow {
+            id: 1,
+            usage: 2,
+            duck: [1.0; 3],
+            ..Default::default()
+        };
+        let mut rig = Rig::with([torch], [row]);
+        let doodad = rig.world.spawn_empty().id();
         let mut pool = AmbientEmitterPool::default();
-        let ds = doodads(5);
-        for (i, d) in ds.iter().enumerate().take(4) {
-            pool.register(*d, 100 + i as u32, Vec3::new(400.0, 0.0, 0.0), Vec3::ZERO);
-        }
-        pool.register(ds[4], 999, Vec3::ZERO, Vec3::ZERO);
-        let (sounding, withheld) = walk(&pool, |_| true); // all four incumbents audible
-        assert_eq!(sounding, vec![0, 1, 2, 3]);
-        assert_eq!(
-            withheld,
-            vec![4],
-            "the near fifth is held back by claim order, not distance"
-        );
+        pool.start(rig.out(), &kits(), doodad, FIRE, at(5.0), Lane::Doodad);
+        rig.world.insert_resource(pool);
+        let frames = |rig: &mut Rig, n| {
+            for _ in 0..n {
+                let pumped = rig.world.run_system_cached(pump_emitters);
+                pumped.expect("the emitters");
+                rig.frame(0.1);
+            }
+            let out = rig.out();
+            (out.channels.len(), out.advanced.sounds().len())
+        };
+        assert_eq!(frames(&mut rig, 50), (1, 1), "it loops, once");
+        let mut pool = rig.world.remove_resource::<AmbientEmitterPool>().unwrap();
+        pool.release(rig.out(), doodad);
+        rig.world.insert_resource(pool);
+        assert_eq!(frames(&mut rig, 25), (1, 0), "2.5 s into its fade");
+        assert_eq!(frames(&mut rig, 10), (0, 0));
+    }
+
+    /// A doodad beside the same kit played by something else starts nothing (`0x7bd71c`).
+    #[test]
+    fn a_doodad_beside_anothers_sound_of_its_kit_starts_none() {
+        let (mut rig, kits) = (Rig::with([test_rig::kit(FIRE, 30.0)], []), kits());
+        rig.play(FIRE, Some(at(5.0)), PlayExtras::default());
+        let mut pool = AmbientEmitterPool::default();
+        pool.start(rig.out(), &kits, owner(1), FIRE, at(6.0), Lane::Doodad);
+        pool.start(rig.out(), &kits, owner(2), FIRE, at(9.0), Lane::Doodad);
+        assert!(!pool.held.contains_key(&owner(1)));
+        assert!(pool.held.contains_key(&owner(2)));
     }
 }

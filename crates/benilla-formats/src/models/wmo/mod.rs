@@ -25,7 +25,7 @@ pub fn load_wmo(chain: &mut Chain, raw_path: &str) -> Result<Vec<super::RenderSu
         let Ok(gbytes) = chain.read_file(&group_path) else {
             continue;
         };
-        out.extend(wmo_group_submeshes(&gbytes, &root)?);
+        out.extend(wmo_group_submeshes_in(&gbytes, &root, gi as usize)?);
     }
     Ok(out)
 }
