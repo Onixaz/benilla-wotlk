@@ -60,9 +60,34 @@ then never end: Metal's `nextDrawable`, whose timeout `wgpu-hal` turns off in `c
 non-Send render system (`create_surfaces` on macOS), queued for a main thread that serves nothing
 in that drop. A `WOW_LIVE_FPS` run on an M1 sat at 0% CPU after its last saved-variables line.
 
+## Patch — `src/view/mod.rs`
+
+`ViewTarget::TEXTURE_FORMAT_HDR` is `TextureFormat::Rgba8Unorm` instead of `Rgba16Float`. Every
+world and booth shader writes clamped gamma-encoded values (`Tonemapping::None`) and blends in
+gamma-byte space, as 12340's 8-bit backbuffer does; a non-`Hdr` view would pick an sRGB target and
+blend in linear. `Rgba8Unorm` keeps linear-arithmetic blending without hardware sRGB conversion,
+saturates at `[0, 1]` in hardware, and halves 3D color-target and `FfxGlow` bandwidth. Every Bevy
+render crate (`bevy_pbr`, `bevy_core_pipeline`, `bevy_sprite_render`, `bevy_gizmos_render`) reads
+this constant. `CameraOutputMode::Skip` on the `FfxGlow` cameras ensures the one `srgb_to_linear`
+decode writes directly into their float or sRGB output targets rather than quantizing linear
+values into 8-bit `post_process_write`.
+
+## Patch — `src/render_resource/uniform_buffer.rs`
+
+`DynamicUniformBuffer::get_writer` collects what is written and, when the writer drops, uploads it
+only if it differs from what the last writer left in the buffer; a new buffer or a `write_buffer`
+forgets those bytes. Upstream maps a staging view of the whole buffer and submits it every frame,
+though the fog and light-probe buffers hold the same bytes for as long as nothing sets them.
+
+## Patch — `src/batching/gpu_preprocessing.rs`
+
+`write_indirect_parameters_buffers` returns when no phase holds indirect parameters, and spawns no
+task for a phase that holds none. Every benilla camera carries `NoIndirectDrawing`, so upstream
+opens a task scope each frame to write empty buffers.
+
 ## How to check
 
-`diff -ru <registry>/bevy_render-0.18.1/src third_party/bevy_render/src` shows the four patches and
+`diff -ru <registry>/bevy_render-0.18.1/src third_party/bevy_render/src` shows these patches and
 nothing else; every other file is byte-identical to the registry crate. `benilla-app`'s `video`
 tests drive the window's latency through `gxTripleBuffer` and a `RestartGx`. The pipeline patch
 shows on a login as `pipeline warm: N rigs drained` where it used to print `TIMED OUT`.

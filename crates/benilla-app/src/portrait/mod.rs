@@ -1147,6 +1147,7 @@ pub(crate) fn spawn_warm_booth(
         images,
         WARM_BOOTH_LAYER,
         (booth_view_shape(), benilla_world::ffx_glow::FfxGlow::BOOTH),
+        bevy::camera::CameraOutputMode::Skip,
     )
 }
 
@@ -1161,6 +1162,7 @@ pub(crate) fn spawn_warm_frame(
         images,
         WARM_FRAME_LAYER,
         crate::model_frame::model_frame_shape(),
+        bevy::camera::CameraOutputMode::default(),
     )
 }
 
@@ -1170,6 +1172,7 @@ fn spawn_warm_twin(
     images: &mut Assets<Image>,
     layer: usize,
     shape: impl Bundle,
+    output_mode: bevy::camera::CameraOutputMode,
 ) -> (Entity, RenderLayers) {
     let order = -100 + layer as isize;
     let layer = RenderLayers::layer(layer);
@@ -1180,6 +1183,7 @@ fn spawn_warm_twin(
             Camera {
                 order,
                 clear_color: ClearColorConfig::Custom(Color::srgb(0.055, 0.045, 0.04)),
+                output_mode,
                 ..default()
             },
             RenderTarget::Image(image.into()),
@@ -1252,6 +1256,9 @@ fn setup_booths(
                 // Deviation: the reference widget draws only its model; a body pane clears to
                 // near-black, the chosen look where nothing sits behind the pane.
                 clear_color: ClearColorConfig::Custom(Color::srgb(0.055, 0.045, 0.04)),
+                // `FfxGlow` decodes straight into the `Rgba16Float` booth image instead of
+                // quantizing linear values into the 8-bit `ViewTarget` and blitting.
+                output_mode: bevy::camera::CameraOutputMode::Skip,
                 ..default()
             },
             RenderTarget::Image(image.clone().into()),

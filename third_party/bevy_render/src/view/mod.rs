@@ -735,7 +735,9 @@ impl From<ColorGrading> for ColorGradingUniform {
 pub struct NoIndirectDrawing;
 
 impl ViewTarget {
-    pub const TEXTURE_FORMAT_HDR: TextureFormat = TextureFormat::Rgba16Float;
+    // benilla: gamma-encoded 8-bit linear target instead of Rgba16Float (halves world/FFX
+    // bandwidth and hardware-saturates at [0, 1] as 12340's 8-bit backbuffer does).
+    pub const TEXTURE_FORMAT_HDR: TextureFormat = TextureFormat::Rgba8Unorm;
 
     /// Retrieve this target's main texture's color attachment.
     pub fn get_color_attachment(&self) -> RenderPassColorAttachment<'_> {
