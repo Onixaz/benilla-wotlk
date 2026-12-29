@@ -1198,15 +1198,18 @@ pub(super) fn drive_booth_turn(
         if !booth.live {
             continue;
         }
+        // The frame's copy plays the turn (`SetRotation` arms the frame's model), a stand-in's
+        // mirror on the stage's root.
+        let model = booth.copy.unwrap_or(booth.root);
         let mut players = rigs.p0();
-        let Ok((mut player, anims)) = players.get_mut(booth.root) else {
+        let Ok((mut player, anims)) = players.get_mut(model) else {
             // No rig: a turn in flight names nodes of a player that is gone.
             booth.turn.rebaked();
             continue;
         };
         let turn = &booth.turn;
         if turn.spun.is_some() || turn.shuffle.is_some() || turn.fade.is_some() {
-            turned.push(booth.root);
+            turned.push(model);
         }
         step_turn(
             &mut player,
@@ -2639,6 +2642,42 @@ mod tests {
 
     fn weight(player: &AnimationPlayer, n: usize) -> Option<f32> {
         player.animation(node(n)).map(|a| a.weight())
+    }
+
+    /// The turn plays on the frame's copy of its unit, the frame's model (`SetRotation`), and not
+    /// on the stage under it: a pane whose copy stands on the stage steps the copy's feet.
+    #[test]
+    fn a_panes_turn_plays_on_its_frames_copy() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        benilla_world::rig_anim::place_plugin(&mut app);
+        app.init_resource::<benilla_assets::AnimRng>()
+            .insert_resource(crate::creature_anim::AnimData(
+                benilla_formats::AnimDataCatalog::from_rows([]),
+            ));
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let copy = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(root), baked(), turning_model()))
+            .id();
+        let mut booth = super::super::Booth::new(
+            RenderLayers::layer(9),
+            root,
+            super::super::BoothTarget::Frame,
+        );
+        booth.live = true;
+        booth.copy = Some(copy);
+        booth.turn.spun = Some(SHUFFLE_LEFT);
+        let mut booths = super::super::Booths::default();
+        booths.0.insert("turn".to_string(), booth);
+        app.insert_resource(booths)
+            .add_systems(Update, drive_booth_turn);
+        app.update();
+        let player = app.world().get::<AnimationPlayer>(copy).unwrap();
+        assert!(player.animation(node(3)).is_some(), "the copy steps");
+        assert!(!app.world().entity(root).contains::<AnimationPlayer>());
+        let booths = app.world().resource::<super::super::Booths>();
+        assert_eq!(booths.0["turn"].turn.playing, Some(node(3)));
     }
 
     /// Every arm the turn makes carries `blendFlag = 1`, each over the incoming clip's `blendTime`;

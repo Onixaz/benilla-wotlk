@@ -567,6 +567,8 @@ struct Booth {
     copy: Option<Entity>,
     /// The copy [`Self::copy`] replaced, kept drawn until the new one is built.
     outgoing: Option<Entity>,
+    /// [`Self::copy`] has been seen built: its rigs exist for the park gate.
+    copy_built: bool,
 }
 
 /// Where a booth's camera draws.
@@ -604,6 +606,7 @@ impl Booth {
             turn: Turn::default(),
             copy: None,
             outgoing: None,
+            copy_built: false,
         }
     }
 
@@ -663,8 +666,10 @@ impl FrameCopies<'_, '_> {
                 commands.entity(older).try_despawn();
             }
         }
-        booth.rigged = false;
+        // The copy's rig stands in the scene: the gate parks it with the camera.
+        booth.rigged = true;
         booth.parked = false;
+        booth.copy_built = false;
         true
     }
 
@@ -678,6 +683,11 @@ impl FrameCopies<'_, '_> {
             if let Some(old) = booth.outgoing.take() {
                 commands.entity(old).try_despawn();
             }
+            // Its rigs are up now: a parked scene parks them too ([`gate_booth_cameras`]).
+            if !booth.copy_built {
+                booth.copy_built = true;
+                booth.parked = false;
+            }
         } else {
             booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
         }
@@ -688,6 +698,31 @@ impl FrameCopies<'_, '_> {
 fn forget_copies(booth: &mut Booth) {
     booth.copy = None;
     booth.outgoing = None;
+    booth.copy_built = false;
+}
+
+/// The rigs of a frame's copy: the copy's own and each posed item's under it.
+#[derive(SystemParam)]
+struct CopyRigs<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    rigs: Query<'w, 's, (), With<benilla_world::rig_anim::RigPose>>,
+}
+
+impl CopyRigs<'_, '_> {
+    /// Every rig in `copy`'s tree, `copy` first.
+    fn of(&self, copy: Entity) -> Vec<Entity> {
+        let mut out = Vec::new();
+        let mut stack = vec![copy];
+        while let Some(e) = stack.pop() {
+            if self.rigs.contains(e) {
+                out.push(e);
+            }
+            if let Ok(c) = self.children.get(e) {
+                stack.extend(c.iter());
+            }
+        }
+        out
+    }
 }
 
 /// A body pane's turn animation. `PlayerModel:SetRotation` picks a turn-in-place shuffle by
@@ -2255,8 +2290,9 @@ fn sync_creature_booths(
     }
 }
 
-/// Bake `unit`'s full-body dressed look into the `slot` booth at `yaw`, for all five body panes;
-/// `None` empties it. `unit` may be a [`PortraitStandIn`].
+/// Stand `unit` full-body in the `slot` booth at `yaw`, for every body pane: a world unit as the
+/// frame's copy of it ([`FrameCopies`]), a [`PortraitStandIn`], which wears nothing, as the
+/// mirror of its display; `None` empties it.
 fn sync_body_booth(
     palettes: &mut benilla_world::rig_palette::RigPalettes,
     slot: &str,
@@ -2436,16 +2472,6 @@ fn sync_body_booth(
                 }
             })
             .collect();
-        // The worn items' effects, spawned after the model hands over the joints.
-        let booth_effects: Vec<BoothEffects> = effects
-            .iter()
-            .map(|fx| BoothEffects {
-                bone: fx.bone,
-                offset: fx.offset,
-                scale: 1.0,
-                emitters: fx.emitters.clone(),
-            })
-            .collect();
         // Never latch a world-lane material into the pane.
         if booth_light.pane.take_unready() {
             booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
@@ -2470,15 +2496,6 @@ fn sync_body_booth(
             BoothMotion::Loop,
             hand_grip(&riders, &billboards, &effects),
             &booth_billboards,
-            BoothInstance::default(),
-        );
-        // Item effects: only the body panes, live widgets in the reference, carry them.
-        spawn_booth_effects(
-            commands,
-            &mut booth_rig,
-            &booth.layer,
-            booth_light.pane.buffer.as_ref(),
-            &booth_effects,
             BoothInstance::default(),
         );
         // The model's own particles and trails (a voidwalker's eyes, a phoenix's wings).
@@ -2591,6 +2608,8 @@ fn gate_booth_cameras(
     markers: Query<(), With<benilla_world::rig_anim::AnimParked>>,
     // The posed items' rigs, parked with their stage's.
     stage_items: Query<&booth::StageItems>,
+    // A frame copy's rigs, parked with its scene.
+    copy_rigs: CopyRigs,
     mut env_cache: Local<Option<bool>>,
 ) {
     let test = test_mode(&mut env_cache);
@@ -2715,11 +2734,17 @@ fn gate_booth_cameras(
         // Park the scene with its camera; a woken rig takes its pose for the wake window's first
         // render at the sync point that unparks it.
         if booth.parked == active && booth.rigged {
+            // A frame's copy is parked whole: its rig and each posed item's, as a frame's scene
+            // runs on the frame's update alone (`0x960280`), which a hidden frame does not get.
+            let copied = booth.copy.map(|copy| copy_rigs.of(copy));
             // A posed item is a rig of its own under the stage's anchors; the stage's pose wakes it
             // through its tree.
-            let items = stage_items
-                .get(booth.root)
-                .map_or(&[][..], |items| items.0.as_slice());
+            let items = match &copied {
+                Some(rigs) => rigs.as_slice(),
+                None => stage_items
+                    .get(booth.root)
+                    .map_or(&[][..], |items| items.0.as_slice()),
+            };
             if active {
                 for &item in items {
                     commands
@@ -2993,6 +3018,81 @@ mod tests {
         app.update();
         assert!(!parked(&app, root), "the woken booth unparks its stage");
         assert!(!parked(&app, item), "…and the posed item on it");
+    }
+
+    /// A frame's copy is parked whole with its scene, its rig and each posed item's under it: a
+    /// frame's scene runs on the frame's update alone (`0x960280`), which a frame that is not
+    /// drawn does not get. A drawn frame's copy wakes with its camera.
+    #[test]
+    fn a_frames_copy_parks_and_wakes_whole_with_its_scene() {
+        use benilla_world::rig_anim::AnimParked;
+        const TOKEN: &str = "copy-park";
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        benilla_world::rig_anim::place_plugin(&mut app);
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let copy = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(root)))
+            .id();
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(copy)))
+            .id();
+        let item = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(joint)))
+            .id();
+        for e in [copy, item] {
+            let pose = benilla_world::testing::test_rig_pose(e, &[Vec3::ZERO]);
+            app.world_mut().entity_mut(e).insert(pose);
+        }
+        let mut booth = Booth::new(
+            RenderLayers::layer(9),
+            root,
+            BoothTarget::Image(Handle::default()),
+        );
+        booth.rigged = true;
+        booth.copy = Some(copy);
+        let mut booths = Booths::default();
+        booths.0.insert(TOKEN.to_string(), booth);
+        let mut cover = crate::loading_screen::EntryCover::default();
+        cover.tick(true);
+        app.insert_resource(booths)
+            .insert_resource(cover)
+            .insert_resource(crate::pipe_warm::PipeWatch(std::sync::Arc::new(
+                crate::pipe_warm::PipeShared {
+                    created: 0.into(),
+                    settled: 0.into(),
+                    covered: false.into(),
+                },
+            )))
+            .init_resource::<GluePreview>()
+            .init_resource::<crate::model_frame::ModelFrameRects>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<crate::pipe_warm::WarmPass>()
+            .add_systems(Update, gate_booth_cameras);
+        app.world_mut().spawn((
+            BoothCam(TOKEN.to_string()),
+            Transform::IDENTITY,
+            Projection::default(),
+            GlobalTransform::IDENTITY,
+            Camera::default(),
+            bevy::camera::primitives::Frustum::default(),
+        ));
+        let parked = |app: &App, e: Entity| app.world().entity(e).contains::<AnimParked>();
+        app.update();
+        assert!(parked(&app, copy), "the idle scene parks its copy");
+        assert!(parked(&app, item), "…and the item the copy holds");
+        app.world_mut()
+            .resource_mut::<Booths>()
+            .0
+            .get_mut(TOKEN)
+            .expect("inserted above")
+            .wake = 2;
+        app.update();
+        assert!(!parked(&app, copy), "the woken scene unparks its copy");
+        assert!(!parked(&app, item), "…and its item");
     }
 
     /// The UV and tint lane [`PaneMats`] takes, and what a pane's animate does.

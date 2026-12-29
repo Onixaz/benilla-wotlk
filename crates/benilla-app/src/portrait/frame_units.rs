@@ -85,7 +85,8 @@ type FrameBatch = (
 ///   hidden and its booth awake, and is retried, so no batch draws under the world's light;
 /// - it takes its frame's alpha ([`BoothMatAlpha`], the pane's slot; none for a portrait);
 /// - its emitters and trails take the frame's light buffer and alpha ([`BoothEmitter`]);
-/// - the unit's rig rows reach the booth lights, which the relit batches bind.
+/// - the unit's rig rows reach the booth lights, which the relit batches bind, and its billboard
+///   bones face the frame's camera.
 ///
 /// Each relit batch wakes its booth and holds it for its texture, as a booth's bake did.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -114,9 +115,30 @@ pub(super) fn frame_lights(
         ),
     >,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+    (mut poses, cams): (
+        Query<
+            (
+                &mut benilla_world::rig_anim::RigPose,
+                Option<&crate::entities::frame_scene::FrameBody>,
+                Option<&RenderLayers>,
+            ),
+            (
+                With<FrameSceneMember>,
+                Added<benilla_world::rig_anim::RigPose>,
+            ),
+        >,
+        Query<(Entity, &super::BoothCam)>,
+    ),
 ) {
     for rig in &rigs {
         palettes.mark_mirrored(rig.slot);
+    }
+    // A frame's rig faces its billboard bones to the frame's camera (`0x95ff39`).
+    for (mut pose, body, layers) in &mut poses {
+        let Some((token, _)) = body.map(|b| &b.layer).or(layers).and_then(frame_booth) else {
+            continue;
+        };
+        pose.view = cams.iter().find(|(_, c)| c.0 == token).map(|(e, _)| e);
     }
     for (entity, layers, mut material, fade, mut vis, loops) in &mut batches {
         let Some((token, which)) = frame_booth(layers) else {
