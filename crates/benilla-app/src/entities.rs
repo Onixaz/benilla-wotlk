@@ -2404,7 +2404,6 @@ mod own_alpha_tests {
 #[cfg(test)]
 mod display_mirror_tests {
     use super::*;
-    use crate::portrait::PortraitSeat;
 
     /// A one-bone model whose Stand loops one sequence: `moves` says whether that Stand poses the
     /// bone, as an item, a glow or an effect model may.

@@ -20,7 +20,7 @@ use crate::entities::equip_slot;
 use crate::entities::frame_scene::{CreatureDress, FrameLook};
 use crate::game_loop::RenderStep;
 use crate::items::{Items, RecordWait, RecordWaits};
-use crate::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
+use crate::net::{NetCommands, ObjectStore, SelfPlayer};
 use crate::portrait::{DressUpPreview, PaneUnit, PaneUnitKind};
 
 /// Every rendered equipment slot, the set [`equip_slot`] can map an item into.
@@ -181,7 +181,7 @@ impl DressUpRoom {
         &mut self,
         pane: Pane,
         item: u32,
-        visual: i32,
+        visual: u32,
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
     ) {
@@ -209,7 +209,7 @@ impl DressUpRoom {
         self.worn[slot] = Some(CharEnumItem {
             display_id,
             inventory_type,
-            enchant_visual: visual.max(0) as u32,
+            enchant_visual: visual,
         });
         // Held slots record their order, which eviction reads.
         if HELD_SLOTS.contains(&slot) {
@@ -479,7 +479,7 @@ fn player_look(
 mod tests {
     use super::*;
 
-    use benilla_protocol::{EntityKind, ItemInfo, ObjectFields};
+    use benilla_protocol::{ItemInfo, ObjectFields};
 
     use crate::items::test_template;
     use crate::net::ClientCommand;

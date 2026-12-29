@@ -7,7 +7,7 @@
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::net::{NetEntity, ObjectStore};
+use crate::net::ObjectStore;
 use crate::portrait::PortraitPart;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::interior::InteriorLit;
@@ -405,6 +405,7 @@ mod tests {
     use super::super::super::display::{empty_display, EntityPart};
     use super::super::super::{BoneAttach, Creatures};
     use super::*;
+    use crate::net::NetEntity;
 
     /// One synthetic body batch at `geoset`.
     fn part(geoset: u16) -> EntityPart {

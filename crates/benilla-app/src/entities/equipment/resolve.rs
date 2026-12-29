@@ -3035,7 +3035,7 @@ mod tests {
             ]),
         });
         let parent = app.world_mut().spawn_empty().id();
-        let mut unit = |app: &mut App, display_id, dress| {
+        let unit = |app: &mut App, display_id, dress| {
             let mut queue = bevy::ecs::world::CommandQueue::default();
             let world = app.world_mut();
             let e = spawn_creature_unit(

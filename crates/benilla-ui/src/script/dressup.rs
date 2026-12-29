@@ -33,41 +33,39 @@ fn dress(pane: FrameHandle, intent: DressUpIntent) {
     super::write_live(|l| l.dress_up(pane, intent));
 }
 
-/// `PlayerModel`'s `SetUnit`/`RefreshUnit` landing on a `DressUpModel` rebuilds its model.
+/// `PlayerModel`'s `SetUnit`/`RefreshUnit` landing on a `DressUpModel` rebuilds its model from
+/// the unit it stored (`0x5977e0` → `0x5975e0` → `0x5989e0`); with none stored there is nothing to
+/// copy.
 pub(super) fn redress_if_dressup(lua: &Lua, this: &Table) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
-    let is_dressup = lua
-        .app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
-        .arena
-        .frame(h)
-        .is_some_and(|f| f.kind == FrameKind::DressUpModel);
-    if is_dressup {
+    if holds_unit(lua, h) {
         dress(h, DressUpIntent::Dress);
     }
     Ok(())
 }
 
-/// The show override's copy on a `DressUpModel` (`0x597870`): a frame not yet visible whose stored
-/// unit is held copies it again (`0x59787c`-`0x5978ab`, the guid looked up by `0x4d4db0`), and the
-/// copy's `SetModel` (`0x5989e0`) builds a new outfit from the unit, so every try-on and undress
-/// goes, as with `Dress`. It runs inside the show call, before the base show (`0x5978b3`) and so
-/// before `OnShow`: `DressUpItemLink`'s `ShowUIPanel`, `SetUnit` and `TryOn` keep their order. A
-/// pane with no unit (none set, or a creature `SetCreature` gave it) has nothing to copy.
+/// A `DressUpModel` with a stored unit (`[+0x368]`), the guid `SetUnit` resolved: the copy reads
+/// it, never the token again.
+fn holds_unit(lua: &Lua, h: FrameHandle) -> bool {
+    lua.app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data")
+        .arena
+        .frame(h)
+        .is_some_and(|f| {
+            f.kind == FrameKind::DressUpModel
+                && matches!(&f.kind_state, crate::widget::KindState::Model(m) if m.unit_guid.is_some())
+        })
+}
+
+/// The show override's copy on a `DressUpModel` (`0x597870`): a frame not yet visible with a
+/// stored unit copies it again (`0x59787c`-`0x5978ab`, the stored guid looked up by `0x4d4db0`,
+/// not the token read again), and the copy's `SetModel` (`0x5989e0`) builds a new outfit from
+/// the unit, so every try-on and undress goes, as with `Dress`. It runs inside the show call,
+/// before the base show (`0x5978b3`) and so before `OnShow`: `DressUpItemLink`'s `ShowUIPanel`,
+/// `SetUnit` and `TryOn` keep their order. A pane with no stored unit (none set, a token that
+/// named nobody, or a creature `SetCreature` gave it) has nothing to copy.
 pub(super) fn redress_on_show(lua: &Lua, h: FrameHandle) {
-    let held = {
-        let model = lua
-            .app_data_ref::<crate::script::ModelCell>()
-            .expect("model app_data");
-        let token = model.arena.frame(h).and_then(|f| match &f.kind_state {
-            crate::widget::KindState::Model(m) if f.kind == FrameKind::DressUpModel => {
-                m.unit.clone()
-            }
-            _ => None,
-        });
-        token.is_some_and(|t| model.token_guid(&t).is_some())
-    };
-    if held {
+    if holds_unit(lua, h) {
         dress(h, DressUpIntent::Dress);
     }
 }
@@ -209,6 +207,10 @@ mod tests {
     #[test]
     fn the_verbs_edit_the_pane_in_their_call_and_try_on_reads_its_argument_like_the_client() {
         let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            ..Default::default()
+        });
         let mut loan_v = crate::script::live::TestView::default();
         crate::script::live::lending(&mut loan_v, || {
             let edits = || {
@@ -271,10 +273,12 @@ mod tests {
         });
     }
 
-    /// The show override (`0x597870`): a `DressUpModel` not yet visible whose unit is held builds a
+    /// The show override (`0x597870`): a `DressUpModel` not yet visible with a stored unit builds a
     /// new outfit from it (`0x5978ab` → `0x5975e0` → `0x5989e0`), as `Dress` does, inside the show
     /// call and before `OnShow`; a show that reaches a visible pane, or a pane with no unit, edits
-    /// nothing.
+    /// nothing. The unit is the guid `SetUnit` stored (`0x5977f3`): a later `SetUnit` whose token
+    /// names nobody changes nothing (`0x597945`), and the show and `RefreshUnit` copy the stored
+    /// unit (`0x59787c`, `0x597b28`).
     #[test]
     fn each_show_of_a_dress_up_pane_dresses_it_again_from_its_unit_before_its_on_show() {
         let mut s = room();
@@ -325,14 +329,26 @@ mod tests {
                 vec![DressUpIntent::Dress, DressUpIntent::TryOn(119, [0; 4])]
             );
 
-            // A token that names no held unit copies nothing (`0x5978a6`).
-            s.run(r#"DM:SetUnit("party1")"#).unwrap();
-            let _ = edits();
+            // A token that names nobody stores nothing and edits nothing (`0x597943`-`0x597945`):
+            // the pane keeps the unit it stored, and the next show copies that one
+            // (`0x59787c`-`0x5978ab`).
+            s.run(r#"DM:TryOn(118) DM:SetUnit("party1")"#).unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::TryOn(118, [0; 4])],
+                "the SetUnit drops no try-on"
+            );
             s.run("DM:Hide() DM:Show()").unwrap();
             assert_eq!(
                 edits(),
-                vec![DressUpIntent::TryOn(119, [0; 4])],
-                "only OnShow's"
+                vec![DressUpIntent::Dress, DressUpIntent::TryOn(119, [0; 4])],
+                "the stored player's outfit, then OnShow's"
+            );
+            s.run("DM:RefreshUnit()").unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::Dress],
+                "RefreshUnit copies the stored unit"
             );
         });
     }

@@ -2244,8 +2244,8 @@ pub(super) mod tests {
         assert_eq!(trails, 1, "its ribbon");
         let e = world.entity(unit);
         assert!(
-            e.get::<Equipment>().is_some_and(|eq| *eq
-                == Equipment {
+            e.get::<super::super::Equipment>().is_some_and(|eq| *eq
+                == super::super::Equipment {
                     settled: true,
                     ..Default::default()
                 }),

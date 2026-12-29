@@ -554,34 +554,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
-    // `SetUnit(unit)` clears the `SetModel` path; the unit token is resolved at render. The
-    // setter (`0x5977e0`) stores the unit and copies it only while the frame is visible
-    // (`[+0xe0]`, `0x5977e9`); the show override copies again ([`copy_on_show`]). The copy takes
-    // the frame's alpha ([`take_unit_alpha`]).
+    // `SetUnit(unit)` (`0x5978e0`) resolves the token to a guid now (`0x597939`): one that names
+    // nobody changes nothing at all (`0x597943`-`0x597945`), the pane keeping its unit, path,
+    // creature and model. Else the setter (`0x5977e0`) stores the guid (`0x5977f3`), drops the
+    // creature (`0x5977ff`) and the `SetModel` path, and copies the unit only while the frame is
+    // visible (`[+0xe0]`, `0x5977e9`); the show override copies the stored unit again
+    // ([`copy_on_show`]). The copy takes the frame's alpha ([`take_unit_alpha`]).
     m.set(
         "SetUnit",
         lua.create_function(|lua, (this, unit): (Table, Value)| {
-            let unit = match &unit {
+            let token = match &unit {
                 Value::String(s) => Some(s.to_str()?.to_string()),
                 _ => None,
             };
+            let guid = token.as_deref().and_then(|t| {
+                lua.app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data")
+                    .token_guid(t)
+                    .filter(|&g| g != 0)
+            });
             with_model(lua, &this, |m| {
-                m.unit = unit;
-                m.path = None;
-                m.creature = None;
+                if let Some(guid) = guid {
+                    m.unit = token;
+                    m.unit_guid = Some(guid);
+                    m.path = None;
+                    m.creature = None;
+                }
             })?;
-            let h = frame_handle_of(lua, &this)?;
-            let visible = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data")
-                .arena
-                .frame(h)
-                .is_some_and(|f| f.effective_visible);
-            if visible {
-                take_unit_alpha(lua, h);
+            if guid.is_none() {
+                return Ok(());
             }
-            // A dress-up pane rebuilds from the unit's live model, dropping try-ons.
-            super::dressup::redress_if_dressup(lua, &this)
+            copy_stored_unit(lua, &this)
         })?,
     )?;
 
@@ -599,6 +602,7 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
             with_model(lua, &this, |m| {
                 if cached {
                     m.unit = None;
+                    m.unit_guid = None;
                     m.path = None;
                     m.creature = entry;
                     m.creature_set = m.creature_set.wrapping_add(1);
@@ -607,14 +611,14 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `RefreshUnit()` re-reads the pane's unit; the token already resolves at render, so only a
-    // dress-up pane has work to do.
+    // `RefreshUnit()` (`0x597b00`) runs the setter again on the stored guid (`0x597b28`-`0x597b3b`),
+    // not the token: a visible frame copies that unit anew, its alpha, and on a dress-up pane its
+    // outfit. With no stored unit there is nothing to copy.
     m.set(
         "RefreshUnit",
         lua.create_function(|lua, this: Table| {
             with_model(lua, &this, |_| ())?;
-            // The same worker as `SetUnit`'s.
-            super::dressup::redress_if_dressup(lua, &this)
+            copy_stored_unit(lua, &this)
         })?,
     )?;
 
@@ -838,28 +842,39 @@ pub(super) fn install_ffx(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value(REG_MODELFFX_METHODS, m)
 }
 
+/// The setter's copy (`0x5977e0`) of the pane's stored unit: the alpha while the frame is
+/// visible, and a dress-up pane's new outfit ([`super::dressup::redress_if_dressup`]).
+fn copy_stored_unit(lua: &Lua, this: &Table) -> mlua::Result<()> {
+    let h = frame_handle_of(lua, this)?;
+    let visible = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data")
+        .arena
+        .frame(h)
+        .is_some_and(|f| f.effective_visible);
+    if visible {
+        take_unit_alpha(lua, h);
+    }
+    super::dressup::redress_if_dressup(lua, this)
+}
+
 /// The frame's own alpha from its unit's copy, as `0x5975e0` sets it: the unit's alpha getter
 /// (vtable `+0xe8` = `0x715b50`) reads `CreatureModelAlpha / 255` off the display row at
 /// `[unit+0x968]`, 1.0 with none; `× 255` rounded at `0x597667` and stored as the frame's alpha
 /// byte by `0x48ea10` at `0x597673`. Only for a unit the call copies: a held unit (`0x5975f8`)
 /// with a model, since a null copy sets nothing (`0x597610`).
 fn take_unit_alpha(lua: &Lua, h: FrameHandle) {
-    let token = {
+    let guid = {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
         match model.arena.frame(h).map(|f| &f.kind_state) {
-            Some(KindState::Model(m)) => m.unit.clone(),
+            Some(KindState::Model(m)) => m.unit_guid,
             _ => None,
         }
     };
-    let alpha = token.as_deref().and_then(|token| {
-        let guid = lua
-            .app_data_ref::<crate::script::ModelCell>()
-            .expect("model app_data")
-            .token_guid(token)?;
-        crate::script::read_live(|live| live.unit_model_alpha(guid)).flatten()
-    });
+    let alpha = guid
+        .and_then(|guid| crate::script::read_live(|live| live.unit_model_alpha(guid)).flatten());
     if let Some(alpha) = alpha {
         let alpha = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
         let mut model = crate::script::model_mut_of(lua);
@@ -973,6 +988,77 @@ mod set_unit_tests {
         });
     }
 
+    /// `SetUnit` (`0x5978e0`) resolves its token once and stores the guid (`0x5977f3`); a token
+    /// naming nobody changes nothing (`0x597943`-`0x597945`), the model path, unit and alpha kept.
+    /// Each later copy reads the stored guid, not the token: the show (`0x59787c`-`0x5978ab`) and
+    /// `RefreshUnit` (`0x597b28`) take the stored unit's alpha after the token moved on, and
+    /// `SetCreature` zeroes it (`0x5979e4`).
+    #[test]
+    fn set_unit_stores_its_units_guid_and_every_copy_reads_that_guid() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_unit_guids(&UnitGuids {
+            target: 20,
+            ..Default::default()
+        });
+        s.run(
+            r#"pm = CreateFrame("PlayerModel", "PM", UIParent)
+               pm:SetModel("Interface\\Buttons\\Other.mdx") pm:SetAlpha(0.5)"#,
+        )
+        .unwrap();
+        let mut view = TestView::default();
+        view.unit_model_alphas.insert(20, 102.0 / 255.0);
+        view.unit_model_alphas.insert(30, 51.0 / 255.0);
+        view.companions.critters.push(crate::script::CompanionView {
+            creature_id: 7,
+            name: Some("Kitten".into()),
+            ..Default::default()
+        });
+        s.with_live(&mut view, |s| {
+            let byte = |s: &UiScript| {
+                (s.eval::<f64>("return pm:GetAlpha()").unwrap() * 255.0).round() as u32
+            };
+            let pane = |s: &UiScript| {
+                let m = s.model_pane("PM").unwrap();
+                (m.unit, m.unit_guid, m.path)
+            };
+            s.run(r#"pm:SetUnit("party1")"#).unwrap();
+            assert_eq!(
+                pane(s),
+                (None, None, Some(r"Interface\Buttons\Other.mdx".to_string())),
+                "a token naming nobody: the model path stays"
+            );
+            assert_eq!(byte(s), 127, "and the alpha");
+            s.run(r#"pm:SetUnit("target")"#).unwrap();
+            assert_eq!(pane(s), (Some("target".to_string()), Some(20), None));
+            assert_eq!(byte(s), 102);
+            s.run(r#"pm:SetUnit("party1")"#).unwrap();
+            assert_eq!(
+                pane(s),
+                (Some("target".to_string()), Some(20), None),
+                "the stored unit stays"
+            );
+
+            // The target moves on; the pane holds the unit it stored.
+            s.set_unit_guids(&UnitGuids {
+                target: 30,
+                ..Default::default()
+            });
+            s.run("pm:SetAlpha(0.5) pm:Hide() pm:Show()").unwrap();
+            assert_eq!(byte(s), 102, "the show copies the stored unit");
+            s.run("pm:SetAlpha(0.5) pm:RefreshUnit()").unwrap();
+            assert_eq!(byte(s), 102, "RefreshUnit copies the stored unit");
+            s.run(r#"pm:SetUnit("target")"#).unwrap();
+            assert_eq!(pane(s).1, Some(30), "a new SetUnit stores the new guid");
+            assert_eq!(byte(s), 51);
+
+            s.run("pm:SetCreature(7)").unwrap();
+            assert_eq!(pane(s).1, None, "a creature zeroes it");
+            s.run("pm:SetAlpha(0.5) pm:Hide() pm:Show()").unwrap();
+            assert_eq!(byte(s), 127, "and a show then copies no unit");
+        });
+    }
+
     /// `SetCreature` (`0x597960`) sets the pane only for a creature whose record is cached, and
     /// each such call builds a new model of its display (`0x597700`), the same creature again
     /// too, so each counts a set; a miss changes nothing and counts none (`0x5979dc`), and
@@ -981,6 +1067,10 @@ mod set_unit_tests {
     fn a_cache_miss_set_creature_keeps_the_pane() {
         let mut s = UiScript::new().unwrap();
         s.set_screen_size(800.0, 600.0);
+        s.set_unit_guids(&UnitGuids {
+            player: 10,
+            ..Default::default()
+        });
         s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent)"#)
             .unwrap();
         let mut view = TestView::default();
