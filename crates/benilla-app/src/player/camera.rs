@@ -2347,7 +2347,6 @@ mod tests {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(PostUpdate),
         ));
         app.init_asset::<Mesh>();
@@ -2442,7 +2441,6 @@ mod tests {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(PostUpdate),
         ));
         app.init_asset::<Mesh>();
