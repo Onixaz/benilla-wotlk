@@ -1424,7 +1424,9 @@ pub(super) mod tests {
     /// batches, card, cloud and trail as a world unit of that display, each on the frame's layer,
     /// and none of the world scene's marks, so no world system reads it. The world unit beside it
     /// is built as before, with every one of those marks, so their absence on the frame's unit is
-    /// the scene's doing and not the display's.
+    /// the scene's doing and not the display's. A GameObject of the same model stands beside each,
+    /// for the marks only an object gets, and the appear ramp arms after the build, so the fade it
+    /// starts is on the world's parts and not on the frame's.
     #[test]
     fn a_frame_unit_is_dressed_by_the_world_path_on_its_frames_layer_alone() {
         use benilla_world::interact::{CreaturePickPart, GoPickPart, PickMesh};
@@ -1451,42 +1453,70 @@ pub(super) mod tests {
             )),
             ..super::super::display_mirror_tests::part(billboard)
         };
-        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        // The object's model has a hull, so a world object of it collides.
+        let model = |collider: Option<Collider>| {
+            let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+            DisplayModel {
+                handle: ModelHandle::M2(Handle::default()),
+                parts: Some(vec![part(None), part(Some(0))]),
+                emitters: vec![emitter],
+                ribbons: vec![ribbon],
+                collider,
+                ..super::super::display::empty_shell()
+            }
+        };
         app.world_mut().insert_resource(Creatures {
             catalog: Default::default(),
+            models: std::collections::HashMap::from([(DISPLAY, model(None))]),
+        });
+        app.world_mut().insert_resource(GameObjects {
+            catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([(
                 DISPLAY,
-                DisplayModel {
-                    handle: ModelHandle::M2(Handle::default()),
-                    parts: Some(vec![part(None), part(Some(0))]),
-                    emitters: vec![emitter],
-                    ribbons: vec![ribbon],
-                    ..super::super::display::empty_shell()
-                },
+                model(Some(Collider::cuboid(1.0, 1.0, 1.0))),
             )]),
         });
-        app.add_systems(Update, attach_entity_visuals);
+        // Nothing covers the world, so the ramp arms each pending fade at once.
+        app.init_resource::<benilla_world::view::Viewer>();
+        app.add_systems(
+            Update,
+            (
+                attach_entity_visuals,
+                benilla_world::model_fade::arm_appear_fade,
+            )
+                .chain(),
+        );
         let net = NetEntity {
             kind: EntityKind::Unit,
             display_id: Some(DISPLAY),
             scale: 1.0,
         };
+        let object = NetEntity {
+            kind: EntityKind::GameObject,
+            ..net
+        };
         let layer = RenderLayers::layer(9);
-        let framed = app
-            .world_mut()
-            .spawn((
-                super::super::frame_scene::FrameBody {
-                    net,
-                    layer: layer.clone(),
-                },
-                Transform::default(),
-                Visibility::default(),
-            ))
-            .id();
-        let in_world = app
-            .world_mut()
-            .spawn((net, Transform::default(), Visibility::default()))
-            .id();
+        let spawn_framed = |app: &mut App, net: NetEntity| {
+            app.world_mut()
+                .spawn((
+                    super::super::frame_scene::FrameBody {
+                        net,
+                        layer: layer.clone(),
+                    },
+                    Transform::default(),
+                    Visibility::default(),
+                ))
+                .id()
+        };
+        let framed = spawn_framed(&mut app, net);
+        let framed_object = spawn_framed(&mut app, object);
+        let spawn_world = |app: &mut App, net: NetEntity| {
+            app.world_mut()
+                .spawn((net, Transform::default(), Visibility::default()))
+                .id()
+        };
+        let in_world = spawn_world(&mut app, net);
+        let world_object = spawn_world(&mut app, object);
         app.update();
 
         let world = app.world_mut();
@@ -1527,6 +1557,8 @@ pub(super) mod tests {
         };
         let framed_parts = of_unit(framed);
         let world_parts = of_unit(in_world);
+        let framed_object_parts = of_unit(framed_object);
+        let world_object_parts = of_unit(world_object);
         let kinds = |world: &mut World, es: &[Entity]| {
             let mut n = [0usize; 4];
             for &e in es {
@@ -1544,8 +1576,16 @@ pub(super) mod tests {
             "two batches (the mesh and the card), a card, a cloud and a trail"
         );
         assert_eq!(kinds(world, &world_parts), kinds(world, &framed_parts));
+        assert_eq!(
+            kinds(world, &framed_object_parts),
+            kinds(world, &framed_parts)
+        );
+        assert_eq!(
+            kinds(world, &world_object_parts),
+            kinds(world, &framed_parts)
+        );
 
-        for &e in &framed_parts {
+        for &e in framed_parts.iter().chain(&framed_object_parts) {
             let e = world.entity(e);
             if e.contains::<ModelPart>()
                 || e.contains::<benilla_world::particles::ParticleEmitter>()
@@ -1574,29 +1614,37 @@ pub(super) mod tests {
                 "no world scene's mark on a frame's part"
             );
         }
-        // Each part mark asserted absent above is on the world unit's model of the same display
-        // (`RenderFade` is armed by the ramp after the spawn, on neither unit yet: the pending
-        // fade it arms from is the one checked).
+        // Each part mark asserted absent above is on a world model of the same display: the
+        // unit's, or the object's for the object's pick mark. The ramp has armed the world parts'
+        // pending fades, so `RenderFade` stands for `PendingAppearFade`, which the frame's parts
+        // never had to arm from.
         type MarkTest = fn(&EntityRef) -> bool;
-        let marks: [(&str, MarkTest); 7] = [
-            ("PickMesh", |e| e.contains::<PickMesh>()),
-            ("CreaturePickPart", |e| e.contains::<CreaturePickPart>()),
-            ("BaseModelPart", |e| e.contains::<BaseModelPart>()),
-            ("InteriorLit", |e| {
+        let marks: [(&str, &[Entity], MarkTest); 8] = [
+            ("PickMesh", &world_parts, |e| e.contains::<PickMesh>()),
+            ("CreaturePickPart", &world_parts, |e| {
+                e.contains::<CreaturePickPart>()
+            }),
+            ("GoPickPart", &world_object_parts, |e| {
+                e.contains::<GoPickPart>()
+            }),
+            ("BaseModelPart", &world_parts, |e| {
+                e.contains::<BaseModelPart>()
+            }),
+            ("InteriorLit", &world_parts, |e| {
                 e.contains::<benilla_world::interior::InteriorLit>()
             }),
-            ("PendingAppearFade", |e| e.contains::<PendingAppearFade>()),
-            ("PortraitPart", |e| {
+            ("RenderFade", &world_parts, |e| e.contains::<RenderFade>()),
+            ("PortraitPart", &world_parts, |e| {
                 e.contains::<crate::portrait::PortraitPart>()
             }),
-            ("PortraitBillboard", |e| {
+            ("PortraitBillboard", &world_parts, |e| {
                 e.contains::<crate::portrait::PortraitBillboard>()
             }),
         ];
-        for (mark, has) in marks {
+        for (mark, parts, has) in marks {
             assert!(
-                world_parts.iter().any(|&e| has(&world.entity(e))),
-                "the world unit's model has {mark}"
+                parts.iter().any(|&e| has(&world.entity(e))),
+                "the world model has {mark}"
             );
         }
         let root = world.entity(framed);
@@ -1642,12 +1690,41 @@ pub(super) mod tests {
                 && root.contains::<super::super::ModelBound>(),
             "the world unit has every root mark the frame's unit lacks"
         );
-        // What a world-only system reads finds the world unit alone.
-        let nets: Vec<Entity> = world
+        // The object's root marks: on the world object, and on no frame's object.
+        let object_marks = |e: &EntityRef| {
+            [
+                e.contains::<super::super::LinkAnchor>(),
+                e.contains::<benilla_world::interior::ContainmentAttach>(),
+                e.contains::<Collider>(),
+            ]
+        };
+        assert_eq!(
+            object_marks(&world.entity(world_object)),
+            [true; 3],
+            "the world object links, attaches by containment and collides"
+        );
+        let root = world.entity(framed_object);
+        assert!(
+            root.contains::<VisualAttached>(),
+            "the frame's object is built"
+        );
+        assert_eq!(object_marks(&root), [false; 3], "no world object's mark");
+        assert!(
+            !(root.contains::<NetEntity>()
+                || root.contains::<SceneBounds>()
+                || root.contains::<SceneAnimLinked>()
+                || root.contains::<GroundShade>()),
+            "the frame's object is no world object"
+        );
+        // What a world-only system reads finds the world's unit and object alone.
+        let mut nets: Vec<Entity> = world
             .query_filtered::<Entity, With<NetEntity>>()
             .iter(world)
             .collect();
-        assert_eq!(nets, [in_world]);
+        nets.sort();
+        let mut expected = [in_world, world_object];
+        expected.sort();
+        assert_eq!(nets, expected);
     }
 
     #[test]
