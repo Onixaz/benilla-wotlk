@@ -200,6 +200,26 @@ pub struct WmoGroupHeader {
     pub group_liquid: u32,
 }
 
+/// A group file parsed once, beside its bytes, for every reader of the group: 12340's group load
+/// (`0x7d85e0`) reads the file into one buffer and its parse (`0x7d82e0`, `0x7d7f50`) keeps
+/// pointers into it, which drawing, collision, the BSP and the liquid all read.
+pub struct WmoGroupFile<'a> {
+    /// The whole file, for the readers of its raw MOGP header.
+    pub bytes: &'a [u8],
+    pub group: WmoGroup,
+}
+
+impl<'a> WmoGroupFile<'a> {
+    /// Parse `bytes` once; `None` when they are not a group file, for which every reader of the
+    /// group gives nothing.
+    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(bytes)) else {
+            return None;
+        };
+        Some(Self { bytes, group })
+    }
+}
+
 /// Read a group file's [`WmoGroupHeader`]; the MOGP payload opens with the 68-byte header.
 pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
     let mogp = find_wmo_chunk(group_bytes, b"PGOM")?; // MOGP
@@ -228,37 +248,42 @@ pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
 /// A group's antiportal occluder segments (`0x007d81c0`): one per triangle (MOPY count, MOVI/MOVT
 /// order), the edge between the two vertices above the triangle's mean height, model space.
 pub fn wmo_group_antiportal_segments(group_bytes: &[u8]) -> Vec<([f32; 3], [f32; 3])> {
-    let Ok(ParsedWmo::Group(g)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
-        return Vec::new();
-    };
-    let tris = g.material_info.len().min(g.vertex_indices.len() / 3);
-    let mut out = Vec::new();
-    let mut above = [0usize; 2];
-    for ti in 0..tris {
-        let idx = &g.vertex_indices[ti * 3..ti * 3 + 3];
-        let (Some(a), Some(b), Some(c)) = (
-            g.vertex_positions.get(idx[0] as usize),
-            g.vertex_positions.get(idx[1] as usize),
-            g.vertex_positions.get(idx[2] as usize),
-        ) else {
-            continue;
-        };
-        let v = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
-        let mean = ((v[1][2] + v[2][2]) + v[0][2]) * (1.0f32 / 3.0f32);
-        let mut count = 0usize;
-        for (k, p) in v.iter().enumerate() {
-            if mean < p[2] {
-                if count < 2 {
-                    above[count] = k;
+    WmoGroupFile::parse(group_bytes).map_or_else(Vec::new, |f| f.antiportal_segments())
+}
+
+impl WmoGroupFile<'_> {
+    /// [`wmo_group_antiportal_segments`] of the parsed file.
+    pub fn antiportal_segments(&self) -> Vec<([f32; 3], [f32; 3])> {
+        let g = &self.group;
+        let tris = g.material_info.len().min(g.vertex_indices.len() / 3);
+        let mut out = Vec::new();
+        let mut above = [0usize; 2];
+        for ti in 0..tris {
+            let idx = &g.vertex_indices[ti * 3..ti * 3 + 3];
+            let (Some(a), Some(b), Some(c)) = (
+                g.vertex_positions.get(idx[0] as usize),
+                g.vertex_positions.get(idx[1] as usize),
+                g.vertex_positions.get(idx[2] as usize),
+            ) else {
+                continue;
+            };
+            let v = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
+            let mean = ((v[1][2] + v[2][2]) + v[0][2]) * (1.0f32 / 3.0f32);
+            let mut count = 0usize;
+            for (k, p) in v.iter().enumerate() {
+                if mean < p[2] {
+                    if count < 2 {
+                        above[count] = k;
+                    }
+                    count += 1;
                 }
-                count += 1;
+            }
+            if count >= 2 {
+                out.push((v[above[0]], v[above[1]]));
             }
         }
-        if count >= 2 {
-            out.push((v[above[0]], v[above[1]]));
-        }
+        out
     }
-    out
 }
 
 /// An interior group's render triangles, per-vertex MOCV and per-triangle MOPY: the faces a unit's or
@@ -297,35 +322,40 @@ const FOOTPRINT_REJECT: u8 = 0x88;
 /// A group's [`FootprintTris`], `None` unless it is an interior group with MOCV parallel to its
 /// positions. Rejected faces drop at build: the set is static, so this equals the per-ray reject.
 pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<FootprintTris> {
-    let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
-        return None;
-    };
-    if group.flags & 0x48 != 0 || group.vertex_colors.len() != group.vertex_positions.len() {
-        return None;
-    }
-    // The sampler reads the group's live MOCV, fixed up and faded, whatever MOHD `0x2` says.
-    let mocv = live_colors(&group, group_bytes, root)?;
-    let mut indices = Vec::new();
-    let mut mopy_flags = Vec::new();
-    for (ti, tri) in group.vertex_indices.as_chunks::<3>().0.iter().enumerate() {
-        let flags = group.material_info.get(ti).map_or(0, |m| m.flags);
-        if flags & FOOTPRINT_REJECT != 0 {
-            continue;
+    WmoGroupFile::parse(group_bytes)?.footprint_tris(root)
+}
+
+impl WmoGroupFile<'_> {
+    /// [`wmo_group_footprint_tris`] of the parsed file.
+    pub fn footprint_tris(&self, root: &WmoRoot) -> Option<FootprintTris> {
+        let (group, group_bytes) = (&self.group, self.bytes);
+        if group.flags & 0x48 != 0 || group.vertex_colors.len() != group.vertex_positions.len() {
+            return None;
         }
-        indices.extend_from_slice(tri);
-        mopy_flags.push(flags);
+        // The sampler reads the group's live MOCV, fixed up and faded, whatever MOHD `0x2` says.
+        let mocv = live_colors(group, group_bytes, root)?;
+        let mut indices = Vec::new();
+        let mut mopy_flags = Vec::new();
+        for (ti, tri) in group.vertex_indices.as_chunks::<3>().0.iter().enumerate() {
+            let flags = group.material_info.get(ti).map_or(0, |m| m.flags);
+            if flags & FOOTPRINT_REJECT != 0 {
+                continue;
+            }
+            indices.extend_from_slice(tri);
+            mopy_flags.push(flags);
+        }
+        Some(FootprintTris {
+            positions: group
+                .vertex_positions
+                .iter()
+                .map(|v| [v.x, v.y, v.z])
+                .collect(),
+            indices,
+            mocv: mocv.iter().map(|c| [c.r, c.g, c.b, c.a]).collect(),
+            mopy_flags,
+            sample_ambient: root.light_law().unified.unwrap_or([0; 3]),
+        })
     }
-    Some(FootprintTris {
-        positions: group
-            .vertex_positions
-            .iter()
-            .map(|v| [v.x, v.y, v.z])
-            .collect(),
-        indices,
-        mocv: mocv.iter().map(|c| [c.r, c.g, c.b, c.a]).collect(),
-        mopy_flags,
-        sample_ambient: root.light_law().unified.unwrap_or([0; 3]),
-    })
 }
 
 /// Find a MOGP sub-chunk by its reversed magic, past the `0x44`-byte header. The last one clamps to
@@ -376,11 +406,16 @@ pub fn wmo_group_has_liquid_grid(group_bytes: &[u8]) -> bool {
 /// it: vertex `(i, j)` at `base + (i·STEP, j·STEP, heights[j·xverts + i])`, a tile drawn unless its
 /// low nibble is `0xf`, and one kind for the whole surface, its type read by `rule`.
 pub fn wmo_group_liquid_mesh(group_bytes: &[u8], rule: WmoLiquidRule) -> Option<LiquidMesh> {
-    let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
-        return None;
-    };
-    let lq = group.liquid?;
-    build_wmo_liquid_mesh(&lq, rule, group.group_liquid, group.flags)
+    WmoGroupFile::parse(group_bytes)?.liquid_mesh(rule)
+}
+
+impl WmoGroupFile<'_> {
+    /// [`wmo_group_liquid_mesh`] of the parsed file.
+    pub fn liquid_mesh(&self, rule: WmoLiquidRule) -> Option<LiquidMesh> {
+        let group = &self.group;
+        let lq = group.liquid.as_ref()?;
+        build_wmo_liquid_mesh(lq, rule, group.group_liquid, group.flags)
+    }
 }
 
 /// The [`LiquidMesh`] for a parsed [`WmoLiquid`] grid and its group's `groupLiquid` and flags.
@@ -795,25 +830,44 @@ pub fn wmo_group_submeshes_in(
     root: &WmoRoot,
     index: usize,
 ) -> Result<Vec<RenderSubmesh>> {
-    let wmo_sphere = root
-        .group_infos()
-        .get(index)
-        .map(WmoGroupInfo::light_sphere);
-    Ok(wmo_group_submeshes(group_bytes, root)?
-        .into_iter()
-        .map(|s| RenderSubmesh { wmo_sphere, ..s })
-        .collect())
+    WmoGroupFile::parse(group_bytes).map_or_else(|| Ok(Vec::new()), |f| f.submeshes_in(root, index))
 }
 
 /// Build one group's render submeshes against `root`; empty if the bytes are not a group.
 pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<RenderSubmesh>> {
-    let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
-        return Ok(Vec::new());
-    };
+    WmoGroupFile::parse(group_bytes).map_or_else(|| Ok(Vec::new()), |f| f.submeshes(root))
+}
+
+impl WmoGroupFile<'_> {
+    /// [`wmo_group_submeshes_in`] of the parsed file.
+    pub fn submeshes_in(&self, root: &WmoRoot, index: usize) -> Result<Vec<RenderSubmesh>> {
+        let wmo_sphere = root
+            .group_infos()
+            .get(index)
+            .map(WmoGroupInfo::light_sphere);
+        Ok(self
+            .submeshes(root)?
+            .into_iter()
+            .map(|s| RenderSubmesh { wmo_sphere, ..s })
+            .collect())
+    }
+
+    /// [`wmo_group_submeshes`] of the parsed file.
+    pub fn submeshes(&self, root: &WmoRoot) -> Result<Vec<RenderSubmesh>> {
+        submeshes_of(&self.group, self.bytes, root)
+    }
+}
+
+/// [`wmo_group_submeshes`] of a parsed group and its file's bytes.
+fn submeshes_of(
+    group: &WmoGroup,
+    group_bytes: &[u8],
+    root: &WmoRoot,
+) -> Result<Vec<RenderSubmesh>> {
     // The reference fades once per group, gated on its done bit `+0x198 & 2` (`0x7abf80`); a group
     // loads once, so the load is the gate.
-    let colors = fixed_colors(&group, group_bytes, root).unwrap_or_default();
-    let trans_end = trans_vertex_end(&group, group_bytes);
+    let colors = fixed_colors(group, group_bytes, root).unwrap_or_default();
+    let trans_end = trans_vertex_end(group, group_bytes);
     let law = root.light_law();
     let mogp = find_wmo_chunk(group_bytes, b"PGOM");
     let antiportal = mogp
