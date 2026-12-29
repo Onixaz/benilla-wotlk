@@ -94,7 +94,7 @@ pub(super) struct Pass<'a, 'w, 's> {
     seats: &'a Query<'w, 's, (&'static RigAnchor, &'static ChildOf)>,
     /// Whether [`Self::rig`] walks under every seated anchor, moved or not: a pane's paint poses
     /// what hangs on its models every time, as 12340 animates each attached model whose point is
-    /// set whether or not its bone moved (`0x8324b0`, `0x8324c2`; `0x82e550`). The scene's own
+    /// set whether or not its bone moved (`0x82e608`, `0x82e6fd`). The scene's own
     /// animate walks only under moved anchors: it samples every unparked rig on its own step.
     every_seat: bool,
 }

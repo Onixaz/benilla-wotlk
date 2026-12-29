@@ -2136,7 +2136,7 @@ mod tests {
             benilla_world::rig_anim::place_plugin(&mut app);
             app.init_resource::<benilla_assets::AnimRng>();
             // The seat stays where it is spawned through the bake and the paint below: 12340
-            // poses an attached model whether or not its bone moved (`0x8324c2`, `0x82e550`).
+            // poses an attached model whether or not its bone moved (`0x82e608`, `0x82e6fd`).
             let root = app.world_mut().spawn(Transform::IDENTITY).id();
             let mut palettes = app
                 .world_mut()
