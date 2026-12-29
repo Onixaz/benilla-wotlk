@@ -1942,6 +1942,13 @@ mod tests {
         assert!(!eye_on_portal(&verts, &info, [0.0, 0.0, 5.0]));
         // Within the door's span but off the plane.
         assert!(!eye_on_portal(&verts, &info, [0.5, 0.0, 2.0]));
+        // On the outline itself (`0x9830d0`): the lintel and the posts are in, the sill is out.
+        assert!(eye_on_portal(&verts, &info, [0.0, 0.0, 4.0]));
+        assert!(
+            eye_on_portal(&verts, &info, [0.0, -2.0, 2.0])
+                && eye_on_portal(&verts, &info, [0.0, 2.0, 2.0])
+        );
+        assert!(!eye_on_portal(&verts, &info, [0.0, 0.0, 0.0]));
     }
 
     #[test]
