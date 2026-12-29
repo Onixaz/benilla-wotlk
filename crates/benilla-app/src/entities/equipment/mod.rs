@@ -21,7 +21,7 @@ pub(in crate::entities) use resolve::placement;
 pub(crate) use resolve::DressKey;
 pub(super) use resolve::{resolve_corpse_equipment, resolve_equipment};
 mod spawn;
-pub(super) use spawn::attach_held_items;
+pub(super) use spawn::{attach_held_items, booth_rider_rig};
 mod swap;
 mod wait;
 pub(super) use wait::warn_unsettled_equipment;
