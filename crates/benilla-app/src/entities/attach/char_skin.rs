@@ -59,7 +59,8 @@ pub(super) fn resolve_char_look(
     let d = dm?;
     // A model frame's look, its frame's: the dressing room's component takes the look as given
     // (`0x4dfda0` at `0x598ad0`-`0x598afe`, then `0x4e9d50(desc, 2)` at `0x598b04`), context 2,
-    // which admits every row, so it is not checked.
+    // which admits every row. Not built: a choice naming no row at all is wrapped onto one there
+    // (`0x4e9daf`, `0x4e9e17`); a live unit's look always names one, so it is taken as given.
     if let Some(l) = given.look {
         return Some(CharLook {
             race: l.race,

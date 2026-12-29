@@ -116,6 +116,7 @@ pub(crate) struct DressUpCatalogs<'a> {
     pub(crate) spells: Option<&'a crate::ui_action::Spells>,
     pub(crate) enchants: Option<&'a crate::items::Enchants>,
     pub(crate) icons: Option<&'a crate::entities::ItemDisplays>,
+    pub(crate) glows: Option<&'a crate::entities::ItemGlows>,
 }
 
 impl DressUpRoom {
@@ -150,8 +151,9 @@ impl DressUpRoom {
         }
     }
 
-    /// The try-on (`0x597fc0`): the record read with no ask (`0x597fe6`), whose own visual wins
-    /// over the enchants' (`0x598045`), then the try-on with that glow.
+    /// The try-on (`0x597fc0`): the record read with no ask (`0x597fe6`), whose display's own
+    /// ItemVisuals row wins over the enchants' (`0x598024`-`0x598047`), then the try-on with that
+    /// glow; the world's read of the same rule ([`crate::entities::enchant_visual`]).
     fn try_on(
         &mut self,
         pane: Pane,
@@ -160,20 +162,15 @@ impl DressUpRoom {
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
     ) {
-        let own = cat
-            .items
-            .template_cached(item)
-            .and_then(|t| cat.icons?.catalog.get(t.display_info_id))
-            .is_some_and(|d| d.item_visual != 0);
-        let visual = if own {
-            0
-        } else {
-            enchants
-                .iter()
-                .filter_map(|&id| cat.enchants?.0.visual(u32::try_from(id).ok()?))
-                .find(|&v| v != 0)
-                .unwrap_or(0)
+        let display = cat.items.template_cached(item).map(|t| t.display_info_id);
+        let glow = WornGlow {
+            glows: cat.glows,
+            enchants: cat.enchants,
+            displays: cat.icons,
         };
+        let visual = display.map_or(0, |d| {
+            glow.visual(d, enchants.iter().filter_map(|&id| u32::try_from(id).ok()))
+        });
         self.try_on_with_visual(pane, item, visual, cat, waits);
     }
 
@@ -246,6 +243,7 @@ pub(crate) struct DressUpLive<'w> {
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
     icons: Option<Res<'w, crate::entities::ItemDisplays>>,
+    glows: Option<Res<'w, crate::entities::ItemGlows>>,
 }
 
 impl DressUpLive<'_> {
@@ -269,6 +267,7 @@ impl DressUpLive<'_> {
             spells: self.spells.as_deref(),
             enchants: self.enchants.as_deref(),
             icons: self.icons.as_deref(),
+            glows: self.glows.as_deref(),
         };
         rooms
             .0
@@ -325,6 +324,11 @@ pub(crate) fn sync_dressup_booth(
     names: Res<crate::names::NameCache>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     guilds: Res<crate::ui_guild::GuildCache>,
+    (glows, enchants, displays): (
+        Option<Res<crate::entities::ItemGlows>>,
+        Option<Res<crate::items::Enchants>>,
+        Option<Res<crate::entities::ItemDisplays>>,
+    ),
 ) {
     let Some(script) = script else {
         return;
@@ -357,7 +361,12 @@ pub(crate) fn sync_dressup_booth(
         let room = rooms.as_ref()?.0.get(&pane.bits()).filter(|r| r.open)?;
         let store = self_q.single().ok()?;
         // The crest comes off the guild cache, read with no ask, not the outfit `player_look` builds.
-        let look = player_look(store, room, &items).map(|l| FrameLook {
+        let glow = WornGlow {
+            glows: glows.as_deref(),
+            enchants: enchants.as_deref(),
+            displays: displays.as_deref(),
+        };
+        let look = player_look(store, room, &items, &glow).map(|l| FrameLook {
             emblem: guilds.cached_emblem(store.0.player_guild_id()),
             ..l
         })?;
@@ -371,11 +380,45 @@ pub(crate) fn sync_dressup_booth(
     }
 }
 
+/// The catalogs the dressing room reads an item's glow through, each optional: with no
+/// `ItemGlows` nothing glows.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct WornGlow<'a> {
+    pub(crate) glows: Option<&'a crate::entities::ItemGlows>,
+    pub(crate) enchants: Option<&'a crate::items::Enchants>,
+    pub(crate) displays: Option<&'a crate::entities::ItemDisplays>,
+}
+
+impl WornGlow<'_> {
+    /// The visual the pane hands its try-on worker for an item of `display` with `enchants`, in
+    /// their order (`0x759050`, `0x597fc0`): 0 when the display's own ItemVisuals row suppresses
+    /// them, as the worker clamps the `-1` (`0x598121`-`0x598127`), so a held item falls back to
+    /// its own glow and a helm or a shoulder shows none; else the first enchant's with a visual;
+    /// else 0. The world's own resolve of the rule ([`crate::entities::enchant_visual`]).
+    fn visual(&self, display: u32, enchants: impl IntoIterator<Item = u32>) -> u32 {
+        let Some(glows) = self.glows else {
+            return 0;
+        };
+        let base = self
+            .displays
+            .and_then(|d| d.catalog.get(display))
+            .map_or(0, |d| d.item_visual);
+        crate::entities::enchant_visual(glows, self.enchants.map(|e| &e.0), base, enchants)
+            .unwrap_or(0)
+            .max(0) as u32
+    }
+}
+
 /// The player's own look with the room's substitutions written in, on the player's native
 /// display: the pane's model maker builds the unit's `UNIT_FIELD_NATIVEDISPLAYID` model
 /// (`[unit+0xd0]+0xf8`, `0x597e1a`-`0x597e20`), never its current one, so a morph or a form
 /// shows the player as they are.
-fn player_look(store: &ObjectStore, room: &DressUpRoom, items: &Items) -> Option<FrameLook> {
+fn player_look(
+    store: &ObjectStore,
+    room: &DressUpRoom,
+    items: &Items,
+    glow: &WornGlow<'_>,
+) -> Option<FrameLook> {
     let s = &store.0;
     let mut equipment = [CharEnumItem::default(); 19];
     for slot in LOOK_SLOTS {
@@ -398,12 +441,15 @@ fn player_look(store: &ObjectStore, room: &DressUpRoom, items: &Items) -> Option
             continue;
         };
         // The visible-item field carries an item entry; the display id is on its template, read
-        // with no ask.
+        // with no ask. Its glow is the visible item's visual (`0x598bc9` → `0x759050`): the
+        // permanent enchant's, then the temporary's, unless the display's own row suppresses
+        // both.
         if let Some(t) = items.template_cached(entry) {
+            let enchants = (0..2u8).filter_map(|j| s.player_visible_item_enchant(slot, j));
             equipment[idx] = CharEnumItem {
                 display_id: t.display_info_id,
                 inventory_type: t.inventory_type as u8,
-                enchant_visual: 0,
+                enchant_visual: glow.visual(t.display_info_id, enchants),
             };
         }
     }
@@ -440,6 +486,11 @@ mod tests {
 
     /// A human male self-player wearing `entries` (slot, item entry).
     fn player(entries: &[(u8, u32)]) -> ObjectStore {
+        player_with(entries, &[])
+    }
+
+    /// [`player`] with `extra` fields written over it.
+    fn player_with(entries: &[(u8, u32)], extra: &[(u16, u32)]) -> ObjectStore {
         use benilla_protocol::field::{
             FIELD_PLAYER_BYTES, FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID,
             FIELD_UNIT_NATIVEDISPLAYID,
@@ -456,6 +507,7 @@ mod tests {
                 *entry,
             ));
         }
+        pairs.extend_from_slice(extra);
         ObjectStore(ObjectFields::from_pairs(&pairs))
     }
 
@@ -474,6 +526,7 @@ mod tests {
             spells: None,
             enchants: None,
             icons: None,
+            glows: None,
         };
         room.apply(PANE, intent, &cat, None);
     }
@@ -501,7 +554,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
 
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[4].display_id, 7000,
             "the tried-on chest shows"
@@ -536,13 +589,19 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
         assert_eq!(
-            player_look(&store, &room, &items).unwrap().equipment[4].display_id,
+            player_look(&store, &room, &items, &WornGlow::default())
+                .unwrap()
+                .equipment[4]
+                .display_id,
             7000
         );
 
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         assert_eq!(
-            player_look(&store, &room, &items).unwrap().equipment[4].display_id,
+            player_look(&store, &room, &items, &WornGlow::default())
+                .unwrap()
+                .equipment[4]
+                .display_id,
             5000,
             "Reset puts the player's own chest back on"
         );
@@ -562,7 +621,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
         edit(&mut room, &items, &cmds, DressUpIntent::Undress);
-        let look = player_look(&store, &room, &items).unwrap();
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(look.equipment[4].display_id, 0, "the tried-on chest is off");
         assert_eq!(look.equipment[0].display_id, 0, "the worn helm is off");
         assert_eq!(
@@ -571,7 +630,7 @@ mod tests {
         );
 
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
-        let look = player_look(&store, &room, &items).unwrap();
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(
             look.equipment[4].display_id, 7000,
             "a try-on lands on the bare body"
@@ -582,12 +641,189 @@ mod tests {
         );
 
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &room, &items).unwrap();
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(
             look.equipment[4].display_id, 5000,
             "Dress puts the player's own chest back"
         );
         assert_eq!(look.equipment[0].display_id, 8000);
+    }
+
+    /// `Undress` at the model (`0x597ba0`): the twelve component slots off (`0x597bc0`) and both
+    /// stored hands cleared (`0x597bfa`, `0x597c35`), the player's own and tried-on alike, so the
+    /// frame's unit holds nothing; a later `Dress` gives back the player's own pair.
+    #[test]
+    fn undress_clears_the_twelve_bodyslots_and_both_hands() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        let body = [
+            (0u8, 1, 8000u32),
+            (2, 3, 8100),
+            (3, 4, 8200),
+            (4, 5, 8300),
+            (5, 6, 8400),
+            (6, 7, 8500),
+            (7, 8, 8600),
+            (8, 9, 8700),
+            (9, 10, 8800),
+            (14, 16, 8900),
+            (18, 19, 9000),
+        ];
+        let mut worn_entries = Vec::new();
+        for (slot, inv, display) in body {
+            let entry = 1000 + u32::from(slot);
+            items.insert_template(entry, Some(worn("Piece", display, inv)));
+            worn_entries.push((slot, entry));
+        }
+        items.insert_template(1500, Some(worn("Sword", 5500, 13)));
+        items.insert_template(1600, Some(worn("Shield", 5600, 14)));
+        items.insert_template(2600, Some(worn("Tried Dagger", 7600, 22)));
+        worn_entries.extend([(15, 1500), (16, 1600)]);
+        let store = player(&worn_entries);
+
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
+        assert!(
+            look.held[0].is_some() && look.held[1].is_some(),
+            "both hands held at first"
+        );
+
+        edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2600, [0; 4]));
+        edit(&mut room, &items, &cmds, DressUpIntent::Undress);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
+        for slot in LOOK_SLOTS {
+            assert_eq!(
+                look.equipment[slot as usize].display_id, 0,
+                "slot {slot} off"
+            );
+        }
+        assert_eq!(
+            look.held, [None; 3],
+            "neither hand holds anything, own or tried on"
+        );
+
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
+        let held: Vec<_> = look
+            .held
+            .iter()
+            .flatten()
+            .map(|(i, _)| i.display_id)
+            .collect();
+        assert_eq!(held, [5500, 5600], "Dress gives the player's own pair back");
+    }
+
+    /// A worn item glows with its visible item's visual (`0x598bc9` → `0x759050`): none passed
+    /// when its display's own ItemVisuals row exists (`0x7590a7`), so a held item glows its own
+    /// and a helm nothing; else the permanent enchant's visual (`+0x04`), else the temporary's
+    /// (`+0x06`), an enchant whose row has none walked past (`0x7590e9`); else none. The display
+    /// test is the row's, not a nonzero id. A try-on reads its link's enchants by the same rule
+    /// (`0x597fc0`).
+    #[test]
+    fn the_dressing_rooms_worn_items_glow_by_their_own_row_then_permanent_then_temporary_enchant() {
+        use benilla_protocol::field::player_visible_item_entry_field;
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        // 5500 names visual row 25; 5600 and 8000 none; 5700 names 99, which is no row.
+        items.insert_template(1500, Some(worn("Glowing Sword", 5500, 13)));
+        items.insert_template(1600, Some(worn("Plain Dagger", 5600, 22)));
+        items.insert_template(1700, Some(worn("Odd Sword", 5700, 13)));
+        items.insert_template(4000, Some(worn("Helm", 8000, 1)));
+        let displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(
+                [(5500, 25), (5600, 0), (5700, 99), (8000, 0)]
+                    .into_iter()
+                    .map(|(id, item_visual)| {
+                        (
+                            id,
+                            benilla_formats::ItemDisplay {
+                                item_visual,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        );
+        let glows = crate::entities::ItemGlows::rows_for_tests(&[25, 61, 62]);
+        // Enchant 1 glows 61, 2 glows 62, 3 has no visual.
+        let enchants = crate::items::Enchants(
+            benilla_formats::EnchantCatalog::from_rows(
+                [(1, 61), (2, 62)].into_iter().collect(),
+                Default::default(),
+                Default::default(),
+            ),
+            Default::default(),
+        );
+        let glow = WornGlow {
+            glows: Some(&glows),
+            enchants: Some(&enchants),
+            displays: Some(&displays),
+        };
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        // (slot, entry, permanent, temporary) → the visual handed on.
+        let worn_with = |slot: u8, entry: u32, perm: u32, temp: u32| {
+            let store = player_with(
+                &[(slot, entry)],
+                &[(
+                    player_visible_item_entry_field(slot) + 1,
+                    perm | (temp << 16),
+                )],
+            );
+            player_look(&store, &room, &items, &glow).unwrap().equipment[slot as usize]
+                .enchant_visual
+        };
+        assert_eq!(
+            worn_with(15, 1500, 1, 2),
+            0,
+            "its own row suppresses both enchants"
+        );
+        assert_eq!(worn_with(16, 1600, 1, 2), 61, "the permanent enchant first");
+        assert_eq!(worn_with(16, 1600, 0, 2), 62, "then the temporary");
+        assert_eq!(
+            worn_with(16, 1600, 3, 2),
+            62,
+            "an enchant with no visual is walked past"
+        );
+        assert_eq!(worn_with(16, 1600, 0, 0), 0, "no enchant: none");
+        assert_eq!(
+            worn_with(15, 1700, 1, 0),
+            61,
+            "an id that names no row suppresses nothing"
+        );
+        assert_eq!(
+            worn_with(0, 4000, 2, 0),
+            62,
+            "a helm takes the enchant's too"
+        );
+        assert_eq!(
+            worn_with(15, 1500, 0, 0),
+            0,
+            "the held glow then falls back to the display's own"
+        );
+
+        // A try-on by link: the same rule over the link's enchants.
+        let cat = DressUpCatalogs {
+            items: &items,
+            commands: &cmds,
+            spells: None,
+            enchants: Some(&enchants),
+            icons: Some(&displays),
+            glows: Some(&glows),
+        };
+        room.apply(PANE, DressUpIntent::TryOn(1700, [3, 1, 0, 0]), &cat, None);
+        room.apply(PANE, DressUpIntent::TryOn(1600, [0, 2, 0, 0]), &cat, None);
+        let tried = |room: &DressUpRoom, slot: usize| room.worn[slot].map(|i| i.enchant_visual);
+        assert_eq!(
+            tried(&room, 15),
+            Some(61),
+            "a display id with no row lets the link's enchant through"
+        );
+        assert_eq!(tried(&room, 16), Some(62));
+        room.apply(PANE, DressUpIntent::TryOn(1500, [1, 0, 0, 0]), &cat, None);
+        assert_eq!(tried(&room, 15), Some(0), "its own row wins");
     }
 
     /// A chat-linked item usually misses the cache on the first click: the ask leaves inside the
@@ -606,6 +842,7 @@ mod tests {
                 spells: None,
                 enchants: None,
                 icons: None,
+                glows: None,
             }
         }
 
@@ -625,7 +862,10 @@ mod tests {
         assert_eq!(asks, 1, "the ask left inside the call");
         assert_eq!(waits.waiting(), &[(2000, RecordWait::DressUp(PANE))]);
         assert_eq!(
-            player_look(&store, &room, &items).unwrap().equipment[4].display_id,
+            player_look(&store, &room, &items, &WornGlow::default())
+                .unwrap()
+                .equipment[4]
+                .display_id,
             5000,
             "until it lands, the player's own gear is what shows"
         );
@@ -643,7 +883,9 @@ mod tests {
             );
         }
         assert_eq!(
-            player_look(&store, &room, &items).unwrap().equipment[4],
+            player_look(&store, &room, &items, &WornGlow::default())
+                .unwrap()
+                .equipment[4],
             CharEnumItem {
                 display_id: 7000,
                 inventory_type: 5,
@@ -684,7 +926,7 @@ mod tests {
             edit(&mut room, &items, &cmds, DressUpIntent::Dress);
             edit(&mut room, &items, &cmds, DressUpIntent::TryOn(item, [0; 4]));
 
-            let look = player_look(&store, &room, &items).expect("a look");
+            let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
             assert_eq!(
                 look.equipment[17].display_id, display,
                 "the {what} is in the ranged slot, which is what puts it in a hand"
@@ -708,7 +950,7 @@ mod tests {
 
         let mut room = DressUpRoom::default();
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[17].display_id, 0,
             "the worn bow stays stowed"
@@ -730,7 +972,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2500, [0; 4]));
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2700, [0; 4]));
 
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(look.equipment[15].display_id, 8700, "the axe is in hand");
         assert_eq!(look.equipment[17].display_id, 0, "…and the bow is gone");
     }
@@ -747,11 +989,13 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(1600, [0; 4]));
 
-        let look = player_look(&player(&[(15, 1500)]), &room, &items).unwrap();
+        let look =
+            player_look(&player(&[(15, 1500)]), &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(look.equipment[15].display_id, 5500, "the one-hander stays");
         assert_eq!(look.equipment[16].display_id, 5600, "…beside the shield");
 
-        let look = player_look(&player(&[(15, 1550)]), &room, &items).unwrap();
+        let look =
+            player_look(&player(&[(15, 1550)]), &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(
             look.equipment[15].display_id, 0,
             "the two-hander is evicted"
@@ -781,7 +1025,7 @@ mod tests {
             edit(&mut room, &items, &cmds, DressUpIntent::Dress);
             edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
 
-            let look = player_look(&store, &room, &items).expect("a look");
+            let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
             assert_eq!(look.equipment[7].display_id, 7000, "the boots went on");
             assert_eq!(
                 (look.equipment[15].display_id, look.equipment[16].display_id),
@@ -810,7 +1054,7 @@ mod tests {
 
         let mut room = DressUpRoom::default();
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[0].display_id, 0,
             "the player's own helm is hidden"
@@ -823,7 +1067,7 @@ mod tests {
 
         // The reference's `TryOn` path never tests the flag.
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[0].display_id, 7000,
             "the tried-on helm previews regardless of the preference"
@@ -831,7 +1075,7 @@ mod tests {
 
         // Reset drops the substitution: bare-headed again.
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[0].display_id, 0,
             "Reset re-clones the hidden helm away"
@@ -854,7 +1098,7 @@ mod tests {
             (FIELD_UNIT_DISPLAYID, 2000), // a morph
             (FIELD_UNIT_NATIVEDISPLAYID, 49),
         ]);
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(look.display_id, 49, "the native body, not the morph");
     }
 
@@ -873,7 +1117,7 @@ mod tests {
         let mut room = DressUpRoom::default();
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         let store = player(&[(15, 1500), (16, 1600), (17, 1700)]);
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         let held = look
             .held
             .map(|h| h.map(|(item, attach)| (item.display_id, attach)));
@@ -884,7 +1128,7 @@ mod tests {
         );
         // Tried on, the bow takes the left hand and clears the melee pair.
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(1700, [0; 4]));
-        let look = player_look(&store, &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         let held = look
             .held
             .map(|h| h.map(|(item, attach)| (item.display_id, attach)));

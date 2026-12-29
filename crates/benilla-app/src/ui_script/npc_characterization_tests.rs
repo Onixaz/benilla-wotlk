@@ -2147,7 +2147,7 @@ fn the_petition_vendor_opens_from_its_list_and_closes_inside_its_call() {
     );
 }
 
-/// `DressUpModel` edits its pane's model inside each verb's call: a cached record lands before the call returns, an uncached one sends `CMSG_ITEM_QUERY` inside the call and leaves the pane's callback (`0x5980fa`), which the answer's handler runs (`0x5980b0`); hiding the window keeps the model and empties only the booth.
+/// `DressUpModel` edits its pane's model inside each verb's call: a cached record lands before the call returns, an uncached one sends `CMSG_ITEM_QUERY` inside the call and leaves the pane's callback (`0x5980fa`), which the answer's handler runs (`0x5980b0`); hiding the window keeps the model and empties only the booth, and showing it again rebuilds the model from the unit.
 #[test]
 fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() {
     use benilla_protocol::field::{FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID};
@@ -2249,6 +2249,16 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
             .unit
             .is_none(),
         "and the booth draws none"
+    );
+
+    // Shown again, the pane copies its unit anew inside the show (`0x597870` → `0x5975e0` →
+    // `0x5989e0`): the try-ons made before are gone, as after `Dress`.
+    call(&mut rig, "ShowUIPanel(DressUpFrame)");
+    rig.run(1);
+    assert_eq!(
+        (slot(&rig, 0), slot(&rig, 4)),
+        (None, None),
+        "the show rebuilt the pane from the player"
     );
 }
 

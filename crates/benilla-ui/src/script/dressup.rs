@@ -48,6 +48,30 @@ pub(super) fn redress_if_dressup(lua: &Lua, this: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The show override's copy on a `DressUpModel` (`0x597870`): a frame not yet visible whose stored
+/// unit is held copies it again (`0x59787c`-`0x5978ab`, the guid looked up by `0x4d4db0`), and the
+/// copy's `SetModel` (`0x5989e0`) builds a new outfit from the unit, so every try-on and undress
+/// goes, as with `Dress`. It runs inside the show call, before the base show (`0x5978b3`) and so
+/// before `OnShow`: `DressUpItemLink`'s `ShowUIPanel`, `SetUnit` and `TryOn` keep their order. A
+/// pane with no unit (none set, or a creature `SetCreature` gave it) has nothing to copy.
+pub(super) fn redress_on_show(lua: &Lua, h: FrameHandle) {
+    let held = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let token = model.arena.frame(h).and_then(|f| match &f.kind_state {
+            crate::widget::KindState::Model(m) if f.kind == FrameKind::DressUpModel => {
+                m.unit.clone()
+            }
+            _ => None,
+        });
+        token.is_some_and(|t| model.token_guid(&t).is_some())
+    };
+    if held {
+        dress(h, DressUpIntent::Dress);
+    }
+}
+
 /// `TryOn`'s string forms: `None` is the refusal.
 fn try_on_text(lua: &Lua, text: &str) -> Option<DressUpIntent> {
     if text.contains("item:") {
@@ -244,6 +268,72 @@ mod tests {
             // Its yaw is its own facing, read by name like every other pane's.
             s.run("DM:SetRotation(0.61)").unwrap();
             assert!((s.model_pane_facing("DM") - 0.61).abs() < 1e-6);
+        });
+    }
+
+    /// The show override (`0x597870`): a `DressUpModel` not yet visible whose unit is held builds a
+    /// new outfit from it (`0x5978ab` → `0x5975e0` → `0x5989e0`), as `Dress` does, inside the show
+    /// call and before `OnShow`; a show that reaches a visible pane, or a pane with no unit, edits
+    /// nothing.
+    #[test]
+    fn each_show_of_a_dress_up_pane_dresses_it_again_from_its_unit_before_its_on_show() {
+        let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            ..Default::default()
+        });
+        let mut loan_v = crate::script::live::TestView::default();
+        crate::script::live::lending(&mut loan_v, || {
+            let edits = || {
+                crate::script::live::test_view(|v| std::mem::take(&mut v.dressup))
+                    .into_iter()
+                    .map(|(_, i)| i)
+                    .collect::<Vec<_>>()
+            };
+            s.run("DM:Hide() DM:Show()").unwrap();
+            assert!(edits().is_empty(), "no unit set: nothing to copy");
+
+            s.run(r#"DM:SetUnit("player") DM:TryOn(117)"#).unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::Dress, DressUpIntent::TryOn(117, [0; 4])]
+            );
+
+            // A try-on on the hidden pane edits its model; the next show drops it.
+            s.run("DM:Hide() DM:TryOn(118) DM:Show()").unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::TryOn(118, [0; 4]), DressUpIntent::Dress]
+            );
+
+            // The parent's show reaches the pane (the interface toggled off and on).
+            s.run("UIParent:Hide() UIParent:Show()").unwrap();
+            assert_eq!(edits(), vec![DressUpIntent::Dress]);
+
+            // Already visible: no show edge, no rebuild.
+            s.run("DM:Show() UIParent:Show()").unwrap();
+            assert!(edits().is_empty());
+
+            // The rebuild comes before `OnShow`, so a try-on made there stays.
+            s.run(
+                r#"DM:SetScript("OnShow", function(self) self:TryOn(119) end)
+                   DM:Hide() DM:Show()"#,
+            )
+            .unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::Dress, DressUpIntent::TryOn(119, [0; 4])]
+            );
+
+            // A token that names no held unit copies nothing (`0x5978a6`).
+            s.run(r#"DM:SetUnit("party1")"#).unwrap();
+            let _ = edits();
+            s.run("DM:Hide() DM:Show()").unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::TryOn(119, [0; 4])],
+                "only OnShow's"
+            );
         });
     }
 

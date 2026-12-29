@@ -64,8 +64,9 @@ mod art_kit;
 pub(crate) use art_kit::AppliedArtKit;
 /// Item and enchant glows, hung on the item's own attachment points.
 mod item_glow;
+use item_glow::attach_item_glows;
 pub(crate) use item_glow::ItemGlowAttached;
-use item_glow::{attach_item_glows, ItemGlows};
+pub(crate) use item_glow::{enchant_visual, ItemGlows};
 
 mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.

@@ -875,7 +875,8 @@ fn take_unit_alpha(lua: &Lua, h: FrameHandle) {
 /// copies its stored unit again (`0x5978ab`), so each show takes the display's alpha anew, over a
 /// `SetAlpha` made in between. It runs before the base's gate, so a hidden frame that its parent's
 /// show reaches takes it too. `shown` names a frame an engine-side cascade already made visible,
-/// whose override ran before that.
+/// whose override ran before that. On a `DressUpModel` the copy is its new model, its outfit
+/// dressed again from the unit ([`super::dressup::redress_on_show`]).
 pub(super) fn copy_on_show(lua: &Lua, h: FrameHandle, shown: bool) {
     let reached = lua
         .app_data_ref::<crate::script::ModelCell>()
@@ -893,6 +894,7 @@ pub(super) fn copy_on_show(lua: &Lua, h: FrameHandle, shown: bool) {
         });
     if reached {
         take_unit_alpha(lua, h);
+        super::dressup::redress_on_show(lua, h);
     }
 }
 

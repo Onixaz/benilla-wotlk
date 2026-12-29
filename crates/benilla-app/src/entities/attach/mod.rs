@@ -2256,4 +2256,93 @@ pub(super) mod tests {
             "no helm"
         );
     }
+
+    /// A creature pane's cloud takes its display's particle colours: `0x4f20c0` hands
+    /// `ParticleColorID` (display `+0x34`) to the colour replace (`0x4ea9e0`, `0x4f21c8`) for the
+    /// pane's model as for a world unit's, so an emitter of colour index 11 + i draws set i, and
+    /// one below 11 keeps its own keys.
+    #[test]
+    fn a_creature_panes_cloud_takes_its_displays_particle_colours() {
+        use super::super::frame_scene::{
+            spawn_creature_unit, CreatureDress, FrameClock, FrameCreature,
+        };
+        use benilla_formats::{LifeTrack, ParticleColors};
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let (mut tinted, _) = super::super::spell_fx::plain_effects();
+        tinted.def.color_index = 12;
+        tinted.def.over_life.color = LifeTrack {
+            times: vec![0.0, 0.5, 1.0],
+            values: vec![[255.0; 3]; 3],
+        };
+        let mut own = tinted.clone();
+        own.def.color_index = 0;
+        let mut sets = [[[0.0; 3]; 3]; 3];
+        sets[1] = [[10.0, 20.0, 30.0], [40.0, 50.0, 60.0], [70.0, 80.0, 90.0]];
+        let colors = ParticleColors(sets);
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![super::super::EntityPart {
+                        geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                            sort: Some(Default::default()),
+                            ..Default::default()
+                        }),
+                        skinned_mesh: None,
+                        ..super::super::display_mirror_tests::part(None)
+                    }]),
+                    particle_colors: Some(colors),
+                    // The display's emitters as the world's display build makes them.
+                    emitters: super::super::display::display_emitters(Some(colors), &[tinted, own]),
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(
+            Update,
+            (
+                super::super::equipment::dress_frame_looks,
+                attach_entity_visuals,
+            )
+                .chain(),
+        );
+        let stage = app.world_mut().spawn_empty().id();
+        let unit = {
+            let mut queue = CommandQueue::default();
+            let world = app.world_mut();
+            let e = spawn_creature_unit(
+                &mut Commands::new(&mut queue, world),
+                FrameCreature {
+                    display_id: DISPLAY,
+                    layer: RenderLayers::layer(9),
+                    clock: FrameClock::Live,
+                    dress: CreatureDress::Skins,
+                },
+                stage,
+            );
+            queue.apply(world);
+            e
+        };
+        app.update();
+        app.update();
+
+        let world = app.world_mut();
+        let group = Some(unit.to_bits());
+        let mut keys: Vec<(u16, Vec<[f32; 3]>)> = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(world)
+            .filter(|c| c.sort_group() == group)
+            .map(|c| (c.def().color_index, c.def().over_life.color.values.clone()))
+            .collect();
+        keys.sort_by_key(|k| k.0);
+        assert_eq!(
+            keys,
+            [(0, vec![[255.0; 3]; 3]), (12, sets[1].to_vec())],
+            "index 12 draws the display's set 1; index 0 keeps its own keys"
+        );
+    }
 }

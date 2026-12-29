@@ -42,6 +42,24 @@ impl ItemGlows {
     }
 }
 
+#[cfg(test)]
+impl ItemGlows {
+    /// A catalog naming the ItemVisuals rows `ids`, each with one effect model, for tests outside
+    /// this module.
+    pub(crate) fn rows_for_tests(ids: &[u32]) -> Self {
+        ItemGlows::new(ItemVisualCatalog::from_visuals(
+            ids.iter()
+                .map(|&id| {
+                    (
+                        id,
+                        std::array::from_fn(|i| (i == 0).then(|| format!("Row{id}.mdx"))),
+                    )
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// The ItemVisuals id an item glows with, the reference's per-weapon-slot fork: the base display's
 /// id when it names a row, which suppresses the enchant's, else the first enchant slot with a
 /// nonzero visual, else 0.
@@ -51,16 +69,33 @@ pub(in crate::entities) fn effective_visual(
     base: i32,
     item_enchants: impl IntoIterator<Item = u32>,
 ) -> i32 {
+    enchant_visual(glows, enchants, base, item_enchants).unwrap_or(base)
+}
+
+/// The enchant visual an item's display lets through: `None` when the display's own id names an
+/// ItemVisuals row (the bounds and row test at `0x7590a7`, `0x598024`-`0x59802c`), which
+/// suppresses every enchant's, else the first enchant whose row carries a nonzero visual (`+0x3c`,
+/// `0x7590e6`), in the order given, else 0. The dressing room's two reads are this one: the worn
+/// item's (`0x759050`: the permanent enchant, then the temporary) and a try-on's link enchants
+/// (`0x597fc0`); both pass 0 for the own row, so the held attach falls back to the display's own.
+pub(crate) fn enchant_visual(
+    glows: &ItemGlows,
+    enchants: Option<&EnchantCatalog>,
+    base: i32,
+    item_enchants: impl IntoIterator<Item = u32>,
+) -> Option<i32> {
     if glows.visuals.effects(base).is_some() {
-        return base;
+        return None;
     }
-    let Some(enchants) = enchants else { return 0 };
-    for enchant in item_enchants {
-        if let Some(visual) = enchants.visual(enchant) {
-            return visual;
-        }
-    }
-    0
+    let Some(enchants) = enchants else {
+        return Some(0);
+    };
+    Some(
+        item_enchants
+            .into_iter()
+            .find_map(|enchant| enchants.visual(enchant))
+            .unwrap_or(0),
+    )
 }
 
 /// Create a visual's glow-model cache entries, so `super::update_display_models` builds them the

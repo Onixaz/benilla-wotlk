@@ -246,6 +246,11 @@ pub(crate) struct FrameSources<'w, 's> {
 pub(crate) struct FrameKitModels(pub(crate) Vec<(String, Option<u16>)>);
 
 impl FrameSources<'_, '_> {
+    /// Whether `entity` is a world unit a frame can copy.
+    pub(crate) fn is_unit(&self, entity: Entity) -> bool {
+        self.units.contains(entity)
+    }
+
     /// A copy of `source` for the scene on `layer`, under `parent`, as `PlayerModel:SetUnit` makes
     /// one (`0x5975e0`, `0x81f970` at `0x5975b0`) and the round portrait too (`0x6196d8`): the
     /// unit's model, its worn look, what it holds and the effect models hung on it
@@ -257,11 +262,6 @@ impl FrameSources<'_, '_> {
     /// unit's placement: the true scale is the unit's world matrix (`0x71c0e0`), not its model's,
     /// so the copy stands at scale 1 and the frame poses it. `None` for an entity that is no
     /// world unit.
-    /// Whether `entity` is a world unit a frame can copy.
-    pub(crate) fn is_unit(&self, entity: Entity) -> bool {
-        self.units.contains(entity)
-    }
-
     pub(crate) fn spawn_copy(
         &self,
         commands: &mut Commands,
