@@ -42,6 +42,16 @@ pub enum GuildCheckLive {
     RosterName(Option<String>),
 }
 
+/// [`LiveState::inventory_item_cooldown`]'s answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InventoryItemCooldown {
+    /// No item, no use spell, or a charged item with none left: `0, 0, 0` (`0x5e7f63`).
+    Off,
+    /// The history read: `(start ms, duration ms, enabled)` of what runs, `None` with nothing
+    /// running, which reads `0, 0, 1`.
+    History(Option<(i64, u32, bool)>),
+}
+
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
 pub trait LiveState {
     /// A held unit's flags word (`UNIT_FIELD_FLAGS`); `None` for a guid that is no held unit.
@@ -1615,6 +1625,21 @@ pub trait LiveState {
         _anchor: std::time::Instant,
         _ui_now: f64,
     ) -> Option<Option<(i64, u32, bool)>> {
+        None
+    }
+
+    /// `GetInventoryItemCooldown`'s read past its unit check (`0x5e7eb4`-`0x5e7f08`) on unit `guid`'s
+    /// player slot `slot0` (0-based, `0..=0x75`): the item object in the slot (`0x754390`, whose bank
+    /// bands resolve on our own player only while a banker is set), its use spell (`0x707c60`) and
+    /// its charges (`0x706f40`, `0x707dc0`), then the history read keyed with the item's entry
+    /// (`0x8090c0`). `None` without a view.
+    fn inventory_item_cooldown(
+        &self,
+        _guid: u64,
+        _slot0: u8,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<InventoryItemCooldown> {
         None
     }
 

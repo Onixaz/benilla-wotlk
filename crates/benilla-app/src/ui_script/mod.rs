@@ -822,6 +822,8 @@ mod chat_options_tests;
 #[cfg(test)]
 mod bag_tests;
 #[cfg(test)]
+mod inventory_cooldown_tests;
+#[cfg(test)]
 mod resolve_bench;
 
 #[cfg(test)]
