@@ -359,9 +359,16 @@ pub(crate) fn build_view(
             usable::equipped_item_fits(d, s, vctx.objects, vctx.items, vctx.commands)
         });
     // Reagents (`SPELL_REAGENTS`), red when short; one whose template has not streamed is absent,
-    // and its template is asked for.
+    // and its template is asked for. The line is dropped for a pet view and when the
+    // no-reagent-cost waiver holds (`0x624e36` -> `0x800d60`).
     let mut reagents_met = true;
-    let reagents = {
+    let waived = matches!(caster, ViewCaster::Pet(_))
+        || vctx
+            .store
+            .is_some_and(|s| usable::has_no_reagent_cost(d, s, vctx.spell_mods));
+    let reagents = if waived {
+        None
+    } else {
         let mut parts: Vec<String> = Vec::new();
         for (entry, count) in d.reagents.iter().copied().filter(|&(e, _)| e != 0) {
             let Some(name) = vctx

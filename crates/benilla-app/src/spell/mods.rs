@@ -140,6 +140,11 @@ impl SpellModifiers {
         self.class_family = family;
     }
 
+    /// The player's class family the family masks match (`0x8007a0`).
+    pub(crate) fn class_family(&self) -> u32 {
+        self.class_family
+    }
+
     /// Set the active player and the weapon term's hand speeds.
     pub(crate) fn set_weapon_speed(&mut self, active_player: u64, speed: [u32; 2]) {
         self.cost.active_player = active_player;

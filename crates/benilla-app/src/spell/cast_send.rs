@@ -1284,6 +1284,7 @@ fn send_spell_cast(
             ctx.rel.self_store,
             objects,
             tools,
+            spell_mods,
             &mut *press,
         )
     {

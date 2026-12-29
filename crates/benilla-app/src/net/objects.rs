@@ -4687,14 +4687,16 @@ fn track_in_form(world: &mut World, form: u8) {
 }
 
 /// The usable updates (`0x53cf10`) a field change on our own player runs, one per site: health
-/// (`0x73f44e`); the flags' combat, control and disarm bits (`0x728f9e`, `0x728fab`, `0x73c4ea`);
-/// the off-hand and ranged disarm bits of flags 2 (`0x73c756`, `0x73c7e3`); stealth among the
-/// vis flags (`0x73c8a4`); the player flags' `0x1800000` (`0x6e1217`); the override spells
-/// (`0x6d1c53`) and the no-reagent-cost words (`0x6cde10`).
+/// (`0x73f44e`); the flags' combat, control and disarm bits (`0x728f9e`, `0x728fab`, `0x73c4ea`)
+/// and the preparation bit (`0x800d73`) the no-reagent-cost waiver reads; the off-hand and ranged
+/// disarm bits of flags 2 (`0x73c756`, `0x73c7e3`); stealth among the vis flags (`0x73c8a4`); the
+/// player flags' `0x1800000` (`0x6e1217`); the override spells (`0x6d1c53`) and the no-reagent-cost
+/// words (`0x6cde10`).
 fn usable_updates(e: &FieldChanged, own: bool) -> u8 {
     use benilla_protocol::field::{
-        FIELD_PLAYER_FIELD_BYTES2, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_1, FIELD_UNIT_FLAGS,
-        FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH, UNIT_END,
+        FIELD_PLAYER_FIELD_BYTES2, FIELD_PLAYER_FLAGS, FIELD_PLAYER_NO_REAGENT_COST_1,
+        FIELD_PLAYER_NO_REAGENT_COST_3, FIELD_UNIT_BYTES_1, FIELD_UNIT_FLAGS, FIELD_UNIT_FLAGS_2,
+        FIELD_UNIT_HEALTH,
     };
     if !own {
         return 0;
@@ -4704,7 +4706,7 @@ fn usable_updates(e: &FieldChanged, own: bool) -> u8 {
     if e.unit_field(FIELD_UNIT_HEALTH) {
         1
     } else if e.unit_field(FIELD_UNIT_FLAGS) {
-        bit(0x01C2_0000) + bit(0x0008_0000) + bit(0x0020_0000)
+        bit(0x01C2_0000) + bit(0x0008_0000) + bit(0x0020_0000) + bit(0x20)
     } else if e.unit_field(FIELD_UNIT_FLAGS_2) {
         bit(0x80) + bit(0x400)
     } else if e.unit_field(FIELD_UNIT_BYTES_1) {
@@ -4713,7 +4715,9 @@ fn usable_updates(e: &FieldChanged, own: bool) -> u8 {
         bit(0x0180_0000)
     } else if e.unit_field(FIELD_PLAYER_FIELD_BYTES2) {
         bit(0xffff)
-    } else if (UNIT_END + 0x489..UNIT_END + 0x48c).contains(&e.index) && e.is_unit() {
+    } else if (FIELD_PLAYER_NO_REAGENT_COST_1..=FIELD_PLAYER_NO_REAGENT_COST_3).contains(&e.index)
+        && e.is_unit()
+    {
         1
     } else {
         0
@@ -4988,6 +4992,44 @@ fn speed_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change of the `PLAYER_NO_REAGENT_COST` words (`0x6cde10`) and of the preparation bit the
+    /// waiver reads (`0x800d73`) repaints the action bar; other flag bits do not.
+    #[test]
+    fn the_usable_updates_cover_the_no_reagent_words_and_preparation_flag() {
+        use benilla_protocol::field::{FIELD_PLAYER_NO_REAGENT_COST_1, FIELD_UNIT_FLAGS};
+        use benilla_protocol::messages::ObjectType;
+        let changed = |index: u16, old: u32, new: u32| FieldChanged {
+            entity: Entity::PLACEHOLDER,
+            guid: 7,
+            kind: ObjectType::Player,
+            index,
+            old,
+            new,
+        };
+        for word in 0..3 {
+            assert_eq!(
+                usable_updates(&changed(FIELD_PLAYER_NO_REAGENT_COST_1 + word, 0, 1), true),
+                1,
+                "no-reagent word {word}"
+            );
+        }
+        assert_eq!(
+            usable_updates(&changed(FIELD_UNIT_FLAGS, 0, 0x20), true),
+            1,
+            "the preparation bit"
+        );
+        assert_eq!(
+            usable_updates(&changed(FIELD_UNIT_FLAGS, 0, 0x40), true),
+            0,
+            "an unrelated flag bit repaints nothing"
+        );
+        assert_eq!(
+            usable_updates(&changed(FIELD_PLAYER_NO_REAGENT_COST_1, 0, 1), false),
+            0,
+            "another player's words repaint nothing"
+        );
+    }
 
     /// Our own unit is the one we drive before its body is embodied, as 12340's create init makes
     /// it the mover at once (`0x717c50`); once a body is embodied, only that one is.

@@ -27,6 +27,33 @@ use crate::ui_action::Spells;
 /// Leg 8's caster unit flag.
 use crate::player::UNIT_FLAG_IN_COMBAT;
 
+/// `UNIT_FIELD_FLAGS` bit 5: the player is in preparation (`0x800d73`).
+const UNIT_FLAG_PREPARATION: u32 = 0x20;
+/// `AttributesEx5` bit 1: the spell waives its reagents during preparation (`0x800d7e`).
+const ATTR_EX5_PREPARATION_REAGENTS: u32 = 0x2;
+
+/// `0x800d60`: whether `player` casts `d` without its reagents. Preparation holds when the
+/// player's `UNIT_FIELD_FLAGS` bit `0x20` (`0x800d73`) meets the spell's `AttributesEx5` bit
+/// `0x2` (`0x800d7e`); else the class mask holds when the spell's nonzero `SpellFamilyName` is the
+/// player's class family (`0x800d89`-`0x800d99`) and any of its three `SpellFamilyFlags` words
+/// shares a bit with the matching `PLAYER_NO_REAGENT_COST` word (`0x800d9b`-`0x800dc2`).
+pub(crate) fn has_no_reagent_cost(
+    d: &SpellDisplay,
+    player: &ObjectStore,
+    spell_mods: &SpellModifiers,
+) -> bool {
+    if player.0.unit_flags() & UNIT_FLAG_PREPARATION != 0
+        && d.attributes_ex5 & ATTR_EX5_PREPARATION_REAGENTS != 0
+    {
+        return true;
+    }
+    if d.spell_family == 0 || d.spell_family != spell_mods.class_family() {
+        return false;
+    }
+    let words = player.0.player_no_reagent_cost();
+    (0..3).any(|i| ((d.spell_family_flags >> (32 * i)) as u32) & words[i] != 0)
+}
+
 /// `Attributes` bit 19: the cost of a non-player caster scales by level (`0x8014da`).
 const ATTR_LEVEL_SCALED_COST: u32 = 0x0008_0000;
 /// `AttributesEx4` bit 10: the cost adds the weapon term (`0x801371`).
@@ -766,16 +793,25 @@ pub(crate) fn spell_usable(
     if ctx.store.0.is_dead_or_ghost() && d.attributes & ATTR_CASTABLE_WHILE_DEAD == 0 {
         return (false, false);
     }
-    // Leg 3: every reagent count carried, every totem tool present.
-    let carried = |entry: u32| ctx.carried.get(&entry).copied().unwrap_or(0);
-    for &(entry, count) in &d.reagents {
-        if entry != 0 && carried(entry) < count {
-            return (false, false);
+    // Leg 3 (`0x80b7c3` -> the token check `0x8091d0`): only the active player needs tokens; its
+    // totems stay required, then the reagents are waived when `0x800d60` holds.
+    if ctx
+        .active_player
+        .store
+        .is_some_and(|p| std::ptr::eq(p, ctx.store))
+    {
+        let carried = |entry: u32| ctx.carried.get(&entry).copied().unwrap_or(0);
+        for &totem in &d.totems {
+            if totem != 0 && carried(totem) == 0 {
+                return (false, false);
+            }
         }
-    }
-    for &totem in &d.totems {
-        if totem != 0 && carried(totem) == 0 {
-            return (false, false);
+        if !has_no_reagent_cost(d, ctx.store, ctx.spell_mods) {
+            for &(entry, count) in &d.reagents {
+                if entry != 0 && carried(entry) < count {
+                    return (false, false);
+                }
+            }
         }
     }
     // Leg 4: some worn item matches the class and subclass mask.
@@ -2309,6 +2345,108 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(walk(&tradeskill, &dead), (true, false));
+    }
+
+    /// `0x800d60`: preparation (the unit flag bit with `AttributesEx5` bit 2) or the class mask
+    /// (the player's class family and any of the three `SpellFamilyFlags` words); the usable leg
+    /// 3 waives reagents with it but still requires totems.
+    #[test]
+    fn the_no_reagent_cost_waiver_answers_both_cases() {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_NO_REAGENT_COST_1, FIELD_PLAYER_NO_REAGENT_COST_2,
+            FIELD_PLAYER_NO_REAGENT_COST_3,
+        };
+        let with_flags = |flags: u32| player(&[(benilla_protocol::field::FIELD_UNIT_FLAGS, flags)]);
+        let mut mods = SpellModifiers::default();
+        mods.set_class_family(3);
+
+        // Preparation: both the unit flag and the spell attribute.
+        let prepared = with_flags((1 << 3) | 0x20);
+        let prep_spell = SpellDisplay {
+            attributes_ex5: 0x2,
+            ..Default::default()
+        };
+        assert!(has_no_reagent_cost(&prep_spell, &prepared, &mods));
+        assert!(!has_no_reagent_cost(&prep_spell, &player(&[]), &mods));
+        let no_attr = SpellDisplay::default();
+        assert!(!has_no_reagent_cost(&no_attr, &prepared, &mods));
+
+        // Class mask: each of the three words, against its matching player word.
+        for (word_field, flags_word) in [
+            (FIELD_PLAYER_NO_REAGENT_COST_1, 0u32),
+            (FIELD_PLAYER_NO_REAGENT_COST_2, 1),
+            (FIELD_PLAYER_NO_REAGENT_COST_3, 2),
+        ] {
+            let bit = 5 + 3 * flags_word;
+            let holder = player(&[(word_field, 1 << bit)]);
+            let make = |family: u32, mask: u128| SpellDisplay {
+                spell_family: family,
+                spell_family_flags: mask,
+                ..Default::default()
+            };
+            let mask = 1u128 << (32 * flags_word + bit);
+            let d = make(3, mask);
+            assert!(has_no_reagent_cost(&d, &holder, &mods), "word {flags_word}");
+            // The same bit in another word matches nothing.
+            let other = make(3, 1u128 << (32 * ((flags_word + 1) % 3) + bit));
+            assert!(!has_no_reagent_cost(&other, &holder, &mods));
+            // Another family, no family, and another class's family all fail.
+            assert!(!has_no_reagent_cost(&make(4, mask), &holder, &mods));
+            assert!(!has_no_reagent_cost(&make(0, mask), &holder, &mods));
+            let mut other_class = SpellModifiers::default();
+            other_class.set_class_family(9);
+            assert!(!has_no_reagent_cost(&d, &holder, &other_class));
+        }
+
+        // The usable walk asks the same test for leg 3 and keeps totems required.
+        let reagent = |totems: [u32; 2]| SpellDisplay {
+            spell_family: 3,
+            spell_family_flags: 1 << 5,
+            totems,
+            reagents: [
+                (17056, 1),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+            ],
+            ..Default::default()
+        };
+        let holder = player(&[(FIELD_PLAYER_NO_REAGENT_COST_1, 1 << 5)]);
+        let usable = |d: &SpellDisplay, store: &ObjectStore, mods: &SpellModifiers| {
+            let cooldowns = Cooldowns::default();
+            let reputations = Reputations(Vec::new(), Vec::new());
+            let spells = Spells::empty_for_tests();
+            let items = Items::default();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let commands = NetCommands(tx);
+            let mut objs = crate::ui_items::TestObjects::new();
+            let objects = objs.get();
+            let carried = crate::ui_items::carried_counts(&store.0, &objects);
+            spell_usable(
+                1,
+                d,
+                &spells,
+                &ctx(store, &cooldowns, &reputations, &carried, mods),
+                &objects,
+                &items,
+                &commands,
+            )
+        };
+        assert_eq!(usable(&reagent([0, 0]), &holder, &mods), (true, false));
+        assert_eq!(
+            usable(&reagent([2901, 0]), &holder, &mods),
+            (false, false),
+            "a missing totem still refuses while the reagents are waived"
+        );
+        assert_eq!(
+            usable(&reagent([0, 0]), &player(&[]), &mods),
+            (false, false),
+            "without the word the reagent still refuses"
+        );
     }
 
     /// The walk with a spell table and the caster's auras, for the waiver legs.
