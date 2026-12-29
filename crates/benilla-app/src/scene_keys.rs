@@ -124,6 +124,12 @@ type CullGo = (ScannedGo, PlacedGo, (Has<ObjectHidden>, Has<MovedObject>));
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 /// The keyed objects whose keys still find an object; a transport's go to the map's callback.
 type HeardGo = (KeyedGo, Or<(Without<DespawnFade>, With<Transport>)>);
+/// The units whose keys still find an object, of the world's scene alone: a model frame's units
+/// are on its own scene's list, never the world's.
+type HeardUnit = (
+    Without<DespawnFade>,
+    Without<benilla_world::scene_list::FrameSceneMember>,
+);
 /// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
 /// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (
@@ -646,14 +652,7 @@ pub(crate) fn fire_scene_anim_keys(
     doodads: Query<ScannedDoodad>,
     // A key's callback drops the key of an object that is gone, its model still fading (`0x734a58`, `0x70cad7`).
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
-    // A model frame's units are on its own scene's list, never the world's.
-    units: Query<
-        (ScannedUnit, Option<&MountBody>),
-        (
-            Without<DespawnFade>,
-            Without<benilla_world::scene_list::FrameSceneMember>,
-        ),
-    >,
+    units: Query<(ScannedUnit, Option<&MountBody>), HeardUnit>,
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
