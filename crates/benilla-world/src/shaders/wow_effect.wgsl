@@ -41,6 +41,9 @@ struct WowLight {
 struct EffectParams {
     fog: vec4<f32>,
     clip: vec4<f32>,
+    // The raindrops' tail turn (a quaternion), and their half width and tail length.
+    tilt: vec4<f32>,
+    streak: vec4<f32>,
 };
 @group(1) @binding(3) var<uniform> wow_params: EffectParams;
 
@@ -349,6 +352,53 @@ fn vertex(
     return out;
 }
 #else
+#ifdef EFFECT_STREAKS
+// Rain's falling drops: a triangle per drop, its base across the fall and square to the eye, its
+// apex up the tail, which alone takes the wind's tilt.
+struct Streak {
+    @location(0) pos: vec3<f32>, // world space
+    @location(1) vel: vec3<f32>,
+};
+
+fn normal_or(v: vec3<f32>, other: vec3<f32>) -> vec3<f32> {
+    let l = length(v);
+    if (l > 0.0) { return v / l; }
+    return other;
+}
+
+fn turned(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+@vertex
+fn vertex(@builtin(vertex_index) corner: u32, drop: Streak) -> VertexOutput {
+    let up = normal_or(-drop.vel, vec3<f32>(0.0, 1.0, 0.0));
+    let to_eye = normal_or(view.world_position - drop.pos, vec3<f32>(1.0, 0.0, 0.0));
+    let right = normal_or(cross(to_eye, up), vec3<f32>(1.0, 0.0, 0.0)) * wow_params.streak.x;
+    var at = drop.pos - view.world_position;
+    var uv = vec2<f32>(0.0, 1.0);
+    if (corner == 0u) {
+        at -= right;
+    } else if (corner == 1u) {
+        at += right;
+        uv = vec2<f32>(1.0, 1.0);
+    } else {
+        at += turned(wow_params.tilt, up * wow_params.streak.y);
+        uv = vec2<f32>(0.5, 0.0);
+    }
+    let view_pos = mat3x3<f32>(
+        view.view_from_world[0].xyz,
+        view.view_from_world[1].xyz,
+        view.view_from_world[2].xyz,
+    ) * at;
+    var out: VertexOutput;
+    out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
+    out.view_z = -view_pos.z;
+    out.uv = uv;
+    out.color = vec4<f32>(1.0);
+    return out;
+}
+#else
 @vertex
 fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -377,6 +427,7 @@ fn vertex(v: Vertex) -> VertexOutput {
 #endif
     return out;
 }
+#endif
 #endif
 
 #ifdef BLEND_SHADOW

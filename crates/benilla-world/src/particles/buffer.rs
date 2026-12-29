@@ -102,7 +102,7 @@ impl EffectBlend {
 pub enum EffectTopology {
     /// Whole quads: 4 perimeter-order corners each, indexed `[b, b+1, b+2, b, b+2, b+3]`.
     Quads,
-    /// A plain triangle list: identity indices (the decal projector's fans, rain's streaks).
+    /// A plain triangle list: identity indices (the decal projector's fans, rain's splashes).
     Tris,
     /// Particles expanded on the GPU: the range counts [`GpuParticle`] instances in
     /// [`EffectQuads::particles`], drawn instanced over [`EffectDraw::particle_verts`].
@@ -110,6 +110,26 @@ pub enum EffectTopology {
     /// A triangle list that lays a ground map ([`EffectDraw::map`]) over the terrain: `uv` is the
     /// map's, `color.x` the height the map's own heights are measured from.
     GroundMap,
+    /// Rain's falling drops, each expanded on the GPU to its triangle: the range counts [`Streak`]
+    /// instances in [`EffectQuads::streaks`].
+    Streaks,
+}
+
+/// One falling raindrop as the GPU expansion reads it, in world space.
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct Streak {
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+}
+
+/// What every [`Streak`] of a frame shares.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct StreakShape {
+    /// Turns the tail alone, never the base.
+    pub tilt: Quat,
+    pub half_width: f32,
+    pub tail: f32,
 }
 
 /// Which vertex-id range (`0..6` head, `6..12` tail, `0..12` both) a GPU-expanded particle draw
@@ -282,7 +302,8 @@ pub struct EffectDraw {
     pub(crate) cam_relative: bool,
     pub(crate) no_depth_test: bool,
     /// Vertex range in [`EffectQuads::verts`] (a multiple of 4 for quads, 3 for tris), or
-    /// particle range in [`EffectQuads::particles`] for [`EffectTopology::Particles`].
+    /// particle range in [`EffectQuads::particles`] for [`EffectTopology::Particles`], or drop
+    /// range in [`EffectQuads::streaks`] for [`EffectTopology::Streaks`].
     pub range: Range<u32>,
     /// Per-instance vertex-id range (`0..6`, `6..12`, or `0..12`) for [`EffectTopology::Particles`].
     pub(crate) particle_verts: Range<u32>,
@@ -303,6 +324,9 @@ pub struct EffectQuads {
     /// The GPU-expanded pools and their particles ([`EffectTopology::Particles`]).
     pub pools: Vec<GpuPool>,
     pub particles: Vec<GpuParticle>,
+    /// The GPU-expanded raindrops ([`EffectTopology::Streaks`]) and their shape.
+    pub streaks: Vec<Streak>,
+    pub streak_shape: StreakShape,
     /// This frame's ground maps, each a run of [`Self::map_verts`].
     pub(crate) maps: Vec<GroundMapDraw>,
     pub(crate) map_verts: Vec<MapVertex>,
@@ -319,6 +343,8 @@ impl Default for EffectQuads {
             draws: Vec::new(),
             pools: Vec::new(),
             particles: Vec::new(),
+            streaks: Vec::new(),
+            streak_shape: StreakShape::default(),
             maps: Vec::new(),
             map_verts: Vec::new(),
             // True, so a fixture with no clear can commit; the app's `Last` reset arms the check.
@@ -433,6 +459,24 @@ impl EffectQuads {
         self.push_draw(first..end, vert_range, EffectTopology::Particles, spec);
     }
 
+    /// Push raindrops for the GPU expansion and close their draw; none commits nothing.
+    pub fn commit_streaks(
+        &mut self,
+        drops: impl IntoIterator<Item = Streak>,
+        spec: EffectDrawSpec,
+    ) {
+        debug_assert!(
+            self.cleared_this_frame,
+            "effect-stream write before `begin_effect_frame`: this draw is about to be erased."
+        );
+        let start = self.streaks.len() as u32;
+        self.streaks.extend(drops);
+        let end = self.streaks.len() as u32;
+        if end > start {
+            self.push_draw(start..end, 0..0, EffectTopology::Streaks, spec);
+        }
+    }
+
     /// Reserve one GPU-expanded pool and its draw record ahead of a parallel pack into
     /// [`Self::particles`]; returns `(pool_index, first_particle)` for the pack pass.
     pub(crate) fn reserve_particle_draw(
@@ -518,6 +562,7 @@ pub fn begin_effect_frame(mut quads: ResMut<EffectQuads>) {
     quads.draws.clear();
     quads.pools.clear();
     quads.particles.clear();
+    quads.streaks.clear();
     quads.maps.clear();
     quads.map_verts.clear();
     quads.cleared_this_frame = true;
