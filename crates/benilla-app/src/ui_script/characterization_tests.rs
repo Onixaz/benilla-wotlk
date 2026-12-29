@@ -598,6 +598,9 @@ impl Rig {
         // Every rig frame ends in the check that every node and view is drawn where this frame's
         // writes put it.
         crate::drawn_frame::frame_check::install(&mut app);
+        // The map's WMO defs the link cast reads, of the placements a test spawns as they stand,
+        // as the streamed tiles would make them.
+        app.add_systems(First, benilla_world::wmo_portal::mirror_link_defs);
         // A stub device, so every main-world system that makes GPU resources (the world store's light
         // buffer, the model and portrait targets) runs, and the world store opens the install's
         // tables; nothing renders. A system whose parameter is still missing panics the frame.

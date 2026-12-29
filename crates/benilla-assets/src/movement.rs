@@ -120,6 +120,7 @@ pub fn portals(p: &WmoPortals) -> Portals {
             .map(|r| PortalRef {
                 portal: r.portal,
                 group: r.group,
+                side: r.side,
             })
             .collect(),
     }
