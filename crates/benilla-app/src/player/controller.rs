@@ -1728,6 +1728,50 @@ mod tests {
         assert!(before.iter().all(|&ms| ms <= 412), "nor after it: {read:?}");
     }
 
+    /// The take-off's rising test is the ms count against `v·−1/g` (`0x986ea0` at `0x73aad0`), not
+    /// the sign of the speed the fall has reached. At `−8.8932` (`0xc10e4a8c`) they part at 461 ms:
+    /// `0.461 < 0.46100003`, still rising, while `v + 0.461·g` is already `+3.1e-8`, no longer
+    /// upward. So the flyer doesn't take off on a decision that reads 461 ms, only on a later one.
+    #[test]
+    fn a_flyer_still_rising_by_its_fall_time_waits_though_its_speed_is_spent() {
+        const SPEED: f32 = f32::from_bits(0xc10e_4a8c);
+        let (mut app, _rx) = world_with_a_lake(LAND, 0.0, 0.0);
+        no_tiles(&mut app);
+        launch(&mut app, SPEED);
+        {
+            // As the update that left the fall at 461 ms leaves the player (`control_after`).
+            let now = app.world().resource::<Time>().elapsed_secs();
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.driven.block.fall_time_ms = 461;
+            p.airborne_since = Some(now - 0.461);
+            p.vel_y = -(benilla_movement::fall::fall_speed(&p.driven.block) as f32);
+            assert!(p.vel_y <= 0.0, "the speed is spent: {}", p.vel_y);
+            assert!(
+                benilla_movement::fall::rising(&p.driven.block),
+                "still rising"
+            );
+            p.modes.can_fly = true;
+            p.flight_since = -1.0;
+        }
+        let mut read = Vec::new();
+        for _ in 0..10 {
+            let ms = app.world().resource::<Player>().driven.block.fall_time_ms;
+            frames(&mut app, 1);
+            read.push(ms);
+            if app.world().resource::<Player>().flight_since != -1.0 {
+                break;
+            }
+        }
+        assert_ne!(
+            app.world().resource::<Player>().flight_since,
+            -1.0,
+            "it takes off: {read:?}"
+        );
+        let (&start, before) = read.split_last().unwrap();
+        assert!(before.contains(&461), "it read 461 ms: {read:?}");
+        assert!(start >= 462, "not on 461 ms: {read:?}");
+    }
+
     /// A teleport to another depth turns no camera, down or up, on the whole way from its receipt to
     /// the seat, and the next crossing without one does (`0x741625` -> `0x605394`).
     #[test]
