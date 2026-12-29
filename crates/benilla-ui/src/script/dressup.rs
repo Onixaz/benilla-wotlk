@@ -16,8 +16,8 @@ pub(super) const REG_DRESSUPMODEL_METHODS: &str = "__benilla_dressupmodel_method
 /// One edit of a dressing-room pane's model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DressUpIntent {
-    /// `SetUnit`, `RefreshUnit` and `Dress` (the Reset button): the model rebuilt from the unit,
-    /// dropping every substitution (`0x5977e0`).
+    /// The copy of the pane's stored, held unit (`SetUnit`, `RefreshUnit`, `Dress` and each show:
+    /// `0x5975e0`): the model rebuilt from the unit, dropping every substitution.
     Dress,
     /// `Undress()`: bodyslots `0..0xc` and both hand lanes cleared, worn and tried-on alike
     /// (`0x597bc7`, `0x597bfa`, `0x597c35`).
@@ -33,39 +33,19 @@ fn dress(pane: FrameHandle, intent: DressUpIntent) {
     super::write_live(|l| l.dress_up(pane, intent));
 }
 
-/// `PlayerModel`'s `SetUnit`/`RefreshUnit` landing on a `DressUpModel` rebuilds its model from
-/// the unit it stored (`0x5977e0` → `0x5975e0` → `0x5989e0`); with none stored there is nothing to
-/// copy.
-pub(super) fn redress_if_dressup(lua: &Lua, this: &Table) -> mlua::Result<()> {
-    let h = frame_handle_of(lua, this)?;
-    if holds_unit(lua, h) {
-        dress(h, DressUpIntent::Dress);
-    }
-    Ok(())
-}
-
-/// A `DressUpModel` with a stored unit (`[+0x368]`), the guid `SetUnit` resolved: the copy reads
-/// it, never the token again.
-fn holds_unit(lua: &Lua, h: FrameHandle) -> bool {
-    lua.app_data_ref::<crate::script::ModelCell>()
+/// The copy of a stored, held unit landing on a `DressUpModel` (the setter's `0x5975e0` from
+/// `SetUnit`, `RefreshUnit` and `Dress`, or the show's at `0x5978ab`): its `SetModel` (`0x5989e0`)
+/// builds a new outfit from the unit, so every try-on and undress goes. The show's runs inside the
+/// show call, before the base show (`0x5978b3`) and so before `OnShow`: `DressUpItemLink`'s
+/// `ShowUIPanel`, `SetUnit` and `TryOn` keep their order. Other model kinds have no outfit.
+pub(super) fn redress(lua: &Lua, h: FrameHandle) {
+    let is_dressup = lua
+        .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data")
         .arena
         .frame(h)
-        .is_some_and(|f| {
-            f.kind == FrameKind::DressUpModel
-                && matches!(&f.kind_state, crate::widget::KindState::Model(m) if m.unit_guid.is_some())
-        })
-}
-
-/// The show override's copy on a `DressUpModel` (`0x597870`): a frame not yet visible with a
-/// stored unit copies it again (`0x59787c`-`0x5978ab`, the stored guid looked up by `0x4d4db0`,
-/// not the token read again), and the copy's `SetModel` (`0x5989e0`) builds a new outfit from
-/// the unit, so every try-on and undress goes, as with `Dress`. It runs inside the show call,
-/// before the base show (`0x5978b3`) and so before `OnShow`: `DressUpItemLink`'s `ShowUIPanel`,
-/// `SetUnit` and `TryOn` keep their order. A pane with no stored unit (none set, a token that
-/// named nobody, or a creature `SetCreature` gave it) has nothing to copy.
-pub(super) fn redress_on_show(lua: &Lua, h: FrameHandle) {
-    if holds_unit(lua, h) {
+        .is_some_and(|f| f.kind == FrameKind::DressUpModel);
+    if is_dressup {
         dress(h, DressUpIntent::Dress);
     }
 }
@@ -106,13 +86,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // The Reset button (`DressUpFrame.xml:182`).
+    // The Reset button (`DressUpFrame.xml:182`): the setter on the stored guid (`0x597ed0` →
+    // `0x5977e0` at `0x597f0b`), as `RefreshUnit`.
     m.set(
         "Dress",
-        lua.create_function(|lua, this: Table| {
-            dress(frame_handle_of(lua, &this)?, DressUpIntent::Dress);
-            Ok(())
-        })?,
+        lua.create_function(|lua, this: Table| super::modelframe::run_setter(lua, &this))?,
     )?;
 
     // TryOn(itemID | "link" | "name") (`0x598830`): a number is the item id, an `item:` link its
@@ -212,6 +190,8 @@ mod tests {
             ..Default::default()
         });
         let mut loan_v = crate::script::live::TestView::default();
+        // The player is held, so the copies find it (`0x597823`).
+        loan_v.unit_model_alphas.insert(10, 1.0);
         crate::script::live::lending(&mut loan_v, || {
             let edits = || {
                 crate::script::live::test_view(|v| std::mem::take(&mut v.dressup))
@@ -262,8 +242,15 @@ mod tests {
             .unwrap();
             assert!(edits().is_empty());
             // Two panes are two models: each edit names its own.
-            s.run(r#"dm2 = CreateFrame("DressUpModel", "DM2", UIParent) DM:Dress() DM2:Dress()"#)
+            s.run(r#"dm2 = CreateFrame("DressUpModel", "DM2", UIParent) DM2:Dress()"#)
                 .unwrap();
+            assert!(
+                edits().is_empty(),
+                "Dress with no stored unit copies nothing"
+            );
+            s.run(r#"DM2:SetUnit("player")"#).unwrap();
+            let _ = edits();
+            s.run("DM:Dress() DM2:Dress()").unwrap();
             let panes: Vec<_> = crate::script::live::test_view(|v| std::mem::take(&mut v.dressup));
             assert_eq!(panes.len(), 2);
             assert_ne!(panes[0].0, panes[1].0, "each pane is its own model");
@@ -287,6 +274,8 @@ mod tests {
             ..Default::default()
         });
         let mut loan_v = crate::script::live::TestView::default();
+        // The player is held, so the copies find it (`0x597823`).
+        loan_v.unit_model_alphas.insert(10, 1.0);
         crate::script::live::lending(&mut loan_v, || {
             let edits = || {
                 crate::script::live::test_view(|v| std::mem::take(&mut v.dressup))
@@ -350,6 +339,17 @@ mod tests {
                 vec![DressUpIntent::Dress],
                 "RefreshUnit copies the stored unit"
             );
+
+            // The stored unit out of view: the copies' lookup misses (`0x597823`, `0x5978a6`).
+            crate::script::live::test_view(|v| v.unit_model_alphas.clear());
+            s.run("DM:Hide() DM:Show()").unwrap();
+            assert_eq!(
+                edits(),
+                vec![DressUpIntent::TryOn(119, [0; 4])],
+                "the show copies nothing, OnShow's try-on lands"
+            );
+            s.run("DM:Dress() DM:RefreshUnit()").unwrap();
+            assert!(edits().is_empty(), "nor does the setter");
         });
     }
 

@@ -247,8 +247,6 @@ pub(super) fn attach_item_glows(
             // lane stamps none, as a spell's effect must never reach a portrait, so the glow's
             // come from here; 32 of the 35 shipped glow models are pure emitters.
             let seat = glow.offset + at;
-            // The world arms the glow model's own rig (`arm_effect_rig`), so a booth poses it too.
-            let booth_rig = super::equipment::booth_rider_rig(dm);
             for p in dm.parts.iter().flatten().filter(|_| world) {
                 match &p.billboard {
                     Some(info) => {
@@ -263,14 +261,7 @@ pub(super) fn attach_item_glows(
                                     origin: seat,
                                     pivot: info.pivot,
                                 },
-                                kind: info.kind,
                                 attach: Some(glow.attach),
-                                loops: p.booth_loops(),
-                                sort: p.geometry.sort,
-                                twins: crate::portrait::BoothTwins {
-                                    blend: p.fade_blend.clone(),
-                                    zfill: p.zfill.clone(),
-                                },
                             },
                         ));
                     }
@@ -284,18 +275,6 @@ pub(super) fn attach_item_glows(
                                 bone: glow.bone,
                                 offset: seat,
                                 attach: Some(glow.attach),
-                                loops: p.booth_loops(),
-                                sort: p.geometry.sort,
-                                twins: crate::portrait::BoothTwins {
-                                    blend: p.fade_blend.clone(),
-                                    zfill: p.zfill.clone(),
-                                },
-                                pose: booth_rig.as_ref().zip(p.skinned_mesh.clone()).map(
-                                    |(rig, skinned)| crate::portrait::PosedRider {
-                                        skinned,
-                                        rig: rig.clone(),
-                                    },
-                                ),
                             },
                         ));
                     }
@@ -545,41 +524,6 @@ mod tests {
             .single(world)
             .expect("the glow's one batch");
         assert_eq!(sort.group, wearer.to_bits());
-    }
-
-    /// A glow model whose own bones move rides a model frame posed, as the world arms its rig:
-    /// its booth mirrors carry the skinned twins on the model's one rig, as 12340's attachment
-    /// pass animates the glow under its item like any child (`0x82e550`). A resting glow rides
-    /// at its bind pose.
-    #[test]
-    fn a_glow_whose_bones_move_rides_a_booth_posed() {
-        for moves in [true, false] {
-            let (mut app, ..) = glowing_item(
-                false,
-                crate::entities::display_mirror_tests::model_whose_idle(moves),
-            );
-            let world = app.world_mut();
-            let poses: Vec<Option<crate::portrait::PosedRider>> = world
-                .query::<&crate::portrait::PortraitRider>()
-                .iter(world)
-                .map(|r| r.pose.clone())
-                .collect();
-            assert_eq!(poses.len(), 2, "both glow parts mirror into the booths");
-            if moves {
-                let (Some(a), Some(b)) = (&poses[0], &poses[1]) else {
-                    panic!("a glow whose idle moves a bone rides posed");
-                };
-                assert!(
-                    std::sync::Arc::ptr_eq(&a.rig, &b.rig),
-                    "…its parts on its one rig"
-                );
-            } else {
-                assert!(
-                    poses.iter().all(Option::is_none),
-                    "a resting glow rides at its bind pose"
-                );
-            }
-        }
     }
 
     /// A model frame's copy wears its item's glow in the frame's scene: 12340's copy duplicates

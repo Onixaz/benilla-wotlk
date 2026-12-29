@@ -2235,7 +2235,11 @@ pub(super) mod tests {
             .filter(|(c, _)| c.sort_group() == group)
             .map(|(_, l)| l.clone())
             .collect();
-        assert_eq!(clouds, [layer.clone()], "its emitter, in the pane's scene");
+        assert_eq!(
+            clouds,
+            std::slice::from_ref(&layer),
+            "its emitter, in the pane's scene"
+        );
         let trails = world
             .query::<&benilla_world::ribbons::RibbonTrail>()
             .iter(world)

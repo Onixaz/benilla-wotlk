@@ -389,6 +389,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     m.unit_guid = None;
                     m.path = None;
                     m.creature = Some(entry);
+                    m.creature_stored = true;
                     m.creature_set = m.creature_set.wrapping_add(1);
                 })?;
             }

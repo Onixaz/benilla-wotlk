@@ -324,11 +324,7 @@ pub(crate) fn sync_dressup_booth(
     names: Res<crate::names::NameCache>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     guilds: Res<crate::ui_guild::GuildCache>,
-    (glows, enchants, displays): (
-        Option<Res<crate::entities::ItemGlows>>,
-        Option<Res<crate::items::Enchants>>,
-        Option<Res<crate::entities::ItemDisplays>>,
-    ),
+    (glows, enchants, displays): GlowCatalogs<'_>,
 ) {
     let Some(script) = script else {
         return;
@@ -379,6 +375,13 @@ pub(crate) fn sync_dressup_booth(
         preview.unit = unit;
     }
 }
+
+/// The resources [`WornGlow`] borrows, as `sync_dressup_booth` takes them.
+type GlowCatalogs<'w> = (
+    Option<Res<'w, crate::entities::ItemGlows>>,
+    Option<Res<'w, crate::items::Enchants>>,
+    Option<Res<'w, crate::entities::ItemDisplays>>,
+);
 
 /// The catalogs the dressing room reads an item's glow through, each optional: with no
 /// `ItemGlows` nothing glows.

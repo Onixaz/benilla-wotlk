@@ -554,37 +554,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
-    // `SetUnit(unit)` (`0x5978e0`) resolves the token to a guid now (`0x597939`): one that names
-    // nobody changes nothing at all (`0x597943`-`0x597945`), the pane keeping its unit, path,
-    // creature and model. Else the setter (`0x5977e0`) stores the guid (`0x5977f3`), drops the
-    // creature (`0x5977ff`) and the `SetModel` path, and copies the unit only while the frame is
-    // visible (`[+0xe0]`, `0x5977e9`); the show override copies the stored unit again
-    // ([`copy_on_show`]). The copy takes the frame's alpha ([`take_unit_alpha`]).
+    // `SetUnit(unit)` (`0x5978e0`): anything `lua_isstring` refuses raises the usage error
+    // (`0x59790e`-`0x597920`); a number is its text. The token resolves to a guid now
+    // (`0x597939`): one that names nobody changes nothing at all (`0x597943`-`0x597945`), the pane
+    // keeping its unit, path, creature and model. Else the setter ([`run_setter`]) stores the guid
+    // (`0x5977f3`) with the token, and the `SetModel` path and the drawn creature give way to the
+    // unit; the show override copies the stored unit again ([`copy_on_show`]).
     m.set(
         "SetUnit",
         lua.create_function(|lua, (this, unit): (Table, Value)| {
             let token = match &unit {
-                Value::String(s) => Some(s.to_str()?.to_string()),
-                _ => None,
+                Value::String(s) => s.to_str()?.to_string(),
+                Value::Integer(n) => n.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return Err(mlua::Error::runtime("Usage: SetUnit(\"unit\")")),
             };
-            let guid = token.as_deref().and_then(|t| {
-                lua.app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data")
-                    .token_guid(t)
-                    .filter(|&g| g != 0)
-            });
+            let guid = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .token_guid(&token)
+                .filter(|&g| g != 0);
+            let Some(guid) = guid else {
+                // Still a model pane's call: a stale handle errors as any verb's.
+                return with_model(lua, &this, |_| ());
+            };
             with_model(lua, &this, |m| {
-                if let Some(guid) = guid {
-                    m.unit = token;
-                    m.unit_guid = Some(guid);
-                    m.path = None;
-                    m.creature = None;
-                }
+                m.unit = Some(token);
+                m.unit_guid = Some(guid);
+                m.path = None;
+                m.creature = None;
             })?;
-            if guid.is_none() {
-                return Ok(());
-            }
-            copy_stored_unit(lua, &this)
+            run_setter(lua, &this)
         })?,
     )?;
 
@@ -605,21 +605,18 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
                     m.unit_guid = None;
                     m.path = None;
                     m.creature = entry;
+                    m.creature_stored = true;
                     m.creature_set = m.creature_set.wrapping_add(1);
                 }
             })
         })?,
     )?;
 
-    // `RefreshUnit()` (`0x597b00`) runs the setter again on the stored guid (`0x597b28`-`0x597b3b`),
-    // not the token: a visible frame copies that unit anew, its alpha, and on a dress-up pane its
-    // outfit. With no stored unit there is nothing to copy.
+    // `RefreshUnit()` (`0x597b00`) runs the setter on the stored guid (`0x597b28`-`0x597b3b`), not
+    // the token, the stored zero included ([`run_setter`]).
     m.set(
         "RefreshUnit",
-        lua.create_function(|lua, this: Table| {
-            with_model(lua, &this, |_| ())?;
-            copy_stored_unit(lua, &this)
-        })?,
+        lua.create_function(|lua, this: Table| run_setter(lua, &this))?,
     )?;
 
     // `SetRotation(rad)` writes the yaw `SetFacing` writes. Not built: the reference also plays a
@@ -842,9 +839,13 @@ pub(super) fn install_ffx(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value(REG_MODELFFX_METHODS, m)
 }
 
-/// The setter's copy (`0x5977e0`) of the pane's stored unit: the alpha while the frame is
-/// visible, and a dress-up pane's new outfit ([`super::dressup::redress_if_dressup`]).
-fn copy_stored_unit(lua: &Lua, this: &Table) -> mlua::Result<()> {
+/// The setter (`0x5977e0`; called by `SetUnit` `0x59794b`, `RefreshUnit` `0x597b3b` and
+/// `DressUpModel:Dress` `0x597f0b`) on the guid the pane stores: it always drops the creature
+/// record (`0x5977ff`), so a later show rebuilds no creature, and only while the frame is visible
+/// (`[+0xe0]`, `0x5977e9`) with the unit held (`0x597823`) copies it (`0x5975e0`): the unit's alpha
+/// ([`take_unit_alpha`]) and a dress-up pane's new outfit ([`super::dressup::redress`]).
+pub(super) fn run_setter(lua: &Lua, this: &Table) -> mlua::Result<()> {
+    with_model(lua, this, |m| m.creature_stored = false)?;
     let h = frame_handle_of(lua, this)?;
     let visible = lua
         .app_data_ref::<crate::script::ModelCell>()
@@ -852,10 +853,31 @@ fn copy_stored_unit(lua: &Lua, this: &Table) -> mlua::Result<()> {
         .arena
         .frame(h)
         .is_some_and(|f| f.effective_visible);
-    if visible {
+    if visible && stored_unit_held(lua, h) {
         take_unit_alpha(lua, h);
+        super::dressup::redress(lua, h);
     }
-    super::dressup::redress_if_dressup(lua, this)
+    Ok(())
+}
+
+/// The pane's stored guid names a held unit: the copy's lookup (`0x4d4db0`, by the setter at
+/// `0x597819`/`0x597823` and the show at `0x59789c`/`0x5978a6`), a guid out of view copying
+/// nothing.
+fn stored_unit_held(lua: &Lua, h: FrameHandle) -> bool {
+    let guid = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        match model.arena.frame(h).map(|f| &f.kind_state) {
+            Some(KindState::Model(m)) => m.unit_guid,
+            _ => None,
+        }
+    };
+    guid.is_some_and(|guid| {
+        crate::script::read_live(|live| live.unit_model_alpha(guid))
+            .flatten()
+            .is_some()
+    })
 }
 
 /// The frame's own alpha from its unit's copy, as `0x5975e0` sets it: the unit's alpha getter
@@ -890,8 +912,9 @@ fn take_unit_alpha(lua: &Lua, h: FrameHandle) {
 /// copies its stored unit again (`0x5978ab`), so each show takes the display's alpha anew, over a
 /// `SetAlpha` made in between. It runs before the base's gate, so a hidden frame that its parent's
 /// show reaches takes it too. `shown` names a frame an engine-side cascade already made visible,
-/// whose override ran before that. On a `DressUpModel` the copy is its new model, its outfit
-/// dressed again from the unit ([`super::dressup::redress_on_show`]).
+/// whose override ran before that. The copy is of the stored guid's unit while it is held
+/// (`0x59787c`-`0x5978ab`), never the token again; on a `DressUpModel` it is its new model, its
+/// outfit dressed again from the unit ([`super::dressup::redress`]).
 pub(super) fn copy_on_show(lua: &Lua, h: FrameHandle, shown: bool) {
     let reached = lua
         .app_data_ref::<crate::script::ModelCell>()
@@ -907,9 +930,21 @@ pub(super) fn copy_on_show(lua: &Lua, h: FrameHandle, shown: bool) {
                         | crate::widget::FrameKind::TabardModel
                 )
         });
-    if reached {
+    if !reached {
+        return;
+    }
+    if stored_unit_held(lua, h) {
         take_unit_alpha(lua, h);
-        super::dressup::redress_on_show(lua, h);
+        super::dressup::redress(lua, h);
+        return;
+    }
+    // No stored unit and no creature record: the hide dropped the drawn model (`0x597210`) and
+    // the show builds none (`0x5978b8`-`0x5978c0`), so a creature the setter left drawn goes.
+    let mut model = crate::script::model_mut_of(lua);
+    if let Some(KindState::Model(m)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+        if m.unit_guid.is_none() && !m.creature_stored {
+            m.creature = None;
+        }
     }
 }
 
@@ -992,7 +1027,9 @@ mod set_unit_tests {
     /// naming nobody changes nothing (`0x597943`-`0x597945`), the model path, unit and alpha kept.
     /// Each later copy reads the stored guid, not the token: the show (`0x59787c`-`0x5978ab`) and
     /// `RefreshUnit` (`0x597b28`) take the stored unit's alpha after the token moved on, and
-    /// `SetCreature` zeroes it (`0x5979e4`).
+    /// `SetCreature` zeroes it (`0x5979e4`). The setter drops the creature record (`0x5977ff`), so
+    /// after `RefreshUnit` a show builds no creature; a stored unit out of view is copied by
+    /// neither (`0x597823`, `0x5978a6`); a non-string argument raises the usage error.
     #[test]
     fn set_unit_stores_its_units_guid_and_every_copy_reads_that_guid() {
         let mut s = UiScript::new().unwrap();
@@ -1056,6 +1093,40 @@ mod set_unit_tests {
             assert_eq!(pane(s).1, None, "a creature zeroes it");
             s.run("pm:SetAlpha(0.5) pm:Hide() pm:Show()").unwrap();
             assert_eq!(byte(s), 127, "and a show then copies no unit");
+            let creature = |s: &UiScript| s.model_pane("PM").unwrap().creature;
+            s.run("pm:Hide() pm:Show()").unwrap();
+            assert_eq!(
+                creature(s),
+                Some(7),
+                "the record rebuilds the creature on a show"
+            );
+
+            // `RefreshUnit` runs the setter on the stored zero, which drops the creature record
+            // (`0x597b3b` → `0x5977ff`): the drawn creature stays until the pane hides, and the
+            // next show builds nothing.
+            s.run("pm:RefreshUnit()").unwrap();
+            assert_eq!(creature(s), Some(7), "still drawn");
+            s.run("pm:Hide() pm:Show()").unwrap();
+            assert_eq!(creature(s), None, "the show builds no creature");
+
+            // A unit held out of view: stored, but neither the setter nor the show copies it
+            // (`0x597823`, `0x5978a6`).
+            s.set_unit_guids(&UnitGuids {
+                target: 40,
+                ..Default::default()
+            });
+            s.run(r#"pm:SetAlpha(0.5) pm:SetUnit("target")"#).unwrap();
+            assert_eq!(pane(s).1, Some(40));
+            assert_eq!(byte(s), 127, "no copy of a unit out of view");
+            s.run("pm:Hide() pm:Show()").unwrap();
+            assert_eq!(byte(s), 127);
+
+            // `lua_isstring` gates the argument (`0x59790e`-`0x597920`); a number is a token
+            // that names nobody.
+            let err = s.run("pm:SetUnit(nil)").unwrap_err().to_string();
+            assert!(err.contains(r#"Usage: SetUnit("unit")"#), "{err}");
+            s.run("pm:SetUnit(5)").unwrap();
+            assert_eq!(pane(s).1, Some(40), "a number changes nothing");
         });
     }
 

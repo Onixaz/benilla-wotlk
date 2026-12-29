@@ -235,20 +235,14 @@ const _: () = assert!(
 /// The round portraits' bake size, square (the reference bakes 64²); `ui_quad.wgsl`'s `circular`
 /// cuts the circle at draw time.
 const PORTRAIT_SIZE: u32 = 256;
-/// Stamped by the attach path on every unit-model part child: the part's skinned and static
-/// bind-pose mesh twins and its steady exterior material, which a booth mirrors.
+/// Stamped by the attach path on every unit-model part child: the part's static bind-pose mesh
+/// and its steady exterior material, which a booth's look key reads.
 #[derive(Component)]
 pub(crate) struct PortraitPart {
     pub(crate) static_mesh: Handle<Mesh>,
-    /// `None` for a WMO-display part, which never skins; the booth draws the static twin.
-    pub(crate) skinned_mesh: Option<Handle<Mesh>>,
     pub(crate) material: Handle<WowModelMaterial>,
     /// The batch's fade and depth-prime twins, so a model frame alpha below 1 draws it blended.
     pub(crate) twins: BoothTwins,
-    /// The batch's material loops, sampled off the booth's own instance.
-    pub(crate) loops: PreviewLoops,
-    /// The batch's transparent sort key.
-    pub(crate) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// Stamped on every bone-rider mesh child (helm, shoulder, held item). A booth seats it under its
@@ -264,15 +258,6 @@ pub(crate) struct PortraitRider {
     /// The M2 attachment id the rider hangs from, for [`attach_reset`]; `None` for the host
     /// model's own geometry, which sits in no attachment node.
     pub(crate) attach: Option<u16>,
-    /// As [`PortraitPart::twins`].
-    pub(crate) twins: BoothTwins,
-    /// As [`PortraitPart::loops`], on the attached model's own sequence.
-    pub(crate) loops: PreviewLoops,
-    /// As [`PortraitPart::sort`].
-    pub(crate) sort: Option<benilla_formats::BatchSort>,
-    /// The part's skinned twin and its model's rig, for an item whose own bones move: a booth
-    /// poses it as the world does ([`RiderPose`]). `None` draws [`Self::static_mesh`].
-    pub(crate) pose: Option<PosedRider>,
 }
 
 /// The rig of a worn item whose own bones move under its idle or a global sequence, shared by its
@@ -303,16 +288,9 @@ pub(crate) struct PortraitBillboard {
     /// The body bone whose booth joint the card seats on: the eye bone, or the item's attach bone.
     pub(crate) bone: u16,
     pub(crate) seat: PortraitSeat,
-    pub(crate) kind: benilla_formats::BillboardKind,
     /// The M2 attachment id, for [`attach_reset`]; `None` for the host model's own batch (the
     /// eye-glow), which the reset's attachment walk never reaches.
     pub(crate) attach: Option<u16>,
-    /// As [`PortraitPart::twins`].
-    pub(crate) twins: BoothTwins,
-    /// As [`PortraitPart::loops`], on the attached model's own sequence.
-    pub(crate) loops: PreviewLoops,
-    /// As [`PortraitPart::sort`].
-    pub(crate) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// Whose model a mirrored camera-facing batch belongs to, which decides its pivot and whether a
@@ -326,16 +304,6 @@ pub(crate) enum PortraitSeat {
     /// card at its own pivot from there. Kept whatever the mount state: mounted, the character's
     /// joints re-root inside the mount.
     Rider { origin: Vec3, pivot: Vec3 },
-}
-
-impl PortraitSeat {
-    /// The offset a booth seats this batch at under its bone's joint.
-    pub(crate) fn offset(self) -> Vec3 {
-        match self {
-            PortraitSeat::Body => Vec3::ZERO,
-            PortraitSeat::Rider { origin, pivot } => origin + pivot,
-        }
-    }
 }
 
 /// Stamped on an effect-bearing model riding a unit (an item's emitters, a weapon's `ItemVisuals`
@@ -2142,7 +2110,10 @@ pub(crate) struct PaneUnit {
     pub(crate) what: PaneUnitKind,
 }
 
-/// The two kinds of [`PaneUnit`].
+/// The two kinds of [`PaneUnit`]. The look is held inline, not boxed: the dressing room builds
+/// its [`PaneUnit`] anew every frame to compare it with the booth's (`sync_dressup_booth`), one
+/// value per pane, so a box would allocate each frame where the copy is a few hundred bytes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PaneUnitKind {
     Creature {
@@ -3103,11 +3074,8 @@ mod tests {
             app.world_mut().spawn((
                 PortraitPart {
                     static_mesh: Handle::default(),
-                    skinned_mesh: None,
                     material: Handle::default(),
                     twins: BoothTwins::default(),
-                    loops: PreviewLoops::default(),
-                    sort: None,
                 },
                 ChildOf(unit),
             ));
@@ -3321,11 +3289,8 @@ mod tests {
     fn body_part() -> PortraitPart {
         PortraitPart {
             static_mesh: Handle::default(),
-            skinned_mesh: None,
             material: Handle::default(),
             twins: BoothTwins::default(),
-            loops: PreviewLoops::default(),
-            sort: None,
         }
     }
 
@@ -3339,11 +3304,7 @@ mod tests {
             material: Handle::default(),
             bone: 4,
             seat,
-            kind: benilla_formats::BillboardKind::Spherical,
             attach,
-            twins: BoothTwins::default(),
-            loops: PreviewLoops::default(),
-            sort: None,
         }
     }
 
@@ -3361,10 +3322,6 @@ mod tests {
             bone: 4,
             offset: Vec3::new(0.21, 1.42, 0.06),
             attach: Some(attach),
-            twins: BoothTwins::default(),
-            loops: PreviewLoops::default(),
-            sort: None,
-            pose: None,
         }
     }
 
@@ -3505,10 +3462,6 @@ mod tests {
             bone: 4,
             offset: Vec3::ZERO,
             attach: Some(attach),
-            twins: BoothTwins::default(),
-            loops: PreviewLoops::default(),
-            sort: None,
-            pose: None,
         }
     }
 
@@ -3991,11 +3944,8 @@ mod tests {
         app.world_mut().spawn((
             PortraitPart {
                 static_mesh: Handle::default(),
-                skinned_mesh: None,
                 material: Handle::default(),
                 twins: BoothTwins::default(),
-                loops: PreviewLoops::default(),
-                sort: None,
             },
             ChildOf(unit),
         ));
