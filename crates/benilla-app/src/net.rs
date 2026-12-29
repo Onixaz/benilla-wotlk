@@ -645,6 +645,14 @@ impl Objects<'_, '_> {
             .map(|s| &s.0)
     }
 
+    /// A streamed object's descriptor store by guid.
+    pub(crate) fn store(&self, guid: u64) -> Option<&ObjectStore> {
+        self.index
+            .0
+            .get(&guid)
+            .and_then(|&e| self.stores.get(e).ok())
+    }
+
     /// Every streamed object, items included.
     pub fn iter(&self) -> impl Iterator<Item = (u64, Entity, &ObjectFields)> + '_ {
         self.index

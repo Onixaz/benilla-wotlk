@@ -196,6 +196,8 @@ pub(crate) struct CastContext<'a> {
     pub(crate) auto_unshift: bool,
     /// The caster's aura table: the toggle-cancel scans and the crowd-control exemption read it.
     pub(crate) self_auras: Option<&'a UnitAuras>,
+    /// The aura-262 waiver's table (`0x72aaf0`): the last known unit up the caster's `UNIT_FIELD_CREATEDBY` chain.
+    pub(crate) self_owner_auras: Option<&'a UnitAuras>,
     /// The cast's unit candidate's aura table, the target aura-spell legs' read.
     pub(crate) target_auras: Option<&'a UnitAuras>,
     /// The caster's combo points on the cast's target, the finisher gate's read
@@ -348,9 +350,28 @@ impl CastTargeting<'_, '_> {
                 self.auto.unshift(s, row.map_or(0, |f| f.flags))
             }),
             self_auras: self.self_auras.iter().next(),
+            self_owner_auras: self
+                .creator_auras(self_store.map(|store| (store, self.self_auras.iter().next()))),
             target_auras: selected.and_then(|e| self.unit_auras.get(e).ok()),
             combo_points: self.combo_on(false, 0),
         }
+    }
+
+    /// `0x72aaf0`'s creator walk from `start` (`UNIT_FIELD_CREATEDBY`), the last known unit's aura table.
+    fn creator_auras<'a>(
+        &'a self,
+        start: Option<(&'a ObjectStore, Option<&'a UnitAuras>)>,
+    ) -> Option<&'a UnitAuras> {
+        let start = start?;
+        let unit = |guid: u64| -> Option<(&'a ObjectStore, Option<&'a UnitAuras>)> {
+            let e = *self.index.as_deref()?.0.get(&guid)?;
+            let store = self.stores.get(e).ok()?;
+            store
+                .0
+                .is_unit()
+                .then(|| (store, self.unit_auras.get(e).ok()))
+        };
+        crate::spell::aura_waiver::created_by_owner(start, unit).1
     }
 
     /// `GetComboPoints(target)` on the player's bank or the pet's (`0x513920`, `0x5d3520`), a 0
@@ -431,6 +452,7 @@ impl CastTargeting<'_, '_> {
         ctx.auto_stand = false;
         ctx.auto_unshift = false;
         ctx.self_auras = entity.and_then(|e| self.unit_auras.get(e).ok());
+        ctx.self_owner_auras = self.creator_auras(store.map(|store| (store, ctx.self_auras)));
         ctx.combo_points = self.combo_on(true, target.unwrap_or(0));
         ctx
     }
@@ -1171,6 +1193,79 @@ mod tests {
             types: Default::default(),
             group: Default::default(),
         }
+    }
+
+    /// A pet cast's context carries the aura table of the last known unit up `UNIT_FIELD_CREATEDBY` (`0x72aaf0`).
+    #[test]
+    fn pet_context_finds_the_creators_aura_table() {
+        use crate::unit_auras::UnitAuras;
+        use bevy::ecs::system::RunSystemOnce;
+        const OWNER: u64 = 0x10;
+        const PET: u64 = 0x20;
+        let mut world = World::new();
+        world.insert_resource(SelfGuid(Some(OWNER)));
+        world.insert_resource(AutoSelfCast(true));
+        world.insert_resource(Reputations(Vec::new(), Vec::new()));
+        world.insert_resource(GuidIndex::default());
+        let owner = world
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            ])))
+            .id();
+        let pet = world
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (benilla_protocol::field::FIELD_UNIT_CREATEDBY, OWNER as u32),
+                (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
+            ])))
+            .id();
+        world
+            .resource_mut::<GuidIndex>()
+            .0
+            .extend([(OWNER, owner), (PET, pet)]);
+        let answers = |world: &mut World, mask: u32| {
+            let spells = crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        2620u32,
+                        SpellDisplay {
+                            spell_family: 7,
+                            effect_apply_aura: [262, 0, 0],
+                            effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            };
+            world
+                .run_system_once(move |targeting: CastTargeting| {
+                    let ctx = targeting.pet_context(PET, None, false);
+                    let asked = SpellDisplay {
+                        spell_family: 7,
+                        spell_family_flags: 1 << 5,
+                        ..Default::default()
+                    };
+                    crate::spell::aura_waiver::affected_by_aura(
+                        ctx.self_owner_auras,
+                        &spells.catalog,
+                        262,
+                        &asked,
+                    )
+                })
+                .expect("the targeting system runs")
+        };
+        assert!(!answers(&mut world, 1 << 5), "the owner holds no aura yet");
+        world
+            .entity_mut(owner)
+            .insert(UnitAuras::of(1, &[(0, 2620, 1)]));
+        assert!(answers(&mut world, 1 << 5), "the pet reaches its owner");
+        assert!(
+            !answers(&mut world, 1 << 6),
+            "the aura's mask must name the asked spell"
+        );
     }
 }
 
