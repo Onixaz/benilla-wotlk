@@ -515,6 +515,49 @@ mod tests {
         assert_eq!(at(vec![two], 1.0, None), Floor::Wmo(Some(9)));
     }
 
+    /// Ground at the floor's very share keeps the floor (`0x7c2a03`, `0x7c2a11`): only ground
+    /// nearer than it answers.
+    #[test]
+    fn ground_level_with_the_floor_keeps_the_floor() {
+        let defs = [Arc::new(wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]))];
+        let pose = Pose::unit(Vec3::new(1.0, 2.0, 1.0));
+        let t = cast(&defs, pose.down, true)[1]
+            .near()
+            .expect("the floor is met");
+        let share = |z: f32| (pose.down.from.z - z) / REACH;
+        // The ground's height whose share is the floor's, a few steps of an f32 from the nearest,
+        // and the lowest one over it whose share is less.
+        let mut z = pose.down.from.z - t * REACH;
+        for _ in 0..1024 {
+            if share(z) == t {
+                break;
+            }
+            z = if share(z) > t {
+                z.next_up()
+            } else {
+                z.next_down()
+            };
+        }
+        assert_eq!(share(z), t, "a ground height level with the floor");
+        let mut higher = z.next_up();
+        while share(higher) >= t {
+            higher = higher.next_up();
+        }
+        assert_eq!(
+            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(z)),
+            Floor::Wmo(Some(7))
+        );
+        assert_eq!(
+            links(&defs, pose, Some(z)).placed,
+            Some(Link { def: 0, group: 0 })
+        );
+        assert_eq!(
+            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(higher)),
+            Floor::Ground
+        );
+        assert_eq!(links(&defs, pose, Some(higher)), Links::default());
+    }
+
     #[test]
     fn a_passed_group_and_a_hidden_def_answer_nothing() {
         for flag in [0x80, 0x1_0000, 0x40_0000] {
