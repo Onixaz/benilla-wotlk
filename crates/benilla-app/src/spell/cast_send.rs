@@ -2009,14 +2009,17 @@ pub(crate) struct LadderRest {
 }
 
 /// A refused cast's finish (`0x8054f0`): the `modalNextSpell` chain (`0x80551e`-`0x80559a`)
-/// behind the caster gate with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`),
-/// then the selection update (`0x8055b5`), at the press's step ahead of the attempt tail.
+/// at the held record's target (`0x805587`-`0x805595`, 0 = the selection) behind the caster gate
+/// with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`), then the selection
+/// update (`0x8055b5`), at the press's step ahead of the attempt tail.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RefusalFinish {
     pub(crate) spell_id: u32,
     pub(crate) cast_count: u8,
     pub(crate) unit: Option<u64>,
     pub(crate) gate: bool,
+    /// The record's bound target guid (`[record+0x30]`), 0 for the selection.
+    pub(crate) target: u64,
 }
 
 /// A refused cast's record (`0x80cda8`) and the finish (`0x8054f0`) that releases it: the record
@@ -2034,6 +2037,7 @@ pub(crate) fn queue_refusal_finish(
         cast_count: record.count,
         unit,
         gate,
+        target: record.target,
     };
     pending.file(record);
     if press.raises_at_step() {

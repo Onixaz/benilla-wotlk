@@ -733,12 +733,14 @@ enum ChainAction {
 }
 
 /// The finish's steps (`0x8054f0`): the `modalNextSpell` chain's action (`0x80551e`-`0x80559a`)
-/// with `unit` casting it (`0x80558d`), the record's release when named (`0x8055a2`), then the
-/// selection update when `select` (`0x8055b5`).
+/// at `target` (`0x805587`-`0x805595`, 0 = the selection) with `unit` casting it (`0x80558d`),
+/// the record's release when named (`0x8055a2`), then the selection update when `select`
+/// (`0x8055b5`).
 fn finish_steps(
     world: &mut World,
     action: Option<ChainAction>,
     unit: Option<u64>,
+    target: u64,
     release: Option<(u32, u8)>,
     select: bool,
 ) {
@@ -746,7 +748,7 @@ fn finish_steps(
     match action {
         Some(ChainAction::AttackIcon) => chain_attack_icon(world),
         Some(ChainAction::Cast(next)) => {
-            step(world, send_chained, (next, unit));
+            step(world, send_chained, (next, unit, target));
         }
         None => {}
     }
@@ -758,7 +760,9 @@ fn finish_steps(
     }
 }
 
-/// Our cast's finish (`0x8054f0`), each call a step: the `modalNextSpell` chain (`0x80551e`-`0x80559f`), then the record's release (`0x8055a2`), then the selection update when `select` (`0x8055b5`).
+/// Our cast's finish (`0x8054f0`), each call a step: the `modalNextSpell` chain (`0x80551e`-`0x80559f`)
+/// at the held record's target (`0x805587`-`0x805595`), then the record's release (`0x8055a2`),
+/// then the selection update when `select` (`0x8055b5`).
 /// `unit` names our controlled pet or vehicle when it cast: the chained spell goes out with that
 /// unit as caster (`0x805597`), the player's otherwise.
 fn finish_ours(
@@ -770,14 +774,22 @@ fn finish_ours(
 ) {
     use crate::net::handlers::step;
     ui.world(move |world| {
-        let action = step(world, modal_chain, (spell_id, cast_count)).flatten();
-        finish_steps(world, action, unit, Some((spell_id, cast_count)), select);
+        let chained = step(world, modal_chain, (spell_id, cast_count)).flatten();
+        let (action, target) = chained.map_or((None, 0), |c| (Some(c.action), c.target));
+        finish_steps(
+            world,
+            action,
+            unit,
+            target,
+            Some((spell_id, cast_count)),
+            select,
+        );
     });
 }
 
-/// A refused cast's finish (`0x8054f0`): the chain with `unit` casting it (`0x80558d`), the
-/// record's release (`0x8055a2`), then the selection update (`0x8055b5`), all behind the caster
-/// gate (`0x805501`-`0x805518`).
+/// A refused cast's finish (`0x8054f0`): the chain at the held record's target (`0x805587`-`0x805595`)
+/// with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`), then the selection
+/// update (`0x8055b5`), all behind the caster gate (`0x805501`-`0x805518`).
 pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
     use crate::net::handlers::step;
     let super::RefusalFinish {
@@ -785,30 +797,48 @@ pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
         cast_count,
         unit,
         gate,
+        target,
     } = finish;
     let action = if gate {
         step(world, modal_chain, (spell_id, cast_count)).flatten()
     } else {
         None
     };
-    finish_steps(world, action, unit, Some((spell_id, cast_count)), gate);
+    finish_steps(
+        world,
+        action.map(|c| c.action),
+        unit,
+        target,
+        Some((spell_id, cast_count)),
+        gate,
+    );
 }
 
 /// The finish's chain test (`0x80551e`-`0x805536`): our record still held names a spell whose
-/// column 38 is non-zero; compares against the modal spell `0x6d71e0` answers.
+/// column 38 is non-zero; compares against the modal spell `0x6d71e0` answers, and keeps the
+/// record's target guid (`[record+0x30]`).
 fn modal_chain(
     In((spell_id, cast_count)): In<(u32, u8)>,
     pending: Res<PendingCast>,
     spells: Option<Res<Spells>>,
     modal: crate::auto_combat::ModalNextSpell,
-) -> Option<ChainAction> {
-    chain_of(
+) -> Option<Chained> {
+    let action = chain_of(
         &pending,
         spells.as_deref(),
         modal.get(),
         spell_id,
         cast_count,
-    )
+    )?;
+    let target = pending.find(spell_id, cast_count).map_or(0, |r| r.target);
+    Some(Chained { action, target })
+}
+
+/// The chain test's outcome: the action and the held record's target guid (`[record+0x30]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chained {
+    action: ChainAction,
+    target: u64,
 }
 
 /// [`modal_chain`]'s read: the chained action of `spell_id`'s held record, if any.
@@ -865,11 +895,11 @@ fn chain_attack_icon(world: &mut World) {
     }
 }
 
-/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559f`) on the cursor's record, held to the stop, then the selection update (`0x8055b5`).
+/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559f`) on the cursor's record, held to the stop and never bound to a target yet (`[record+0x30]` is 0), then the selection update (`0x8055b5`).
 pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
     use crate::net::handlers::step;
     let action = step(world, cursor_chain, spell_id).flatten();
-    finish_steps(world, action, None, None, true);
+    finish_steps(world, action, None, 0, None, true);
 }
 
 fn cursor_chain(
@@ -885,10 +915,10 @@ fn select_now(mut ui: ResMut<crate::ui_script::live::UiEvents>) {
     crate::ui_action::signals::selection(&mut ui);
 }
 
-/// The `modalNextSpell` chain's send at the null target guid, through every rung a press takes; its `UNIT_SPELLCAST_SENT` in the handler's turn (`0x80b556`). With `unit`, our controlled
+/// The `modalNextSpell` chain's send at the held record's target (`0x805587`-`0x805595`), the selection when it is 0 (`0x80cb42`-`0x80cb4e`), through every rung a press takes; its `UNIT_SPELLCAST_SENT` in the handler's turn (`0x80b556`). With `unit`, our controlled
 /// pet or vehicle casts it, as the finish passes its casting unit to the cast entry (`0x805597`).
 fn send_chained(
-    In((next, unit)): In<(u32, Option<u64>)>,
+    In((next, unit, target)): In<(u32, Option<u64>, u64)>,
     mut ladder: CastLadder,
     targeting: CastTargeting,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
@@ -896,10 +926,15 @@ fn send_chained(
     if let Some(unit) = unit {
         let owner_casts =
             super::owner_casts(ladder.spells.as_ref().and_then(|s| s.catalog.get(next)));
-        let ctx = targeting.pet_context(unit, None, owner_casts);
+        let target = (target != 0).then_some(target);
+        let ctx = targeting.pet_context(unit, target, owner_casts);
         ladder.send_pet(next, &ctx, unit);
     } else {
-        let ctx = targeting.context();
+        let ctx = if target != 0 {
+            targeting.context_at(super::cast_target::Aim::Unit(Some(target)))
+        } else {
+            targeting.context()
+        };
         ladder.send(next, &ctx, CastCommit::Spell);
     }
     ladder.press.defer(&mut ui);
@@ -2952,6 +2987,99 @@ mod tests {
                 points: vec![],
             }),
             "our go's finish chains"
+        );
+    }
+
+    /// `0x805587`-`0x805595`: the chain goes to the held record's target guid, not the selection,
+    /// for the server's answers too (`0x808b7f` cast failed and `0x80fe9d` our go).
+    #[test]
+    fn the_servers_finish_chains_at_the_records_target() {
+        const ME: u64 = 0x10;
+        const BOLT: u32 = 133;
+        const NOVA: u32 = 122;
+        const TARGET: u64 = 0xF130_0000_0000_00F1;
+        const SELECTED: u64 = 0xF130_0000_0000_00F2;
+        let chained_target = |ev: SessionEvent| {
+            let mut app = crate::game_plugins::schedule_tests::headless_client();
+            let world = app.world_mut();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            world.insert_resource(SelfGuid(Some(ME)));
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [
+                    (
+                        BOLT,
+                        benilla_formats::SpellDisplay {
+                            targets: 0x2,
+                            modal_next_spell: NOVA,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        NOVA,
+                        benilla_formats::SpellDisplay {
+                            targets: 0x2,
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            world.resource_mut::<crate::target::Selection>().guid = Some(SELECTED);
+            world
+                .resource_mut::<PendingCast>()
+                .file(crate::spell::PendingRecord {
+                    target: TARGET,
+                    ..crate::spell::PendingRecord::player(BOLT, 5, ME)
+                });
+            crate::net::handlers::dispatch(world, vec![ev]);
+            rx.try_iter().find_map(|c| match c {
+                crate::net::ClientCommand::CastSpell {
+                    spell_id, target, ..
+                } if spell_id == NOVA => Some(target),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            chained_target(SessionEvent::CastResult {
+                cast_count: 5,
+                spell_id: BOLT,
+                success: false,
+                reason: Some(0x28),
+                arg: None,
+                arg2: None,
+                wire_reason: Some(0x28),
+            }),
+            Some(Some(TARGET)),
+            "the cast-failed finish chains at the record's target"
+        );
+        assert_eq!(
+            chained_target(SessionEvent::SpellGo {
+                caster: ME,
+                cast_count: 5,
+                spell_id: BOLT,
+                cast_flags: 0,
+                server_time: 0,
+                hits: vec![],
+                misses: vec![],
+                reflects: vec![],
+                target: None,
+                go_target: None,
+                target_mask: 0,
+                src: None,
+                dest: None,
+                power: None,
+                ammo: None,
+                item_caster: None,
+                trajectory: None,
+                dest_counter: 0,
+                points: vec![],
+            }),
+            Some(Some(TARGET)),
+            "our go's finish chains at the record's target"
         );
     }
 

@@ -1465,6 +1465,7 @@ mod tests {
     use crate::net::{
         ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
     };
+    use crate::spell::CastCommit;
     use crate::target::Selection;
     use benilla_protocol::messages::{
         ActionButton, GroupMemberEntry, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
@@ -2683,6 +2684,539 @@ mod tests {
                 .is_empty(),
             "the refused record is released"
         );
+    }
+
+    /// The chain tests' event log script, ending in `call`: the refusal line, the chained cast's
+    /// `SENT`, the selection updates and the repeat arm, in the order heard.
+    fn chain_log(call: &str) -> String {
+        format!(
+            r#"SPELL_FAILED_TARGET_AURASTATE = "Invalid target"
+            SPELL_FAILED_NOT_STANDING = "You have to be standing"
+            Seen = {{}}
+            local l = CreateFrame("Frame")
+            for _, e in ipairs({{'UI_ERROR_MESSAGE', 'UNIT_SPELLCAST_SENT', 'ACTIONBAR_UPDATE_STATE',
+                                'CURRENT_SPELL_CAST_CHANGED', 'START_AUTOREPEAT_SPELL'}}) do
+                l:RegisterEvent(e)
+            end
+            l:SetScript("OnEvent", function(_, e) table.insert(Seen, e) end)
+            {call}"#
+        )
+    }
+
+    /// The Kill Shot/auto-shot chain: a refused spell whose `modalNextSpell` is `CHAIN_NEXT`.
+    fn kill_shot(next_display: benilla_formats::SpellDisplay) -> crate::ui_action::Spells {
+        chain_spells(
+            CHAIN_REFUSED,
+            CHAIN_NEXT,
+            benilla_formats::SpellDisplay {
+                name: "Kill Shot".into(),
+                targets: 0x2,
+                attributes_ex2: 0x20,
+                target_aura_state: 1,
+                modal_next_spell: CHAIN_NEXT,
+                ..Default::default()
+            },
+            next_display,
+        )
+    }
+
+    /// Our controlled pet entity in `frame`'s world, its store in the index and the pet bar's slot
+    /// one holding `spell`.
+    fn with_controlled_pet(f: &mut Frame, pet_guid: u64, spell: u32) {
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
+        let world = f.app.world_mut();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(world)
+            .expect("our player");
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                (benilla_protocol::field::FIELD_UNIT_SUMMON, pet_guid as u32),
+                (
+                    benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
+                    (pet_guid >> 32) as u32,
+                ),
+            ])));
+        let pet_e = world
+            .spawn((
+                Guid(pet_guid),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY, ME as u32),
+                    (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY + 1, 0),
+                ])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(pet_guid, pet_e);
+        let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
+        bar.spells.pet_guid = pet_guid;
+        bar.spells.bar[0] = PetActionEntry::from(spell | (u32::from(PET_ACT_ENABLED) << 24));
+    }
+
+    /// The player casts among `sent`, as `(spell, target)`.
+    fn player_casts(sent: &[ClientCommand]) -> Vec<(u32, Option<u64>)> {
+        sent.iter()
+            .filter_map(|c| match c {
+                ClientCommand::CastSpell {
+                    spell_id, target, ..
+                } => Some((*spell_id, *target)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The chain's event order, the commands sent, the selection and the pending records.
+    type ChainOutcome = (String, Vec<ClientCommand>, Option<u64>, Vec<(u32, u64)>);
+
+    /// The chain's event order after a refused send, the commands sent, the selection, and the
+    /// pending records' `(spell, target)`.
+    fn chain_outcome(f: &mut Frame) -> ChainOutcome {
+        let events = chain_events(f);
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        let selection = selected(f);
+        let records = f
+            .app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .records()
+            .iter()
+            .map(|r| (r.spell_id, r.target))
+            .collect();
+        (events, sent, selection, records)
+    }
+
+    /// `0x805587`-`0x805595`: the refused record's bound target is the chain's target, not the
+    /// selection. Kill Shot refused on `party1` while another unit is selected starts Auto Shot
+    /// at `party1`.
+    #[test]
+    fn a_refused_send_chains_its_next_spell_at_the_refused_target() {
+        let mut f = frame(true);
+        let count = f
+            .app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .next_count();
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(kill_shot(benilla_formats::SpellDisplay {
+                targets: 0x2,
+                ..Default::default()
+            }));
+            world.insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
+                tabs: vec![SpellTabView {
+                    name: "Marksmanship".into(),
+                    texture: None,
+                    offset: 0,
+                    num_spells: 1,
+                }],
+                slots: vec![SpellSlotView {
+                    spell_id: CHAIN_REFUSED,
+                    name: "Kill Shot".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+        }
+        run(
+            &mut f,
+            &chain_log(r#"CastSpellByName("Kill Shot", "party1")"#),
+        );
+        let (events, sent, selection, records) = chain_outcome(&mut f);
+        assert_eq!(
+            events,
+            "UI_ERROR_MESSAGE,UNIT_SPELLCAST_SENT,ACTIONBAR_UPDATE_STATE,\
+             CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+             START_AUTOREPEAT_SPELL"
+        );
+        assert_eq!(
+            player_casts(&sent),
+            vec![(CHAIN_NEXT, Some(NEW))],
+            "the chain is cast at the refused record's target, not the selection"
+        );
+        assert_eq!(selection, Some(OLD), "the selection stays where it was");
+        assert!(
+            !records.iter().any(|&(spell, _)| spell == CHAIN_REFUSED),
+            "the refused record is released: {records:?}"
+        );
+        assert_eq!(
+            records,
+            vec![(CHAIN_NEXT, NEW)],
+            "the chained record is filed at the refused target with the next count"
+        );
+        let pending = f.app.world().resource::<crate::spell::PendingCast>();
+        assert!(pending.find(CHAIN_REFUSED, count).is_none());
+        assert!(pending.find(CHAIN_NEXT, count + 1).is_some());
+    }
+
+    /// `0x805587`-`0x805595`: a pet press aimed at `party1` while another unit is selected chains
+    /// its next spell at `party1`.
+    #[test]
+    fn a_refused_pet_press_chains_its_next_spell_at_the_refused_target() {
+        use benilla_protocol::messages::UseItemTarget;
+        const REFUSED: u32 = 9113;
+        const NEXT: u32 = 9114;
+        const PET_GUID: u64 = 0x51;
+        let mut f = frame(true);
+        let count = f
+            .app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .next_count();
+        with_controlled_pet(&mut f, PET_GUID, REFUSED);
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(
+                REFUSED,
+                NEXT,
+                benilla_formats::SpellDisplay {
+                    targets: 0x2,
+                    attributes_ex4: 0x20,
+                    target_aura_state: 1,
+                    modal_next_spell: NEXT,
+                    ..Default::default()
+                },
+                benilla_formats::SpellDisplay {
+                    targets: 0x2,
+                    ..Default::default()
+                },
+            ));
+        }
+        run(&mut f, &chain_log(r#"CastPetAction(1, "party1")"#));
+        let (events, selection, records) = {
+            let events = chain_events(&mut f);
+            let selection = selected(&f);
+            let records: Vec<(u32, u64)> = f
+                .app
+                .world()
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .iter()
+                .map(|r| (r.spell_id, r.target))
+                .collect();
+            (events, selection, records)
+        };
+        assert_eq!(
+            events,
+            "UI_ERROR_MESSAGE,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+             ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+        );
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::PetCastSpell {
+                    pet_guid,
+                    spell_id,
+                    target,
+                    ..
+                } if *pet_guid == PET_GUID
+                    && *spell_id == NEXT
+                    && *target == UseItemTarget::Unit(NEW)
+            )),
+            "the pet casts the chain at the refused target: {sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "the player never casts it: {sent:?}"
+        );
+        assert_eq!(selection, Some(OLD), "the selection stays where it was");
+        assert_eq!(
+            records,
+            vec![(NEXT, NEW)],
+            "the refused record is released and the chain's filed at the refused target"
+        );
+        let pending = f.app.world().resource::<crate::spell::PendingCast>();
+        assert!(pending.find(REFUSED, count).is_none());
+        assert!(pending.find(NEXT, count + 1).is_some());
+    }
+
+    /// `0x8054f0` on a targeting cursor's click refused at `0x803500`: the refusal line, the chain
+    /// at the clicked unit, the release, then the selection update, with no attempt tail; a
+    /// spell with no next spell chains nothing.
+    #[test]
+    fn a_refused_cursor_click_chains_its_next_spell_before_the_selection() {
+        for (call, next) in [("a refusal", CHAIN_NEXT), ("no next spell", 0)] {
+            let mut f = frame(true);
+            let count = f
+                .app
+                .world_mut()
+                .resource_mut::<crate::spell::PendingCast>()
+                .take_count();
+            {
+                let world = f.app.world_mut();
+                world.insert_resource(chain_spells(
+                    CHAIN_REFUSED,
+                    CHAIN_NEXT,
+                    benilla_formats::SpellDisplay {
+                        targets: 0x2,
+                        // Would start a swing and an auto-repeat from an attempt tail.
+                        attributes: 0x404,
+                        attributes_ex2: 0x20,
+                        target_aura_state: 1,
+                        modal_next_spell: next,
+                        ..Default::default()
+                    },
+                    benilla_formats::SpellDisplay {
+                        targets: 0x2,
+                        ..Default::default()
+                    },
+                ));
+                let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+                targeting.enter(CHAIN_REFUSED, CastCommit::Spell, 0x2);
+                targeting.count_at_commit(count);
+            }
+            run(&mut f, &chain_log(r#"SpellTargetUnit("party1")"#));
+            let (events, sent, selection, records) = chain_outcome(&mut f);
+            assert!(
+                !sent.iter().any(|c| matches!(
+                    c,
+                    ClientCommand::AttackSwing { .. } | ClientCommand::CancelAutoRepeat
+                )),
+                "{call}: the click runs no attempt tail: {sent:?}"
+            );
+            if next != 0 {
+                assert_eq!(
+                    events,
+                    "UI_ERROR_MESSAGE,UNIT_SPELLCAST_SENT,ACTIONBAR_UPDATE_STATE,\
+                     CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+                    "{call}: the line, the chain, then the selection update, with no attempt tail"
+                );
+                assert_eq!(
+                    player_casts(&sent),
+                    vec![(CHAIN_NEXT, Some(NEW))],
+                    "{call}: the chain is cast at the clicked unit, not the selection"
+                );
+                assert_eq!(
+                    records,
+                    vec![(CHAIN_NEXT, NEW)],
+                    "{call}: the refused record is released and the chain's filed at the click"
+                );
+                let pending = f.app.world().resource::<crate::spell::PendingCast>();
+                assert!(pending.find(CHAIN_REFUSED, count).is_none());
+                assert!(pending.find(CHAIN_NEXT, count + 1).is_some());
+            } else {
+                assert_eq!(
+                    events, "UI_ERROR_MESSAGE,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+                    "{call}: the line, then the selection update alone"
+                );
+                assert!(player_casts(&sent).is_empty(), "{call}: nothing is sent");
+                assert!(records.is_empty(), "{call}: the refused record is released");
+            }
+            assert_eq!(
+                selection,
+                Some(OLD),
+                "{call}: the selection stays where it was"
+            );
+            assert!(
+                !f.app
+                    .world()
+                    .resource::<crate::spell::SpellTargeting>()
+                    .active(),
+                "{call}: the click ends the cursor"
+            );
+        }
+    }
+
+    /// `0x8054f0` on a pet's targeting cursor click refused at `0x803500`: the refusal line, the
+    /// chain cast as the pet at the clicked unit, the release, then the selection update, with no
+    /// attempt tail.
+    #[test]
+    fn a_refused_pet_cursor_click_chains_its_next_spell_as_the_pet() {
+        use benilla_protocol::messages::UseItemTarget;
+        const PET_GUID: u64 = 0x51;
+        const REFUSED: u32 = 9115;
+        const NEXT: u32 = 9116;
+        const SHOOT: u32 = 5019;
+        for (case, next) in [("chain", NEXT), ("no next spell", 0)] {
+            let mut f = frame(true);
+            let count = f
+                .app
+                .world_mut()
+                .resource_mut::<crate::spell::PendingCast>()
+                .take_count();
+            with_controlled_pet(&mut f, PET_GUID, REFUSED);
+            {
+                let world = f.app.world_mut();
+                let catalog = benilla_formats::SpellCatalog::from_displays(
+                    [
+                        (
+                            REFUSED,
+                            benilla_formats::SpellDisplay {
+                                targets: 0x2,
+                                attributes_ex4: 0x20,
+                                target_aura_state: 1,
+                                modal_next_spell: next,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            NEXT,
+                            benilla_formats::SpellDisplay {
+                                targets: 0x2,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            SHOOT,
+                            benilla_formats::SpellDisplay {
+                                targets: 0x2,
+                                attributes: 0x2,
+                                attributes_ex2: 0x20,
+                                equipped_item_class: 2,
+                                equipped_item_subclass_mask: 1 << 19,
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                );
+                world.insert_resource(crate::ui_action::Spells {
+                    catalog,
+                    ..crate::ui_action::Spells::empty_for_tests()
+                });
+                // A running wand repeat the refused click's own attempt tail would cancel
+                // (`0x80d9e3`).
+                world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+                let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+                targeting.enter(REFUSED, CastCommit::Pet { caster: PET_GUID }, 0x2);
+                targeting.count_at_commit(count);
+            }
+            run(&mut f, &chain_log(r#"SpellTargetUnit("party1")"#));
+            let (events, sent, selection, records) = chain_outcome(&mut f);
+            assert_eq!(selection, Some(OLD), "{case}");
+            assert!(
+                !sent
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+                "{case}: the player never casts it: {sent:?}"
+            );
+            let pending = f.app.world().resource::<crate::spell::PendingCast>();
+            assert!(pending.find(REFUSED, count).is_none(), "{case}: released");
+            if next != 0 {
+                assert_eq!(
+                    events,
+                    "UI_ERROR_MESSAGE,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,\
+                     ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+                    "{case}: the line, the pet's chain's selection update, the finish's"
+                );
+                assert!(
+                    sent.iter().any(|c| matches!(
+                        c,
+                        ClientCommand::PetCastSpell {
+                            pet_guid,
+                            spell_id,
+                            target,
+                            ..
+                        } if *pet_guid == PET_GUID
+                            && *spell_id == NEXT
+                            && *target == UseItemTarget::Unit(NEW)
+                    )),
+                    "{case}: the pet casts the chain at the clicked unit: {sent:?}"
+                );
+                assert_eq!(records, vec![(NEXT, NEW)], "{case}");
+                assert!(pending.find(NEXT, count + 1).is_some(), "{case}");
+            } else {
+                assert_eq!(
+                    events, "UI_ERROR_MESSAGE,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+                    "{case}: the line, then the selection update alone"
+                );
+                assert!(records.is_empty(), "{case}: released and nothing chained");
+                assert_eq!(
+                    f.app.world().resource::<crate::spell::AutoRepeatActive>().0,
+                    Some(SHOOT),
+                    "{case}: the click runs no attempt tail to cancel the running repeat"
+                );
+            }
+        }
+    }
+
+    /// `0x80aec7`: a cursor click refused by the send prelude's stand check still runs the whole
+    /// finish (`0x8054f0`): the refusal line, the chain at the clicked unit, the release, then the
+    /// selection update, with no attempt tail.
+    #[test]
+    fn a_cursor_click_refused_by_the_prelude_still_chains_its_next_spell() {
+        let mut f = frame(true);
+        let count = f
+            .app
+            .world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .take_count();
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(
+                CHAIN_REFUSED,
+                CHAIN_NEXT,
+                benilla_formats::SpellDisplay {
+                    targets: 0x2,
+                    // Would start a swing and an auto-repeat from an attempt tail.
+                    attributes: 0x404,
+                    attributes_ex2: 0x20,
+                    modal_next_spell: CHAIN_NEXT,
+                    ..Default::default()
+                },
+                benilla_formats::SpellDisplay {
+                    targets: 0x2,
+                    // Castable seated, so the chain's own send runs the finish's chain.
+                    attributes: 0x0800_0000,
+                    ..Default::default()
+                },
+            ));
+            world.insert_resource(crate::spell::cast_target::AutoPosture {
+                stand: false,
+                unshift: true,
+            });
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(world)
+                .expect("our player");
+            world
+                .entity_mut(me)
+                .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
+                ])));
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(CHAIN_REFUSED, CastCommit::Spell, 0x2);
+            targeting.count_at_commit(count);
+        }
+        run(&mut f, &chain_log(r#"SpellTargetUnit("party1")"#));
+        let (events, sent, selection, records) = chain_outcome(&mut f);
+        assert_eq!(
+            events,
+            "UI_ERROR_MESSAGE,UNIT_SPELLCAST_SENT,ACTIONBAR_UPDATE_STATE,\
+             CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+            "the seated line, the chain, then the selection update, with no attempt tail"
+        );
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::AttackSwing { .. } | ClientCommand::CancelAutoRepeat
+            )),
+            "the click runs no attempt tail: {sent:?}"
+        );
+        assert_eq!(
+            player_casts(&sent),
+            vec![(CHAIN_NEXT, Some(NEW))],
+            "the chain is cast at the clicked unit"
+        );
+        assert_eq!(selection, Some(OLD));
+        assert_eq!(records, vec![(CHAIN_NEXT, NEW)]);
+        let pending = f.app.world().resource::<crate::spell::PendingCast>();
+        assert!(pending.find(CHAIN_REFUSED, count).is_none());
+        assert!(pending.find(CHAIN_NEXT, count + 1).is_some());
     }
 
     /// `/target` then `/cast`: `TargetUnit` commits through the selection setter before it returns,
