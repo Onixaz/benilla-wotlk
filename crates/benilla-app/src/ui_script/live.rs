@@ -4667,9 +4667,12 @@ pub(crate) fn with_world_view<R>(world: &mut World, f: impl FnOnce(&mut LiveView
         let mut view = state.0.get_mut(world);
         f(&mut view)
     };
-    // The queued commands a write made inside its call (the cursor's window icon, `0x6162c0`)
-    // apply before the call returns.
-    state.0.apply(world);
+    // Read-only `read_live` calls take `&dyn LiveState` and queue no commands; skip `apply`.
+    if !benilla_ui::script::world_loan::is_reading() {
+        // The queued commands a write made inside its call (the cursor's window icon, `0x6162c0`)
+        // apply before the call returns.
+        state.0.apply(world);
+    }
     out
 }
 
