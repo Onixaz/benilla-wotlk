@@ -1,0 +1,417 @@
+//! A model frame's units in the booths' scenes: what the frame, not the unit, gives each batch of
+//! its copy. 12340 keys the light and the alpha a copy draws with on its frame: `SetModel` points
+//! the model's light callback at the frame (`[copy+0x2ac] = 0x960070`, `[copy+0x2b0] = frame`,
+//! `0x96015d`-`0x960167`), the round portrait at its own (`0x616bc0`, `0x619d1a`), and folds the
+//! frame's effective alpha into the model's (`[copy+0x178]`, `0x96010a`-`0x960145`), which the
+//! walk multiplies into every batch of it and of what is attached to it (`0x82e1d6`-`0x82e2c1`)
+//! and culls below `1e-4` (`0x821ef0`-`0x821efd`). So a batch takes them by its frame's layer,
+//! whatever unit it was copied from.
+
+use bevy::camera::visibility::RenderLayers;
+use bevy::prelude::*;
+
+use benilla_assets::materials::WowModelMaterial;
+use benilla_world::model_fade::FadeMaterials;
+use benilla_world::scene_list::FrameSceneMember;
+
+use super::booth::{BoothEmitter, BoothMatAlpha};
+use super::{light, BoothTwins, Booths, BOOTH_SETTLE_FRAMES};
+
+/// Which of the booths' two lights a frame's layer draws with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FrameLight {
+    /// The round portrait's own callback (`0x616bc0`): [`light::studio_light`].
+    Studio,
+    /// A `<PlayerModel>` pane's light, its class constructor's (`0x597370`, on at `0x597450`):
+    /// [`light::model_pane_light`].
+    Pane,
+}
+
+/// The booth a frame unit's layer belongs to, by its slot token, and the light it draws with: the
+/// 17 round-portrait layers and the six `<PlayerModel>` panes. The dressing room and the glue
+/// scene build no frame units yet.
+pub(super) fn frame_booth(layers: &RenderLayers) -> Option<(&'static str, FrameLight)> {
+    let layer = layers.iter().next()?;
+    if let Some(i) = layer.checked_sub(super::PORTRAIT_LAYER_BASE) {
+        if let Some(&token) = super::SLOTS.get(i) {
+            return Some((token, FrameLight::Studio));
+        }
+    }
+    let token = match layer {
+        super::PAPERDOLL_LAYER => super::PAPERDOLL_SLOT,
+        super::TABARD_LAYER => super::TABARD_SLOT,
+        super::INSPECT_LAYER => super::INSPECT_SLOT,
+        super::PETDOLL_LAYER => super::PETDOLL_SLOT,
+        super::STABLE_LAYER => super::STABLE_SLOT,
+        super::COMPANION_LAYER => super::COMPANION_SLOT,
+        _ => return None,
+    };
+    Some((token, FrameLight::Pane))
+}
+
+/// A frame batch's moving texture and tint, stamped by the dressing path on a frame's batch whose
+/// loops move: its relit material joins the UV and tint lane on its own id, as the world's joins
+/// on its own (`0x82f0f0` animates a frame's model as a world one).
+#[derive(Component, Clone)]
+pub(crate) struct FrameLoops(pub(crate) super::PreviewLoops);
+
+/// A frame batch drawn with its frame's light and alpha.
+#[derive(Component)]
+pub(super) struct FrameRelit;
+
+/// The lane a relit frame batch's moving texture joins.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct FrameMats<'w> {
+    materials: ResMut<'w, Assets<WowModelMaterial>>,
+    uv: ResMut<'w, benilla_world::doodad_anim::UvAnimMaterials>,
+    tint: ResMut<'w, benilla_world::doodad_anim::TintAnimMaterials>,
+    table: ResMut<'w, benilla_world::mat_anim_table::MatAnimTable>,
+}
+
+/// What [`frame_lights`] reads of one frame batch.
+type FrameBatch = (
+    Entity,
+    &'static RenderLayers,
+    &'static mut MeshMaterial3d<WowModelMaterial>,
+    Option<&'static mut FadeMaterials>,
+    &'static mut Visibility,
+    Option<&'static FrameLoops>,
+);
+
+/// Gives each new batch of a frame unit its frame's light and alpha, once:
+///
+/// - its steady material and its fade twins become the frame light's twins ([`light::BoothRig`]),
+///   the light swapped and nothing else; a twin whose source is not resident yet keeps the batch
+///   hidden and its booth awake, and is retried, so no batch draws under the world's light;
+/// - it takes its frame's alpha ([`BoothMatAlpha`], the pane's slot; none for a portrait);
+/// - its emitters and trails take the frame's light buffer and alpha ([`BoothEmitter`]);
+/// - the unit's rig rows reach the booth lights, which the relit batches bind.
+///
+/// Each relit batch wakes its booth and holds it for its texture, as a booth's bake did.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(super) fn frame_lights(
+    mut commands: Commands,
+    mut booths: ResMut<Booths>,
+    mut lights: ResMut<light::BoothLight>,
+    mut mats: FrameMats,
+    mut batches: Query<FrameBatch, (With<FrameSceneMember>, Without<FrameRelit>)>,
+    effects: Query<
+        (Entity, &RenderLayers),
+        (
+            With<FrameSceneMember>,
+            Or<(
+                With<benilla_world::particles::ParticleEmitter>,
+                With<benilla_world::ribbons::RibbonTrail>,
+            )>,
+            Without<BoothEmitter>,
+        ),
+    >,
+    rigs: Query<
+        &benilla_world::rig_palette::RigSkin,
+        (
+            With<FrameSceneMember>,
+            Changed<benilla_world::rig_palette::RigSkin>,
+        ),
+    >,
+    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+) {
+    for rig in &rigs {
+        palettes.mark_mirrored(rig.slot);
+    }
+    for (entity, layers, mut material, fade, mut vis, loops) in &mut batches {
+        let Some((token, which)) = frame_booth(layers) else {
+            continue;
+        };
+        let rig = match which {
+            FrameLight::Studio => &mut lights.studio,
+            FrameLight::Pane => &mut lights.pane,
+        };
+        let steady = rig.variant(&material.0, &mut mats.materials);
+        let twins = fade.as_deref().map(|fm| {
+            (
+                rig.variant(&fm.cutout, &mut mats.materials),
+                rig.relight(
+                    &BoothTwins {
+                        blend: Some(fm.blend.clone()),
+                        zfill: fm.zfill.clone(),
+                    },
+                    &mut mats.materials,
+                ),
+            )
+        });
+        let booth = booths.0.get_mut(token);
+        if rig.take_unready() {
+            // Never a world-lit batch in a frame: hidden until its twin can be built.
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            if let Some(booth) = booth {
+                booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+            }
+            continue;
+        }
+        let mut lane = BoothTwins::default();
+        if let (Some(mut fm), Some((cutout, relit))) = (fade, twins) {
+            fm.cutout = cutout;
+            if let Some(blend) = relit.blend.clone() {
+                fm.blend = blend;
+            }
+            fm.zfill = relit.zfill.clone();
+            // A frame's scene has no interior light: its light is the frame's.
+            fm.bake_blend = None;
+            lane = relit;
+        }
+        let animates = loops.is_some_and(|l| {
+            super::glue_booth::register_preview_loops(
+                &l.0,
+                &steady,
+                &lane,
+                (&mut mats.uv, &mut mats.tint, &mut mats.table),
+                &mut mats.materials,
+            )
+        });
+        if let Some(booth) = booth {
+            booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+            if let Some(tex) = mats
+                .materials
+                .get(&steady)
+                .and_then(|m| m.base.base_color_texture.clone())
+            {
+                booth.pending.push(tex);
+            }
+        }
+        material.0 = steady;
+        if *vis == Visibility::Hidden {
+            *vis = Visibility::Inherited;
+        }
+        let mut batch = commands.entity(entity);
+        batch.insert((
+            FrameRelit,
+            BoothMatAlpha {
+                base: 1.0,
+                slot: super::booth_slot_of_layer(layers),
+            },
+        ));
+        if animates {
+            batch.insert(benilla_world::doodad_anim::AnimMatPart);
+        }
+    }
+    for (entity, layers) in &effects {
+        let Some((_, which)) = frame_booth(layers) else {
+            continue;
+        };
+        let buffer = match which {
+            FrameLight::Studio => lights.studio.buffer.clone(),
+            FrameLight::Pane => lights.pane.buffer.clone(),
+        };
+        let mut effect = commands.entity(entity);
+        effect.insert(BoothEmitter {
+            slot: super::booth_slot_of_layer(layers),
+        });
+        if let Some(buffer) = buffer {
+            effect.insert(benilla_world::particles::buffer::EffectLightOverride(
+                buffer,
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_pass::ModelSlot;
+
+    fn buffer(
+        device: &bevy::render::renderer::RenderDevice,
+    ) -> bevy::render::render_resource::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn built(light_buf: &bevy::render::render_resource::Buffer) -> WowModelMaterial {
+        WowModelMaterial {
+            base: StandardMaterial::default(),
+            extension: benilla_assets::materials::WowModelExt {
+                clutter_fade: Vec4::ZERO,
+                model_flags: Vec4::ZERO,
+                sun_scale: Vec4::ZERO,
+                tint: Vec4::ONE,
+                sidn: Vec4::ZERO,
+                anim_slots: Vec4::ZERO,
+                wmo_unified: Vec4::ZERO,
+                combiner: Vec4::ZERO,
+                stage1: Vec4::ZERO,
+                texture2: None,
+                light_buf: light_buf.clone(),
+            },
+        }
+    }
+
+    /// A frame unit's batch draws with its frame's light and alpha, by its frame's layer
+    /// (`0x96015d`-`0x960167`, `0x619d1a`, `0x96010a`-`0x960145`): on a pane's layer the pane's
+    /// light, its fade twins too, and the pane's alpha, which hides it below `1e-4`
+    /// (`0x821ef0`-`0x821efd`) and draws it through its relit blend twin while partial
+    /// (`0x821f52`-`0x821f68`); on a round portrait's layer the portrait's light and no pane alpha;
+    /// on a layer of no booth nothing. A batch whose material is not resident yet waits hidden,
+    /// never drawn under the world's light. Its emitters take the frame's light and alpha.
+    #[test]
+    fn a_frame_batch_takes_its_frames_light_and_alpha_by_its_layer() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = bevy::render::renderer::RenderDevice::from(device);
+        let (world_buf, pane_buf, studio_buf) = (buffer(&device), buffer(&device), buffer(&device));
+        let mut lights = light::BoothLight::default();
+        lights.pane.buffer = Some(pane_buf.clone());
+        lights.studio.buffer = Some(studio_buf.clone());
+        let mut store = Assets::<WowModelMaterial>::default();
+        let steady = store.add(built(&world_buf));
+        let blend = store.add(built(&world_buf));
+        let mut app = App::new();
+        app.register_required_components::<Mesh3d, Visibility>();
+        app.insert_resource(store)
+            .insert_resource(lights)
+            .init_resource::<Booths>()
+            .init_resource::<crate::model_frame::ModelFrameAlphas>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        let batch = |app: &mut App, layer: usize, material: &Handle<WowModelMaterial>| {
+            app.world_mut()
+                .spawn((
+                    Mesh3d(Handle::default()),
+                    MeshMaterial3d(material.clone()),
+                    bevy::mesh::MeshTag(0),
+                    FadeMaterials {
+                        cutout: material.clone(),
+                        blend: blend.clone(),
+                        bake_blend: None,
+                        zfill: None,
+                        always_transparent: false,
+                        instance_alpha: 1.0,
+                    },
+                    RenderLayers::layer(layer),
+                    FrameSceneMember,
+                ))
+                .id()
+        };
+        let pane = batch(&mut app, super::super::PAPERDOLL_LAYER, &steady);
+        let portrait = batch(&mut app, super::super::PORTRAIT_LAYER_BASE, &steady);
+        let tile = batch(&mut app, super::super::UI_MODEL_FRAME_LAYER_BASE, &steady);
+        // A handle no store holds: its source is not resident.
+        let missing = Handle::<WowModelMaterial>::Uuid(
+            bevy::asset::uuid::Uuid::from_u128(0xf4a3_0001),
+            std::marker::PhantomData,
+        );
+        let waiting = batch(&mut app, super::super::PAPERDOLL_LAYER, &missing);
+        let cloud = {
+            use bevy::ecs::system::RunSystemOnce;
+            app.world_mut()
+                .run_system_once(|mut commands: Commands| {
+                    let em = benilla_assets::ModelEmitter {
+                        def: benilla_world::testing::plain_particle_def(),
+                        texture: Some(Handle::default()),
+                        bone_pivot: [0.0; 3],
+                        billboard: None,
+                        recursion: None,
+                        geometry: None,
+                        owner_reach: 0.0,
+                        water_bound: (Vec3::ZERO, 0.0),
+                        idle_seq: 0,
+                    };
+                    let e = benilla_world::particles::spawn_emitter(
+                        &mut commands,
+                        &em,
+                        Transform::IDENTITY,
+                        Default::default(),
+                        benilla_world::particles::EmitClock::Pinned,
+                    )
+                    .expect("a cloud");
+                    commands.entity(e).insert((
+                        RenderLayers::layer(super::super::PAPERDOLL_LAYER),
+                        FrameSceneMember,
+                    ));
+                    e
+                })
+                .expect("the cloud spawns")
+        };
+        app.add_systems(
+            Update,
+            (frame_lights, super::super::booth::push_booth_mat_alpha).chain(),
+        );
+        app.update();
+
+        let world = app.world();
+        let lit_by = |e: Entity| {
+            let mat = world.get::<MeshMaterial3d<WowModelMaterial>>(e).unwrap();
+            let mats = world.resource::<Assets<WowModelMaterial>>();
+            mats.get(&mat.0).unwrap().extension.light_buf.id()
+        };
+        let fade_lit_by = |e: Entity| {
+            let fm = world.get::<FadeMaterials>(e).unwrap();
+            let mats = world.resource::<Assets<WowModelMaterial>>();
+            let of = |h: &Handle<WowModelMaterial>| mats.get(h).unwrap().extension.light_buf.id();
+            (of(&fm.cutout), of(&fm.blend))
+        };
+        assert_eq!(lit_by(pane), pane_buf.id(), "the pane's light");
+        assert_eq!(fade_lit_by(pane), (pane_buf.id(), pane_buf.id()));
+        assert_eq!(lit_by(portrait), studio_buf.id(), "the portrait's light");
+        assert_eq!(fade_lit_by(portrait), (studio_buf.id(), studio_buf.id()));
+        assert_eq!(lit_by(tile), world_buf.id(), "no booth's layer: untouched");
+        let slot = |e: Entity| world.get::<BoothMatAlpha>(e).map(|m| m.slot);
+        assert_eq!(
+            slot(pane),
+            Some(Some(ModelSlot::Booth(super::super::PAPERDOLL_SLOT)))
+        );
+        assert_eq!(slot(portrait), Some(None), "a portrait has no pane alpha");
+        assert_eq!(slot(tile), None);
+        assert_eq!(
+            *world.get::<Visibility>(waiting).unwrap(),
+            Visibility::Hidden,
+            "no world-lit batch in a frame"
+        );
+        assert!(!world.entity(waiting).contains::<FrameRelit>(), "retried");
+        let em = world.entity(cloud);
+        assert_eq!(
+            em.get::<BoothEmitter>().map(|b| b.slot),
+            Some(Some(ModelSlot::Booth(super::super::PAPERDOLL_SLOT)))
+        );
+        assert_eq!(
+            em.get::<benilla_world::particles::buffer::EffectLightOverride>()
+                .map(|o| o.0.id()),
+            Some(pane_buf.id())
+        );
+
+        // The pane's alpha: below the floor the batch is skipped, partial it blends.
+        let pane_slot = ModelSlot::Booth(super::super::PAPERDOLL_SLOT);
+        let set_alpha = |app: &mut App, a: f32| {
+            app.world_mut()
+                .resource_mut::<crate::model_frame::ModelFrameAlphas>()
+                .0
+                .insert(pane_slot, a);
+            app.update();
+        };
+        set_alpha(&mut app, 0.00005);
+        assert_eq!(
+            *app.world().get::<Visibility>(pane).unwrap(),
+            Visibility::Hidden
+        );
+        assert_ne!(
+            *app.world().get::<Visibility>(portrait).unwrap(),
+            Visibility::Hidden,
+            "the pane's alpha is not the portrait's"
+        );
+        set_alpha(&mut app, 0.5);
+        let world = app.world();
+        assert_ne!(*world.get::<Visibility>(pane).unwrap(), Visibility::Hidden);
+        let drawn = world
+            .get::<MeshMaterial3d<WowModelMaterial>>(pane)
+            .unwrap()
+            .0
+            .id();
+        assert_eq!(drawn, world.get::<FadeMaterials>(pane).unwrap().blend.id());
+    }
+}

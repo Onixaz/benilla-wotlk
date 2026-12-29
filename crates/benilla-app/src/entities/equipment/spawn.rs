@@ -718,6 +718,7 @@ fn spawn_slot(
             if part.uv_loops().animates() {
                 child.insert(benilla_world::doodad_anim::AnimMatPart);
             }
+            scene.keep_loops(&mut child, || part.booth_loops());
             effective.dress(&mut child, &set);
         }
     });
@@ -811,6 +812,7 @@ fn spawn_slot(
         if part.uv_loops().animates() {
             card.insert(benilla_world::doodad_anim::AnimMatPart);
         }
+        scene.keep_loops(&mut card, || part.booth_loops());
         effective.dress(&mut card, &set);
     }
     // The item's emitters: free entities following `root` at rest pose, despawned with it. The

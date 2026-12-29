@@ -554,7 +554,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
-    // `SetUnit(unit)` clears the `SetModel` path; the unit token is resolved at render.
+    // `SetUnit(unit)` clears the `SetModel` path; the unit token is resolved at render. The
+    // frame's own alpha becomes the unit's display's model alpha (`0x5975e0`: the unit's alpha
+    // getter, vtable `+0xe8` = `0x715b50`, reads `CreatureModelAlpha / 255` off the display row
+    // at `[unit+0x968]`, 1.0 with none; `× 255` rounded at `0x597667`, stored as the frame's
+    // alpha byte by `0x48ea10` at `0x597673`), for a unit the call copies (`0x5975f8`).
     m.set(
         "SetUnit",
         lua.create_function(|lua, (this, unit): (Table, Value)| {
@@ -562,11 +566,26 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
                 Value::String(s) => Some(s.to_str()?.to_string()),
                 _ => None,
             };
+            let alpha = unit.as_deref().and_then(|token| {
+                let guid = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data")
+                    .token_guid(token)?;
+                crate::script::read_live(|live| live.unit_model_alpha(guid)).flatten()
+            });
             with_model(lua, &this, |m| {
                 m.unit = unit;
                 m.path = None;
                 m.creature = None;
             })?;
+            if let Some(alpha) = alpha {
+                let h = frame_handle_of(lua, &this)?;
+                let alpha = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                let mut model = crate::script::model_mut_of(lua);
+                // Paint only, as `SetAlpha`'s: the alpha carries down the subtree.
+                let targets = model.arena.subtree_targets(h);
+                model.paint_mut(&targets).arena.set_alpha(h, alpha);
+            }
             // A dress-up pane rebuilds from the unit's live model, dropping try-ons.
             super::dressup::redress_if_dressup(lua, &this)
         })?,
@@ -822,4 +841,41 @@ pub(super) fn install_ffx(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
     lua.set_named_registry_value(REG_MODELFFX_METHODS, m)
+}
+
+#[cfg(test)]
+mod set_unit_tests {
+    use crate::script::live::TestView;
+    use crate::script::{UiScript, UnitGuids};
+
+    /// `PlayerModel:SetUnit` makes the frame's own alpha the unit's display's model alpha
+    /// (`0x597652`-`0x597673`): a display at 102 draws its pane at 102/255, a unit at full alpha
+    /// at 1, whatever the script set before; a token naming no held unit sets nothing
+    /// (`0x5975f8`).
+    #[test]
+    fn set_unit_takes_the_frames_alpha_from_the_units_display() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_unit_guids(&UnitGuids {
+            player: 10,
+            target: 20,
+            ..Default::default()
+        });
+        s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent) pm:SetAlpha(0.5)"#)
+            .unwrap();
+        let mut view = TestView::default();
+        view.unit_model_alphas.insert(20, 102.0 / 255.0);
+        view.unit_model_alphas.insert(10, 1.0);
+        s.with_live(&mut view, |s| {
+            let byte = |s: &UiScript| {
+                (s.eval::<f64>("return pm:GetAlpha()").unwrap() * 255.0).round() as u32
+            };
+            s.run(r#"pm:SetUnit("party1")"#).unwrap();
+            assert_eq!(byte(s), 127, "no held unit: the script's alpha stays");
+            s.run(r#"pm:SetUnit("target")"#).unwrap();
+            assert_eq!(byte(s), 102, "the display's model alpha");
+            s.run(r#"pm:SetUnit("player")"#).unwrap();
+            assert_eq!(byte(s), 255);
+        });
+    }
 }

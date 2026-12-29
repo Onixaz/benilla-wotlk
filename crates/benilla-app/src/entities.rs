@@ -1966,7 +1966,8 @@ fn apply_unit_base_model_hide(
 /// while that alpha is under 0.99999, a solid batch too (`0x821f52`-`0x821f68`); the `Visibility`
 /// authority skips the batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers
 /// compose it. Written verbatim, never multiplied in, after the interior classifier; a part under an
-/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
+/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in, and a model frame's
+/// batch its frame's (`crate::portrait`), which folds the frame's alpha in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     far_twins: Res<benilla_world::model_render::FarSideTwins>,
@@ -1984,6 +1985,8 @@ fn apply_unit_mat_alpha(
         (
             Without<benilla_world::model_fade::RenderFade>,
             Without<benilla_world::model_fade::PendingAppearFade>,
+            // A frame's batch takes its frame's alpha, the frame's writer's (`0x9600e0`).
+            Without<benilla_world::scene_list::FrameSceneMember>,
         ),
     >,
     mut logged: Local<bool>,

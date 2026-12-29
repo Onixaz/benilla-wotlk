@@ -81,6 +81,63 @@ pub(crate) fn stripped_from_copy(attach: u16) -> bool {
     matches!(attach, 0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26)
 }
 
+/// The world units a model frame copies.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct FrameSources<'w, 's> {
+    units: Query<
+        'w,
+        's,
+        (
+            &'static NetEntity,
+            Option<&'static super::Equipment>,
+            Option<&'static super::equipment::HeldItems>,
+        ),
+    >,
+}
+
+impl FrameSources<'_, '_> {
+    /// A copy of `source` for the scene on `layer`, under `parent`, as `PlayerModel:SetUnit` makes
+    /// one (`0x5975e0`, `0x81f970` at `0x5975b0`) and the round portrait too (`0x6196d8`): the
+    /// unit's model, its worn look and what it holds, less the strip ([`stripped_from_copy`]);
+    /// hands closed by what the copy still holds at points 1 and 2 (`0x5976a0`-`0x5976e4`), which
+    /// the portrait never closes (`0x6196ae` arms no hand). It carries none of the unit's
+    /// animation state: its first sequence is the frame's arm ([`arm_frame_units`]). Nor the
+    /// unit's placement: the true scale is the unit's world matrix (`0x71c0e0`), not its model's,
+    /// so the copy stands at scale 1 and the frame poses it. `None` for an entity that is no
+    /// world unit.
+    pub(crate) fn spawn_copy(
+        &self,
+        commands: &mut Commands,
+        source: Entity,
+        layer: RenderLayers,
+        clock: FrameClock,
+        parent: Entity,
+    ) -> Option<Entity> {
+        let (net, equipment, held) = self.units.get(source).ok()?;
+        let mut copy = commands.spawn((
+            FrameBody {
+                net: NetEntity { scale: 1.0, ..*net },
+                layer,
+                source: Some(source),
+            },
+            clock,
+            Transform::IDENTITY,
+            Visibility::default(),
+            ChildOf(parent),
+        ));
+        if let Some(e) = equipment {
+            copy.insert(*e);
+        }
+        if let Some(held) = held.map(|h| h.copied(stripped_from_copy)) {
+            if clock == FrameClock::Live {
+                copy.insert(held.grip());
+            }
+            copy.insert(held);
+        }
+        Some(copy.id())
+    }
+}
+
 /// The dressing pass, then the frame's arm, so a frame unit is armed on the frame its model is
 /// built: the frame's set-unit call sets the copy's model (`[vtable+0xe4]` at `0x597650`) and arms
 /// it (`0x59768f`) in one call, with no frame between.
@@ -345,6 +402,23 @@ impl<'a> SceneOf<'a> {
         }
     }
 
+    /// Keeps a frame batch's moving texture and tint for its frame's relight, which joins its
+    /// relit material to the lane ([`crate::portrait::FrameLoops`]); a world batch's lane is its
+    /// material's own.
+    pub(crate) fn keep_loops(
+        self,
+        child: &mut bevy::ecs::system::EntityCommands<'_>,
+        loops: impl FnOnce() -> crate::portrait::PreviewLoops,
+    ) {
+        if self.is_world() {
+            return;
+        }
+        let loops = loops();
+        if loops.uv.is_some() || loops.rgb.is_some() {
+            child.insert(crate::portrait::FrameLoops(loops));
+        }
+    }
+
     /// Spawns a model entity of this scene in one command: `common`, plus the world scene's marks
     /// (`world`, built only for the world) or the frame's layer and scene mark. A world entity
     /// gets the same single spawn it had before frames shared the path.
@@ -397,6 +471,78 @@ mod tests {
             first_seq: None,
             pose: Default::default(),
         }
+    }
+
+    #[derive(Resource)]
+    struct Copies(Entity, Option<Entity>, Option<Entity>);
+
+    /// `PlayerModel:SetUnit` copies the unit's model into the frame's scene (`0x5975e0`): the copy
+    /// holds what the unit holds less the strip (`0x4eaf70`: the directed spell hand, 38, goes;
+    /// a sheathed weapon at 26 stays), and the pane closes a hand by what the copy holds at 1 or 2
+    /// (`0x5976a0`-`0x5976e4`), where the portrait closes none. The copy is no world object, reads
+    /// its look from its source, and stands at scale 1, the unit's true scale being its world
+    /// placement (`0x71c0e0`).
+    #[test]
+    fn a_frames_copy_holds_what_its_unit_holds_less_the_strip_and_closes_its_hands_by_it() {
+        use super::super::attach_id::{HAND_LEFT, HAND_RIGHT};
+        use super::super::equipment::HeldItems;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let unit = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Player,
+                    display_id: Some(49),
+                    scale: 2.0,
+                },
+                HeldItems::holding(&[(0, HAND_RIGHT, 1), (1, 0x26, 2), (2, 0x1a, 3)]),
+            ))
+            .id();
+        let stage = app.world_mut().spawn_empty().id();
+        app.insert_resource(Copies(unit, None, None));
+        app.add_systems(
+            Update,
+            move |mut commands: Commands, sources: FrameSources, mut out: ResMut<Copies>| {
+                let layer = RenderLayers::layer(9);
+                let live = FrameClock::Live;
+                out.1 = sources.spawn_copy(&mut commands, out.0, layer.clone(), live, stage);
+                let still = FrameClock::Still;
+                out.2 = sources.spawn_copy(&mut commands, out.0, layer, still, stage);
+            },
+        );
+        app.update();
+        let Copies(_, Some(live), Some(still)) = *app.world().resource::<Copies>() else {
+            panic!("a world unit is copied");
+        };
+        let kept = HeldItems::holding(&[(0, HAND_RIGHT, 1), (2, 0x1a, 3)]);
+        for copy in [live, still] {
+            let e = app.world().entity(copy);
+            assert!(!e.contains::<NetEntity>(), "a copy is no world object");
+            let body = e.get::<FrameBody>().expect("a frame's unit");
+            assert_eq!(body.source, Some(unit));
+            assert_eq!(body.net.display_id, Some(49));
+            assert_eq!(body.net.scale, 1.0, "the frame poses the copy");
+            assert_eq!(e.get::<ChildOf>().map(ChildOf::parent), Some(stage));
+            assert!(
+                e.get::<HeldItems>().is_some_and(|h| *h == kept),
+                "the spell hand's model is stripped, the sheath and the hand keep theirs"
+            );
+        }
+        let grip = app
+            .world()
+            .get::<crate::creature_anim::HandGrip>(live)
+            .copied()
+            .expect("the pane closes its hands");
+        assert!(grip.right && !grip.left, "the sword closes the right hand");
+        assert!(
+            !app.world()
+                .entity(still)
+                .contains::<crate::creature_anim::HandGrip>(),
+            "the portrait closes no hand"
+        );
+        // A left-hand item closes the left.
+        assert!(HeldItems::holding(&[(1, HAND_LEFT, 4)]).grip().left);
     }
 
     /// The frame arms its copy's first sequence, Stand from its start: a pane at rate 1 and looped

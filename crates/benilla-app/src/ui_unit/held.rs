@@ -248,9 +248,33 @@ pub(crate) struct UnitLive<'w, 's> {
     movers: Query<'w, 's, &'static Transform, With<crate::net::ActiveMover>>,
     /// The selection colour's viewer.
     viewer: crate::far_sight::Viewer<'w, 's>,
+    /// The display rows a unit's model alpha is read off (`[unit+0x968]`).
+    displays: (
+        Query<'w, 's, &'static crate::net::NetEntity>,
+        Option<Res<'w, crate::entities::Creatures>>,
+    ),
 }
 
 impl UnitLive<'_, '_> {
+    /// A held unit's model alpha (`0x715b50`): its display row's `CreatureModelAlpha / 255`, 1.0
+    /// with no row; `None` for a guid that is no held unit.
+    pub(crate) fn model_alpha(&self, guid: u64) -> Option<f32> {
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if store.0.type_mask() & 0x8 == 0 {
+            return None;
+        }
+        let (nets, creatures) = &self.displays;
+        let display = nets.get(entity).ok().and_then(|n| n.display_id);
+        Some(
+            creatures
+                .as_deref()
+                .zip(display)
+                .and_then(|(c, d)| c.display_base_alpha(d))
+                .unwrap_or(1.0),
+        )
+    }
+
     /// The object lookup (`0x4d4db0`): `guid`'s held descriptor, whatever its type.
     fn store(&self, guid: u64) -> Option<&ObjectStore> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;
