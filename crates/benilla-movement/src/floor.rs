@@ -159,10 +159,9 @@ pub fn links(defs: &[Arc<PlacedWmo>], pose: Pose, ground: Option<f32>) -> Links 
 /// the way down's start is no nearer than (`0x7c2a03`); and with nothing met and no ground, the
 /// way up's, which the ground does not race.
 fn race(defs: &[Arc<PlacedWmo>], pose: Pose, ground: Option<f32>) -> [Option<Nearest>; 2] {
-    // The ground's share is of a thousand yards from the start (`0x9e1134`), and ground over the
-    // start is none (`0x7c2953`).
+    // Ground over the start is none (`0x7c2953`).
     let ground = ground
-        .map(|z| (pose.down.from.z - z) / REACH)
+        .map(|z| ground_share(pose.down.from.z, z))
         .filter(|t| *t >= 0.0);
     let hits = cast(defs, pose.down, pose.both);
     if ground.is_none() && hits.iter().all(|h| h.near().is_none()) {
@@ -173,6 +172,14 @@ fn race(defs: &[Arc<PlacedWmo>], pose: Pose, ground: Option<f32>) -> [Option<Nea
         let near = h.near().is_some_and(|t| ground.is_none_or(|g| g >= t));
         near.then_some(h)
     })
+}
+
+/// The ground's share of the ray when it lies at `z` under a start at `from_z` (`0x7c293e`-`0x7c2950`):
+/// the drop times a thousandth (`0x9e1134`), at the unit's 53 bits, then kept as an `f32`. Not
+/// the drop over [`REACH`], which can round to the next `f32`.
+fn ground_share(from_z: f32, z: f32) -> f32 {
+    const THOUSANDTH: f32 = 0.001;
+    ((f64::from(from_z) - f64::from(z)) * f64::from(THOUSANDTH)) as f32
 }
 
 /// The nearest faces on the way `leg` (`0x7c2700`), of the moved defs, then of the others;
@@ -516,46 +523,75 @@ mod tests {
     }
 
     /// Ground at the floor's very share keeps the floor (`0x7c2a03`, `0x7c2a11`): only ground
-    /// nearer than it answers.
+    /// nearer than it answers, for a moved def's link as for a placed one's.
     #[test]
     fn ground_level_with_the_floor_keeps_the_floor() {
-        let defs = [Arc::new(wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]))];
         let pose = Pose::unit(Vec3::new(1.0, 2.0, 1.0));
-        let t = cast(&defs, pose.down, true)[1]
-            .near()
-            .expect("the floor is met");
-        let share = |z: f32| (pose.down.from.z - z) / REACH;
-        // The ground's height whose share is the floor's, a few steps of an f32 from the nearest,
-        // and the lowest one over it whose share is less.
-        let mut z = pose.down.from.z - t * REACH;
-        for _ in 0..1024 {
-            if share(z) == t {
-                break;
+        // 12340's share of the ground (`0x7c293e`-`0x7c2950`), written out apart from the code's.
+        let share =
+            |z: f32| ((f64::from(pose.down.from.z) - f64::from(z)) * f64::from(0.001f32)) as f32;
+        for moved in [false, true] {
+            let mut def = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+            def.flags |= if moved { DEF_MOVED } else { 0 };
+            let defs = [Arc::new(def)];
+            let t = cast(&defs, pose.down, true)[usize::from(!moved)]
+                .near()
+                .expect("the floor is met");
+            assert!(t > 0.0, "the floor lies under the start");
+            // The ground's height whose share is the floor's, a few steps of an f32 from the
+            // nearest, and the lowest one over it whose share is less.
+            let mut z = pose.down.from.z - t * REACH;
+            for _ in 0..1024 {
+                if share(z) == t {
+                    break;
+                }
+                z = if share(z) > t {
+                    z.next_up()
+                } else {
+                    z.next_down()
+                };
             }
-            z = if share(z) > t {
-                z.next_up()
-            } else {
-                z.next_down()
-            };
+            assert_eq!(share(z), t, "a ground height level with the floor");
+            // The floor's share is of the whole ray, 0.1 yd longer than the ground's thousand
+            // yards, so that height lies over the floor: shares, not yards, are compared.
+            assert!(z > 0.0, "the tie lies over the floor, at {z}");
+            let mut higher = z.next_up();
+            while share(higher) >= t {
+                higher = higher.next_up();
+            }
+            let link = Some(Link { def: 0, group: 0 });
+            let kept = links(&defs, pose, Some(z));
+            assert_eq!(
+                under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(z)),
+                Floor::Wmo(Some(7))
+            );
+            assert_eq!(
+                if moved { kept.moved } else { kept.placed },
+                link,
+                "moved {moved}"
+            );
+            assert_eq!(
+                under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(higher)),
+                Floor::Ground
+            );
+            assert_eq!(links(&defs, pose, Some(higher)), Links::default());
         }
-        assert_eq!(share(z), t, "a ground height level with the floor");
-        let mut higher = z.next_up();
-        while share(higher) >= t {
-            higher = higher.next_up();
+    }
+
+    /// The ground's share is the drop times the `f32` thousandth at 53 bits (`0x7c294a`), which
+    /// rounds otherwise than the drop over a thousand yards does at some heights.
+    #[test]
+    fn the_grounds_share_is_its_drop_times_a_thousandth() {
+        let from = 1.1f32;
+        let mut differ = 0;
+        let mut z = -3.0f32;
+        while z < from {
+            let x87 = ((f64::from(from) - f64::from(z)) * f64::from(0.001f32)) as f32;
+            assert_eq!(ground_share(from, z).to_bits(), x87.to_bits(), "at {z}");
+            differ += usize::from((from - z) / REACH != x87);
+            z += 0.001;
         }
-        assert_eq!(
-            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(z)),
-            Floor::Wmo(Some(7))
-        );
-        assert_eq!(
-            links(&defs, pose, Some(z)).placed,
-            Some(Link { def: 0, group: 0 })
-        );
-        assert_eq!(
-            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(higher)),
-            Floor::Ground
-        );
-        assert_eq!(links(&defs, pose, Some(higher)), Links::default());
+        assert!(differ > 0, "some heights round apart");
     }
 
     #[test]
