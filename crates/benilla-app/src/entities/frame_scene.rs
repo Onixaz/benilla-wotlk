@@ -26,7 +26,7 @@ use crate::net::NetEntity;
 /// gives them, and the frame's layer. Its rig is a stage's ([`crate::portrait::StageRig`]): the
 /// world-view parker judges world rigs against the world's camera alone.
 #[derive(Component, Clone)]
-#[require(crate::portrait::StageRig, FrameSceneMember)]
+#[require(crate::portrait::StageRig = crate::portrait::StageRig, FrameSceneMember)]
 pub(crate) struct FrameBody {
     pub(crate) net: NetEntity,
     /// The frame's layer, which every entity of the unit's model takes.

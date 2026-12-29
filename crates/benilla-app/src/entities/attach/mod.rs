@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::animation::transition::AnimationTransitions;
 
 use crate::creature_anim::AnimDriver;
-use crate::net::{NetEntity, ObjectStore};
+use crate::net::ObjectStore;
 use crate::player::CameraPivot;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::JoinedFade;
@@ -1231,6 +1231,7 @@ fn display_label(handle: &ModelHandle) -> String {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::net::NetEntity;
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use benilla_world::entity_shade::GroundShade;
     use bevy::ecs::world::CommandQueue;
