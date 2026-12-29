@@ -2387,7 +2387,14 @@ mod attack_stand_tests {
             ..crate::ui_action::Spells::empty_for_tests()
         });
         let me = world
-            .spawn((crate::net::SelfPlayer, crate::net::Guid(ME)))
+            .spawn((
+                crate::net::SelfPlayer,
+                crate::net::Guid(ME),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x19,
+                )])),
+            ))
             .id();
         world.insert_resource(crate::net::SelfGuid(Some(ME)));
         world.init_resource::<crate::net::GuidIndex>();

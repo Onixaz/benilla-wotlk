@@ -805,35 +805,37 @@ fn refuse_casts(
                     .map_or(0, |r| r.target)
             })
             .collect();
-        let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() else {
-            return;
-        };
-        for (&(cast, reason), target) in refused.iter().zip(targets) {
-            let reason = reason.unwrap_or(crate::ui_action::cast_fail::DONT_REPORT);
-            let gate = crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count);
-            let tail = crate::ui_cast::RefusalTail {
-                caster: cast.caster,
-                count: cast.count,
-                unit: (Some(cast.caster) != active).then_some(cast.caster),
-                gate,
-                target,
+        {
+            let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() else {
+                return;
             };
-            ui.cast_edge(crate::ui_cast::CastBarEdge::Refused {
-                fail: crate::ui_action::CastFail::local(cast.spell_id, reason),
-                tail: Some(tail),
-            });
-            ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
-                crate::spell::RefusalFinish {
-                    spell_id: cast.spell_id,
-                    cast_count: cast.count,
+            for (&(cast, reason), target) in refused.iter().zip(targets) {
+                let reason = reason.unwrap_or(crate::ui_action::cast_fail::DONT_REPORT);
+                let gate =
+                    crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count);
+                let tail = crate::ui_cast::RefusalTail {
                     caster: cast.caster,
-                    unit: tail.unit,
+                    count: cast.count,
+                    unit: (Some(cast.caster) != active).then_some(cast.caster),
                     gate,
                     target,
-                },
-            ));
+                };
+                ui.cast_edge(crate::ui_cast::CastBarEdge::Refused {
+                    fail: crate::ui_action::CastFail::local(cast.spell_id, reason),
+                    tail: Some(tail),
+                });
+                ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
+                    crate::spell::RefusalFinish {
+                        spell_id: cast.spell_id,
+                        cast_count: cast.count,
+                        caster: cast.caster,
+                        unit: tail.unit,
+                        gate,
+                        target,
+                    },
+                ));
+            }
         }
-        drop(ui);
         crate::ui_script::live::fire_handler_events(world);
     });
 }
@@ -853,9 +855,23 @@ mod tests {
         const GLAIVE: u32 = 66456;
         let mut world = World::new();
         world.init_resource::<PendingCast>();
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.init_resource::<crate::net::GuidIndex>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_action::RefusalsSeen>();
         world.init_resource::<super::super::targeting::TrajectoryTargeting>();
+        let pet = world
+            .spawn(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x9,
+                )]),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(PET, pet);
         {
             let mut pending = world.resource_mut::<PendingCast>();
             for count in [3, 4, 5] {
@@ -920,7 +936,7 @@ mod tests {
     }
 
     /// A bare app carrying the trajectory send, with our controlled pet or another unit the active mover; `held` holds the cast for its animation.
-    fn signal_app(
+    fn trajectory_signal_app(
         held: bool,
         controlled: bool,
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>, Entity) {
@@ -1000,6 +1016,11 @@ mod tests {
         app.init_resource::<crate::ui_action::usable_cache::UsableCaches>();
         app.init_resource::<crate::ui_script::live::UiEvents>();
         app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<crate::spell::PendingCast>();
+        app.init_resource::<crate::spell::QueuedMeleeSpell>();
+        app.init_resource::<crate::ui_cast::UnitCasts>();
+        app.init_resource::<crate::ui_script::UiClock>();
+        app.init_resource::<crate::names::NameCache>();
         app.world_mut()
             .insert_resource(crate::net::SelfGuid(Some(SIGNAL_ME)));
         let script = benilla_ui::script::UiScript::new().expect("a VM");
@@ -1009,10 +1030,17 @@ mod tests {
                    local l = CreateFrame("Frame")
                    for _, e in ipairs({'ACTIONBAR_UPDATE_STATE', 'CURRENT_SPELL_CAST_CHANGED',
                                        'ACTIONBAR_UPDATE_COOLDOWN', 'SPELL_UPDATE_COOLDOWN',
-                                       'PET_BAR_UPDATE_COOLDOWN'}) do
+                                       'PET_BAR_UPDATE_COOLDOWN', 'UNIT_SPELLCAST_FAILED_QUIET'}) do
                        l:RegisterEvent(e)
                    end
-                   l:SetScript("OnEvent", function(_, e) table.insert(Seen, e) end)"#,
+                   l:SetScript("OnEvent", function(_, e, ...)
+                       if e == 'UNIT_SPELLCAST_FAILED_QUIET' then
+                           local unit, name, rank, count = ...
+                           table.insert(Seen, e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(count))
+                       else
+                           table.insert(Seen, e)
+                       end
+                   end)"#,
             )
             .expect("the listener registers");
         app.world_mut().insert_non_send_resource(script);
@@ -1023,6 +1051,10 @@ mod tests {
                 GlobalTransform::default(),
                 crate::net::Guid(SIGNAL_PET),
                 crate::net::ActiveMover,
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x9,
+                )])),
             ))
             .id();
         let pet = if controlled { SIGNAL_PET } else { 0x99 };
@@ -1051,7 +1083,7 @@ mod tests {
     /// `0x8054c0`-`0x8054e5`: an unheld aimed pet send runs the selection update before the cooldown start (`0x80b583`).
     #[test]
     fn an_unheld_trajectory_send_runs_the_selection_update_before_its_cooldown() {
-        let (mut app, sent, _mover) = signal_app(false, true);
+        let (mut app, sent, _mover) = trajectory_signal_app(false, true);
         app.world_mut()
             .resource_mut::<crate::vehicle::TrajectoryCasts>()
             .0
@@ -1074,7 +1106,7 @@ mod tests {
     /// `0x80a183`, `0x80a190`, `0x80de60`: a held press fires no selection update; its release does, before the cooldown signals.
     #[test]
     fn a_held_trajectory_press_runs_the_selection_update_at_its_release() {
-        let (mut app, sent, mover) = signal_app(true, true);
+        let (mut app, sent, mover) = trajectory_signal_app(true, true);
         app.world_mut()
             .resource_mut::<crate::vehicle::TrajectoryCasts>()
             .0
@@ -1110,7 +1142,7 @@ mod tests {
     #[test]
     fn a_refused_trajectory_cast_runs_the_selection_update_for_our_controlled_unit() {
         let refused = |controlled: bool, count: u8| -> String {
-            let (mut app, sent, _mover) = signal_app(false, controlled);
+            let (mut app, sent, _mover) = trajectory_signal_app(false, controlled);
             app.world_mut()
                 .resource_mut::<crate::vehicle::TrajectoryCasts>()
                 .0
@@ -1125,11 +1157,16 @@ mod tests {
         };
         assert_eq!(
             refused(true, 1),
-            "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+            "UNIT_SPELLCAST_FAILED_QUIET:pet::1,\
+             ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
             "our controlled unit"
         );
         assert_eq!(refused(false, 1), "", "another caster");
-        assert_eq!(refused(true, 0), "", "a zero count");
+        assert_eq!(
+            refused(true, 0),
+            "UNIT_SPELLCAST_FAILED_QUIET:pet::0",
+            "a zero count still ends the cast, with no selection update"
+        );
     }
 
     /// A released cast's GO is ours once: it is found by caster and spell, then spent.

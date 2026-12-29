@@ -645,6 +645,13 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
             .find(spell_id, cast_count)
             .map(|rec| rec.caster)
             .filter(|&c| c != 0 && Some(c) != r.self_guid.0);
+        if !success {
+            if let Some(reason) = reason {
+                r.ui.world(move |world| {
+                    crate::ui_action::cancel_repeat_on_refusal(world, reason);
+                });
+            }
+        }
         cast_result(
             (spell_id, cast_count, wire_reason.unwrap_or(0)),
             success,
@@ -703,6 +710,7 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
                 (0x17, None) => {}
                 // The line, then the end, on `DONT_REPORT` after a silent exit (`0x8086ff`).
                 (_, Some(caster)) => r.ui.world(move |world| {
+                    crate::ui_action::play_refusal_fizzle(world, spell_id);
                     crate::ui_action::refuse_then_end(world, fail, caster, cast_count);
                 }),
                 (_, None) => r.ui.refuse(fail),
@@ -764,7 +772,7 @@ fn finish_steps(
 /// at the held record's target (`0x805587`-`0x805595`), then the record's release (`0x8055a2`),
 /// then the selection update when `select` (`0x8055b5`).
 /// `unit` names our controlled pet or vehicle when it cast: the chained spell goes out with that
-/// unit as caster (`0x805597`), the player's otherwise.
+/// unit as caster (`0x805599`), the player's otherwise.
 fn finish_ours(
     ui: &mut crate::ui_script::live::UiEvents,
     spell_id: u32,
@@ -931,7 +939,7 @@ fn select_now(mut ui: ResMut<crate::ui_script::live::UiEvents>) {
 }
 
 /// The `modalNextSpell` chain's send at the held record's target (`0x805587`-`0x805595`), the selection when it is 0 (`0x80cb42`-`0x80cb4e`), through every rung a press takes; its `UNIT_SPELLCAST_SENT` in the handler's turn (`0x80b556`). With `unit`, our controlled
-/// pet or vehicle casts it, as the finish passes its casting unit to the cast entry (`0x805597`).
+/// pet or vehicle casts it, as the finish passes its casting unit to the cast entry (`0x805599`).
 fn send_chained(
     In((next, unit, target)): In<(u32, Option<u64>, u64)>,
     mut ladder: CastLadder,
@@ -3099,7 +3107,7 @@ mod tests {
     }
 
     /// A controlled unit's finish chains with that unit as caster (`0x8054f0` passes its casting
-    /// unit to the cast entry at `0x805597`): our vehicle's go sends the chained spell as
+    /// unit to the cast entry at `0x805599`): our vehicle's go sends the chained spell as
     /// `CMSG_PET_CAST_SPELL` for the vehicle, never as the player's `CMSG_CAST_SPELL`.
     #[test]
     fn a_controlled_units_go_chains_with_that_unit_as_caster() {

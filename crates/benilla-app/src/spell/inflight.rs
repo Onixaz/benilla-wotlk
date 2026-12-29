@@ -221,7 +221,7 @@ fn has_cast_time(
     ms.saturating_add(if ranged { 500 } else { 0 }) > 0
 }
 
-/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`).
+/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
 pub(crate) fn cancel_records(
     world: &mut World,
     records: &[(PendingRecord, u64)],
@@ -235,6 +235,12 @@ pub(crate) fn cancel_records(
         .next()
         .and_then(|s| s.0.unit_pet_guid());
     for &(record, unit) in records {
+        if world
+            .get_resource::<Spells>()
+            .is_some_and(|s| s.catalog.get(record.spell_id).is_none())
+        {
+            continue;
+        }
         let entity = world.resource::<GuidIndex>().0.get(&unit).copied();
         let sends = world
             .get_resource::<Spells>()
@@ -252,6 +258,14 @@ pub(crate) fn cancel_records(
                     spell_id: record.spell_id,
                     count: record.count,
                 });
+            }
+        }
+        let unit_present = crate::ui_action::refusal_unit_present(world, unit);
+        if record.item.is_some() && record.caster != 0 {
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+                ui.cast_edge(crate::ui_cast::CastBarEdge::CastItemCancelled(
+                    record.caster,
+                ));
             }
         }
         if let Some(e) = entity {
@@ -275,24 +289,31 @@ pub(crate) fn cancel_records(
             });
         }
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            // The end names the cancelled record's own spell and count (`0x7fee19`, `0x7fee2c`).
-            ui.cast_edge(crate::ui_cast::CastBarEdge::Failed {
-                caster: unit,
-                spell_id: record.spell_id,
-                cast_count: record.count,
-                reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
-            });
-            // `0x806366` -> `0x8054f0`: the whole finish, chain, release and gated selection.
-            ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
-                crate::spell::RefusalFinish {
+            if unit_present {
+                // The end names the cancelled record's own spell and count (`0x7fee19`, `0x7fee2c`).
+                ui.cast_edge(crate::ui_cast::CastBarEdge::Failed {
+                    caster: unit,
                     spell_id: record.spell_id,
                     cast_count: record.count,
-                    caster: unit,
-                    unit: (unit != 0 && Some(unit) != active).then_some(unit),
-                    gate: crate::spell::selects_unit(active, controlled, Some(unit), record.count),
-                    target: record.target,
-                },
-            ));
+                    reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
+                });
+                // `0x806366` -> `0x8054f0`: the whole finish, chain, release and gated selection.
+                ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
+                    crate::spell::RefusalFinish {
+                        spell_id: record.spell_id,
+                        cast_count: record.count,
+                        caster: unit,
+                        unit: (Some(unit) != active).then_some(unit),
+                        gate: crate::spell::selects_unit(
+                            active,
+                            controlled,
+                            Some(unit),
+                            record.count,
+                        ),
+                        target: record.target,
+                    },
+                ));
+            }
             if stops_repeat {
                 ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
             }
@@ -773,13 +794,31 @@ impl SelfCancel<'_, '_> {
                 }
                 match slot {
                     Inflight::Cast(_) => {
-                        if let Some(record) = pending.current().copied() {
+                        let record = pending
+                            .current()
+                            .filter(|r| r.spell_id == spell_id)
+                            .copied();
+                        if let Some(record) = record {
                             pending.release_record(&record);
                         }
                         // The cancel ends the cast by its caller's reason, then `STOP` (`0x806200`, `0x806349` -> `0x7fedd0`).
                         // Esc and the controls clear stop a craft repeat (`0x809aac`, `0x8063c5`); a move's cancel does not (`0x8066d2`).
                         if let Some(caster) = self_guid.0 {
-                            press.cancelled(caster, reason, !moved);
+                            // `0x806366` -> `0x8054f0`: the record's chain at its target, its release and the gated selection.
+                            let finish = record.map(|r| crate::spell::RefusalFinish {
+                                spell_id: r.spell_id,
+                                cast_count: r.count,
+                                caster,
+                                unit: None,
+                                gate: crate::spell::selects_unit(
+                                    Some(caster),
+                                    None,
+                                    Some(caster),
+                                    r.count,
+                                ),
+                                target: r.target,
+                            });
+                            press.cancelled(caster, reason, !moved, finish);
                         }
                         // `spell_failed_other`'s self reap, run early so the echo finds it done.
                         if let Some(e) = self_e {
@@ -1029,13 +1068,19 @@ mod tests {
             world.init_resource::<PendingCast>();
             world.init_resource::<crate::ui_script::live::UiEvents>();
             world.insert_resource(crate::ui_pet::PetList(head.to_vec()));
-            let pet = world.spawn(Casting {
-                spell_id: CLAW,
-                cast_count: 4,
-                until: None,
-                listed: true,
-                hidden: false,
-            });
+            let pet = world.spawn((
+                Casting {
+                    spell_id: CLAW,
+                    cast_count: 4,
+                    until: None,
+                    listed: true,
+                    hidden: false,
+                },
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x9,
+                )])),
+            ));
             let pet = pet.id();
             world.resource_mut::<GuidIndex>().0.insert(PET, pet);
             (world, rx, pet)
@@ -1074,7 +1119,14 @@ mod tests {
                         cast_count: 4,
                         reason: benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)
                     },
-                    crate::ui_cast::CastBarEdge::Selection,
+                    crate::ui_cast::CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
+                        spell_id: CLAW,
+                        cast_count: 4,
+                        caster: PET,
+                        unit: Some(PET),
+                        gate: false,
+                        target: 0,
+                    }),
                     crate::ui_cast::CastBarEdge::RecastStop
                 ]
             );
@@ -1682,7 +1734,14 @@ mod tests {
                     caster: 10,
                     reason: 0x1b,
                 },
-                CastBarEdge::Selection,
+                CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
+                    spell_id: FIREBALL,
+                    cast_count: 1,
+                    caster: 10,
+                    unit: None,
+                    gate: true,
+                    target: 0,
+                }),
                 CastBarEdge::RecastStop,
             ];
             let (edges, log) = cancelled(SCROLL);

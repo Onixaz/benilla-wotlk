@@ -7,7 +7,7 @@ use std::time::Instant;
 use benilla_ui::script::UiScript;
 
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, SelfPlayer};
+use crate::net::{NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 use super::errors::{first_missing_totem, first_short_reagent};
 use super::{cast_fail, CastFail, Caster, Shown, Spells};
@@ -584,6 +584,101 @@ pub(crate) fn refusal_unit_present(world: &World, guid: u64) -> bool {
         .is_some_and(|s| s.0.is_unit())
 }
 
+/// `0x808325`-`0x808334`: our active player gets the spell's school fizzle sound on any refusal but `DONT_REPORT`.
+pub(crate) fn play_refusal_fizzle(world: &mut World, spell_id: u32) {
+    let Some(guid) = world.get_resource::<SelfGuid>().and_then(|g| g.0) else {
+        return;
+    };
+    let Some(entity) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+    else {
+        return;
+    };
+    if world.get::<crate::net::ObjectStore>(entity).is_none() {
+        return;
+    }
+    let sound_id = world.get_resource::<Spells>().and_then(|s| {
+        s.catalog
+            .get(spell_id)
+            .and_then(|d| s.catalog.fizzle_sound(d))
+    });
+    let Some(sound_id) = sound_id else {
+        return;
+    };
+    if let Some(mut messages) = world.get_resource_mut::<Messages<crate::net::ServerSoundMessage>>()
+    {
+        messages.write(crate::net::ServerSoundMessage {
+            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
+            sound_id,
+            source: Some(entity),
+        });
+    }
+}
+
+/// `0x808234`-`0x808304`: a not-ready (`0x43`) or in-progress (`0x69`) refusal cancels a running repeat whose spell holds `AttributesEx3 0x400000`, with `CMSG_CANCEL_CAST` count 0 then the local repeat cancel (`0x807560` with its args), before the line.
+pub(crate) fn cancel_repeat_on_refusal(world: &mut World, reason: u8) {
+    if !matches!(reason, 0x3c | 0x61) {
+        return;
+    }
+    let Some(cached) = world
+        .get_resource::<crate::spell::AutoRepeatActive>()
+        .and_then(|a| a.0)
+    else {
+        return;
+    };
+    let cancels = world
+        .get_resource::<Spells>()
+        .and_then(|s| s.catalog.get(cached))
+        .is_some_and(|d| d.casting_cancels_autorepeat());
+    if !cancels {
+        return;
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(crate::net::ClientCommand::CancelCast {
+            spell_id: cached,
+            count: 0,
+        });
+    }
+    let self_e = world
+        .get_resource::<SelfGuid>()
+        .and_then(|g| g.0)
+        .and_then(|g| {
+            world
+                .get_resource::<crate::net::GuidIndex>()
+                .and_then(|i| i.0.get(&g).copied())
+        });
+    let (held, stop) = match world.get_resource_mut::<crate::spell::AutoRepeatActive>() {
+        Some(mut a) => {
+            let held = a.0.take().is_some();
+            (held, held && a.1.is_none())
+        }
+        None => (false, false),
+    };
+    if !held {
+        return;
+    }
+    if let Some(e) = self_e {
+        if let Ok(mut entity) = world.get_entity_mut(e) {
+            entity.remove::<(
+                crate::creature_anim::AutoRepeatArmed,
+                crate::creature_anim::RangedHold,
+                crate::creature_anim::NockedAmmo,
+                crate::creature_anim::NockLatch,
+            )>();
+        }
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
+    }
+    if stop {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+            ui.fire("STOP_AUTOREPEAT_SPELL", Vec::new());
+        }
+        crate::ui_script::live::fire_handler_events(world);
+    }
+}
+
 /// A local refusal's display and cast end (`0x808200`): the line and log first, then, with a
 /// record, `DONT_REPORT`'s early return (`0x80844d`) or the wire reason through `0x7fecc0`
 /// (`0x808b75`) when the record's caster resolves to a unit (`0x808b5e`).
@@ -593,6 +688,10 @@ pub(crate) fn show_refusal_edge(
     tail: Option<crate::ui_cast::RefusalTail>,
 ) {
     const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
+    cancel_repeat_on_refusal(world, fail.reason);
+    if fail.reason != DONT_REPORT {
+        play_refusal_fizzle(world, fail.spell_id);
+    }
     let quiet = if fail.reason == DONT_REPORT {
         note_dont_report(world, fail.spell_id, fail.reason);
         false
@@ -726,5 +825,51 @@ mod tests {
         );
         last.set_clock_ms(70_000);
         assert!(last.repeats_now(AUTO_SHOT, 0x2a, Some(AUTO_SHOT)));
+    }
+
+    /// `0x808325`-`0x808334`: our refusal plays the spell's school fizzle sound on the active player.
+    #[test]
+    fn the_refusal_fizzle_plays_the_school_sound_on_the_active_player() {
+        use bevy::prelude::*;
+        let mut world = World::new();
+        world.init_resource::<Messages<crate::net::ServerSoundMessage>>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(crate::net::SelfGuid(Some(7)));
+        let entity = world
+            .spawn(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x19,
+                )]),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(7, entity);
+        let catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                133u32,
+                benilla_formats::SpellDisplay {
+                    school_mask: 1,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .with_fizzle_sounds([Some(1103), None, None, None, None, None, None]);
+        world.insert_resource(super::Spells {
+            catalog,
+            ..super::Spells::empty_for_tests()
+        });
+        super::play_refusal_fizzle(&mut world, 133);
+        let sounds: Vec<_> = world
+            .resource_mut::<Messages<crate::net::ServerSoundMessage>>()
+            .drain()
+            .collect();
+        assert_eq!(sounds.len(), 1);
+        assert_eq!(sounds[0].sound_id, 1103);
+        assert_eq!(sounds[0].source, Some(entity));
     }
 }

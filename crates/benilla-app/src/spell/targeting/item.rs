@@ -4,8 +4,6 @@
 
 use bevy::prelude::*;
 
-use crate::ui_action::CastRefusals;
-
 use crate::net::SelfPlayer;
 
 use super::TargetingWants;

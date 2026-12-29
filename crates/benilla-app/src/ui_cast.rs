@@ -360,11 +360,20 @@ impl PressSignals<'_> {
         }
     }
 
-    /// Our running cast cancelled (`0x806200`) by its caller's `reason`: its end, then the selection update (`0x806366`, `0x8054f0`), then the repeat stop when the caller asks it (`0x806375`).
-    pub(crate) fn cancelled(&mut self, caster: u64, reason: u8, stop_recast: bool) {
+    /// Our running cast cancelled (`0x806200`) by its caller's `reason`: its end, then the shared finish (`0x806366` -> `0x8054f0`) or the selection update alone without a record, then the repeat stop when the caller asks it (`0x806375`).
+    pub(crate) fn cancelled(
+        &mut self,
+        caster: u64,
+        reason: u8,
+        stop_recast: bool,
+        finish: Option<crate::spell::RefusalFinish>,
+    ) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Cancelled { caster, reason });
-            edges.0.push(CastBarEdge::Selection);
+            match finish {
+                Some(finish) => edges.0.push(CastBarEdge::RefusalFinish(finish)),
+                None => edges.0.push(CastBarEdge::Selection),
+            }
             if stop_recast {
                 edges.0.push(CastBarEdge::RecastStop);
             }
@@ -2463,7 +2472,7 @@ mod tests {
             .unwrap();
         app.world_mut()
             .run_system_once(|mut press: PressSignals, mut ui: ResMut<UiEvents>| {
-                press.cancelled(ME, 0x1b, false);
+                press.cancelled(ME, 0x1b, false, None);
                 assert_eq!(
                     press.pending(),
                     [

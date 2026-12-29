@@ -45,8 +45,6 @@ pub(crate) use world::{
 
 use bevy::prelude::*;
 
-use crate::ui_action::CastRefusals;
-
 /// The inputs of the target bind's unit and corpse arms and of their read-only mirror
 /// ([`SpellTargeting::can_target_unit`], [`bind_target_unit`],
 /// [`SpellTargeting::can_target_corpse`], [`corpse::bind_target_corpse`]): the gates and relation
