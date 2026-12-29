@@ -23,7 +23,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::view::ViewTarget;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
-use benilla_world::final_pass::FinalPassTarget;
+use benilla_world::final_pass::{FinalPassTarget, SourceBinds};
 
 /// Marks the camera whose target holds the gamma-composited UI, with the [`DisplayGamma`]
 /// exponent the decode applies.
@@ -133,9 +133,12 @@ struct UiGammaPipeline {
     sampler: Sampler,
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
-    /// The exponent's 16-byte uniform, queue-written each frame, which lands before the graph's
-    /// submit. One buffer, not one per view: [`UiGammaLane`] is on exactly one camera.
+    /// The exponent's 16-byte uniform, queue-written on change before the graph's submit.
+    /// One buffer, not one per view: [`UiGammaLane`] is on exactly one camera.
     ramp: Buffer,
+    binds: SourceBinds,
+    /// The bits of the exponent last written to `ramp`.
+    written_gamma: std::sync::Mutex<Option<u32>>,
 }
 
 impl SpecializedRenderPipeline for UiGammaPipeline {
@@ -220,6 +223,8 @@ fn init_pipeline(
         shader: asset_server.load("embedded://benilla_app/shaders/ui_gamma.wgsl"),
         fullscreen: fullscreen_shader.clone(),
         ramp,
+        binds: SourceBinds::default(),
+        written_gamma: std::sync::Mutex::new(None),
     });
 }
 
@@ -248,23 +253,34 @@ impl ViewNode for UiGammaNode {
             return Ok(());
         };
         // This frame's exponent as `[g, 0, 0, 0]`; the shader reads `.x`.
-        world.resource::<RenderQueue>().write_buffer(
-            &pipelines.ramp,
-            0,
-            bytemuck::cast_slice(&[lane.gamma, 0.0, 0.0, 0.0]),
-        );
+        let gamma_bits = lane.gamma.to_bits();
+        {
+            let mut written = pipelines
+                .written_gamma
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *written != Some(gamma_bits) {
+                *written = Some(gamma_bits);
+                world.resource::<RenderQueue>().write_buffer(
+                    &pipelines.ramp,
+                    0,
+                    bytemuck::cast_slice(&[lane.gamma, 0.0, 0.0, 0.0]),
+                );
+            }
+        }
         // The swapchain for the `Skip` player-UI camera, the ping-pong target for a `Write` one.
         let out = FinalPassTarget::resolve(camera, view_target);
-        let layout = pipeline_cache.get_bind_group_layout(&pipelines.layout);
-        let bind = render_context.render_device().create_bind_group(
-            "ui_gamma_decode",
-            &layout,
-            &BindGroupEntries::sequential((
-                out.source,
-                &pipelines.sampler,
-                pipelines.ramp.as_entire_binding(),
-            )),
-        );
+        let bind = pipelines.binds.get_or_insert(out.source.id(), || {
+            render_context.render_device().create_bind_group(
+                "ui_gamma_decode",
+                &pipeline_cache.get_bind_group_layout(&pipelines.layout),
+                &BindGroupEntries::sequential((
+                    out.source,
+                    &pipelines.sampler,
+                    pipelines.ramp.as_entire_binding(),
+                )),
+            )
+        });
         // The perf journal buckets this span's name into `gpu_ui`.
         let diagnostics = render_context.diagnostic_recorder();
         let scissor = out.scissor_rect();

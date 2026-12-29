@@ -34,6 +34,14 @@ the pipeline warm pass and still timed out. Async, the warm drains and the login
 8.5–9.0 s instead of 11.1–12.5 s. Upstream's exclusion rests on an unmeasured recollection
 (bevyengine/bevy#10812); bevyengine/bevy#26151 proposes the same deletion.
 
+## Patch — `src/diagnostic/internal.rs`
+
+`DiagnosticsRecorder::finish_frame` lets at most 8 frames wait for their statistics. Past that a
+frame goes unreported and its query sets serve the next one. Upstream makes new query sets for
+every frame while none has come back, with no bound. An Apple GPU refuses the 33rd timestamp set
+(`Cannot allocate sample buffer`), `wgpu` takes that for a lost device, and the next present
+panics. The FPS journal registers the recorder in every build.
+
 ## Patch — `src/camera.rs`
 
 `CameraPlugin` schedules `camera_system` nowhere: its `PostStartup` and `PostUpdate` runs are
@@ -60,11 +68,38 @@ then never end: Metal's `nextDrawable`, whose timeout `wgpu-hal` turns off in `c
 non-Send render system (`create_surfaces` on macOS), queued for a main thread that serves nothing
 in that drop. A `WOW_LIVE_FPS` run on an M1 sat at 0% CPU after its last saved-variables line.
 
+## Patch — `src/view/mod.rs`
+
+`ViewTarget::TEXTURE_FORMAT_HDR` is `TextureFormat::Rgba8Unorm` instead of `Rgba16Float`. Every
+world and booth shader writes clamped gamma-encoded values (`Tonemapping::None`) and blends in
+gamma-byte space, as 12340's 8-bit backbuffer does; a non-`Hdr` view would pick an sRGB target and
+blend in linear. `Rgba8Unorm` keeps linear-arithmetic blending without hardware sRGB conversion,
+saturates at `[0, 1]` in hardware, and halves 3D color-target and `FfxGlow` bandwidth. Every Bevy
+render crate (`bevy_pbr`, `bevy_core_pipeline`, `bevy_sprite_render`, `bevy_gizmos_render`) reads
+this constant. `CameraOutputMode::Skip` on the `FfxGlow` cameras ensures the one `srgb_to_linear`
+decode writes directly into their float or sRGB output targets rather than quantizing linear
+values into 8-bit `post_process_write`.
+
+## Patch — `src/render_resource/uniform_buffer.rs`
+
+`DynamicUniformBuffer::get_writer` collects what is written and, when the writer drops, uploads it
+only if it differs from what the last writer left in the buffer; a new buffer or a `write_buffer`
+forgets those bytes. Upstream maps a staging view of the whole buffer and submits it every frame,
+though the fog and light-probe buffers hold the same bytes for as long as nothing sets them.
+
+## Patch — `src/batching/gpu_preprocessing.rs`
+
+`write_indirect_parameters_buffers` returns when no phase holds indirect parameters, and spawns no
+task for a phase that holds none. Every benilla camera carries `NoIndirectDrawing`, so upstream
+opens a task scope each frame to write empty buffers.
+
 ## How to check
 
-`diff -ru <registry>/bevy_render-0.18.1/src third_party/bevy_render/src` shows the four patches and
+`diff -ru <registry>/bevy_render-0.18.1/src third_party/bevy_render/src` shows these patches and
 nothing else; every other file is byte-identical to the registry crate. `benilla-app`'s `video`
 tests drive the window's latency through `gxTripleBuffer` and a `RestartGx`. The pipeline patch
 shows on a login as `pipeline warm: N rigs drained` where it used to print `TIMED OUT`.
 `benilla-app`'s `shutdown` tests exit on a non-Send render system, which hangs without the exit
-patch.
+patch. The recorder's limit shows when the GPU holds its results back: a second-long compute job,
+then frames through `begin_frame`, `resolve` and `finish_frame`. On an M1 upstream loses the device
+at frame 32; with the limit the frames go on and reporting resumes once the results land.

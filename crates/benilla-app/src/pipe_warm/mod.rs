@@ -824,6 +824,28 @@ fn warm_effect_lane(
                 );
             }
         }
+        // Rain's streaks (`EFFECT_STREAKS`), warmed as the one combination that ships. Without a
+        // shape it is zero-sized.
+        quads.commit_streaks(
+            [benilla_world::particles::buffer::Streak::default()],
+            EffectDrawSpec {
+                cam,
+                texture: tex.id(),
+                blend: EffectBlend::Mod2x,
+                fog: EffectFog::Rain,
+                lighting: benilla_world::particles::buffer::EffectLighting::None,
+                anchor: Vec3::ZERO,
+                bias: 0.0,
+                sort: None,
+                raster_bias: 0,
+                raster_slope: 0.0,
+                cam_relative: false,
+                no_depth_test: false,
+                main_entity: cam,
+                light: None,
+                clip: None,
+            },
+        );
         // Depth-test off, warmed as the one combination that ships: the weapon swing trail,
         // alpha-blended, unlit, no rasterizer settle.
         let start = quads.begin();

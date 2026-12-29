@@ -3,33 +3,20 @@
 
 // Explicit, not `bevy::prelude::*`: the parent's prelude glob arrives through `use super::*`, and
 // two globs of the same names draw an unused-import warning on non-macOS builds.
-use bevy::math::{Quat, Vec3};
+use bevy::math::Vec3;
 
-use crate::particles::buffer::EffectVertex;
+use crate::particles::buffer::{EffectVertex, Streak};
 
 use super::pool::{Drop, Patter};
 use super::*;
 
-/// Falling-drop streaks: one fixed-size triangle per drop, tilted at the apex only.
-pub(super) fn push_streaks(out: &mut Vec<EffectVertex>, drops: &[Drop], tilt: Quat, cam: Vec3) {
-    let white = [1.0, 1.0, 1.0, 1.0];
-    for d in drops.iter().take(POOL) {
-        let anti_vel = -d.vel.normalize_or(Vec3::NEG_Y);
-        let to_cam = (cam - d.pos).normalize_or(Vec3::X);
-        let right = to_cam.cross(anti_vel).normalize_or(Vec3::X) * STREAK_HALF_W;
-        let apex = d.pos + tilt * (anti_vel * STREAK_TAIL);
-        for (pos, uv) in [
-            (d.pos - right, [0.0, 1.0]),
-            (d.pos + right, [1.0, 1.0]),
-            (apex, [0.5, 0.0]),
-        ] {
-            out.push(EffectVertex {
-                pos: pos.to_array(),
-                uv,
-                color: white,
-            });
-        }
-    }
+/// Falling-drop streaks, a record per drop; the effect shader makes each its fixed-size triangle,
+/// tilted at the apex only.
+pub(super) fn streaks(drops: &[Drop]) -> impl Iterator<Item = Streak> + '_ {
+    drops.iter().take(POOL).map(|d| Streak {
+        pos: d.pos.to_array(),
+        vel: d.vel.to_array(),
+    })
 }
 
 /// Ground patters: one camera-facing triangle per splash, stepping across its atlas row.

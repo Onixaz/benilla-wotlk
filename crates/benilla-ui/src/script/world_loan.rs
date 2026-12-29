@@ -244,6 +244,11 @@ thread_local! {
     static READS: RefCell<Reads> = RefCell::new(Reads::default());
 }
 
+/// Whether the active borrow of the loan is a read-only [`super::read_live`] call.
+pub fn is_reading() -> bool {
+    READING.get()
+}
+
 /// Marks a read's borrow for its length, unwinds included.
 struct Reading(bool);
 

@@ -650,6 +650,8 @@ pub(crate) struct PreviewRider {
     pub(crate) loops: PreviewLoops,
     /// The batch's transparent sort key.
     pub(crate) sort: Option<benilla_formats::BatchSort>,
+    /// As [`crate::portrait::PortraitRider::pose`].
+    pub(crate) pose: Option<super::PosedRider>,
 }
 
 /// A booth batch's animated material: its authored alpha (colour alpha × transparency weight), its
@@ -1510,6 +1512,7 @@ pub(super) fn sync_glue_booth(
                     twins,
                     alpha_anim: r.loops.alpha.clone(),
                     sort: r.sort,
+                    pose: r.pose.clone(),
                 }
             })
             .collect();
@@ -1564,13 +1567,15 @@ pub(super) fn sync_glue_booth(
         );
         // The whole-model tint ([`GhostKit::tint`]), per rig slot, identity when living so a
         // ghost's colour never carries over.
-        tints.set(
-            booth_rig.slot(),
-            match bake.ghost {
-                Some(g) => benilla_world::instance_tint::pack(g.tint),
-                None => benilla_world::instance_tint::IDENTITY,
-            },
-        );
+        let tint = match bake.ghost {
+            Some(g) => benilla_world::instance_tint::pack(g.tint),
+            None => benilla_world::instance_tint::IDENTITY,
+        };
+        tints.set(booth_rig.slot(), tint);
+        // A posed item draws through its own slot, and the tint composes onto attached models.
+        for slot in booth_rig.item_slots() {
+            tints.set(slot, tint);
+        }
         // The worn items' effects, through the reference's world attach primitive; the enum carries
         // no enchant, so only intrinsic effects show.
         let (fx_emitters, fx_frames) = spawn_booth_effects(

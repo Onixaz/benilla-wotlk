@@ -271,6 +271,12 @@ fn spawn_view_camera(mut commands: Commands, msaa: Res<crate::view::MsaaSetting>
     let far = crate::view::CAM_FAR;
     commands.spawn((
         Camera3d::default(),
+        // `FfxGlow` decodes straight into the swapchain instead of quantizing linear values into
+        // the 8-bit `ViewTarget` and running an upscaling blit.
+        Camera {
+            output_mode: bevy::camera::CameraOutputMode::Skip,
+            ..default()
+        },
         crate::view::WorldCamera,
         // The viewer draws its world straight into the window.
         crate::camera_step::FullWindowView,

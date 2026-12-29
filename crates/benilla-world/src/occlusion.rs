@@ -1452,10 +1452,19 @@ impl OcclusionBuffer {
         };
         let occlude = self.culling && bucket < 63;
         let count = self.chunk_buckets[bucket].len();
+        let mut cached_tile: Option<(u32, u32, _)> = None;
         for idx in 0..count {
             let key = self.chunk_buckets[bucket][idx];
-            let Some(tile) = map.tile_chunks(key.chunk_x >> 4, key.chunk_y >> 4) else {
-                continue;
+            let (tx, ty) = (key.chunk_x >> 4, key.chunk_y >> 4);
+            let tile = match cached_tile {
+                Some((cx, cy, tile)) if cx == tx && cy == ty => tile,
+                _ => {
+                    let Some(tile) = map.tile_chunks(tx, ty) else {
+                        continue;
+                    };
+                    cached_tile = Some((tx, ty, tile));
+                    tile
+                }
             };
             let Some(bbox) = tile.chunk_box(key.chunk_x, key.chunk_y) else {
                 continue;
@@ -1509,18 +1518,42 @@ impl OcclusionBuffer {
         // `0x79a8e0`-`0x79a8ec` sets the far occlusion depth to farclip - 33.333332.
         let far_depth = frame.farclip - BUCKET_YARDS;
         if let Some(map) = facets {
+            let mut cached_tile: Option<(u32, u32, _)> = None;
             for i in 0..self.free_fills[bucket].len() {
                 let key = self.free_fills[bucket][i];
-                let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                if !(far_depth > key.dist_to_camera && frame.near_depth < key.dist_to_camera) {
+                    continue;
+                }
+                let (tx, ty) = (key.chunk_x >> 4, key.chunk_y >> 4);
+                let tile = match cached_tile {
+                    Some((cx, cy, tile)) if cx == tx && cy == ty => tile,
+                    _ => {
+                        let Some(tile) = map.tile_chunks(tx, ty) else {
+                            continue;
+                        };
+                        cached_tile = Some((tx, ty, tile));
+                        tile
+                    }
+                };
+                let Some(chunk) = tile.geometry(key.chunk_x, key.chunk_y) else {
                     continue;
                 };
-                if far_depth > key.dist_to_camera && frame.near_depth < key.dist_to_camera {
-                    self.clip_chunk(frame, chunk);
-                }
+                self.clip_chunk(frame, chunk);
             }
             for i in 0..self.holed_kept.len() {
                 let key = self.holed_kept[i];
-                let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                let (tx, ty) = (key.chunk_x >> 4, key.chunk_y >> 4);
+                let tile = match cached_tile {
+                    Some((cx, cy, tile)) if cx == tx && cy == ty => tile,
+                    _ => {
+                        let Some(tile) = map.tile_chunks(tx, ty) else {
+                            continue;
+                        };
+                        cached_tile = Some((tx, ty, tile));
+                        tile
+                    }
+                };
+                let Some(chunk) = tile.geometry(key.chunk_x, key.chunk_y) else {
                     continue;
                 };
                 self.clip_chunk(frame, chunk);
@@ -1576,13 +1609,19 @@ impl OcclusionBuffer {
                 if x1 >= COLUMNS as i32 {
                     x1 = COLUMNS as i32 - 1;
                 }
-                let mut x = x0;
-                while x <= x1 {
-                    if self.mask[x as usize] & 1 == 0 && self.heights[x as usize] != HOLE_EMPTY {
-                        self.heights[x as usize] = HOLE_EMPTY;
-                        self.changes.push((x as u16, HOLE_EMPTY));
+                if x0 <= x1 {
+                    let start = x0 as usize;
+                    let end = x1 as usize;
+                    for (offset, (m, h)) in self.mask[start..=end]
+                        .iter()
+                        .zip(&mut self.heights[start..=end])
+                        .enumerate()
+                    {
+                        if *m & 1 == 0 && *h != HOLE_EMPTY {
+                            *h = HOLE_EMPTY;
+                            self.changes.push(((start + offset) as u16, HOLE_EMPTY));
+                        }
                     }
-                    x += 1;
                 }
             }
             self.stats.chunk_clips += 1;
@@ -1604,13 +1643,15 @@ impl OcclusionBuffer {
             if x1 >= COLUMNS as i32 {
                 x1 = COLUMNS as i32 - 1;
             }
-            let mut x = x0;
-            while x <= x1 {
-                if height > self.heights[x as usize] {
-                    self.heights[x as usize] = height;
-                    self.changes.push((x as u16, height));
+            if x0 <= x1 {
+                let start = x0 as usize;
+                let end = x1 as usize;
+                for (offset, h) in self.heights[start..=end].iter_mut().enumerate() {
+                    if height > *h {
+                        *h = height;
+                        self.changes.push(((start + offset) as u16, height));
+                    }
                 }
-                x += 1;
             }
         }
         self.stats.chunk_clips += 1;

@@ -34,7 +34,7 @@ pub(crate) fn form_auras(
         .collect()
 }
 
-/// The aura cancel's early form drop (`0x80324d` -> `0x721cf0`): a form row without flag `0x2` drops at once and signals `UPDATE_SHAPESHIFT_FORM` (`0x721d89`); its display override (`0x721d6b`) is never read (`0x717a37`, `0x7168b1`).
+/// The aura cancel's early form drop (`0x80324d` -> `0x721cf0`): a form row without flag `0x2` drops at once and signals `UPDATE_SHAPESHIFT_FORM` (`0x721d89`); its display override (`0x721d6b`) holds the native display, and is read only while the native display is shown (`0x72d94a`, `0x717a37`), so it changes nothing; it is cleared when the form byte moves (`0x6da18c`) or on a display change (`0x7168b1`).
 pub(crate) fn preempt_form_cancel(world: &mut World, spell_id: u32) {
     let form = world
         .get_resource::<crate::ui_action::Spells>()

@@ -45,7 +45,7 @@ use crate::lighting::SharedLightBuffer;
 
 use super::buffer::{
     EffectBlend, EffectDraw, EffectFog, EffectQuads, EffectTopology, EffectVertex, GpuParticle,
-    GpuPool,
+    GpuPool, Streak, StreakShape,
 };
 
 /// One GPU draw after the merge walk: an index (or particle-instance) range and the bind-group
@@ -56,6 +56,8 @@ struct MergedDraw {
     vert_range: Range<u32>,
     /// A GPU-expanded particle run: no vertex/index buffer, the particle storage group bound.
     particles: bool,
+    /// GPU-expanded raindrops: [`Self::index_range`] counts instances of the streak buffer.
+    streaks: bool,
     /// The ground map this draw lays down, its bind groups in place of the texture's.
     map: Option<u32>,
     texture: AssetId<Image>,
@@ -73,6 +75,9 @@ pub struct EffectMeta {
     particles: RawBufferVec<GpuParticle>,
     particle_order: RawBufferVec<u32>,
     twinkle: RawBufferVec<[f32; 4]>,
+    /// The GPU-expanded raindrops, one instance each, and their shape.
+    streaks: RawBufferVec<Streak>,
+    streak_shape: StreakShape,
     pub(super) maps: super::ground_map::GroundMaps,
     particle_bind_group: Option<BindGroup>,
     particle_bind_group_ids: Option<(BufferId, BufferId, BufferId, BufferId)>,
@@ -87,6 +92,8 @@ pub struct EffectMeta {
     params_buffer: Option<BufferId>,
     /// Whether the currently uploaded `params` buffer carries any per-draw clip rows.
     params_has_clips: bool,
+    /// The streak shape in the uploaded `params` rows.
+    params_shape: StreakShape,
 }
 
 impl EffectMeta {
@@ -107,11 +114,25 @@ impl EffectMeta {
     }
 }
 
-/// One per-draw uniform row: the fog policy and the target-pixel clip (`clip.z <= clip.x`: none).
+/// One per-draw uniform row: the fog policy, the target-pixel clip (`clip.z <= clip.x`: none) and
+/// the frame's [`StreakShape`], `streak` being its half width and tail.
 #[derive(Clone, Copy, bevy::render::render_resource::ShaderType)]
 struct EffectParams {
     fog: Vec4,
     clip: Vec4,
+    tilt: Vec4,
+    streak: Vec4,
+}
+
+impl EffectParams {
+    fn new(fog: Vec4, clip: Vec4, shape: &StreakShape) -> Self {
+        Self {
+            fog,
+            clip,
+            tilt: shape.tilt.into(),
+            streak: Vec4::new(shape.half_width, shape.tail, 0.0, 0.0),
+        }
+    }
 }
 
 impl Default for EffectMeta {
@@ -122,6 +143,8 @@ impl Default for EffectMeta {
             particles: RawBufferVec::new(BufferUsages::STORAGE),
             particle_order: RawBufferVec::new(BufferUsages::STORAGE),
             twinkle: RawBufferVec::new(BufferUsages::STORAGE),
+            streaks: RawBufferVec::new(BufferUsages::VERTEX),
+            streak_shape: StreakShape::default(),
             maps: Default::default(),
             particle_bind_group: None,
             particle_bind_group_ids: None,
@@ -133,6 +156,7 @@ impl Default for EffectMeta {
             params_offsets: [0; EffectFog::ALL.len()],
             params_buffer: None,
             params_has_clips: false,
+            params_shape: StreakShape::default(),
         }
     }
 }
@@ -150,7 +174,11 @@ impl EffectMeta {
         queue: &RenderQueue,
     ) -> HashMap<(u32, [u32; 4]), u32> {
         let any_clip = self.draws.iter().any(|d| d.clip.is_some());
-        if !any_clip && !self.params_has_clips && self.params_buffer.is_some() {
+        if !any_clip
+            && !self.params_has_clips
+            && self.params_shape == self.streak_shape
+            && self.params_buffer.is_some()
+        {
             return HashMap::default();
         }
         const NO_CLIP: Vec4 = Vec4::ZERO;
@@ -158,10 +186,9 @@ impl EffectMeta {
         self.params.clear();
         let mut offsets = [0u32; EffectFog::ALL.len()];
         for (i, fog) in fog_rows.iter().enumerate() {
-            offsets[i] = self.params.push(&EffectParams {
-                fog: *fog,
-                clip: NO_CLIP,
-            });
+            offsets[i] = self
+                .params
+                .push(&EffectParams::new(*fog, NO_CLIP, &self.streak_shape));
         }
         self.params_offsets = offsets;
         let mut clip_rows: HashMap<(u32, [u32; 4]), u32> = HashMap::default();
@@ -174,14 +201,16 @@ impl EffectMeta {
                 if clip_rows.contains_key(&key) || clip_rows.len() >= MAX_CLIP_ROWS {
                     continue;
                 }
-                let off = self.params.push(&EffectParams {
-                    fog: fog_rows[slot as usize],
+                let off = self.params.push(&EffectParams::new(
+                    fog_rows[slot as usize],
                     clip,
-                });
+                    &self.streak_shape,
+                ));
                 clip_rows.insert(key, off);
             }
         }
         self.params_has_clips = !clip_rows.is_empty();
+        self.params_shape = self.streak_shape;
         self.params.write_buffer(device, queue);
         self.params_buffer = self.params.buffer().map(|b| b.id());
         clip_rows
@@ -226,8 +255,8 @@ pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServe
                 sampler(SamplerBindingType::Filtering),
                 // The shared light and fog blob, sized at bind time; the WGSL struct pins it.
                 storage_buffer_read_only_sized(false, None),
-                // The per-draw params row, by dynamic offset.
-                uniform_buffer::<EffectParams>(true),
+                // The per-draw params row, by dynamic offset; the streaks' vertices read it too.
+                uniform_buffer::<EffectParams>(true).visibility(ShaderStages::VERTEX_FRAGMENT),
             ),
         ),
     );
@@ -277,6 +306,8 @@ pub struct EffectPipelineKey {
     particles: bool,
     /// A ground map laid over the terrain (`EFFECT_GROUND_MAP`).
     ground_map: bool,
+    /// GPU-expanded raindrops (`EFFECT_STREAKS`): a [`Streak`] per instance, no vertices.
+    streaks: bool,
 }
 
 impl SpecializedRenderPipeline for EffectPipeline {
@@ -293,6 +324,11 @@ impl SpecializedRenderPipeline for EffectPipeline {
                 // color: raw authored gamma RGBA
                 VertexFormat::Float32x4,
             ],
+        );
+        let streak_layout = VertexBufferLayout::from_vertex_formats(
+            VertexStepMode::Instance,
+            // The drop's position and velocity, in world space.
+            vec![VertexFormat::Float32x3, VertexFormat::Float32x3],
         );
         let (blend, depth_write, blend_def) = match key.blend {
             EffectBlend::Add => (
@@ -362,6 +398,9 @@ impl SpecializedRenderPipeline for EffectPipeline {
         if key.ground_map {
             shader_defs.push("EFFECT_GROUND_MAP".into());
         }
+        if key.streaks {
+            shader_defs.push("EFFECT_STREAKS".into());
+        }
         // Coplanar draws: absolute verts through the world meshes' own `clip_from_world`, so the
         // bias settles against the same rounding; `prepare_effects` skips their rebase to match.
         if key.raster_bias != 0 {
@@ -406,6 +445,8 @@ impl SpecializedRenderPipeline for EffectPipeline {
                 shader_defs: shader_defs.clone(),
                 buffers: if key.particles {
                     Vec::new()
+                } else if key.streaks {
+                    vec![streak_layout]
                 } else {
                     vec![vertex_layout]
                 },
@@ -486,6 +527,9 @@ fn swap_effect_streams(
     std::mem::swap(meta.pools.values_mut(), &mut quads.pools);
     meta.particles.clear();
     std::mem::swap(meta.particles.values_mut(), &mut quads.particles);
+    meta.streaks.clear();
+    std::mem::swap(meta.streaks.values_mut(), &mut quads.streaks);
+    meta.streak_shape = quads.streak_shape;
     meta.maps.fill(&mut quads.maps, &mut quads.map_verts);
 }
 
@@ -542,6 +586,7 @@ fn queue_effects(
                 no_depth_test: draw.no_depth_test,
                 particles: draw.topology == EffectTopology::Particles,
                 ground_map: draw.topology == EffectTopology::GroundMap,
+                streaks: draw.topology == EffectTopology::Streaks,
             };
             let pipeline = match last_pipe {
                 Some((k, id)) if k == key => id,
@@ -610,7 +655,12 @@ fn prepare_effects(
         }
         // So does a draw its producer already wrote camera-relative, and a GPU-expanded one,
         // whose shader subtracts the same `ViewUniform.world_position`.
-        if draw.cam_relative || draw.topology == EffectTopology::Particles {
+        if draw.cam_relative
+            || matches!(
+                draw.topology,
+                EffectTopology::Particles | EffectTopology::Streaks
+            )
+        {
             continue;
         }
         let Some(cam) = cams.get(&MainEntity::from(draw.cam)) else {
@@ -626,6 +676,9 @@ fn prepare_effects(
     }
     if !meta.vertices.is_empty() {
         meta.vertices.write_buffer(&device, &queue);
+    }
+    if !meta.streaks.is_empty() {
+        meta.streaks.write_buffer(&device, &queue);
     }
     // Storage bindings take no empty buffer: an idle frame binds one zeroed row.
     let had_pools = !meta.pools.is_empty();
@@ -723,6 +776,8 @@ fn prepare_effects(
                     order_vec.extend(draw.range.clone());
                     (start, order_vec.len() as u32)
                 }
+                // The drops themselves, in the order they were pushed.
+                EffectTopology::Streaks => (draw.range.start, draw.range.end),
             };
             if let (true, Some(lane)) = (trace, decal_lane(draw.bias)) {
                 trace_lines.push(format!(
@@ -751,7 +806,10 @@ fn prepare_effects(
                 map,
             );
             match &mut open {
-                Some((_, run_len, open_key)) if *open_key == key => {
+                // Two runs of drops need not lie side by side in the buffer.
+                Some((_, run_len, open_key))
+                    if *open_key == key && draw.topology != EffectTopology::Streaks =>
+                {
                     meta.merged
                         .last_mut()
                         .expect("open run has a merged record")
@@ -765,6 +823,7 @@ fn prepare_effects(
                         index_range: run_start..run_end,
                         vert_range: draw.particle_verts.clone(),
                         particles: draw.topology == EffectTopology::Particles,
+                        streaks: draw.topology == EffectTopology::Streaks,
                         map,
                         texture: draw.texture,
                         light: draw.light.clone(),
@@ -982,6 +1041,14 @@ impl<P: PhaseItem> RenderCommand<P> for DrawEffectBatch {
                 );
             }
             pass.draw(draw.vert_range.clone(), draw.index_range.clone());
+            return RenderCommandResult::Success;
+        }
+        if draw.streaks {
+            let Some(streaks) = meta.streaks.buffer() else {
+                return RenderCommandResult::Skip;
+            };
+            pass.set_vertex_buffer(0, streaks.slice(..));
+            pass.draw(0..3, draw.index_range.clone());
             return RenderCommandResult::Success;
         }
         let Some(indices) = meta.indices.buffer() else {

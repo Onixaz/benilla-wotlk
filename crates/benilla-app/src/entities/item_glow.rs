@@ -199,6 +199,8 @@ pub(super) fn attach_item_glows(
             // lane stamps none, as a spell's effect must never reach a portrait, so the glow's
             // come from here; 32 of the 35 shipped glow models are pure emitters.
             let seat = glow.offset + at;
+            // The world arms the glow model's own rig (`arm_effect_rig`), so a booth poses it too.
+            let booth_rig = super::equipment::booth_rider_rig(dm);
             for p in dm.parts.iter().flatten() {
                 match &p.billboard {
                     Some(info) => {
@@ -240,6 +242,12 @@ pub(super) fn attach_item_glows(
                                     blend: p.fade_blend.clone(),
                                     zfill: p.zfill.clone(),
                                 },
+                                pose: booth_rig.as_ref().zip(p.skinned_mesh.clone()).map(
+                                    |(rig, skinned)| crate::portrait::PosedRider {
+                                        skinned,
+                                        rig: rig.clone(),
+                                    },
+                                ),
                             },
                         ));
                     }
@@ -348,9 +356,9 @@ mod tests {
         assert_eq!(effective_visual(&glows, None, 0, [1]), 0);
     }
 
-    /// An item, posed or at rest, whose attachment 3 sits 0.1 yd off a bone 0.5 yd up, with a
-    /// one-batch glow on it, after the attach. Returns its wearer and its root.
-    fn glowing_item(posed: bool) -> (App, Entity, Entity) {
+    /// An item, posed or at rest, whose attachment 3 sits 0.1 yd off a bone 0.5 yd up, wearing the
+    /// glow `glow_model` there, after the attach. Returns its wearer and its root.
+    fn glowing_item(posed: bool, glow_model: DisplayModel) -> (App, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<WowModelMaterial>()
@@ -361,18 +369,9 @@ mod tests {
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
             .add_systems(Update, attach_item_glows);
         let (mut glows, _) = catalog(&[25], &[]);
-        let mut part = crate::entities::display_mirror_tests::part(None);
-        part.geometry = std::sync::Arc::new(benilla_formats::RenderSubmesh {
-            sort: Some(Default::default()),
-            ..Default::default()
-        });
-        glows.models.insert(
-            "Spells\\Enchantments\\Row25.mdx".into(),
-            DisplayModel {
-                parts: Some(vec![part]),
-                ..super::super::empty_shell()
-            },
-        );
+        glows
+            .models
+            .insert("Spells\\Enchantments\\Row25.mdx".into(), glow_model);
         app.insert_resource(glows);
         let mut items = ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
@@ -421,12 +420,25 @@ mod tests {
         (app, wearer, root)
     }
 
+    /// A glow of one plain batch.
+    fn one_batch() -> DisplayModel {
+        let mut part = crate::entities::display_mirror_tests::part(None);
+        part.geometry = std::sync::Arc::new(benilla_formats::RenderSubmesh {
+            sort: Some(Default::default()),
+            ..Default::default()
+        });
+        DisplayModel {
+            parts: Some(vec![part]),
+            ..super::super::empty_shell()
+        }
+    }
+
     /// The glow hangs on its attachment's bone, whose live matrix it takes (`0x82e625`-`0x82e647`):
     /// on a posed item under that bone's anchor, on a resting one under the root at the bind point.
     #[test]
     fn a_glow_rides_its_attachments_bone_on_a_posed_item() {
         for posed in [false, true] {
-            let (app, _, root) = glowing_item(posed);
+            let (app, _, root) = glowing_item(posed, one_batch());
             let world = app.world();
             let (on, at) = match world.get::<benilla_world::rig_anim::RigPose>(root) {
                 Some(pose) => (pose.anchors[0].1, Vec3::X * 0.1),
@@ -448,12 +460,47 @@ mod tests {
     /// A glow ranks in the transparent order of the item's wearer, two links up (`0x82e371`).
     #[test]
     fn a_glow_ranks_under_the_wearer() {
-        let (mut app, wearer, _) = glowing_item(false);
+        let (mut app, wearer, _) = glowing_item(false, one_batch());
         let world = app.world_mut();
         let sort = world
             .query::<&benilla_world::model_render::M2BatchSort>()
             .single(world)
             .expect("the glow's one batch");
         assert_eq!(sort.group, wearer.to_bits());
+    }
+
+    /// A glow model whose own bones move rides a model frame posed, as the world arms its rig:
+    /// its booth mirrors carry the skinned twins on the model's one rig, as 12340's attachment
+    /// pass animates the glow under its item like any child (`0x82e550`). A resting glow rides
+    /// at its bind pose.
+    #[test]
+    fn a_glow_whose_bones_move_rides_a_booth_posed() {
+        for moves in [true, false] {
+            let (mut app, ..) = glowing_item(
+                false,
+                crate::entities::display_mirror_tests::model_whose_idle(moves),
+            );
+            let world = app.world_mut();
+            let poses: Vec<Option<crate::portrait::PosedRider>> = world
+                .query::<&crate::portrait::PortraitRider>()
+                .iter(world)
+                .map(|r| r.pose.clone())
+                .collect();
+            assert_eq!(poses.len(), 2, "both glow parts mirror into the booths");
+            if moves {
+                let (Some(a), Some(b)) = (&poses[0], &poses[1]) else {
+                    panic!("a glow whose idle moves a bone rides posed");
+                };
+                assert!(
+                    std::sync::Arc::ptr_eq(&a.rig, &b.rig),
+                    "…its parts on its one rig"
+                );
+            } else {
+                assert!(
+                    poses.iter().all(Option::is_none),
+                    "a resting glow rides at its bind pose"
+                );
+            }
+        }
     }
 }

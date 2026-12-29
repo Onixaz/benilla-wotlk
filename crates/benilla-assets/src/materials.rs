@@ -728,6 +728,7 @@ impl MaterialExtension for LiquidExt {
 /// One repeating sampler (105) serves every array, to stay under Metal's 16 fragment samplers;
 /// `terrain.wgsl` insets the alpha UVs by half a texel so they do not wrap at a chunk edge.
 #[derive(Asset, AsBindGroup, Clone, TypePath)]
+#[bind_group_data(TerrainKey)]
 pub struct TerrainExtension {
     #[texture(100, dimension = "2d_array", visibility(fragment))]
     #[sampler(105, visibility(fragment))]
@@ -751,6 +752,26 @@ pub struct TerrainExtension {
     /// The shared global light, rows 0-5 (light, fog, farclip).
     #[storage(90, read_only, buffer)]
     pub light_buf: Buffer,
+
+    /// The far-clip wall compiled out ([`TerrainKey`]).
+    pub no_far_wall: bool,
+}
+
+/// Pipeline-specialization key for [`TerrainExtension`].
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TerrainKey {
+    /// The far-clip wall compiled out: the twin for a cell wholly inside `farclip`, as
+    /// [`WowModelKey`]'s.
+    no_far_wall: bool,
+}
+
+impl From<&TerrainExtension> for TerrainKey {
+    fn from(e: &TerrainExtension) -> Self {
+        Self {
+            no_far_wall: e.no_far_wall,
+        }
+    }
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -775,8 +796,13 @@ impl MaterialExtension for TerrainExtension {
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if !key.bind_group_data.no_far_wall {
+                fragment.shader_defs.push("WOW_FAR_WALL".into());
+            }
+        }
         if layout.0.contains(crate::adt::ATTRIBUTE_TERRAIN_MCCV) {
             descriptor.vertex.shader_defs.push("TERRAIN_MCCV".into());
             let mccv = layout
