@@ -131,6 +131,8 @@ impl DepthAttachment {
 pub struct OutputColorAttachment {
     pub view: TextureView,
     pub view_format: TextureFormat,
+    /// benilla: the same texture without the sRGB conversion on write, and its format.
+    plain: Option<(TextureView, TextureFormat)>,
     is_first_call: Arc<AtomicBool>,
 }
 
@@ -139,8 +141,32 @@ impl OutputColorAttachment {
         Self {
             view,
             view_format,
+            plain: None,
             is_first_call: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// benilla: adds the view that writes bytes as they are.
+    pub fn with_plain(mut self, plain: Option<(TextureView, TextureFormat)>) -> Self {
+        self.plain = plain;
+        self
+    }
+
+    /// benilla: the plain view's format, if the texture has one.
+    pub fn plain_format(&self) -> Option<TextureFormat> {
+        self.plain.as_ref().map(|(_, format)| *format)
+    }
+
+    /// benilla: [`Self::get_attachment`] through the plain view.
+    pub fn get_plain_attachment(
+        &self,
+        clear_color: Option<LinearRgba>,
+    ) -> Option<RenderPassColorAttachment<'_>> {
+        let (view, _) = self.plain.as_ref()?;
+        Some(RenderPassColorAttachment {
+            view,
+            ..self.get_attachment(clear_color)
+        })
     }
 
     /// Get this texture view as an attachment. The attachment will be cleared with a value of

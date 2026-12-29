@@ -61,6 +61,8 @@ pub struct ExtractedWindow {
     pub swap_chain_texture: Option<SurfaceTexture>,
     pub swap_chain_texture_format: Option<TextureFormat>,
     pub swap_chain_texture_view_format: Option<TextureFormat>,
+    /// benilla: the swap chain texture through a view with no sRGB conversion, and its format.
+    pub swap_chain_plain_view: Option<(TextureView, TextureFormat)>,
     pub size_changed: bool,
     pub present_mode_changed: bool,
     /// benilla: the window's `desired_maximum_frame_latency` moved since the last extract.
@@ -74,7 +76,18 @@ pub struct ExtractedWindow {
 }
 
 impl ExtractedWindow {
-    fn set_swapchain_texture(&mut self, frame: wgpu::SurfaceTexture) {
+    fn set_swapchain_texture(
+        &mut self,
+        frame: wgpu::SurfaceTexture,
+        plain_view_format: Option<TextureFormat>,
+    ) {
+        self.swap_chain_plain_view = plain_view_format.map(|format| {
+            let view = frame.texture.create_view(&TextureViewDescriptor {
+                format: Some(format),
+                ..default()
+            });
+            (TextureView::from(view), format)
+        });
         self.swap_chain_texture_view_format = Some(frame.texture.format().add_srgb_suffix());
         let texture_view_descriptor = TextureViewDescriptor {
             format: self.swap_chain_texture_view_format,
@@ -150,6 +163,7 @@ fn extract_windows(
             size_changed: false,
             swap_chain_texture_format: None,
             swap_chain_texture_view_format: None,
+            swap_chain_plain_view: None,
             present_mode_changed: false,
             frame_latency_changed: false,
             alpha_mode: window.composite_alpha_mode,
@@ -162,6 +176,7 @@ fn extract_windows(
             // next update as an optimization. `prepare_windows` will only acquire a new
             // swap chain texture if needed.
             extracted_window.swap_chain_texture_view = None;
+            extracted_window.swap_chain_plain_view = None;
         }
         extracted_window.size_changed = new_width != extracted_window.physical_width
             || new_height != extracted_window.physical_height;
@@ -207,6 +222,8 @@ struct SurfaceData {
     surface: WgpuWrapper<wgpu::Surface<'static>>,
     configuration: SurfaceConfiguration,
     texture_view_format: Option<TextureFormat>,
+    /// benilla: the view format that writes bytes as they are, where the surface takes one.
+    plain_view_format: Option<TextureFormat>,
 }
 
 #[derive(Resource, Default)]
@@ -288,7 +305,7 @@ pub fn prepare_windows(
         let surface = &surface_data.surface;
         match surface.get_current_texture() {
             Ok(frame) => {
-                window.set_swapchain_texture(frame);
+                window.set_swapchain_texture(frame, surface_data.plain_view_format);
             }
             Err(wgpu::SurfaceError::Outdated) => {
                 render_device.configure_surface(surface, &surface_data.configuration);
@@ -301,7 +318,7 @@ pub fn prepare_windows(
                         continue;
                     }
                 };
-                window.set_swapchain_texture(frame);
+                window.set_swapchain_texture(frame, surface_data.plain_view_format);
             }
             #[cfg(target_os = "linux")]
             Err(wgpu::SurfaceError::Timeout) if may_erroneously_timeout() => {
@@ -390,6 +407,17 @@ pub fn create_surfaces(
                 } else {
                     None
                 };
+                // benilla: the format with no sRGB conversion, for a pass whose output is final
+                // bytes. A plain surface has it by itself; an sRGB one needs a second view format.
+                let plain = format.remove_srgb_suffix();
+                let plain_view_format = (!format.is_srgb()
+                    || render_adapter
+                        .get_downlevel_capabilities()
+                        .flags
+                        .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS))
+                .then_some(plain);
+                let mut view_formats: Vec<_> = texture_view_format.into_iter().collect();
+                view_formats.extend(plain_view_format.filter(|plain| *plain != format));
                 let configuration = SurfaceConfiguration {
                     format,
                     width: window.physical_width,
@@ -411,10 +439,7 @@ pub fn create_surfaces(
                         }
                         CompositeAlphaMode::Inherit => wgpu::CompositeAlphaMode::Inherit,
                     },
-                    view_formats: match texture_view_format {
-                        Some(format) => vec![format],
-                        None => vec![],
-                    },
+                    view_formats,
                 };
 
                 render_device.configure_surface(&surface, &configuration);
@@ -423,6 +448,7 @@ pub fn create_surfaces(
                     surface: WgpuWrapper::new(surface),
                     configuration,
                     texture_view_format,
+                    plain_view_format,
                 }
             });
 
@@ -435,6 +461,7 @@ pub fn create_surfaces(
                 expect(clippy::drop_non_drop, reason = "texture views are not drop on wasm")
             )]
             drop(window.swap_chain_texture_view.take());
+            drop(window.swap_chain_plain_view.take());
 
             data.configuration.width = window.physical_width;
             data.configuration.height = window.physical_height;

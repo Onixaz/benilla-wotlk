@@ -24,6 +24,15 @@ joins `size_changed` and `present_mode_changed` in the three places they decide 
 reconfigure branch of `create_surfaces`, which now also writes the latency into the surface
 configuration.
 
+## Patch — `src/view/window/mod.rs`, `src/view/window/screenshot.rs`, `src/view/mod.rs`, `src/texture/texture_attachment.rs`: the plain view
+
+A window's surface offers a second view of its texture with no sRGB conversion
+(`ViewTarget::out_texture_plain_attachment`), and a screenshot's capture texture does too.
+Upstream writes a window only through an sRGB view, for renderers that light in linear; 3.3.5a's
+values are final bytes, so the UI lane's last pass had to decode them for the write to encode them
+again. The sRGB view stays, for Bevy's own blits. A plain surface has the plain view by itself; an
+sRGB one needs `DownlevelFlags::SURFACE_VIEW_FORMATS`, and without it the pass decodes as before.
+
 ## Patch — `src/render_resource/pipeline_cache.rs`
 
 `create_pipeline_task` spawns each pipeline build onto the async-compute pool on macOS too, as it
