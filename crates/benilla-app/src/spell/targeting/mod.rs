@@ -316,21 +316,27 @@ impl SpellTargeting {
             .is_some_and(|(spell_id, word)| unit_in_reach(checks, spell_id, word, entity))
     }
 
-    /// Whether `spell_id` with `count` is the cursor's pending cast (`[0xd3f4e4]`, `0x7fee74`).
-    pub(crate) fn is_cursor_record(&self, spell_id: u32, count: u8) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|t| t.spell_id == spell_id && t.count == count)
-    }
-
-    /// `0x7fee7c`-`0x7fee85`: the ended record was the cursor's; its word and mode clear.
-    pub(crate) fn end_cursor_record(&mut self, spell_id: u32, count: u8) -> bool {
-        if !self.is_cursor_record(spell_id, count) {
+    /// Whether `caster`'s ended record `(spell_id, count)` is the cursor's pending cast (`0x7fee74`):
+    /// the record itself, cast by the active player or its pet (`0x80cdd1`, `0x80cd3e`).
+    pub(crate) fn is_cursor_record(
+        &self,
+        caster: u64,
+        spell_id: u32,
+        count: u8,
+        spells: Option<&crate::ui_action::Spells>,
+        active: Option<u64>,
+    ) -> bool {
+        let Some(t) = self.0.as_ref() else {
+            return false;
+        };
+        if t.spell_id != spell_id || t.count != count {
             return false;
         }
-        self.0 = None;
-        self.3 = false;
-        true
+        let def = spells.and_then(|s| s.catalog.get(t.spell_id));
+        match super::cast_send::casts_as_pet(t.commit, def) {
+            Some(pet) => pet == caster,
+            None => active == Some(caster),
+        }
     }
 
     /// Hold a stopped cursor's record for its end's signal (`0x7fee2c`), the word not yet cleared (`0x7fee85`).
@@ -677,7 +683,7 @@ fn bind_target_unit(
     );
 }
 
-/// The target bind's merge: a bind whose mask is in `0x8202`, a unit or a corpse, runs the range test; out of range raises the line through `0x808200` with the clicked unit on the record (`0x80c2de`, zeroed after at `0x80c2e9`), the cast's end clearing the cursor (`0x7fee74`-`0x7fee85`).
+/// The target bind's merge: a bind whose mask meets `0x18202` (`0x80c28b`), a unit or a corpse, runs the range test; out of range raises the line through `0x808200` with the clicked unit on the record (`0x80c2de`, zeroed after at `0x80c2e9`), the cast's end clearing the cursor (`0x7fee74`-`0x7fee85`).
 fn merge(
     ladder: &mut crate::spell::CastLadder,
     spell_id: u32,
@@ -745,7 +751,7 @@ impl ScriptCursor<'_, '_> {
                     None,
                     crate::ui_action::CastFail::local(spell_id, super::validator::ERR_OUT_OF_RANGE),
                 );
-                self.ladder.ground.clear();
+                // The refusal's end clears the cursor, while its signal still finds it (`0x7fee2c` before `0x7fee85`).
             }
         }
     }
@@ -777,7 +783,7 @@ impl ScriptCursor<'_, '_> {
                     None,
                     crate::ui_action::CastFail::local(spell_id, shared),
                 );
-                self.ladder.ground.clear();
+                // The refusal's end clears the cursor, while its signal still finds it (`0x7fee2c` before `0x7fee85`).
             }
             // No 12340 spell carries the glyph bit beside another, so it is the whole word.
             benilla_ui::script::GlyphPlacement::Bind
@@ -875,6 +881,12 @@ mod tests {
         world.init_resource::<crate::spell::HeldForPick>();
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<crate::ui_party::GroupState>();
+        // The refusal's end (`0x808200` -> `0x7fecc0`) runs its cast edge against these.
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::names::NameCache>();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
         let row5 = |attributes_ex| benilla_formats::SpellDisplay {
             range_index: 5,
@@ -904,14 +916,21 @@ mod tests {
             (114, row(8.0, 35.0)),
         ]));
         world.insert_resource(spells);
-        // `UNIT_FIELD_HEALTH` 100: a store with no health reads dead to the target bind's gates.
+        // `UNIT_FIELD_HEALTH` 100: a store with no health reads dead to the target bind's gates; the
+        // type bits `0x19` make it a player unit, which the refusal's caster lookup requires (`0x808b5e`).
         let live = || {
-            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                benilla_protocol::field::FIELD_UNIT_HEALTH,
-                100,
-            )]))
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            ]))
         };
-        world.spawn((SelfPlayer, Guid(ME), GlobalTransform::default(), live()));
+        let me = world
+            .spawn((SelfPlayer, Guid(ME), GlobalTransform::default(), live()))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
         let ally = world
             .spawn((
                 Guid(ALLY),
@@ -982,13 +1001,21 @@ mod tests {
     }
 
     fn errors(world: &mut World) -> Vec<crate::ui_action::CastFail> {
+        // The press shows its waiting refusals, each running its cast's end as the press does (`0x808200`).
+        let refused = world
+            .get_resource_mut::<crate::ui_cast::PressEdges>()
+            .map_or_else(Vec::new, |mut edges| edges.take_refused_edges());
+        for edge in refused {
+            crate::ui_cast::apply_edge(world, edge);
+        }
+        crate::ui_script::live::fire_handler_events(world);
         crate::ui_action::take_refusals(world)
     }
 
     /// The reference past the binding's checks: a token naming no unit ends the cast with "Out of
     /// range."; a unit goes to the target bind, which waits on a relation failure, raises "Out of
-    /// range." for a unit out of range with the cursor still up, and commits otherwise. The
-    /// selection never moves.
+    /// range." through `0x808200` for a unit out of range and ends the cast, and commits otherwise.
+    /// The selection never moves.
     #[test]
     fn spell_target_unit_ends_waits_or_binds_as_the_reference() {
         let fail = |reason| vec![crate::ui_action::CastFail::local(HEAL, reason)];
@@ -1029,13 +1056,16 @@ mod tests {
         assert!(errors(&mut world).is_empty(), "no error");
         assert!(world.resource::<SpellTargeting>().active(), "still armed");
 
-        // In relation but out of range: "Out of range." and still armed.
+        // In relation but out of range: "Out of range." through `0x808200`, whose end clears the cursor (`0x7fee74`).
         let (mut world, rx, _) = unit_world(40.0);
         arm(&mut world, HEAL, 0x0002);
         spell_target_unit(&mut world, "target");
         assert!(rx.try_recv().is_err());
         assert_eq!(errors(&mut world), fail(0x59));
-        assert!(world.resource::<SpellTargeting>().active(), "still armed");
+        assert!(
+            !world.resource::<SpellTargeting>().active(),
+            "the end clears the cursor"
+        );
 
         // In range: the cast goes to the unit and the cursor comes down.
         let (mut world, rx, ally) = unit_world(10.0);
@@ -1918,5 +1948,47 @@ mod tests {
         assert!(!heard.is_empty(), "the stop signals");
         assert!(heard.iter().all(|l| l.ends_with(" 1")), "{heard:?}");
         assert!(!rig.world().resource::<SpellTargeting>().active());
+    }
+
+    /// A refused glyph place at the cursor's record reaches `0x808200` with the cursor still set: the ranged mode stays (`0x808363` -> `0x80838c` -> `0x8083eb`) and the end clears the cursor (`0x7fee74`-`0x7fee85`).
+    #[test]
+    fn a_refused_glyph_place_keeps_the_ranged_mode_and_ends_the_cursor() {
+        use benilla_ui::script::GlyphPlacement;
+        const SHOOT: u32 = 5019;
+        let (mut world, rx, _) = unit_world(10.0);
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .expect("the player");
+        world.entity_mut(me).insert((
+            crate::creature_anim::AutoRepeatArmed,
+            crate::creature_anim::NockedAmmo { display_id: 1 },
+            crate::creature_anim::NockLatch,
+        ));
+        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+        arm(&mut world, HEAL, 0x0800);
+        world
+            .run_system_cached(|mut cursor: ScriptCursor| {
+                cursor.place_glyph(0, GlyphPlacement::Fail(0x61));
+            })
+            .expect("the cursor applier runs");
+        assert_eq!(
+            errors(&mut world),
+            vec![crate::ui_action::CastFail::local(
+                HEAL,
+                crate::spell::validator::ERR_OUT_OF_RANGE
+            )]
+        );
+        assert!(
+            world
+                .get::<crate::creature_anim::AutoRepeatArmed>(me)
+                .is_some(),
+            "the ranged mode stays"
+        );
+        assert!(
+            !world.resource::<SpellTargeting>().active(),
+            "the end clears the cursor"
+        );
+        assert!(rx.try_recv().is_err(), "no send");
     }
 }

@@ -811,8 +811,7 @@ fn refuse_casts(
             };
             for (&(cast, reason), target) in refused.iter().zip(targets) {
                 let reason = reason.unwrap_or(crate::ui_action::cast_fail::DONT_REPORT);
-                let gate =
-                    crate::spell::selects_unit(active, controlled, Some(cast.caster), cast.count);
+                let gate = crate::spell::finishes_for(active, controlled, Some(cast.caster));
                 let tail = crate::ui_cast::RefusalTail {
                     caster: cast.caster,
                     count: cast.count,
@@ -916,6 +915,86 @@ mod tests {
             crate::ui_action::take_refusals(&mut world),
             vec![crate::ui_action::CastFail::local(GLAIVE, NOT_READY)],
             "the not-ready refusal shows, the unreported one does not"
+        );
+    }
+
+    /// `0x805501`-`0x805518`: the finish's chain gate is the caster alone, so a zero-count refused trajectory cast still chains (`0x80551e`), while its selection update stays off (`0x8055ab`).
+    #[test]
+    fn a_zero_count_refused_trajectory_cast_still_chains() {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use bevy::ecs::system::RunSystemOnce;
+        const SHOT: u32 = 9501;
+        const NEXT: u32 = 9502;
+        const ME: u64 = 0x5E1F;
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        {
+            let world = app.world_mut();
+            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [
+                        (
+                            SHOT,
+                            benilla_formats::SpellDisplay {
+                                name: "Shot".into(),
+                                modal_next_spell: NEXT,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            NEXT,
+                            benilla_formats::SpellDisplay {
+                                name: "Next".into(),
+                                targets: 0,
+                                ..Default::default()
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            let me = world
+                .spawn((
+                    crate::net::SelfPlayer,
+                    crate::net::Guid(ME),
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                        FIELD_OBJECT_TYPE,
+                        0x19,
+                    )])),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(ME, me);
+            world
+                .resource_mut::<super::super::targeting::TrajectoryTargeting>()
+                .sent(ME, 0, SHOT, true);
+        }
+        let cast = TrajectoryCast {
+            caster: ME,
+            spell_id: SHOT,
+            count: 0,
+        };
+        app.world_mut()
+            .run_system_once(
+                move |mut ecs: Commands,
+                      mut targeting: ResMut<super::super::targeting::TrajectoryTargeting>| {
+                    refuse_casts(&mut ecs, &mut targeting, vec![(cast, Some(NOT_READY))]);
+                },
+            )
+            .expect("one-shot");
+        let sent: Vec<crate::net::ClientCommand> = rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                crate::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == NEXT
+            )),
+            "the chain runs at count 0: {sent:?}"
         );
     }
 

@@ -525,6 +525,7 @@ impl Reads<'_, '_, '_> {
             self.objects,
             self.items,
             self.commands,
+            0,
         ))
     }
 
@@ -598,6 +599,7 @@ impl Reads<'_, '_, '_> {
                                 self.objects,
                                 self.items,
                                 self.commands,
+                                0,
                             ))
                         }
                         Some(d) => self.pet_spell(*s, d),
@@ -658,6 +660,7 @@ impl Reads<'_, '_, '_> {
                     self.objects,
                     self.items,
                     self.commands,
+                    0,
                 ))
             }
             ACTION_KIND_ITEM => {
@@ -739,6 +742,7 @@ impl Reads<'_, '_, '_> {
             self.objects,
             self.items,
             self.commands,
+            0,
         ))
     }
 

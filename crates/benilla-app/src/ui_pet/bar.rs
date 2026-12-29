@@ -129,6 +129,7 @@ impl PetSlotWalk<'_, '_> {
             &self.objects,
             items,
             commands,
+            0,
         )
         .0
     }

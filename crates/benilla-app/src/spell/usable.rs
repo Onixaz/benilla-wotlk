@@ -776,10 +776,13 @@ pub(crate) fn item_usable(
     let (Some(d), Some(spells)) = (d, spells) else {
         return (false, false);
     };
-    spell_usable(spell_id, d, spells, ctx, objects, items, commands)
+    let item_flags = items.template_cached(entry).map_or(0, |t| t.flags);
+    spell_usable(
+        spell_id, d, spells, ctx, objects, items, commands, item_flags,
+    )
 }
 
-/// The count a reagent slot needs (`0x809241`, `0x8092b4`-`0x80931a`): its own count plus one for each reagent-item spell block naming `spell_id` with charges.
+/// The count a reagent slot needs (`0x80928f`, `0x8092b4`-`0x80931a`): its own count plus one for each reagent-item spell block naming `spell_id` with charges.
 pub(crate) fn reagent_required(spell_id: u32, required: u32, entry: u32, items: &Items) -> u32 {
     let extra = items.template_cached(entry).map_or(0, |template| {
         template
@@ -800,6 +803,8 @@ pub(crate) fn spell_usable(
     objects: &Objects,
     items: &Items,
     commands: &NetCommands,
+    // The cast item's template flags, read by the token check's own waiver (`0x80b7b4`); 0 for a plain spell.
+    item_flags: u32,
 ) -> (bool, bool) {
     // Early-out: a tradeskill "spell" is always usable.
     if d.effects[0] == SPELL_EFFECT_TRADE_SKILL {
@@ -809,12 +814,14 @@ pub(crate) fn spell_usable(
     if ctx.store.0.is_dead_or_ghost() && d.attributes & ATTR_CASTABLE_WHILE_DEAD == 0 {
         return (false, false);
     }
-    // Leg 3 (`0x80b7c3` -> the token check `0x8091d0`): only the active player needs tokens; its
-    // totems and tool categories stay required, then the reagents are waived when `0x800d60` holds.
-    if ctx
-        .active_player
-        .store
-        .is_some_and(|p| std::ptr::eq(p, ctx.store))
+    // Leg 3 (`0x80b7c3` -> the token check `0x8091d0`): only the active player needs tokens, and an
+    // item whose template flags hold `0x10000000` skips the check whole (`0x80b7b4`); its totems and
+    // tool categories stay required, then the reagents are waived when `0x800d60` holds.
+    if item_flags & 0x1000_0000 == 0
+        && ctx
+            .active_player
+            .store
+            .is_some_and(|p| std::ptr::eq(p, ctx.store))
     {
         let carried = |entry: u32| ctx.carried.get(&entry).copied().unwrap_or(0);
         for &totem in &d.totems {
@@ -1498,6 +1505,7 @@ mod tests {
             &objects,
             &items,
             &commands,
+            0,
         )
     }
 
@@ -2462,6 +2470,7 @@ mod tests {
                 &objects,
                 &items,
                 &commands,
+                0,
             )
         };
         assert_eq!(usable(&reagent([0, 0]), &holder, &mods), (true, false));
@@ -2495,7 +2504,7 @@ mod tests {
         let spell_mods = SpellModifiers::default();
         let mut ctx = ctx(store, &cooldowns, &reputations, &carried, &spell_mods);
         ctx.self_auras = self_auras;
-        spell_usable(1, d, spells, &ctx, &objects, &items, &commands)
+        spell_usable(1, d, spells, &ctx, &objects, &items, &commands, 0)
     }
 
     /// A catalog with the type-275 aura `AURA`: its effect 0 has `mask` as family-flag word 0 and
@@ -2618,7 +2627,7 @@ mod tests {
         if let Some(player) = active_player {
             c.active_player.store = Some(player);
         }
-        spell_usable(1, d, spells, &c, &objects, &items, &commands)
+        spell_usable(1, d, spells, &c, &objects, &items, &commands, 0)
     }
 
     /// `0x80b5d0` caster legs lifted by aura 262, while a disjoint mask or absent aura refuses.
@@ -3063,7 +3072,7 @@ mod tests {
                 unit_store: None,
             };
             assert_eq!(
-                spell_usable(5308, &execute, &spells, &ctx, &objects, &items, &commands),
+                spell_usable(5308, &execute, &spells, &ctx, &objects, &items, &commands, 0),
                 (expect, false)
             );
         }
@@ -3147,7 +3156,7 @@ mod tests {
             ..ctx(&me, &cooldowns, &reputations, &carried, &spell_mods)
         };
         let walk = |d: &SpellDisplay, c: &UsableCtx| {
-            spell_usable(SHIELD, d, &spells, c, &objects, &items, &commands).0
+            spell_usable(SHIELD, d, &spells, c, &objects, &items, &commands, 0).0
         };
         macro_rules! with {
             ($target:expr, $auto:expr) => {
@@ -3336,14 +3345,97 @@ mod tests {
             ..ctx(&store, &cooldowns, &reputations, &carried, &spell_mods)
         };
         assert_eq!(
-            spell_usable(130, &d, &spells, &c, &objects, &items, &commands),
+            spell_usable(130, &d, &spells, &c, &objects, &items, &commands, 0),
             (false, false),
             "two held is short of the three this spell's own charged block needs"
         );
         assert_eq!(
-            spell_usable(131, &d, &spells, &c, &objects, &items, &commands),
+            spell_usable(131, &d, &spells, &c, &objects, &items, &commands, 0),
             (true, false),
             "another spell needs only the two held"
+        );
+    }
+
+    /// An item whose template flags hold `0x10000000` skips the whole token check (`0x80b7b4`): its use spell needs neither a tool nor a reagent, while the same item without the flag greys.
+    #[test]
+    fn an_items_no_reagent_cost_flag_waives_the_token_check() {
+        use benilla_protocol::messages::ItemUseSpell;
+        let store = ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            100,
+        )]));
+        let mut items = Items::default();
+        let template = |flags| {
+            let mut t = crate::items::test_template("Waiver item");
+            t.flags = flags;
+            t
+        };
+        items.insert_template(4000, Some(template(0x1000_0000)));
+        items.insert_template(4001, Some(template(0)));
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                130u32,
+                SpellDisplay {
+                    totems: [2901, 0],
+                    reagents: [
+                        (17056, 1),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                    ],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let carried = std::collections::HashMap::new();
+        let cooldowns = Cooldowns::default();
+        let reputations = Reputations(Vec::new(), Vec::new());
+        let spell_mods = SpellModifiers::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut objs = crate::ui_items::TestObjects::new();
+        let objects = objs.get();
+        let c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
+        let use_spell = ItemUseSpell {
+            spell_id: 130,
+            cooldown_ms: -1,
+            category: 0,
+            category_cooldown_ms: -1,
+        };
+        assert_eq!(
+            item_usable(
+                4000,
+                Some(&use_spell),
+                true,
+                &c,
+                Some(&spells),
+                &objects,
+                &items,
+                &commands
+            ),
+            (true, false),
+            "the flag waives tools and reagents alike"
+        );
+        assert_eq!(
+            item_usable(
+                4001,
+                Some(&use_spell),
+                true,
+                &c,
+                Some(&spells),
+                &objects,
+                &items,
+                &commands
+            ),
+            (false, false),
+            "without the flag the missing totem refuses"
         );
     }
 }

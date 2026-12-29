@@ -465,7 +465,6 @@ impl CastLadder<'_, '_> {
         };
         if let Some(reason) = self.target_refusal(spell_id, commit, target) {
             debug!("spell: {spell_id} refused at the send — the target aura legs ({reason:#x})");
-            self.ground.clear();
             self.refuse_targeted_at(
                 spell_id,
                 commit,
@@ -488,8 +487,6 @@ impl CastLadder<'_, '_> {
         }
         // The send reads the stand (`0x80aea6`), the mount (`0x80aee7`) and the form (`0x80af6c`) itself.
         let (prelude, refusal) = self.send_prelude(spell_id);
-        // The send clears the cursor's pending cast before it goes out (`0x80b4a2`).
-        self.ground.clear();
         let stands = prelude.stand && self.press.raises_at_step();
         let cancel_auras = prelude.send(&self.commands, &mut self.ecs, &mut self.press);
         // A refusal ends the cursor's cast, runs the finish (`0x7fee74`, `0x8054f0`) and updates the selection (`0x8055b5`).
@@ -504,6 +501,8 @@ impl CastLadder<'_, '_> {
             );
             return;
         }
+        // The send clears the cursor's pending cast once the packet goes out (`0x80b4f6`).
+        self.ground.clear();
         let send = SendCommit {
             stands,
             cancel_auras,
@@ -1378,7 +1377,7 @@ fn send_spell_cast(
     if top && def.is_some_and(|d| d.effects[0] == benilla_formats::SPELL_EFFECT_TRADE_SKILL) {
         debug!("ui_action: cast {spell_id} is a profession opener — the crafting book opens, no packet");
         press.trade_skill_open(spell_id);
-        // `0x80d0b8` -> `0x8055c0`: the pending record ends with 0xbb (`0x7fecc0`) and finishes.
+        // `0x80d0be` -> `0x8055c0`: the pending record ends with 0xbb (`0x7fecc0`) and finishes.
         if let Some(caster) = ctx.self_guid {
             press.succeeded(caster, spell_id, count);
             press.finish_refused(RefusalFinish {
@@ -1513,13 +1512,21 @@ fn send_spell_cast(
         return;
     }
     // The reagent check (`0x8091d0`), before the validator: a missing totem, tool category or
-    // reagent refuses with 0x78, 0x9c or 0x5c.
+    // reagent refuses with 0x78, 0x9c or 0x5c; a cast from an item whose template flags hold
+    // 0x10000000 skips the check whole (`0x80d42a`-`0x80d445`).
+    let item_waives_tokens = match commit {
+        CastCommit::Item { entry, .. } => items
+            .template_cached(entry)
+            .is_some_and(|t| t.flags & 0x1000_0000 != 0),
+        _ => false,
+    };
     let tools = totem_categories.map(|categories| crate::ui_action::ToolCheck {
         categories,
         items,
         commands,
     });
     if above_pick
+        && !item_waives_tokens
         && reagent_totem_refusal(
             spell_id,
             def,
@@ -3148,6 +3155,21 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
+    }
+
+    /// Apply the waiting refusal edges as the press does (`0x808200`), so a refused cast's end runs.
+    fn apply_refusals(world: &mut World) {
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        let refused = world
+            .resource_mut::<crate::ui_cast::PressEdges>()
+            .take_refused_edges();
+        for edge in refused {
+            crate::ui_cast::apply_edge(world, edge);
+        }
+        crate::ui_script::live::fire_handler_events(world);
     }
 
     fn send(world: &mut World, spell_id: u32, commit: CastCommit) {
@@ -6034,6 +6056,7 @@ mod tests {
             })
             .expect("one-shot");
         crate::ui_cast::PressEdges::run_tails(&mut world);
+        apply_refusals(&mut world);
         assert!(
             !world.resource::<crate::spell::SpellTargeting>().active(),
             "sent or refused, the click ends the cursor"
@@ -6406,6 +6429,98 @@ mod tests {
                 })
             ),
             "ourselves at our own level: {sent:?}"
+        );
+    }
+
+    /// `0x80d42a`-`0x80d445`: a cast from an item whose template flags hold `0x10000000` skips the token check whole, while the same item without the flag refuses its reagent `0x5c`.
+    #[test]
+    fn an_items_no_reagent_cost_flag_skips_the_token_check_on_the_cast() {
+        use crate::net::ObjectStore;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::ObjectFields;
+        const ITEM_SPELL: u32 = 9371;
+        const ITEM_ENTRY: u32 = 4000;
+        let (mut world, rx) = world();
+        let store = Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            100,
+        )]))));
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                ITEM_SPELL,
+                SpellDisplay {
+                    name: "Item Spell".into(),
+                    reagents: [
+                        (17056, 1),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                    ],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        let template = |flags| {
+            let mut t = crate::items::test_template("Waiver item");
+            t.flags = flags;
+            t
+        };
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ITEM_ENTRY, Some(template(0x1000_0000)));
+        let cast = |world: &mut World| {
+            let base = ctx();
+            let with_store = cast_target::CastContext {
+                rel: cast_target::TargetRelations {
+                    self_store: Some(store),
+                    ..base.rel
+                },
+                ..base
+            };
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.send(
+                        ITEM_SPELL,
+                        &with_store,
+                        CastCommit::Item {
+                            bag_index: 0,
+                            slot: 0,
+                            entry: ITEM_ENTRY,
+                            item_guid: 1,
+                            on_object: None,
+                        },
+                    );
+                })
+                .expect("one-shot");
+        };
+        cast(&mut world);
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(ClientCommand::UseItem {
+                    spell_id: ITEM_SPELL,
+                    ..
+                })
+            ),
+            "the flagged item's cast goes out"
+        );
+        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ITEM_ENTRY, Some(template(0)));
+        cast(&mut world);
+        assert!(rx.try_recv().is_err(), "the unflagged cast sends nothing");
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![CastFail::local(ITEM_SPELL, 0x5c)]
         );
     }
 }

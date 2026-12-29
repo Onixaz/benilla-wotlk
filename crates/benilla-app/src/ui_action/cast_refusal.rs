@@ -643,7 +643,7 @@ fn shared_reason(reason: u8, wire: &[u8]) -> bool {
 
 /// The reasons whose failure ends the ranged mode (`0x808376`-`0x808385`).
 const RANGED_MODE_WIRE: [u8; 7] = [0x2f, 0x34, 0x35, 0x36, 0x61, 0x80, 0x86];
-/// The auto-ranged failure reasons that keep the repeat (`0x8083aa`-`0x8083b9`'s table).
+/// The auto-ranged failure reasons that cancel the repeat even under `resetCooldown` (`0x8083aa`-`0x8083b9` -> `0x8083c0`-`0x8083c6`).
 const AUTO_RANGED_FATAL_WIRE: [u8; 11] = [
     0x0b, 0x0c, 0x17, 0x1c, 0x1d, 0x1e, 0x1f, 0x34, 0x61, 0x80, 0x86,
 ];
@@ -790,9 +790,13 @@ pub(crate) fn show_refusal_edge(
     const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
     let current = tail.map(|t| (fail.spell_id, t.count));
     let cursor_record = tail.is_some_and(|t| {
+        let spells = world.get_resource::<Spells>();
+        let active = world.get_resource::<SelfGuid>().and_then(|g| g.0);
         world
             .get_resource::<crate::spell::SpellTargeting>()
-            .is_some_and(|g| g.is_cursor_record(fail.spell_id, t.count))
+            .is_some_and(|g| {
+                g.is_cursor_record(t.caster, fail.spell_id, t.count, spells, active)
+            })
     });
     cancel_repeat_on_refusal(
         world,

@@ -1159,10 +1159,47 @@ impl Dispatch<'_, '_> {
         let own = self.self_store();
         if needs_foot && own.is_some_and(|s| self.mounted_gate().refuses(s)) {
             debug!("right-click skin: refused locally — mounted (0x39)");
-            crate::ui_action::CastRefusals::push_local(&mut *self.feedback.ui, spell_id, 0x39);
-            self.service
-                .talk
-                .queue(crate::ui_script::live::fire_handler_events);
+            let caster = self.me().map(|(_, g, _)| g);
+            let controlled = own.and_then(|s| s.0.unit_pet_guid());
+            let count = self.seam.pending.as_mut().map_or(0, |p| p.take_count());
+            let gate = crate::spell::finishes_for(caster, controlled, caster);
+            if let (Some(caster), Some(pending)) = (caster, self.seam.pending.as_mut()) {
+                pending.file(crate::spell::PendingRecord {
+                    target: guid,
+                    ..crate::spell::PendingRecord::player(spell_id, count, caster)
+                });
+            }
+            let fail = crate::ui_action::CastFail::local(spell_id, 0x39);
+            if let Some(caster) = caster {
+                // `0x80af31`: the line, the record's end (`0x7fecc0`) and its finish (`0x8054f0`).
+                self.feedback
+                    .ui
+                    .cast_edge(crate::ui_cast::CastBarEdge::Refused {
+                        fail,
+                        tail: Some(crate::ui_cast::RefusalTail {
+                            caster,
+                            count,
+                            unit: None,
+                            gate,
+                            target: guid,
+                        }),
+                    });
+                self.feedback
+                    .ui
+                    .cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
+                        crate::spell::RefusalFinish {
+                            spell_id,
+                            cast_count: count,
+                            caster,
+                            unit: None,
+                            gate,
+                            target: guid,
+                        },
+                    ));
+            } else {
+                crate::ui_action::CastRefusals::refuse(&mut *self.feedback.ui, fail);
+            }
+            self.feedback.fire_raised();
         } else {
             if own
                 .filter(|_| needs_foot)
@@ -5028,6 +5065,134 @@ mod tests {
                 assert_eq!(error_keys(&world), ["ERR_NOT_WHILE_MOUNTED"]);
             }
         }
+    }
+
+    /// A mounted skin click refuses `0x39` through `0x808200` (`0x80af31`): the line, the record's end (`0x7fecc0`) and the finish (`0x8054f0`) releasing it.
+    #[test]
+    fn a_mounted_skin_click_refuses_through_the_cast_failure_path() {
+        use crate::creature_anim::move_flags::FLYING;
+        use crate::net::NetEntity;
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        const DEAD: u64 = 0xF130_0000_0000_00AA;
+        let (mut world, _boar) = right_click_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        mount_me(&mut world, FLYING);
+        world.entity_mut(me).insert((
+            Transform::default(),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 14_337),
+            ]),
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        world
+            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .skinning[0] = Some(SKIN);
+        let key = crate::ui_action::cast_fail::CAST_FAIL_KEYS[0x39];
+        let vm = UiScript::new().unwrap();
+        vm.run(&format!(
+            r#"{key} = 'Cant do that while mounted'
+               SEEN = {{}}
+               local l = CreateFrame('Frame')
+               for _, e in ipairs({{'UI_ERROR_MESSAGE', 'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_STOP',
+                                    'ACTIONBAR_UPDATE_STATE'}}) do l:RegisterEvent(e) end
+               l:SetScript('OnEvent', function(_, e, ...)
+                   if e == 'UI_ERROR_MESSAGE' then
+                       table.insert(SEEN, e .. ':' .. tostring((...)))
+                   elseif e == 'UNIT_SPELLCAST_FAILED' then
+                       local unit, name, rank, n = ...
+                       table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(n))
+                   else
+                       table.insert(SEEN, e)
+                   end
+               end)"#
+        ))
+        .unwrap();
+        world.insert_non_send_resource(vm);
+        let dead = world
+            .spawn((
+                Guid(DEAD),
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x09),
+                    (F_HEALTH, 0),
+                    (F_MAXHEALTH, 100),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        cursor_mode::UNIT_FLAG_SKINNABLE,
+                    ),
+                ]),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(DEAD, dead);
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                target: Some(dead),
+                guid: Some(DEAD),
+                distance: 2.0,
+                ..Hovered::default()
+            },
+            cursor: WorldCursor {
+                kind: cursor_mode::CursorKind::Skin,
+                unable: false,
+            },
+            ..PressPick::default()
+        };
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "no packet: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert_eq!(
+            seen,
+            "UI_ERROR_MESSAGE:Cant do that while mounted,UNIT_SPELLCAST_FAILED:player::1,\
+             ACTIONBAR_UPDATE_STATE",
+            "the line, the cast's end for the player with its count, then the selection update"
+        );
+        assert!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .is_empty(),
+            "the finish releases the refused record"
+        );
     }
 
     #[test]

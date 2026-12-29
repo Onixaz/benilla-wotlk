@@ -5787,7 +5787,7 @@ mod tests {
         assert_eq!(casts(&f), [(GATED, Some(OLD))], "the flags 2 bit passes");
     }
 
-    /// `0x80d0b8` -> `0x8055c0`: a profession opener opens its window, signals `SUCCEEDED` and finishes, sending no cast packet.
+    /// `0x80d0be` -> `0x8055c0`: a profession opener opens its window, signals `SUCCEEDED` and finishes, sending no cast packet.
     #[test]
     fn a_profession_opener_signals_succeeded_and_sends_nothing() {
         const PROFESSION: u32 = 9351;
@@ -5814,5 +5814,237 @@ mod tests {
         assert!(events.contains("UNIT_SPELLCAST_SUCCEEDED"), "{events}");
         assert!(!events.contains("UNIT_SPELLCAST_FAILED"), "{events}");
         assert!(casts(&f).is_empty(), "no cast packet");
+    }
+
+    /// `0x7fee74` compares the ended record with the cursor's own: another caster's end of the same spell and count leaves the cursor up, while the player's own clears it.
+    #[test]
+    fn a_foreign_casters_end_leaves_our_cursors_record_alone() {
+        const STING: u32 = 9361;
+        let mut f = frame(true);
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(
+                STING,
+                0,
+                benilla_formats::SpellDisplay {
+                    name: "Sting".into(),
+                    targets: 0x2,
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(STING, CastCommit::Spell, 0x2);
+            targeting.count_at_commit(5);
+        }
+        for edge in [
+            crate::ui_cast::CastBarEdge::Failed {
+                caster: NEW,
+                spell_id: STING,
+                cast_count: 5,
+                reason: 0x3c,
+            },
+            crate::ui_cast::CastBarEdge::Go {
+                caster: NEW,
+                spell_id: STING,
+                cast_count: 5,
+                cast_flags: 0,
+            },
+            crate::ui_cast::CastBarEdge::Succeeded {
+                caster: NEW,
+                spell_id: STING,
+                cast_count: 5,
+            },
+            crate::ui_cast::CastBarEdge::Cancelled {
+                caster: NEW,
+                spell_id: STING,
+                cast_count: 5,
+                reason: 0x1b,
+            },
+        ] {
+            crate::ui_cast::apply_edge(f.app.world_mut(), edge);
+            crate::ui_script::live::fire_handler_events(f.app.world_mut());
+            assert!(
+                f.app
+                    .world()
+                    .resource::<crate::spell::SpellTargeting>()
+                    .active(),
+                "a foreign caster's end leaves our cursor up"
+            );
+        }
+        crate::ui_cast::apply_edge(
+            f.app.world_mut(),
+            crate::ui_cast::CastBarEdge::Failed {
+                caster: ME,
+                spell_id: STING,
+                cast_count: 5,
+                reason: 0x3c,
+            },
+        );
+        crate::ui_script::live::fire_handler_events(f.app.world_mut());
+        assert!(
+            !f.app
+                .world()
+                .resource::<crate::spell::SpellTargeting>()
+                .active(),
+            "our own end clears the cursor"
+        );
+    }
+
+    /// `0x7fee2c` signals before `0x7fee85` clears: a `UNIT_SPELLCAST_FAILED` handler of a refused cursor cast reads `SpellIsTargeting()` true, and it is gone once the press returns.
+    #[test]
+    fn a_refused_cursor_casts_failed_handler_still_sees_the_word() {
+        const STING: u32 = 9362;
+        let mut f = frame(true);
+        let count = f
+            .app
+            .world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .take_count();
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(
+                STING,
+                0,
+                benilla_formats::SpellDisplay {
+                    name: "Sting".into(),
+                    targets: 0x2,
+                    target_aura_state: 1,
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(STING, CastCommit::Spell, 0x2);
+            targeting.count_at_commit(count);
+        }
+        run(
+            &mut f,
+            r#"SEEN = ''
+               local l = CreateFrame('Frame')
+               l:RegisterEvent('UNIT_SPELLCAST_FAILED')
+               l:SetScript('OnEvent', function(_, e, unit, name, _, n)
+                   SEEN = e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(n)
+                       .. ':' .. tostring(SpellIsTargeting())
+               end)
+               SpellTargetUnit('party1')"#,
+        );
+        let seen: String = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return SEEN")
+            .unwrap();
+        assert_eq!(
+            seen,
+            format!("UNIT_SPELLCAST_FAILED:player:Sting:{count}:1")
+        );
+        let after: Option<i64> = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return SpellIsTargeting()")
+            .unwrap();
+        assert_eq!(after, None, "cleared after its listeners");
+        assert!(casts(&f).is_empty(), "no packet");
+    }
+
+    /// A cursor cast refused with the ranged out-of-range reason keeps the ranged mode: the record is still the cursor's when `0x808200` runs, so `0x808363` -> `0x80838c` skips `0x72afe0`, and the end clears the cursor.
+    #[test]
+    fn a_refused_cursor_cast_keeps_the_ranged_mode_and_ends_the_cursor() {
+        const STING: u32 = 9363;
+        const SHOOT: u32 = 5019;
+        let mut f = frame(true);
+        let me = f.app.world().resource::<GuidIndex>().0[&ME];
+        let count = f
+            .app
+            .world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .take_count();
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(
+                STING,
+                0,
+                benilla_formats::SpellDisplay {
+                    name: "Sting".into(),
+                    targets: 0x2,
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+            world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
+            world.entity_mut(me).insert((
+                crate::creature_anim::AutoRepeatArmed,
+                crate::creature_anim::NockedAmmo { display_id: 1 },
+                crate::creature_anim::NockLatch,
+            ));
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(STING, CastCommit::Spell, 0x2);
+            targeting.count_at_commit(count);
+        }
+        run(&mut f, &pin_log(r#"SpellTargetUnit("party9")"#));
+        let world = f.app.world();
+        assert!(
+            world
+                .get::<crate::creature_anim::AutoRepeatArmed>(me)
+                .is_some(),
+            "the ranged mode stays"
+        );
+        assert!(world.get::<crate::creature_anim::NockedAmmo>(me).is_some());
+        assert!(world.get::<crate::creature_anim::NockLatch>(me).is_some());
+        assert_eq!(
+            world.resource::<crate::spell::AutoRepeatActive>().0,
+            Some(SHOOT),
+            "the repeat runs on"
+        );
+        assert!(
+            !world.resource::<crate::spell::SpellTargeting>().active(),
+            "the end clears the cursor"
+        );
+        assert!(casts(&f).is_empty(), "no packet");
+    }
+
+    /// Esc in the latency window, after a cast went out before its start: `0x806200` still ends the sent record (`0x7fecc0`), firing `FAILED_QUIET` with its name and count and no `STOP`, then the finish's selection update.
+    #[test]
+    fn esc_before_the_start_ends_the_sent_record_quietly() {
+        const CASTED: u32 = 9364;
+        let mut f = frame(true);
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(chain_spells(
+                CASTED,
+                0,
+                benilla_formats::SpellDisplay {
+                    name: "Sting".into(),
+                    targets: 0x2,
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+        }
+        slot_one(&mut f, CASTED);
+        run(&mut f, "UseAction(1)");
+        let count = f
+            .app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .current()
+            .expect("the sent record")
+            .count;
+        run(&mut f, &cast_end_log("SpellStopCasting()"));
+        assert_eq!(
+            chain_events(&mut f),
+            format!(
+                "UNIT_SPELLCAST_FAILED_QUIET:player:Sting::{count},\
+                 ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED"
+            ),
+            "no STOP: no cast had started"
+        );
+        assert!(!f
+            .app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .in_flight());
     }
 }
