@@ -2751,6 +2751,8 @@ mod tests {
                     (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY, ME as u32),
                     (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY + 1, 0),
+                    (benilla_protocol::field::FIELD_UNIT_CREATEDBY, ME as u32),
+                    (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
                 ])),
             ))
             .id();
@@ -3137,6 +3139,112 @@ mod tests {
                     "{case}: the click runs no attempt tail to cancel the running repeat"
                 );
             }
+        }
+    }
+
+    /// `0x806366` -> `0x8054f0` on a pet's cursor stop: the record's caster (`[record+0x10]`,
+    /// `0x806327`-`0x806340`, the owner for an `0x40000` spell, `0x80cd3e`) is the chained cast's
+    /// caster (`0x80558d`), so the pet's cursor chains as the pet, an owner-cast one as the player,
+    /// at the selection (`[record+0x30]` is 0) before the finish's selection update.
+    #[test]
+    fn a_pet_cursors_stop_chains_its_next_spell_as_the_pet() {
+        use benilla_protocol::messages::UseItemTarget;
+        const PET_GUID: u64 = 0x51;
+        const REFUSED: u32 = 9120;
+        const NEXT: u32 = 9121;
+        for (case, owner_casts, next) in [
+            ("pet", 0, NEXT),
+            ("owner-cast", 0x4_0000, NEXT),
+            ("no next spell", 0, 0),
+        ] {
+            let mut f = frame(true);
+            with_controlled_pet(&mut f, PET_GUID, REFUSED);
+            {
+                let world = f.app.world_mut();
+                world.insert_resource(chain_spells(
+                    REFUSED,
+                    NEXT,
+                    benilla_formats::SpellDisplay {
+                        targets: 0x2,
+                        attributes_ex6: owner_casts,
+                        modal_next_spell: next,
+                        ..Default::default()
+                    },
+                    benilla_formats::SpellDisplay {
+                        targets: 0x2,
+                        ..Default::default()
+                    },
+                ));
+                let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+                targeting.enter(REFUSED, CastCommit::Pet { caster: PET_GUID }, 0x2);
+                targeting.count_at_commit(5);
+            }
+            run(&mut f, &chain_log("SpellStopTargeting()"));
+            let (events, sent, selection, records) = chain_outcome(&mut f);
+            assert_eq!(selection, Some(OLD), "{case}");
+            assert!(
+                !f.app
+                    .world()
+                    .resource::<crate::spell::SpellTargeting>()
+                    .active(),
+                "{case}: the stop clears the cursor"
+            );
+            if next == 0 {
+                assert!(
+                    !sent.iter().any(|c| matches!(
+                        c,
+                        ClientCommand::CastSpell { .. } | ClientCommand::PetCastSpell { .. }
+                    )),
+                    "{case}: no chain cast is sent: {sent:?}"
+                );
+                assert!(records.is_empty(), "{case}: no record filed");
+                assert_eq!(
+                    events, "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED",
+                    "{case}: the finish's selection update alone"
+                );
+                continue;
+            }
+            if owner_casts == 0 {
+                assert!(
+                    sent.iter().any(|c| matches!(
+                        c,
+                        ClientCommand::PetCastSpell {
+                            pet_guid,
+                            spell_id,
+                            target,
+                            ..
+                        } if *pet_guid == PET_GUID
+                            && *spell_id == NEXT
+                            && *target == UseItemTarget::Unit(OLD)
+                    )),
+                    "{case}: the pet casts the chain at the selection: {sent:?}"
+                );
+                assert!(
+                    !sent
+                        .iter()
+                        .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+                    "{case}: the player never casts it: {sent:?}"
+                );
+            } else {
+                assert!(
+                    sent.iter().any(|c| matches!(
+                        c,
+                        ClientCommand::CastSpell {
+                            spell_id,
+                            target,
+                            ..
+                        } if *spell_id == NEXT && *target == Some(OLD)
+                    )),
+                    "{case}: the owner casts the chain at the selection: {sent:?}"
+                );
+                assert!(
+                    !sent
+                        .iter()
+                        .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
+                    "{case}: the pet casts nothing: {sent:?}"
+                );
+            }
+            assert_eq!(records, vec![(NEXT, OLD)], "{case}");
         }
     }
 

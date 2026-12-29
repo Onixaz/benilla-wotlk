@@ -1006,18 +1006,33 @@ fn cursor_stop(
         .iter(world)
         .next()
         .map(|(g, store)| (g.0, store.and_then(crate::ui_arena::pet_of_store)));
-    // The object lookup (`0x80633b`): the active player is our object while it is held.
-    let resolved = match caster {
-        None => me.map(|(g, _)| g),
-        Some(g) => world
-            .get_resource::<GuidIndex>()
-            .is_some_and(|i| i.0.contains_key(&g))
-            .then_some(g),
-    };
     let active = world
         .get_resource::<SelfGuid>()
         .and_then(|s| s.0)
         .or(me.map(|(g, _)| g));
+    let spell_def = world
+        .get_resource::<Spells>()
+        .and_then(|s| s.catalog.get(spell_id));
+    // The record's caster guid (`[record+0x10]`, `0x80cdd4`): an `0x40000` spell's owner (`0x80cd3e`), else the pet; the object lookup (`0x80633b`) resolves it, else there is no caster (`0x806345`).
+    let resolved = match caster {
+        None => me.map(|(g, _)| g),
+        Some(pet) => {
+            let caster = if crate::spell::owner_casts(spell_def) {
+                world
+                    .get_resource::<GuidIndex>()
+                    .and_then(|i| i.0.get(&pet).copied())
+                    .and_then(|e| world.get::<ObjectStore>(e))
+                    .and_then(|s| s.0.unit_owner(benilla_protocol::OwnerFallback::CreatedBy))
+            } else {
+                Some(pet)
+            };
+            caster.filter(|&g| {
+                world
+                    .get_resource::<GuidIndex>()
+                    .is_some_and(|i| i.0.contains_key(&g))
+            })
+        }
+    };
     // The finish's selection gate: the active player (`0x805504`), else our pet with our object held (`0x7fe8d0`).
     let selects = resolved.is_some_and(|g| {
         Some(g) == active
@@ -1052,9 +1067,10 @@ fn cursor_stop(
                 }
             });
         }
-        // The finish for the caster its gate takes: the next-spell chain, then the selection update (`0x8054f0`); the count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
+        // The finish for the caster its gate takes: the next-spell chain cast as the resolved caster when not the active player (`0x80635d`, `0x80558d`), then the selection update (`0x8054f0`); the count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
         if selects {
-            ui.world(move |world| crate::spell::net::finish_stopped_cursor(world, spell_id));
+            let unit = resolved.filter(|&g| Some(g) != active);
+            ui.world(move |world| crate::spell::net::finish_stopped_cursor(world, spell_id, unit));
         }
     }
     ui.world(crate::ui_tradeskill::stop_recast);

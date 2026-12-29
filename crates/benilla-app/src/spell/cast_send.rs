@@ -970,8 +970,11 @@ impl CastLadder<'_, '_> {
         // The pet's record, keyed on the pet (`0x80cda8`).
         self.pending.file(crate::spell::PendingRecord {
             pet: true,
+            // `[record+0x30]`: the bound unit, GameObject (`0x80c1c2`-`0x80c1d9`) or corpse (`0x80c21a`, `0x80c261`); an item's guid rides `[record+0x38]` (`0x80c186`).
             target: match target {
-                UseItemTarget::Unit(unit) => unit,
+                UseItemTarget::Unit(unit)
+                | UseItemTarget::Object(unit)
+                | UseItemTarget::Corpse(_, unit) => unit,
                 _ => 0,
             },
             ..crate::spell::PendingRecord::player(spell_id, count, pet)
@@ -3785,6 +3788,37 @@ mod tests {
                 })
                 .expect("the commit runs as a one-shot system");
             assert_eq!(filed(&world), [UNIT], "{commit:?}");
+        }
+    }
+
+    /// The pet's record carries the bound GameObject (`0x80c1c2`-`0x80c1d9`) or corpse (`0x80c21a`,
+    /// `0x80c261`) guid in `[record+0x30]`, as the player's does; an item's guid rides
+    /// `[record+0x38]` (`0x80c186`) and leaves the target 0.
+    #[test]
+    fn a_pet_cursors_object_and_corpse_clicks_record_their_target() {
+        use benilla_protocol::messages::CorpseTarget;
+        const PET: u64 = 0x2A;
+        const UNIT: u64 = 0x99;
+        const GO: u64 = 0xF110_000C_1F00_A3B2;
+        const CORPSE: u64 = 0xF110_0000_0000_0099;
+        const ITEM: u64 = 0xF150_0000_0000_ABCD;
+        for (bound, want) in [
+            (TargetedBind::Unit(UNIT), UNIT),
+            (TargetedBind::Object(GO), GO),
+            (TargetedBind::Corpse(CORPSE, CorpseTarget::Ally), CORPSE),
+            (TargetedBind::Item(ITEM), 0),
+        ] {
+            let (mut world, _rx, _me) = sender_world();
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_targeted(MOUNT, CastCommit::Pet { caster: PET }, bound);
+                })
+                .expect("the commit runs as a one-shot system");
+            let records = world.resource::<crate::spell::PendingCast>().records();
+            let record = records.last().copied().expect("the pet's record");
+            assert!(record.pet, "{bound:?}");
+            assert_eq!(record.caster, PET, "{bound:?}");
+            assert_eq!(record.target, want, "{bound:?}");
         }
     }
 

@@ -895,11 +895,11 @@ fn chain_attack_icon(world: &mut World) {
     }
 }
 
-/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559f`) on the cursor's record, held to the stop and never bound to a target yet (`[record+0x30]` is 0), then the selection update (`0x8055b5`).
-pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
+/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559f`) on the cursor's record, held to the stop and never bound to a target yet (`[record+0x30]` is 0), cast by `unit` when not the active player (`0x80635d`, `0x80558d`), then the selection update (`0x8055b5`).
+pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32, unit: Option<u64>) {
     use crate::net::handlers::step;
     let action = step(world, cursor_chain, spell_id).flatten();
-    finish_steps(world, action, None, 0, None, true);
+    finish_steps(world, action, unit, 0, None, true);
 }
 
 fn cursor_chain(
