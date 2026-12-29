@@ -34,6 +34,14 @@ the pipeline warm pass and still timed out. Async, the warm drains and the login
 8.5–9.0 s instead of 11.1–12.5 s. Upstream's exclusion rests on an unmeasured recollection
 (bevyengine/bevy#10812); bevyengine/bevy#26151 proposes the same deletion.
 
+## Patch — `src/diagnostic/internal.rs`
+
+`DiagnosticsRecorder::finish_frame` lets at most 8 frames wait for their statistics. Past that a
+frame goes unreported and its query sets serve the next one. Upstream makes new query sets for
+every frame while none has come back, with no bound. An Apple GPU refuses the 33rd timestamp set
+(`Cannot allocate sample buffer`), `wgpu` takes that for a lost device, and the next present
+panics. The FPS journal registers the recorder in every build.
+
 ## Patch — `src/camera.rs`
 
 `CameraPlugin` schedules `camera_system` nowhere: its `PostStartup` and `PostUpdate` runs are
@@ -92,4 +100,6 @@ nothing else; every other file is byte-identical to the registry crate. `benilla
 tests drive the window's latency through `gxTripleBuffer` and a `RestartGx`. The pipeline patch
 shows on a login as `pipeline warm: N rigs drained` where it used to print `TIMED OUT`.
 `benilla-app`'s `shutdown` tests exit on a non-Send render system, which hangs without the exit
-patch.
+patch. The recorder's limit shows when the GPU holds its results back: a second-long compute job,
+then frames through `begin_frame`, `resolve` and `finish_frame`. On an M1 upstream loses the device
+at frame 32; with the limit the frames go on and reporting resumes once the results land.
