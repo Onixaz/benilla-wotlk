@@ -147,13 +147,21 @@ pub(crate) fn flex_ranged_props(
     props: Query<(Entity, &RangedProp)>,
     // Disjoint from `props_mut` by the filter: a unit is never its own ranged prop.
     wearers: Query<(&AnimationPlayer, &ModelAnimations), Without<RangedProp>>,
-    mut props_mut: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
+    mut props_mut: Query<
+        (
+            &mut AnimationPlayer,
+            &ModelAnimations,
+            Option<&mut crate::entities::ItemIdleRoll>,
+        ),
+        With<RangedProp>,
+    >,
     bones: Query<&crate::entities::BoneAttach>,
     torsos: TorsoQuery,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     // The `[+0xac]` gate, drained by `entities::missile::release_missiles` in the next display
     // update (`0x7343f7`), so this read sees the queue the key launches.
     pending: Res<crate::entities::PendingMissiles>,
+    time: Res<Time>,
 ) {
     for ev in events.read() {
         let want = match &ev.ident {
@@ -175,7 +183,7 @@ pub(crate) fn flex_ranged_props(
         let Some((prop, _)) = props.iter().find(|(_, p)| p.owner == ev.entity) else {
             continue;
         };
-        let Ok((mut player, anims)) = props_mut.get_mut(prop) else {
+        let Ok((mut player, anims, roll)) = props_mut.get_mut(prop) else {
             continue;
         };
         // `$BWP` is guarded by the direct "does the model author this id" test and bails on a miss,
@@ -197,6 +205,18 @@ pub(crate) fn flex_ranged_props(
         let Some(clip) = anims.clips.iter().find(|c| c.anim_id == want) else {
             continue;
         };
+        // A Stand with several variations is armed with variation −1 and blend on (`0x732eb9`,
+        // `0x732ebf`): the roll picks one this frame and fades into it. BowPull's arm passes
+        // variation 0 (`0x756165`) and clears the roll's mark. BowRelease's arm passes −1
+        // (`0x732f1f`), but no ranged model has more than one BowRelease, so the head is the only
+        // pick. Both keep the head and the snap below, and hold the roll once they are played.
+        let roll = match roll {
+            Some(mut roll) if want == STAND && roll.anim_id == STAND => {
+                roll.rearm(time.elapsed_secs());
+                continue;
+            }
+            roll => roll,
+        };
         // `$BWP` fits BowPull into the body clip's remaining time, so the draw ends with the Load
         // clip; read as `duration − seek` off the wearer's player. Both `$BWR` arms push a literal
         // 1.0 (`0x3f800000`).
@@ -214,6 +234,11 @@ pub(crate) fn flex_ranged_props(
         } else {
             1.0
         };
+        // Held only past BowPull's time check: with no time left 12340 skips the whole arm
+        // (`0x75611d`-`0x756122`), so the Stand playing keeps rolling at its loop ends.
+        if let Some(mut roll) = roll {
+            roll.hold();
+        }
         // Arming replaces, it does not layer: without the stop Bevy keeps the previous node active
         // and `playing_seq`, which the emitters' rate track reads, picks between two equal weights.
         player.stop_all();
@@ -259,13 +284,21 @@ pub(crate) fn flex_ranged_props(
 pub(crate) fn reset_ranged_props_on_unnock(
     mut unnocked: RemovedComponents<crate::creature_anim::NockLatch>,
     props: Query<(Entity, &RangedProp)>,
-    mut players: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
+    mut players: Query<
+        (
+            &mut AnimationPlayer,
+            &ModelAnimations,
+            Option<&mut crate::entities::ItemIdleRoll>,
+        ),
+        With<RangedProp>,
+    >,
+    time: Res<Time>,
 ) {
     for owner in unnocked.read() {
         let Some((prop, _)) = props.iter().find(|(_, p)| p.owner == owner) else {
             continue;
         };
-        let Ok((mut player, anims)) = players.get_mut(prop) else {
+        let Ok((mut player, anims, roll)) = players.get_mut(prop) else {
             continue;
         };
         // The reference reads the current requested id, not clip time: a finished BowRelease still
@@ -280,6 +313,12 @@ pub(crate) fn reset_ranged_props_on_unnock(
         let Some(stand) = anims.clips.iter().find(|c| c.anim_id == STAND) else {
             continue;
         };
+        // The reset passes variation −1 and blend on (`0x72b051`, `0x72b043`): a Stand with several
+        // variations is rolled and faded into this frame.
+        if let Some(mut roll) = roll.filter(|r| r.anim_id == STAND) {
+            roll.rearm(time.elapsed_secs());
+            continue;
+        }
         player.stop_all();
         let active = player.play(stand.node);
         active.replay();
@@ -421,13 +460,48 @@ mod tests {
         catalog: Option<benilla_formats::AnimDataCatalog>,
         key_anim: u16,
     ) -> Option<(AnimationNodeIndex, f32)> {
+        let (app, prop) = key_app(
+            prop_anims,
+            body,
+            body_clip,
+            tag,
+            bones,
+            catalog,
+            key_anim,
+            (),
+        );
+        let player = app.world().entity(prop).get::<AnimationPlayer>().unwrap();
+        let armed = player
+            .playing_animations()
+            .map(|(n, a)| (*n, a.speed()))
+            .next();
+        armed
+    }
+
+    /// [`key`]'s world after the key, with `extra` on the prop, and the prop.
+    #[allow(clippy::too_many_arguments)] // the key's full input set
+    fn key_app(
+        prop_anims: ModelAnimations,
+        body: u16,
+        body_clip: Option<(AnimClip, f32)>,
+        tag: &[u8; 4],
+        bones: crate::entities::BoneAttach,
+        catalog: Option<benilla_formats::AnimDataCatalog>,
+        key_anim: u16,
+        extra: impl Bundle,
+    ) -> (App, Entity) {
         let mut app = App::new();
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
         if let Some(catalog) = catalog {
             app.insert_resource(crate::creature_anim::AnimData(catalog));
         }
-        app.add_systems(Update, flex_ranged_props);
+        app.init_resource::<Time>();
+        app.init_resource::<benilla_assets::AnimRng>();
+        app.add_systems(
+            Update,
+            (flex_ranged_props, crate::entities::roll_item_idle).chain(),
+        );
         let mut wearer_player = AnimationPlayer::default();
         let (body_clip, seek) =
             body_clip.map_or((clip(body, 9, 1.0, false), None), |(c, t)| (c, Some(t)));
@@ -451,6 +525,7 @@ mod tests {
                 AnimationPlayer::default(),
                 prop_anims,
                 RangedProp { owner: wearer },
+                extra,
             ))
             .id();
         // A shot queued on the wearer opens the `[+0xac]` gate.
@@ -464,12 +539,7 @@ mod tests {
             effect: None,
         });
         app.update();
-        let player = app.world().entity(prop).get::<AnimationPlayer>().unwrap();
-        let armed = player
-            .playing_animations()
-            .map(|(n, a)| (*n, a.speed()))
-            .next();
-        armed
+        (app, prop)
     }
 
     /// `$BWR` reads the torso anim (`0x717260` at `0x732e5e`), not the clip the key fired from, and
@@ -582,6 +652,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
+        app.init_resource::<Time>();
         app.add_systems(Update, flex_ranged_props);
         let wearer = app.world_mut().spawn((torso_playing(49), shooter())).id();
         let prop = app
@@ -660,6 +731,7 @@ mod tests {
     fn the_unnock_resets_a_drawn_prop_but_never_a_releasing_one() {
         fn unnock(prop_anims: ModelAnimations, armed: u16) -> Option<AnimationNodeIndex> {
             let mut app = App::new();
+            app.init_resource::<Time>();
             app.add_systems(Update, reset_ranged_props_on_unnock);
             let wearer = app.world_mut().spawn(crate::creature_anim::NockLatch).id();
             let mut player = AnimationPlayer::default();
@@ -789,6 +861,175 @@ mod tests {
         assert!(
             !sword.contains(&BOW_PULL) && !sword.contains(&BOW_RELEASE),
             "a melee weapon authors no flex clip: {sword:?}"
+        );
+    }
+
+    /// A bow whose Stand has two variations of equal frequency, on nodes 1 and 4.
+    fn bow_two_stands() -> ModelAnimations {
+        let mut stand2 = clip(STAND, 4, 0.5, false);
+        stand2.seq_index = 3;
+        stand2.frequency = 0x4000;
+        let mut a = bow();
+        a.clips[0].frequency = 0x4000;
+        a.clips.push(stand2);
+        a
+    }
+
+    /// 12340 arms a ranged weapon's Stand with variation −1 at the bow arm of `$BWR` (`0x732eb9`)
+    /// and the un-nock reset (`0x72b051`), so it rolls among Stand's variations; its
+    /// BowPull with variation 0 (`0x756165`), which clears the roll's mark. Here the Stand arms
+    /// re-arm the roll and BowPull holds it.
+    #[test]
+    fn a_ranged_weapons_stand_rearms_its_roll_and_bowpull_holds_it() {
+        use crate::entities::ItemIdleRoll;
+        let load = clip(105, 9, 1.0, false);
+        let (app, prop) = key_app(
+            bow_two_stands(),
+            105,
+            Some((load, 0.434)),
+            b"$BWP",
+            shooter(),
+            None,
+            105,
+            ItemIdleRoll::new(STAND, 0.0),
+        );
+        let e = app.world().entity(prop);
+        let nodes: Vec<_> = e
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(nodes, [AnimationNodeIndex::new(2)], "BowPull plays alone");
+        let roll = e.get::<ItemIdleRoll>().unwrap();
+        assert!(
+            roll.armed.is_none(),
+            "…and holds the roll: it rolls no Stand over BowPull"
+        );
+
+        let mut held = ItemIdleRoll::new(STAND, 0.0);
+        held.hold();
+        let (app, prop) = key_app(
+            bow_two_stands(),
+            46,
+            None,
+            b"$BWR",
+            shooter(),
+            None,
+            46,
+            held,
+        );
+        let e = app.world().entity(prop);
+        let expect = bow_two_stands()
+            .pick_variation(STAND, benilla_assets::AnimRng::default().draw())
+            .unwrap()
+            .node;
+        let nodes: Vec<_> = e
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(
+            nodes,
+            [expect],
+            "the bow arm of `$BWR` plays the rolled Stand"
+        );
+        let roll = e.get::<ItemIdleRoll>().unwrap();
+        assert!(
+            roll.armed.is_some_and(|a| a.node == expect),
+            "…re-armed and rolled the same frame"
+        );
+    }
+
+    /// A `$BWP` with no time left in the body's Load clip skips BowPull's whole arm
+    /// (`0x75611d`-`0x756122`), so the Stand's mark from its variation −1 arm stays and it keeps
+    /// rolling: the roll is not held, and rolls its Stand this frame.
+    #[test]
+    fn a_skipped_bowpull_leaves_the_stand_rolling() {
+        use crate::entities::ItemIdleRoll;
+        let (app, prop) = key_app(
+            bow_two_stands(),
+            105,
+            Some((clip(105, 9, 1.0, false), 1.0)),
+            b"$BWP",
+            shooter(),
+            None,
+            105,
+            ItemIdleRoll::new(STAND, 0.0),
+        );
+        let e = app.world().entity(prop);
+        let expect = bow_two_stands()
+            .pick_variation(STAND, benilla_assets::AnimRng::default().draw())
+            .unwrap()
+            .node;
+        let nodes: Vec<_> = e
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(nodes, [expect], "no BowPull: the rolled Stand plays");
+        assert!(
+            e.get::<ItemIdleRoll>()
+                .unwrap()
+                .armed
+                .is_some_and(|a| a.node == expect),
+            "…since the roll was not held"
+        );
+    }
+
+    /// The un-nock reset arms the ranged weapon's Stand with variation −1 and blend on (`0x72b051`,
+    /// `0x72b043`, the arm at `0x72b057`), which marks the state again after BowPull's variation 0
+    /// cleared it: a draw cancelled mid-pull re-arms the roll, which rolls a Stand the same frame
+    /// and goes on rolling at its loop ends, rather than playing the first Stand with the roll held.
+    #[test]
+    fn a_cancelled_draw_rearms_the_stand_roll() {
+        use crate::entities::ItemIdleRoll;
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.init_resource::<benilla_assets::AnimRng>();
+        app.add_systems(
+            Update,
+            (
+                reset_ranged_props_on_unnock,
+                crate::entities::roll_item_idle,
+            )
+                .chain(),
+        );
+        let wearer = app.world_mut().spawn(crate::creature_anim::NockLatch).id();
+        // Mid-draw: BowPull plays and holds the roll.
+        let mut player = AnimationPlayer::default();
+        player.play(AnimationNodeIndex::new(2));
+        let mut held = ItemIdleRoll::new(STAND, 0.0);
+        held.hold();
+        let prop = app
+            .world_mut()
+            .spawn((player, bow_two_stands(), RangedProp { owner: wearer }, held))
+            .id();
+        // The cancel: the latch leaves the wearer.
+        app.world_mut()
+            .entity_mut(wearer)
+            .remove::<crate::creature_anim::NockLatch>();
+        app.update();
+        let expect = bow_two_stands()
+            .pick_variation(STAND, benilla_assets::AnimRng::default().draw())
+            .unwrap()
+            .node;
+        let e = app.world().entity(prop);
+        let nodes: Vec<_> = e
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(nodes, [expect], "the cancel plays the rolled Stand alone");
+        assert!(
+            e.get::<ItemIdleRoll>()
+                .unwrap()
+                .armed
+                .is_some_and(|a| a.node == expect),
+            "…re-armed and rolled the same frame, so it rolls again at its loop ends"
         );
     }
 }

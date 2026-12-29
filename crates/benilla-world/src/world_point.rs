@@ -120,17 +120,16 @@ impl WorldPoint<'_, '_> {
             .filter_map(|&e| self.liquids.get(e).ok())
     }
 
-    /// Whether the room tracker has reached this subject (false only on a unit's first frame). An
-    /// unsettled claim admits both liquid sources, so a state a subject can only enter (swimming)
-    /// must wait for it; one it can leave must not.
-    pub fn room_settled(&self, who: Subject) -> bool {
-        self.claim(who) != LiquidClaim::Unknown
-    }
-
     /// The liquid at `wow` for this subject, lava and slime included; [`liquid_at`] says which one
     /// answers where surfaces stack.
     pub fn liquid_at(&self, who: Subject, wow: [f32; 3]) -> Option<LiquidHit> {
-        liquid_at(self.over(wow), wow, self.claim(who))
+        self.liquid_at_claimed(self.claim(who), wow)
+    }
+
+    /// [`Self::liquid_at`] for a claim the caller already holds from [`Self::claim`], so a caller
+    /// that also tests the claim looks the room up once.
+    pub fn liquid_at_claimed(&self, claim: LiquidClaim, wow: [f32; 3]) -> Option<LiquidHit> {
+        liquid_at(self.over(wow), wow, claim)
     }
 
     /// The liquid at a bare point, no subject's room: the world's own query (`0x77f360` ->

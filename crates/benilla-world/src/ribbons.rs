@@ -125,6 +125,12 @@ impl RibbonTrail {
         self.sort.map(|(group, _)| group)
     }
 
+    /// The entity the trail leaves, for dependent-crate tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn owner(&self) -> Option<Entity> {
+        self.owner
+    }
+
     /// The emitter bone, the id `WOW_PHASE=particles:<bone>` arms on and the asset dumps print.
     pub fn bone(&self) -> u16 {
         self.def.bone

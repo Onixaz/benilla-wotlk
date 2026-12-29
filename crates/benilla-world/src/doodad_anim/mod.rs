@@ -309,17 +309,33 @@ pub struct DoodadAnimHost {
 
 /// The outgoing clip of a blended re-arm, the reference's secondary sequence (`0x826c40`, blend
 /// on): its weight falls as `smoothstep((end − now) / duration)` over the new sequence's
-/// `blendTime`, the incoming clip taking the rest.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SequenceFade {
+/// `blendTime` (`0x826cae`-`0x826ce5`, `0x82f71e`-`0x82f76b`, the 3 at `0x9ebbc4`), the incoming
+/// clip taking the rest. A re-arm while the outgoing weight is still over half (the 0.5 at
+/// `0x9e2ec4`) keeps it and its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SequenceFade {
     node: AnimationNodeIndex,
     end: f32,
     duration: f32,
 }
 
 impl SequenceFade {
+    /// `node` fading out from `now` over `duration` seconds, the new sequence's `blendTime`.
+    pub fn new(node: AnimationNodeIndex, now: f32, duration: f32) -> Self {
+        Self {
+            node,
+            end: now + duration,
+            duration,
+        }
+    }
+
+    /// The outgoing clip's node.
+    pub fn node(&self) -> AnimationNodeIndex {
+        self.node
+    }
+
     /// The outgoing weight at `now`, 1 at the blend's start and 0 at its end.
-    fn weight(&self, now: f32) -> f32 {
+    pub fn weight(&self, now: f32) -> f32 {
         let t = ((self.end - now) / self.duration).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
@@ -628,11 +644,7 @@ fn reroll_doodad_variation(
                 let keep = host
                     .fade_out
                     .filter(|f| f.weight(now) > 0.5 && f.node != node);
-                let fade = keep.unwrap_or(SequenceFade {
-                    node: out,
-                    end: now + blend,
-                    duration: blend,
-                });
+                let fade = keep.unwrap_or(SequenceFade::new(out, now, blend));
                 let playing: Vec<_> = p.playing_animations().map(|(&n, _)| n).collect();
                 for n in playing.into_iter().filter(|&n| n != fade.node) {
                     p.stop(n);

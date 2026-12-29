@@ -128,10 +128,11 @@ pub(crate) use equipment::{BoneAttach, Equipment, LocalWornDisplay};
 pub(crate) use equipment::{ItemDisplays, FALLBACK_ITEM_ICON};
 // For the `WOW_DRESS_CENSUS` instrument: what a body wears against what it resolved.
 pub(crate) use equipment::{attach_id, DressKey, HeldAttached, ATTACH_SLOT_NAMES};
-pub(crate) use equipment::{hide_nocked_ammo, show_nocked_ammo};
-// Only the tests that build a `DressKey` name this type.
+pub(crate) use equipment::{hide_nocked_ammo, show_nocked_ammo, ItemIdleRoll};
+// Only the tests that build a `DressKey` name this type; the ranged weapon's tests run the roll
+// beside its key handler.
 #[cfg(test)]
-pub(crate) use equipment::ItemModelKind;
+pub(crate) use equipment::{roll_item_idle, ItemModelKind};
 
 /// The overhead attachment (`PlayerName`, id 18), where the name, combat text and quest marker sit.
 pub(crate) const ATTACH_OVERHEAD: u16 = 18;
@@ -1227,6 +1228,20 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::creature_anim::UnitKeyHandlers)
                 .after(crate::ranged_flex::flex_ranged_props)
                 .before(crate::creature_anim::drive_nock_latch),
+        )
+        // A posed item's idle variation rolls at the end of its loop, in the scene's time advance
+        // (`0x831fc0` at `0x832233`), ahead of the animate that poses it, and fades into it.
+        .add_systems(
+            PostUpdate,
+            equipment::roll_item_idle
+                .run_if(any_with_component::<equipment::ItemIdleRoll>)
+                .in_set(crate::creature_anim::UnitKeyHandlers)
+                // A completion callback (`0x832415`), as a GameObject's: after the keys' handlers,
+                // the ranged weapon's Stand re-arms among them, which it rolls the same frame, and
+                // the impacts' raise, which lends the whole World; on models disjoint from the
+                // GameObjects', whose completions it runs ahead of in a fixed order.
+                .after(crate::creature_anim::route_swing_impacts)
+                .before(crate::go_anim::GoCompletion),
         )
         .init_resource::<ChainLocations>()
         .init_resource::<ChainHopLists>()

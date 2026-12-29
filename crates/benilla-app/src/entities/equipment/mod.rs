@@ -14,6 +14,8 @@ use super::{DisplayModel, ModelHandle};
 use crate::scene_keys::SeatHidden;
 use benilla_assets::m2_url;
 
+mod idle_roll;
+pub(crate) use idle_roll::{roll_item_idle, ItemIdleRoll};
 mod resolve;
 pub(in crate::entities) use resolve::placement;
 pub(crate) use resolve::DressKey;

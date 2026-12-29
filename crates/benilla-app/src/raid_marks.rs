@@ -1,6 +1,6 @@
 //! Raid-target marker overhead billboards, the name render's marker leg: each unit holding a mark
-//! on the 8-slot board (`GroupState::raid_targets`) and without a live V-nameplate
-//! (`[unit+0xe60] == 0`; the plate shows its own raid icon) gets a world billboard, the unit quad
+//! on the 8-slot board (`GroupState::raid_targets`), without a live V-nameplate (`[unit+0xc38] ==
+//! 0`; the plate shows its own raid icon) and not dead gets a world billboard, the unit quad
 //! LUT `(-.5,1,0),(.5,1,0),(.5,0,0),(-.5,0,0)` over the 4-column `UI-RaidTargetingIcons` atlas
 //! (`col = idx&3`, `row = idx>>2`, cell 0.25), indices `{0,1,3,3,1,2}`.
 //!
@@ -11,8 +11,13 @@
 //! Size: a fixed one-unit world quad; `scale` never enters its geometry, and the billboard chain
 //! renormalizes the basis to unit length.
 //!
+//! The gate (`0x7e5340`, shared by the name pass's draw at `0x7e5846` and its clear at `0x7e640d`):
+//! for a unit (type mask 8, `0x7e5359`; any other object skips both tests), no plate and not dead
+//! (vtable `+0x128`: signed `UNIT_FIELD_HEALTH <= 0`, `0x716490`, or for a player that or the ghost
+//! flag, `0x6dac10`); then the UI shown and an icon below 8.
+//!
 //! Drawn in the names' world pass, unlit and blended. Deviation: no depth write, as for the names,
-//! because blended sorting looks the same. The reference's third gate is untraced and not applied.
+//! because blended sorting looks the same.
 
 use bevy::prelude::*;
 
@@ -121,6 +126,7 @@ pub(crate) fn drive_raid_marks(
     world_ui: Res<crate::ui_script::WorldUiShown>,
     plates: Res<Nameplates>,
     units: Query<&Transform, crate::portrait::NotBooth>,
+    stores: Query<&crate::net::ObjectStore>,
     camera: Query<&Transform, (With<WorldCamera>, crate::portrait::NotBooth)>,
     anchor_q: (
         Query<&BoneAttach>,
@@ -163,8 +169,15 @@ pub(crate) fn drive_raid_marks(
         let unit = (guid != 0)
             .then(|| index.0.get(&guid).copied())
             .flatten()
-            // The plate exclusion and a despawning unit both drop the marker.
-            .filter(|e| !vplates.0.contains(e) && units.contains(*e));
+            // The plate exclusion, a dead unit or ghost (`0x7e536c`) and a despawning unit all drop
+            // the marker. Only a unit is asked if it is dead (`0x7e5359`): another object passes.
+            .filter(|e| {
+                !vplates.0.contains(e)
+                    && !stores
+                        .get(*e)
+                        .is_ok_and(|s| s.0.is_unit() && reads_dead_or_ghost(&s.0))
+                    && units.contains(*e)
+            });
         let stale = match (marks.live[slot], unit) {
             (Some(live), Some(unit)) if live.unit == unit => continue, // placed per frame below
             (live, _) => live,
@@ -204,6 +217,13 @@ pub(crate) fn drive_raid_marks(
             .id();
         marks.live[slot] = Some(LiveMark { marker, unit });
     }
+}
+
+/// The gate's dead test, the unit's vtable `+0x128`: signed `UNIT_FIELD_HEALTH <= 0` (`0x716490`),
+/// or a player's ghost flag, `PLAYER_FLAGS` `0x10` (`0x6dac10`). No max-health leg and no feign
+/// death; a creature has no `PLAYER_FLAGS`, so its ghost leg reads clear.
+fn reads_dead_or_ghost(fields: &benilla_protocol::ObjectFields) -> bool {
+    (fields.unit_health().unwrap_or(0) as i32) <= 0 || fields.player_is_ghost()
 }
 
 /// Seats every live marker from this frame's pose, in the nameplate placer's window,
@@ -326,6 +346,112 @@ mod tests {
         assert_eq!(cell(3), [0.75, 0.0], "triangle: col 3, row 0");
         assert_eq!(cell(4), [0.0, 0.25], "moon: col 0, row 1");
         assert_eq!(cell(7), [0.75, 0.25], "skull: col 3, row 1");
+    }
+
+    /// One marked unit with `fields` (none: no store), after a frame: whether its marker stands.
+    fn marked_with(fields: Option<&[(u16, u32)]>) -> bool {
+        const MARKED: u64 = 7;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<VPlates>()
+            .init_resource::<Nameplates>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .add_systems(Update, drive_raid_marks);
+        app.world_mut().spawn((Transform::default(), WorldCamera));
+        let unit = app.world_mut().spawn(Transform::default()).id();
+        if let Some(pairs) = fields {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(pairs),
+                ));
+        }
+        app.insert_resource(GuidIndex([(MARKED, unit)].into()));
+        let mut group = GroupState::default();
+        group.raid_targets[7] = MARKED;
+        app.insert_resource(group);
+        app.insert_resource(RaidMarks {
+            material: Some(Handle::default()),
+            ..default()
+        });
+        app.update();
+        app.world().resource::<RaidMarks>().live[7].is_some()
+    }
+
+    /// The gate's dead test (`0x7e536c`, vtable `+0x128`): signed health at or below 0
+    /// (`0x716490`), or a player's ghost flag (`0x6dac10`), with no max-health leg and no feign
+    /// death; asked of a unit only (`0x7e5359`).
+    #[test]
+    fn a_dead_unit_or_a_ghost_wears_no_mark() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_FLAGS, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_HEALTH,
+            FIELD_UNIT_MAXHEALTH,
+        };
+        // OBJECT_FIELD_TYPE: a creature `0x9`, a player `0x19`.
+        const CREATURE: (u16, u32) = (FIELD_OBJECT_TYPE, 0x9);
+        const PLAYER: (u16, u32) = (FIELD_OBJECT_TYPE, 0x19);
+        assert!(
+            marked_with(Some(&[CREATURE, (FIELD_UNIT_HEALTH, 1)])),
+            "alive"
+        );
+        assert!(
+            !marked_with(Some(&[
+                CREATURE,
+                (FIELD_UNIT_HEALTH, 0),
+                (FIELD_UNIT_MAXHEALTH, 100)
+            ])),
+            "dead"
+        );
+        assert!(
+            !marked_with(Some(&[CREATURE, (FIELD_UNIT_MAXHEALTH, 100)])),
+            "a dead unit's create sends no health, which reads 0"
+        );
+        assert!(
+            !marked_with(Some(&[CREATURE, (FIELD_UNIT_HEALTH, 0)])),
+            "no max-health leg"
+        );
+        assert!(
+            !marked_with(Some(&[CREATURE, (FIELD_UNIT_HEALTH, 0x8000_0000)])),
+            "the health is signed"
+        );
+        assert!(
+            !marked_with(Some(&[
+                PLAYER,
+                (FIELD_UNIT_HEALTH, 1),
+                (FIELD_PLAYER_FLAGS, 0x10)
+            ])),
+            "a ghost, at health 1"
+        );
+        assert!(
+            marked_with(Some(&[
+                PLAYER,
+                (FIELD_UNIT_HEALTH, 1),
+                (FIELD_PLAYER_FLAGS, 0x1)
+            ])),
+            "another player flag"
+        );
+        assert!(
+            marked_with(Some(&[
+                CREATURE,
+                (FIELD_UNIT_HEALTH, 1),
+                (
+                    FIELD_UNIT_DYNAMIC_FLAGS,
+                    benilla_protocol::field::UNIT_DYNFLAG_DEAD
+                )
+            ])),
+            "feign death keeps the mark"
+        );
+        assert!(marked_with(None), "a unit whose fields have not streamed");
+        assert!(
+            marked_with(Some(&[(FIELD_OBJECT_TYPE, 0x21)])),
+            "a game object is not asked if it is dead (`0x7e5359`)"
+        );
+        assert!(
+            marked_with(Some(&[(FIELD_OBJECT_TYPE, 0x81)])),
+            "nor is a corpse"
+        );
     }
 
     /// A mark goes with the hidden UI (`0x7e537d`).
