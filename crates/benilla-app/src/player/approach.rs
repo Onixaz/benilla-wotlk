@@ -1553,7 +1553,7 @@ mod tests {
         let mut player = Player {
             swimming: true,
             mover_pitch: 0.4,
-            liquid_surface: Some(super::super::swim::swim_enter_depth(h)),
+            liquid_surface: Some(super::super::swim::swim_enter_depth(h) as f32),
             collision_height: crate::entities::CollisionHeight(h),
             ..Player::default()
         };
