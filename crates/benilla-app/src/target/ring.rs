@@ -62,6 +62,7 @@ pub(super) struct PetRingState {
 /// moved its target since it came into view: its constructor starts the stamp a full window back
 /// (`0x73fbba`), so it opens none.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
 pub(crate) struct TargetMovedAt(pub(crate) u128);
 
 /// The ring under the pet's target lasts while `0 <= now - stamp < 1000` ms (`0x725c57`,
