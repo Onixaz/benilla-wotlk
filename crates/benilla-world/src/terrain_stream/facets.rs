@@ -1310,11 +1310,12 @@ pub(super) fn feed_facet_map(
         .copied()
         .filter(|&(x, y)| !streamer.tiles.contains_key(&(x as i32, y as i32)))
         .collect();
-    for (x, y) in stale_pending {
-        map.remove_pending_refs(x, y);
+    if !stale_pending.is_empty() {
+        for (x, y) in stale_pending {
+            map.remove_pending_refs(x, y);
+            map.pending.remove(&(x, y));
+        }
     }
-    map.pending
-        .retain(|&(x, y), _| streamer.tiles.contains_key(&(x as i32, y as i32)));
     // Tiles read since: ask for their models.
     for (&key, ts) in &streamer.tiles {
         let in_map = (0..64).contains(&key.0)
