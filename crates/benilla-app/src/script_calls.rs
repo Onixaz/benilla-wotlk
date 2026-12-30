@@ -6280,4 +6280,309 @@ mod tests {
             .resource::<crate::spell::PendingCast>()
             .in_flight());
     }
+
+    /// Auto Shot on slot 1, pressed once with `autoRangedCombat` off, so it repeats with its cast
+    /// pending; its packets are drained and a listener logs the quiet end and the stop.
+    fn auto_shot_repeating() -> Frame {
+        const AUTO_SHOT: u32 = 75;
+        let mut f = frame(true);
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(crate::auto_combat::AutoRangedCombat(false));
+            world.insert_resource(chain_spells(
+                AUTO_SHOT,
+                PIN_NEXT,
+                benilla_formats::SpellDisplay {
+                    name: "Auto Shot".into(),
+                    targets: 0x2,
+                    attributes: 0x2,
+                    attributes_ex2: 0x20,
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+            world
+                .resource_mut::<crate::ui_action::PlayerActions>()
+                .spells = [AUTO_SHOT].into();
+        }
+        give_ranged_weapon(&mut f);
+        slot_one(&mut f, AUTO_SHOT);
+        run(&mut f, "UseAction(1)");
+        assert_eq!(repeat_state(&f), (Some(AUTO_SHOT), 1), "the shot repeats");
+        f.rx.try_iter().count();
+        run(
+            &mut f,
+            r#"Seen = {}
+            local l = CreateFrame("Frame")
+            l:RegisterEvent('UNIT_SPELLCAST_FAILED_QUIET')
+            l:RegisterEvent('STOP_AUTOREPEAT_SPELL')
+            l:SetScript("OnEvent", function(_, e)
+                table.insert(Seen, e .. (IsAutoRepeatAction(1) and ' on' or ' off'))
+            end)"#,
+        );
+        f
+    }
+
+    /// The repeating spell, and how many casts are pending.
+    fn repeat_state(f: &Frame) -> (Option<u32>, usize) {
+        let world = f.app.world();
+        (
+            world.resource::<crate::spell::AutoRepeatActive>().0,
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .len(),
+        )
+    }
+
+    /// The server's cancel runs the same body without the send (`0x807573`-`0x807577`): the pending
+    /// cast ends and no `CMSG_CANCEL_AUTO_REPEAT_SPELL` answers; with an auto-ranged spell set the
+    /// stop event is skipped (`0x8075f4`, `0x807605`).
+    #[test]
+    fn the_servers_repeat_cancel_ends_the_pending_shot_without_answering() {
+        for (ranged, stops) in [(None, 1), (Some(75), 0)] {
+            let mut f = auto_shot_repeating();
+            f.app
+                .world_mut()
+                .resource_mut::<crate::spell::AutoRepeatActive>()
+                .1 = ranged;
+            crate::net::handlers::dispatch(
+                f.app.world_mut(),
+                vec![benilla_protocol::SessionEvent::CancelAutoRepeat { guid: ME }],
+            );
+            assert_eq!(repeat_state(&f), (None, 0), "{ranged:?}");
+            let seen = chain_events(&mut f);
+            assert_eq!(
+                seen.matches("STOP_AUTOREPEAT_SPELL").count(),
+                stops,
+                "{ranged:?}: {seen}"
+            );
+            assert_eq!(
+                seen.matches("UNIT_SPELLCAST_FAILED_QUIET").count(),
+                1,
+                "{ranged:?}: {seen}"
+            );
+            assert!(
+                !cast_packets(&f)
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::CancelAutoRepeat)),
+                "{ranged:?}"
+            );
+        }
+    }
+
+    /// Attack's own row beside Heal, and a log of every cast event with its unit.
+    fn with_attack(f: &mut Frame) {
+        f.app.world_mut().insert_resource(chain_spells(
+            crate::ui_action::SPELL_ATTACK,
+            PIN_NEXT,
+            benilla_formats::SpellDisplay {
+                name: "Attack".into(),
+                effects: [78, 0, 0],
+                attributes: 0x10,
+                ..Default::default()
+            },
+            Default::default(),
+        ));
+        f.app
+            .world_mut()
+            .resource_mut::<crate::ui_action::PlayerActions>()
+            .spells = [crate::ui_action::SPELL_ATTACK].into();
+        run(
+            f,
+            r#"Seen = {}
+            local l = CreateFrame("Frame")
+            for _, e in ipairs({'SENT', 'SUCCEEDED', 'FAILED', 'FAILED_QUIET', 'INTERRUPTED', 'START',
+                                'STOP'}) do
+                l:RegisterEvent('UNIT_SPELLCAST_' .. e)
+            end
+            l:SetScript("OnEvent", function(_, e, unit, name)
+                table.insert(Seen, e .. ':' .. unit .. ':' .. name)
+            end)"#,
+        );
+    }
+
+    /// The Attack spell swings at the unit its cast names, not at the selection (`0x80d1ff`-`0x80d209`
+    /// passes the attempt's target).
+    #[test]
+    fn an_attack_cast_at_a_unit_swings_at_that_unit() {
+        use benilla_protocol::field::FIELD_UNIT_TARGET;
+        let mut f = frame(true);
+        with_factions(&mut f, FOE, &[]);
+        spawn_mob(&mut f, &[(TEMPLATE, FOE)]);
+        with_attack(&mut f);
+        // The party member targets the mob.
+        let world = f.app.world_mut();
+        let member = world.resource::<GuidIndex>().0[&NEW];
+        world
+            .entity_mut(member)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (TEMPLATE, OURS),
+                (FIELD_UNIT_TARGET, MOB as u32),
+                (FIELD_UNIT_TARGET + 1, (MOB >> 32) as u32),
+            ])));
+        assert_eq!(f.app.world().resource::<Selection>().guid, Some(OLD));
+        run(&mut f, r#"CastSpellByID(6603, "party1target")"#);
+        assert_eq!(swings(&f).0, vec![MOB]);
+        assert_eq!(
+            chain_events(&mut f),
+            "UNIT_SPELLCAST_SUCCEEDED:player:Attack"
+        );
+    }
+
+    /// The Attack spell while attacking stops the attack (`0x72c3f3`), which still answers 1
+    /// (`0x72c4fd`): the cast ends succeeded, once, with no cast packet.
+    #[test]
+    fn an_attack_cast_while_attacking_stops_and_succeeds() {
+        let mut f = frame(true);
+        with_attack(&mut f);
+        let me = f.app.world().resource::<GuidIndex>().0[&ME];
+        f.app
+            .world_mut()
+            .entity_mut(me)
+            .insert(crate::creature_anim::Engaged(OLD));
+        run(&mut f, "CastSpellByID(6603)");
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(c, ClientCommand::AttackStop)),
+            "{sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::AttackSwing { .. } | ClientCommand::CastSpell { .. }
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(
+            chain_events(&mut f),
+            "UNIT_SPELLCAST_SUCCEEDED:player:Attack"
+        );
+        assert_eq!(repeat_state(&f).1, 0, "no record is left");
+    }
+
+    /// A refused attack icon releases the cast with no event of any kind (`0x80d212` -> `0x80d24b`):
+    /// only the validator's own line shows, and nothing is sent or pending.
+    #[test]
+    fn a_refused_attack_cast_ends_with_the_validators_line_alone() {
+        let mut f = frame(true);
+        with_factions(&mut f, FRIEND, &[]);
+        with_attack(&mut f);
+        run(&mut f, "CastSpellByID(6603)");
+        assert_eq!(chain_events(&mut f), "");
+        assert_eq!(errors(&mut f), vec!["ERR_INVALID_ATTACK_TARGET"]);
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::AttackSwing { .. }
+                    | ClientCommand::AttackStop
+                    | ClientCommand::CastSpell { .. }
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(repeat_state(&f).1, 0, "no record is left");
+    }
+
+    /// A bow and its arrows on the wire: each packet that moves the ammo field (`0x5e84a2`) or
+    /// the arrows' slot (`0x5d7074`) repaints the button in its turn, through the equipped-item check
+    /// (`0x80b7db`).
+    #[test]
+    fn the_shot_button_follows_the_ammo_packets() {
+        use benilla_protocol::field as p;
+        use benilla_protocol::SessionEvent;
+        const ARROWS: u64 = 0x4000_0000_0000_0a0a;
+        const BOW: u64 = 0x4000_0000_0000_0b0b;
+        const ARROW_ENTRY: u32 = 2512;
+        const BOW_ENTRY: u32 = 2504;
+        let mut f = frame(false);
+        let world = f.app.world_mut();
+        world.insert_resource(chain_spells(
+            PINNED,
+            PIN_NEXT,
+            benilla_formats::SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << 2,
+                ..Default::default()
+            },
+            Default::default(),
+        ));
+        {
+            let mut items = world.resource_mut::<crate::items::Items>();
+            let mut bow = crate::items::test_template("Bow");
+            (bow.class, bow.subclass, bow.ammo_type) = (2, 2, 2);
+            items.insert_template(BOW_ENTRY, Some(bow));
+            let mut arrow = crate::items::test_template("Arrow");
+            (arrow.class, arrow.subclass) = (6, 2);
+            items.insert_template(ARROW_ENTRY, Some(arrow));
+        }
+        for (guid, entry, durability) in [(BOW, BOW_ENTRY, 45), (ARROWS, ARROW_ENTRY, 0)] {
+            crate::items::test_spawn_item(
+                world,
+                guid,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (p::FIELD_OBJECT_TYPE, 0x3),
+                    (p::FIELD_OBJECT_ENTRY, entry),
+                    (p::FIELD_ITEM_OWNER, ME as u32),
+                    (p::FIELD_ITEM_CONTAINED, ME as u32),
+                    (p::FIELD_ITEM_STACK_COUNT, 1),
+                    (p::FIELD_ITEM_DURABILITY, durability),
+                    (p::FIELD_ITEM_MAXDURABILITY, durability),
+                ])
+                .into_created(benilla_protocol::messages::ObjectType::Item),
+                false,
+            );
+        }
+        let pair = |field: u16, guid: u64| [(field, guid as u32), (field + 1, (guid >> 32) as u32)];
+        let me = world.resource::<GuidIndex>().0[&ME];
+        let mut store = world.get_mut::<ObjectStore>(me).expect("our fields");
+        store.0 = std::mem::take(&mut store.0)
+            .into_created(benilla_protocol::messages::ObjectType::Player);
+        let mut worn = pair(p::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17, BOW).to_vec();
+        worn.extend(pair(p::FIELD_PLAYER_PACK_SLOT_1, ARROWS));
+        store
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(&worn));
+        slot_one(&mut f, PINNED);
+        run(
+            &mut f,
+            r#"Seen = {}
+            local l = CreateFrame("Frame")
+            l:RegisterEvent('ACTIONBAR_UPDATE_USABLE')
+            l:SetScript("OnEvent", function() table.insert(Seen, IsUsableAction(1) and 'lit' or 'grey') end)"#,
+        );
+        let mut packet = |guid: u64, fields: &[(u16, u32)]| {
+            run(&mut f, "Seen = {}");
+            crate::net::handlers::dispatch(
+                f.app.world_mut(),
+                vec![SessionEvent::ObjectValues {
+                    guid,
+                    fields: benilla_protocol::ObjectFields::from_pairs(fields),
+                }],
+            );
+            chain_events(&mut f)
+                .rsplit(',')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let ammo = p::FIELD_PLAYER_AMMO_ID;
+        assert_eq!(packet(ME, &[(ammo, ARROW_ENTRY)]), "lit", "selected");
+        assert_eq!(packet(ME, &[(ammo, 0)]), "grey", "deselected");
+        assert_eq!(packet(ME, &[(ammo, ARROW_ENTRY)]), "lit", "selected again");
+        assert_eq!(
+            packet(ME, &pair(p::FIELD_PLAYER_PACK_SLOT_1, 0)),
+            "grey",
+            "the last arrows spent"
+        );
+        assert_eq!(
+            packet(ME, &pair(p::FIELD_PLAYER_PACK_SLOT_1, ARROWS)),
+            "lit",
+            "arrows again"
+        );
+    }
 }

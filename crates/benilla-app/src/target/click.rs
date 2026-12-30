@@ -6552,4 +6552,178 @@ mod tests {
             assert_eq!(world.resource::<Selection>().guid, None, "{case}");
         }
     }
+
+    /// The level's skill at the bracket edges (`0x731462`, `0x73146e`): 1 through level 10, twice
+    /// the points over 50 through 19, five a level from 20; the requirement itself passes
+    /// (`0x731480`) and one point under shows it.
+    #[test]
+    fn a_skin_clicks_required_skill_turns_at_levels_ten_and_twenty() {
+        for (level, required) in [(10u32, 1i32), (11, 10), (19, 90), (20, 100), (80, 400)] {
+            for (points, passes) in [(required, true), (required - 1, false)] {
+                // A lone base point reads as `base + 1` points.
+                let (mut world, rx, _me, _dead) =
+                    skin_level_world_at(level, points - 1, Vec3::new(2.0, 0.0, 0.0), None);
+                click_skin(&mut world);
+                let cast = rx
+                    .try_iter()
+                    .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+                let shown: Vec<_> = crate::ui_action::take_lines_in_turn()
+                    .iter()
+                    .map(|l| (l.key, l.arg_d()))
+                    .collect();
+                let expect = if passes {
+                    vec![]
+                } else {
+                    vec![(
+                        "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI",
+                        Some(i64::from(required)),
+                    )]
+                };
+                assert_eq!((cast, shown), (passes, expect), "level {level}: {points}");
+            }
+        }
+    }
+
+    /// The skinning points come from whichever effect is `0x5f` (`0x731420`-`0x73142f`), and a spell
+    /// with none has 0 (`0x7313f1`), short of any level's skill.
+    #[test]
+    fn a_skin_click_reads_the_points_of_the_skinning_effect() {
+        const SKIN: u32 = 8613;
+        const SKINNING: u32 = benilla_formats::SPELL_EFFECT_SKINNING;
+        for (effects, points, passes) in [
+            ([3, SKINNING, 0], [0, 149, 0], true),
+            ([3, SKINNING, 0], [149, 0, 0], false),
+            ([3, 0, SKINNING], [0, 0, 149], true),
+            ([3, 3, 3], [149, 149, 149], false),
+        ] {
+            let (mut world, rx, _me, _dead) =
+                skin_level_world_at(30, 0, Vec3::new(2.0, 0.0, 0.0), None);
+            world.resource_mut::<crate::ui_action::Spells>().catalog =
+                benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        SKIN,
+                        benilla_formats::SpellDisplay {
+                            name: "Skinning".into(),
+                            targets: 0x402,
+                            effects,
+                            effect_base_points: points,
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                );
+            click_skin(&mut world);
+            let cast = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+            let lines = crate::ui_action::take_lines_in_turn().len();
+            assert_eq!(
+                (cast, lines),
+                (passes, usize::from(!passes)),
+                "{effects:?} {points:?}"
+            );
+        }
+    }
+
+    /// The real skinning spell's points follow the player's own skill (`0x73144b` -> `0x8016c0`): at
+    /// 150 a level 30 beast is skinned, at 145 the line names 150.
+    #[test]
+    fn a_skin_click_weighs_the_players_skinning_skill() {
+        use benilla_protocol::field as p;
+        const SKINNING_LINE: u32 = 393;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let lines = std::sync::Arc::new(
+            benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines"),
+        );
+        for (skill, passes) in [(150u32, true), (145, false)] {
+            let (mut world, rx, me, _dead) =
+                skin_level_world_at(30, 0, Vec3::new(2.0, 0.0, 0.0), None);
+            world.resource_mut::<crate::ui_action::Spells>().catalog =
+                benilla_formats::load_spell_catalog(&mut chain).expect("spells");
+            world.insert_resource(crate::ui_spellbook::SkillLines {
+                catalog: lines.clone(),
+            });
+            world.entity_mut(me).insert(store(&[
+                (p::FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (p::FIELD_UNIT_FLAGS, 0x8),
+                (p::FIELD_UNIT_LEVEL, 80),
+                // A human warrior.
+                (p::FIELD_UNIT_BYTES_0, 0x0101),
+                (
+                    benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1,
+                    SKINNING_LINE,
+                ),
+                (
+                    benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1 + 1,
+                    skill | 450 << 16,
+                ),
+            ]));
+            click_skin(&mut world);
+            let _ = rx.try_iter().count();
+            let shown: Vec<_> = crate::ui_action::take_lines_in_turn()
+                .iter()
+                .filter(|l| l.key == "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI")
+                .map(|l| l.arg_d())
+                .collect();
+            let expect = if passes { vec![] } else { vec![Some(150)] };
+            assert_eq!(shown, expect, "skill {skill}");
+        }
+    }
+
+    /// A corpse click's reach takes the range pair of the spell's own kind (`0x801692`-`0x8016a2`):
+    /// 11.5 yd is inside the helpful spell's padded 10 yd row and outside the harmful spell's 5.
+    #[test]
+    fn a_corpse_click_reaches_by_the_spells_own_kind() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        use benilla_formats::SpellDisplay;
+        const REMOVE_INSIGNIA: u32 = 22027;
+        let harmful = || SpellDisplay {
+            name: "Remove Insignia".into(),
+            targets: 0x200,
+            range_index: 7,
+            attributes_ex2: 1,
+            ..Default::default()
+        };
+        let helpful = SpellDisplay {
+            // A friendly unit's implicit target.
+            effect_implicit_target_a: [21, 0, 0],
+            ..harmful()
+        };
+        assert!(helpful.is_helpful());
+        assert!(!harmful().is_helpful());
+        for (def, walks) in [(helpful, false), (harmful(), true)] {
+            let at = Vec3::new(11.5, 0.0, 0.0);
+            let (mut world, _rx, _) = corpse_insignia_world_at(fx::ORC, 1, false, at, Some(10.0));
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(REMOVE_INSIGNIA, def)].into_iter().collect(),
+            );
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(
+                [(
+                    7,
+                    benilla_formats::SpellRange {
+                        min: 0.0,
+                        max: 5.0,
+                        friendly_min: 0.0,
+                        friendly_max: 10.0,
+                        flags: 0,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.resource_mut::<crate::player::Approach>().enabled = true;
+            world.resource_mut::<PressPick>().cursor.unable = true;
+            click_skin(&mut world);
+            assert_eq!(
+                world.resource::<crate::player::Approach>().active(),
+                walks,
+                "walks {walks}"
+            );
+        }
+    }
 }

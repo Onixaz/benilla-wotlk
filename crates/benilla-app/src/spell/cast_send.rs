@@ -7517,4 +7517,350 @@ mod tests {
         assert!(helpful.assist);
         assert_eq!((hostile.reach, helpful.reach), (2.0, 2.0));
     }
+
+    /// One held item for [`geared_cast`]: its guid's low word, the player field its guid sits in, or
+    /// the container's slot, and the template and instance words the rungs read.
+    #[derive(Clone, Copy)]
+    struct Gear {
+        low: u32,
+        at: GearAt,
+        entry: u32,
+        class: u32,
+        subclass: u32,
+        ammo_type: u32,
+        flags: u32,
+        durability: (u32, u32),
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum GearAt {
+        /// An index of the player's 0-based slot array, as `PLAYER_FIELD_INV_SLOT_HEAD` counts it.
+        Player(u16),
+        /// Inside the quiver worn in the first bag slot.
+        Quiver,
+    }
+
+    const RANGED_AT: GearAt = GearAt::Player(17);
+
+    fn gear(low: u32, at: GearAt, entry: u32, class: u32, subclass: u32) -> Gear {
+        Gear {
+            low,
+            at,
+            entry,
+            class,
+            subclass,
+            ammo_type: 0,
+            flags: 0,
+            durability: (0, 0),
+        }
+    }
+
+    /// The player's cast attempt of spell 5200 wearing `worn`, with `extra` fields over its own.
+    fn geared_cast(
+        def: benilla_formats::SpellDisplay,
+        worn: &[Gear],
+        extra: &[(u16, u32)],
+    ) -> (Vec<u8>, usize) {
+        use benilla_protocol::field as f;
+        const SPELL: u32 = 5200;
+        const HIGH: u32 = 0x4000_0000;
+        const QUIVER: u32 = 0x99;
+        let guid = |low: u32| (u64::from(HIGH) << 32) | u64::from(low);
+        let (mut world, rx) = world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
+        world.insert_resource(spells);
+        let mut mine = vec![
+            (f::FIELD_OBJECT_TYPE, 0x19),
+            (f::FIELD_UNIT_HEALTH, 100),
+            (f::FIELD_UNIT_MAXHEALTH, 100),
+        ];
+        let slot = |mine: &mut Vec<(u16, u32)>, slot: u16, low: u32| {
+            mine.push((f::FIELD_PLAYER_INV_SLOT_HEAD + 2 * slot, low));
+            mine.push((f::FIELD_PLAYER_INV_SLOT_HEAD + 2 * slot + 1, HIGH));
+        };
+        let mut quiver = vec![
+            (f::FIELD_OBJECT_TYPE, 0x6),
+            (f::FIELD_CONTAINER_NUM_SLOTS, 16),
+        ];
+        for g in worn {
+            match g.at {
+                GearAt::Player(at) => slot(&mut mine, at, g.low),
+                GearAt::Quiver => {
+                    quiver.push((f::FIELD_CONTAINER_SLOT_1, g.low));
+                    quiver.push((f::FIELD_CONTAINER_SLOT_1 + 1, HIGH));
+                }
+            }
+            crate::items::test_spawn_item(
+                &mut world,
+                guid(g.low),
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (f::FIELD_OBJECT_TYPE, 0x2),
+                    (f::FIELD_OBJECT_ENTRY, g.entry),
+                    (f::FIELD_ITEM_FLAGS, g.flags),
+                    (f::FIELD_ITEM_DURABILITY, g.durability.0),
+                    (f::FIELD_ITEM_MAXDURABILITY, g.durability.1),
+                ]),
+                false,
+            );
+            let mut t = crate::items::test_template("Gear");
+            t.class = g.class;
+            t.subclass = g.subclass;
+            t.ammo_type = g.ammo_type;
+            world
+                .resource_mut::<Items>()
+                .insert_template(g.entry, Some(t));
+        }
+        if worn.iter().any(|g| g.at == GearAt::Quiver) {
+            slot(&mut mine, 19, QUIVER);
+            crate::items::test_spawn_item(
+                &mut world,
+                guid(QUIVER),
+                benilla_protocol::ObjectFields::from_pairs(&quiver),
+                true,
+            );
+        }
+        mine.extend_from_slice(extra);
+        let store: &'static crate::net::ObjectStore = Box::leak(Box::new(crate::net::ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&mine),
+        )));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let mut c = ctx();
+                c.rel.self_store = Some(store);
+                ladder.send(SPELL, &c, CastCommit::Spell);
+            })
+            .expect("the ladder runs as a one-shot system");
+        let refused = crate::ui_action::take_refusals(&mut world);
+        let sent = rx
+            .try_iter()
+            .filter(|c| matches!(c, ClientCommand::CastSpell { .. }))
+            .count();
+        (refused.iter().map(|r| r.reason).collect(), sent)
+    }
+
+    /// A ranged-slot spell's weapon search reads slot 17 alone (`0x809434`-`0x809442`): the class it
+    /// asks for in the main hand refuses it, where the same spell without the bit casts.
+    #[test]
+    fn a_ranged_spells_weapon_is_not_found_in_the_main_hand() {
+        let spell = |attributes| benilla_formats::SpellDisplay {
+            attributes,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        let sword = gear(0xb0, GearAt::Player(15), 3001, 2, 7);
+        let no_weapon = benilla_protocol::messages::wotlk_cast_fail_shared(0x1d);
+        assert_eq!(geared_cast(spell(0x2), &[sword], &[]), (vec![no_weapon], 0));
+        assert_eq!(geared_cast(spell(0), &[sword], &[]), (vec![], 1));
+    }
+
+    /// The slot 17 item test (`0x80d4da` -> `0x6d71a0`): item flag `0x10` refuses a sound item
+    /// (`0x6d71c2`) and flag `0x8` lets a broken one pass (`0x6d71ab`).
+    #[test]
+    fn the_ranged_slots_item_flags_decide_a_broken_and_a_barred_item() {
+        let spell = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: -1,
+            ..Default::default()
+        };
+        let bow = |flags, durability| Gear {
+            flags,
+            durability,
+            ..gear(0xb0, RANGED_AT, 3001, 2, 2)
+        };
+        let refused = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
+        for (flags, durability, passes) in [
+            (0, (45, 45), true),
+            (0, (0, 45), false),
+            (0x8, (0, 45), true),
+            (0x10, (45, 45), false),
+            (0x18, (0, 45), false),
+            // No maximum is no durability at all (`0x6d71b0`).
+            (0, (0, 0), true),
+        ] {
+            let expect = if passes {
+                (vec![], 1)
+            } else {
+                (vec![refused], 0)
+            };
+            assert_eq!(
+                geared_cast(spell(), &[bow(flags, durability)], &[]),
+                expect,
+                "flags {flags:#x}, durability {durability:?}"
+            );
+        }
+    }
+
+    /// The ammo search (`0x8095b2` -> `0x7ffd60`) walks the bags for the selected entry itself:
+    /// arrows in the quiver count, and other arrows of the same kind do not (`0x7ffd8c`).
+    #[test]
+    fn the_selected_ammo_itself_is_looked_for_in_the_bags() {
+        use benilla_protocol::field::FIELD_PLAYER_AMMO_ID;
+        const SELECTED: u32 = 2512;
+        const OTHER: u32 = 2515;
+        let shot = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 2,
+            ..Default::default()
+        };
+        let bow = Gear {
+            ammo_type: 2,
+            ..gear(0xb0, RANGED_AT, 3001, 2, 2)
+        };
+        let arrows = |at, entry| gear(0xa1, at, entry, 6, 2);
+        let ammo = [(FIELD_PLAYER_AMMO_ID, SELECTED)];
+        let no_ammo = benilla_protocol::messages::wotlk_cast_fail_shared(0x34);
+        assert_eq!(
+            geared_cast(shot(), &[bow, arrows(GearAt::Quiver, SELECTED)], &ammo),
+            (vec![], 1),
+            "the selected arrows in the quiver"
+        );
+        assert_eq!(
+            geared_cast(shot(), &[bow, arrows(GearAt::Player(23), SELECTED)], &ammo),
+            (vec![], 1),
+            "the selected arrows in the backpack"
+        );
+        assert_eq!(
+            geared_cast(shot(), &[bow, arrows(GearAt::Player(23), OTHER)], &ammo),
+            (vec![no_ammo], 0),
+            "other arrows carried, the selected ones gone"
+        );
+        // Selected arrows whose record is known, only the other kind left in the quiver.
+        let elsewhere = gear(0xa2, GearAt::Player(39), SELECTED, 6, 2);
+        assert_eq!(
+            geared_cast(
+                shot(),
+                &[bow, arrows(GearAt::Quiver, OTHER), elsewhere],
+                &ammo
+            ),
+            (vec![no_ammo], 0),
+            "the selected arrows in the bank"
+        );
+    }
+
+    /// The ranged legs run ahead of crowd control (`0x80d47f` before `0x80d6d1`): a stunned caster
+    /// with an empty ranged slot reads the item refusal, and with the item the stun's.
+    #[test]
+    fn an_empty_ranged_slot_is_named_ahead_of_a_stun() {
+        use benilla_protocol::field::FIELD_UNIT_FLAGS;
+        let spell = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: -1,
+            ..Default::default()
+        };
+        let stunned = [(FIELD_UNIT_FLAGS, 0x0004_0000)];
+        let item = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
+        assert_eq!(geared_cast(spell(), &[], &stunned), (vec![item], 0));
+        let (refused, sent) = geared_cast(spell(), &[gear(0xb0, RANGED_AT, 3001, 2, 2)], &stunned);
+        assert_eq!((refused.len(), sent), (1, 0), "the stun refuses");
+        assert_ne!(refused, [item]);
+    }
+
+    /// Our cast attempt in the air: `def` as spell 5300 with cast time row 7 of 1.5 s and row 8 of
+    /// none, on `store`; the refusals and the packets that left.
+    fn airborne_cast(
+        def: benilla_formats::SpellDisplay,
+        others: Vec<(u32, benilla_formats::SpellDisplay)>,
+        store: &'static crate::net::ObjectStore,
+        auras: Option<&'static crate::unit_auras::UnitAuras>,
+    ) -> (Vec<u8>, Vec<ClientCommand>) {
+        use crate::creature_anim::move_flags::FLYING;
+        const SPELL: u32 = 5300;
+        let (mut world, rx) = world();
+        let mut spells = Spells::empty_for_tests();
+        let row = |base_ms| benilla_formats::SpellCastTime {
+            base_ms,
+            per_level_ms: 0,
+            minimum_ms: 0,
+        };
+        spells.cast_times =
+            benilla_formats::SpellCastTimeCatalog::from_rows([(7, row(1500)), (8, row(0))]);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            others.into_iter().chain([(SPELL, def)]).collect(),
+        );
+        world.insert_resource(spells);
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let mut c = ctx();
+                c.rel.self_store = Some(store);
+                c.self_auras = auras;
+                c.self_move_flags = FLYING;
+                ladder.send(SPELL, &c, CastCommit::Spell);
+            })
+            .expect("the ladder runs as a one-shot system");
+        let refused = crate::ui_action::take_refusals(&mut world);
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        (
+            refused.iter().map(|r| r.reason).collect(),
+            rx.try_iter().collect(),
+        )
+    }
+
+    /// The send's interruptible arm in the air (`0x80b056`-`0x80b0ae`), through the cast attempt on a
+    /// flying mount: a cast time or an aura the flight breaks refuses, and each exemption casts.
+    #[test]
+    fn a_flying_rider_casts_only_what_flight_does_not_interrupt() {
+        use benilla_formats::SpellDisplay;
+        let mounted: &'static _ = Box::leak(Box::new(fly_store(2404, |_| {})));
+        let timed = || SpellDisplay {
+            interrupt_flags: 0x1,
+            casting_time_index: 7,
+            ..Default::default()
+        };
+        let instant = || SpellDisplay {
+            casting_time_index: 8,
+            ..timed()
+        };
+        for (name, def, refused) in [
+            ("a cast time", timed(), true),
+            ("instant", instant(), false),
+            (
+                "an instant aura flight breaks",
+                SpellDisplay {
+                    aura_interrupt_flags: 0x8,
+                    ..instant()
+                },
+                true,
+            ),
+            (
+                "an instant aura something else breaks",
+                SpellDisplay {
+                    aura_interrupt_flags: 0x4,
+                    ..instant()
+                },
+                false,
+            ),
+            (
+                "a repeating shot",
+                SpellDisplay {
+                    attributes_ex2: 0x20,
+                    ..timed()
+                },
+                false,
+            ),
+            (
+                "a cast movement leaves alone",
+                SpellDisplay {
+                    interrupt_flags: 0,
+                    ..timed()
+                },
+                false,
+            ),
+        ] {
+            let (reasons, sent) = airborne_cast(def, vec![], mounted, None);
+            let casts = sent
+                .iter()
+                .filter(|c| matches!(c, ClientCommand::CastSpell { .. }))
+                .count();
+            let expect = if refused {
+                (vec![0x2e], 0)
+            } else {
+                (vec![], 1)
+            };
+            assert_eq!((reasons, casts), expect, "{name}");
+        }
+    }
 }
