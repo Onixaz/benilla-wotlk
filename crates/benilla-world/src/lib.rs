@@ -95,6 +95,7 @@ pub mod testing {
             texture: None,
             blend: benilla_formats::ParticleBlend::Add,
             blend_mode: None,
+            fogged: true,
             color: RibbonTrack::constant([1.0; 3]),
             alpha: RibbonTrack::constant(1.0),
             height_above: RibbonTrack::constant(0.1),

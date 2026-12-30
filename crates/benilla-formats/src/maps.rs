@@ -46,6 +46,23 @@ pub struct MapCatalog {
 const FLAG_DYNAMIC_DIFFICULTY: u32 = 0x100;
 
 impl MapCatalog {
+    /// A catalog of `(map id, InstanceType)` rows and no other columns, for tests and fixtures.
+    pub fn from_instance_types(rows: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        Self {
+            dirs: HashMap::new(),
+            names: HashMap::new(),
+            loading_screens: HashMap::new(),
+            area_table_ids: HashMap::new(),
+            instance_types: rows.into_iter().collect(),
+            flags: HashMap::new(),
+            descriptions: HashMap::new(),
+            icon_scales: HashMap::new(),
+            entrances: HashMap::new(),
+            max_players: HashMap::new(),
+            expansions: HashMap::new(),
+        }
+    }
+
     /// The MPQ directory name (`Directory`) for `map_id`, as `MapTiles::load(chain, dir)` takes it.
     pub fn directory(&self, map_id: u32) -> Option<&str> {
         self.dirs.get(&map_id).map(String::as_str)

@@ -292,6 +292,8 @@ pub fn partcensus(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
                 benilla_formats::ParticleBlend::Alpha => hit("blend:alpha"),
                 benilla_formats::ParticleBlend::AlphaKey => hit("blend:alphakey"),
                 benilla_formats::ParticleBlend::Opaque => hit("blend:opaque"),
+                benilla_formats::ParticleBlend::Mod => hit("blend:mod"),
+                benilla_formats::ParticleBlend::Mod2x => hit("blend:mod2x"),
             }
             // The raw blend byte disambiguates what the parsed enum folds: 5 = Mod, 6 = Mod2x.
             {

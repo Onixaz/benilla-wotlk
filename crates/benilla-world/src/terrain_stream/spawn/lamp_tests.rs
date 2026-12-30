@@ -31,6 +31,7 @@ fn campfire(trail: bool) -> M2Model {
             texture: None,
             blend: benilla_formats::ParticleBlend::Add,
             blend_mode: None,
+            fogged: true,
             color: RibbonTrack::constant([1.0; 3]),
             alpha: track(1.0),
             height_above: track(1.0),
