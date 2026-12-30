@@ -19,6 +19,7 @@
 use avian3d::prelude::{Collider, ColliderDisabled};
 use benilla_assets::ModelAnimations;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams, WalkedCompletion};
+use benilla_world::scene_list::SceneAnimLinked;
 use bevy::prelude::*;
 
 use crate::net::{GuidIndex, ObjectStore};
@@ -198,7 +199,7 @@ fn collider_is_solid(wire_state: Option<u32>) -> bool {
 /// What a `GAMEOBJECT_STATE` plays: a held rest pose, or a one-shot motion onto the new pose.
 #[derive(Clone, Copy, Debug)]
 enum Play {
-    /// Snap to a held pose, no swing (first sight).
+    /// Take a held pose, no swing.
     Rest(u16),
     /// Play a transition motion once, onto the destination rest pose.
     Motion(u16),
@@ -261,7 +262,7 @@ fn motion_anim(prev: u32, cur: u32) -> Option<u16> {
     }
 }
 
-/// First sight snaps the rest pose; a change plays its motion, else snaps the new rest pose.
+/// First sight takes the rest pose; a change plays its motion, else takes the new rest pose.
 fn resolve(prev: Option<u32>, cur: u32) -> Option<Play> {
     match prev {
         None => rest_anim(cur).map(Play::Rest),
@@ -681,15 +682,16 @@ pub(crate) fn on_go_completion(
 
 /// Fallback substate advance for GameObjects outside the scene's callback walk (or standalone
 /// harnesses): a GO already re-armed inside `scene_keys` has `start_ms == now_ms`, so this is a
-/// no-op for it. Reads never deref-mut, so a quiet object stays out of the `Changed` stream.
+/// no-op for it. Reads never deref-mut, so a quiet object stays out of the `Changed` stream. A rest
+/// pose out of the scene's animate list hears no pass end (`0x81c9c0`) and runs on until it is back.
 fn retire_transient_anim(
-    mut gos: Query<(Entity, &mut GoAnim, &AnimPlayer)>,
+    mut gos: Query<(Entity, &mut GoAnim, &AnimPlayer, Option<&SceneAnimLinked>)>,
     clock: Option<Res<AnimClock>>,
     time: Res<Time>,
     mut dispatch: MessageWriter<GoStateDispatch>,
 ) {
     let now_ms = clock.map_or_else(|| time.elapsed().as_millis() as i64, |c| c.now_ms);
-    for (entity, mut go, player) in &mut gos {
+    for (entity, mut go, player, linked) in &mut gos {
         let done = |clip_idx: u16| {
             let Some(slot) = player.root().map(|s| s.current) else {
                 return true;
@@ -718,7 +720,7 @@ fn retire_transient_anim(
         // A rest pose re-arms the same way; `rest_window` clears first so a refused re-arm
         // settles instead of spinning.
         if let Some(clip_idx) = go.rest_window {
-            if done(clip_idx) {
+            if linked.is_none_or(|l| l.0) && done(clip_idx) {
                 go.rest_window = None;
                 go.shown = None;
             }
@@ -777,6 +779,9 @@ fn drive_one_go(
     clock: &AnimClock,
     dispatch: &mut MessageWriter<GoStateDispatch>,
 ) {
+    // Every arm blends over its clip's own time (`0x70d3ed`), but for the model-loaded leg's, run before
+    // the model's just-loaded flag clears (`0x832b5c`, `0x8344ba`-`0x8344bf`).
+    let loading = go.armed_id.is_none();
     // ── The state arm ──────────────────────────────────────────────────────────────────────
     if let Some(state) = go.state {
         if go.shown != Some(state) {
@@ -832,8 +837,7 @@ fn drive_one_go(
                                     dir_flags: dir.dir_flags,
                                     time_ms: 0,
                                     rate: 1.0,
-                                    // Snap a rest pose; ease a motion over its authored blend.
-                                    blend: matches!(play, Play::Motion(_)),
+                                    blend: !loading,
                                     auto_vary: false,
                                     replay,
                                     looping: None,
@@ -878,7 +882,8 @@ fn drive_one_go(
                         dir_flags: 0,
                         time_ms: 0,
                         rate: 1.0,
-                        blend: true,
+                        // Spawn is the machine's state 0, whose arm cuts (`0x70d3ea`-`0x70d3ef`).
+                        blend: !loading && id != ANIM_SPAWN,
                         auto_vary: false,
                         replay,
                         looping: None,
@@ -1383,29 +1388,62 @@ mod tests {
         );
     }
 
-    /// The completion's rest arm is a blend-0 cut inside the advance (`0x832415`), so the animate
-    /// that follows (`0x821a20` at `0x79ac13`) poses Opened alone, not the ended Open beside it.
+    /// A rest pose blends in over its own clip's time (`0x70d3ed`): the crate's is 0, so the animate that
+    /// follows the completion (`0x821a20` at `0x79ac13`) poses Opened alone, and a door authored with
+    /// 150 ms eases. The first arm, on a model just loaded, cuts whatever its time (`0x832b5c`).
     #[test]
-    fn the_completion_frame_poses_the_rest_arm_alone() {
+    fn a_rest_pose_blends_over_its_clips_own_time() {
+        let weight = |app: &App, go| {
+            let now = app.world().resource::<Time>().elapsed().as_millis() as i64;
+            let player = app.world().get::<AnimPlayer>(go).unwrap();
+            player.root().unwrap().raw_blend_weight(now)
+        };
+        for (blend_time, eases) in [(0.0, false), (0.15, true)] {
+            let (mut app, go) = crate_app_with(&[], true);
+            for c in &mut app
+                .world_mut()
+                .entity_mut(go)
+                .get_mut::<ModelAnimations>()
+                .unwrap()
+                .clips
+            {
+                c.blend_time = blend_time;
+            }
+            app.update();
+            let root = *app.world().get::<AnimPlayer>(go).unwrap().root().unwrap();
+            assert_eq!(armed(&app, go), Some(0x93));
+            assert!(root.outgoing.clip.is_none(), "the load's arm cuts");
+            let mut e = app.world_mut().entity_mut(go);
+            e.get_mut::<GoAnim>().unwrap().state = Some(GO_STATE_ACTIVE);
+            app.update();
+            app.update();
+            advance(&mut app, 700);
+            assert_eq!(armed(&app, go), Some(0x95));
+            assert_eq!(weight(&app, go) > 0.0, eases, "{blend_time}");
+        }
+    }
+
+    /// An object out of the scene's animate list hears no pass end (`0x81c9c0`): its rest pose runs on
+    /// from the start it had, and is armed again at an end heard back on the list.
+    #[test]
+    fn a_rest_pose_off_the_scenes_list_runs_on() {
         let (mut app, go) = crate_app_with(&[], true);
         app.update();
+        let start = |app: &App| {
+            let player = app.world().get::<AnimPlayer>(go).unwrap();
+            player.root().unwrap().current.start_ms
+        };
+        let armed_at = start(&app);
         app.world_mut()
             .entity_mut(go)
-            .get_mut::<GoAnim>()
-            .unwrap()
-            .state = Some(GO_STATE_ACTIVE);
-        app.update();
-        app.update();
-        advance(&mut app, 700);
-        let e = app.world().entity(go);
-        let anims = e.get::<ModelAnimations>().unwrap();
-        let root = e.get::<AnimPlayer>().unwrap().root().expect("bone 0 armed");
-        let cur = anims.clip(root.current.clip.unwrap()).unwrap();
-        assert_eq!(cur.anim_id, 0x95);
-        assert!(
-            root.outgoing.clip.is_none(),
-            "the evaluator after the completion sees Opened alone with no outgoing blend"
-        );
+            .insert(SceneAnimLinked(false));
+        for _ in 0..5 {
+            advance(&mut app, 200);
+            assert_eq!(start(&app), armed_at);
+        }
+        app.world_mut().entity_mut(go).insert(SceneAnimLinked(true));
+        advance(&mut app, 200);
+        assert!(start(&app) > armed_at);
     }
 
     /// The arm rolls a variation, not the id's head; the loader seed takes 0. Onyxia's lava traps
