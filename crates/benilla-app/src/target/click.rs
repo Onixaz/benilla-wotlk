@@ -1150,19 +1150,34 @@ impl Dispatch<'_, '_> {
         walk: bool,
         arm_loot: bool,
     ) {
-        if !in_reach && walk {
-            // The corpse leg passes no target to the range lookup, as the cursor's.
-            let target = match subject {
-                crate::player::Subject::Corpse => None,
-                _ => self.skin.range_units.unit(entity),
-            };
-            let range = cursor_mode::spell_max_range(
-                self.go_inputs.spells.as_deref(),
+        // `0x6d6f4c` hands the body to the range lookup (`0x6d6f62`); the cursor's call passes
+        // none (`0x4f810a`), and a corpse pads by the caster's reach twice (`0x7ff5fa`-`0x7ff61f`),
+        // so the body's own reach is a still unit of that reach.
+        let corpse_range = matches!(subject, crate::player::Subject::Corpse).then(|| {
+            cursor_mode::spell_max_range(
+                self.skin.spells.as_deref(),
                 self.skin.spell_mods.as_deref(),
                 &self.skin.range_units,
                 spell_id,
-                target,
-            );
+                Some(benilla_formats::RangeUnit::still(
+                    self.skin.range_units.caster().reach,
+                )),
+            )
+        });
+        // `0x6d6fa2`-`0x6d6fae`: strictly inside the squared max, so the boundary and NaN are out.
+        let in_reach = corpse_range.map_or(in_reach, |range| {
+            self.dist_sq(entity).is_none_or(|d2| d2 < range * range)
+        });
+        if !in_reach && walk {
+            let range = corpse_range.unwrap_or_else(|| {
+                cursor_mode::spell_max_range(
+                    self.skin.spells.as_deref(),
+                    self.skin.spell_mods.as_deref(),
+                    &self.skin.range_units,
+                    spell_id,
+                    self.skin.range_units.unit(entity),
+                )
+            });
             let stop = crate::player::RANGE_STOP_FRACTION * range;
             self.approach(
                 crate::player::ApproachVerb::Skin,
@@ -5579,6 +5594,24 @@ mod tests {
         player_template: u32,
         trinket: bool,
     ) -> (World, crossbeam_channel::Receiver<ClientCommand>, u64) {
+        corpse_insignia_world_at(
+            race,
+            player_template,
+            trinket,
+            Vec3::new(2.0, 0.0, 0.0),
+            None,
+        )
+    }
+
+    /// [`corpse_insignia_world`] with the corpse at `at` and, for `Some(max)`, Remove Insignia's
+    /// range row 7 of `0..=max` yd.
+    fn corpse_insignia_world_at(
+        race: u8,
+        player_template: u32,
+        trinket: bool,
+        at: Vec3,
+        range_max: Option<f32>,
+    ) -> (World, crossbeam_channel::Receiver<ClientCommand>, u64) {
         use crate::net::NetEntity;
         use crate::spell::targeting::corpse_fixture as fx;
         use benilla_formats::SpellDisplay;
@@ -5636,10 +5669,23 @@ mod tests {
             SpellDisplay {
                 name: "Remove Insignia".into(),
                 targets: 0x200,
+                range_index: u32::from(range_max.is_some()) * 7,
                 attributes_ex2: 1,
                 ..Default::default()
             },
         )]));
+        if let Some(max) = range_max {
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([(
+                7,
+                benilla_formats::SpellRange {
+                    min: 0.0,
+                    max,
+                    friendly_min: 0.0,
+                    friendly_max: max,
+                    flags: 0,
+                },
+            )]));
+        }
         world.insert_resource(spells);
         let mut fields = vec![
             (FIELD_OBJECT_TYPE, 0x81),
@@ -5653,7 +5699,7 @@ mod tests {
         let corpse = world
             .spawn((
                 Guid(CORPSE),
-                Transform::from_xyz(2.0, 0.0, 0.0),
+                Transform::from_translation(at),
                 NetEntity {
                     kind: benilla_protocol::EntityKind::Corpse,
                     display_id: None,
@@ -5670,7 +5716,7 @@ mod tests {
             hovered: Hovered {
                 corpse: Some(corpse),
                 corpse_guid: Some(CORPSE),
-                distance: 2.0,
+                distance: at.length(),
                 ..Hovered::default()
             },
             cursor: WorldCursor {
@@ -5754,6 +5800,47 @@ mod tests {
             .records()
             .is_empty());
         assert!(!world.resource::<crate::spell::SpellTargeting>().active());
+    }
+
+    /// `0x6d6f40` hands the body to the range lookup (`0x6d6f62`), so the 10 yd insignia row pads
+    /// by the caster's reach twice (`0x7ff5fa`-`0x7ff61f`) to 13 yd: Click to Move casts inside it
+    /// and walks past it to 0.9 of the padded range (`0x71b51c`), while without it the cast attempt
+    /// refuses only past the pad.
+    #[test]
+    fn a_corpse_skin_reads_its_padded_range_for_reach_and_stop() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        const PADDED: f32 = 13.0;
+        let click = |at: Vec3, walk: bool| {
+            let (mut world, rx, _) = corpse_insignia_world_at(fx::ORC, 1, false, at, Some(10.0));
+            world.resource_mut::<crate::player::Approach>().enabled = walk;
+            // The cursor's own lookup passes no target, so past the raw 10 yd it grays.
+            world.resource_mut::<PressPick>().cursor.unable = true;
+            world
+                .resource_mut::<Messages<WorldRightClick>>()
+                .write(WorldRightClick);
+            world.run_system_once(act_on_right_click).unwrap();
+            world.flush();
+            world.flush();
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let cast = sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpellCorpse { .. }));
+            let stop = world.resource::<crate::player::Approach>().stop_distance();
+            (cast, stop)
+        };
+        // Click to Move on, inside the pad: casts at once, no walk.
+        assert_eq!(click(Vec3::new(11.5, 0.0, 0.0), true), (true, None));
+        // Past the pad: walks, stopping at 0.9 of the padded range.
+        let (cast, stop) = click(Vec3::new(14.0, 0.0, 0.0), true);
+        assert!(!cast, "past the pad no packet goes out");
+        let stop = stop.expect("the walk starts past the pad");
+        assert!(
+            (stop - 0.9 * PADDED).abs() < 1e-4,
+            "the stop is 0.9 * padded: {stop}"
+        );
+        // Click to Move off: inside the pad the cast goes out, past the pad the cast attempt refuses.
+        assert_eq!(click(Vec3::new(11.5, 0.0, 0.0), false), (true, None));
+        assert_eq!(click(Vec3::new(14.0, 0.0, 0.0), false), (false, None));
     }
 
     #[test]
