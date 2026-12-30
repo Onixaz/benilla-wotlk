@@ -415,6 +415,32 @@ enum MeleeApproach {
     Walk { at: Vec3, stop: f32 },
 }
 
+/// The skin cast at `guid` (`0x6d6feb` -> `0x80da40`): the shared cast attempt, its line, end, finish and tail in the click's step.
+fn skin_cast_step(
+    In((spell_id, guid)): In<(u32, u64)>,
+    targeting: crate::spell::cast_target::CastTargeting,
+    mut ladder: crate::spell::CastLadder,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let aim = crate::spell::cast_target::Aim::Unit(Some(guid));
+    ladder.send_spell(spell_id, &targeting.context_at(aim), aim.passed());
+    ladder.press.defer(&mut ui);
+}
+
+/// `0x6d6ff9`-`0x6d701d`: a skin's tail sets the auto-loot flag from the auto-loot test and sweeps a latched target.
+fn skin_arm_loot_step(
+    mut loot: ResMut<crate::ui_loot::LootState>,
+    mut latch: ResMut<crate::ui_loot::LootLatch>,
+    net: Res<crate::net::NetCommands>,
+    cfg: Res<crate::ui_loot::LootConfig>,
+    script: Option<NonSend<benilla_ui::script::UiScript>>,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    let on = crate::ui_loot::is_auto_looting(&cfg, script.as_deref());
+    let closed = loot.set_auto_loot(on, &mut latch, &net, &mut *ui);
+    crate::ui_loot::deselect_dead_in_turn(&mut ui, closed);
+}
+
 /// The dispatchers, which take the object: a right-click reaches them through
 /// [`act_on_right_click`] and a crate's [`Interact`] through [`act_on_interact`], both with Click
 /// to Move's walk, an approach's arrival through [`act_on_arrival`] without it.
@@ -1111,7 +1137,9 @@ impl Dispatch<'_, '_> {
         self.feedback.loot_repicks();
     }
 
-    /// The skin cast at a body; out of reach the walk, to 0.9 of the spell's range (`0x71b4ee`).
+    /// The skin cast at a body; out of reach with `walk` the walk, to 0.9 of the spell's range
+    /// (`0x71b4ee`), else the cast attempt at the body itself (`0x6d6fd3`); `arm_loot` runs its tail
+    /// (`0x6d6ff9`).
     fn skin(
         &mut self,
         entity: Entity,
@@ -1120,62 +1148,58 @@ impl Dispatch<'_, '_> {
         subject: crate::player::Subject,
         in_reach: bool,
         walk: bool,
+        arm_loot: bool,
     ) {
-        if !in_reach {
-            if walk {
-                // The corpse leg passes no target to the range lookup, as the cursor's.
-                let target = match subject {
-                    crate::player::Subject::Corpse => None,
-                    _ => self.skin.range_units.unit(entity),
-                };
-                let range = cursor_mode::spell_max_range(
-                    self.go_inputs.spells.as_deref(),
+        // A corpse pads the range by the caster's reach twice (`0x6d6f62`, `0x7ff5fa`-`0x7ff61f`); the cursor's own lookup does not (`0x4f810a`).
+        let corpse_range = matches!(subject, crate::player::Subject::Corpse).then(|| {
+            cursor_mode::spell_max_range(
+                self.skin.spells.as_deref(),
+                self.skin.spell_mods.as_deref(),
+                &self.skin.range_units,
+                spell_id,
+                Some(benilla_formats::RangeUnit::still(
+                    self.skin.range_units.caster().reach,
+                )),
+            )
+        });
+        // `0x6d6fa2`-`0x6d6fae`: strictly inside the squared max, so the boundary and NaN are out.
+        let in_reach = corpse_range.map_or(in_reach, |range| {
+            self.dist_sq(entity).is_none_or(|d2| d2 < range * range)
+        });
+        if !in_reach && walk {
+            let range = corpse_range.unwrap_or_else(|| {
+                cursor_mode::spell_max_range(
+                    self.skin.spells.as_deref(),
                     self.skin.spell_mods.as_deref(),
                     &self.skin.range_units,
                     spell_id,
-                    target,
-                );
-                let stop = crate::player::RANGE_STOP_FRACTION * range;
-                self.approach(
-                    crate::player::ApproachVerb::Skin,
-                    entity,
-                    guid,
-                    subject,
-                    stop,
-                );
+                    self.skin.range_units.unit(entity),
+                )
+            });
+            let stop = crate::player::RANGE_STOP_FRACTION * range;
+            self.approach(
+                crate::player::ApproachVerb::Skin,
+                entity,
+                guid,
+                subject,
+                stop,
+            );
+            if arm_loot {
+                self.feedback.queue.queue(|w: &mut World| {
+                    crate::script_calls::raising_step(w, skin_arm_loot_step);
+                });
             }
             return;
         }
-        // The cast's mounted check (reason `0x39`) past the auto-dismount check (`0x71b0c0`), the
-        // dismount leading the cast; the record comes off [`GoLockInputs`]' catalog, this system's
-        // only `Spells`.
-        let mounted = self.mounted();
-        let def = self
-            .go_inputs
-            .spells
-            .as_ref()
-            .and_then(|s| s.catalog.get(spell_id));
-        let needs_foot = crate::spell::validator::cast_mounted_refusal(mounted, def);
-        let own = self.self_store();
-        if needs_foot && own.is_some_and(|s| self.mounted_gate().refuses(s)) {
-            debug!("right-click skin: refused locally — mounted (0x39)");
-            crate::ui_action::CastRefusals::push_local(&mut *self.feedback.ui, spell_id, 0x39);
-            self.service
-                .talk
-                .queue(crate::ui_script::live::fire_handler_events);
-        } else {
-            if own
-                .filter(|_| needs_foot)
-                .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
-            {
-                crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
-            }
-            debug!("right-click skin: {guid:#x} (spell {spell_id})");
-            crate::spell::stop_for_cast(&mut self.seam.ecs, None, spell_id);
-            let _ = self.seam.net.0.send(ClientCommand::CastSpell {
-                count: self.seam.pending.as_mut().map_or(0, |p| p.take_count()),
-                spell_id,
-                target: Some(guid),
+        debug!("right-click skin: {guid:#x} (spell {spell_id})");
+        // The skin is an ordinary cast attempt at the body (`0x6d6feb` -> `0x80da40` -> `0x80cce0`), through the shared ladder.
+        self.feedback.queue.queue(move |w: &mut World| {
+            crate::script_calls::press_step(w, skin_cast_step, (spell_id, guid));
+        });
+        if arm_loot {
+            // `0x6d6ff9`-`0x6d701d`: after the cast step, the auto-loot arm and its sweep.
+            self.feedback.queue.queue(|w: &mut World| {
+                crate::script_calls::raising_step(w, skin_arm_loot_step);
             });
         }
     }
@@ -1411,7 +1435,7 @@ enum Select<'a, 'w> {
 /// Act on a pick by the cursor's classification of it: a GameObject, a corpse, an attack, loot,
 /// skin, or the `UNIT_NPC_FLAGS` ladder ([`service_arm`]); only the click selects first, and the
 /// attack leg of an [`Interact`] selects through StartAttack. The range gray (`unable`) suppresses
-/// every send but attack, which the server holds until in reach; with Click to Move on, each
+/// every send but attack, which the server holds until in reach, and skin, whose cast attempt refuses it itself (`0x6d6fb4`); with Click to Move on, each
 /// dispatcher walks there instead (the auto-interact test is their approach flag).
 fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
     let (hovered, hovered_object, cursor) = (&press.hovered, &press.object, &press.cursor);
@@ -1485,17 +1509,27 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
             }
             dispatch.loot_corpse(entity, guid, walk);
         } else if insignia {
-            // Leg 2 (`0x7060e4`): a corpse reads the Remove Insignia slot `[0xbe5d7c]`. Not built:
-            // its assist-check refusal on the corpse (`0x7060f3`).
+            // Leg 2 (`0x7060e4`): a corpse reads the Remove Insignia slot `[0xbe5d7c]`, and one the
+            // player can assist skips the skin (`0x7060f3`-`0x7060fa`).
             if let Some(spell_id) = dispatch.skin.learned.skin_player_corpse {
-                dispatch.skin(
-                    entity,
-                    guid,
-                    spell_id,
-                    crate::player::Subject::Corpse,
-                    !cursor.unable,
-                    walk,
-                );
+                let friendly = store.is_some_and(|s| {
+                    crate::target::corpse_friendly(
+                        s,
+                        dispatch.skin.factions.as_deref(),
+                        dispatch.self_store(),
+                    )
+                });
+                if !friendly {
+                    dispatch.skin(
+                        entity,
+                        guid,
+                        spell_id,
+                        crate::player::Subject::Corpse,
+                        !cursor.unable,
+                        walk,
+                        true,
+                    );
+                }
             }
         }
         return;
@@ -1643,6 +1677,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                     crate::player::Subject::Unit { dead: true },
                     !cursor.unable,
                     walk,
+                    true,
                 );
             }
         }
@@ -1854,7 +1889,7 @@ fn act_on_arrival_body(
                 } else {
                     Subject::Unit { dead: true }
                 };
-                dispatch.skin(entity, guid, spell_id, subject, true, false);
+                dispatch.skin(entity, guid, spell_id, subject, true, false, false);
             }
         }
         _ => {}
@@ -5028,6 +5063,779 @@ mod tests {
                 assert_eq!(error_keys(&world), ["ERR_NOT_WHILE_MOUNTED"]);
             }
         }
+    }
+
+    /// A mounted skin click refuses `0x39` through `0x808200` (`0x80af31`): the line, the record's end (`0x7fecc0`) and the finish (`0x8054f0`) releasing it.
+    #[test]
+    fn a_mounted_skin_click_refuses_through_the_cast_failure_path() {
+        use crate::creature_anim::move_flags::FLYING;
+        use crate::net::NetEntity;
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        const DEAD: u64 = 0xF130_0000_0000_00AA;
+        let (mut world, _boar) = right_click_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        mount_me(&mut world, FLYING);
+        world.entity_mut(me).insert((
+            Transform::default(),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 14_337),
+            ]),
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::spell::Cooldowns>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::spell::HeldForPick>();
+        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
+        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        world
+            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .skinning[0] = Some(SKIN);
+        let key = crate::ui_action::cast_fail::CAST_FAIL_KEYS[0x39];
+        let vm = UiScript::new().unwrap();
+        vm.run(&format!(
+            r#"{key} = 'Cant do that while mounted'
+               SEEN = {{}}
+               local l = CreateFrame('Frame')
+               for _, e in ipairs({{'UI_ERROR_MESSAGE', 'UNIT_SPELLCAST_FAILED', 'UNIT_SPELLCAST_STOP',
+                                    'ACTIONBAR_UPDATE_STATE'}}) do l:RegisterEvent(e) end
+               l:SetScript('OnEvent', function(_, e, ...)
+                   if e == 'UI_ERROR_MESSAGE' then
+                       table.insert(SEEN, e .. ':' .. tostring((...)))
+                   elseif e == 'UNIT_SPELLCAST_FAILED' then
+                       local unit, name, rank, n = ...
+                       table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(n))
+                   else
+                       table.insert(SEEN, e)
+                   end
+               end)"#
+        ))
+        .unwrap();
+        world.insert_non_send_resource(vm);
+        let dead = world
+            .spawn((
+                Guid(DEAD),
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x09),
+                    (F_HEALTH, 0),
+                    (F_MAXHEALTH, 100),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        cursor_mode::UNIT_FLAG_SKINNABLE,
+                    ),
+                ]),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(DEAD, dead);
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                target: Some(dead),
+                guid: Some(DEAD),
+                distance: 2.0,
+                ..Hovered::default()
+            },
+            cursor: WorldCursor {
+                kind: cursor_mode::CursorKind::Skin,
+                unable: false,
+            },
+            ..PressPick::default()
+        };
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "no packet: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert_eq!(
+            seen,
+            "UI_ERROR_MESSAGE:Cant do that while mounted,UNIT_SPELLCAST_FAILED:player::1,\
+             ACTIONBAR_UPDATE_STATE",
+            "the line, the cast's end for the player with its count, then the selection update"
+        );
+        assert!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .is_empty(),
+            "the finish releases the refused record"
+        );
+    }
+
+    /// A skin-cast world: the right-click world with the cast resources, the dead skinnable unit
+    /// selected by the press and `SKIN` learned; `own_flags` go on our `UNIT_FIELD_FLAGS`.
+    fn skin_click_world(
+        own_flags: u32,
+        skin: u32,
+    ) -> (
+        World,
+        crossbeam_channel::Receiver<ClientCommand>,
+        Entity,
+        Entity,
+    ) {
+        skin_click_world_at(own_flags, skin, Vec3::new(2.0, 0.0, 0.0), None)
+    }
+
+    /// [`skin_click_world`] with the dead unit at `at` and, for `Some(max)`, a range row 4 of
+    /// `0..=max` yards on the skin spell.
+    fn skin_click_world_at(
+        own_flags: u32,
+        skin: u32,
+        at: Vec3,
+        range_max: Option<f32>,
+    ) -> (
+        World,
+        crossbeam_channel::Receiver<ClientCommand>,
+        Entity,
+        Entity,
+    ) {
+        use crate::net::NetEntity;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_ui::script::UiScript;
+        use std::collections::HashMap;
+        const DEAD: u64 = 0xF130_0000_0000_00AA;
+        let (mut world, _boar) = right_click_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert((
+            Transform::default(),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, own_flags),
+            ]),
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::spell::Cooldowns>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::spell::HeldForPick>();
+        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
+        world.init_resource::<crate::spell::cast_target::AutoDismount>();
+        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        world
+            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .skinning[0] = Some(skin);
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+            skin,
+            SpellDisplay {
+                name: "Skinning".into(),
+                targets: 0x402,
+                range_index: u32::from(range_max.is_some()) * 4,
+                attributes_ex2: 1,
+                start_recovery_category: 133,
+                start_recovery_ms: 1500,
+                ..Default::default()
+            },
+        )]));
+        if let Some(max) = range_max {
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([(
+                4,
+                benilla_formats::SpellRange {
+                    min: 0.0,
+                    max,
+                    friendly_min: 0.0,
+                    friendly_max: max,
+                    flags: 0,
+                },
+            )]));
+        }
+        world.insert_resource(spells);
+        let dead = world
+            .spawn((
+                Guid(DEAD),
+                Transform::from_translation(at),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x09),
+                    (F_HEALTH, 0),
+                    (F_MAXHEALTH, 100),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        cursor_mode::UNIT_FLAG_SKINNABLE,
+                    ),
+                ]),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(DEAD, dead);
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                target: Some(dead),
+                guid: Some(DEAD),
+                distance: 2.0,
+                ..Hovered::default()
+            },
+            cursor: WorldCursor {
+                kind: cursor_mode::CursorKind::Skin,
+                unable: false,
+            },
+            ..PressPick::default()
+        };
+        let vm = UiScript::new().unwrap();
+        world.insert_non_send_resource(vm);
+        (world, rx, me, dead)
+    }
+
+    /// The sent skin is an ordinary cast attempt at the body: its packet, `UNIT_SPELLCAST_SENT`,
+    /// record, start visuals and selection update all run through the shared cast path.
+    #[test]
+    fn a_sent_skin_click_casts_through_the_shared_path() {
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        let (mut world, rx, me, _dead) = skin_click_world(0x8, SKIN);
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"SEEN = {}
+                   local l = CreateFrame('Frame')
+                   l:RegisterEvent('UNIT_SPELLCAST_SENT')
+                   l:RegisterEvent('ACTIONBAR_UPDATE_STATE')
+                   l:SetScript('OnEvent', function(_, e, unit, name)
+                       table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name))
+                   end)"#,
+            )
+            .unwrap();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell {
+                    spell_id: SKIN,
+                    target: Some(guid),
+                    ..
+                } if *guid == 0xF130_0000_0000_00AA
+            )),
+            "the skin packet goes out at the body: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert!(
+            seen.starts_with("UNIT_SPELLCAST_SENT:player:Skinning,ACTIONBAR_UPDATE_STATE"),
+            "the sent event, then the selection update: {seen}"
+        );
+        let records: Vec<_> = world
+            .resource::<crate::spell::PendingCast>()
+            .records()
+            .iter()
+            .map(|r| (r.spell_id, r.target))
+            .collect();
+        assert_eq!(
+            records,
+            vec![(SKIN, 0xF130_0000_0000_00AA)],
+            "the sent skin files its record at the body"
+        );
+        assert!(
+            world.get::<crate::creature_anim::Casting>(me).is_some(),
+            "the start visuals take the hidden cast state"
+        );
+    }
+
+    /// A fleeing player's skin click is refused by the cast attempt's own rung (`0x80d154`) with
+    /// the line and the cast's end, and sends no packet.
+    #[test]
+    fn a_fleeing_skin_click_refuses_through_the_shared_path() {
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        let (mut world, rx, _me, _dead) = skin_click_world(0x0080_0000, SKIN);
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"SEEN = {}
+                   local l = CreateFrame('Frame')
+                   l:RegisterEvent('UNIT_SPELLCAST_FAILED')
+                   l:SetScript('OnEvent', function(_, e, unit, name, _, n)
+                       table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(n))
+                   end)"#,
+            )
+            .unwrap();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "no packet while fleeing: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert_eq!(seen, "UNIT_SPELLCAST_FAILED:player:Skinning:1");
+        assert!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .is_empty(),
+            "the finish releases the refused record"
+        );
+    }
+
+    /// Out of reach with Click to Move off, the skin click still runs the cast attempt at the
+    /// body (`0x6d6fb4` -> `0x6d6fd3`): its range gate refuses with the line and one end.
+    #[test]
+    fn an_out_of_reach_skin_click_refuses_through_the_cast_attempt() {
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        let (mut world, rx, _me, _dead) =
+            skin_click_world_at(0x8, SKIN, Vec3::new(10.0, 0.0, 0.0), Some(5.0));
+        world.resource_mut::<PressPick>().cursor.unable = true;
+        world
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"ERR_SPELL_OUT_OF_RANGE = 'Out of range.'
+                   SEEN = {}
+                   local l = CreateFrame('Frame')
+                   for _, e in ipairs({'UI_ERROR_MESSAGE', 'UNIT_SPELLCAST_FAILED', 'ACTIONBAR_UPDATE_STATE'}) do l:RegisterEvent(e) end
+                   l:SetScript('OnEvent', function(_, e, ...)
+                       if e == 'UI_ERROR_MESSAGE' then
+                           table.insert(SEEN, e .. ':' .. tostring((...)))
+                       elseif e == 'UNIT_SPELLCAST_FAILED' then
+                           local unit, name, _, n = ...
+                           table.insert(SEEN, e .. ':' .. tostring(unit) .. ':' .. tostring(name) .. ':' .. tostring(n))
+                       else
+                           table.insert(SEEN, e)
+                       end
+                   end)"#,
+            )
+            .unwrap();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "no packet out of reach: {sent:?}"
+        );
+        let seen: String = world
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(SEEN, ',')")
+            .unwrap();
+        assert_eq!(
+            seen,
+            "UI_ERROR_MESSAGE:Out of range.,UNIT_SPELLCAST_FAILED:player:Skinning:1,\
+             ACTIONBAR_UPDATE_STATE"
+        );
+        assert!(
+            world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .is_empty(),
+            "the finish releases the refused record"
+        );
+    }
+
+    /// `0x6d6ff9`-`0x6d701d`: the skin click's tail arms auto-loot from the auto-loot test after
+    /// the cast and after the walk; the arrival's does neither.
+    #[test]
+    fn a_skin_click_arms_auto_loot_and_an_arrival_does_not() {
+        use benilla_ui::bindings_xml::ModifiedClick;
+        use benilla_ui::script::UiScript;
+        const SKIN: u32 = 8613;
+        const DEAD: u64 = 0xF130_0000_0000_00AA;
+        let register = |world: &mut World, shift: bool| {
+            let mut vm = world.non_send_resource_mut::<UiScript>();
+            vm.register_modified_clicks(&[ModifiedClick {
+                action: "AUTOLOOTTOGGLE".into(),
+                default: "SHIFT".into(),
+            }]);
+            vm.set_modifiers(shift, false, false);
+        };
+        for (shift, want) in [(false, false), (true, true)] {
+            let (mut world, rx, _me, _dead) = skin_click_world(0x8, SKIN);
+            assert!(!world.resource::<crate::ui_loot::LootConfig>().auto_loot);
+            register(&mut world, shift);
+            world
+                .resource_mut::<Messages<WorldRightClick>>()
+                .write(WorldRightClick);
+            world.run_system_once(act_on_right_click).unwrap();
+            world.flush();
+            world.flush();
+            assert!(rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
+            assert_eq!(
+                world
+                    .resource::<crate::ui_loot::LootState>()
+                    .auto_loot_armed(),
+                want,
+                "shift {shift}: the tail sets the flag from the auto-loot test"
+            );
+        }
+        // Out of reach with Click to Move on: the walk starts and the tail still arms.
+        let (mut world, rx, _me, _dead) =
+            skin_click_world_at(0x8, SKIN, Vec3::new(10.0, 0.0, 0.0), Some(5.0));
+        world.resource_mut::<crate::player::Approach>().enabled = true;
+        world.resource_mut::<PressPick>().cursor.unable = true;
+        register(&mut world, true);
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        assert!(
+            world.resource::<crate::player::Approach>().active(),
+            "the skin walk starts"
+        );
+        assert!(rx
+            .try_iter()
+            .all(|c| !matches!(c, ClientCommand::CastSpell { .. })));
+        assert!(
+            world
+                .resource::<crate::ui_loot::LootState>()
+                .auto_loot_armed(),
+            "the tail after the walk arms"
+        );
+        // The arrival passes no auto-loot flag (`0x71b330` pushes 0): nothing arms.
+        let (mut world, rx, _me, _dead) = skin_click_world(0x8, SKIN);
+        register(&mut world, true);
+        world.resource_mut::<crate::player::Approach>().arrived =
+            Some((crate::player::ApproachVerb::Skin, DEAD));
+        world.run_system_once(act_on_arrival).unwrap();
+        world.flush();
+        world.flush();
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
+        assert!(
+            !world
+                .resource::<crate::ui_loot::LootState>()
+                .auto_loot_armed(),
+            "the arrival's skin runs no tail"
+        );
+    }
+
+    /// A corpse click's world: the right-click world with the cast resources, the factions table,
+    /// Remove Insignia learned and a pvp-insignia corpse of `race` carrying a trinket display word
+    /// in `CORPSE_FIELD_ITEM + 13`, the slot `UNIT_FIELD_HEALTH` collides with. `player_template`
+    /// is our `UNIT_FIELD_FACTIONTEMPLATE`.
+    fn corpse_insignia_world(
+        race: u8,
+        player_template: u32,
+        trinket: bool,
+    ) -> (World, crossbeam_channel::Receiver<ClientCommand>, u64) {
+        corpse_insignia_world_at(
+            race,
+            player_template,
+            trinket,
+            Vec3::new(2.0, 0.0, 0.0),
+            None,
+        )
+    }
+
+    /// [`corpse_insignia_world`] with the corpse at `at` and, for `Some(max)`, Remove Insignia's
+    /// range row 7 of `0..=max` yd.
+    fn corpse_insignia_world_at(
+        race: u8,
+        player_template: u32,
+        trinket: bool,
+        at: Vec3,
+        range_max: Option<f32>,
+    ) -> (World, crossbeam_channel::Receiver<ClientCommand>, u64) {
+        use crate::net::NetEntity;
+        use crate::spell::targeting::corpse_fixture as fx;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::{
+            FIELD_CORPSE_BYTES_1, FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_CORPSE_FLAGS,
+            FIELD_CORPSE_ITEM, FIELD_OBJECT_TYPE,
+        };
+        use benilla_ui::script::UiScript;
+        use std::collections::HashMap;
+        const REMOVE_INSIGNIA: u32 = 22027;
+        const CORPSE: u64 = 0xF101_0000_0000_002A;
+        let (mut world, _boar) = right_click_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert((
+            Transform::default(),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (
+                    benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE,
+                    player_template,
+                ),
+            ]),
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(fx::factions());
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::spell::Cooldowns>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::spell::HeldForPick>();
+        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
+        world.init_resource::<crate::spell::cast_target::AutoDismount>();
+        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        world
+            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .skin_player_corpse = Some(REMOVE_INSIGNIA);
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+            REMOVE_INSIGNIA,
+            SpellDisplay {
+                name: "Remove Insignia".into(),
+                targets: 0x200,
+                range_index: u32::from(range_max.is_some()) * 7,
+                attributes_ex2: 1,
+                ..Default::default()
+            },
+        )]));
+        if let Some(max) = range_max {
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(HashMap::from([(
+                7,
+                benilla_formats::SpellRange {
+                    min: 0.0,
+                    max,
+                    friendly_min: 0.0,
+                    friendly_max: max,
+                    flags: 0,
+                },
+            )]));
+        }
+        world.insert_resource(spells);
+        let mut fields = vec![
+            (FIELD_OBJECT_TYPE, 0x81),
+            (FIELD_CORPSE_BYTES_1, u32::from(race) << 8),
+            (FIELD_CORPSE_FLAGS, 0x20),
+            (FIELD_CORPSE_DYNAMIC_FLAGS, 0),
+        ];
+        if trinket {
+            fields.push((FIELD_CORPSE_ITEM + 13, 0x1234_5678));
+        }
+        let corpse = world
+            .spawn((
+                Guid(CORPSE),
+                Transform::from_translation(at),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Corpse,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                store(&fields),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(CORPSE, corpse);
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                corpse: Some(corpse),
+                corpse_guid: Some(CORPSE),
+                distance: at.length(),
+                ..Hovered::default()
+            },
+            cursor: WorldCursor {
+                kind: cursor_mode::CursorKind::Skin,
+                unable: false,
+            },
+            ..PressPick::default()
+        };
+        let vm = UiScript::new().unwrap();
+        world.insert_non_send_resource(vm);
+        (world, rx, CORPSE)
+    }
+
+    /// A pvp-insignia corpse click binds through the target bind's corpse arm (`0x80c1e5`-`0x80c27f`):
+    /// `CastSpellCorpse` with the enemy bit and guid, even with `CORPSE_FIELD_ITEM + 13` set.
+    #[test]
+    fn a_corpse_insignia_click_sends_the_corpse_arm() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        use benilla_protocol::messages::CorpseTarget;
+        for trinket in [false, true] {
+            let (mut world, rx, corpse) = corpse_insignia_world(fx::ORC, 1, trinket);
+            world
+                .resource_mut::<Messages<WorldRightClick>>()
+                .write(WorldRightClick);
+            world.run_system_once(act_on_right_click).unwrap();
+            world.flush();
+            world.flush();
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            assert!(
+                sent.iter().any(|c| matches!(
+                    c,
+                    ClientCommand::CastSpellCorpse {
+                        spell_id: 22027,
+                        target: CorpseTarget::Enemy,
+                        corpse_guid,
+                        ..
+                    } if *corpse_guid == corpse
+                )),
+                "the corpse arm's packet goes out: {sent:?}"
+            );
+            assert!(
+                !sent
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+                "never the unit shape: {sent:?}"
+            );
+            assert!(
+                !world.resource::<crate::spell::SpellTargeting>().active(),
+                "no cursor is raised"
+            );
+            let records: Vec<_> = world
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .iter()
+                .map(|r| (r.spell_id, r.target))
+                .collect();
+            assert_eq!(
+                records,
+                vec![(22027, corpse)],
+                "the record names the corpse"
+            );
+        }
+    }
+
+    /// The assist refusal ahead of the corpse skin (`0x7060f3`-`0x7060fa`): a corpse the player can
+    /// assist takes no skin cast and raises nothing.
+    #[test]
+    fn a_friendly_corpse_insignia_click_is_refused_before_the_skin() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        let (mut world, rx, _corpse) = corpse_insignia_world(fx::HUMAN, 1, true);
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(sent.is_empty(), "no packet: {sent:?}");
+        assert!(world
+            .resource::<crate::spell::PendingCast>()
+            .records()
+            .is_empty());
+        assert!(!world.resource::<crate::spell::SpellTargeting>().active());
+    }
+
+    /// A 10 yd insignia row reaches 13 yd (`0x6d6f62`, `0x7ff5fa`-`0x7ff61f`): the click casts inside that and walks to 0.9 of it from beyond (`0x71b51c`).
+    #[test]
+    fn a_corpse_skin_reads_its_padded_range_for_reach_and_stop() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        const PADDED: f32 = 13.0;
+        let click = |at: Vec3, walk: bool| {
+            let (mut world, rx, _) = corpse_insignia_world_at(fx::ORC, 1, false, at, Some(10.0));
+            world.resource_mut::<crate::player::Approach>().enabled = walk;
+            // The cursor's own lookup passes no target, so past the raw 10 yd it grays.
+            world.resource_mut::<PressPick>().cursor.unable = true;
+            world
+                .resource_mut::<Messages<WorldRightClick>>()
+                .write(WorldRightClick);
+            world.run_system_once(act_on_right_click).unwrap();
+            world.flush();
+            world.flush();
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let cast = sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpellCorpse { .. }));
+            let stop = world.resource::<crate::player::Approach>().stop_distance();
+            (cast, stop)
+        };
+        // Click to Move on, inside the pad: casts at once, no walk.
+        assert_eq!(click(Vec3::new(11.5, 0.0, 0.0), true), (true, None));
+        // Past the pad: walks, stopping at 0.9 of the padded range.
+        let (cast, stop) = click(Vec3::new(14.0, 0.0, 0.0), true);
+        assert!(!cast, "past the pad no packet goes out");
+        let stop = stop.expect("the walk starts past the pad");
+        assert!(
+            (stop - 0.9 * PADDED).abs() < 1e-4,
+            "the stop is 0.9 * padded: {stop}"
+        );
+        // Click to Move off: inside the pad the cast goes out, past the pad the cast attempt refuses.
+        assert_eq!(click(Vec3::new(11.5, 0.0, 0.0), false), (true, None));
+        assert_eq!(click(Vec3::new(14.0, 0.0, 0.0), false), (false, None));
     }
 
     #[test]

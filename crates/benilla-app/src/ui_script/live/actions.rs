@@ -73,6 +73,7 @@ impl<'w, 's> LiveView<'w, 's> {
             rune_costs: self.rune_costs.as_deref(),
             items: Some(items),
             commands: Some(commands),
+            tool_categories: self.totem_categories.as_deref().map(|t| &t.0),
         }
         .reads()?;
         Some(f(&reads))

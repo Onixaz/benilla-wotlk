@@ -58,6 +58,8 @@ pub(crate) struct LiveView<'w, 's> {
     items: Option<Res<'w, crate::items::Items>>,
     /// `ItemLimitCategory.dbc`, the carried-count check's category rows (`0x754e49`).
     limits: Option<Res<'w, crate::ui_trade::ItemLimitCategories>>,
+    /// `TotemCategory.dbc`, the usable walk's tool leg (`0x80923a`).
+    totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
@@ -4445,8 +4447,8 @@ impl UiEvents {
     pub(crate) fn take_refusals(&mut self) -> Vec<crate::ui_action::CastFail> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
-            UiEvent::CastEdge(crate::ui_cast::CastBarEdge::Refused(f)) => {
-                out.push(*f);
+            UiEvent::CastEdge(crate::ui_cast::CastBarEdge::Refused { fail, .. }) => {
+                out.push(*fail);
                 false
             }
             _ => true,

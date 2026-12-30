@@ -268,8 +268,6 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     /// The read call's queue, which runs it with the world once the use returns.
     queue: Commands<'w, 's>,
     targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
-    // The latch the open arm's `CloseLoot(1, 0, 0)` clears (`0x6dcd9c`).
-    loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
     // The open arm's `CloseLoot(1, 0, 0)` (`0x6dcd9c`).
     loot: ResMut<'w, crate::ui_loot::LootState>,
     deselect: MessageWriter<'w, crate::target::DeselectGuid>,
@@ -467,7 +465,6 @@ impl ScriptItemUse<'_, '_> {
             self_q,
             queue,
             targeting,
-            loot_latch,
             loot,
             deselect,
             ladder,
@@ -653,13 +650,13 @@ impl ScriptItemUse<'_, '_> {
                 c.guid
             );
             // The item open (`0x6dcd70`): the open loot closes and the auto-loot flag is set first.
-            let closed = crate::ui_loot::close_interaction(
-                loot,
-                loot_latch,
-                &ladder.commands,
-                true,
-                &mut *ui,
-            );
+            let mut fallback_latch = crate::ui_loot::LootLatch::default();
+            let latch = ladder
+                .loot_latch
+                .as_deref_mut()
+                .unwrap_or(&mut fallback_latch);
+            let closed =
+                crate::ui_loot::close_interaction(loot, latch, &ladder.commands, true, &mut *ui);
             if let Some(g) =
                 closed.filter(|&g| crate::ui_loot::dead_unit_source(&ladder.objects, g))
             {

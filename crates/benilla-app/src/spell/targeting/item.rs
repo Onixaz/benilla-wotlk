@@ -4,8 +4,6 @@
 
 use bevy::prelude::*;
 
-use crate::ui_action::CastRefusals;
-
 use crate::net::SelfPlayer;
 
 use super::TargetingWants;
@@ -51,8 +49,8 @@ pub(crate) struct NewEnchant {
     pub(crate) binds: bool,
 }
 
-/// The reference's verdict. Every exit but `Bind` returns before the target bind, so the word and
-/// the cursor survive a refusal and both popups.
+/// The reference's verdict. Every exit but `Bind` returns before the target bind: a refusal ends
+/// the cast and clears the cursor (`0x808200` -> `0x7fee74`), while both popups leave it up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ItemBind {
     /// The target bind: bind the item and send.
@@ -333,11 +331,13 @@ fn item_leg(
                     });
                 match item_bind_verdict(def, &item, new, confirmed) {
                     ItemBind::Refuse(reason) => {
-                        debug!(
-                            "ui_action: cast {spell_id} refused at the item bind ({reason:#x}) — \
-                             the cursor stays up"
+                        debug!("ui_action: cast {spell_id} refused at the item bind ({reason:#x})");
+                        ladder.refuse_targeted(
+                            spell_id,
+                            commit,
+                            None,
+                            crate::ui_action::CastFail::local(spell_id, reason),
                         );
-                        ladder.press.push_local(spell_id, reason);
                     }
                     ItemBind::ConfirmBind => {
                         debug!(

@@ -592,6 +592,8 @@ fn full_power_noun(own_power: Option<u8>, get: &dyn Fn(&str) -> Option<String>) 
 
 /// 12340's `SPELL_FAILED_CUSTOM_ERROR` (wire 172) in the shared numbering.
 pub(crate) const CUSTOM_ERROR: u8 = 0xB2;
+/// 12340's `SPELL_FAILED_DONT_REPORT` (wire 27) in the shared numbering.
+pub(crate) const DONT_REPORT: u8 = 0x17;
 
 /// 12340's `SPELL_FAILED_UNIQUE_GLYPH` (wire 176) in the shared numbering.
 const UNIQUE_GLYPH: u8 = 0xB6;
