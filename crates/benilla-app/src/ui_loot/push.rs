@@ -10,7 +10,6 @@ use bevy::prelude::*;
 use super::{push_container, LootState};
 use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits, RollCatalogs};
-use crate::names::NameCache;
 use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::tutorial::id;
 use crate::ui_script::live::UiEvents;
@@ -182,35 +181,7 @@ fn pusher(world: &World, guid: u64) -> Option<Pusher> {
 /// A unit's name as its live object reads it (`0x72a000`, follow on): walks aura 279 to
 /// the creator, else reads the name cache (asking on a miss) with `UNKNOWNOBJECT` meanwhile.
 pub(crate) fn live_unit_name(world: &World, guid: u64) -> String {
-    let index = world.get_resource::<GuidIndex>();
-    let spells = world.get_resource::<crate::ui_action::Spells>();
-    world
-        .get_resource::<NameCache>()
-        .zip(world.get_resource::<NetCommands>())
-        .and_then(|(names, net)| {
-            crate::nameplates::resolve_unit_name(
-                guid,
-                true,
-                |g| {
-                    index
-                        .and_then(|i| i.0.get(&g))
-                        .and_then(|&e| world.get::<ObjectStore>(e))
-                },
-                |g| {
-                    index
-                        .and_then(|i| i.0.get(&g))
-                        .and_then(|&e| world.get::<crate::unit_auras::UnitAuras>(e))
-                },
-                |id| {
-                    spells
-                        .and_then(|s| s.catalog.get(id))
-                        .map(|d| d.effect_apply_aura)
-                },
-                names,
-                net,
-            )
-        })
-        .map(str::to_string)
+    crate::nameplates::world_unit_name(world, guid, true)
         .unwrap_or_else(|| global_text(world, "UNKNOWNOBJECT"))
 }
 
@@ -267,6 +238,7 @@ pub(crate) fn push_callback(world: &mut World, entry: u32, landed: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::NameCache;
     use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_BYTES_0, FIELD_UNIT_LEVEL};
     use benilla_protocol::messages::{ItemSpellEntry, ObjectFields, ObjectType};
     use bevy::ecs::system::RunSystemOnce;

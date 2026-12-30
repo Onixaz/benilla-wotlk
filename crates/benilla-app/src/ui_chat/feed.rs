@@ -1068,6 +1068,12 @@ pub(super) struct AddParams<'w, 's> {
     text_filter: crate::text_filter::ChatTextFilter<'w>,
     /// The honor title's side, off the victim's faction template (`0x50b755`).
     factions: Option<Res<'w, crate::target::ring::Factions>>,
+    /// The units' auras and the spell rows, which a unit name with `follow` on walks for an
+    /// image aura (`0x72a000`).
+    images: (
+        Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
+        Option<Res<'w, crate::ui_action::Spells>>,
+    ),
 }
 
 /// What building a line left: the line back while a name it needs is not cached (`0x509f92` ->
@@ -1113,20 +1119,6 @@ fn addon_args(
     vec![Str(prefix), Str(message), Str(distribution), Str(sender)]
 }
 
-/// A unit's name as the combat and XP lines read it in the call: the cached name, asked on a miss,
-/// and `UNKNOWNOBJECT` meanwhile (`0x72a000`, `0x74d750` -> `0x74d8ef`).
-fn unit_name(
-    script: &UiScript,
-    guid: u64,
-    store: Option<&ObjectStore>,
-    names: &NameCache,
-    commands: &NetCommands,
-) -> String {
-    super::combat::object_name(guid, store, names, commands)
-        .or_else(|| super::combat::global_string(script, "UNKNOWNOBJECT"))
-        .unwrap_or_default()
-}
-
 /// Build one line through the add (`0x509dd0`): its names resolved, asked when missing, its text
 /// composed; the VM is read, nothing raised. With `passes` a composed
 /// line also takes the add's text passes ([`composed_passes`]); a line composed to be queued does
@@ -1151,8 +1143,36 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
         mut record_waits,
         mut text_filter,
         factions,
+        images: (auras, spells),
     } = p;
     let mut steps = Vec::new();
+    // A unit's name as the combat, XP, honor and emote lines read it in the call (`0x72a000`, with
+    // `follow` naming an image-aura holder by its caster; `0x74d750`): the cached name, asked on a
+    // miss, and `UNKNOWNOBJECT` meanwhile (`0x74d8ef`); none for guid 0.
+    let unit_name = |guid: u64, follow: bool| -> String {
+        let in_view = |g: u64| guids.0.get(&g).copied();
+        (guid != 0)
+            .then(|| {
+                crate::nameplates::resolve_unit_name(
+                    guid,
+                    follow,
+                    |g| in_view(g).and_then(|e| stores.get(e).ok()),
+                    |g| in_view(g).and_then(|e| auras.get(e).ok()),
+                    |id| {
+                        spells
+                            .as_deref()
+                            .and_then(|s| s.catalog.get(id))
+                            .map(|d| d.effect_apply_aura)
+                    },
+                    &names,
+                    &commands,
+                )
+            })
+            .flatten()
+            .map(str::to_string)
+            .or_else(|| super::combat::global_string(&script, "UNKNOWNOBJECT"))
+            .unwrap_or_default()
+    };
     // The active player's level, which each quest link's colour reads (`0x50a342`-`0x50a356`).
     let player_level = self_guid
         .0
@@ -1476,12 +1496,9 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             }
         }
         ChatLine::XpGain { line } => {
-            // The victim's name read in the call (`0x50b20a`, `0x50b23e`): never held.
+            // The victim's name read in the call, `follow` on (`0x50b20a`, `0x50b23e`): never held.
             let victim = line.victim();
-            let name = (victim != 0).then(|| {
-                let store = guids.0.get(&victim).and_then(|e| stores.get(*e).ok());
-                unit_name(&script, victim, store, &names, &commands)
-            });
+            let name = (victim != 0).then(|| unit_name(victim, true));
             let line = xp_gain_line(&line, name.as_deref(), &globals(&script));
             if let Some(text) = line {
                 steps.push(Step::Route(ChatEvent::text_only(
@@ -1497,15 +1514,15 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             combat_text,
         } => {
             // `victim == 0` is the award form: no name, no rank title. A victim not in view prints
-            // nothing (`0x50b709`); its name is read in the call (`0x50b7c0`), never held.
+            // nothing (`0x50b709`); its name is read in the call, `follow` on (`0x50b7c0`), never
+            // held.
             let store = (victim != 0)
                 .then(|| guids.0.get(&victim).and_then(|e| stores.get(*e).ok()))
                 .flatten();
             if victim != 0 && store.is_none() {
                 return Built::Steps(steps);
             }
-            let name =
-                store.map(|store| unit_name(&script, victim, Some(store), &names, &commands));
+            let name = store.map(|_| unit_name(victim, true));
             // `rank < 0` takes `COMBATLOG_HONORGAIN_NO_RANK`; `rank >= 0` takes
             // `COMBATLOG_HONORGAIN` (`0x50b717`-`0x50b72f`). The title's side is the victim's
             // faction template group: Horde (`0x4`) side 0, else Alliance (`0x2`) side 1
@@ -1580,9 +1597,8 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 debug!("chat: text emote {text_id} from {performer:#x} has no sentence source");
                 return Built::Steps(steps);
             };
-            // Our unit's name for the "at you" test (`0x503753`), never waited on.
-            let store = guids.0.get(&me).and_then(|e| stores.get(*e).ok());
-            let your_name = unit_name(&script, me, store, &names, &commands);
+            // Our unit's name for the "at you" test, `follow` on (`0x503753`), never waited on.
+            let your_name = unit_name(me, true);
             let event = text_emote_event(
                 &cat.0,
                 text_id,
@@ -1636,7 +1652,8 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 };
                 line.fills.named = name;
             }
-            // The unit names are read in the call (`0x50be09`, `0x50bce3`, `0x50de48`), never held;
+            // The unit names are read in the call by guid (`0x50be09`, `0x50bce3`, `0x50de48` ->
+            // `0x74d750`), never held, a creature or vehicle in view walking its image aura;
             // guid 0 needs none. The feed-pet line reads its caster's name record with no callback
             // and shows nothing without one (`0x50bb80`-`0x50bb87`).
             if line.subject != 0 {
@@ -1649,13 +1666,12 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                     };
                     line.fills.subject = name.to_string();
                 } else {
-                    let store = guids.0.get(&line.subject).and_then(|e| stores.get(*e).ok());
-                    line.fills.subject = unit_name(&script, line.subject, store, &names, &commands);
+                    let follow = crate::nameplates::named_by_unit_walk(line.subject);
+                    line.fills.subject = unit_name(line.subject, follow);
                 }
             }
             if let super::combat::Named::Unit(guid) = line.named {
-                let store = guids.0.get(&guid).and_then(|e| stores.get(*e).ok());
-                line.fills.named = unit_name(&script, guid, store, &names, &commands);
+                line.fills.named = unit_name(guid, crate::nameplates::named_by_unit_walk(guid));
             }
             let composed = super::combat::compose_line(&script, line.family, line.me, &line.fills);
             if let Some(text) = composed {
