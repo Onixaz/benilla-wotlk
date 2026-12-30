@@ -418,9 +418,10 @@ fn on_aura_update(
     }
     let (me, spells, caches, book, mut tracking, mut ui) = own;
     let mine = me.is_some_and(|m| m.0 == Some(update.unit));
-    // Whether the packet adds or removes an aura, the reader's `changed` (`0x72fb6e`).
     let all_moves = own_aura_moves(auras.as_deref(), &update);
-    let changed = !all_moves.is_empty();
+    // The reader's `changed` (`0x72fb6e`): a single update's adds and removals set it (`0x72f82a`,
+    // `0x72fa29`), an `ALL` packet's none.
+    let changed = !update.all && !all_moves.is_empty();
     // A mount aura added on another unit updates the companions too (`0x7249bd` -> `0x724a6b`).
     if let (false, Some(spells), Some(ui)) = (mine, spells.as_deref(), ui.as_mut()) {
         for &(spell, removed) in &all_moves {
@@ -453,10 +454,10 @@ fn on_aura_update(
     // `0x71ea1e`, `0x72fbfb`), then its not-interruptible re-read for a watched caster
     // (`0x72fd30`), after the apply.
     let unit = update.unit;
-    // Each aura of ours that came or went: its effect's usable update, then the removal's
-    // (`0x722090`) or the add's (`0x727760`) bar update, tracking and form; an `ALL` packet runs
-    // the removal for each aura it drops and the bar update and tracking for every live one
-    // (`0x72f9a2`, `0x72f9b5`).
+    // Each aura of ours that came or went: its effect's usable update, then, for a single update
+    // only, the removal's (`0x722090`) or the add's (`0x727760`) bar update, tracking and form. An
+    // `ALL` packet runs the removal's core alone for each aura it drops (`0x72f803`), then the bar
+    // update and tracking for every live one (`0x72f9a2`, `0x72f9b5`).
     let live: Vec<u32> = if update.all && mine {
         update
             .slots
@@ -481,7 +482,7 @@ fn on_aura_update(
                 crate::ui_action::usable_cache::Pass::Full,
             ));
         }
-        if update.all && !removed {
+        if update.all {
             continue;
         }
         if let Some(ui) = ui.as_mut() {
