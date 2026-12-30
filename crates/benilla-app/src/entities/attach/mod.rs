@@ -163,6 +163,7 @@ fn arm_sequence_clock(
     anims: &ModelAnimations,
     kind: EntityKind,
     go_state_machine: bool,
+    world: bool,
 ) {
     // Every GameObject gets the loader-idle seed, which the reference arms the moment the M2 goes
     // live; a door's object-layer arm lands after it. Seeding first spares a state GO a bind-pose
@@ -197,6 +198,13 @@ fn arm_sequence_clock(
         }
         // A loader-idle GameObject needs no driver: the idle is its whole animation.
         EntityKind::GameObject => {}
+        // A model frame's copy is armed by its frame alone (`super::frame_scene::arm_frame_units`):
+        // the unit's state, which the driver reads, is the world unit's, never its copy's.
+        _ if !world => {
+            commands
+                .entity(entity)
+                .remove::<benilla_world::rig_anim::AnimParked>();
+        }
         // A corpse gets no `AnimDriver`: its pose is one settled arm (`pose_corpses`), and the
         // unit gait selector would stand it up.
         EntityKind::Corpse => {
@@ -459,7 +467,10 @@ pub(super) fn attach_entity_visuals(
                 sections: sections.as_deref(),
                 characters: characters.as_deref(),
             };
-            resolve_char_look(net, dm, entity, &stores, mirror, equipment, tables)
+            // A frame's copy reads its source unit's object, as the copy takes its look from
+            // its source at load (`0x832ea0`).
+            let object = frame.and_then(|f| f.source).unwrap_or(entity);
+            resolve_char_look(net, dm, object, &stores, mirror, equipment, tables)
         });
         // A body whose composite is still running is not built: nothing of it draws, its mount
         // included, until it can draw dressed, as the reference's render gate answers the
@@ -730,7 +741,14 @@ pub(super) fn attach_entity_visuals(
             ) {
                 let anims = dm.and_then(|d| d.animations.as_ref());
                 if let Some(anims) = anims {
-                    arm_sequence_clock(&mut commands, entity, anims, net.kind, go_state_machine);
+                    arm_sequence_clock(
+                        &mut commands,
+                        entity,
+                        anims,
+                        net.kind,
+                        go_state_machine,
+                        world,
+                    );
                 }
                 if world && anims.and_then(ModelAnimations::idle_clip).is_none() {
                     if let Some((center, radius)) = dm.and_then(|d| d.idle_seq_bounds) {
@@ -1267,6 +1285,46 @@ pub(super) mod tests {
         }
     }
 
+    /// A model frame's copy gets the world's sequence clock (its player, graph and animations) but
+    /// no unit driver: the frame arms its copy (`0x59768f`), and the world unit's state is the
+    /// world unit's alone. A world unit of the same model gets its driver.
+    #[test]
+    fn a_frames_unit_keeps_the_sequence_clock_and_takes_no_unit_driver() {
+        let anims = ModelAnimations {
+            graph: Handle::default(),
+            clips: Vec::new(),
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        };
+        let mut world = World::new();
+        for (in_world, driven) in [(true, true), (false, false)] {
+            let entity = world.spawn_empty().id();
+            let mut queue = CommandQueue::default();
+            let mut commands = Commands::new(&mut queue, &world);
+            arm_sequence_clock(
+                &mut commands,
+                entity,
+                &anims,
+                EntityKind::Player,
+                false,
+                in_world,
+            );
+            queue.apply(&mut world);
+            let e = world.entity(entity);
+            assert!(e.contains::<AnimationPlayer>() && e.contains::<ModelAnimations>());
+            assert_eq!(e.contains::<AnimDriver>(), driven, "world={in_world}");
+            assert_eq!(
+                e.contains::<AnimationTransitions>(),
+                driven,
+                "world={in_world}"
+            );
+        }
+    }
+
     /// A body with nothing to skin takes no `RigStarved` either, or `heal_rig_starved` would
     /// rebuild it for ever.
     #[test]
@@ -1502,6 +1560,7 @@ pub(super) mod tests {
                     super::super::frame_scene::FrameBody {
                         net,
                         layer: layer.clone(),
+                        source: None,
                     },
                     Transform::default(),
                     Visibility::default(),

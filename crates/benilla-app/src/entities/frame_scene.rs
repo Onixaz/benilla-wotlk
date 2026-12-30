@@ -31,6 +31,116 @@ pub(crate) struct FrameBody {
     pub(crate) net: NetEntity,
     /// The frame's layer, which every entity of the unit's model takes.
     pub(crate) layer: RenderLayers,
+    /// The world unit this one is a copy of, whose object the build reads the look from: the copy
+    /// holds its source (`[copy+0x30]`, `0x834810`) until its load takes the source's geoset
+    /// show state and texture slots (`0x832ea0`: `0x833150`, `0x8331e0`-`0x83324c`) and lets it go
+    /// (`0x8341a4`). `None` for a frame unit built from a display alone.
+    pub(crate) source: Option<Entity>,
+}
+
+/// How a frame unit's sequence runs. The round portrait is a still: its scene is made for one
+/// render, walked at zero and freed, with no clock (`0x6196bb`-`0x619d42`). A model pane's scene
+/// advances on the frame's own update, by the elapsed time in milliseconds (`0x960280`: `0x81c9c0`
+/// at `0x960313`).
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FrameClock {
+    Still,
+    // The panes' spawner, which a later part moves onto frame units, is the first to arm one.
+    #[allow(dead_code)]
+    Live,
+}
+
+/// The frame unit's own arm has run ([`arm_frame_units`]).
+#[derive(Component)]
+pub(crate) struct FrameArmed;
+
+/// Whether a frame's copy of a unit takes off what hangs at this attachment id. The copy's strip
+/// (`0x4eaf70`), run on the copy by the pane (`0x59763d`) and the portrait (`0x619810`), detaches
+/// and frees the models at ids 15, 16, 17, 18, 29, 19, 20, 38, 21, 22, 23, 24, 25, 34, 35 and 12,
+/// in that order (`0x827560` each, `0x4eaf7a`-`0x4eb005`): `0xf`–`0x19`, `0x1d`, the directed
+/// spell hand `0x26`, `0x22`, the nocked arrow `0x23` and the back `0xc`. It keeps the hands, the
+/// sheath family and the other worn points.
+pub(crate) fn stripped_from_copy(attach: u16) -> bool {
+    matches!(attach, 0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26)
+}
+
+/// Arms each built frame unit's first sequence, as the frame arms its copy: Stand on the whole
+/// model from its start, resolved through the model's own fallback. The pane arms it at rate 1
+/// with blend flag 1 (`0x832ab0(-1, 0, -1, 0, 1.0, 1, 1)` at `0x59768f`) and loops it on its
+/// clock; the portrait arms it at rate 0 with blend flag 0 (`0x832ab0(-1, 0, 0, 0, 0.0, 0, 1)` at
+/// `0x61982c`), so its still is held at the first frame, its global-sequence bones at zero too.
+/// Variation -1 and 0 both start on Stand's first variation (`0x832bc5`). A frame unit has no
+/// unit driver: nothing of the world's unit state reaches its copy.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(crate) fn arm_frame_units(
+    mut commands: Commands,
+    mut units: Query<
+        (
+            Entity,
+            &benilla_assets::ModelAnimations,
+            &mut AnimationPlayer,
+            &FrameClock,
+            Option<&mut benilla_world::rig_anim::RigPose>,
+        ),
+        (With<FrameBody>, Without<FrameArmed>),
+    >,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+) {
+    for (entity, anims, mut player, clock, pose) in &mut units {
+        let stand = anim_data.as_deref().map_or(
+            benilla_assets::ResolvedAnim {
+                id: 0,
+                dir_flags: 0,
+            },
+            |a| anims.resolve(0, &a.0),
+        );
+        if let Some(clip) = anims.find(stand.id) {
+            let active = player.play(clip.node);
+            // A Stand reached through a held fallback holds as `0x826b00` arms it.
+            if stand.dir_flags != 0 {
+                stand.apply(active, 1.0, clip.duration);
+            }
+            match clock {
+                FrameClock::Still => {
+                    active.pause();
+                }
+                FrameClock::Live => {
+                    active.repeat();
+                }
+            }
+        }
+        if *clock == FrameClock::Still {
+            commands
+                .entity(entity)
+                .remove::<benilla_world::rig_anim::GlobalSeqDrive>();
+            if let Some(mut pose) = pose {
+                freeze_global_bones(&mut pose, anims);
+            }
+        }
+        commands.entity(entity).insert(FrameArmed);
+    }
+}
+
+/// A still's global-sequence bones at t = 0, written into the bind-pose `locals`, so untouched
+/// properties keep the rest transform.
+pub(crate) fn freeze_global_bones(
+    pose: &mut benilla_world::rig_anim::RigPose,
+    anims: &benilla_assets::ModelAnimations,
+) {
+    for gb in &anims.global_bones {
+        let Some(tf) = pose.locals.get_mut(gb.bone as usize) else {
+            continue;
+        };
+        if let Some(c) = &gb.translation {
+            tf.translation = c.sample(0.0);
+        }
+        if let Some(c) = &gb.rotation {
+            tf.rotation = c.sample(0.0);
+        }
+        if let Some(c) = &gb.scale {
+            tf.scale = c.sample(0.0);
+        }
+    }
 }
 
 /// What the dressing path reads a unit's kind, display and scale from: a world unit's
@@ -91,5 +201,93 @@ impl<'a> SceneOf<'a> {
             Self::World => commands.spawn((common, world())),
             Self::Frame(l) => commands.spawn((common, l.clone(), FrameSceneMember)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_protocol::EntityKind;
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    /// A model with Stand (node 1) alone.
+    fn standing() -> benilla_assets::ModelAnimations {
+        benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node: AnimationNodeIndex::new(1),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.15,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: true,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// The frame arms its copy's first sequence, Stand from its start: a pane at rate 1 and looped
+    /// (`0x59768f`), the portrait at rate 0, held on its first frame (`0x61982c`). A world unit of
+    /// the same model is not the frame's to arm.
+    #[test]
+    fn a_frame_unit_stands_on_its_frames_arm_held_for_a_still_and_looped_for_a_pane() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_systems(Update, arm_frame_units);
+        let frame = |clock| {
+            (
+                FrameBody {
+                    net: NetEntity {
+                        kind: EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    layer: RenderLayers::layer(9),
+                    source: None,
+                },
+                clock,
+                standing(),
+                AnimationPlayer::default(),
+            )
+        };
+        let still = app.world_mut().spawn(frame(FrameClock::Still)).id();
+        let live = app.world_mut().spawn(frame(FrameClock::Live)).id();
+        let world = app
+            .world_mut()
+            .spawn((standing(), AnimationPlayer::default(), FrameClock::Live))
+            .id();
+        app.update();
+
+        let stand = AnimationNodeIndex::new(1);
+        let player = |e| app.world().get::<AnimationPlayer>(e).unwrap();
+        let held = player(still).animation(stand).expect("the still stands");
+        assert!(held.is_paused(), "a still holds its first frame");
+        let looped = player(live).animation(stand).expect("the pane stands");
+        assert!(!looped.is_paused());
+        assert_eq!(
+            looped.repeat_mode(),
+            bevy::animation::RepeatAnimation::Forever
+        );
+        assert!(app.world().entity(still).contains::<FrameArmed>());
+        assert!(
+            player(world).animation(stand).is_none(),
+            "a world unit's sequence is its driver's"
+        );
     }
 }

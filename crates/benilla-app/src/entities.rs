@@ -1151,7 +1151,8 @@ impl Plugin for EntitiesPlugin {
                 build_glue_pet,
                 // The dressing room's preview, the same assembly and latch.
                 build_dressup_preview,
-                attach_entity_visuals,
+                // A model frame's copy arms its own first sequence once its model is built.
+                (attach_entity_visuals, frame_scene::arm_frame_units).chain(),
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 (
                     resolve_wmo_gameobject_props,

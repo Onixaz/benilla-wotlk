@@ -1452,13 +1452,10 @@ impl SnapKey {
 }
 
 /// The reference's attach reset: does it detach a sub-model at this attachment id from a widget's
-/// duplicate? `0x4eaf70`, run on the copy by the pane (`0x59763d`) and the portrait bake
-/// (`0x619810`), detaches and frees the models at ids 15, 16, 17, 18, 29, 19, 20, 38, 21, 22, 23,
-/// 24, 25, 34, 35 and 12, in that order (`0x827560` each, `0x4eaf7a`-`0x4eb005`): `0xf`–`0x19`,
-/// `0x1d`, the directed spell hand `0x26`, `0x22`, the nocked arrow `0x23` and the back `0xc`. It
-/// keeps the hands, the sheath family and the other worn slots.
+/// duplicate? The copy's strip ([`crate::entities::frame_scene::stripped_from_copy`]); the host
+/// model's own batches hang at no attachment and stay.
 fn attach_reset(attach: Option<u16>) -> bool {
-    matches!(attach, Some(0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26))
+    attach.is_some_and(crate::entities::frame_scene::stripped_from_copy)
 }
 
 /// The reference's hand grip for a widget's duplicate, `[right, left]`, from attachment occupancy
