@@ -21,7 +21,8 @@ use mlua::{Lua, Value};
 ///
 /// - [`IntCast::Ftol`]: a call to `_ftol2` (`0x88b9c0`). The CRT's SSE2 probe (`0x414e28`) sets
 ///   `[0xdd0344]` on every machine that runs the client, so it is `cvttsd2si`: truncation to an
-///   i32, and `0x8000_0000` for NaN, an infinity and anything outside the i32 range.
+///   i32, and `0x8000_0000` for NaN, an infinity and anything outside the i32 range. An inline
+///   chop stored to a dword (`fistp dword`, `0x5a6038`) answers the same and is this one too.
 /// - [`IntCast::Chop`]: the inline form, the x87 control word set to chop, a `fistp` to a qword
 ///   and its low dword: truncation wrapping mod 2^32, and 0 (the low dword of the integer
 ///   indefinite) for NaN, an infinity and anything outside ±2^63.
