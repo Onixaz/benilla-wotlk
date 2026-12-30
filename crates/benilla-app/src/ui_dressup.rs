@@ -117,8 +117,9 @@ pub(crate) struct DressUpRoom {
     /// The model now: [`Self::own`] with the edits since written in, made at each edit's call.
     look: Option<FrameLook>,
     /// The tabard's crest, read off the unit's guild each time the try-on worker dresses a tabard
-    /// (`0x598402`-`0x5984c9`): at the rebuild, at a `TryOn` and at a landing alike. A rebuild's
-    /// fresh model has none until its tabard is dressed.
+    /// (`0x598402`-`0x5984c9`): at the rebuild, at a `TryOn` and at a landing alike. A read that
+    /// fails keeps the crest there was (`0x5984ad`). A rebuild's fresh model has none until its
+    /// tabard is dressed.
     crest: Option<benilla_formats::GuildEmblem>,
 }
 
@@ -289,17 +290,21 @@ impl DressUpLive<'_, '_> {
         };
         let room = rooms.0.entry(pane).or_default();
         let store = self.self_q.single().ok();
-        // The crest as the unit's guild has it now, read with no ask (`0x59846b`, `0x7eada0`).
+        // The crest as the unit's guild has it now, read with no ask (`0x59846b`, `0x7eada0`):
+        // `None` when the read fails (guild 0 or no record, `0x67d938`, `0x67d95d`), which leaves
+        // the crest the model has (`0x5984ad`); else the record's crest, `None` when undesigned.
         let crest = || {
-            let store = store?;
-            self.guilds
-                .as_deref()?
-                .cached_emblem(store.0.player_guild_id())
+            let id = store?.0.player_guild_id();
+            let guilds = self.guilds.as_deref()?;
+            guilds.emblem_record(id)?;
+            Some(guilds.cached_emblem(id))
         };
         if intent != DressUpIntent::Dress {
             // A tabard dressed now reads the crest now (`0x598402`), whatever the rebuild read.
             if room.apply(pane, intent, &cat, waits) == Some(TABARD) {
-                room.crest = crest();
+                if let Some(read) = crest() {
+                    room.crest = read;
+                }
             }
             room.look = room.own.as_ref().map(|own| room_look(own, room));
             return;
@@ -320,12 +325,13 @@ impl DressUpLive<'_, '_> {
             displays: cat.icons,
         };
         room.own = own_look(store, items, &glow);
-        // The fresh model's crest: read only if the rebuild dressed a tabard.
+        // The fresh model has no crest (`0x4f24d0` clears it); its tabard, if dressed, reads one.
         room.crest = room
             .own
             .as_ref()
             .filter(|own| own.equipment[TABARD].display_id != 0)
-            .and_then(|_| crest());
+            .and_then(|_| crest())
+            .flatten();
         room.look = room.own.as_ref().map(|own| room_look(own, room));
         let mut waits = waits;
         for entry in own_entries(store) {

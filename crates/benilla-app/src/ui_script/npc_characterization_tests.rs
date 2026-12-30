@@ -2703,6 +2703,91 @@ fn a_tabard_tried_on_reads_the_crest_at_its_call() {
     );
 }
 
+/// A player in guild 7 whose record has landed, wearing `tabard` (0 for none), with the guild
+/// tabard 2500's record cached, the dressing room open on them.
+fn guild_room(tabard: u32) -> Option<Rig> {
+    use benilla_protocol::field::{
+        player_visible_item_entry_field as slot_field, FIELD_PLAYER_GUILDID, FIELD_UNIT_BYTES_0,
+        FIELD_UNIT_DISPLAYID, FIELD_UNIT_NATIVEDISPLAYID,
+    };
+    let body = [
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8),
+        (FIELD_UNIT_DISPLAYID, 49),
+        (FIELD_UNIT_NATIVEDISPLAYID, 49),
+        (FIELD_PLAYER_GUILDID, 7),
+        (slot_field(18), tabard),
+    ];
+    let mut rig = Rig::login(&body)?;
+    give_self_a_world_model(&mut rig, 49);
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: 2500,
+                info: Some(Box::new(benilla_protocol::ItemInfo {
+                    display_info_id: 7500,
+                    inventory_type: 19,
+                    ..crate::items::test_template("Guild Tabard")
+                })),
+            },
+            guild_record(7, "Probe Guild"),
+        ],
+        2,
+    );
+    call(
+        &mut rig,
+        "ShowUIPanel(DressUpFrame) DressUpModel:SetUnit('player')",
+    );
+    rig.run(1);
+    Some(rig)
+}
+
+/// A crest read that fails (guild 0, `0x67d938`) skips the crest write (`0x5984ad`): the tabard
+/// tried on keeps the crest the model had.
+#[test]
+fn a_failed_crest_read_keeps_the_crest_the_room_had() {
+    let Some(mut rig) = guild_room(2500) else {
+        return;
+    };
+    let crest = room_look(&rig).expect("the room's look").emblem;
+    assert!(crest.is_some(), "the worn guild tabard read its crest");
+    rig.packets(
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_PLAYER_GUILDID,
+            0,
+        )])],
+        2,
+    );
+    call(&mut rig, "DressUpModel:TryOn(2500)");
+    rig.run(1);
+    assert_eq!(
+        room_look(&rig).expect("the room's look").emblem,
+        crest,
+        "the tabard tried on with no guild keeps the crest"
+    );
+}
+
+/// A rebuild makes a fresh model with no crest (`0x4f24d0`), and only a tabard dressed reads one:
+/// a room rebuilt with no tabard has none to keep when a later read fails.
+#[test]
+fn a_rebuild_without_a_tabard_reads_no_crest() {
+    let Some(mut rig) = guild_room(0) else {
+        return;
+    };
+    rig.packets(
+        vec![self_values(&[(
+            benilla_protocol::field::FIELD_PLAYER_GUILDID,
+            0,
+        )])],
+        2,
+    );
+    call(&mut rig, "DressUpModel:TryOn(2500)");
+    rig.run(1);
+    let look = room_look(&rig).expect("the room's look");
+    assert_eq!(look.equipment[18].display_id, 7500, "the tabard is on");
+    assert_eq!(look.emblem, None, "with no crest from the rebuild");
+}
+
 /// The stock popup showing `which`, `nil` with none (`StaticPopup.lua`'s own lookup).
 fn popup(rig: &mut Rig, which: &str) -> String {
     eval(rig, &format!("StaticPopup_Visible(\"{which}\")"))
