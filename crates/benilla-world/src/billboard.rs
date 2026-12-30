@@ -252,6 +252,7 @@ pub struct BillboardPlace;
 /// following card from its owner, or despawning it with the owner. Cards are world roots, so the
 /// direct `GlobalTransform` write is exact. A `Visibility` write here would be lost: this set is
 /// not ordered before visibility propagation, and [`crate::model_render::visibility`] owns it.
+/// Then each model frame's cards, to that frame's camera ([`face_frame_cards`]).
 #[allow(clippy::type_complexity)] // the card tuple, commented inline
 pub(crate) fn face_billboards(
     commands: ParallelCommands,
@@ -279,12 +280,51 @@ pub(crate) fn face_billboards(
             Without<crate::scene_list::FrameSceneMember>,
         ),
     >,
+    mut frames: FrameCards,
 ) {
-    let Ok(cam_tf) = cam.single() else {
-        return;
-    };
-    let (fwd, right, up) = (*cam_tf.forward(), *cam_tf.right(), *cam_tf.up());
     let elapsed_ms = time.elapsed().as_millis() as u32;
+    if let Ok(cam_tf) = cam.single() {
+        face_world_cards(
+            &commands,
+            &owners,
+            (&scene, &mut bodies),
+            &mut cards,
+            cam_tf,
+            elapsed_ms,
+        );
+    }
+    // After the world's, as the frame's own walk follows the world's: its despawns land after
+    // the world's at the same sync point (`frames.commands` is applied after `commands`).
+    face_frame_cards(&mut frames, elapsed_ms);
+}
+
+/// The world's cards (see [`face_billboards`]), faced to the world camera on the compute pool.
+#[allow(clippy::type_complexity)] // face_billboards' own params
+fn face_world_cards(
+    commands: &ParallelCommands,
+    owners: &Query<&GlobalTransform, (Without<WorldCamera>, Without<BillboardCard>)>,
+    (scene, bodies): (
+        &crate::scene_draw::SceneShown,
+        &mut Local<crate::scene_draw::BodyVerdicts>,
+    ),
+    cards: &mut Query<
+        (
+            Entity,
+            &mut BillboardCard,
+            &mut Transform,
+            &mut GlobalTransform,
+            Option<&bevy::mesh::MeshTag>,
+            Ref<Visibility>,
+        ),
+        (
+            crate::view::SceneObject,
+            Without<crate::scene_list::FrameSceneMember>,
+        ),
+    >,
+    cam_tf: &GlobalTransform,
+    elapsed_ms: u32,
+) {
+    let (fwd, right, up) = (*cam_tf.forward(), *cam_tf.right(), *cam_tf.up());
     bodies.begin();
     let bodies = &*bodies;
     // Each card writes only itself and reads its owner's frame, so the ~7,700 of a city run on the
@@ -401,39 +441,54 @@ fn place_card(
     }
 }
 
-/// Faces a model frame's cards to that frame's camera, the camera drawing their layer: a frame
-/// draws its own scene with its own camera (`0x960280` → `0x95ff39`), and the frame's cards are
-/// placed against it with the world's placement. The frame draws every model in its scene, so
-/// no world cull holds a card back; an owner gone takes its card with it.
-#[allow(clippy::type_complexity)] // the card tuple, as the world's
-pub(crate) fn face_frame_billboards(
-    mut commands: Commands,
-    time: Res<Time>,
+/// A model frame's cards and what places them: the cameras drawing their layers and their owners.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct FrameCards<'w, 's> {
+    commands: Commands<'w, 's>,
+    #[allow(clippy::type_complexity)]
     cams: Query<
+        'w,
+        's,
         (
-            &GlobalTransform,
-            &bevy::camera::visibility::RenderLayers,
-            &Camera,
+            &'static GlobalTransform,
+            &'static bevy::camera::visibility::RenderLayers,
+            &'static Camera,
         ),
-        Without<WorldCamera>,
+        (Without<WorldCamera>, Without<BillboardCard>),
     >,
-    owners: Query<&GlobalTransform, (Without<Camera>, Without<BillboardCard>)>,
-    mut cards: Query<
+    owners: Query<'w, 's, &'static GlobalTransform, (Without<Camera>, Without<BillboardCard>)>,
+    #[allow(clippy::type_complexity)]
+    cards: Query<
+        'w,
+        's,
         (
             Entity,
-            &mut BillboardCard,
-            &mut Transform,
-            &mut GlobalTransform,
-            &bevy::camera::visibility::RenderLayers,
+            &'static mut BillboardCard,
+            &'static mut Transform,
+            &'static mut GlobalTransform,
+            &'static bevy::camera::visibility::RenderLayers,
         ),
         (
             crate::view::SceneObject,
             With<crate::scene_list::FrameSceneMember>,
         ),
     >,
-) {
-    let elapsed_ms = time.elapsed().as_millis() as u32;
-    for (entity, mut card, mut tf, mut global, layers) in &mut cards {
+}
+
+/// Faces a model frame's cards to that frame's camera, the camera drawing their layer: a frame
+/// draws its own scene with its own camera (`0x960280` → `0x95ff39`), and the frame's cards are
+/// placed against it with the world's placement. The frame draws every model in its scene, so
+/// no world cull holds a card back; an owner gone takes its card with it. A step of
+/// [`face_billboards`], not a system of its own: with no frame open it costs an empty query, not
+/// a dispatch and a sync point a frame.
+fn face_frame_cards(frames: &mut FrameCards, elapsed_ms: u32) {
+    let FrameCards {
+        commands,
+        cams,
+        owners,
+        cards,
+    } = frames;
+    for (entity, mut card, mut tf, mut global, layers) in cards {
         let Some((cam, _, _)) = cams
             .iter()
             .find(|(_, l, c)| c.is_active && l.intersects(layers))
@@ -493,12 +548,7 @@ impl Plugin for BillboardPlugin {
             ),
         )
         // The cards on a bone's anchor read the frame the animate left there.
-        .add_systems(
-            PostUpdate,
-            (face_billboards, face_frame_billboards)
-                .chain()
-                .in_set(SceneStep::Pose),
-        );
+        .add_systems(PostUpdate, face_billboards.in_set(SceneStep::Pose));
     }
 }
 
@@ -829,7 +879,7 @@ mod tests {
         use bevy::camera::visibility::RenderLayers;
         let mut app = App::new();
         app.init_resource::<Time>();
-        app.add_systems(Update, (face_billboards, face_frame_billboards));
+        app.add_systems(Update, face_billboards);
         app.world_mut()
             .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
         let turned = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
