@@ -57,6 +57,7 @@ pub(super) fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
             texture: None,
             blend: ParticleBlend::Add,
             blend_mode: None,
+            fogged: true,
             color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
             alpha: track(1.0),
             height_above: track(1.0),
@@ -210,6 +211,28 @@ fn a_linked_trail_outside_the_draw_set_commits_edges_but_draws_no_strip() {
         1,
         "only the trail in the draw set writes its strip"
     );
+}
+
+/// A trail fogs by its material: off under render flag 0x2 (`0x81fb61`, `0x980d11`), else toward
+/// its blend's colour (`0x81fb7b`).
+#[test]
+fn a_trails_material_flag_turns_its_fog_off() {
+    use crate::particles::buffer::EffectFog;
+    let mut app = sim_app();
+    let (_, _, trail) = spawn_placed_trail(&mut app, [10.0, 0.0, 0.0]);
+    for (fogged, want) in [(true, EffectFog::Black), (false, EffectFog::Off)] {
+        app.world_mut()
+            .get_mut::<RibbonTrail>(trail)
+            .unwrap()
+            .def
+            .fogged = fogged;
+        app.world_mut().resource_mut::<EffectQuads>().draws.clear();
+        for _ in 0..3 {
+            app.update();
+        }
+        let quads = app.world().resource::<EffectQuads>();
+        assert_eq!(quads.draws.last().expect("the trail draws").fog, want);
+    }
 }
 
 /// A hidden attached child model is not walked (`0x828f50`/`0x828f57`): its trail freezes while

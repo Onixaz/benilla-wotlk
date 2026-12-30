@@ -179,6 +179,8 @@ pub struct RibbonEmitterDef {
     pub blend: ParticleBlend,
     /// The raw blend behind the lossy [`Self::blend`] fold, when the material resolves.
     pub blend_mode: Option<u16>,
+    /// Whether the scene fogs it: its material's render flag 0x2 is clear (`0x833955`, `0x81fb61`).
+    pub fogged: bool,
     /// Trail tint (colorTrack, RGB 0..1, per sequence slot; constant white when unkeyed).
     pub color: RibbonTrack<[f32; 3]>,
     /// Trail opacity (alphaTrack, int16 / 32767; constant 1.0 when unkeyed).
@@ -374,15 +376,17 @@ pub fn parse_m2_ribbon_emitters(model: &M2Model) -> Result<Vec<RibbonEmitterDef>
                 .then(|| le_u16(bytes, ofs) as usize)
                 .and_then(|ti| textures.get(ti).cloned().flatten())
         };
-        // materialIndices[0] → render-flags entry → blend u16.
-        let blend_mode = {
+        // materialIndices[0] → render-flags entry → flags and blend u16s.
+        let material = {
             let n = le_u32(bytes, e + 0x1c);
             let ofs = le_u32(bytes, e + 0x20) as usize;
             (n > 0 && ofs + 2 <= bytes.len())
                 .then(|| le_u16(bytes, ofs) as usize)
                 .filter(|&m| m < rf_count && rf_base + m * 4 + 4 <= bytes.len())
-                .map(|m| le_u16(bytes, rf_base + m * 4 + 2))
+                .map(|m| rf_base + m * 4)
         };
+        let blend_mode = material.map(|m| le_u16(bytes, m + 2));
+        let fogged = material.is_none_or(|m| le_u16(bytes, m) & 0x2 == 0);
         let blend = ribbon_blend(blend_mode);
         let color = tracks.vec3(e + 0x24, [1.0; 3]).unwrap_or_default();
         // fix16 keys are signed; the draw clamps a negative to 0.
@@ -402,6 +406,7 @@ pub fn parse_m2_ribbon_emitters(model: &M2Model) -> Result<Vec<RibbonEmitterDef>
             texture,
             blend,
             blend_mode,
+            fogged,
             color: RibbonTrack::bake(&color, [1.0; 3], &slots, &gseq, false),
             alpha: RibbonTrack::bake(&alpha, 1.0, &slots, &gseq, false),
             height_above: RibbonTrack::bake(&above, 0.0, &slots, &gseq, false),
@@ -762,6 +767,7 @@ mod tests {
             for r in &defs {
                 assert_eq!(r.blend_mode, Some(6), "{path}");
                 assert_eq!(r.blend, ParticleBlend::Mod2x, "{path}");
+                assert!(!r.fogged, "{path}: render flag 0x2");
             }
         }
     }

@@ -227,9 +227,10 @@ pub enum EffectFog {
     Scene,
     /// Toward black (params.x = 2), for Add blends, from M2's per-blend fog table.
     Black,
-    /// Toward white (params.x = 3), the table's Mod policy: ground-fx `ModelBlend::Mod` decals.
+    /// Toward white (params.x = 3), the table's Mod policy: Mod particles, trails and ground decals.
     White,
-    /// Toward grey 0.5 (params.x = 4), the table's Mod2x policy: ground-fx Mod2x decals.
+    /// Toward grey 0.5 (params.x = 4), the table's Mod2x policy: Mod2x particles, trails and ground
+    /// decals.
     Grey,
     /// Rain's forced grey fog (params.y = 1, zw 70..75), its Mod2x distance fade.
     Rain,
@@ -240,12 +241,16 @@ impl EffectFog {
     pub fn for_blend(flags: u32, blend: ParticleBlend) -> Self {
         if flags & 0x8 != 0 {
             EffectFog::Off
-        } else if matches!(blend, ParticleBlend::Add) {
-            EffectFog::Black
         } else {
-            // Deviation: Mod and Mod2x fog toward the scene colour too, where the batch state's
-            // per-blend table gives them white and grey (`0xa45390`).
-            EffectFog::Scene
+            // The batch state's per-blend table (`0xa45390`, read at `0x81fb7b`).
+            match blend {
+                ParticleBlend::Opaque | ParticleBlend::AlphaKey | ParticleBlend::Alpha => {
+                    EffectFog::Scene
+                }
+                ParticleBlend::Add => EffectFog::Black,
+                ParticleBlend::Mod => EffectFog::White,
+                ParticleBlend::Mod2x => EffectFog::Grey,
+            }
         }
     }
 
@@ -598,6 +603,26 @@ mod tests {
         assert_eq!(EffectBlend::from_gx(4), EffectBlend::Multiply);
         assert_eq!(EffectBlend::from_gx(5), EffectBlend::Mod2x);
         assert_eq!(EffectBlend::from_gx(6), EffectBlend::ModAdd);
+    }
+
+    /// The per-blend fog table (`0xa45390`), off under the file's flag 0x8 (`0x833e80`).
+    #[test]
+    fn each_m2_blend_fogs_toward_its_own_colour() {
+        for (blend, want) in [
+            (ParticleBlend::Opaque, EffectFog::Scene),
+            (ParticleBlend::AlphaKey, EffectFog::Scene),
+            (ParticleBlend::Alpha, EffectFog::Scene),
+            (ParticleBlend::Add, EffectFog::Black),
+            (ParticleBlend::Mod, EffectFog::White),
+            (ParticleBlend::Mod2x, EffectFog::Grey),
+        ] {
+            assert_eq!(EffectFog::for_blend(0, blend), want, "{blend:?}");
+            assert_eq!(
+                EffectFog::for_blend(0x8, blend),
+                EffectFog::Off,
+                "{blend:?}"
+            );
+        }
     }
 
     /// Instanced GPU particle draws invoke only the active head/tail vertex span per particle.

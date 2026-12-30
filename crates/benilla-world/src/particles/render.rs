@@ -1271,7 +1271,7 @@ mod tests {
     /// (`0x81ff88`, `0x873ee0`), `GL_GEQUAL` (`0x69cfa4`): the colour goes out whole, `(rgb, 1)`.
     #[test]
     fn a_mod_particle_reads_alpha_only_in_its_test() {
-        let shader = include_str!("../shaders/wow_effect.wgsl");
+        let shader = include_str!("../shaders/wow_effect.wgsl").replace('\r', "");
         let at = shader.find("#ifdef EFFECT_MOD_KEY\n").expect("the key");
         let key = &shader[at..at + shader[at..].find("#endif").expect("closed")];
         assert!(
