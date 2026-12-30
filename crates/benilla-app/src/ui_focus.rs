@@ -159,6 +159,7 @@ fn cancel_auto_repeat(world: &mut World) {
         })
         .unwrap_or_default();
     fire_signals(world, fired);
+    crate::spell::auto_repeat_melee_leave(world);
 }
 
 /// The cancel's and the stop's signals, fired with the `World` lent.
@@ -227,6 +228,7 @@ fn death_target(world: &mut World, guid: u64) {
         )
         .unwrap_or_default();
     fire_signals(world, fired);
+    crate::spell::auto_repeat_melee_leave(world);
     if death_spares(world, guid) {
         return;
     }

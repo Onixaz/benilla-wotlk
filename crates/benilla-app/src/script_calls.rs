@@ -6335,6 +6335,96 @@ mod tests {
         )
     }
 
+    /// Starting the melee attack over a running Auto Shot cancels the repeat with its pending cast
+    /// (`0x8075e2` -> `0x806440`), whose quiet end comes ahead of the stop event (`0x807609`).
+    #[test]
+    fn an_attack_over_auto_shot_ends_its_pending_cast_before_the_stop() {
+        let mut f = auto_shot_repeating();
+        run(&mut f, "AttackTarget()");
+        assert_eq!(repeat_state(&f), (None, 0));
+        let seen = chain_events(&mut f);
+        let events: Vec<&str> = seen
+            .split(',')
+            .filter_map(|e| e.split(' ').next())
+            .collect();
+        assert_eq!(
+            events,
+            ["UNIT_SPELLCAST_FAILED_QUIET", "STOP_AUTOREPEAT_SPELL"]
+        );
+        let (_, rest): (Vec<_>, Vec<_>) = cast_packets(&f)
+            .into_iter()
+            .partition(|c| matches!(c, ClientCommand::CancelAutoRepeat));
+        assert!(
+            !rest
+                .iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "{rest:?}"
+        );
+    }
+
+    /// The repeat is cleared after its records end (`0x8075e2`, then `0x8075fb`): the pending cast's
+    /// quiet end still reads Auto Shot repeating, the stop event reads it over.
+    #[test]
+    fn the_pending_shots_end_still_reads_the_repeat_running() {
+        let mut f = auto_shot_repeating();
+        run(&mut f, "UseAction(1)");
+        assert_eq!(
+            chain_events(&mut f),
+            "UNIT_SPELLCAST_FAILED_QUIET on,STOP_AUTOREPEAT_SPELL off"
+        );
+    }
+
+    /// A quiet end that cancels the repeat itself clears the cell before the outer cancel reads it:
+    /// the outer cancel returns at `0x8075ea` and fires no second stop.
+    #[test]
+    fn a_quiet_end_handler_cancelling_the_repeat_skips_the_outer_stop() {
+        let mut f = auto_shot_repeating();
+        run(
+            &mut f,
+            r#"local l = CreateFrame("Frame")
+            l:RegisterEvent("UNIT_SPELLCAST_FAILED_QUIET")
+            l:SetScript("OnEvent", function()
+                if not RePressed then RePressed = true; UseAction(1) end
+            end)"#,
+        );
+        run(&mut f, "UseAction(1)");
+        assert_eq!(repeat_state(&f), (None, 0));
+        let seen = chain_events(&mut f);
+        assert_eq!(seen.matches("STOP_AUTOREPEAT_SPELL").count(), 1, "{seen}");
+    }
+
+    /// A stop handler that restarts the repeat runs the melee leave (`0x807616` -> `0x6d5f70`) once
+    /// its listeners return.
+    #[test]
+    fn a_stop_handler_restarting_the_repeat_gets_the_melee_leave() {
+        let mut f = auto_shot_repeating();
+        let me = f.app.world().resource::<GuidIndex>().0[&ME];
+        f.app
+            .world_mut()
+            .entity_mut(me)
+            .insert(crate::creature_anim::Engaged(OLD));
+        f.rx.try_iter().count();
+        run(
+            &mut f,
+            r#"local l = CreateFrame("Frame")
+            l:RegisterEvent("STOP_AUTOREPEAT_SPELL")
+            l:SetScript("OnEvent", function()
+                if not Restarted then Restarted = true; UseAction(1) end
+            end)"#,
+        );
+        run(&mut f, "UseAction(1)");
+        assert_eq!(
+            repeat_state(&f).0,
+            Some(75),
+            "the handler restarted Auto Shot"
+        );
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(c, ClientCommand::AttackStop)),
+            "{sent:?}"
+        );
+    }
+
     /// The server's cancel runs the same body without the send (`0x807573`-`0x807577`): the pending
     /// cast ends and no `CMSG_CANCEL_AUTO_REPEAT_SPELL` answers; with an auto-ranged spell set the
     /// stop event is skipped (`0x8075f4`, `0x807605`).
@@ -6555,8 +6645,8 @@ mod tests {
             l:RegisterEvent('ACTIONBAR_UPDATE_USABLE')
             l:SetScript("OnEvent", function() table.insert(Seen, IsUsableAction(1) and 'lit' or 'grey') end)"#,
         );
-        let mut packet = |guid: u64, fields: &[(u16, u32)]| {
-            run(&mut f, "Seen = {}");
+        let packet = |f: &mut Frame, guid: u64, fields: &[(u16, u32)]| {
+            run(f, "Seen = {}");
             crate::net::handlers::dispatch(
                 f.app.world_mut(),
                 vec![SessionEvent::ObjectValues {
@@ -6564,25 +6654,73 @@ mod tests {
                     fields: benilla_protocol::ObjectFields::from_pairs(fields),
                 }],
             );
-            chain_events(&mut f)
+            chain_events(f)
                 .rsplit(',')
                 .next()
                 .unwrap_or_default()
                 .to_string()
         };
         let ammo = p::FIELD_PLAYER_AMMO_ID;
-        assert_eq!(packet(ME, &[(ammo, ARROW_ENTRY)]), "lit", "selected");
-        assert_eq!(packet(ME, &[(ammo, 0)]), "grey", "deselected");
-        assert_eq!(packet(ME, &[(ammo, ARROW_ENTRY)]), "lit", "selected again");
         assert_eq!(
-            packet(ME, &pair(p::FIELD_PLAYER_PACK_SLOT_1, 0)),
+            packet(&mut f, ME, &[(ammo, ARROW_ENTRY)]),
+            "lit",
+            "selected"
+        );
+        assert_eq!(packet(&mut f, ME, &[(ammo, 0)]), "grey", "deselected");
+        assert_eq!(
+            packet(&mut f, ME, &[(ammo, ARROW_ENTRY)]),
+            "lit",
+            "selected again"
+        );
+        assert_eq!(
+            packet(&mut f, ME, &pair(p::FIELD_PLAYER_PACK_SLOT_1, 0)),
             "grey",
             "the last arrows spent"
         );
         assert_eq!(
-            packet(ME, &pair(p::FIELD_PLAYER_PACK_SLOT_1, ARROWS)),
+            packet(&mut f, ME, &pair(p::FIELD_PLAYER_PACK_SLOT_1, ARROWS)),
             "lit",
             "arrows again"
         );
+        // No ranged item: the slot 17 watch (`0x6dee39` -> `0x51379b`) repaints it grey, and its
+        // return. A broken bow's durability watch only refreshes alerts (`0x707c08`): the next ammo
+        // packet's repaint reads it grey until a repaired bow is read again.
+        let slot17 = p::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        assert_eq!(
+            packet(&mut f, ME, &pair(slot17, 0)),
+            "grey",
+            "no ranged item"
+        );
+        assert_eq!(
+            packet(&mut f, ME, &pair(slot17, BOW)),
+            "lit",
+            "the bow back"
+        );
+        packet(&mut f, BOW, &[(p::FIELD_ITEM_DURABILITY, 0)]);
+        assert_eq!(packet(&mut f, ME, &[(ammo, 0)]), "grey", "deselected");
+        assert_eq!(shot_button_state(&mut f), "grey", "a broken bow");
+        packet(&mut f, ME, &[(ammo, ARROW_ENTRY)]);
+        assert_eq!(
+            shot_button_state(&mut f),
+            "grey",
+            "a broken bow, ammo selected"
+        );
+        packet(&mut f, BOW, &[(p::FIELD_ITEM_DURABILITY, 45)]);
+        packet(&mut f, ME, &[(ammo, 0)]);
+        assert_eq!(shot_button_state(&mut f), "grey", "deselected");
+        assert_eq!(
+            packet(&mut f, ME, &[(ammo, ARROW_ENTRY)]),
+            "lit",
+            "the repaired bow"
+        );
+    }
+
+    /// The shot slot's cached usable state from the VM (`IsUsableAction(1)`).
+    fn shot_button_state(f: &mut Frame) -> String {
+        f.app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .eval("return IsUsableAction(1) and 'lit' or 'grey'")
+            .unwrap()
     }
 }

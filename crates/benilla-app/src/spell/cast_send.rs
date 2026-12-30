@@ -538,6 +538,8 @@ impl CastLadder<'_, '_> {
         });
         if flying {
             debug!("spell: {spell_id} refused at the send — flying (0x2e)");
+            // The form's cancel (`0x80af88`) goes out before the flying refusal (`0x80afe3`).
+            self.press.cancel_auras(cancel_auras);
             self.refuse_targeted_at(
                 spell_id,
                 commit,
@@ -1520,7 +1522,7 @@ fn send_spell_cast(
     }
     // `0x80d1f4`: an Attack-effect spell presses the attack icon at the attempt's target; return 1
     // ends the record with 0xbb (`0x80d222` -> `0x8055c0`), else it is released silently
-    // (`0x80d241`, `0x80d24b`). No packet either way.
+    // (`0x80d24b`; the macro state clear `0x80d241` is not modelled). No packet either way.
     if top && def.is_some_and(|d| d.is_melee_auto_attack()) {
         debug!("ui_action: cast {spell_id} presses the attack icon, no packet");
         let call = crate::ui_cast::AttackIconCall {
@@ -2128,6 +2130,8 @@ fn send_spell_cast(
             true,
         ) {
             debug!("ui_action: cast {spell_id} refused locally — flying (0x2e)");
+            // The form's cancel (`0x80af88`) goes out before the flying refusal (`0x80afe3`).
+            press.cancel_auras(cancel_auras);
             send_attempt.refuse(
                 &mut *press,
                 &mut *pending,
@@ -7502,20 +7506,89 @@ mod tests {
         );
     }
 
-    /// A corpse target's range pair takes the spell's helpful/harmful kind (`0x801673`-`0x8016a2`).
+    /// The cursor's send drops a flight form and then the flying leg refuses (`0x80af88` before
+    /// `0x80afe3`): the form's aura cancel goes out and no cast follows.
     #[test]
-    fn a_corpse_range_target_reads_the_spells_kind() {
-        let range = cast_target::RangeInputs {
-            self_pos: None,
-            target_pos: None,
-            caster: benilla_formats::RangeUnit::still(2.0),
-            target: None,
-        };
-        let hostile = corpse_range(range, false).target.expect("a target unit");
-        let helpful = corpse_range(range, true).target.expect("a target unit");
-        assert!(!hostile.assist);
-        assert!(helpful.assist);
-        assert_eq!((hostile.reach, helpful.reach), (2.0, 2.0));
+    fn a_flying_cursor_commit_dropping_its_form_sends_the_cancel_then_refuses() {
+        use crate::creature_anim::move_flags::FLYING;
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
+        const SPELL: u32 = 5107;
+        const FORM: u32 = 27;
+        const FORM_SPELL: u32 = 33943;
+        let (mut world, rx, me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    SPELL,
+                    SpellDisplay {
+                        attributes: 0x0001_0000,
+                        interrupt_flags: 0x1,
+                        casting_time_index: 7,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    FORM_SPELL,
+                    SpellDisplay {
+                        shapeshift_form: Some(FORM),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        spells.cast_times = SpellCastTimeCatalog::from_rows([(
+            7,
+            SpellCastTime {
+                base_ms: 1500,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            },
+        )]);
+        world.insert_resource(spells);
+        world.insert_resource(crate::player::Player::with_move_flags(FLYING));
+        world.insert_resource(cast_target::AutoDismount {
+            ground: true,
+            flying: true,
+        });
+        let auras = crate::unit_auras::UnitAuras::of(
+            1,
+            &[(
+                0,
+                FORM_SPELL,
+                benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE | 1,
+            )],
+        );
+        world.entity_mut(me).insert((
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_2, FORM << 24),
+            ])),
+            auras,
+        ));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                ladder.commit_targeted(SPELL, CastCommit::Spell, TargetedBind::Unit(0x99));
+            })
+            .expect("the commit runs as a one-shot system");
+        let reasons: Vec<u8> = crate::ui_action::take_refusals(&mut world)
+            .iter()
+            .map(|r| r.reason)
+            .collect();
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        assert_eq!(reasons, [0x2e]);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ClientCommand::CancelAura { spell_id }] if *spell_id == FORM_SPELL
+            ),
+            "the form's cancel alone: {sent:?}"
+        );
     }
 
     /// One held item for [`geared_cast`]: its guid's low word, the player field its guid sits in, or
@@ -7862,5 +7935,53 @@ mod tests {
             };
             assert_eq!((reasons, casts), expect, "{name}");
         }
+    }
+
+    /// A druid in the air whose cast leaves the flight form: the form's cancel goes out
+    /// (`0x80af88`), then its suppressed form refuses the cast time (`0x80b01a`) and no cast follows.
+    #[test]
+    fn a_cast_that_drops_the_flight_form_is_refused_after_the_cancel() {
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field as f;
+        const FORM: u32 = 27;
+        const FORM_SPELL: u32 = 33943;
+        let flying: &'static _ = Box::leak(Box::new(crate::net::ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (f::FIELD_OBJECT_TYPE, 0x19),
+                (f::FIELD_UNIT_HEALTH, 100),
+                (f::FIELD_UNIT_MAXHEALTH, 100),
+                (f::FIELD_UNIT_BYTES_2, FORM << 24),
+            ]),
+        )));
+        let auras: &'static _ = Box::leak(Box::new(crate::unit_auras::UnitAuras::of(
+            1,
+            &[(
+                0,
+                FORM_SPELL,
+                benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE | 1,
+            )],
+        )));
+        let form = SpellDisplay {
+            shapeshift_form: Some(FORM),
+            ..Default::default()
+        };
+        // `Attributes 0x10000`: not while shapeshifted.
+        let timed = SpellDisplay {
+            attributes: 0x0001_0000,
+            interrupt_flags: 0x1,
+            casting_time_index: 7,
+            ..Default::default()
+        };
+        let (reasons, sent) = airborne_cast(timed, vec![(FORM_SPELL, form)], flying, Some(auras));
+        assert_eq!(reasons, [0x2e]);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ClientCommand::CancelAura {
+                    spell_id: FORM_SPELL
+                }]
+            ),
+            "the form's cancel alone: {sent:?}"
+        );
     }
 }

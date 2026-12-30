@@ -391,7 +391,10 @@ pub(crate) fn start_attack_local(
     // Pending ranged casts are cancelled ahead of the stand (`0x6e2759`), and the rest of the enter reads the list after that.
     if read.ranged_cast {
         commands.queue(move |world: &mut World| {
-            crate::spell::cancel_ranged_casts(world);
+            // The cancel's handlers run before the enter continues, as `0x806200` fires them inside `0x806550`.
+            crate::script_calls::in_call_step(world, |world| {
+                crate::spell::cancel_ranged_casts(world);
+            });
             crate::auto_combat::enter_melee(world, entity, target);
         });
         return;
@@ -2316,7 +2319,7 @@ mod attack_stand_tests {
         // A dead-letter net channel: no packet is under test.
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(crate::net::NetCommands(tx));
-        app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
 
         let me = app.world_mut().spawn_empty().id();
         app.add_systems(
@@ -2408,7 +2411,7 @@ mod attack_stand_tests {
         pending.file(crate::spell::PendingRecord::player(spell_id, 3, ME));
         world.insert_resource(pending);
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
-        world.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        world.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
         world.init_resource::<Messages<SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Messages<CastEvent>>();
@@ -2531,7 +2534,7 @@ mod attack_stand_tests {
                 .add_message::<crate::player::StandStateRequest>();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(crate::net::NetCommands(tx));
-            app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+            app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
             let me = app.world_mut().spawn_empty().id();
             app.add_systems(
                 Update,

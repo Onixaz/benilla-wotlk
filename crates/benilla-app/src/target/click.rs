@@ -509,7 +509,8 @@ impl SkinInputs<'_, '_> {
     }
 
     /// The dead creature's skinning skill refusal (`0x7313eb`-`0x7314a8`): the skinning spell's
-    /// name and the skill the body's level requires when its effect `0x5f` points fall short.
+    /// name and the skill the body's level requires when its effect `0x5f` points fall short; a
+    /// missing spell row reads 0 points (`0x731408`, `0x731431`) and refuses the same way.
     fn skin_skill_refusal(
         &self,
         store: &ObjectStore,
@@ -517,23 +518,24 @@ impl SkinInputs<'_, '_> {
         me: Option<&ObjectStore>,
     ) -> Option<(String, i32)> {
         let spells = self.spells.as_deref()?;
-        let d = spells.catalog.get(spell_id)?;
+        let d = spells.catalog.get(spell_id);
         let skill = crate::spell::spell_skill_value(
             me,
             self.skill_lines.as_ref().map(|s| &*s.catalog),
             spell_id,
         );
-        let min = d
-            .effects
-            .iter()
-            .position(|&e| e == benilla_formats::SPELL_EFFECT_SKINNING)
-            .map_or(0, |slot| {
-                let mods = self
-                    .spell_mods
-                    .as_deref()
-                    .map(|m| m as &dyn benilla_formats::SpellMods);
-                benilla_formats::effect_points_int(d, slot, skill, mods).0
-            });
+        let min = d.map_or(0, |d| {
+            d.effects
+                .iter()
+                .position(|&e| e == benilla_formats::SPELL_EFFECT_SKINNING)
+                .map_or(0, |slot| {
+                    let mods = self
+                        .spell_mods
+                        .as_deref()
+                        .map(|m| m as &dyn benilla_formats::SpellMods);
+                    benilla_formats::effect_points_int(d, slot, skill, mods).0
+                })
+        });
         let level = store.0.unit_level().unwrap_or(0) as i32;
         let required = if level <= 10 {
             1
@@ -542,7 +544,7 @@ impl SkinInputs<'_, '_> {
         } else {
             level * 5
         };
-        (min < required).then(|| (d.name.clone(), required))
+        (min < required).then(|| (d.map(|d| d.name.clone()).unwrap_or_default(), required))
     }
 }
 
@@ -1189,8 +1191,7 @@ impl Dispatch<'_, '_> {
         walk: bool,
         arm_loot: bool,
     ) {
-        // A dead creature's skinning skill check (`0x7313eb`-`0x7314a8`): a player's body skips it
-        // (`0x7313be`-`0x7313cc`), a creature's effect `0x5f` points must cover its level's skill.
+        // A dead creature's skinning skill check (`0x7313eb`-`0x7314a8`): a player's body skips it (its assist gate is in cursor_mode::unit_skin_spell, `0x7313c5`), a creature's effect `0x5f` points must cover its level's skill.
         let creature = !matches!(subject, crate::player::Subject::Corpse)
             && self.stores.get(entity).ok().is_some_and(|(store, _)| {
                 matches!(
@@ -5718,44 +5719,6 @@ mod tests {
         world.flush();
     }
 
-    /// The dead creature's skinning skill check (`0x7313eb`-`0x7314a8`): the body's level sets the
-    /// required skinning (`1` to level 10, `(level*5-50)*2` to 19, `level*5` from 20) and the
-    /// skinning spell's effect `0x5f` minimum must reach it, else the error line and no cast.
-    #[test]
-    fn a_dead_creature_skin_click_checks_the_skinning_skill_before_casting() {
-        for (level, required) in [(5u32, 1i32), (15, 50), (30, 150)] {
-            for (label, base, passes) in [
-                ("below", required - 2, false),
-                ("at", required - 1, true),
-                ("above", required, true),
-            ] {
-                let (mut world, rx, _me, _dead) =
-                    skin_level_world_at(level, base, Vec3::new(2.0, 0.0, 0.0), None);
-                click_skin(&mut world);
-                let sent: Vec<_> = rx.try_iter().collect();
-                let cast = sent
-                    .iter()
-                    .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-                let lines = crate::ui_action::take_lines_in_turn();
-                let case = format!("level {level} {label}");
-                if passes {
-                    assert!(cast, "{case}: the skin cast goes out: {sent:?}");
-                    assert!(lines.is_empty(), "{case}: no error line: {lines:?}");
-                } else {
-                    assert!(!cast, "{case}: below the skill, no cast: {sent:?}");
-                    assert_eq!(lines.len(), 1, "{case}: one error line");
-                    assert_eq!(lines[0].key, "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI");
-                    assert_eq!(lines[0].arg_s(), Some("Skinning"), "{case}");
-                    assert_eq!(
-                        lines[0].arg_d(),
-                        Some(i64::from(required)),
-                        "{case}: the body's required skill"
-                    );
-                }
-            }
-        }
-    }
-
     /// A short skinning skill click neither walks to the body nor arms auto-loot: the check
     /// returns before the walk and the skin tail (`0x731482`-`0x7314a8`).
     #[test]
@@ -6555,11 +6518,24 @@ mod tests {
 
     /// The level's skill at the bracket edges (`0x731462`, `0x73146e`): 1 through level 10, twice
     /// the points over 50 through 19, five a level from 20; the requirement itself passes
-    /// (`0x731480`) and one point under shows it.
+    /// (`0x731480`) and one point under shows it, `base + 1` points from `base`.
     #[test]
     fn a_skin_clicks_required_skill_turns_at_levels_ten_and_twenty() {
-        for (level, required) in [(10u32, 1i32), (11, 10), (19, 90), (20, 100), (80, 400)] {
-            for (points, passes) in [(required, true), (required - 1, false)] {
+        for (level, required) in [
+            (5u32, 1i32),
+            (10, 1),
+            (11, 10),
+            (15, 50),
+            (19, 90),
+            (20, 100),
+            (30, 150),
+            (80, 400),
+        ] {
+            for (points, passes) in [
+                (required - 1, false),
+                (required, true),
+                (required + 1, true),
+            ] {
                 // A lone base point reads as `base + 1` points.
                 let (mut world, rx, _me, _dead) =
                     skin_level_world_at(level, points - 1, Vec3::new(2.0, 0.0, 0.0), None);
@@ -6582,6 +6558,25 @@ mod tests {
                 assert_eq!((cast, shown), (passes, expect), "level {level}: {points}");
             }
         }
+    }
+
+    /// A skinning spell with no Spell.dbc row reads 0 points (`0x731408`, `0x731431`) and refuses
+    /// for the level's skill like any short spell.
+    #[test]
+    fn a_skin_click_without_a_spell_row_refuses() {
+        let (mut world, rx, _me, _dead) =
+            skin_level_world_at(30, 200, Vec3::new(2.0, 0.0, 0.0), None);
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(std::collections::HashMap::new());
+        click_skin(&mut world);
+        let cast = rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+        let lines = crate::ui_action::take_lines_in_turn();
+        assert!(!cast, "no cast without a spell row");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].key, "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI");
+        assert_eq!(lines[0].arg_d(), Some(150));
     }
 
     /// The skinning points come from whichever effect is `0x5f` (`0x731420`-`0x73142f`), and a spell
