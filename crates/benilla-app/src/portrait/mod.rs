@@ -1452,10 +1452,13 @@ impl SnapKey {
 }
 
 /// The reference's attach reset: does it detach a sub-model at this attachment id from a widget's
-/// duplicate? It cuts `0xf`–`0x19`, `0x1d`, `0x22` and `0x23` (the nocked arrow) and keeps the
-/// hands, the sheath family and the worn slots.
+/// duplicate? `0x4eaf70`, run on the copy by the pane (`0x59763d`) and the portrait bake
+/// (`0x619810`), detaches and frees the models at ids 15, 16, 17, 18, 29, 19, 20, 38, 21, 22, 23,
+/// 24, 25, 34, 35 and 12, in that order (`0x827560` each, `0x4eaf7a`-`0x4eb005`): `0xf`–`0x19`,
+/// `0x1d`, the directed spell hand `0x26`, `0x22`, the nocked arrow `0x23` and the back `0xc`. It
+/// keeps the hands, the sheath family and the other worn slots.
 fn attach_reset(attach: Option<u16>) -> bool {
-    matches!(attach, Some(0xf..=0x19 | 0x1d | 0x22 | 0x23))
+    matches!(attach, Some(0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26))
 }
 
 /// The reference's hand grip for a widget's duplicate, `[right, left]`, from attachment occupancy
@@ -3708,9 +3711,10 @@ mod tests {
         for kept in [
             0, 1, 2, // the forearm and the two hands
             3, 4, 5, 6, 7, 8, 9, 10, // elbows, shoulders, knees, hips
-            0xb, 0xc, 0xd, 0xe, // helm, cape, the two shoulder flaps
+            0xb, 0xd, 0xe, // helm and the two shoulder flaps
             0x1a, 0x1b, 0x1c, // sheath main/off, sheath shield (also the worn quiver, 0x1a)
             0x1e, 0x1f, 0x20, 0x21, // the large-weapon and hip-weapon sheath pairs
+            0x24, 0x25, 0x27, // the bullet, the omni spell hand, and past the cut ids
         ] {
             assert!(
                 !attach_reset(Some(kept)),
@@ -3718,7 +3722,8 @@ mod tests {
             );
         }
         for cut in [
-            0xf, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1d, 0x22, 0x23,
+            0xf, 0x10, 0x11, 0x12, 0x1d, 0x13, 0x14, 0x26, 0x15, 0x16, 0x17, 0x18, 0x19, 0x22,
+            0x23, 0xc,
         ] {
             assert!(
                 attach_reset(Some(cut)),
@@ -3730,6 +3735,37 @@ mod tests {
             "the host model's OWN batches sit in no attachment node — the reset walks the \
              attachment list and cannot reach them"
         );
+    }
+
+    /// The copy's strip (`0x4eaf70`) detaches what hangs at the back (12) and at the directed
+    /// spell hand (38) too, before the pane closes a hand or the portrait bakes: a frame shows
+    /// neither, while a sheathed weapon (26) and the hand's item stay.
+    #[test]
+    fn a_frames_copy_drops_what_hangs_at_the_back_and_the_directed_spell_hand() {
+        use crate::entities::attach_id::HAND_RIGHT;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let unit = app.world_mut().spawn(body_part()).id();
+        for at in [0xc, 0x26, 0x1a, HAND_RIGHT] {
+            app.world_mut().spawn((rider_at(at), ChildOf(unit)));
+        }
+        let rider_card = PortraitSeat::Rider {
+            origin: Vec3::ZERO,
+            pivot: Vec3::ZERO,
+        };
+        app.world_mut()
+            .spawn((card_at(rider_card, Some(0x26)), ChildOf(unit)));
+        app.world_mut()
+            .spawn((effects_at(4, Vec3::ZERO, 1, 0xc), ChildOf(unit)));
+
+        let got = walk(&mut app, unit);
+        assert_eq!(
+            got.riders, 2,
+            "the sheathed weapon and the hand's item stay"
+        );
+        assert!(got.billboards.is_empty(), "the spell hand's card goes");
+        assert!(got.effects.is_empty(), "the back's effects go");
+        assert_eq!(got.grip, [true, false]);
     }
 
     /// The reference closes hands on ids `1`/`2` alone.
