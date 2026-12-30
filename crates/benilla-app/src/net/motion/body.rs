@@ -22,6 +22,7 @@ use bevy::prelude::*;
 use bevy::time::Real;
 
 use crate::creature_anim::move_event::Repicks;
+use crate::creature_anim::move_flags::MoveFlags;
 
 use super::remote::take_speeds;
 use super::Spline;
@@ -145,8 +146,8 @@ impl UnitBody {
     }
 }
 
-/// A body's walk on its live path as the movement anim reads it: the block's speed (`0x987570`,
-/// the path's length over its capped duration) and its backward bit (`0x98c770`).
+/// A body's walk as the movement anim reads it: the block's speed (`0x987570`, on a path its length
+/// over its capped duration) and its backward bit (`0x98c770`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PathGait {
     pub(crate) speed: f32,
@@ -155,17 +156,27 @@ pub(crate) struct PathGait {
     pub(crate) falls: bool,
     /// In the air on a parabolic one, past its effect's start (`0x72338d`-`0x7233a6`).
     pub(crate) arcs: bool,
+    /// The moving bits of a body on no path, a player created moving (`0x717057`).
+    pub(crate) own: MoveFlags,
 }
 
-/// The [`PathGait`] of a body on a live path; `None` off one.
+/// The [`PathGait`] of a body on a live path, or moving by its own word; `None` for any other.
 pub(crate) fn path_gait(body: &UnitBody) -> Option<PathGait> {
-    let p = body.path.as_ref().filter(|p| p.live())?;
     let b = &body.block;
+    let Some(p) = body.path.as_ref().filter(|p| p.live()) else {
+        let own = MoveFlags::from_bits(b.flags & mf::MOVING);
+        return (!own.is_empty()).then(|| PathGait {
+            speed: b.move_speed(false) as f32,
+            own,
+            ..Default::default()
+        });
+    };
     Some(PathGait {
         speed: b.move_speed(false) as f32,
         backward: b.flags & mf::BACKWARD != 0,
         falls: p.flags & FALLS != 0,
         arcs: p.flags & PARABOLIC != 0 && b.flags2 & JUMPED != 0,
+        own: MoveFlags::empty(),
     })
 }
 

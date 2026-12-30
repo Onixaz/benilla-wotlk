@@ -927,6 +927,8 @@ fn move_body(
             Some(changed) => {
                 *swim.owed = false;
                 if changed {
+                    // The queued verb's own move event (`0x6eff05`, `0x6efaaa` -> `0x73ed10`).
+                    repick.event(true);
                     *swim.listed = walked || block.flags & KEEPS_LISTED != 0;
                 }
             }
@@ -1359,6 +1361,41 @@ mod tests {
         b.flags |= mf::ROOT;
         let mut q = VecDeque::from([queued(1000.0, mv(move_flags::ROOT, 0.0, RelayVerb::Jump))]);
         assert!(!frame(&mut b, &mut q, 1000, 1100).2.due(), "a refused jump");
+    }
+
+    /// The walk's swim verdict is a queued event, its start 0xca (`0x6efef9`) and its stop 0xcb
+    /// (`0x6eff2e`), which re-picks with no packet (`0x73ed10`); an unchanged swim sends none.
+    #[test]
+    fn a_walked_swim_verdict_re_picks_without_a_packet() {
+        for (changes, was) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut b = runner_block();
+            b.start_move(true, false);
+            if was {
+                b.start_swim();
+            }
+            let (_, _, repick) = move_body(
+                &mut b,
+                &mut FacetLists::default(),
+                &mut VecDeque::new(),
+                &mut None,
+                &mut RelaySwim {
+                    listed: &mut true,
+                    owed: &mut false,
+                    decide: &mut |b: &mut MoveBlock| {
+                        if changes {
+                            super::super::body::swim_verb(b, !was);
+                        }
+                        Some(changes)
+                    },
+                },
+                1000,
+                1100,
+                &[],
+                &mut floor,
+                None,
+            );
+            assert_eq!(repick.due(), changes, "swam {was}");
+        }
     }
 
     /// A queued relay re-picks at its fire time and only if its event does (`0x6ef860` ->

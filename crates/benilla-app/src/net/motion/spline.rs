@@ -962,6 +962,15 @@ pub(in crate::net) fn mark_swimming_creatures(
                         let depth = world
                             .liquid_at_claimed(claim, wow)
                             .map(|hit| hit.surface_z - wow[2]);
+                        // The walk's verdict is queued (`0x6f0bba`); one as its movement arrives
+                        // runs at once (`0x6eb9a6`), with no event.
+                        let queued = match b.swim_owed {
+                            SwimOwed::None => true,
+                            SwimOwed::Status => {
+                                b.block.flags & benilla_movement::flags::KEEPS_LISTED != 0
+                            }
+                            SwimOwed::Create | SwimOwed::CreatePlayer { .. } => false,
+                        };
                         if b.swim_owed != SwimOwed::None {
                             b.swim_owed = SwimOwed::None;
                         }
@@ -971,6 +980,8 @@ pub(in crate::net) fn mark_swimming_creatures(
                                 block_swims(&b.block, depth, height.0, store.0.unit_flags());
                             if swims != was {
                                 super::body::swim_decided(b, swims);
+                                // The queued verb's own move event (`0x6eff05`, `0x6efaaa`).
+                                b.repick.event(queued);
                                 // One word in the reference: the stop clears the granted swim too.
                                 if let Some(m) = modes.as_mut().filter(|_| !swims) {
                                     if m.0.intersects(crate::creature_anim::move_flags::SWIMMING) {
@@ -2077,6 +2088,32 @@ mod server_moved_players {
             .listed = true;
         lift(&mut app, unit, 10.0);
         assert!(!swims_after(&mut app, unit, mark), "and out of it");
+    }
+
+    /// The walk's verdict is a queued event that re-picks the base (`0x6eff05`, `0x6efaaa` ->
+    /// `0x73ed10`); one a still unit's movement brings runs at once with none (`0x6eb9a6`).
+    #[test]
+    fn a_walked_creature_s_swim_verdict_re_picks() {
+        let due = |app: &App, unit| {
+            let body = app.world().get::<crate::net::UnitBody>(unit);
+            body.expect("the unit has a body").repick.due()
+        };
+        let (mut app, unit, mark) = submerged(0, 0);
+        assert!(swims_after(&mut app, unit, mark));
+        assert!(!due(&app, unit), "at once");
+        app.world_mut()
+            .get_mut::<crate::net::UnitBody>(unit)
+            .expect("the unit has a body")
+            .listed = true;
+        assert!(swims_after(&mut app, unit, mark));
+        assert!(!due(&app, unit), "unchanged");
+        lift(&mut app, unit, 10.0);
+        assert!(!swims_after(&mut app, unit, mark));
+        assert!(due(&app, unit), "the walk's stop");
+
+        let (mut app, unit, mark) = submerged(benilla_movement::flags::FORWARD, 0);
+        assert!(swims_after(&mut app, unit, mark));
+        assert!(due(&app, unit), "a mover's start");
     }
 
     /// The unit's feet `depth` yd under the test water's surface (3 yd over the rim).

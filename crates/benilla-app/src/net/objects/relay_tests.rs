@@ -879,3 +879,31 @@ fn a_movement_block_decides_another_player() {
     });
     assert_eq!(marked(world, e) & SWIMMING, 0, "shallow: it stops");
 }
+
+/// The movement pick reads the unit's own word on a path or not (`0x717057`): another player
+/// created running is moved by its body before any relayed move, so it shows the run, at its own
+/// speed; created still, it shows no move.
+#[test]
+fn a_player_created_running_shows_the_run() {
+    let shown = |flags| {
+        let (app, e) = created_player([15.0, 0.0, 3.0], flags, 0.0, 2.0);
+        let body = app.world().get::<crate::net::UnitBody>(e).expect("a body");
+        assert!(app.world().get::<RemoteMotion>(e).is_none(), "not relayed");
+        crate::creature_anim::select::unify(
+            None,
+            None,
+            None,
+            crate::net::path_gait(body),
+            false,
+            app.world().get(e),
+        )
+    };
+    let run = shown(move_flags::FORWARD);
+    assert_eq!(run.flags & move_flags::DIRECTIONS, move_flags::FORWARD);
+    assert_eq!(run.speed, 7.0);
+    let side = shown(move_flags::STRAFE_LEFT);
+    assert_eq!(side.flags & move_flags::DIRECTIONS, move_flags::STRAFE_LEFT);
+    let still = shown(MoveFlags::empty());
+    assert!(!still.flags.intersects(move_flags::DIRECTIONS));
+    assert_eq!(still.speed, 0.0);
+}
