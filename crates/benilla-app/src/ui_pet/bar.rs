@@ -107,6 +107,7 @@ impl PetSlotWalk<'_, '_> {
             carried: &std::collections::HashMap::new(),
             tool_categories: None,
             sub_classes: None,
+            item_dbc: None,
             carried_tools: &[],
             // The pet is not the active player: no rune spell is usable on it (`0x80182d`).
             runes: None,

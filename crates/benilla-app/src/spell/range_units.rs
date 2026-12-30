@@ -115,6 +115,15 @@ impl RangeUnits<'_, '_> {
         })
     }
 
+    /// `guid`'s movement flags as [`Self::move_flags`] reads them; empty when no streamed unit has it.
+    pub(crate) fn move_flags_by_guid(&self, guid: u64) -> MoveFlags {
+        self.index
+            .as_deref()
+            .and_then(|index| index.0.get(&guid).copied())
+            .and_then(|entity| self.move_flags(entity))
+            .unwrap_or_default()
+    }
+
     /// The assist check (`0x7293d0`) from our caster toward `entity`, which the caster always
     /// passes for himself.
     fn caster_assists(&self, entity: Entity, store: &ObjectStore) -> bool {

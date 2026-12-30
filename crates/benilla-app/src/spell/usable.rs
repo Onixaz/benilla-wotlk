@@ -175,6 +175,8 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
     /// `ItemSubClass.dbc`, the equipped-item ammo leg's subclass flags (`0x809540`).
     pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    /// `Item.dbc` rows by entry, the ammo search's class and subclass (`0x707220`, `0x707250`).
+    pub(crate) item_dbc: Option<&'a std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     /// The carried items' `TotemCategory` ids (`0x80923a`), for leg 3's tool leg.
     pub(crate) carried_tools: &'a [u32],
     /// The rune table and costs leg 12 reads for a rune spell; `None` when the caster is not the
@@ -739,6 +741,7 @@ pub(crate) fn ammo_refusal(
     items: &Items,
     carried: impl Fn(u32) -> bool,
     sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
 ) -> Option<u8> {
     let w = matched?;
     if sub_classes.is_some_and(|c| c.flags(w.class, w.subclass) & 0x10 != 0) {
@@ -754,9 +757,11 @@ pub(crate) fn ammo_refusal(
     if ammo_id == 0 {
         return Some(need_ammo());
     }
-    let matches = items
-        .template_cached(ammo_id)
-        .is_some_and(|t| t.class == ITEM_CLASS_PROJECTILE && t.subclass == ammo_type);
+    // The search callback (`0x7ffd60`) reads class and subclass through `0x707220`/`0x707250`, `Item.dbc` rows by entry.
+    let row = item_dbc.and_then(|rows| rows.get(&ammo_id));
+    let matches = row.is_some_and(|r| {
+        u32::from(r.class) == ITEM_CLASS_PROJECTILE && u32::from(r.subclass) == ammo_type
+    });
     (!matches || !carried(ammo_id)).then(need_ammo)
 }
 
@@ -906,6 +911,7 @@ pub(crate) fn spell_usable(
             items,
             |id| ctx.carried.get(&id).copied().unwrap_or(0) > 0,
             ctx.sub_classes,
+            ctx.item_dbc,
         )
         .is_some()
         {
@@ -1520,6 +1526,7 @@ mod tests {
             carried,
             tool_categories: None,
             sub_classes: None,
+            item_dbc: None,
             carried_tools: &[],
             spell_mods,
             predicted: ON,
@@ -3142,6 +3149,7 @@ mod tests {
                 carried: &carried,
                 tool_categories: None,
                 sub_classes: None,
+                item_dbc: None,
                 carried_tools: &[],
                 spell_mods: &SpellModifiers::default(),
                 predicted: ON,
@@ -3570,6 +3578,7 @@ mod tests {
             t.flags = template_flags;
             deps.items.insert_template(entry, Some(t));
         }
+        let mut item_dbc = std::collections::HashMap::new();
         if let Some((entry, class, subclass)) = arrow {
             pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
             pairs.push((FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32));
@@ -3580,10 +3589,14 @@ mod tests {
                     (FIELD_OBJECT_ENTRY, entry),
                 ]),
             );
-            let mut t = crate::items::test_template("Arrow");
-            t.class = class;
-            t.subclass = subclass;
-            deps.items.insert_template(entry, Some(t));
+            item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: class as u8,
+                    subclass: subclass as u8,
+                    ..Default::default()
+                },
+            );
         }
         if ammo_id != 0 {
             pairs.push((FIELD_PLAYER_AMMO_ID, ammo_id));
@@ -3597,6 +3610,7 @@ mod tests {
             let carried = crate::ui_items::carried_counts(&store.0, objects);
             let mut c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
             c.sub_classes = sub_classes;
+            c.item_dbc = Some(&item_dbc);
             spell_usable(1, d, &spells, &c, objects, items, commands, 0)
         })
     }
@@ -3682,6 +3696,20 @@ mod tests {
         assert_eq!(
             ranged_walk(&d, bow, AMMO, Some((AMMO, 6, 2)), None),
             (true, false)
+        );
+    }
+
+    /// The ammo search reads the carried item's class and subclass from `Item.dbc`
+    /// (`0x7ffd60` -> `0x707220`/`0x707250`): a carried selected ammo with its row and no template passes.
+    #[test]
+    fn a_carried_selected_ammo_with_a_dbc_row_and_no_template_passes() {
+        let d = ranged_spell(2);
+        let bow = Some((3001, 2, 2, 2, 0, 0, (45, 45)));
+        const AMMO: u32 = 2512;
+        assert_eq!(
+            ranged_walk(&d, bow, AMMO, Some((AMMO, 6, 2)), None),
+            (true, false),
+            "no query answer is needed for the carried ammo"
         );
     }
 

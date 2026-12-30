@@ -185,8 +185,10 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, the equipped-item ammo leg's subclass flags (`0x809540`).
     pub(crate) sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
-    /// `Item.dbc`, a pet's ranged virtual item (`0x80d5af` -> `0x71f440`).
+    /// `Item.dbc`, a pet's ranged virtual item (`0x80d5af` -> `0x71f440`) and the ammo search's class and subclass (`0x707220`, `0x707250`).
     pub(crate) displays: Option<Res<'w, crate::entities::ItemDisplays>>,
+    /// The units' movement flags, the pet cursor commit's flying leg (`0x80afe3`).
+    pub(crate) range_units: crate::spell::RangeUnits<'w, 's>,
     /// The reagent check walks the bags through it; the item arms resolve an instance guid here.
     pub(crate) objects: Objects<'w, 's>,
     pub(crate) sheath: MessageWriter<'w, crate::creature_anim::SheathRequest>,
@@ -492,6 +494,43 @@ impl CastLadder<'_, '_> {
             return;
         }
         if let CastCommit::Pet { caster } = commit {
+            let def = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
+            // The send's flying leg (`0x80afe3`-`0x80b0ae`) tests the caster object, the pet's or the owner's.
+            let owner = owner_casts(def);
+            let (store, move_flags) = if owner {
+                (
+                    self.own.single().ok().map(|(store, _)| store),
+                    self.auto.move_flags(),
+                )
+            } else {
+                (
+                    self.objects.store(caster),
+                    self.range_units.move_flags_by_guid(caster),
+                )
+            };
+            let flying = def.zip(store).is_some_and(|(d, store)| {
+                flying_refusal(
+                    d,
+                    store,
+                    move_flags,
+                    false,
+                    false,
+                    self.spells.as_deref(),
+                    &self.spell_mods,
+                    owner,
+                )
+            });
+            if flying {
+                debug!("spell: {spell_id} refused at the send — flying (0x2e)");
+                self.refuse_targeted_at(
+                    spell_id,
+                    commit,
+                    count,
+                    target,
+                    CastFail::local(spell_id, 0x2e),
+                );
+                return;
+            }
             self.commit_pet(spell_id, caster, bound_target(bound), count, None);
             self.ground.clear();
             return;
@@ -1332,6 +1371,7 @@ impl CastLadder<'_, '_> {
             &self.items,
             self.totem_categories.as_deref().map(|t| &t.0),
             self.sub_classes.as_deref().map(|s| &s.0),
+            self.displays.as_deref().map(|d| &d.item_dbc),
             &mut self.sheath,
             &mut self.ecs,
             self.pending.as_mut(),
@@ -1437,6 +1477,7 @@ fn send_spell_cast(
     items: &Items,
     totem_categories: Option<&benilla_formats::TotemCategoryCatalog>,
     sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
     ecs: &mut Commands,
     pending: &mut crate::spell::PendingCast,
@@ -1676,6 +1717,7 @@ fn send_spell_cast(
                         ) > 0
                     },
                     sub_classes,
+                    item_dbc,
                 ),
             };
             if let Some(reason) = refusal {
@@ -6831,6 +6873,7 @@ mod tests {
                 .resource_mut::<Items>()
                 .insert_template(entry, Some(t));
         }
+        let mut item_dbc = std::collections::HashMap::new();
         if let Some((entry, class, subclass)) = arrow {
             pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
             pairs.push((FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32));
@@ -6843,13 +6886,20 @@ mod tests {
                 ]),
                 false,
             );
-            let mut t = crate::items::test_template("Arrow");
-            t.class = class;
-            t.subclass = subclass;
-            world
-                .resource_mut::<Items>()
-                .insert_template(entry, Some(t));
+            item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: class as u8,
+                    subclass: subclass as u8,
+                    ..Default::default()
+                },
+            );
         }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc = item_dbc;
+        world.insert_resource(displays);
         if ammo_id != 0 {
             pairs.push((FIELD_PLAYER_AMMO_ID, ammo_id));
         }
@@ -7493,6 +7543,88 @@ mod tests {
         );
     }
 
+    /// The pet cursor commit takes the same flying leg on the pet's own store and flags
+    /// (`0x80afe3`-`0x80b0ae`): a flying mounted pet's channel click refuses `0x2e`, standing sends.
+    #[test]
+    fn a_flying_pet_cursor_commit_is_refused_at_the_send() {
+        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use benilla_formats::SpellDisplay;
+        const SPELL: u32 = 5107;
+        const PET: u64 = 0x2a;
+        let run = |flags: MoveFlags| {
+            let (mut world, rx, _me) = sender_world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SPELL,
+                    SpellDisplay {
+                        attributes_ex: 0x44,
+                        channel_interrupt_flags: 0x18,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            let pet = world
+                .spawn((
+                    fly_store(2404, |f| {
+                        f.drop_mount();
+                    }),
+                    crate::net::RemoteMotion {
+                        wow_pos: [0.0; 3],
+                        orientation: 0.0,
+                        flags,
+                        pitch: 0.0,
+                        speed: 0.0,
+                        base_speed: None,
+                        vertical_velocity: 0.0,
+                        air: None,
+                        jump_xy_vel: [0.0; 2],
+                        fall_start_z: None,
+                        fall: None,
+                        pending: Default::default(),
+                        relay: Default::default(),
+                        last_apply_ms: 0.0,
+                        last_apply_pos: [0.0; 3],
+                    },
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(PET, pet);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_targeted(
+                        SPELL,
+                        CastCommit::Pet { caster: PET },
+                        TargetedBind::Unit(0x99),
+                    );
+                })
+                .expect("the commit runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        let (refusals, sent) = run(FLYING);
+        assert_eq!(refusals, vec![CastFail::local(SPELL, 0x2e)]);
+        assert!(
+            sent.iter()
+                .all(|c| !matches!(c, ClientCommand::PetCastSpell { .. })),
+            "{sent:?}"
+        );
+        let (refusals, sent) = run(MoveFlags::empty());
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
+            "{sent:?}"
+        );
+    }
+
     /// The cursor's send (`0x80ac90` at its click) takes the flying leg too: with the mover
     /// flying and auto-dismount on for flight, a mounted channel click refuses `0x2e`.
     #[test]
@@ -7726,6 +7858,20 @@ mod tests {
                 true,
             );
         }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        for g in worn {
+            displays.item_dbc.insert(
+                g.entry,
+                benilla_formats::ItemDbcRow {
+                    class: g.class as u8,
+                    subclass: g.subclass as u8,
+                    ..Default::default()
+                },
+            );
+        }
+        world.insert_resource(displays);
         mine.extend_from_slice(extra);
         let store: &'static crate::net::ObjectStore = Box::leak(Box::new(crate::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&mine),
@@ -7843,6 +7989,32 @@ mod tests {
             ),
             (vec![no_ammo], 0),
             "the selected arrows in the bank"
+        );
+    }
+
+    /// The ammo search reads the carried item's class and subclass from `Item.dbc`
+    /// (`0x7ffd60` -> `0x707220`/`0x707250`): the selected arrows with an `Item.dbc` row alone send.
+    #[test]
+    fn a_carried_selected_ammo_with_a_dbc_row_and_no_template_passes() {
+        const AMMO: u32 = 2512;
+        let def = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 2,
+            ..Default::default()
+        };
+        let (refusals, sent) = ranged_attempt(
+            def(),
+            Some((3001, 2, 2, 2, 0, 0, (45, 45))),
+            AMMO,
+            Some((AMMO, 6, 2)),
+            None,
+        );
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
+            "{sent:?}"
         );
     }
 
