@@ -790,6 +790,19 @@ pub(super) fn oneshot_finished(
     state.current.is_finished(now_ms)
 }
 
+/// Whether the kit or swing anim `id` on the base is over: a one-shot played out, or a loop at the
+/// pass end the unit answers.
+pub(super) fn swing_over(
+    drv: &AnimDriver,
+    player: &AnimPlayer,
+    anims: &ModelAnimations,
+    id: u16,
+    catalog: Option<&AnimDataCatalog>,
+    now_ms: i64,
+) -> bool {
+    oneshot_finished(player, anims, id, catalog, now_ms) || loop_ran_out(drv, player, now_ms)
+}
+
 /// Whether bone 0 holds `sp`'s own enter or loop clip, compared on the resolved id so a rolled
 /// variation counts. Leaving an arc must still only that clip: a refused arc leaves the locked
 /// clip on bone 0, and a stilled clip never finishes, so it would never release the lock.

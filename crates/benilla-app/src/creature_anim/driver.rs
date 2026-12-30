@@ -49,7 +49,7 @@ pub(super) mod wound;
 pub(super) use grip::drive_hand_grip;
 use play::{
     base_asked, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished, play_clip,
-    roll_loop, roll_oneshot, torso_asked, Bone, KitBase, Playing,
+    roll_loop, roll_oneshot, swing_over, torso_asked, Bone, KitBase, Playing,
 };
 use wound::{wound_play, WoundEdge, WoundTurn};
 
@@ -110,7 +110,7 @@ fn live_oneshot(
         }
     }
     if let Mode::Swing { id: m, .. } = drv.mode {
-        if !oneshot_finished(player, anims, m, catalog, now_ms) && player.root_clip().is_some() {
+        if !swing_over(drv, player, anims, m, catalog, now_ms) && player.root_clip().is_some() {
             return Some((m, 0));
         }
     }
@@ -2618,8 +2618,10 @@ fn drive_unit(
                 let (idx, c, passes) = roll_loop(anims, head_idx, relaxed, catalog, rng);
                 (idx, c, false, play::single_pass(c, passes), None)
             } else {
+                // A loop runs on past its first pass, whose end picks again (`0x83234d`-`0x8323a7`).
                 let (idx, c, replay) = roll_oneshot(anims, head_idx, rng);
-                (idx, c, false, replay, None)
+                let loops = c.looping && !masked;
+                (idx, c, loops, replay, loops.then_some((idx, 1)))
             }
         });
         // No split bone (`[+0xd5c] == -1`): a key-bone play arms nothing.
@@ -2891,17 +2893,26 @@ fn drive_unit(
         // The held kit anim, armed as its own id, picks itself again only under kit flag
         // `0x40` (`0x7243cc`); without it no id is picked and the model's own end re-rolls.
         let held = kit_hold.filter(|h| {
+            // The hold's anim is on the base as its gait, or as the play of another of the spell's kits.
+            let on_base = match drv.mode {
+                Mode::Swing { id, under: None } => Some(id),
+                _ => drv.gait,
+            };
             // The movement and fall stages are ahead of the hold's (`0x7245a5`, `0x7245b9`).
             cast_start.is_none()
                 && (cast_outranks || !moving && !falls)
-                && drv.gait == Some(hold_armed(h.anim_id))
+                && on_base == Some(hold_armed(h.anim_id))
                 && !h.play.hold_repick()
         });
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
         match (drv.mode, window) {
             // The model's own re-roll (`0x831fc0`), which sets no bit.
-            (Mode::Gait, Some(_)) if held.is_some() => {
+            (Mode::Gait | Mode::Swing { .. }, Some(_)) if held.is_some() => {
+                if let Mode::Swing { id, .. } = drv.mode {
+                    drv.mode = Mode::Gait;
+                    drv.gait = Some(id);
+                }
                 model_loop_end(&mut drv, &mut player, anims, rng, &clock);
             }
             // The loop again, through the effect live by now (`0x73b60c`, `0x73b62a`, `0x73b712`, `0x73b6eb`).
@@ -2942,6 +2953,8 @@ fn drive_unit(
                 );
                 drv.gait = Some(play::base_play_id(id, override_id, catalog));
             }
+            // Over a pose the end goes back to its loop ([`mode::run`]).
+            (Mode::Swing { under: Some(_), .. }, _) => {}
             // Any other anim's end re-picks (`0x73ba72`).
             _ => {
                 drv.mode = Mode::Gait;
@@ -3755,7 +3768,7 @@ fn body_clip_ended(
     now_ms: i64,
 ) -> bool {
     match drv.mode {
-        Mode::Swing { id, .. } => oneshot_finished(player, anims, id, catalog, now_ms),
+        Mode::Swing { id, .. } => swing_over(drv, player, anims, id, catalog, now_ms),
         _ => loop_ran_out(drv, player, now_ms),
     }
 }

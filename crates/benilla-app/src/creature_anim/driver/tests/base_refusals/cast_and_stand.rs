@@ -487,6 +487,32 @@ fn a_channel_shows_only_on_a_unit_that_neither_moves_nor_falls() {
     assert_eq!(rig.base(), Some(STAND));
 }
 
+/// A channel whose cast kit plays the hold's own anim arms it once: the loop's pass end finds the hold on
+/// the base, picks nothing (`0x7243cc`) and the loop runs on. With no channel that end picks Stand.
+#[test]
+fn a_cast_kit_that_plays_the_channels_anim_arms_it_once() {
+    let start = |rig: &Rig| {
+        let player = rig.app.world().get::<AnimPlayer>(rig.unit).unwrap();
+        player.root().unwrap().current.start_ms
+    };
+    let mut rig = caster(&[]);
+    rig.queue(HOLD, false);
+    rig.channels(CHANNEL);
+    assert_eq!(rig.base(), Some(HOLD));
+    let armed = start(&rig);
+    rig.run(5300);
+    assert_eq!((rig.base(), start(&rig)), (Some(HOLD), armed));
+    rig.channels(0);
+    rig.app.update();
+    assert_eq!(rig.base(), Some(STAND));
+
+    let mut rig = caster(&[]);
+    rig.play(HOLD);
+    assert_eq!(rig.base(), Some(HOLD));
+    rig.run(1300);
+    assert_eq!(rig.base(), Some(STAND));
+}
+
 /// The shipped rows: Frostbolt 116 plays its precast anim at its start and Thunderstorm 59159, an
 /// instant, plays none (`0x73b275`, `0x73b358`).
 #[test]

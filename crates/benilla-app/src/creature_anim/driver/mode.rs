@@ -18,7 +18,7 @@ use super::play::{
     base_asked, base_id, base_play_id, enter_special, kit_on_base, kit_override_id,
     kit_override_raw, leave_special, loop_ran_out, model_loop_end, oneshot_finished,
     override_applies, override_loops, play, play_clip, play_requested, repick_loop, roll_loop,
-    seek_base, stride_start, torso_asked, HoldEnd, KitBase,
+    seek_base, stride_start, swing_over, torso_asked, HoldEnd, KitBase,
 };
 use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
 
@@ -677,7 +677,7 @@ pub(super) fn run(
     // The base re-pick of a latched vehicle picks nothing (`0x724500`), so a playing anim, or the
     // gait under a cast that had no bone to take, stays until the latch goes.
     if latched
-        && !matches!(drv.mode, Mode::Swing { id, .. } if oneshot_finished(player, anims, id, catalog, clock.now_ms))
+        && !matches!(drv.mode, Mode::Swing { id, .. } if swing_over(drv, player, anims, id, catalog, clock.now_ms))
     {
         drv.anim_stand_state = mv.stand_state;
         return;
@@ -956,7 +956,7 @@ pub(super) fn run(
                 };
             } else if let Some(sp @ select::Special::Pose(_)) = under {
                 // A pose under the one-shot: on finish, straight back to its loop, never the enter.
-                if oneshot_finished(player, anims, id, catalog, clock.now_ms) {
+                if swing_over(drv, player, anims, id, catalog, clock.now_ms) {
                     play_requested(
                         drv,
                         player,
@@ -974,7 +974,7 @@ pub(super) fn run(
                     drv.mode = Mode::Looping(sp);
                 }
             } else if {
-                let over = oneshot_finished(player, anims, id, catalog, clock.now_ms);
+                let over = swing_over(drv, player, anims, id, catalog, clock.now_ms);
                 drv.base_ended |= over;
                 over
             } || moved && !(parked && drv.deferred.is_some())
