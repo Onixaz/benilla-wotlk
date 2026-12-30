@@ -2674,7 +2674,7 @@ fn a_tabard_tried_on_reads_the_crest_at_its_call() {
         vec![SessionEvent::ItemTemplate {
             entry: 2500,
             info: Some(Box::new(benilla_protocol::ItemInfo {
-                display_info_id: 7500,
+                display_info_id: GUILD_TABARD_DISPLAY,
                 inventory_type: 19,
                 ..crate::items::test_template("Guild Tabard")
             })),
@@ -2687,7 +2687,10 @@ fn a_tabard_tried_on_reads_the_crest_at_its_call() {
     );
     rig.run(1);
     let look = room_look(&rig).expect("the room's look");
-    assert_eq!(look.equipment[18].display_id, 7500, "the tabard is dressed");
+    assert_eq!(
+        look.equipment[18].display_id, GUILD_TABARD_DISPLAY,
+        "the tabard is dressed"
+    );
     assert_eq!(look.emblem, None, "no guild record yet: no crest");
     rig.packets(vec![guild_record(7, "Probe Guild")], 2);
     assert_eq!(
@@ -2702,6 +2705,11 @@ fn a_tabard_tried_on_reads_the_crest_at_its_call() {
         "the tabard tried on reads the crest at its call"
     );
 }
+
+/// The shipped Guild Tabard's display (item 5976), which carries the guild-emblem flag.
+const GUILD_TABARD_DISPLAY: u32 = 20621;
+/// A shipped garment display without that flag.
+const PLAIN_DISPLAY: u32 = 9891;
 
 /// A player in guild 7 whose record has landed, wearing `tabard` (0 for none), with the guild
 /// tabard 2500's record cached, the dressing room open on them.
@@ -2725,7 +2733,7 @@ fn guild_room(tabard: u32) -> Option<Rig> {
             SessionEvent::ItemTemplate {
                 entry: 2500,
                 info: Some(Box::new(benilla_protocol::ItemInfo {
-                    display_info_id: 7500,
+                    display_info_id: GUILD_TABARD_DISPLAY,
                     inventory_type: 19,
                     ..crate::items::test_template("Guild Tabard")
                 })),
@@ -2734,6 +2742,20 @@ fn guild_room(tabard: u32) -> Option<Rig> {
         ],
         2,
     );
+    {
+        let displays = rig.app.world().resource::<crate::entities::ItemDisplays>();
+        let flagged = |d| displays.catalog.get(d).map(|r| r.takes_guild_emblem());
+        assert_eq!(
+            flagged(GUILD_TABARD_DISPLAY),
+            Some(true),
+            "the guild tabard's row"
+        );
+        assert_eq!(
+            flagged(PLAIN_DISPLAY),
+            Some(false),
+            "the plain display's row"
+        );
+    }
     call(
         &mut rig,
         "ShowUIPanel(DressUpFrame) DressUpModel:SetUnit('player')",
@@ -2771,21 +2793,104 @@ fn a_failed_crest_read_keeps_the_crest_the_room_had() {
 /// a room rebuilt with no tabard has none to keep when a later read fails.
 #[test]
 fn a_rebuild_without_a_tabard_reads_no_crest() {
-    let Some(mut rig) = guild_room(0) else {
+    use benilla_protocol::field::{
+        player_visible_item_entry_field as slot_field, FIELD_PLAYER_GUILDID,
+    };
+    let Some(mut rig) = guild_room(2500) else {
         return;
     };
+    assert!(room_look(&rig).expect("the room's look").emblem.is_some());
+    rig.packets(vec![self_values(&[(slot_field(18), 0)])], 2);
+    call(&mut rig, "DressUpModel:Dress()");
+    rig.run(1);
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_GUILDID, 0)])], 2);
+    call(&mut rig, "DressUpModel:TryOn(2500)");
+    rig.run(1);
+    let look = room_look(&rig).expect("the room's look");
+    assert_eq!(
+        look.equipment[18].display_id, GUILD_TABARD_DISPLAY,
+        "the tabard is on"
+    );
+    assert_eq!(look.emblem, None, "with no crest from the rebuild");
+}
+
+/// A guild record whose design has a field unset fails the read (`0x7eadf9`-`0x7eae20`), which
+/// keeps the crest the room had (`0x5984ad`).
+#[test]
+fn an_undesigned_guild_record_keeps_the_crest_the_room_had() {
+    let Some(mut rig) = guild_room(2500) else {
+        return;
+    };
+    let crest = room_look(&rig).expect("the room's look").emblem;
+    assert!(crest.is_some(), "the worn guild tabard read its crest");
     rig.packets(
-        vec![self_values(&[(
-            benilla_protocol::field::FIELD_PLAYER_GUILDID,
-            0,
-        )])],
+        vec![SessionEvent::GuildQueryResponse(
+            benilla_protocol::messages::GuildQueryResponse {
+                guild_id: 7,
+                name: "Probe Guild".into(),
+                emblem_style: -1,
+                emblem_color: -1,
+                border_style: -1,
+                border_color: -1,
+                background_color: -1,
+                ..Default::default()
+            },
+        )],
         2,
     );
     call(&mut rig, "DressUpModel:TryOn(2500)");
     rig.run(1);
-    let look = room_look(&rig).expect("the room's look");
-    assert_eq!(look.equipment[18].display_id, 7500, "the tabard is on");
-    assert_eq!(look.emblem, None, "with no crest from the rebuild");
+    assert_eq!(
+        room_look(&rig).expect("the room's look").emblem,
+        crest,
+        "the tabard tried on under an undesigned record keeps the crest"
+    );
+}
+
+/// Only a tabard whose display carries the guild-emblem flag reads the crest (`0x59844f`): an
+/// unflagged tabard tried on keeps the crest there was, which a flagged one shows again when its
+/// own read fails.
+#[test]
+fn an_unflagged_tabard_reads_no_crest() {
+    use benilla_protocol::field::FIELD_PLAYER_GUILDID;
+    let Some(mut rig) = guild_room(2500) else {
+        return;
+    };
+    let crest = room_look(&rig).expect("the room's look").emblem;
+    assert!(crest.is_some(), "the worn guild tabard read its crest");
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: 2501,
+                info: Some(Box::new(benilla_protocol::ItemInfo {
+                    display_info_id: PLAIN_DISPLAY,
+                    inventory_type: 19,
+                    ..crate::items::test_template("Plain Tabard")
+                })),
+            },
+            SessionEvent::GuildQueryResponse(benilla_protocol::messages::GuildQueryResponse {
+                guild_id: 7,
+                name: "Probe Guild".into(),
+                emblem_style: 5,
+                emblem_color: 6,
+                border_style: 2,
+                border_color: 3,
+                background_color: 1,
+                ..Default::default()
+            }),
+        ],
+        2,
+    );
+    call(&mut rig, "DressUpModel:TryOn(2501)");
+    rig.run(1);
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_GUILDID, 0)])], 2);
+    call(&mut rig, "DressUpModel:TryOn(2500)");
+    rig.run(1);
+    assert_eq!(
+        room_look(&rig).expect("the room's look").emblem,
+        crest,
+        "the unflagged tabard read nothing, so the guild tabard shows the first crest"
+    );
 }
 
 /// The stock popup showing `which`, `nil` with none (`StaticPopup.lua`'s own lookup).
