@@ -855,6 +855,12 @@ impl Player {
         self.move_flags = flags;
     }
 
+    /// Set the mover's pitch, as a pitch verb does.
+    #[cfg(test)]
+    pub(crate) fn set_mover_pitch(&mut self, pitch: f32) {
+        self.mover_pitch = pitch;
+    }
+
     /// Set the mover's second word, as a status apply does.
     #[cfg(test)]
     pub(crate) fn set_move_flags2(&mut self, flags2: u16) {

@@ -1853,6 +1853,7 @@ mod tests {
 
     /// The server's path on our body from where it stands to `to` (WoW axes) over `ms`.
     fn drive_to(app: &mut App, to: [f32; 3], ms: u32) {
+        ride_world(app);
         let start = benilla_assets::coords::bevy_to_wow(app.world().resource::<Player>().pos);
         app.world_mut().write_message(crate::net::DrivenMove {
             transport: None,
@@ -1866,6 +1867,12 @@ mod tests {
             target: None,
             arc: None,
         });
+    }
+
+    /// What the ride's steps read beyond the lake rig: the guid index a final facing's target is
+    /// found by ([`server_ride`]'s ride world), which the rig itself never needs.
+    fn ride_world(app: &mut App) {
+        app.world_mut().init_resource::<crate::net::GuidIndex>();
     }
 
     /// The swim message's frame on a live path, as the frame left the player.
@@ -2222,6 +2229,7 @@ mod tests {
             assert!(p.swimming && p.swim_status, "swims to begin with");
         }
         rx.try_iter().for_each(drop);
+        ride_world(&mut app);
         let at = benilla_assets::coords::bevy_to_wow(app.world().resource::<Player>().pos);
         let body = {
             let world = app.world_mut();

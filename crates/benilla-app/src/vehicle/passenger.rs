@@ -1923,8 +1923,8 @@ mod tests {
             mf::SWIMMING | mf::FORWARD | mf::ASCENDING | mf::PITCH_UP,
         );
         player.swimming = true;
-        player.mover_pitch = 0.5;
-        player.modes.flags2 = flags2;
+        player.set_mover_pitch(0.5);
+        player.set_move_flags2(flags2);
         let b = &mut player.driven.block;
         b.flags2 = flags2;
         if rooted {
@@ -1969,7 +1969,7 @@ mod tests {
             0,
             "the block stopped"
         );
-        assert_eq!(p.mover_pitch, 0.0, "the pitch zeroed");
+        assert_eq!(p.mover_pitch(), 0.0, "the pitch zeroed");
         assert!(
             !p.move_flags().intersects(mf::SWIMMING),
             "the word swims no more"
@@ -2006,7 +2006,7 @@ mod tests {
         );
         assert_eq!((fall_time, jump), (0, false), "and no tail");
         let (p, sent) = board_swimming(0x20, false);
-        assert_eq!(p.mover_pitch, 0.5, "the pitch kept");
+        assert_eq!(p.mover_pitch(), 0.5, "the pitch kept");
         let [(_, flags, pitch, ..)] = sent[..] else {
             panic!("only the change: {sent:?}");
         };
@@ -2015,6 +2015,33 @@ mod tests {
             "the pitch bits kept, the swim and climb gone: {flags:?}"
         );
         assert_eq!(pitch, 0.5, "the kept pitch on the wire");
+    }
+
+    /// A move to another seat of the same vehicle changes only the seat (`0x6ec517`-`0x6ec524`):
+    /// no swim stop, though the body still swims.
+    #[test]
+    fn a_seat_change_on_the_same_vehicle_stops_no_swim() {
+        use crate::creature_anim::move_flags as mf;
+        let (mut w, me, _) = world();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        w.insert_resource(crate::net::NetCommands(tx));
+        w.insert_resource(crate::player::Player::with_move_flags(mf::FORWARD));
+        set_ride(&mut w, me, Some(rider(CART, 0)), true);
+        {
+            let mut p = w.resource_mut::<crate::player::Player>();
+            assert_eq!(p.seat.map(|s| s.pose.seat), Some(0), "seated");
+            p.swimming = true;
+            p.driven.block.start_swim();
+        }
+        set_ride(&mut w, me, Some(rider(CART, 1)), true);
+        let p = w.resource::<crate::player::Player>();
+        assert_eq!(p.seat.map(|s| s.pose.seat), Some(1), "on the other seat");
+        assert!(p.swimming, "the latch kept");
+        assert_ne!(
+            p.driven.block.flags & benilla_movement::flags::SWIMMING,
+            0,
+            "the block still swims"
+        );
     }
 
     /// `0x749ed0`: a reload tells the new VM of our seat again, entering alone while the enter runs,

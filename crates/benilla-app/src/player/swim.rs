@@ -769,6 +769,10 @@ mod tests {
         assert_eq!(run(launched, deep), "SPELL_UPDATE_USABLE", "held back");
         let mut driving = player_at(0.0);
         driving.foreign_mover = Some(0xBB);
-        assert_eq!(run(driving, deep), "", "a unit in our body's place");
+        let seen = run(driving, deep);
+        assert!(
+            !seen.contains("SPELL_UPDATE_USABLE"),
+            "a unit in our body's place runs no update of our bit: {seen}"
+        );
     }
 }

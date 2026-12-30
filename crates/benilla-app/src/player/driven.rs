@@ -2670,7 +2670,7 @@ mod tests {
         };
         for (how, board) in [
             ("step", &by_step as &dyn Fn(MoveBlock, u64) -> MoveBlock),
-            ("move", &by_move),
+            ("move", &by_move as &dyn Fn(MoveBlock, u64) -> MoveBlock),
         ] {
             let b = board(swimmer(0, 0), guid);
             assert_eq!(b.transport, guid, "{how}: aboard");
@@ -2705,8 +2705,15 @@ mod tests {
                 0,
                 "{how}: the same deck changes nothing"
             );
-            let b = board(swimmer(0, 0), 0);
-            assert_ne!(b.flags & mf::SWIMMING, 0, "{how}: none boards nothing");
+            let mut leaving = swimmer(0, 0);
+            leaving.transport = guid;
+            let b = board(leaving, 0);
+            assert_eq!(b.transport, 0, "{how}: off the deck");
+            assert_ne!(
+                b.flags & mf::SWIMMING,
+                0,
+                "{how}: leaving for none stops nothing"
+            );
         }
     }
 
