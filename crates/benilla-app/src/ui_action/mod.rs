@@ -59,8 +59,9 @@ pub(crate) use errors::{
 };
 pub(crate) use weapon_icon::{auto_attack_icon, melee_auto_attack_icon, ranged_weapon_icon};
 
-/// `Attack`, the auto-attack pseudo-spell: it toggles melee rather than casting. The use path
-/// keys on this id; the icon keys on `SPELL_EFFECT_ATTACK`, which only 6603 carries.
+/// `Attack`, the auto-attack pseudo-spell: the cast attempt keys on `SPELL_EFFECT_ATTACK`, which
+/// only 6603 carries; test fixtures name its id.
+#[cfg(test)]
 pub(crate) const SPELL_ATTACK: u32 = 6603;
 
 /// A slot word's pet-action kind, `0x10000000 | index` (`0x5a78c0`): the temporary bar's slots

@@ -515,6 +515,35 @@ impl CastLadder<'_, '_> {
             );
             return;
         }
+        // The send's flying leg (`0x80afe3`-`0x80b0ae`) on the cursor's send too.
+        let flying = self.own.single().ok().is_some_and(|(store, _)| {
+            self.spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(spell_id))
+                .is_some_and(|d| {
+                    flying_refusal(
+                        d,
+                        store,
+                        self.auto.move_flags(),
+                        prelude.dismount,
+                        !prelude.cancel_form.is_empty(),
+                        self.spells.as_deref(),
+                        &self.spell_mods,
+                        true,
+                    )
+                })
+        });
+        if flying {
+            debug!("spell: {spell_id} refused at the send — flying (0x2e)");
+            self.refuse_targeted_at(
+                spell_id,
+                commit,
+                count,
+                target,
+                CastFail::local(spell_id, 0x2e),
+            );
+            return;
+        }
         let send = SendCommit {
             stands,
             cancel_auras,
@@ -693,9 +722,7 @@ impl CastLadder<'_, '_> {
                 let entry = store.0.unit_virtual_item_entry(2).unwrap_or(0);
                 let display = entry != 0
                     && self.displays.as_deref().is_some_and(|d| {
-                        d.item_dbc
-                            .get(&entry)
-                            .is_some_and(|row| row.display != 0)
+                        d.item_dbc.get(&entry).is_some_and(|row| row.display != 0)
                     });
                 display && store.0.unit_flags2() & 0x400 == 0
             });
@@ -979,6 +1006,44 @@ impl CastLadder<'_, '_> {
             }
             return;
         }
+        // The send's flying leg (`0x80afe3`-`0x80b0ae`), on the pet's own store and flags.
+        if let (Some(d), Some(store)) = (send_def, ctx.rel.self_store) {
+            let is_player = ctx.self_guid != Some(pet);
+            if flying_refusal(
+                d,
+                store,
+                ctx.self_move_flags,
+                false,
+                false,
+                self.spells.as_deref(),
+                &self.spell_mods,
+                is_player,
+            ) {
+                debug!("ui_pet: pet cast {spell_id} refused locally — flying (0x2e)");
+                send_attempt.refuse(
+                    &mut self.press,
+                    self.pending.as_mut(),
+                    CastFail::local(spell_id, 0x2e),
+                    target.unwrap_or(0),
+                );
+                self.pending.mark_went(count);
+                let tail = SendTail {
+                    spell_id,
+                    caster: ctx.self_guid.filter(|&g| g == pet),
+                    visuals: false,
+                    attack_at: target,
+                    now,
+                    attempt: true,
+                    count,
+                };
+                if self.press.raises_at_step() {
+                    self.press.tail(tail);
+                } else {
+                    self.finish_send(tail);
+                }
+                return;
+            }
+        }
         let attack_at = target;
         let target = match (target, corpse_target) {
             (Some(unit), Some(bit)) => UseItemTarget::Corpse(bit, unit),
@@ -1109,37 +1174,6 @@ impl CastLadder<'_, '_> {
             fail,
             target.unwrap_or(0),
         );
-    }
-
-    /// The cast attempt's dead rung alone, for the Attack button, whose short-circuit leaves the
-    /// ladder right after it.
-    pub(crate) fn dead_refusal(
-        &mut self,
-        spell_id: u32,
-        self_store: Option<&crate::net::ObjectStore>,
-    ) -> bool {
-        let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
-        if !dead_refusal_condition(def, self_store) {
-            return false;
-        }
-        let count = self.pending.take_count();
-        let caster = self.self_guid.as_deref().and_then(|g| g.0);
-        let gate = self.finishes(caster);
-        let attempt = Attempt {
-            def,
-            commit: CastCommit::Spell,
-            spell_id,
-            count,
-            caster,
-            gate,
-        };
-        attempt.refuse(
-            &mut self.press,
-            self.pending.as_mut(),
-            CastFail::local(spell_id, 0x13),
-            0,
-        );
-        true
     }
 
     /// Run the ladder for `spell_id` and commit as `commit` says, with no attack pick: no 1.12 item
@@ -1621,9 +1655,8 @@ fn send_spell_cast(
     // is told about the weapon.
     if let Some(d) = def.filter(|_| above_pick) {
         if let Some(store) = ctx.rel.self_store {
-            let refusal = match super::usable::equipped_check_cached(
-                d, store, objects, items, true,
-            ) {
+            let refusal = match super::usable::equipped_check_cached(d, store, objects, items, true)
+            {
                 Err(reason) => Some(reason),
                 Ok(matched) => super::usable::ammo_refusal(
                     matched.as_ref(),
@@ -1655,9 +1688,7 @@ fn send_spell_cast(
     // A ranged-slot spell (`Attributes & 0x2`) needs a usable ranged item in slot 17 for the active
     // player (`0x80d47f`-`0x80d4e1`), else refusal `0x1c`.
     if let (Some(d), Some(store), true) = (def, ctx.rel.self_store, above_pick) {
-        if d.attributes & 0x2 != 0
-            && !matches!(commit, CastCommit::Pet { .. })
-        {
+        if d.attributes & 0x2 != 0 && !matches!(commit, CastCommit::Pet { .. }) {
             let usable = store
                 .0
                 .player_inv_slot(crate::items::EQUIPMENT_SLOT_RANGED)
@@ -2081,6 +2112,57 @@ fn send_spell_cast(
     // The pending send's stand, dismount and unshift go out ahead of the cast.
     let stands = prelude.stand && press.raises_at_step();
     let cancel_auras = prelude.send(commands, ecs, press);
+    // The send's flying leg (`0x80afe3`-`0x80b0ae`), after the mount and form steps.
+    if let (Some(d), Some(store)) = (send_def, ctx.rel.self_store) {
+        if flying_refusal(
+            d,
+            store,
+            ctx.self_move_flags,
+            prelude.dismount,
+            !prelude.cancel_form.is_empty(),
+            spells,
+            spell_mods,
+            true,
+        ) {
+            debug!("ui_action: cast {spell_id} refused locally — flying (0x2e)");
+            send_attempt.refuse(
+                &mut *press,
+                &mut *pending,
+                CastFail::local(spell_id, 0x2e),
+                object_target.unwrap_or(0),
+            );
+            pending.mark_went(count);
+            let tail = SendTail {
+                spell_id,
+                caster: casts_as_pet(commit, send_def),
+                visuals: false,
+                attack_at: target,
+                now,
+                attempt: true,
+                count,
+            };
+            if press.raises_at_step() {
+                press.tail(tail);
+            } else {
+                finish_send(
+                    tail,
+                    spells,
+                    objects,
+                    (self_player, &*pending, swing),
+                    (modal, mode_auto, ground.script_active()),
+                    ecs,
+                    commands,
+                    sheath,
+                    auto_repeat,
+                    queued_melee,
+                    cooldowns,
+                    spell_mods,
+                    press,
+                );
+            }
+            return;
+        }
+    }
     // Every commit files its record (`0x80cda8`), so a `UNIT_SPELLCAST_SENT` listener reads it: the pet's caster is the pet, an item use's the item (`0x805fc0`), else the player.
     let record = crate::spell::PendingRecord {
         target: object_target.unwrap_or(0),
@@ -2934,6 +3016,43 @@ fn send_target_refusal(
     )
 }
 
+/// The send's flying leg (`0x80afe3`-`0x80b0ae`): a flying caster (`movement & 0x2000000`) whose
+/// mount display field is set while its copy is gone or held for passengers (`0x80affc`-`0x80b018`),
+/// or whose form was suppressed (`0x80b01a`), refuses `SPELL_FAILED_MOVING` (shared `0x2e`) for a
+/// channeled spell (`AttributesEx & 0x44`) with `ChannelInterruptFlags & 0x18` (`0x80b027`), or a
+/// spell with `InterruptFlags & 0x1`, not auto-repeat (`AttributesEx2 & 0x20`), with a cast time
+/// (`0x80b081` -> `0x7ff180`) or `AuraInterruptFlags & 0x18` (`0x80b08d`).
+#[allow(clippy::too_many_arguments)]
+fn flying_refusal(
+    d: &benilla_formats::SpellDisplay,
+    store: &crate::net::ObjectStore,
+    move_flags: crate::creature_anim::move_flags::MoveFlags,
+    copy_gone: bool,
+    suppressed: bool,
+    spells: Option<&Spells>,
+    spell_mods: &crate::spell::SpellModifiers,
+    is_player: bool,
+) -> bool {
+    use crate::creature_anim::move_flags;
+    if !move_flags.intersects(move_flags::FLYING) {
+        return false;
+    }
+    let mounted = store.0.unit_mount_field() > 0
+        && (copy_gone || store.0.unit_mount_copy() == 0 || store.0.unit_mount_held());
+    if !(mounted || suppressed || store.0.unit_form_suppressed()) {
+        return false;
+    }
+    if d.attributes_ex & 0x44 != 0 && d.channel_interrupt_flags & 0x18 != 0 {
+        return true;
+    }
+    if d.interrupt_flags & 0x1 == 0 || d.auto_repeat() {
+        return false;
+    }
+    let level = store.0.unit_level().unwrap_or(0);
+    let has_time = spells.is_some_and(|s| s.has_cast_time(d, level, is_player, Some(spell_mods)));
+    has_time || d.aura_interrupt_flags & 0x18 != 0
+}
+
 /// The cast attempt's legs after crowd control (`0x739650`), on `ctx`'s caster, ours or the pet's:
 /// mounted, seated, water, moving, form, stealth, the caster aura legs and the area, the first
 /// refusal ending it, else what the send does first.
@@ -3032,8 +3151,7 @@ fn mounted_leg(
     // Unless `Attributes & 0x01000000`, a mounted caster the auto-dismount check refuses reads 0x39
     // "You are mounted"; any other dismounts at the send. The range gate runs first, so mounted and
     // out of range reads "Out of range.".
-    let dismount =
-        validator::cast_mounted_refusal(own.is_some_and(|f| f.unit_mount_display_id() > 0), def);
+    let dismount = validator::cast_mounted_refusal(own.is_some_and(|f| f.unit_is_mounted()), def);
     if dismount && !auto_dismount {
         debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
         return Err(0x39);
@@ -3471,15 +3589,15 @@ mod tests {
                 vec![CastFail::local(PLAIN, 0x13)],
                 "{label}: \"You are dead\""
             );
-            let refused = world
-                .run_system_once(move |mut ladder: CastLadder| {
-                    ladder.dead_refusal(ATTACK, Some(store))
-                })
-                .expect("one-shot");
-            assert!(refused, "{label}: the Attack button stops at the same rung");
+            press(&mut world, ATTACK, store);
+            assert!(
+                rx.try_recv().is_err(),
+                "{label}: the Attack button sends nothing"
+            );
             assert_eq!(
                 crate::ui_action::take_refusals(&mut world),
-                vec![CastFail::local(ATTACK, 0x13)]
+                vec![CastFail::local(ATTACK, 0x13)],
+                "{label}: the Attack button stops at the same rung"
             );
         }
 
@@ -6718,7 +6836,9 @@ mod tests {
             t.subclass = subclass;
             t.ammo_type = ammo_type;
             t.flags = flags;
-            world.resource_mut::<Items>().insert_template(entry, Some(t));
+            world
+                .resource_mut::<Items>()
+                .insert_template(entry, Some(t));
         }
         if let Some((entry, class, subclass)) = arrow {
             pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
@@ -6735,7 +6855,9 @@ mod tests {
             let mut t = crate::items::test_template("Arrow");
             t.class = class;
             t.subclass = subclass;
-            world.resource_mut::<Items>().insert_template(entry, Some(t));
+            world
+                .resource_mut::<Items>()
+                .insert_template(entry, Some(t));
         }
         if ammo_id != 0 {
             pairs.push((FIELD_PLAYER_AMMO_ID, ammo_id));
@@ -6802,13 +6924,8 @@ mod tests {
         let (refusals, sent) = ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 2)));
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
-            sent.iter().any(|c| matches!(
-                c,
-                ClientCommand::CastSpell {
-                    spell_id: 5001,
-                    ..
-                }
-            )),
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
             "{sent:?}"
         );
     }
@@ -6834,13 +6951,8 @@ mod tests {
         let (refusals, sent) = ranged_attempt(def(), item((45, 45)), 0, None);
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
-            sent.iter().any(|c| matches!(
-                c,
-                ClientCommand::CastSpell {
-                    spell_id: 5001,
-                    ..
-                }
-            )),
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
             "{sent:?}"
         );
     }
@@ -6851,7 +6963,8 @@ mod tests {
     fn a_pet_ranged_attempt_needs_its_virtual_ranged_item() {
         use crate::net::ObjectStore;
         use benilla_protocol::field::{
-            FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH, FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID,
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH,
+            FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID,
         };
         const PET: u64 = 0x2a;
         let def = || benilla_formats::SpellDisplay {
@@ -6861,9 +6974,8 @@ mod tests {
         let run = |displays: Option<crate::entities::ItemDisplays>, item: u32, flags2: u32| {
             let (mut world, rx) = world();
             let mut spells = Spells::empty_for_tests();
-            spells.catalog = benilla_formats::SpellCatalog::from_displays(
-                [(5001, def())].into_iter().collect(),
-            );
+            spells.catalog =
+                benilla_formats::SpellCatalog::from_displays([(5001, def())].into_iter().collect());
             world.insert_resource(spells);
             if let Some(d) = displays {
                 world.insert_resource(d);
@@ -6907,13 +7019,465 @@ mod tests {
             ("no displays", run(None, 3001, 0)),
             ("disarmed", run(Some(displays()), 3001, 0x400)),
         ] {
-            assert!(
-                sent.is_empty(),
-                "{name}: no packet: {sent:?} {refusals:?}"
-            );
+            assert!(sent.is_empty(), "{name}: no packet: {sent:?} {refusals:?}");
             assert_eq!(refusals, vec![CastFail::local(5001, reason)], "{name}");
         }
         let (refusals, _) = run(Some(displays()), 3001, 0);
-        assert!(refusals.is_empty(), "the virtual ranged item passes: {refusals:?}");
+        assert!(
+            refusals.is_empty(),
+            "the virtual ranged item passes: {refusals:?}"
+        );
+    }
+
+    /// A player store with a mount field and any shadow state the caller sets.
+    fn fly_store(
+        mount: u32,
+        shadow: impl FnOnce(&mut benilla_protocol::ObjectFields),
+    ) -> crate::net::ObjectStore {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        let mut fields = benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_MOUNTDISPLAYID, mount),
+        ]);
+        shadow(&mut fields);
+        crate::net::ObjectStore(fields)
+    }
+
+    /// The send's flying leg (`0x80afe3`-`0x80b0ae`) at its own door: the flying bit, the mount
+    /// copy and held bit, the form suppression and both refusal arms, each passed with one fact
+    /// missing.
+    #[test]
+    fn flying_refusal_reads_the_mount_form_and_both_arms() {
+        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
+        let mut spells = Spells::empty_for_tests();
+        spells.cast_times = SpellCastTimeCatalog::from_rows([
+            (
+                7,
+                SpellCastTime {
+                    base_ms: 1500,
+                    per_level_ms: 0,
+                    minimum_ms: 0,
+                },
+            ),
+            (
+                8,
+                SpellCastTime {
+                    base_ms: 0,
+                    per_level_ms: 0,
+                    minimum_ms: 0,
+                },
+            ),
+        ]);
+        let mods = crate::spell::SpellModifiers::default();
+        let check = |def: &SpellDisplay,
+                     store: &crate::net::ObjectStore,
+                     flags: MoveFlags,
+                     copy_gone,
+                     suppressed,
+                     player| {
+            flying_refusal(
+                def,
+                store,
+                flags,
+                copy_gone,
+                suppressed,
+                Some(&spells),
+                &mods,
+                player,
+            )
+        };
+        let channel = SpellDisplay {
+            attributes_ex: 0x44,
+            channel_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        let no_attr = SpellDisplay {
+            channel_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        let no_channel = SpellDisplay {
+            attributes_ex: 0x44,
+            ..Default::default()
+        };
+        let other_channel = SpellDisplay {
+            attributes_ex: 0x44,
+            channel_interrupt_flags: 0x40,
+            ..Default::default()
+        };
+        let mounted = fly_store(2404, |_| {});
+        assert!(!check(
+            &channel,
+            &mounted,
+            MoveFlags::empty(),
+            false,
+            false,
+            true
+        ));
+        assert!(!check(&channel, &mounted, FLYING, false, false, true));
+        assert!(check(&channel, &mounted, FLYING, true, false, true));
+        assert!(!check(&no_attr, &mounted, FLYING, true, false, true));
+        assert!(!check(&no_channel, &mounted, FLYING, true, false, true));
+        assert!(!check(&other_channel, &mounted, FLYING, true, false, true));
+        let dropped = fly_store(2404, |f| {
+            assert!(f.drop_mount());
+        });
+        assert!(check(&channel, &dropped, FLYING, false, false, true));
+        let held = fly_store(2404, |f| f.hold_mount(2404));
+        assert!(check(&channel, &held, FLYING, false, false, true));
+        let bare = fly_store(0, |_| {});
+        assert!(!check(&channel, &bare, FLYING, false, false, true));
+        assert!(check(&channel, &bare, FLYING, false, true, true));
+        let suppressed = fly_store(0, |f| f.suppress_form());
+        assert!(check(&channel, &suppressed, FLYING, false, false, true));
+
+        let timed = || SpellDisplay {
+            interrupt_flags: 0x1,
+            casting_time_index: 7,
+            ..Default::default()
+        };
+        assert!(check(&timed(), &mounted, FLYING, true, false, true));
+        let zero_time = SpellDisplay {
+            casting_time_index: 8,
+            ..timed()
+        };
+        assert!(!check(&zero_time, &mounted, FLYING, true, false, true));
+        let aura_only = SpellDisplay {
+            interrupt_flags: 0x1,
+            aura_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        assert!(check(&aura_only, &mounted, FLYING, true, false, true));
+        let aura_no_interrupt = SpellDisplay {
+            interrupt_flags: 0,
+            casting_time_index: 7,
+            aura_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        assert!(!check(
+            &aura_no_interrupt,
+            &mounted,
+            FLYING,
+            true,
+            false,
+            true
+        ));
+        let no_time_row = SpellDisplay {
+            casting_time_index: 99,
+            ..timed()
+        };
+        assert!(!check(&no_time_row, &mounted, FLYING, true, false, true));
+        let no_interrupt = SpellDisplay {
+            interrupt_flags: 0,
+            ..timed()
+        };
+        assert!(!check(&no_interrupt, &mounted, FLYING, true, false, true));
+        let repeating = SpellDisplay {
+            attributes_ex2: 0x20,
+            ..timed()
+        };
+        assert!(!check(&repeating, &mounted, FLYING, true, false, true));
+        let repeating_aura = SpellDisplay {
+            attributes_ex2: 0x20,
+            aura_interrupt_flags: 0x18,
+            ..timed()
+        };
+        assert!(!check(&repeating_aura, &mounted, FLYING, true, false, true));
+        let ranged_zero = SpellDisplay {
+            attributes: 0x2,
+            ..timed()
+        };
+        let ranged_zero = SpellDisplay {
+            casting_time_index: 8,
+            ..ranged_zero
+        };
+        assert!(check(&ranged_zero, &mounted, FLYING, true, false, true));
+        assert!(check(&ranged_zero, &mounted, FLYING, true, false, false));
+        let ranged_no_row = SpellDisplay {
+            casting_time_index: 99,
+            ..ranged_zero
+        };
+        assert!(!check(&ranged_no_row, &mounted, FLYING, true, false, true));
+    }
+
+    /// The send's flying leg end to end on the player's cast attempt: a flying channel spell on
+    /// a mount that would dismount refuses `0x2e` after the dismount request, while the same
+    /// cast standing still sends, and an unmounted caster passes.
+    #[test]
+    fn a_flying_mounted_cast_is_refused_at_the_send() {
+        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use benilla_formats::SpellDisplay;
+        const SPELL: u32 = 5102;
+        let channel = || SpellDisplay {
+            attributes_ex: 0x44,
+            channel_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        let run = |def: SpellDisplay, store: &'static crate::net::ObjectStore, flags: MoveFlags| {
+            let (mut world, rx) = world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog =
+                benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
+            world.insert_resource(spells);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let mut c = ctx();
+                    c.rel.self_store = Some(&*store);
+                    c.self_move_flags = flags;
+                    ladder.send(SPELL, &c, CastCommit::Spell);
+                })
+                .expect("the ladder runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        let mounted: &'static _ = Box::leak(Box::new(fly_store(2404, |_| {})));
+        let unmounted: &'static _ = Box::leak(Box::new(fly_store(0, |_| {})));
+        let (refusals, sent) = run(channel(), mounted, FLYING);
+        assert_eq!(refusals, vec![CastFail::local(SPELL, 0x2e)]);
+        assert!(
+            sent.iter()
+                .all(|c| !matches!(c, ClientCommand::CastSpell { .. })),
+            "no cast packet on a flying refusal: {sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CancelMountAura)),
+            "the send dismounted first: {sent:?}"
+        );
+        let (refusals, sent) = run(channel(), mounted, MoveFlags::empty());
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "{sent:?}"
+        );
+        let (refusals, sent) = run(channel(), unmounted, FLYING);
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "{sent:?}"
+        );
+    }
+
+    /// A held mount is not one the send dismounts (`0x80aee7`), so a flying channel spell on it
+    /// refuses without a dismount request, and the same held mount on the ground casts.
+    #[test]
+    fn a_held_mount_is_not_dismounted_and_a_flying_cast_on_it_refuses() {
+        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use benilla_formats::SpellDisplay;
+        const SPELL: u32 = 5103;
+        let channel = || SpellDisplay {
+            attributes_ex: 0x44,
+            channel_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        let run = |flags: MoveFlags| {
+            let (mut world, rx) = world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(SPELL, channel())].into_iter().collect(),
+            );
+            world.insert_resource(spells);
+            let store: &'static _ = Box::leak(Box::new(fly_store(2404, |f| f.hold_mount(2404))));
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let mut c = ctx();
+                    c.rel.self_store = Some(&*store);
+                    c.self_move_flags = flags;
+                    ladder.send(SPELL, &c, CastCommit::Spell);
+                })
+                .expect("the ladder runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        let (refusals, sent) = run(FLYING);
+        assert_eq!(refusals, vec![CastFail::local(SPELL, 0x2e)]);
+        assert!(
+            sent.iter().all(|c| !matches!(
+                c,
+                ClientCommand::CancelMountAura | ClientCommand::CastSpell { .. }
+            )),
+            "{sent:?}"
+        );
+        let (refusals, sent) = run(MoveFlags::empty());
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .all(|c| !matches!(c, ClientCommand::CancelMountAura)),
+            "{sent:?}"
+        );
+    }
+
+    /// A dropped mount copy with its field still set refuses a flying channel spell without a
+    /// dismount, and a suppressed form on an unmounted caster does too.
+    #[test]
+    fn a_flying_cast_refuses_on_a_dropped_mount_or_a_suppressed_form() {
+        use crate::creature_anim::move_flags::FLYING;
+        use benilla_formats::SpellDisplay;
+        const SPELL: u32 = 5104;
+        let run = |store: &'static crate::net::ObjectStore| {
+            let (mut world, rx) = world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SPELL,
+                    SpellDisplay {
+                        attributes_ex: 0x44,
+                        channel_interrupt_flags: 0x18,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let mut c = ctx();
+                    c.rel.self_store = Some(&*store);
+                    c.self_move_flags = FLYING;
+                    ladder.send(SPELL, &c, CastCommit::Spell);
+                })
+                .expect("the ladder runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        for (name, store) in [
+            (
+                "dropped mount",
+                fly_store(2404, |f| {
+                    f.drop_mount();
+                }),
+            ),
+            ("suppressed form", fly_store(0, |f| f.suppress_form())),
+        ] {
+            let leaked: &'static _ = Box::leak(Box::new(store));
+            let (refusals, sent) = run(leaked);
+            assert_eq!(refusals, vec![CastFail::local(SPELL, 0x2e)], "{name}");
+            assert!(
+                sent.iter().all(|c| !matches!(
+                    c,
+                    ClientCommand::CancelMountAura | ClientCommand::CastSpell { .. }
+                )),
+                "{name}: {sent:?}"
+            );
+        }
+    }
+
+    /// The pet's send takes the same flying leg on its own store and flags (`0x80afe3`): a
+    /// flying pet with a dropped mount copy refuses its channel spell, and standing still sends.
+    #[test]
+    fn a_flying_pet_cast_is_refused_at_its_send() {
+        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use benilla_formats::SpellDisplay;
+        const SPELL: u32 = 5105;
+        const PET: u64 = 0x2a;
+        let run = |flags: MoveFlags| {
+            let (mut world, rx) = world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SPELL,
+                    SpellDisplay {
+                        attributes_ex: 0x44,
+                        channel_interrupt_flags: 0x18,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            let pet: &'static _ = Box::leak(Box::new(fly_store(2404, |f| {
+                f.drop_mount();
+            })));
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let mut c = ctx();
+                    c.self_guid = Some(PET);
+                    c.rel.self_store = Some(&*pet);
+                    c.self_move_flags = flags;
+                    ladder.send_pet(SPELL, &c, PET);
+                })
+                .expect("the ladder runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        let (refusals, sent) = run(FLYING);
+        assert_eq!(refusals, vec![CastFail::local(SPELL, 0x2e)]);
+        assert!(
+            sent.iter()
+                .all(|c| !matches!(c, ClientCommand::PetCastSpell { .. })),
+            "{sent:?}"
+        );
+        let (refusals, sent) = run(MoveFlags::empty());
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
+            "{sent:?}"
+        );
+    }
+
+    /// The cursor's send (`0x80ac90` at its click) takes the flying leg too: with the mover
+    /// flying and auto-dismount on for flight, a mounted channel click refuses `0x2e`.
+    #[test]
+    fn a_flying_cursor_commit_is_refused_at_the_send() {
+        use crate::creature_anim::move_flags::FLYING;
+        use benilla_formats::SpellDisplay;
+        const SPELL: u32 = 5106;
+        let (mut world, rx, me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                SPELL,
+                SpellDisplay {
+                    attributes_ex: 0x44,
+                    channel_interrupt_flags: 0x18,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world.insert_resource(crate::player::Player::with_move_flags(FLYING));
+        world.insert_resource(cast_target::AutoDismount {
+            ground: true,
+            flying: true,
+        });
+        world.entity_mut(me).insert(fly_store(2404, |_| {}));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                ladder.commit_targeted(SPELL, CastCommit::Spell, TargetedBind::Unit(0x99));
+            })
+            .expect("the commit runs as a one-shot system");
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![CastFail::local(SPELL, 0x2e)]
+        );
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            sent.iter()
+                .all(|c| !matches!(c, ClientCommand::CastSpell { .. })),
+            "{sent:?}"
+        );
     }
 }
