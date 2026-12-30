@@ -1011,13 +1011,15 @@ impl AttackPick<'_, '_> {
     /// `TargetNearestEnemy`, which commits its pick before this returns, so a call after this one
     /// reads it. The target is then the selection as it stands: a fruitless scan leaves a friendly
     /// unit selected for the final gate to refuse, and only an empty selection is
-    /// `ERR_NO_ATTACK_TARGET`.
+    /// `ERR_NO_ATTACK_TARGET`. `messages` is the validator's switch (`[ebp+0x18]` of `0x72bdb0`):
+    /// off, a refusal shows no line.
     pub(crate) fn target(
         &mut self,
         passed: Option<u64>,
         selection: &mut Selection,
         seam: &mut crate::creature_anim::AttackSeam,
         check_range: bool,
+        messages: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> Option<u64> {
         if !passed.or(selection.guid).is_some_and(|g| self.keeps(g)) {
@@ -1036,7 +1038,7 @@ impl AttackPick<'_, '_> {
         } else if let Some(guid) = passed {
             self.select(guid, selection, seam, sink);
         }
-        self.gated(selection, check_range, sink)
+        self.gated(selection, check_range, messages, sink)
     }
 
     /// The validator's select of the unit it was passed, held or not (`0x72c183` -> `0x524bf0`).
@@ -1076,11 +1078,17 @@ impl AttackPick<'_, '_> {
         &mut self,
         selection: &Selection,
         check_range: bool,
+        messages: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> Option<u64> {
+        let mut refuse = |key| {
+            if messages {
+                sink.line(crate::ui_action::UiError::key(key));
+            }
+        };
         let Some(guid) = selection.guid else {
             debug!("attack: nothing to attack (ERR_NO_ATTACK_TARGET)");
-            sink.line(crate::ui_action::UiError::key("ERR_NO_ATTACK_TARGET"));
+            refuse("ERR_NO_ATTACK_TARGET");
             return None;
         };
         // The second resolve: a miss refuses with no message.
@@ -1091,7 +1099,7 @@ impl AttackPick<'_, '_> {
         // The mounted range leg, ahead of the final gate.
         if check_range && self.scan.mounted_out_of_reach(guid, store) {
             debug!("attack: mounted, {guid:#x} is past melee reach (ERR_OUT_OF_RANGE)");
-            sink.line(crate::ui_action::UiError::key("ERR_OUT_OF_RANGE"));
+            refuse("ERR_OUT_OF_RANGE");
             return None;
         }
         // The final gate's target legs; its actor legs repeat phase A's dead and mounted refusals,
@@ -1104,7 +1112,7 @@ impl AttackPick<'_, '_> {
             self.scan.self_store(),
         ) {
             debug!("attack: {guid:#x} fails the final gate (ERR_INVALID_ATTACK_TARGET)");
-            sink.line(crate::ui_action::UiError::key("ERR_INVALID_ATTACK_TARGET"));
+            refuse("ERR_INVALID_ATTACK_TARGET");
             return None;
         }
         Some(guid)
