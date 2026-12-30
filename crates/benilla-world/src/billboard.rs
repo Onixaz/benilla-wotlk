@@ -346,42 +346,114 @@ pub(crate) fn face_billboards(
                     return;
                 }
             }
-            // The gseq attach anchor, stamped on the first placement pass (model `+0x68`). Written
-            // once: a `get_or_insert` through the `Mut` would mark the card changed every frame.
-            let attach_ms = match card.gseq_attach_ms {
-                Some(ms) => ms,
-                None => {
-                    card.gseq_attach_ms = Some(elapsed_ms);
-                    elapsed_ms
-                }
-            };
-            let card = &*card;
-            let rotation = billboard_basis(card.kind, card.placement_rot, fwd, right, up);
-            // The global-sequence scale pulse on the instance's anchored cursor, `sceneNow − attach`.
-            let pulse = card.scale_anim.as_ref().map_or(Vec3::ONE, |a| {
-                Vec3::from_array(a.sample(elapsed_ms.wrapping_sub(attach_ms)))
-            });
-            // The armed bob on the arm cursor `elapsed − arm_ms`, turned and sized by the placement.
-            let bob = card.seq_translation.as_ref().map_or(Vec3::ZERO, |a| {
-                card.placement_rot
-                    * (Vec3::from_array(a.sample(elapsed_ms.wrapping_add(card.arm_neg_ms)))
-                        * card.scale)
-            });
-            let placed = Transform {
-                translation: card.world_pivot + bob,
-                rotation,
-                scale: card.scale * pulse,
-            };
-            // The local takes no change mark: the global written below is the pose.
-            if *tf != placed {
-                *tf.bypass_change_detection() = placed;
-            }
-            // Past the animate, which places no card: this write is what renders.
-            let placed_global = GlobalTransform::from(placed);
-            if *global != placed_global {
-                *global = placed_global;
-            }
+            place_card(
+                &mut card,
+                &mut tf,
+                &mut global,
+                elapsed_ms,
+                (fwd, right, up),
+            );
         });
+}
+
+/// Turns one card to a camera basis about its pivot, with its scale pulse and armed bob, the one
+/// placement both the world's pass and a model frame's run.
+fn place_card(
+    card: &mut Mut<'_, BillboardCard>,
+    tf: &mut Mut<'_, Transform>,
+    global: &mut Mut<'_, GlobalTransform>,
+    elapsed_ms: u32,
+    (fwd, right, up): (Vec3, Vec3, Vec3),
+) {
+    // The gseq attach anchor, stamped on the first placement pass (model `+0x68`). Written
+    // once: a `get_or_insert` through the `Mut` would mark the card changed every frame.
+    let attach_ms = match card.gseq_attach_ms {
+        Some(ms) => ms,
+        None => {
+            card.gseq_attach_ms = Some(elapsed_ms);
+            elapsed_ms
+        }
+    };
+    let card = &*card;
+    let rotation = billboard_basis(card.kind, card.placement_rot, fwd, right, up);
+    // The global-sequence scale pulse on the instance's anchored cursor, `sceneNow − attach`.
+    let pulse = card.scale_anim.as_ref().map_or(Vec3::ONE, |a| {
+        Vec3::from_array(a.sample(elapsed_ms.wrapping_sub(attach_ms)))
+    });
+    // The armed bob on the arm cursor `elapsed − arm_ms`, turned and sized by the placement.
+    let bob = card.seq_translation.as_ref().map_or(Vec3::ZERO, |a| {
+        card.placement_rot
+            * (Vec3::from_array(a.sample(elapsed_ms.wrapping_add(card.arm_neg_ms))) * card.scale)
+    });
+    let placed = Transform {
+        translation: card.world_pivot + bob,
+        rotation,
+        scale: card.scale * pulse,
+    };
+    // The local takes no change mark: the global written below is the pose.
+    if **tf != placed {
+        *tf.bypass_change_detection() = placed;
+    }
+    // Past the animate, which places no card: this write is what renders.
+    let placed_global = GlobalTransform::from(placed);
+    if **global != placed_global {
+        **global = placed_global;
+    }
+}
+
+/// Faces a model frame's cards to that frame's camera, the camera drawing their layer: a frame
+/// draws its own scene with its own camera (`0x960280` → `0x95ff39`), and the frame's cards are
+/// placed against it with the world's placement. The frame draws every model in its scene, so
+/// no world cull holds a card back; an owner gone takes its card with it.
+#[allow(clippy::type_complexity)] // the card tuple, as the world's
+pub(crate) fn face_frame_billboards(
+    mut commands: Commands,
+    time: Res<Time>,
+    cams: Query<
+        (
+            &GlobalTransform,
+            &bevy::camera::visibility::RenderLayers,
+            &Camera,
+        ),
+        Without<WorldCamera>,
+    >,
+    owners: Query<&GlobalTransform, (Without<Camera>, Without<BillboardCard>)>,
+    mut cards: Query<
+        (
+            Entity,
+            &mut BillboardCard,
+            &mut Transform,
+            &mut GlobalTransform,
+            &bevy::camera::visibility::RenderLayers,
+        ),
+        (
+            crate::view::SceneObject,
+            With<crate::scene_list::FrameSceneMember>,
+        ),
+    >,
+) {
+    let elapsed_ms = time.elapsed().as_millis() as u32;
+    for (entity, mut card, mut tf, mut global, layers) in &mut cards {
+        let Some((cam, _, _)) = cams
+            .iter()
+            .find(|(_, l, c)| c.is_active && l.intersects(layers))
+        else {
+            continue;
+        };
+        if let Some(owner) = card.follow {
+            let Ok(gt) = owners.get(owner) else {
+                commands.entity(entity).despawn();
+                continue;
+            };
+            let pivot = card.local_pivot;
+            let placement = gt.compute_transform();
+            if !card.is_placed_at(placement, pivot) {
+                card.re_place(placement, pivot);
+            }
+        }
+        let basis = (*cam.forward(), *cam.right(), *cam.up());
+        place_card(&mut card, &mut tf, &mut global, elapsed_ms, basis);
+    }
 }
 
 /// Registers the [`BillboardPlace`] pass; the model spawn sites spawn cards, in Update.
@@ -421,7 +493,12 @@ impl Plugin for BillboardPlugin {
             ),
         )
         // The cards on a bone's anchor read the frame the animate left there.
-        .add_systems(PostUpdate, face_billboards.in_set(SceneStep::Pose));
+        .add_systems(
+            PostUpdate,
+            (face_billboards, face_frame_billboards)
+                .chain()
+                .in_set(SceneStep::Pose),
+        );
     }
 }
 
@@ -740,6 +817,67 @@ mod tests {
             Vec3::ZERO,
             "the frame's card is not the world's to place"
         );
+    }
+
+    /// A frame draws its scene with its own camera (`0x960280` → `0x95ff39`), so a frame's card
+    /// is seated on its owner and turned to the camera drawing its layer, with the world's
+    /// placement: a card under a frame camera turned a quarter from the world's faces that camera,
+    /// and the world's card beside it still faces the world's. A frame card no active camera draws
+    /// is left alone, and one whose owner is gone goes with it.
+    #[test]
+    fn a_frames_card_faces_its_frames_camera_with_the_worlds_placement() {
+        use bevy::camera::visibility::RenderLayers;
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.add_systems(Update, (face_billboards, face_frame_billboards));
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
+        let turned = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let layer = RenderLayers::layer(9);
+        app.world_mut().spawn((
+            Camera::default(),
+            GlobalTransform::from(turned),
+            layer.clone(),
+        ));
+        let at = Vec3::new(3.0, 1.5, 0.0);
+        let root = app
+            .world_mut()
+            .spawn(GlobalTransform::from_translation(at))
+            .id();
+        let card = |app: &mut App, layers: Option<RenderLayers>| {
+            let mut e = app.world_mut().spawn((
+                BillboardCard::frame_following(BillboardKind::Spherical, Vec3::ZERO, root),
+                Transform::IDENTITY,
+            ));
+            if let Some(l) = layers {
+                e.insert((l, crate::scene_list::FrameSceneMember));
+            }
+            e.id()
+        };
+        let world = card(&mut app, None);
+        let frame = card(&mut app, Some(layer));
+        let undrawn = card(&mut app, Some(RenderLayers::layer(10)));
+        app.update();
+        let tf = |app: &App, e: Entity| *app.world().entity(e).get::<Transform>().unwrap();
+        let face = |cam: Transform| {
+            billboard_basis(
+                BillboardKind::Spherical,
+                Quat::IDENTITY,
+                *cam.forward(),
+                *cam.right(),
+                *cam.up(),
+            )
+        };
+        assert!(tf(&app, frame).translation.distance(at) < 1e-5);
+        // The same turn, either sign: `angle_between`'s acos is too coarse in f32 near zero.
+        let same = |a: Quat, b: Quat| a.dot(b).abs() > 1.0 - 1e-5;
+        assert!(same(tf(&app, frame).rotation, face(turned)));
+        assert!(same(tf(&app, world).rotation, face(Transform::IDENTITY)));
+        assert!(!same(face(turned), face(Transform::IDENTITY)));
+        assert_eq!(tf(&app, undrawn), Transform::IDENTITY, "no camera draws it");
+        app.world_mut().despawn(root);
+        app.update();
+        assert!(app.world().get_entity(frame).is_err(), "its owner took it");
     }
 
     /// The R14 PVP shoulder (`LShoulder_Mail_PVPAlliance_C_01`): billboard bone 1's pivot and its
