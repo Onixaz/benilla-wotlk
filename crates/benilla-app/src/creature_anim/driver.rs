@@ -221,7 +221,10 @@ pub(crate) fn oneshot_is_live(
 fn retire_overlay(drv: &mut AnimDriver, player: &mut AnimationPlayer, total: f32) {
     drv.arm.end(Bone::Key);
     let out = drv.overlay.take().map(|ov| ov.node);
-    if drv.overlay_fade.is_some_and(|f| fade_lambda(&f) > 0.5) {
+    if drv
+        .overlay_fade
+        .is_some_and(|f| select::keeps_running_fade(fade_lambda(&f)))
+    {
         if let Some(n) = out {
             player.stop(n);
         }

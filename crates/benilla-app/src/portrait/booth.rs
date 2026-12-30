@@ -1139,9 +1139,10 @@ fn arm_turn(
     // The half-blend refusal: a running blend with λ > 0.5 is not re-seeded; the old secondary
     // keeps its window and the primary is dropped. λ equal to 0.5 re-seeds. A second arrow nudge
     // within 250 ms of a release meets it.
-    let refused = turn
-        .fade
-        .is_some_and(|f| crate::creature_anim::select::blend_lambda(fade_frac(&f, now)) > 0.5);
+    let refused = turn.fade.is_some_and(|f| {
+        use crate::creature_anim::select::{blend_lambda, keeps_running_fade};
+        keeps_running_fade(blend_lambda(fade_frac(&f, now)))
+    });
     if refused {
         // The outgoing primary is dropped; the secondary keeps its older pose and λ.
         if let Some(out) = outgoing.filter(|o| *o != node) {
