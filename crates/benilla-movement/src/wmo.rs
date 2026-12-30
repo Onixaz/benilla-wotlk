@@ -1175,6 +1175,38 @@ mod tests {
         assert_eq!(group_faces(&g, &all, 0x84), vec![0, 1]);
     }
 
+    /// A ray's box outcodes a vertex as outside a side only when it lies strictly past it
+    /// (`0x7c6842`-`0x7c6894`: `test ah,0x41` for the least, `test ah,0x5` / `jp` for the most),
+    /// unlike a box's query: a face whose corners lie on the side or past it still meets the ray.
+    #[test]
+    fn a_rays_box_keeps_a_vertex_on_its_side() {
+        let slack = RAY_BOX_SLACK;
+        let tested = |g: &Group, x: f32| {
+            let mut faces = Vec::new();
+            ray_faces(g, Vec3::new(x, 0.5, 1.0), Vec3::new(x, 0.5, -1.0), |r| {
+                r.leaf(0, |f| faces.push(f))
+            });
+            faces
+        };
+        // The most side: the ray at -0.01 reaches x 0 exactly, where vertices 0 and 3 lie; the
+        // others lie past it, at x 1.
+        let g = square();
+        assert_eq!(f64::from(-slack) + f64::from(slack), 0.0);
+        assert_eq!(tested(&g, -slack), vec![0, 1]);
+        assert!(tested(&g, -2.0 * slack).is_empty(), "past the side");
+        // The least side: the square moved to x -63/64..1/64, vertices 1 and 2 on the side, and
+        // the ray at 1/64 + 0.01 (exact in a float), whose box reaches x 1/64 exactly.
+        let v = 1.0f32 / 64.0;
+        let mut g = square();
+        for p in &mut g.vertices {
+            p.x += v - 1.0;
+        }
+        let x = v + slack;
+        assert_eq!(f64::from(x) - f64::from(slack), f64::from(v));
+        assert_eq!(tested(&g, x), vec![0, 1]);
+        assert!(tested(&g, x + slack).is_empty(), "past the side");
+    }
+
     /// The node cache (`0x79ae80`): a leaf takes a digest with at most 300 faces (`0x79aed4`) and
     /// 450 distinct vertices (`0x79af5d`), its vertices in the order its faces first name them and
     /// each face's corners as places in that list; a bigger leaf takes none.
