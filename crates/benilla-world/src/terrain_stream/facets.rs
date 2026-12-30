@@ -274,7 +274,7 @@ pub struct FacetMap {
     /// map had.
     list_revision: u64,
     /// The placed WMOs in the order they were created, and the tiles holding each.
-    defs: Vec<Arc<PlacedWmo>>,
+    defs: Defs,
     /// Each def's place in [`Self::defs`], by unique id.
     def_slots: HashMap<u32, usize>,
     def_refs: HashMap<u32, u32>,
@@ -298,13 +298,58 @@ impl Default for FacetMap {
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
             list_revision: next_list_revision(),
-            defs: Vec::new(),
+            defs: Defs::default(),
             def_slots: HashMap::new(),
             def_refs: HashMap::new(),
             liquid_types: None,
             objects: objects::Objects::default(),
             object_wmos: object_wmos::ObjectWmos::default(),
         }
+    }
+}
+
+/// The map's WMO defs in list order, with a number that names what they hold: a new one whenever
+/// any of them may have changed, never one another list had. A link cast answers from the defs
+/// alone, so two casts of one pose over one revision answer alike
+/// (the link casts' per-frame memo). Every write goes through [`Self::edit`].
+pub(crate) struct Defs {
+    list: Vec<Arc<PlacedWmo>>,
+    revision: u64,
+}
+
+impl Default for Defs {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            revision: next_list_revision(),
+        }
+    }
+}
+
+impl std::ops::Deref for Defs {
+    type Target = Vec<Arc<PlacedWmo>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::fmt::Debug for Defs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.list.fmt(f)
+    }
+}
+
+impl Defs {
+    /// The list to change; it takes a new revision first, whether or not it then changes.
+    pub(crate) fn edit(&mut self) -> &mut Vec<Arc<PlacedWmo>> {
+        self.revision = next_list_revision();
+        &mut self.list
+    }
+
+    /// The number naming what the defs hold now.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -656,6 +701,12 @@ impl FacetMap {
         &self.defs
     }
 
+    /// The number naming what [`Self::wmo_defs`] holds: a new one whenever any def may have
+    /// changed, never one another map's defs had.
+    pub(crate) fn wmo_defs_revision(&self) -> u64 {
+        self.defs.revision()
+    }
+
     /// Test support for [`crate::wmo_portal::mirror_link_defs`]: unlinks the defs `gone` names,
     /// then links `defs` at the list's tail.
     pub fn mirror_defs(&mut self, gone: &[u32], defs: Vec<PlacedWmo>) {
@@ -670,7 +721,7 @@ impl FacetMap {
     /// Links a def at the list's tail (`0x7bf1a5`).
     fn push_def(&mut self, def: PlacedWmo) {
         self.def_slots.insert(def.unique_id, self.defs.len());
-        self.defs.push(Arc::new(def));
+        self.defs.edit().push(Arc::new(def));
     }
 
     /// Unlinks the def `uid`, the rest keeping their order.
@@ -678,7 +729,7 @@ impl FacetMap {
         let Some(at) = self.def_slots.remove(&uid) else {
             return;
         };
-        self.defs.remove(at);
+        self.defs.edit().remove(at);
         for (i, d) in self.defs.iter().enumerate().skip(at) {
             self.def_slots.insert(d.unique_id, i);
         }
