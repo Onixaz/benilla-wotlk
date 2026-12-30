@@ -1653,11 +1653,6 @@ pub(crate) struct AnimDriver {
     /// The Special wanted last frame. Its edge is a play in the reference and clears the deferred
     /// cache; its level must not, so a fast-path park survives mid-air.
     last_special: Option<Special>,
-    /// The airborne snapshot clip `leave_special` stopped, named so the rate sync does not
-    /// restart it (a standing locomotion clip also reads rate 0). A symptom fix for the swim hop's
-    /// short kick, its mechanism open: the reference's blend source keeps running, so it stays
-    /// scoped to the airborne cut.
-    frozen: Option<u16>,
     /// The base clip index, the base id requested for it and the direction mode its fallback gave
     /// it (`0x826350`), so the per-frame rate write re-resolves only on a change.
     base_dir: Option<(u16, u16, u16)>,
@@ -1932,7 +1927,6 @@ impl Default for AnimDriver {
             gait_rate: 1.0,
             mount_display: 0,
             last_special: None,
-            frozen: None,
             base_dir: None,
             start_spent: None,
             start_over: None,

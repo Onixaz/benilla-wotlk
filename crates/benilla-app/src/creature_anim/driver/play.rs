@@ -716,10 +716,9 @@ pub(super) fn play(
 /// Writes the rate of whatever bone 0 holds, once a frame in every mode: the client's per-frame
 /// write over the armed clip sits outside the selector, and a creature's JumpLandRun (187) resolves
 /// to its Run (5) through the model's lookup, a gait cycle that needs the rate. Only a clip the
-/// scaler covers is written, so the fast path's 2× and the whiff's 0.5× survive; the frozen clip is
-/// skipped even so. The rate keeps the direction mode the requested id's fallback gave the clip
-/// (`0x826b00`), so a reversed Walk stays reversed at its gait rate. [`AnimDriver::gait_rate`] gets
-/// the rate read back off bone 0.
+/// scaler covers is written, so the fast path's 2× and the whiff's 0.5× survive. The rate keeps the
+/// direction mode the requested id's fallback gave the clip (`0x826b00`), so a reversed Walk stays
+/// reversed at its gait rate. [`AnimDriver::gait_rate`] gets the rate read back off bone 0.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync_base_rate(
     drv: &mut AnimDriver,
@@ -733,32 +732,29 @@ pub(super) fn sync_base_rate(
     let Some(clip_idx) = player.root_clip() else {
         return;
     };
-    if drv.frozen != Some(clip_idx) {
-        drv.frozen = None;
-        if let Some((clip, rate)) = anims
-            .clip(clip_idx)
-            .and_then(|c| select::scaled_rate(c, speed, model_scale).map(|r| (c, r)))
-        {
-            let requested = drv.playing().0;
-            let dir = match drv.base_dir {
-                Some((idx, req, dir)) if idx == clip_idx && Some(req) == requested => dir,
-                _ => {
-                    // Re-resolved only when the clip or the request changes.
-                    let dir = requested
-                        .map(|req| resolved(anims, req, catalog))
-                        .filter(|r| r.id == clip.anim_id)
-                        .map_or(0, |r| r.dir_flags);
-                    drv.base_dir = requested.map(|req| (clip_idx, req, dir));
-                    dir
-                }
-            };
-            let rate = benilla_assets::ResolvedAnim {
-                id: clip.anim_id,
-                dir_flags: dir,
+    if let Some((clip, rate)) = anims
+        .clip(clip_idx)
+        .and_then(|c| select::scaled_rate(c, speed, model_scale).map(|r| (c, r)))
+    {
+        let requested = drv.playing().0;
+        let dir = match drv.base_dir {
+            Some((idx, req, dir)) if idx == clip_idx && Some(req) == requested => dir,
+            _ => {
+                // Re-resolved only when the clip or the request changes.
+                let dir = requested
+                    .map(|req| resolved(anims, req, catalog))
+                    .filter(|r| r.id == clip.anim_id)
+                    .map_or(0, |r| r.dir_flags);
+                drv.base_dir = requested.map(|req| (clip_idx, req, dir));
+                dir
             }
-            .rate(rate);
-            player.set_bone_speed(0, rate, now_ms);
+        };
+        let rate = benilla_assets::ResolvedAnim {
+            id: clip.anim_id,
+            dir_flags: dir,
         }
+        .rate(rate);
+        player.set_bone_speed(0, rate, now_ms);
     }
     drv.gait_rate = player.root().map_or(1.0, |s| s.current.rate);
 }
@@ -801,24 +797,6 @@ pub(super) fn swing_over(
     now_ms: i64,
 ) -> bool {
     oneshot_finished(player, anims, id, catalog, now_ms) || loop_ran_out(drv, player, now_ms)
-}
-
-/// Whether bone 0 holds `sp`'s own enter or loop clip, compared on the resolved id so a rolled
-/// variation counts. Leaving an arc must still only that clip: a refused arc leaves the locked
-/// clip on bone 0, and a stilled clip never finishes, so it would never release the lock.
-pub(super) fn holds_own_clip(
-    anims: &ModelAnimations,
-    catalog: Option<&AnimDataCatalog>,
-    sp: Special,
-    clip_idx: u16,
-) -> bool {
-    let Some(cur) = anims.clip(clip_idx) else {
-        return false;
-    };
-    [sp.enter(), sp.loop_id()]
-        .into_iter()
-        .filter_map(|id| find_resolved(anims, id, catalog))
-        .any(|head| head.anim_id == cur.anim_id)
 }
 
 /// The live qualifying anim-kit effect's raw kit anim id (`[kit+0x8]`, `0x71e4d0`-`0x71e4d5`),
@@ -904,9 +882,7 @@ pub(super) fn base_asked(
 ) -> Option<Playing> {
     let state = player.root()?;
     let clip_idx = state.current.clip?;
-    // An arc's clip a landing stilled still counts as running, at its own rate.
-    let stilled = drv.frozen == Some(clip_idx);
-    if !stilled && past_one_pass(&state.current, now_ms) {
+    if past_one_pass(&state.current, now_ms) {
         return None;
     }
     let id = drv
@@ -918,7 +894,7 @@ pub(super) fn base_asked(
         clip: clip_idx,
         bone: 0,
         at: state.current.sample_time_secs(now_ms),
-        rate: if stilled { 1.0 } else { state.current.rate },
+        rate: state.current.rate,
     })
 }
 
@@ -1179,8 +1155,9 @@ pub(super) fn enter_special(
 }
 
 /// Leaves Special `sp`, returning the mode to adopt: a new Special's entry, the land pick after an
-/// airborne state, else the gait's pick. `mv` is the unit as it landed, `moving` as it is,
-/// `past_landing` a re-pick that came after the landing.
+/// airborne state, else the gait's pick. The arc's clip runs on in the outgoing slot (`0x826c95`).
+/// `mv` is the unit as it landed, `moving` as it is, `past_landing` a re-pick that came after the
+/// landing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn leave_special(
     drv: &mut AnimDriver,
@@ -1199,28 +1176,6 @@ pub(super) fn leave_special(
     past_landing: bool,
     clock: &AnimClock,
 ) -> Mode {
-    // Stills the cut airborne clip, so the gait fades in over a held kick as the reference shows.
-    // How the reference holds it is untraced, and it is no pose snapshot (its blend source keeps
-    // its own clock), so this must not spread to other cross-fades. Only the arc's own clip is
-    // stilled; `frozen` names it for the rate write.
-    if matches!(sp, Special::Jump | Special::Fall) {
-        if let Some(clip_idx) = player.root_clip() {
-            if holds_own_clip(anims, catalog, sp, clip_idx) {
-                player.set_bone_speed(0, 0.0, clock.now_ms);
-                drv.frozen = Some(clip_idx);
-            } else if benilla_assets::trace::enabled() {
-                // Traced, since a declined freeze is otherwise invisible.
-                let held = anims.clip(clip_idx).map(|c| c.anim_id);
-                benilla_assets::trace::line(
-                    "anim",
-                    &format!(
-                        "anim freeze DECLINED leaving {sp:?}: bone 0 holds {held:?}, not this \
-                         arc's clip"
-                    ),
-                );
-            }
-        }
-    }
     if let Some(next) = special {
         enter_special(
             drv,

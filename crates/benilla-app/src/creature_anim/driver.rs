@@ -48,8 +48,8 @@ pub(super) mod wound;
 
 pub(super) use grip::drive_hand_grip;
 use play::{
-    base_asked, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished, play_clip,
-    roll_loop, roll_oneshot, swing_over, torso_asked, Bone, KitBase, Playing,
+    base_asked, loop_ran_out, model_loop_end, oneshot_finished, play_clip, roll_loop, roll_oneshot,
+    swing_over, torso_asked, Bone, KitBase, Playing,
 };
 use wound::{wound_play, WoundEdge, WoundTurn};
 
@@ -2671,17 +2671,7 @@ fn drive_unit(
             oneshot_keeps = keeps;
         } else {
             // Full-body: the clip replaces the base on bone 0 even over a Special, last writer
-            // wins. An airborne arc's own clip freezes first before the outgoing snapshot copy.
-            if let Some(sp) =
-                special.filter(|sp| matches!(sp, select::Special::Jump | select::Special::Fall))
-            {
-                if player
-                    .root_clip()
-                    .is_some_and(|idx| holds_own_clip(anims, catalog, sp, idx))
-                {
-                    player.set_bone_speed(0, 0.0, clock.now_ms);
-                }
-            }
+            // wins.
             if let Some((clip_idx, c, looping, replay, window)) = picked {
                 drv.loop_end = window;
                 let (at, rate) = match kit_base {

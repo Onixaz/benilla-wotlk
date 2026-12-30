@@ -1337,9 +1337,10 @@ fn turning_in_place_never_unpins_the_stationary_cast_hold() {
     assert_eq!(overlay, Some(51), "…and loops the hold masked on the torso");
 }
 
-/// JumpStart plays out over a swim re-latch; a ground landing still cuts it, stilled.
+/// JumpStart plays out over a swim re-latch; a ground landing cuts it, and it runs on as it fades
+/// (`0x826c95`, `0x82f592`): nothing on the landing's path writes its speed.
 #[test]
-fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
+fn the_swim_relatch_holds_the_kick_and_a_ground_cut_fades_it_running() {
     let mut app = app();
     let model = || ModelAnimations {
         clips: vec![
@@ -1397,7 +1398,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     );
     let (kick_speed, _) =
         speed_and_time(&app, unit, 3).expect("the held JumpStart is still the armed clip");
-    assert_eq!(kick_speed, 1.0, "held, not frozen — the kick keeps playing");
+    assert_eq!(kick_speed, 1.0, "the held kick keeps playing");
 
     // Advance past JumpStart's 150 ms blend-in so Stand has retired from the outgoing slot before
     // landing cuts JumpStart into outgoing (`0x826c95`).
@@ -1418,10 +1419,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     );
     let (kick_speed, _) =
         speed_and_time(&app, unit, 3).expect("the cut JumpStart still fades under the transition");
-    assert_eq!(
-        kick_speed, 0.0,
-        "the ground cut is FROZEN mid-pose: its speed is 0"
-    );
+    assert_eq!(kick_speed, 1.0, "the cut kick keeps its own clock");
 }
 
 /// A remote unit kneels on `UNIT_FLAG_LOOTING`; moving outranks it.
@@ -4859,10 +4857,9 @@ mod base_anim_lock {
             .id()
     }
 
-    /// The landing freeze stills only the arc's own clip, never the locked `Knockdown`, which must
-    /// finish to release the lock.
+    /// A landing leaves the locked `Knockdown` running, which must finish to release the lock.
     #[test]
-    fn a_jump_taken_while_locked_never_freezes_the_locked_clip() {
+    fn a_jump_taken_while_locked_leaves_the_locked_clip_running() {
         let mut app = app();
         let unit = knocked_jumper(&mut app);
         app.update(); // settle: Stand
@@ -4895,15 +4892,9 @@ mod base_anim_lock {
         advance(&mut app, 16);
 
         assert_eq!(
-            app.world().entity(unit).get::<AnimDriver>().unwrap().frozen,
-            None,
-            "the landing's freeze is the AIRBORNE clip's alone — it must never still a clip the \
-             arc did not arm"
-        );
-        assert_eq!(
             speed_and_time(&app, unit, knockdown).map(|(s, _)| s),
             Some(1.0),
-            "…so the Knockdown runs on, finishes, and releases the lock"
+            "the Knockdown runs on, finishes, and releases the lock"
         );
     }
 
