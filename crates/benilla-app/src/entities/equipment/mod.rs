@@ -237,6 +237,34 @@ pub(super) struct HeldItems {
 
 pub(super) const ATTACH_SLOTS: usize = 8;
 
+impl HeldItems {
+    /// Weapons by `(slot, attach id, display)`, for a test.
+    #[cfg(test)]
+    pub(in crate::entities) fn holding(items: &[(usize, u16, u32)]) -> Self {
+        let mut slots = [None; ATTACH_SLOTS];
+        for &(slot, attach, display) in items {
+            slots[slot] = Some(HeldSlot {
+                display,
+                kind: ItemModelKind::Weapon,
+                attach,
+                visual: 0,
+            });
+        }
+        Self { slots }
+    }
+
+    /// The hands an item closes: one hanging at the right hand's point (1) closes the right, one
+    /// at the left's (2) the left; a forearm shield closes none. A model frame's copy closes its
+    /// hands by the same occupancy (`0x5976a0`-`0x5976e4` → `0x4e7700`).
+    pub(in crate::entities) fn grip(&self) -> crate::creature_anim::HandGrip {
+        let holds = |id: u16| self.slots.iter().flatten().any(|s| s.attach == id);
+        crate::creature_anim::HandGrip {
+            right: holds(attach_id::HAND_RIGHT),
+            left: holds(attach_id::HAND_LEFT),
+        }
+    }
+}
+
 /// What the disarm reflex left attached: the reference builds attachments from events, and this is
 /// the one such state kept across frames. The reference's disarm handlers run on any unit whose
 /// disarm bits change (`0x73c330` main flag, `0x73c5d0` off-hand and ranged flags); as a hand's
@@ -932,3 +960,19 @@ mod nock_tests {
 #[cfg(test)]
 #[path = "nock_gate_tests.rs"]
 mod nock_gate_tests;
+
+#[cfg(test)]
+mod grip_tests {
+    use super::*;
+
+    /// An item closes the hand whose point it hangs at, 1 the right and 2 the left; a forearm
+    /// shield closes none. The world's units and a model frame's copy read this one rule.
+    #[test]
+    fn an_item_closes_the_hand_whose_point_it_hangs_at() {
+        use attach_id::{HAND_LEFT, HAND_RIGHT, SHIELD};
+        let grip = HeldItems::holding(&[(0, HAND_RIGHT, 1), (1, SHIELD, 2)]).grip();
+        assert!(grip.right && !grip.left, "the sword, not the shield");
+        let grip = HeldItems::holding(&[(2, HAND_LEFT, 3)]).grip();
+        assert!(!grip.right && grip.left, "the bow");
+    }
+}

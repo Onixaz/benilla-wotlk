@@ -12974,3 +12974,60 @@ fn a_clip_restarted_in_mid_play_fires_no_key_it_never_reached() {
     fired.extend(play_out(&mut app));
     assert_eq!(fired, [*b"$CSS", *b"$CAH"]);
 }
+
+/// The key bone's blended re-arm meets 12340's one cross-fade rule (`0x826c95`-`0x826d45`): a
+/// running fade whose λ is above one half keeps its outgoing pose and window, and one at one half
+/// takes the live primary as its outgoing pose over the incoming clip's window. The pane's turn
+/// meets the same rule ([`super::super::select::keeps_running_fade`]).
+#[test]
+fn a_key_bone_re_arm_keeps_a_fade_above_half_and_reseeds_one_at_half() {
+    use super::super::{Overlay, OverlayFade};
+    let node = AnimationNodeIndex::new;
+    let overlay = |n| Overlay {
+        node: node(n),
+        id: 0,
+        looping: false,
+        passes: 1,
+        picked: false,
+        kit: false,
+        lifted: false,
+    };
+    let mut player = AnimationPlayer::default();
+    // 90% of the window left: λ = (3 − 1.8)·0.81 = 0.972.
+    let mut drv = AnimDriver {
+        overlay: Some(overlay(2)),
+        overlay_fade: Some(OverlayFade {
+            out: Some(node(1)),
+            left: 0.9,
+            total: 1.0,
+        }),
+        ..Default::default()
+    };
+    super::retire_overlay(&mut drv, &mut player, 0.25);
+    let kept = drv.overlay_fade.expect("the running fade stays");
+    assert_eq!(kept.out, Some(node(1)), "the old outgoing pose stays");
+    assert_eq!(
+        (kept.left, kept.total),
+        (0.9, 1.0),
+        "and so does its window"
+    );
+
+    // Half the window left: λ = (3 − 1)·0.25 = 0.5, which re-seeds.
+    let mut drv = AnimDriver {
+        overlay: Some(overlay(3)),
+        overlay_fade: Some(OverlayFade {
+            out: Some(node(1)),
+            left: 0.5,
+            total: 1.0,
+        }),
+        ..Default::default()
+    };
+    super::retire_overlay(&mut drv, &mut player, 0.25);
+    let seeded = drv.overlay_fade.expect("a new fade");
+    assert_eq!(
+        seeded.out,
+        Some(node(3)),
+        "the live primary is the outgoing pose"
+    );
+    assert_eq!((seeded.left, seeded.total), (0.25, 0.25));
+}
