@@ -732,6 +732,42 @@ mod tests {
         }
     }
 
+    /// A face is met out to 1.05 of the ray (`0xa40314`), past its end, in a box the ray reaches.
+    #[test]
+    fn a_floor_is_met_out_to_a_twentieth_past_the_rays_end() {
+        let deep = |z: f32| {
+            let mut def = wmo(vec![(OUTDOOR, floor(z, SOLID, 0))]);
+            let mut model = Model::clone(def.model.as_deref().unwrap());
+            for b in model.group_bounds.iter_mut().chain([&mut model.bounds]) {
+                (b.min.z, b.max.z) = (-1100.0, 10.0);
+            }
+            def.prepare(Arc::new(model));
+            def
+        };
+        // The way down runs from 1.1 to -999, 1000.1 yards: -1020 lies at 1.021 of it, -1060
+        // at 1.061.
+        assert_eq!(at(vec![deep(-1020.0)], 1.0, None), Floor::Wmo(Some(7)));
+        assert_eq!(at(vec![deep(-1060.0)], 1.0, None), Floor::Ground);
+    }
+
+    /// An outdoor group's box is tested against the ray as an indoor one's is (`0x7ae880`): its
+    /// floor under the unit is not met where the ray misses the group's box.
+    #[test]
+    fn an_outdoor_floor_answers_only_where_the_ray_meets_its_groups_box() {
+        let shifted = |lo: f32, hi: f32| {
+            let mut def = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+            let mut model = Model::clone(def.model.as_deref().unwrap());
+            (model.group_bounds[0].min.x, model.group_bounds[0].max.x) = (lo, hi);
+            def.prepare(Arc::new(model));
+            def
+        };
+        assert_eq!(
+            at(vec![shifted(-10.0, 10.0)], 1.0, None),
+            Floor::Wmo(Some(7))
+        );
+        assert_eq!(at(vec![shifted(20.0, 30.0)], 1.0, None), Floor::Ground);
+    }
+
     /// The edge slack is lopsided at the corners (`0x983490`): the coordinate along the first
     /// edge stops at `1 + slack` (`0x9835ab`), the one along the second only through the sum. A
     /// ray just past the first edge's far corner misses a face that one just past the second's
@@ -1069,6 +1105,29 @@ mod tests {
             def.model = Some(Arc::new(model));
             let links = links_at(vec![def], 1.0, None, true);
             assert_eq!(links.placed, link(0, group), "{side} {z}");
+        }
+    }
+
+    /// Of a room's portals crossed as near, the later one's record stands (`0x7af66d`): two
+    /// references to one opening, of opposite signs, name the room or the group behind it by
+    /// their order.
+    #[test]
+    fn a_later_opening_wins_a_tie() {
+        for (sides, group) in [([1, -1], 1), ([-1, 1], 0)] {
+            let mut def = opening(0, 0, 0.5);
+            let mut model = Model::clone(def.model.as_deref().unwrap());
+            let mut room = Group::clone(model.groups[0].as_deref().unwrap());
+            room.portal_refs = (1, 2);
+            model.groups[0] = Some(Arc::new(room));
+            let r = model.portals.refs[1];
+            model.portals.refs.truncate(1);
+            model
+                .portals
+                .refs
+                .extend(sides.map(|side| PortalRef { side, ..r }));
+            def.model = Some(Arc::new(model));
+            let links = links_at(vec![def], 1.0, None, true);
+            assert_eq!(links.placed, link(0, group), "{sides:?}");
         }
     }
 
