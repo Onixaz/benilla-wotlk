@@ -25,6 +25,7 @@ use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
 use crate::unit_auras::UnitAuras;
 
+use super::dispel_leg::Stance;
 use super::{cast_target, rank_pick, validator, AutoRepeatActive};
 use crate::ui_action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
 
@@ -239,10 +240,21 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
     /// The looted object, the loot-target refusal of disenchant and enchanting casts (`0x71b700`).
     pub(crate) loot_latch: Option<ResMut<'w, crate::ui_loot::LootLatch>>,
+    /// The reaction inputs of the send's dispel leg on a cursor click (`0x803500`).
+    reactions: ClickReactions<'w>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
     pub(crate) modal: crate::auto_combat::ModalNextSpell<'w>,
     /// Combat-mode bits (`[player+0x1858]`), read by the attempt tail (`0x80d921`, `0x80d96a`).
     pub(crate) mode_flags: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+}
+
+/// What the attack and assist checks read besides the two units.
+#[derive(SystemParam)]
+struct ClickReactions<'w> {
+    factions: Option<Res<'w, crate::target::Factions>>,
+    reputations: Option<Res<'w, crate::net::Reputations>>,
+    names: Option<Res<'w, crate::names::NameCache>>,
+    roster: Option<Res<'w, super::group_relation::GroupRoster>>,
 }
 
 /// What a targeting-cursor click bound: what the location bind or the target bind fills into the
@@ -429,7 +441,44 @@ impl CastLadder<'_, '_> {
             .and_then(|e| self.unit_auras.get(e).ok())
     }
 
-    /// `0x803500` at the cursor's click (`0x80adec`): the target's aura states (waived by the caster's aura 262, `0x72aaf0`) and aura spells, then AttributesEx 0x100.
+    /// The caster's [`dispel_stance`] toward a clicked unit.
+    fn click_stance(
+        &self,
+        caster: (u64, &crate::net::ObjectStore),
+        unit: (u64, &crate::net::ObjectStore),
+        is_self: bool,
+    ) -> Stance {
+        let Some(reputations) = self.reactions.reputations.as_deref() else {
+            return Stance::Unknown;
+        };
+        let owner = |store: &crate::net::ObjectStore| {
+            let guid = store
+                .0
+                .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)?;
+            self.objects.store(guid)
+        };
+        let spells = self.spells.as_deref();
+        let rel = cast_target::TargetRelations {
+            target_store: Some(unit.1),
+            target_owner_store: owner(unit.1),
+            self_store: Some(caster.1),
+            factions: self.reactions.factions.as_deref(),
+            reputations,
+            types: crate::creature_type::CreatureTypeSources {
+                names: self.reactions.names.as_deref(),
+                forms: spells.map(|s| &s.forms),
+            },
+            group: super::group_relation::GroupInputs {
+                self_guid: Some(caster.0),
+                target_guid: Some(unit.0),
+                self_owner_store: owner(caster.1),
+                roster: self.reactions.roster.as_deref(),
+            },
+        };
+        dispel_stance(&rel, is_self)
+    }
+
+    /// `0x803500` at the cursor's click (`0x80adec`): the target's aura states (waived by the caster's aura 262, `0x72aaf0`) and aura spells, then AttributesEx 0x100, then the dispel leg.
     fn target_refusal(&self, spell_id: u32, commit: CastCommit, target: Option<u64>) -> Option<u8> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id)?;
@@ -445,6 +494,17 @@ impl CastLadder<'_, '_> {
             super::aura_waiver::created_by_owner((caster_store, caster_auras), unit);
         let target_unit = target.and_then(unit);
         let mut waived = || super::aura_waiver::aura_state_waived(owner_auras, &spells.catalog, d);
+        let caster_guid =
+            casts_as_pet(commit, Some(d)).or_else(|| self.self_guid.as_deref().and_then(|g| g.0));
+        let stance = |store: &crate::net::ObjectStore, caster: bool| {
+            let Some(me) = caster_guid else {
+                return Stance::Unknown;
+            };
+            let guid = if caster { Some(me) } else { target };
+            guid.map_or(Stance::Unknown, |guid| {
+                self.click_stance((me, caster_store), (guid, store), guid == me)
+            })
+        };
         validator::cast_target_refusal(
             d,
             spells,
@@ -452,6 +512,7 @@ impl CastLadder<'_, '_> {
             target_unit,
             Some((caster_store, caster_auras)),
             &mut waived,
+            stance,
         )
     }
 
@@ -474,7 +535,7 @@ impl CastLadder<'_, '_> {
             _ => None,
         };
         if let Some(reason) = self.target_refusal(spell_id, commit, target) {
-            debug!("spell: {spell_id} refused at the send — the target aura legs ({reason:#x})");
+            debug!("spell: {spell_id} refused at the send — the send's target check ({reason:#x})");
             self.refuse_targeted_at(
                 spell_id,
                 commit,
@@ -921,7 +982,7 @@ impl CastLadder<'_, '_> {
         let send_attempt = attempt.with(send_def, spell_id);
         if let Some(reason) = send_target_refusal(send_def, self.spells.as_deref(), ctx, target) {
             debug!(
-                "ui_pet: pet cast {spell_id} refused locally — the target aura legs ({reason:#x})"
+                "ui_pet: pet cast {spell_id} refused locally — the send's target check ({reason:#x})"
             );
             send_attempt.refuse(
                 &mut self.press,
@@ -1938,7 +1999,9 @@ fn send_spell_cast(
     let send_def = spells.and_then(|s| s.catalog.get(spell_id));
     let send_attempt = attempt.with(send_def, spell_id);
     if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
-        debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
+        debug!(
+            "ui_action: cast {spell_id} refused locally — the send's target check ({reason:#x})"
+        );
         send_attempt.refuse(
             &mut *press,
             &mut *pending,
@@ -2792,7 +2855,24 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 /// A local refusal: its reason and the word it names.
 type Refusal = (u8, Option<u32>);
 
-/// `0x803500` at the send (`0x80ae35`): the object target guid (`0x80adc0`-`0x80ae1b`) as a unit, its aura states (waived by aura 262, `0x72aaf0`) and aura spells (no waiver), then AttributesEx 0x100, with the caster listed for implicit target 1 (`0x80357a`).
+/// Which auras the caster may remove from `rel`'s target: the attack check (`0x729740`) first,
+/// then the assist check (`0x7293d0`), as `0x803770`-`0x8037a7` asks them. No faction data leaves it
+/// to the server.
+fn dispel_stance(rel: &cast_target::TargetRelations, is_self: bool) -> Stance {
+    if is_self {
+        Stance::Assist
+    } else if rel.factions.is_none() || rel.self_store.is_none() {
+        Stance::Unknown
+    } else if rel.attackable(false) {
+        Stance::Attack
+    } else if rel.assistable(false) {
+        Stance::Assist
+    } else {
+        Stance::Neither
+    }
+}
+
+/// `0x803500` at the send (`0x80ae35`): the object target guid (`0x80adc0`-`0x80ae1b`) as a unit, its aura states (waived by aura 262, `0x72aaf0`) and aura spells (no waiver), then AttributesEx 0x100 and the dispel leg, with the caster listed for implicit target 1 (`0x80357a`).
 fn send_target_refusal(
     def: Option<&benilla_formats::SpellDisplay>,
     spells: Option<&Spells>,
@@ -2824,6 +2904,11 @@ fn send_target_refusal(
     let caster = ctx.rel.self_store.map(|s| (s, ctx.self_auras));
     let mut waived =
         || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &spells.catalog, d);
+    // The resolved target is `rel`'s target or the caster, the two stores taken above.
+    let stance = |_: &crate::net::ObjectStore, is_caster: bool| {
+        let is_self = is_caster || (ctx.self_guid.is_some() && target == ctx.self_guid);
+        dispel_stance(&ctx.rel, is_self)
+    };
     validator::cast_target_refusal(
         d,
         spells,
@@ -2831,6 +2916,7 @@ fn send_target_refusal(
         target_unit,
         caster,
         &mut waived,
+        stance,
     )
 }
 
@@ -6478,6 +6564,144 @@ mod tests {
             ),
             "ourselves at our own level: {sent:?}"
         );
+    }
+
+    /// Cleanse on ourselves (implicit target 1), and a dispel at a hostile creature or a friendly
+    /// player, at the press and at the cursor's click: with nothing to remove, the refusal and no packet.
+    #[test]
+    fn a_dispel_with_nothing_to_remove_is_never_sent() {
+        use benilla_formats::{FactionCatalog, FactionTemplate, SpellCatalog, SpellDisplay};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH,
+        };
+        use std::collections::HashMap;
+        const SELF_CLEANSE: u32 = 9201;
+        const DISPEL: u32 = 9202;
+        const BUFF: u32 = 9203;
+        const OTHER: u64 = 0x42;
+        // Template 1 is a player like us; template 2 a hostile creature.
+        let player = |faction: u32| {
+            let (kind, flags) = if faction == 1 { (0x19, 0x8) } else { (0x9, 0) };
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, kind),
+                (FIELD_UNIT_FACTIONTEMPLATE, faction),
+                (FIELD_UNIT_FLAGS, flags),
+                (FIELD_UNIT_HEALTH, 100),
+            ]))
+        };
+        let catalog = || {
+            let dispel = |id, target| SpellDisplay {
+                id,
+                effects: [38, 0, 0],
+                effect_misc_value: [1, 0, 0],
+                implicit_target_a1: target,
+                effect_implicit_target_a: [target, 0, 0],
+                targets: if target == 1 { 0 } else { 0x2 },
+                ..Default::default()
+            };
+            SpellCatalog::from_displays(HashMap::from([
+                (SELF_CLEANSE, dispel(SELF_CLEANSE, 1)),
+                (DISPEL, dispel(DISPEL, 25)),
+                (
+                    BUFF,
+                    SpellDisplay {
+                        dispel: 1,
+                        effects: [6, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+            ]))
+        };
+        fn template(faction: u32, group_mask: u32) -> FactionTemplate {
+            FactionTemplate {
+                faction,
+                group_mask,
+                friend_group_mask: group_mask,
+                enemy_group_mask: 12 & !group_mask,
+                enemies: [0; 4],
+                friends: [0; 4],
+            }
+        }
+        let factions = || {
+            crate::target::Factions::from_catalog(FactionCatalog::from_rows(
+                HashMap::from([(1u32, template(1, 2)), (2, template(2, 4))]),
+                HashMap::new(),
+            ))
+        };
+        // Whether the press or the click sent the cast, and what it refused.
+        let cast = |spell: u32, faction: u32, auras: &[(u8, u32, u8)], click: bool| {
+            let (mut world, rx) = world();
+            world.insert_resource(Spells {
+                catalog: catalog(),
+                ..Spells::empty_for_tests()
+            });
+            world.insert_resource(factions());
+            world.init_resource::<crate::net::Reputations>();
+            world.insert_resource(crate::net::SelfGuid(Some(SENDER)));
+            let table = crate::unit_auras::UnitAuras::of(SENDER, auras);
+            let self_cast = spell == SELF_CLEANSE;
+            let none = crate::unit_auras::UnitAuras::default;
+            let me = world
+                .spawn((
+                    SelfPlayer,
+                    player(1),
+                    if self_cast { table } else { none() },
+                ))
+                .id();
+            let table = crate::unit_auras::UnitAuras::of(OTHER, auras);
+            let other = world.spawn((player(faction), table)).id();
+            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            index.0.insert(SENDER, me);
+            index.0.insert(OTHER, other);
+            let auras = auras.to_vec();
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    if click {
+                        ladder.commit_targeted(spell, CastCommit::Spell, TargetedBind::Unit(OTHER));
+                        return;
+                    }
+                    let (me, it, factions) = (player(1), player(faction), factions());
+                    let table = crate::unit_auras::UnitAuras::of(OTHER, &auras);
+                    let base = ctx();
+                    let ctx = cast_target::CastContext {
+                        selection_guid: Some(OTHER),
+                        self_guid: Some(SENDER),
+                        self_auras: Some(&table),
+                        target_auras: Some(&table),
+                        rel: cast_target::TargetRelations {
+                            target_store: Some(&it),
+                            self_store: Some(&me),
+                            factions: Some(&factions),
+                            ..base.rel
+                        },
+                        ..base
+                    };
+                    ladder.send(spell, &ctx, CastCommit::Spell);
+                })
+                .expect("the ladder runs as a one-shot system");
+            let sent = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+            (sent, crate::ui_action::take_refusals(&mut world))
+        };
+        let refused = |spell| {
+            let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x56);
+            (false, vec![CastFail::local(spell, reason)])
+        };
+        let buff = [(0, BUFF, 1)];
+        let debuff = [(0, BUFF, 0x81)];
+        let sent = (true, Vec::new());
+        assert_eq!(cast(SELF_CLEANSE, 1, &[], false), refused(SELF_CLEANSE));
+        assert_eq!(cast(SELF_CLEANSE, 1, &debuff, false), sent);
+        for click in [false, true] {
+            // A hostile player: its buff counts, its debuff does not.
+            assert_eq!(cast(DISPEL, 2, &[], click), refused(DISPEL), "{click}");
+            assert_eq!(cast(DISPEL, 2, &debuff, click), refused(DISPEL), "{click}");
+            assert_eq!(cast(DISPEL, 2, &buff, click), sent, "{click}");
+            // A friendly one: its debuff counts.
+            assert_eq!(cast(DISPEL, 1, &[], click), refused(DISPEL), "{click}");
+            assert_eq!(cast(DISPEL, 1, &debuff, click), sent, "{click}");
+        }
     }
 
     /// `0x80d42a`-`0x80d445`: a cast from an item whose template flags hold `0x10000000` skips the token check whole, while the same item without the flag refuses its reagent `0x5c`.

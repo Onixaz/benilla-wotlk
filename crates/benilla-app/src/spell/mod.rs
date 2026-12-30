@@ -18,6 +18,7 @@ pub(crate) mod cast_target;
 pub(crate) mod combo;
 pub(crate) mod cooldowns;
 mod dest_loc;
+mod dispel_leg;
 pub(crate) mod group_relation;
 mod inflight;
 pub(crate) mod learn_place;
