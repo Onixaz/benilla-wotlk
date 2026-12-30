@@ -579,16 +579,14 @@ fn worn_fits(w: &WornItem, class: u32, subclass_mask: u32) -> bool {
         && subclass_mask & (1 << w.subclass) != 0
 }
 
-/// The search body over a caller-supplied resolver: the first matching slot in ascending order
-/// (`0x6de230`); `Some(None)` is an unresolved item that counts as a match without its stats;
-/// `None` no match.
+/// The search body over a caller-supplied resolver: the first matching slot in ascending order (`0x6de230`); a slot with no item object is skipped (`0x6de2b4`), `None` no match.
 fn equipped_slots_match(
     store: &ObjectStore,
     mask: u32,
     class: u32,
     subclass_mask: u32,
     mut worn: impl FnMut(u64) -> Option<WornItem>,
-) -> Option<Option<WornItem>> {
+) -> Option<WornItem> {
     (0..EQUIPMENT_SLOTS)
         .filter(|slot| mask & (1u32 << slot) != 0)
         .find_map(|slot| {
@@ -596,17 +594,14 @@ fn equipped_slots_match(
             if guid == 0 {
                 return None;
             }
-            match worn(guid) {
-                // Unresolved template: benefit of the doubt.
-                None => Some(None),
-                Some(w) => worn_fits(&w, class, subclass_mask).then_some(Some(w)),
-            }
+            let w = worn(guid)?;
+            worn_fits(&w, class, subclass_mask).then_some(w)
         })
 }
 
 /// `0x8093d0` checks the caster's worn items: the matched item, or the shared refusal reason
 /// (`0x19`-`0x1b`), including the off-hand half of a main-hand-and-off-hand requirement
-/// (`0x8094a3`). `Ok(None)` when the requirement does not apply or the item is unresolved.
+/// (`0x8094a3`). `Ok(None)` when the requirement does not apply.
 fn equipped_check(
     d: &SpellDisplay,
     store: &ObjectStore,
@@ -633,72 +628,60 @@ fn equipped_check(
             return Err(0x1b);
         }
     }
-    Ok(found)
+    Ok(Some(found))
 }
 
-/// [`equipped_check`] for the cast ladder's rung 7: the same search, never querying a missing
-/// template; an uncached one counts as a match.
+/// [`equipped_check`] for the cast ladder's rung: worn class and subclass from `Item.dbc` (`0x707220`, `0x707250`), never a template; a slot with no item object is skipped (`0x6de2b4`).
 pub(crate) fn equipped_check_cached(
     d: &SpellDisplay,
     store: &ObjectStore,
     objects: &Objects,
     items: &Items,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     ranged_rule: bool,
 ) -> Result<Option<WornItem>, u8> {
     let disarmed = crate::items::disarmed_equipment_slots_cached(store, objects, items);
     equipped_check(
         d,
         store,
-        |guid| worn_item_cached(guid, objects, items),
+        |guid| worn_item(guid, objects, item_dbc),
         disarmed,
         ranged_rule,
     )
 }
 
-/// [`equipped_check`] for the usable walk, whose templates may be asked for.
+/// [`equipped_check`] for the usable walk and the tooltip's requirement line.
 fn equipped_check_full(
     d: &SpellDisplay,
     store: &ObjectStore,
     objects: &Objects,
     items: &Items,
     commands: &NetCommands,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     ranged_rule: bool,
 ) -> Result<Option<WornItem>, u8> {
     let disarmed = crate::items::disarmed_equipment_slots(store, objects, items, commands);
     equipped_check(
         d,
         store,
-        |guid| {
-            let obj = objects.object(guid)?;
-            let (entry, durability, max_durability) = (
-                obj.object_entry()?,
-                obj.item_durability(),
-                obj.item_max_durability(),
-            );
-            let t = items.template(entry, guid, commands)?;
-            Some(WornItem {
-                class: t.class,
-                subclass: t.subclass,
-                flags: obj.item_flags().unwrap_or(0),
-                durability,
-                max_durability,
-                entry,
-            })
-        },
+        |guid| worn_item(guid, objects, item_dbc),
         disarmed,
         ranged_rule,
     )
 }
 
-/// The worn item `guid` names from the cached records alone: `None` while its object or its
-/// template has not streamed.
-fn worn_item_cached(guid: u64, objects: &Objects, items: &Items) -> Option<WornItem> {
+/// The worn item `guid` names: `None` while its object has not streamed (`0x6de2b4`); class and subclass come from its `Item.dbc` row (`0x707220`, `0x707250`), the instance fields from it.
+fn worn_item(
+    guid: u64,
+    objects: &Objects,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
+) -> Option<WornItem> {
     let obj = objects.object(guid)?;
-    let entry = obj.object_entry()?;
-    let t = items.template_cached(entry)?;
+    let entry = obj.object_entry().unwrap_or(0);
+    let row = item_dbc.and_then(|rows| rows.get(&entry));
     Some(WornItem {
-        class: t.class,
-        subclass: t.subclass,
+        class: row.map_or(0, |r| u32::from(r.class)),
+        subclass: row.map_or(0, |r| u32::from(r.subclass)),
         flags: obj.item_flags().unwrap_or(0),
         durability: obj.item_durability(),
         max_durability: obj.item_max_durability(),
@@ -719,16 +702,16 @@ pub(crate) fn equipped_item_reason(d: &SpellDisplay) -> u8 {
     }
 }
 
-/// Leg 4, shared with the tooltip's requirement line: does a worn item match `EquippedItemClass`
-/// and `EquippedItemSubClassMask`? An item whose template has not streamed counts as a match.
+/// Leg 4, shared with the tooltip's requirement line: does a worn item match `EquippedItemClass` and `EquippedItemSubClassMask`, its class and subclass from `Item.dbc` alone.
 pub(crate) fn equipped_item_fits(
     d: &SpellDisplay,
     store: &ObjectStore,
     objects: &Objects,
     items: &Items,
     commands: &NetCommands,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
 ) -> bool {
-    equipped_check_full(d, store, objects, items, commands, false).is_ok()
+    equipped_check_full(d, store, objects, items, commands, item_dbc, false).is_ok()
 }
 
 /// The ammo leg of the equipped-item check (`0x8094f5`-`0x8095ee`): a matched weapon whose
@@ -902,7 +885,9 @@ pub(crate) fn spell_usable(
         .store
         .is_some_and(|p| std::ptr::eq(p, ctx.store));
     if active_player {
-        let Ok(matched) = equipped_check_full(d, ctx.store, objects, items, commands, true) else {
+        let Ok(matched) =
+            equipped_check_full(d, ctx.store, objects, items, commands, ctx.item_dbc, true)
+        else {
             return (false, false);
         };
         if ammo_refusal(
@@ -1256,6 +1241,7 @@ mod tests {
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
                 (1 << 3) | if disarmed { DISARMED } else { 0 },
             )];
+            let mut item_dbc = std::collections::HashMap::new();
             for (i, (field, guid)) in hands.iter().enumerate() {
                 pairs.push((*field, *guid as u32));
                 let entry = 500 + i as u32;
@@ -1274,10 +1260,25 @@ mod tests {
                         ..crate::items::test_template("Sword")
                     }),
                 );
+                item_dbc.insert(
+                    entry,
+                    benilla_formats::ItemDbcRow {
+                        class: 2,
+                        subclass: 7,
+                        ..Default::default()
+                    },
+                );
             }
             let store = ObjectStore(ObjectFields::from_pairs(&pairs));
             deps.with_objects(|objects, items, commands| {
-                equipped_item_fits(&needs_a_weapon, &store, objects, items, commands)
+                equipped_item_fits(
+                    &needs_a_weapon,
+                    &store,
+                    objects,
+                    items,
+                    commands,
+                    Some(&item_dbc),
+                )
             })
         };
 
@@ -1312,6 +1313,7 @@ mod tests {
         let fits = |d: &SpellDisplay, hands: &[(u16, u64, u32, u32, u32, u32)]| {
             let mut deps = TestDeps::new();
             let mut pairs = vec![(benilla_protocol::field::FIELD_UNIT_FLAGS, 1u32 << 3)];
+            let mut item_dbc = std::collections::HashMap::new();
             for (i, (field, guid, flags, template_flags, max_dur, dur)) in hands.iter().enumerate()
             {
                 pairs.push((*field, *guid as u32));
@@ -1334,10 +1336,18 @@ mod tests {
                         ..crate::items::test_template("Sword")
                     }),
                 );
+                item_dbc.insert(
+                    entry,
+                    benilla_formats::ItemDbcRow {
+                        class: 2,
+                        subclass: 7,
+                        ..Default::default()
+                    },
+                );
             }
             let store = ObjectStore(ObjectFields::from_pairs(&pairs));
             deps.with_objects(|objects, items, commands| {
-                equipped_item_fits(d, &store, objects, items, commands)
+                equipped_item_fits(d, &store, objects, items, commands, Some(&item_dbc))
             })
         };
 
@@ -1407,6 +1417,7 @@ mod tests {
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
                 (1 << 3) | if disarmed { DISARMED } else { 0 },
             )];
+            let mut item_dbc = std::collections::HashMap::new();
             for (i, field) in [INV_MAINHAND, INV_OFFHAND].iter().enumerate() {
                 let guid = 0x2a + i as u64;
                 pairs.push((*field, guid as u32));
@@ -1426,6 +1437,14 @@ mod tests {
                         ..crate::items::test_template("Sword")
                     }),
                 );
+                item_dbc.insert(
+                    entry,
+                    benilla_formats::ItemDbcRow {
+                        class: 2,
+                        subclass: 7,
+                        ..Default::default()
+                    },
+                );
             }
             let store = ObjectStore(ObjectFields::from_pairs(&pairs));
             deps.with_objects(|objects, items, commands| {
@@ -1440,6 +1459,7 @@ mod tests {
                     objects,
                     items,
                     commands,
+                    Some(&item_dbc),
                 )
             })
         };
@@ -3542,6 +3562,30 @@ mod tests {
         arrow: Option<(u32, u32, u32)>,
         sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
     ) -> (bool, bool) {
+        ranged_walk_inner(d, weapon, ammo_id, arrow, sub_classes, true)
+    }
+
+    /// [`ranged_walk`] with the weapon's template left uncached, the `Item.dbc` row alone present.
+    #[allow(clippy::type_complexity)]
+    fn ranged_walk_uncached(
+        d: &SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+    ) -> (bool, bool) {
+        ranged_walk_inner(d, weapon, ammo_id, arrow, sub_classes, false)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn ranged_walk_inner(
+        d: &SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+        cache_weapon_template: bool,
+    ) -> (bool, bool) {
         use crate::items::TestDeps;
         use benilla_protocol::field::{
             FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
@@ -3557,6 +3601,7 @@ mod tests {
             (FIELD_UNIT_HEALTH, 100),
             (FIELD_UNIT_POWER1, 500),
         ];
+        let mut item_dbc = std::collections::HashMap::new();
         if let Some((entry, class, subclass, ammo_type, flags, template_flags, (dur, max))) = weapon
         {
             pairs.push((SLOT_RANGED, BOW_GUID as u32));
@@ -3571,14 +3616,23 @@ mod tests {
                     (FIELD_ITEM_MAXDURABILITY, max),
                 ]),
             );
-            let mut t = crate::items::test_template("Bow");
-            t.class = class;
-            t.subclass = subclass;
-            t.ammo_type = ammo_type;
-            t.flags = template_flags;
-            deps.items.insert_template(entry, Some(t));
+            if cache_weapon_template {
+                let mut t = crate::items::test_template("Bow");
+                t.class = class;
+                t.subclass = subclass;
+                t.ammo_type = ammo_type;
+                t.flags = template_flags;
+                deps.items.insert_template(entry, Some(t));
+            }
+            item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: class as u8,
+                    subclass: subclass as u8,
+                    ..Default::default()
+                },
+            );
         }
-        let mut item_dbc = std::collections::HashMap::new();
         if let Some((entry, class, subclass)) = arrow {
             pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
             pairs.push((FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32));
@@ -3713,6 +3767,74 @@ mod tests {
         );
     }
 
+    /// The equipped-item search reads the worn item's class and subclass from `Item.dbc`
+    /// (`0x6de2e5`, `0x6de2f7` -> `0x707220`, `0x707250`), never its template (`0x6de2e3`).
+    #[test]
+    fn the_equipped_item_search_reads_class_and_subclass_from_item_dbc_without_a_template() {
+        let d = ranged_spell(2);
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 3, 2, 0, 0, (45, 45))), 0, None, None),
+            (false, false),
+            "the Item.dbc row's wrong subclass refuses without a template"
+        );
+        assert_eq!(
+            ranged_walk(&d, Some((3001, 2, 3, 2, 0, 0, (45, 45))), 0, None, None),
+            (false, false),
+            "the template's subclass does not stand in for the row"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 2, 2, 0, 0, (0, 45))), 0, None, None),
+            (false, false),
+            "a broken item refuses without a template"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 2, 2, 0x10, 0, (45, 45))), 0, None, None),
+            (false, false),
+            "a deprecated item refuses without a template"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 2, 2, 0, 0, (45, 45))), 0, None, None),
+            (true, false),
+            "the row alone satisfies the search"
+        );
+    }
+
+    /// A slot whose guid names no item object is skipped (`0x6de2b4` -> `0x6de310`), not a match.
+    #[test]
+    fn a_worn_slot_with_no_item_object_is_skipped() {
+        use crate::items::TestDeps;
+        const INV_MAINHAND: u16 = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD
+            + 2 * crate::items::EQUIPMENT_SLOT_MAINHAND as u16;
+        let mut deps = TestDeps::new();
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, 1 << 3),
+            (INV_MAINHAND, 0x2a),
+        ]));
+        let item_dbc = std::collections::HashMap::from([(
+            3001u32,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: 7,
+                ..Default::default()
+            },
+        )]);
+        let d = SpellDisplay {
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        deps.with_objects(|objects, items, commands| {
+            assert!(!equipped_item_fits(
+                &d,
+                &store,
+                objects,
+                items,
+                commands,
+                Some(&item_dbc)
+            ));
+        });
+    }
+
     /// A weapon subclass whose `ItemSubClass` flags carry `0x10` skips the ammo leg (`0x809540`);
     /// with the catalog absent the leg still refuses.
     #[test]
@@ -3734,6 +3856,11 @@ mod tests {
             ranged_walk(&d, weapon, 0, None, None),
             (false, false),
             "the flag test is what skips the leg"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, weapon, 0, None, Some(&sub_classes)),
+            (true, false),
+            "the row's subclass skips the leg with no template cached"
         );
     }
 
@@ -3780,6 +3907,14 @@ mod tests {
                     ..crate::items::test_template("Sword")
                 }),
             );
+            let item_dbc = std::collections::HashMap::from([(
+                3001u32,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: 7,
+                    ..Default::default()
+                },
+            )]);
             let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs));
             let cooldowns = Cooldowns::default();
             let reputations = Reputations(Vec::new(), Vec::new());
@@ -3790,6 +3925,7 @@ mod tests {
                 let carried = std::collections::HashMap::new();
                 let mut c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
                 c.sub_classes = None;
+                c.item_dbc = Some(&item_dbc);
                 spell_usable(1, &d, &spells, &c, objects, items, commands, 0)
             })
         };

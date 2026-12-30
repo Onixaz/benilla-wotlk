@@ -6686,6 +6686,26 @@ mod tests {
             (arrow.class, arrow.subclass) = (6, 2);
             items.insert_template(ARROW_ENTRY, Some(arrow));
         }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc.insert(
+            BOW_ENTRY,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: 2,
+                ..Default::default()
+            },
+        );
+        displays.item_dbc.insert(
+            ARROW_ENTRY,
+            benilla_formats::ItemDbcRow {
+                class: 6,
+                subclass: 2,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(displays);
         for (guid, entry, durability) in [(BOW, BOW_ENTRY, 45), (ARROWS, ARROW_ENTRY, 0)] {
             crate::items::test_spawn_item(
                 world,

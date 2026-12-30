@@ -497,6 +497,33 @@ impl CastLadder<'_, '_> {
             let def = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
             // The send's flying leg (`0x80afe3`-`0x80b0ae`) tests the caster object, the pet's or the owner's.
             let owner = owner_casts(def);
+            // The send's stand, mount and form legs (`0x80ae90`-`0x80afa7`) run on the pet with the auto checks false (`0x71b090`, `0x71b0c0`, `0x71b130` answer for the active player alone).
+            let pet_prelude = if owner {
+                None
+            } else {
+                self.objects.store(caster).and_then(|store| {
+                    let fields = Some(&store.0);
+                    let spells = self.spells.as_deref();
+                    seated_leg(spell_id, def, store.0.unit_stand_state(), false)
+                        .and_then(|_| mounted_leg(spell_id, def, fields, false))
+                        .and_then(|_| {
+                            form_leg(spell_id, def, fields, false, self.auras_of(caster), spells)
+                                .map(|_| ())
+                        })
+                        .err()
+                })
+            };
+            if let Some(reason) = pet_prelude {
+                debug!("spell: {spell_id} refused at the send — the pet's caster prelude ({reason:#x})");
+                self.refuse_targeted_at(
+                    spell_id,
+                    commit,
+                    count,
+                    target,
+                    CastFail::local(spell_id, reason),
+                );
+                return;
+            }
             let (store, move_flags) = if owner {
                 (
                     self.own.single().ok().map(|(store, _)| store),
@@ -1701,8 +1728,9 @@ fn send_spell_cast(
     // is told about the weapon.
     if let Some(d) = def.filter(|_| above_pick) {
         if let Some(store) = ctx.rel.self_store {
-            let refusal = match super::usable::equipped_check_cached(d, store, objects, items, true)
-            {
+            let refusal = match super::usable::equipped_check_cached(
+                d, store, objects, items, item_dbc, true,
+            ) {
                 Err(reason) => Some(reason),
                 Ok(matched) => super::usable::ammo_refusal(
                     matched.as_ref(),
@@ -6828,6 +6856,30 @@ mod tests {
         arrow: Option<(u32, u32, u32)>,
         sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
     ) -> (Vec<CastFail>, Vec<ClientCommand>) {
+        ranged_attempt_inner(def, weapon, ammo_id, arrow, sub_classes, true)
+    }
+
+    /// [`ranged_attempt`] with the weapon's template left uncached, the `Item.dbc` row alone present.
+    #[allow(clippy::type_complexity)]
+    fn ranged_attempt_uncached(
+        def: benilla_formats::SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
+    ) -> (Vec<CastFail>, Vec<ClientCommand>) {
+        ranged_attempt_inner(def, weapon, ammo_id, arrow, sub_classes, false)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn ranged_attempt_inner(
+        def: benilla_formats::SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
+        cache_weapon_template: bool,
+    ) -> (Vec<CastFail>, Vec<ClientCommand>) {
         use crate::net::ObjectStore;
         use benilla_protocol::field::{
             FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
@@ -6848,6 +6900,7 @@ mod tests {
         }
         let slot_ranged = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
         let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
+        let mut item_dbc = std::collections::HashMap::new();
         if let Some((entry, class, subclass, ammo_type, flags, template_flags, (dur, max))) = weapon
         {
             pairs.push((slot_ranged, BOW_GUID as u32));
@@ -6864,16 +6917,25 @@ mod tests {
                 ]),
                 false,
             );
-            let mut t = crate::items::test_template("Bow");
-            t.class = class;
-            t.subclass = subclass;
-            t.ammo_type = ammo_type;
-            t.flags = template_flags;
-            world
-                .resource_mut::<Items>()
-                .insert_template(entry, Some(t));
+            if cache_weapon_template {
+                let mut t = crate::items::test_template("Bow");
+                t.class = class;
+                t.subclass = subclass;
+                t.ammo_type = ammo_type;
+                t.flags = template_flags;
+                world
+                    .resource_mut::<Items>()
+                    .insert_template(entry, Some(t));
+            }
+            item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: class as u8,
+                    subclass: subclass as u8,
+                    ..Default::default()
+                },
+            );
         }
-        let mut item_dbc = std::collections::HashMap::new();
         if let Some((entry, class, subclass)) = arrow {
             pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
             pairs.push((FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32));
@@ -7002,6 +7064,60 @@ mod tests {
         );
     }
 
+    /// The equipped-item search reads class and subclass from `Item.dbc` (`0x6de2e5`, `0x6de2f7`
+    /// -> `0x707220`, `0x707250`), never the template (`0x6de2e3`): a wrong subclass, a broken
+    /// item and a deprecated one refuse with no template cached, and the row alone passes.
+    #[test]
+    fn the_ranged_attempt_reads_the_worn_class_and_subclass_from_item_dbc_without_a_template() {
+        let def = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 2,
+            ..Default::default()
+        };
+        let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1d);
+        let refused = |(refusals, sent): (Vec<CastFail>, Vec<ClientCommand>)| {
+            assert!(sent.is_empty(), "{sent:?} {refusals:?}");
+            assert_eq!(refusals, vec![CastFail::local(5001, reason)]);
+        };
+        refused(ranged_attempt_uncached(
+            def(),
+            Some((3001, 2, 3, 2, 0, 0, (45, 45))),
+            0,
+            None,
+            None,
+        ));
+        refused(ranged_attempt(
+            def(),
+            Some((3001, 2, 3, 2, 0, 0, (45, 45))),
+            0,
+            None,
+            None,
+        ));
+        refused(ranged_attempt_uncached(
+            def(),
+            Some((3001, 2, 2, 2, 0, 0, (0, 45))),
+            0,
+            None,
+            None,
+        ));
+        refused(ranged_attempt_uncached(
+            def(),
+            Some((3001, 2, 2, 2, 0x10, 0, (45, 45))),
+            0,
+            None,
+            None,
+        ));
+        let (refusals, sent) =
+            ranged_attempt_uncached(def(), Some((3001, 2, 2, 2, 0, 0, (45, 45))), 0, None, None);
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
+            "{sent:?}"
+        );
+    }
+
     /// A thrown or wand weapon subclass (`ItemSubClass` flags `0x10`) needs no ammo in the attempt
     /// (`0x809540`); the same weapon without the catalog row refuses `0x34`.
     #[test]
@@ -7020,6 +7136,15 @@ mod tests {
         };
         let weapon = Some((3001, 2, subclass, 2, 0, 0, (45, 45)));
         let (refusals, sent) = ranged_attempt(def(), weapon, 0, None, Some(sub_classes));
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
+            "{sent:?}"
+        );
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let sub_classes = benilla_formats::load_item_sub_classes(&mut chain).expect("subclasses");
+        let (refusals, sent) = ranged_attempt_uncached(def(), weapon, 0, None, Some(sub_classes));
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
             sent.iter()
@@ -7623,6 +7748,92 @@ mod tests {
                 .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
             "{sent:?}"
         );
+    }
+
+    /// The pet cursor commit runs the send's stand, mount and form legs (`0x80ae90`-`0x80afa7`)
+    /// on the pet with the auto checks false (`0x71b090`, `0x71b0c0`, `0x71b130` answer for the
+    /// active player alone): seated refuses 0x3e, mounted 0x39, and the form its own reason.
+    #[test]
+    fn a_pet_cursor_commit_reads_the_send_stand_mount_and_form_legs() {
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_BYTES_1, FIELD_UNIT_BYTES_2, FIELD_UNIT_HEALTH,
+            FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        const SPELL: u32 = 5001;
+        const PET: u64 = 0x2a;
+        let run = |def: SpellDisplay, extra: &[(u16, u32)]| {
+            let (mut world, rx, _me) = sender_world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog =
+                benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
+            world.insert_resource(spells);
+            let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
+            pairs.extend_from_slice(extra);
+            let pet = world
+                .spawn(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&pairs),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(PET, pet);
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.commit_targeted(
+                        SPELL,
+                        CastCommit::Pet { caster: PET },
+                        TargetedBind::Unit(0x99),
+                    );
+                })
+                .expect("the commit runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        let plain = || SpellDisplay::default();
+        let refused = |(refusals, sent): (Vec<CastFail>, Vec<ClientCommand>), reason: u8| {
+            assert_eq!(refusals, vec![CastFail::local(SPELL, reason)]);
+            assert!(
+                sent.iter()
+                    .all(|c| !matches!(c, ClientCommand::PetCastSpell { .. })),
+                "{sent:?}"
+            );
+        };
+        let sent_cast = |(refusals, sent): (Vec<CastFail>, Vec<ClientCommand>)| {
+            assert!(refusals.is_empty(), "{refusals:?}");
+            assert!(
+                sent.iter()
+                    .any(|c| matches!(c, ClientCommand::PetCastSpell { .. })),
+                "{sent:?}"
+            );
+        };
+        // Seated: refusal 0x3e with the auto-stand check off for a pet.
+        refused(run(plain(), &[(FIELD_UNIT_BYTES_1, 1)]), 0x3e);
+        sent_cast(run(plain(), &[]));
+        // Mounted: refusal 0x39 with the auto-dismount check off for a pet.
+        refused(run(plain(), &[(FIELD_UNIT_MOUNTDISPLAYID, 2410)]), 0x39);
+        // Shaped: the form check's own refusal (`NotShapeshift`, 0x3d) with auto-unshift off.
+        let shifted = [(FIELD_UNIT_BYTES_2, 15u32 << 24)];
+        refused(
+            run(
+                SpellDisplay {
+                    stances_not: 1 << 14,
+                    ..Default::default()
+                },
+                &shifted,
+            ),
+            0x3d,
+        );
+        sent_cast(run(
+            SpellDisplay {
+                stances: 1 << 14,
+                ..Default::default()
+            },
+            &shifted,
+        ));
     }
 
     /// The cursor's send (`0x80ac90` at its click) takes the flying leg too: with the mover

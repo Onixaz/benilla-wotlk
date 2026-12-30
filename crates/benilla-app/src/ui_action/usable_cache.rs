@@ -1805,6 +1805,18 @@ pub(crate) mod tests {
             bow.ammo_type = 2;
             items.insert_template(BOW, Some(bow));
         }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc.insert(
+            BOW,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: subclass as u8,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(displays);
         let usable = |world: &mut World| {
             step(Pass::Bar)(world);
             let fired = fired(world);
@@ -1896,6 +1908,14 @@ pub(crate) mod tests {
         let displays = |row: bool| {
             let mut d = crate::entities::ItemDisplays::icons_for_tests(
                 benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            );
+            d.item_dbc.insert(
+                BOW,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: 2,
+                    ..Default::default()
+                },
             );
             if row {
                 d.item_dbc.insert(

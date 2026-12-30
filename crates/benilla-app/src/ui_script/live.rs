@@ -2333,6 +2333,7 @@ impl LiveState for LiveView<'_, '_> {
             items,
             commands,
             sub_classes: self.tooltip.sub_classes(),
+            item_dbc: self.tooltip.item_dbc(),
             skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
             spell_mods: self.spell_mods.as_deref().unwrap_or(&no_mods),
             get,
