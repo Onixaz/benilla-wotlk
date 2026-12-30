@@ -2413,6 +2413,189 @@ fn an_item_pick_inside_a_stops_end_casts_the_held_record() {
     assert!(!up);
 }
 
+/// `UseContainerItem` on a bag item with an item-taking cursor casts at that item inside the call
+/// (`0x5d8728`-`0x5d875c` -> `0x5210d0`), equips and uses nothing, and the next Lua line reads the
+/// cursor down.
+#[test]
+fn a_bag_items_use_with_an_item_cursor_casts_at_it_and_clears_the_cursor() {
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.retemplate(|t| t.inventory_type = 5);
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            equip_slots: vec![5],
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+            targeting.count_at_commit(5);
+            rig.lua(
+                "TICK_DO = function() UseContainerItem(0, 1) \
+                 ORDER[#ORDER + 1] = 'next@' .. tostring(SpellIsTargeting()) TICK_DO = nil end",
+            );
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the cast went out at the bag item: {sent:?} {order:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::UseItem { .. } | ClientCommand::AutoEquipItem { .. }
+        )),
+        "nothing equipped or used: {sent:?}"
+    );
+    assert!(
+        order.iter().any(|e| e == "next@nil"),
+        "the next Lua line reads the cursor down: {order:?}"
+    );
+    assert!(!up);
+}
+
+/// A bag item with a cursor that takes no item stops it (`0x5d8731` -> `0x5d873a`) and the click
+/// goes on to the use.
+#[test]
+fn a_bag_items_use_stops_a_cursor_that_takes_no_item_and_goes_on() {
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            rig.lua(
+                "TICK_DO = function() UseContainerItem(0, 1) \
+                 ORDER[#ORDER + 1] = 'next@' .. tostring(SpellIsTargeting()) TICK_DO = nil end",
+            );
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(order[..4], STOPPED, "the cursor stopped: {order:?}");
+    assert!(
+        order.iter().any(|e| e == "next@nil"),
+        "the cursor is down on the next line: {order:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::UseItem { spell_id, .. } if *spell_id == DRINK)),
+        "the click went on to use the item: {sent:?} {order:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::CastSpellItem { .. })),
+        "nothing cast at the item: {sent:?}"
+    );
+    assert!(!up);
+}
+
+/// A locked bag item returns before the cursor legs (`0x5d870c`-`0x5d8713`): the cursor stays up
+/// and nothing is cast, equipped or used.
+#[test]
+fn a_locked_bag_item_returns_before_the_item_cursor() {
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            rig.app
+                .world_mut()
+                .resource_mut::<crate::pending_item_ops::PendingItemOps>()
+                .lock(WATER_GUID);
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+            targeting.count_at_commit(5);
+            rig.lua(
+                "TICK_DO = function() UseContainerItem(0, 1) \
+                 ORDER[#ORDER + 1] = 'next@' .. tostring(SpellIsTargeting()) TICK_DO = nil end",
+            );
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(
+        order.iter().any(|e| e == "next@1"),
+        "the cursor stays up: {order:?}"
+    );
+    assert!(
+        sent.iter().all(|c| !matches!(
+            c,
+            ClientCommand::CastSpellItem { .. }
+                | ClientCommand::UseItem { .. }
+                | ClientCommand::AutoEquipItem { .. }
+        )),
+        "nothing cast, equipped or used: {sent:?}"
+    );
+    assert!(up);
+}
+
 /// `UseInventoryItem` on a worn item inside a stopped cursor's end, the cursor taking an item,
 /// binds the worn item to the record still set (`0x5e8ac9` -> `0x5e8ade` -> `0x5210d0`).
 #[test]

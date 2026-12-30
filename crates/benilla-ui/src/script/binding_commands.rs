@@ -518,7 +518,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SpellTargetItem",
         lua.create_function(|lua, item: Value| {
-            if !super::spellbook::targeting().wants_item {
+            // The cursor's targeting and item-wanted tests (`0x8007f5`, `0x800804`).
+            if super::spellbook::targeting().item_leg() != super::ItemCursorLeg::Take {
                 return Ok(());
             }
             let mut model = crate::script::model_mut_of(lua);

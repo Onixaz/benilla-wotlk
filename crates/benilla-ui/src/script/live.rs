@@ -4530,6 +4530,16 @@ pub(crate) trait TestTargeting {
     fn set_spell_targetable_units(&mut self, guids: impl IntoIterator<Item = u64>);
 }
 
+/// Clear the fixture's targeting cursor, as a host's `SpellStopTargeting` does.
+#[cfg(test)]
+pub(crate) fn stop_test_targeting() {
+    TEST_TARGETING.with(|t| {
+        let t = &mut t.borrow_mut().0;
+        t.active = false;
+        t.wants_item = false;
+    });
+}
+
 /// Answer `known` as the player's known spells on this thread, as [`set_test_book`] does.
 #[cfg(test)]
 pub(crate) fn set_test_known(known: impl IntoIterator<Item = u32>) {

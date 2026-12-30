@@ -235,16 +235,22 @@ pub(crate) fn worn_item_cursor(world: &mut World, id: u32) -> bool {
     if !(1..=19).contains(&id) || !held {
         return false;
     }
-    // The targeting test (`0x7fd620`) and the item-wanted test (`0x7fd760`).
+    // The targeting test (`0x7fd620`) and the item-wanted test (`0x7fd760`), the test the bag and
+    // spell-target-item verbs share.
     let targeting = |world: &World| {
         world
             .get_resource::<crate::spell::SpellTargeting>()
             .filter(|t| t.active())
-            .map(|t| t.wants(crate::spell::TargetingWants::Item))
+            .map(|t| benilla_ui::script::SpellTargetingLive {
+                active: true,
+                wants_item: t.wants(crate::spell::TargetingWants::Item),
+                arms: t.arms(),
+            })
     };
-    if targeting(world) == Some(false) {
+    if targeting(world).map(|t| t.item_leg()) == Some(benilla_ui::script::ItemCursorLeg::Stop) {
         crate::spell::targeting::stop_targeting_in_world(world);
     }
+    // The second targeting test (`0x5e8ac9`): any cursor still up takes the worn item.
     if targeting(world).is_none() {
         return false;
     }
