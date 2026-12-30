@@ -923,7 +923,7 @@ mod tests {
             "let lit = texel.rgb;",
             "let diffuse_term = lit * (0.3 * shadow_lit + 0.7);",
             "clamp(diffuse_term + spec_term,",
-            "fog_curve(",
+            "let factor = in.fog;",
         ]
         .map(|step| fragment.rfind(step).expect(step));
         assert!(order.is_sorted(), "{order:?}");
@@ -1020,9 +1020,11 @@ mod tests {
         let arm = &src[src.find("if (w.kind.x > 0.5) {").expect("the magma arm")..];
         let arm = &arm[..arm.find("\n    }").expect("closed")];
         assert!(arm.contains("let body = in.vcolor.rgb * detail.rgb;"));
-        assert!(arm.contains("apply_fog(body, in.world_position.xyz, in.room_fog), 1.0)"));
+        assert!(arm.contains("apply_fog(body, in.fog, in.room_fog), 1.0)"));
         assert!(src.contains("return uv + vec2<f32>(slide(w.anim.x), slide(w.anim.z));"));
-        assert!(src.contains("if (w.kind.z > 0.5 && w.kind.x < 0.5) {\n        fog_rate = 1.0;"));
+        // The vertex fog's rate: 1 on the fixed-function interior water arm, never on magma.
+        assert!(src.contains("let rate = select(own_rate, 1.0, fixed_function);"));
+        assert!(src.contains("        w.kind.z > 0.5 && w.kind.x < 0.5,\n"));
     }
 
     /// A unified TRANS batch's two passes keep their own fogs (`0x7a9380`): the lit pass the scene

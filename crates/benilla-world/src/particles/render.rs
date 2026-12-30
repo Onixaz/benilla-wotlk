@@ -238,6 +238,28 @@ pub struct EffectPipeline {
     shader: Handle<Shader>,
 }
 
+/// Group 1 of every effect pipeline: the texture and its sampler, the shared light and the
+/// per-draw params. The light and the params reach the vertex stage too, which writes the fog
+/// factors (`vertex_fog` in `wow_effect.wgsl`).
+fn effect_image_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "effect_image_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                // The shared light and fog blob, sized at bind time; the WGSL struct pins it.
+                storage_buffer_read_only_sized(false, None)
+                    .visibility(ShaderStages::VERTEX_FRAGMENT),
+                // The per-draw params row, by dynamic offset: the fog's curve and the streaks'
+                // shape are the vertex stage's, the clip and the colour policy the fragment's.
+                uniform_buffer::<EffectParams>(true).visibility(ShaderStages::VERTEX_FRAGMENT),
+            ),
+        ),
+    )
+}
+
 pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
     let view_layout = BindGroupLayoutDescriptor::new(
         "effect_view_layout",
@@ -246,20 +268,7 @@ pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServe
             uniform_buffer::<ViewUniform>(true),
         ),
     );
-    let image_layout = BindGroupLayoutDescriptor::new(
-        "effect_image_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                // The shared light and fog blob, sized at bind time; the WGSL struct pins it.
-                storage_buffer_read_only_sized(false, None),
-                // The per-draw params row, by dynamic offset; the streaks' vertices read it too.
-                uniform_buffer::<EffectParams>(true).visibility(ShaderStages::VERTEX_FRAGMENT),
-            ),
-        ),
-    );
+    let image_layout = effect_image_layout();
     let particle_layout = BindGroupLayoutDescriptor::new(
         "effect_particle_layout",
         &BindGroupLayoutEntries::sequential(
@@ -1427,22 +1436,69 @@ mod tests {
         }
     }
 
+    /// Every vertex stage reads the shared light and the per-draw params for the fog factors, so
+    /// group 1 shows them to the vertex stage as well as the fragment's: a binding the layout
+    /// hides from a stage that reads it fails the pipeline.
+    #[test]
+    fn the_effect_vertex_stage_sees_the_light_and_the_params() {
+        use bevy::render::render_resource::ShaderStages;
+        let layout = super::effect_image_layout();
+        let src = include_str!("../shaders/wow_effect.wgsl").replace('\r', "");
+        for (binding, name) in [(2, "wow_light"), (3, "wow_params")] {
+            let entry = layout
+                .entries
+                .iter()
+                .find(|e| e.binding == binding)
+                .expect("the binding");
+            assert!(
+                entry
+                    .visibility
+                    .contains(ShaderStages::VERTEX | ShaderStages::FRAGMENT),
+                "{name}: {:?}",
+                entry.visibility
+            );
+            assert!(src.contains(&format!("@group(1) @binding({binding}) var")));
+            assert!(src.contains(&format!("{name}: ")));
+        }
+        assert!(src.contains("out.fog = vertex_fog(wow_params.fog, out.view_z);"));
+        // The texture and its sampler stay the fragment's.
+        for binding in [0, 1] {
+            let entry = layout
+                .entries
+                .iter()
+                .find(|e| e.binding == binding)
+                .unwrap();
+            assert_eq!(entry.visibility, ShaderStages::FRAGMENT);
+        }
+    }
+
     /// Both of the lane's fogged fragments, the plain one and the ground map's, take the draw's
-    /// curve, and neither keeps a factor of its own.
+    /// curve, and neither keeps a factor of its own: the scene fog's factor is the vertex stage's
+    /// `effect_fog` (`vertex_fog`'s x), rain's its `rain_fog` (y), each interpolated.
     #[test]
     fn every_effect_fragment_fogs_through_the_draws_curve() {
         let src = include_str!("../shaders/wow_effect.wgsl").replace('\r', "");
+        let vertex_fog = &src[src.find("fn vertex_fog(").expect("vertex_fog")..];
+        assert!(vertex_fog.starts_with(
+            "fn vertex_fog(fog: vec4<f32>, eye_z: f32) -> vec2<f32> {\n    \
+             return vec2<f32>(effect_fog(fog, eye_z), rain_fog(fog, eye_z));\n}"
+        ));
         let fragment = &src[src.find("fn fragment(").expect("the fragment")..];
         let map = &fragment[fragment
             .find("#ifdef EFFECT_GROUND_MAP")
             .expect("the map path")..];
         let map = &map[..map.find("#else").expect("its end")];
-        let call = "let factor = effect_fog(wow_params.fog, in.view_z);";
+        let call = "let factor = in.fog.x;";
         assert_eq!(map.matches(call).count(), 1, "the ground map's fog");
         assert_eq!(fragment.matches(call).count(), 2, "the plain path's fog");
-        // Only rain's forced fog, over its own span, still writes a linear factor here.
+        // Rain's forced fog, over its own span, takes the other factor.
         assert_eq!(fragment.matches("let factor = ").count(), 3);
-        assert!(fragment.contains("(wow_params.fog.w - in.view_z) / denom"));
-        assert!(!fragment.contains("wow_light.fog_params.y - in.view_z"));
+        assert_eq!(fragment.matches("let factor = in.fog.y;").count(), 1);
+        for curve in ["effect_fog(", "rain_fog(", "fog_curve(", "- in.view_z"] {
+            assert!(
+                !fragment.contains(curve),
+                "the fragment fogs by `{curve}` again"
+            );
+        }
     }
 }
