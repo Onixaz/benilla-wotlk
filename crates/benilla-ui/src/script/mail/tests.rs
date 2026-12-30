@@ -213,6 +213,22 @@ fn get_inbox_item_reads_a_slot_or_the_first_filled_one() {
         .eval::<String>("return GetInboxItemLink(1, 3)")
         .unwrap()
         .contains("item:2589"));
+    // `GameTooltip:SetInboxItem` casts the attachment inline (`0x62faa7`): 2^32 + 3 is slot 3, and
+    // -2^31, NaN and 1e300 neither raise nor wrap into a slot.
+    s.run(
+        r#"TT = CreateFrame("GameTooltip", "TT") TT:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")"#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<Option<i64>>("return TT:SetInboxItem(1, 4294967299)")
+            .unwrap(),
+        s.eval::<Option<i64>>("return TT:SetInboxItem(1, 3)")
+            .unwrap()
+    );
+    for n in ["-2147483648", "0/0", "1e300"] {
+        s.eval::<Option<i64>>(&format!("return TT:SetInboxItem(1, {n})"))
+            .unwrap_or_else(|e| panic!("{n}: {e}"));
+    }
 }
 
 #[test]

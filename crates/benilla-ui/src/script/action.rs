@@ -266,7 +266,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetActionAutocast",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetActionAutocast(slot)")?;
+            let slot = super::binding_abi::ftol_arg(lua, slot, "Usage: GetActionAutocast(slot)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -329,7 +329,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetActionText",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetActionText(slot)")?;
+            let slot = super::binding_abi::ftol_arg(lua, slot, "Usage: GetActionText(slot)")?;
             let name = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -357,7 +357,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetActionInfo",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetActionInfo(slot)")?;
+            let slot = super::binding_abi::ftol_arg(lua, slot, "Usage: GetActionInfo(slot)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -431,7 +431,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UseAction",
         lua.create_function(|lua, (action, rest): (Value, MultiValue)| {
-            let action = super::binding_abi::number_arg(
+            let action = super::binding_abi::ftol_arg(
                 lua,
                 action,
                 "Usage: UseAction(slot, [, target] [, button])",
@@ -648,7 +648,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsStackableAction",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: IsStackableAction(slot)")?;
+            let slot = super::binding_abi::ftol_arg(lua, slot, "Usage: IsStackableAction(slot)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");

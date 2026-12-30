@@ -4,7 +4,7 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use super::binding_abi::{bool_or_default, flag, ftol};
+use super::binding_abi::{bool_or_default, flag, ftol, IntCast};
 use super::item_link::{item_hyperlink, reference_atoi, ItemLinkFields};
 use super::item_search::{find_item, held_count, ItemQuery, CARRIED};
 use super::item_stats::item_record;
@@ -24,10 +24,12 @@ pub(super) fn item_id_by_name(model: &Model, text: &str) -> i64 {
 }
 
 /// The argument these verbs share: a number is an id, a string goes through the name table, and
-/// anything else is id 0.
-fn item_arg(lua: &Lua, model: &Model, v: &Value) -> mlua::Result<u32> {
+/// anything else is id 0. The number takes the binding's cast: `lua_tointeger` for all of them
+/// (`0x51c319` `GetItemCount`, `0x510f4d` `GetItemFamily`, `0x517212` `IsHelpfulItem`) but
+/// `GetItemUniqueness`, which calls `_ftol2` (`0x516f03`).
+fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<u32> {
     if let Some(n) = lua.coerce_number(v.clone())? {
-        return Ok(u32::try_from(ftol(n)).unwrap_or(0));
+        return Ok(u32::try_from(cast.apply(n)).unwrap_or(0));
     }
     Ok(match v {
         Value::String(s) => {
@@ -52,9 +54,9 @@ pub(super) fn item_cooldown(model: &Model, spell: u32, id: u32) -> Option<(f64, 
 
 /// A template by argument, read with no callback: a miss answers nothing and asks nothing
 /// (`0x67ca5d`).
-fn template_of(lua: &Lua, v: &Value) -> mlua::Result<Option<ItemTemplateView>> {
+fn template_of(lua: &Lua, v: &Value, cast: IntCast) -> mlua::Result<Option<ItemTemplateView>> {
     let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
-    let id = item_arg(lua, &model, v)?;
+    let id = item_arg(lua, &model, v, cast)?;
     Ok(item_record(&model, id))
 }
 
@@ -104,7 +106,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, item: Value| {
             let id = {
                 let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
-                item_arg(lua, &model, &item)?
+                item_arg(lua, &model, &item, IntCast::ToInteger)?
             };
             let (usable, no_power) = super::read_live(|l| l.item_usable(id))
                 .flatten()
@@ -122,7 +124,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetItemCount",
         lua.create_function(|lua, (item, bank, charges): (Value, Value, Value)| {
             let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
-            let id = item_arg(lua, &model, &item)?;
+            let id = item_arg(lua, &model, &item, IntCast::ToInteger)?;
             let bank = bool_or_default(Some(&bank), false);
             let charges = bool_or_default(Some(&charges), false);
             let count = super::read_live(|l| l.item_count(id, bank, charges))
@@ -139,7 +141,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, item: Value| {
             let id = {
                 let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
-                item_arg(lua, &model, &item)?
+                item_arg(lua, &model, &item, IntCast::ToInteger)?
             };
             Ok(flag(
                 id != 0
@@ -156,7 +158,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, item: Value| {
             let id = {
                 let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
-                item_arg(lua, &model, &item)?
+                item_arg(lua, &model, &item, IntCast::ToInteger)?
             };
             let icon = super::read_live(|l| l.item_dbc_icon(id))
                 .flatten()
@@ -175,7 +177,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetItemFamily",
         lua.create_function(|lua, item: Value| {
-            Ok(match template_of(lua, &item)? {
+            Ok(match template_of(lua, &item, IntCast::ToInteger)? {
                 Some(t) => MultiValue::from_vec(vec![Value::Integer(i64::from(t.bag_family))]),
                 None => MultiValue::new(),
             })
@@ -195,7 +197,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: GetItemUniqueness(itemID|\"name\"|\"itemlink\")",
                 ));
             }
-            let Some(t) = template_of(lua, &item)? else {
+            let Some(t) = template_of(lua, &item, IntCast::Ftol)? else {
                 return Ok(MultiValue::new());
             };
             if t.flags & FLAG_UNIQUE_EQUIPPED != 0 {
@@ -221,7 +223,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (item, index): (Value, Value)| {
             const USAGE: &str = "Usage: GetItemGem(\"name\"|\"itemlink\", index)";
             let index = match lua.coerce_number(index)? {
-                Some(n) => ftol(n) - 1,
+                Some(n) => ftol(n).wrapping_sub(1),
                 None => return Err(mlua::Error::runtime(USAGE)),
             };
             let text = string_arg(lua, item, USAGE)?;
@@ -263,7 +265,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, item: Value| {
             let now = super::clock::now(lua);
             let mut model = crate::script::model_mut_of(lua);
-            let id = item_arg(lua, &model, &item)?;
+            let id = item_arg(lua, &model, &item, IntCast::ToInteger)?;
             if super::read_live(|_| ()).is_some() {
                 if id == 0 {
                     return Ok((0.0, 0.0, 0));
@@ -301,7 +303,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsConsumableItem",
         lua.create_function(|lua, item: Value| {
-            let Some(t) = template_of(lua, &item)? else {
+            let Some(t) = template_of(lua, &item, IntCast::ToInteger)? else {
                 return Ok(Value::Nil);
             };
             let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
@@ -325,7 +327,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, item: Value| {
-                let Some(t) = template_of(lua, &item)? else {
+                let Some(t) = template_of(lua, &item, IntCast::ToInteger)? else {
                     return Ok(Value::Nil);
                 };
                 // The template's use spell, else the worn copy's use enchant (`0x5a86b0`,
@@ -338,7 +340,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .find(|s| s.trigger == 0 && s.spell != 0)
                     .map(|s| s.spell)
                     .or_else(|| {
-                        let id = item_arg(lua, &model, &item).ok()?;
+                        let id = item_arg(lua, &model, &item, IntCast::ToInteger).ok()?;
                         super::item_search::enchant_use_spell(&model, id)
                     });
                 let intent = spell.and_then(|s| source?.spell_stat_effects(s));
@@ -459,6 +461,20 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(s.eval::<i64>("return GetItemFamily(7000)").unwrap(), 8);
+        // `lua_tointeger` (`0x510f4d`) rounds half to even: 6999.5 and 7000.4 are 7000, 7000.5
+        // is 7000 too, where a truncating cast reads 6999 for the first.
+        for id in ["6999.5", "7000.4", "7000.5"] {
+            assert_eq!(
+                s.eval::<i64>(&format!("return GetItemFamily({id})"))
+                    .unwrap(),
+                8,
+                "{id}"
+            );
+        }
+        assert!(s
+            .eval::<mlua::Value>("return GetItemFamily(7001.5)")
+            .unwrap()
+            .is_nil());
         assert_eq!(
             s.eval::<i64>(
                 r#"return GetItemFamily("|cffffffff|Hitem:7000:0:0:0:0:0:0:0:80|h[Loop]|h|r")"#

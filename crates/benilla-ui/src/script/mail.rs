@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{flag, number_arg};
+use super::binding_abi::{chop_arg, flag, tointeger_arg};
 use super::container::Arm;
 use super::cursor::{self, CursorItem, CursorPayload};
 use super::{Model, ScriptValue};
@@ -620,7 +620,7 @@ fn packages(model: &Model) -> Vec<PackageView> {
 
 /// A 1-based index argument, raising `usage` unless it is a number (`lua_isnumber`).
 fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
-    let n = number_arg(lua, v, usage)?;
+    let n = chop_arg(lua, v, usage)?;
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
@@ -629,7 +629,7 @@ fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
 fn attach_arg(lua: &Lua, v: Value) -> mlua::Result<Option<u32>> {
     Ok(lua
         .coerce_number(v)?
-        .map(|n| super::binding_abi::ftol(n - 1.0) as u32))
+        .map(|n| super::binding_abi::chop(n - 1.0) as u32))
 }
 
 fn opt_str(lua: &Lua, s: &Option<String>) -> mlua::Result<Value> {
@@ -1229,7 +1229,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSendMailMoney",
         lua.create_function(|lua, copper: Value| {
-            let n = number_arg(lua, copper, "Usage: SetSendMailMoney(amount)")? as u32;
+            let n = chop_arg(lua, copper, "Usage: SetSendMailMoney(amount)")? as u32;
             let mut model = crate::script::model_mut_of(lua);
             if u64::from(n) > crate::script::live::money(&model) {
                 drop(model);
@@ -1402,7 +1402,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RespondMailLockSendItem",
         lua.create_function(|lua, (slot, keep): (Value, Value)| {
-            let slot = number_arg(lua, slot, "Usage: RespondMailLockSendItem(slot, keepItem)")?;
+            let slot = tointeger_arg(lua, slot, "Usage: RespondMailLockSendItem(slot, keepItem)")?;
             let keep = super::binding_abi::bool_or_default(Some(&keep), false);
             let mut model = crate::script::model_mut_of(lua);
             if !model.mail_lock_send_items {
@@ -1410,7 +1410,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             model.mail_lock_send_items = false;
             if !keep {
-                let taken = usize::try_from(slot - 1)
+                let taken = usize::try_from(slot.wrapping_sub(1))
                     .ok()
                     .filter(|&s| s < MAIL_SEND_SLOTS)
                     .and_then(|s| model.mail_send_items[s].take());
@@ -1438,7 +1438,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetStationeryInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetStationeryInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetStationeryInfo(index)")?;
             let list = stationeries(&crate::script::model_mut_of(lua), false);
             let row = usize::try_from(index)
                 .ok()
@@ -1460,7 +1460,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SelectStationery",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SelectStationery(index)")?;
+            let index = chop_arg(lua, index, "Usage: SelectStationery(index)")?;
             let mut model = crate::script::model_mut_of(lua);
             let list = stationeries(&model, false);
             model.mail_stationery = usize::try_from(index)
@@ -1511,7 +1511,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPackageInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetPackageInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetPackageInfo(index)")?;
             let list = packages(&crate::script::model_mut_of(lua));
             let row = usize::try_from(index.wrapping_sub(1))
                 .ok()
@@ -1531,7 +1531,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SelectPackage",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SelectPackage(index)")?;
+            let index = chop_arg(lua, index, "Usage: SelectPackage(index)")?;
             let mut model = crate::script::model_mut_of(lua);
             let list = packages(&model);
             model.mail_package = usize::try_from(index.wrapping_sub(1))
@@ -1550,7 +1550,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 fn send_slot_arg(lua: &Lua, v: Value) -> mlua::Result<Option<usize>> {
     Ok(match lua.coerce_number(v)? {
         Some(n) => {
-            let i = super::binding_abi::ftol(n - 1.0) as u32 as usize;
+            let i = super::binding_abi::chop(n - 1.0) as u32 as usize;
             (i < SEND_ARRAY).then_some(i)
         }
         None => Some(0),

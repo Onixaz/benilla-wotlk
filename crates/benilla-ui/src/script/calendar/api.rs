@@ -90,14 +90,22 @@ fn num(lua: &Lua, v: Option<&Value>) -> Option<f64> {
     v.and_then(|v| lua.coerce_number(v.clone()).ok().flatten())
 }
 
-/// A double cast to the binding's `int32_t` or `uint32_t`, as `__ftol2` truncates.
+/// A month offset or month number: these bindings cast it through `_ftol2` (`0x5bcc2f`,
+/// `0x5b9af3`, `0x5c43e1`, and the first argument of every day/index triple, `0x5b9c1c`).
 fn int(n: f64) -> i32 {
     crate::script::binding_abi::ftol(n)
 }
 
-/// A 1-based argument made 0-based, wrapping as the reference's unsigned subtraction does.
+/// A day, invite, rank, date or time field: these bindings cast it inline (chop, qword, low dword:
+/// `0x5b9c2b`, `0x5ba253`, `0x5bb698`, `0x5bb77c`, `0x5bcd01`).
+fn chop(n: f64) -> i32 {
+    crate::script::binding_abi::chop(n)
+}
+
+/// A 1-based argument made 0-based, wrapping as the reference's unsigned subtraction does; every
+/// caller's binding casts it inline.
 fn index0(n: f64) -> u32 {
-    (int(n) as u32).wrapping_sub(1)
+    (chop(n) as u32).wrapping_sub(1)
 }
 
 fn usage(text: &'static str) -> mlua::Error {
@@ -355,9 +363,10 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
             let mut m = crate::script::model_mut_of(lua);
             let mut year = m.calendar.abs_year_or_now();
             if let Some(y) = num(lua, a.get(1)) {
-                year = int(y) - 2000;
+                year = int(y).wrapping_sub(2000);
             }
-            let (month, year, days, weekday) = m.calendar.clamp_abs_month(int(month) - 1, year);
+            let (month, year, days, weekday) =
+                m.calendar.clamp_abs_month(int(month).wrapping_sub(1), year);
             Ok((n(month + 1), n(year + 2000), n(days as u32), n(weekday + 1)))
         })?,
     )?;
@@ -386,9 +395,9 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
             run(lua, |c, ctx| {
                 let mut year = c.abs_year_or_now();
                 if let Some(y) = year_arg {
-                    year = int(y) - 2000;
+                    year = int(y).wrapping_sub(2000);
                 }
-                let (month, year, days, _) = c.clamp_abs_month(int(month) - 1, year);
+                let (month, year, days, _) = c.clamp_abs_month(int(month).wrapping_sub(1), year);
                 c.show_month(ctx, month, year, days);
             });
             Ok(())
@@ -1467,8 +1476,8 @@ fn install_editor(lua: &Lua) -> mlua::Result<()> {
                 ));
             }
             let (lo, hi, rank) = (
-                int(lo.unwrap_or(0.0)) as u32,
-                int(hi.unwrap_or(0.0)) as u32,
+                chop(lo.unwrap_or(0.0)) as u32,
+                chop(hi.unwrap_or(0.0)) as u32,
                 index0(rank.unwrap_or(0.0)),
             );
             run(lua, |c, _| c.guild_filter(lo, hi, rank));
@@ -1636,7 +1645,7 @@ fn install_editor(lua: &Lua) -> mlua::Result<()> {
                 let (m, d, y) = (num(lua, a.front()), num(lua, a.get(1)), num(lua, a.get(2)))
                     .zip3()
                     .ok_or_else(|| usage(text))?;
-                let (m, d, y) = (index0(m), index0(d), (int(y) as u32).wrapping_sub(2000));
+                let (m, d, y) = (index0(m), index0(d), (chop(y) as u32).wrapping_sub(2000));
                 let ok = can_edit(lua)
                     && crate::script::model_mut_of(lua)
                         .calendar
@@ -1676,7 +1685,7 @@ fn install_editor(lua: &Lua) -> mlua::Result<()> {
                 let (Some(h), Some(mi)) = (num(lua, a.front()), num(lua, a.get(1))) else {
                     return Err(usage(text));
                 };
-                let (h, mi) = (int(h) as u32, int(mi) as u32);
+                let (h, mi) = (chop(h) as u32, chop(mi) as u32);
                 let ok = can_edit(lua)
                     && crate::script::model_mut_of(lua)
                         .calendar

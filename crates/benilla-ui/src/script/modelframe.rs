@@ -579,7 +579,7 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetCreature",
         lua.create_function(|lua, (this, id): (Table, Value)| {
-            let id = super::binding_abi::number_arg(lua, id, "Usage: SetCreature(creatureID)")?;
+            let id = super::binding_abi::tointeger_arg(lua, id, "Usage: SetCreature(creatureID)")?;
             let entry = u32::try_from(id).ok().filter(|&id| id != 0);
             let cached = entry
                 .is_some_and(|e| super::read_live(|l| l.creature_record_cached(e)) == Some(true));

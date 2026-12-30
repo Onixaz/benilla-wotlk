@@ -448,7 +448,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, index: Value| {
                 // `(uint32)index - 1`, so 0 and below wrap past every row.
-                let i = super::binding_abi::number_arg(lua, index, usage)? as u32;
+                let i = super::binding_abi::chop_arg(lua, index, usage)? as u32;
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");

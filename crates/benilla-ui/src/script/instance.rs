@@ -2,7 +2,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::{chop, ftol_arg, number_value};
 use super::live::read_live;
 
 /// The instance lock clock as `GetInstanceLockInfo` (`0x513b90`) reads it: all zero once the
@@ -268,7 +268,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         l,
                         map,
                         difficulty as i32,
-                        i64::from(super::binding_abi::ftol(index - 1.0)),
+                        // `_ftol2` (`0x516447`), then the integer `- 1` (`0x51645a`).
+                        i64::from(super::binding_abi::ftol(index).wrapping_sub(1)),
                         lock.completed_mask,
                     )
                 } else {
@@ -308,8 +309,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             binding,
             lua.create_function(move |lua, n: Value| {
-                // `(uint)(n - 1.0)`, so a 0 wraps past the range.
-                let difficulty = (number_arg(lua, n, usage)? as u32).wrapping_sub(1);
+                // `(uint)(n - 1.0)`: the double less one, cast inline (`0x526086`, `0x5261d6`),
+                // so a 0 wraps past the range and 0.5 is the first.
+                let difficulty = chop(number_value(lua, n, usage)? - 1.0) as u32;
                 if difficulty > max {
                     return Ok(());
                 }
@@ -341,7 +343,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ChangePlayerDifficulty",
         lua.create_function(|lua, arg: Value| {
-            let n = number_arg(lua, arg, r#"Usage: SetPlayerDifficulty("difficulty")"#)?;
+            let n = ftol_arg(lua, arg, r#"Usage: SetPlayerDifficulty("difficulty")"#)?;
             if can_change_player_difficulty(lua) {
                 let diff = n as u32;
                 if diff <= 1 {
@@ -517,6 +519,16 @@ mod tests {
                 .unwrap()),
             "Lady Deathwhisper,nil,false"
         );
+        // `_ftol2` first, then the integer `- 1` (`0x516447`, `0x51645a`): 0.5 is index -1, no
+        // encounter, where taking 1 from the double first would read the first.
+        assert_eq!(
+            s.with_live(&mut running, |s| s
+                .eval::<String>(
+                    "return tostring(GetInstanceLockTimeRemainingEncounter(0.5) == nil) ..                      tostring(GetInstanceLockTimeRemainingEncounter(1) == nil)"
+                )
+                .unwrap()),
+            "truefalse"
+        );
         assert!(s
             .eval::<String>(
                 "return tostring(select(2, pcall(GetInstanceLockTimeRemainingEncounter)))"
@@ -618,6 +630,24 @@ mod tests {
                 )
                 .unwrap()),
             "1,nil,1,nil"
+        );
+    }
+
+    /// The difficulty setters subtract 1 from the double and only then cast inline (`0x526086`,
+    /// `0x5261d6`): 0.5 is the first difficulty, where a cast before the `- 1` would wrap it.
+    #[test]
+    fn the_difficulty_setters_subtract_before_the_cast() {
+        use crate::script::PartyRequest;
+        let mut s = UiScript::new().unwrap();
+        s.run("SetDungeonDifficulty(0.5) SetRaidDifficulty(4294967298)")
+            .unwrap();
+        assert_eq!(
+            s.take_party_requests(),
+            // 4294967297 chopped is 1 in its low dword: the second raid difficulty.
+            [
+                PartyRequest::SetDungeonDifficulty(0),
+                PartyRequest::SetRaidDifficulty(1),
+            ]
         );
     }
 

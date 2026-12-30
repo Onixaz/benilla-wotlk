@@ -131,6 +131,42 @@ fn snapshot_with_invite() -> CalendarSnapshotView {
     }
 }
 
+/// The month and year go through `_ftol2` and 32-bit subtractions (`0x5b9afb` `- 1`, `0x5b9b4b`
+/// `- 2000`): NaN, infinities and numbers past 2^31 are -2147483648 and wrap, and clamp like any
+/// other month; nothing raises.
+#[test]
+fn the_absolute_month_takes_any_number() {
+    let s = script();
+    for chunk in [
+        "CalendarSetAbsMonth(1e10, 0/0)",
+        "CalendarSetAbsMonth(0/0, -1e300)",
+        "CalendarGetAbsMonth(-1e10, 1/0)",
+        "CalendarSetMonth(1e10)",
+    ] {
+        s.run(chunk).unwrap_or_else(|e| panic!("{chunk}: {e}"));
+    }
+    // NaN is -2147483648: less 1 wraps to 2147483647, month index 7 (August), where a
+    // saturating 1 would leave index -8 (September); less 2000 wraps to a huge year, capped at
+    // the top, where saturating would floor it at the bottom.
+    let abs = |chunk: &str| {
+        s.eval::<(i64, i64)>(&format!(
+            "local m, y = CalendarGetAbsMonth({chunk}) return m, y"
+        ))
+        .unwrap()
+    };
+    let top = abs("1, 9999").1;
+    let bottom = abs("1, 0").1;
+    assert!(top > bottom);
+    assert_eq!(abs("0/0, 0/0"), (8, top));
+    assert_eq!(abs("4294967297, 1/0"), (8, top));
+    assert_eq!(
+        abs("1, -2147483648"),
+        (1, top),
+        "-2^31 less 2000 wraps upward"
+    );
+    assert_eq!(abs("12.9, 2147481647.5").0, 12);
+}
+
 /// An unanswered invite to a future event lands on its day, first, as a pending invite.
 #[test]
 fn a_pending_invite_lands_on_its_day() {
