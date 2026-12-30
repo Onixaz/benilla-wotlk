@@ -4,10 +4,13 @@
 //!
 //! Built: legs 1-12 of `0x80b5d0` through power (`0x5a8e40`), including ExcludeCasterAuraState and the aura-262 waiver (`0x72aaf0`) every aura leg asks.
 //!
+//! Built too: the water legs before the place legs (`0x80bba1`-`0x80bbea`), on the caster's swim
+//! status bit, for our own body; a pet's bit is not kept, so its walk passes them.
+//!
 //! Not built, each answering usable: leg 2's caster aura-immunity helpers, leg 4's `AttributesEx3`
-//! sub-conditions, and the legs of `0x80b5d0` between the cooldown fold and the place legs (the
-//! pet-actions check, the aura-interrupt pair on client flag `0x200000`) and after them (the
-//! battleground-only `AttributesExC & 0x800` and not-in-raid `AttributesExF & 0x800` map tests).
+//! sub-conditions, the pet-actions check between the cooldown fold and the water legs
+//! (`0x80bb71`), and the legs after the place legs (the battleground-only `AttributesExC & 0x800`
+//! and not-in-raid `AttributesExF & 0x800` map tests).
 
 use benilla_protocol::messages::{ItemInfo, ItemUseSpell};
 
@@ -189,6 +192,10 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) target_auras: Option<&'a crate::unit_auras::UnitAuras>,
     /// Where the caster stands, for the place legs.
     pub(crate) place: UsablePlace,
+    /// The caster's swim status, bit `0x200000` of `[unit+0xa30]`, which the water legs read
+    /// (`0x80bbc6`, `0x80bbe4`): ours [`crate::player::Player::swim_status`]. `None` for a caster
+    /// whose bit we do not keep (a pet): the legs pass.
+    pub(crate) swim_status: Option<bool>,
     /// `autoSelfCast`, which sends leg 10 to [`Self::active_player`].
     pub(crate) auto_self_cast: bool,
     /// The active player, the caster too unless the pet casts.
@@ -947,6 +954,17 @@ pub(crate) fn spell_usable(
     if d.cooldown_on_event() && ctx.cooldowns.has_on_hold_record(spell_id, 0, d.category) {
         return (false, false);
     }
+    // The water legs (`0x80bba1`-`0x80bbea`), the cast's water refusal's two tests on the same
+    // spell columns and the same bit (`0x739f7d`): a spell whose `AuraInterruptFlags`, or a
+    // channeled one's `ChannelInterruptFlags`, hold `0x100` greys while the caster's swim status is
+    // clear (Aquatic Form on land), and one that holds `0x80` while it is set (Travel Form, every
+    // mount, food in the water).
+    if ctx
+        .swim_status
+        .is_some_and(|swimming| super::validator::cast_water_refusal(swimming, Some(d)).is_some())
+    {
+        return (false, false);
+    }
     // The place legs (`0x80b5d0`'s tail): an indoors-only spell greys outdoors and an
     // outdoors-only one (every mount) indoors; then a flyable-zone spell (the flying mounts, the
     // flight forms) greys outside a flyable zone, as Dalaran City is (`AreaTable` flag
@@ -1457,6 +1475,7 @@ mod tests {
             self_auras: None,
             target_auras: None,
             place: OPEN_SKY,
+            swim_status: Some(false),
             store,
             target_store: None,
             factions: None,
@@ -1511,6 +1530,17 @@ mod tests {
         auto_unshift: bool,
         place: UsablePlace,
     ) -> (bool, bool) {
+        walk_as(d, store, combo_points, auto_unshift, place, Some(false))
+    }
+
+    fn walk_as(
+        d: &SpellDisplay,
+        store: &ObjectStore,
+        combo_points: u8,
+        auto_unshift: bool,
+        place: UsablePlace,
+        swim_status: Option<bool>,
+    ) -> (bool, bool) {
         let cooldowns = Cooldowns::default();
         let reputations = Reputations(Vec::new(), Vec::new());
         let spells = Spells::empty_for_tests();
@@ -1529,6 +1559,7 @@ mod tests {
                 combo_points,
                 auto_unshift,
                 place,
+                swim_status,
                 ..ctx(store, &cooldowns, &reputations, &carried, &spell_mods)
             },
             &objects,
@@ -1536,6 +1567,63 @@ mod tests {
             &commands,
             0,
         )
+    }
+
+    /// The water legs (`0x80bba1`-`0x80bbea`) read the caster's swim status bit with the cast's
+    /// water refusal's columns: `0x100` in `AuraInterruptFlags`, or in a channeled spell's
+    /// `ChannelInterruptFlags`, greys on land; `0x80` greys in the water. A caster whose bit is
+    /// not kept passes both.
+    #[test]
+    fn the_water_legs_read_the_caster_s_swim_status() {
+        let me = player(&[]);
+        let walk =
+            |d: &SpellDisplay, swim_status| walk_as(d, &me, 0, false, OPEN_SKY, swim_status).0;
+        // Aquatic Form 1066: AuraInterruptFlags 0x100.
+        let aquatic = SpellDisplay {
+            aura_interrupt_flags: 0x100,
+            ..Default::default()
+        };
+        assert!(!walk(&aquatic, Some(false)), "Aquatic Form greys on land");
+        assert!(walk(&aquatic, Some(true)), "and lights in the water");
+        // Travel Form 783 and every mount: 0x80.
+        let travel = SpellDisplay {
+            aura_interrupt_flags: 0x80,
+            ..Default::default()
+        };
+        assert!(!walk(&travel, Some(true)), "Travel Form greys in the water");
+        assert!(walk(&travel, Some(false)), "and lights on land");
+        // Fishing ranks 2-4: AttributesEx 0x21004004 (channeled), ChannelInterruptFlags 0x3cac
+        // with 0x80.
+        let fishing = SpellDisplay {
+            channel_interrupt_flags: 0x3cac,
+            attributes_ex: 0x2100_4004,
+            ..Default::default()
+        };
+        assert!(
+            !walk(&fishing, Some(true)),
+            "a channel that the water breaks"
+        );
+        assert!(walk(&fishing, Some(false)));
+        // The channel's flags count only for a channeled spell (`0x80bbb5`, `0x80bbd6`).
+        let unchanneled = SpellDisplay {
+            channel_interrupt_flags: 0x180,
+            ..Default::default()
+        };
+        assert!(walk(&unchanneled, Some(true)));
+        assert!(walk(&unchanneled, Some(false)));
+        let channeled_needs_water = SpellDisplay {
+            channel_interrupt_flags: 0x100,
+            attributes_ex: 0x4,
+            ..Default::default()
+        };
+        assert!(
+            !walk(&channeled_needs_water, Some(false)),
+            "AttributesEx 0x4 is channeled too"
+        );
+        assert!(walk(&channeled_needs_water, Some(true)));
+        // A pet, whose bit we do not keep.
+        assert!(walk(&aquatic, None));
+        assert!(walk(&travel, None));
     }
 
     /// The place legs (`0x80b5d0`'s tail) on the mounts' own rows: Brown Horse (458) and Golden
@@ -3078,6 +3166,7 @@ mod tests {
                 self_auras: None,
                 target_auras: None,
                 place: OPEN_SKY,
+                swim_status: Some(false),
                 store: &me,
                 target_store: Some(target),
                 factions: None,

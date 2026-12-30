@@ -80,12 +80,35 @@ pub(super) fn depth_over_feet(level: f32, z: f32) -> f32 {
 /// (`0x730e83`). Both legs ask that the mover may swim: its `UNIT_FIELD_FLAGS` admit it
 /// ([`may_swim`]) and it rides no transport (`0x730d75`). Entry also waits out a rising launch
 /// until its apex: the rising test (`0x986ea0` at `0x730dd5`) on the mover's block as the last
-/// update left it, its fall time and start speed, with no clock of its own. Never touches
-/// [`Player::settling`], the terrain streamer's.
+/// update left it, its fall time and start speed, with no clock of its own. Driving our own body,
+/// it also stores [`Player::swim_status`] ([`swim_status`]). Never touches [`Player::settling`],
+/// the terrain streamer's.
 pub(super) fn update_swimming(
     player: &mut Player,
     surface_y: Option<f32>,
     unit_flags: u32,
+) -> bool {
+    update_swimming_as(player, surface_y, unit_flags, Verbs::Queued)
+}
+
+/// How the decision's start and stop reach the active mover's block (`0x721210`, `0x721290` ->
+/// `0x6ee940`, `0x6eea50`): queued as event 21 or 22 for the next update while the block holds no
+/// live server path (`[block+0xbc]` null, or its `+0x20` has `0x400`), else applied at once
+/// (`0x6ee957` -> `0x989689`; `0x6eea50` -> `0x98bff0`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Verbs {
+    Queued,
+    AtOnce,
+}
+
+/// [`update_swimming`] with the verbs' way to the block: [`Verbs::AtOnce`] starts or stops the
+/// swim on [`Player::driven`]'s block in the decision itself, so the status bit reads the block's
+/// SWIMMING as the verb left it.
+fn update_swimming_as(
+    player: &mut Player,
+    surface_y: Option<f32>,
+    unit_flags: u32,
+    verbs: Verbs,
 ) -> bool {
     // The second word's `0x4` skips the whole decision (`0x730d1f`).
     if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 {
@@ -96,15 +119,41 @@ pub(super) fn update_swimming(
     // No liquid reads as depth 0 (`0x730d42`), which enters nothing.
     let depth = surface_y.map(|level| depth_over_feet(level, player.pos.y));
     let h = player.collision_height.0;
-    player.swimming = if player.swimming {
+    let swims = if was {
         player.flying || (deep_enough_to_stay(depth, h) && can_swim)
     } else {
         depth.is_some_and(|d| deep_enough_to_start(d, h))
             && can_swim
             && !benilla_movement::fall::rising(&player.driven.block)
     };
+    if verbs == Verbs::AtOnce && swims != was {
+        if swims {
+            player.driven.block.start_swim();
+        } else {
+            player.driven.block.stop_swim();
+        }
+    }
+    // The status bit reads the block's SWIMMING after the verbs (`0x730ec5`, `0x730eb2`-
+    // `0x730ef5`): queued, it is still the one the decision entered with; applied at once, the
+    // verb's. Our body's alone; a unit we drive in its place keeps its own.
+    if player.foreign_mover.is_none() {
+        let entered = match verbs {
+            Verbs::Queued => was,
+            Verbs::AtOnce => player.driven.block.flags & benilla_movement::flags::SWIMMING != 0,
+        };
+        player.swim_status = swim_status(entered, depth, h, can_swim);
+    }
+    player.swimming = swims;
     stop_pitch(player, was);
     player.swimming
+}
+
+/// The swim status bit the decision stores (`0x730eb2`-`0x730ef5`): set while the block swims
+/// (`0x730ec5`), else when the unit may swim and the line `0.75·h`, rounded to an f32 here alone
+/// (`[ebp-0x14]`, `0x730dab`), lies strictly under the depth (`0x730ed1`-`0x730ee2`; a NaN depth
+/// clears it). No liquid reads as depth 0 (`0x730d42`).
+pub(crate) fn swim_status(swimming: bool, depth: Option<f32>, h: f32, can_swim: bool) -> bool {
+    swimming || (can_swim && (swim_enter_depth(h) as f32) < depth.unwrap_or(0.0))
 }
 
 /// The swim decision (`0x730d10`): the latch, and from `was` dry (`0x730db9`) the active mover's swim
@@ -123,10 +172,71 @@ pub(super) fn decide(
     swimming
 }
 
-/// The swim status's edge runs the usable update (`0x730f1e`), behind the swim start's trigger.
-pub(super) fn status_edge(commands: &mut Commands, was: bool, swimming: bool) {
+/// The swim decision while a server path drives our own body (Charge, a leap): 12340's walk over
+/// the moving units skips the movement update only for a block with SPLINE_ENABLED (`0x6f1421`),
+/// which a server path's start never sets (`0x6eb680`), so the update (`0x6f09f0`) reaches the
+/// decision (`0x6f0bba` -> `0x73ab20` -> `0x730d10`) in every path frame. The path being live, its
+/// start or stop applies to the block at once ([`Verbs::AtOnce`]) and sends its message at once
+/// ([`super::server_ride::send_swim_verb`], `0x6ee9d7`, `0x6eeb09`), and the block's word goes
+/// back into [`Player`]. Runs after the path's frame, as the decision ends the update.
+pub(super) fn decide_on_path(
+    player: &mut Player,
+    surface_y: Option<f32>,
+    unit_flags: u32,
+    commands: &mut Commands,
+    send: &super::server_ride::PathSend,
+) -> bool {
+    let was = player.swimming;
+    let swimming = update_swimming_as(player, surface_y, unit_flags, Verbs::AtOnce);
     if swimming != was {
+        super::server_ride::send_swim_verb(player, swimming, send);
+    }
+    super::server_ride::mirror_word(player);
+    if swimming && !was {
+        crate::tutorial::swim_start(commands);
+    }
+    swimming
+}
+
+/// The swim decision on a vehicle seat's path on our body, which the legacy walk moves: 12340
+/// holds it on the block as any path, and its walk skips only a SPLINE_ENABLED block (`0x6f1421`),
+/// set only on a game object transport's passenger (`0x711b1a` in `0x711ab0`), so the decision
+/// runs in every frame of it with the path live: a unit with a transport may not start
+/// (`0x730d75`-`0x730d89`), and one still swimming stops at once (`0x730ea0`-`0x730ead`) and sends
+/// `MSG_MOVE_STOP_SWIM` through the path gate. The boarding has stopped the swim already
+/// ([`Player::board_stops_swim`], `0x6ec717`), so the stop comes only for a seat taken without a
+/// change. The stop's message carries the word the stop left the block (`0x98bff0`): no climb, no
+/// pitch bits unless kept, and the fall it starts on a body not rooted
+/// ([`super::server_ride::send_swim_verb_on_seat`]); the walk's own word stays its own.
+pub(super) fn decide_on_seat_path(
+    player: &mut Player,
+    surface_y: Option<f32>,
+    unit_flags: u32,
+    send: &super::server_ride::PathSend,
+) -> bool {
+    let was = player.swimming;
+    let swimming = update_swimming_as(player, surface_y, unit_flags, Verbs::AtOnce);
+    if swimming != was {
+        super::server_ride::send_swim_verb_on_seat(player, swimming, send);
+    }
+    swimming
+}
+
+/// How many usable updates [`status_edge`] ran, where a test counts them.
+#[cfg(test)]
+#[derive(Resource, Default)]
+pub(super) struct UsableUpdates(pub(super) u32);
+
+/// A change of our body's swim status bit ([`Player::swim_status`]) runs the usable update
+/// (`0x730f00`-`0x730f1e`), behind the swim start's trigger; the bit is ours alone, the local
+/// player's (`0x4d3790`), whichever unit we drive.
+pub(super) fn status_edge(commands: &mut Commands, was: bool, status: bool) {
+    if status != was {
         commands.queue(|world: &mut World| {
+            #[cfg(test)]
+            if let Some(mut n) = world.get_resource_mut::<UsableUpdates>() {
+                n.0 += 1;
+            }
             crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Full)(world);
             crate::ui_script::live::fire_handler_events(world);
         });
@@ -134,9 +244,11 @@ pub(super) fn status_edge(commands: &mut Commands, was: bool, swimming: bool) {
 }
 
 /// A depth-driven stop zeroes the mover pitch, which water walking reads on land: the swim stop is
-/// the pitch's only zeroing writer. A breach keeps its aim, as the mover's jump clears SWIMMING.
+/// the pitch's only zeroing writer, and keeps it under `ALWAYS_ALLOW_PITCHING` (`0x98bffb`-
+/// `0x98c016`). A breach keeps its aim, as the mover's jump clears SWIMMING.
 fn stop_pitch(player: &mut Player, was: bool) {
-    if was && !player.swimming {
+    let keeps = player.modes.flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0;
+    if was && !player.swimming && !keeps {
         player.mover_pitch = 0.0;
     }
 }
@@ -454,13 +566,169 @@ mod tests {
         );
     }
 
-    /// The swim decision from dry: the swim start's Swimming (`0x72123a`) fires ahead of the status
-    /// edge's usable update (`0x730f1e`); a swimmer's tick starts nothing (`0x730db9`), and a breach
-    /// on the entry frame leaves the trigger without the edge.
+    /// The status bit (`0x730eb2`-`0x730ef5`) is the block's SWIMMING as the decision entered it,
+    /// or a depth past the f32 line for a unit that may swim: it rises at the depth while a launch
+    /// still holds the start back, and stays up through the decision that stops a swimmer, whose
+    /// stop only queues (`0x6eea50`).
     #[test]
-    fn the_swim_start_triggers_swimming_ahead_of_the_usable_update() {
+    fn the_swim_status_is_the_entering_swim_or_the_depth() {
+        let deep = Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0);
+        let shallow = Some(swim_exit_depth(HUMAN_MALE) - 0.5);
+        // Rising into deep water: no start yet, the bit already.
+        let mut p = player_at(0.0);
+        assert!(p.driven.block.start_falling(-SWIM_JUMP_SPEED));
+        assert!(
+            !update_swimming(&mut p, deep, PLAYER),
+            "the launch holds the start"
+        );
+        assert!(p.swim_status, "the depth sets the bit before the start");
+        // A swimmer in shallow water stops, the bit kept by the SWIMMING it entered with.
+        let mut p = player_at(0.0);
+        p.swimming = true;
+        assert!(!update_swimming(&mut p, shallow, PLAYER), "stops");
+        assert!(p.swim_status, "kept through the stopping decision");
+        assert!(!update_swimming(&mut p, shallow, PLAYER));
+        assert!(!p.swim_status, "and cleared by the next");
+        // Out of the water altogether: depth 0 (`0x730d42`).
+        let mut p = player_at(0.0);
+        p.swim_status = true;
+        update_swimming(&mut p, None, PLAYER);
+        assert!(!p.swim_status, "no liquid");
+        // A unit that may not swim has the bit only while its block swims.
+        let mut p = player_at(0.0);
+        assert!(!update_swimming(&mut p, deep, 0x4000 | PLAYER));
+        assert!(!p.swim_status, "barred from swimming");
+        p.swimming = true;
+        assert!(!update_swimming(&mut p, deep, 0x4000 | PLAYER), "stops");
+        assert!(p.swim_status, "its block still swims");
+        // A NaN depth never sets it from dry.
+        let mut p = player_at(0.0);
+        update_swimming(&mut p, Some(f32::NAN), PLAYER);
+        assert!(!p.swim_status, "NaN");
+    }
+
+    /// A swim stop zeroes the mover pitch unless `ALWAYS_ALLOW_PITCHING` keeps it (`0x98bffb`-
+    /// `0x98c016`), queued or at once alike.
+    #[test]
+    fn a_swim_stop_keeps_the_pitch_only_under_always_pitching() {
+        let shallow = Some(swim_exit_depth(HUMAN_MALE) - 0.5);
+        for (flags2, kept) in [(0, 0.0), (0x20, 0.5)] {
+            for verbs in [Verbs::Queued, Verbs::AtOnce] {
+                let mut p = player_at(0.0);
+                p.driven.block.start_swim();
+                p.swimming = true;
+                p.mover_pitch = 0.5;
+                p.modes.flags2 = flags2;
+                assert!(!update_swimming_as(&mut p, shallow, PLAYER, verbs), "stops");
+                assert_eq!(p.mover_pitch, kept, "flags2 {flags2:#x}, {verbs:?}");
+            }
+        }
+    }
+
+    /// The bit's depth test takes the line rounded to an f32 (`[ebp-0x14]`, `0x730dab`), strictly
+    /// under the depth, where the start takes it unrounded: h 2.0310004 rounds its line
+    /// 1.52325028181 up to 1.52325034142 (`0x3fc2f9de`), a depth that starts but sets no bit from
+    /// dry; one ulp more sets it.
+    #[test]
+    fn the_swim_status_takes_the_line_rounded_to_an_f32() {
+        let h = f32::from_bits(0x4001_fbe9);
+        let at = |bits: u32| Some(f32::from_bits(bits));
+        let mut p = player_of_height(0.0, h);
+        assert!(update_swimming(&mut p, at(0x3fc2_f9de), PLAYER), "starts");
+        assert!(!p.swim_status, "at the f32 line: not under it");
+        let mut p = player_of_height(0.0, h);
+        update_swimming(&mut p, at(0x3fc2_f9df), PLAYER);
+        assert!(p.swim_status, "one ulp past it");
+        assert!(!swim_status(false, at(0x3fc2_f9de), h, true));
+        assert!(swim_status(false, at(0x3fc2_f9df), h, true));
+        assert!(
+            !swim_status(false, at(0x3fc2_f9df), h, false),
+            "may not swim"
+        );
+        assert!(swim_status(true, None, h, false), "the block swims");
+    }
+
+    /// The `0x4` skip leaves the bit alone (`0x730d23` -> `0x730f24`), and so does a decision on a
+    /// unit we drive in our body's place: the bit is our own body's.
+    #[test]
+    fn the_swim_status_is_left_alone_by_the_skip_and_by_a_unit_driven_in_our_place() {
+        let deep = Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0);
+        let mut p = player_at(0.0);
+        p.modes.flags2 = SKIPS_SWIM_DECISION;
+        update_swimming(&mut p, deep, PLAYER);
+        assert!(!p.swim_status, "skipped");
+        let mut p = player_at(0.0);
+        p.swim_status = true;
+        p.modes.flags2 = SKIPS_SWIM_DECISION;
+        update_swimming(&mut p, None, PLAYER);
+        assert!(p.swim_status, "skipped, kept");
+        let mut p = player_at(0.0);
+        p.foreign_mover = Some(0xBB);
+        assert!(
+            update_swimming(&mut p, deep, PLAYER),
+            "the driven unit swims"
+        );
+        assert!(!p.swim_status, "our body's bit is untouched");
+    }
+
+    /// On a live server path the decision's start and stop apply to the block at once (`0x6ee957`
+    /// -> `0x989689`; `0x6eea50` -> `0x98bff0`): the start swims the block and ends its fall in the
+    /// decision itself, and the status bit reads the block as the verb left it (`0x730ec5`), so a
+    /// stop clears the bit in the same decision, where a queued stop keeps it one more.
+    #[test]
+    fn on_a_live_path_the_swim_verbs_apply_at_once_and_the_bit_reads_them() {
+        use benilla_movement::flags::{FALLING, SWIMMING};
+        let deep = Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0);
+        let shallow = Some(swim_exit_depth(HUMAN_MALE) - 0.5);
+        // Falling down the path into deep water: the block swims at once, its fall ended.
+        let mut p = player_at(0.0);
+        assert!(p.driven.block.start_falling(0.0));
+        assert!(update_swimming_as(&mut p, deep, PLAYER, Verbs::AtOnce));
+        assert_ne!(
+            p.driven.block.flags & SWIMMING,
+            0,
+            "the block swims in the decision"
+        );
+        assert_eq!(p.driven.block.flags & FALLING, 0, "and its fall ends");
+        assert!(p.swim_status);
+        // Queued, the block waits for the next update.
+        let mut q = player_at(0.0);
+        assert!(q.driven.block.start_falling(0.0));
+        assert!(update_swimming_as(&mut q, deep, PLAYER, Verbs::Queued));
+        assert_eq!(
+            q.driven.block.flags & SWIMMING,
+            0,
+            "queued for the next update"
+        );
+        // A swimmer's stop at once clears the bit with it.
+        let mut p = player_at(0.0);
+        p.driven.block.start_swim();
+        (p.swimming, p.swim_status) = (true, true);
+        assert!(!update_swimming_as(&mut p, shallow, PLAYER, Verbs::AtOnce));
+        assert_eq!(
+            p.driven.block.flags & SWIMMING,
+            0,
+            "the block stops in the decision"
+        );
+        assert!(!p.swim_status, "and the bit falls with it");
+        // Queued, the bit stays up through the stopping decision.
+        let mut q = player_at(0.0);
+        q.driven.block.start_swim();
+        (q.swimming, q.swim_status) = (true, true);
+        assert!(!update_swimming_as(&mut q, shallow, PLAYER, Verbs::Queued));
+        assert!(q.swim_status, "a queued stop keeps it a decision");
+    }
+
+    /// The swim start's Swimming (`0x72123a`) fires ahead of the usable update a change of the
+    /// status bit runs (`0x730f1e`); a swimmer's tick changes nothing, a launch held back in deep
+    /// water changes the bit without a start, and a stop runs the update a decision later, when
+    /// the stopped block clears the bit.
+    #[test]
+    fn the_swim_status_s_change_runs_the_usable_update_behind_the_start() {
         use bevy::ecs::system::RunSystemOnce;
-        let run = |was: bool, breach: bool| -> String {
+        let deep = swim_enter_depth(HUMAN_MALE) as f32 + 1.0;
+        let shallow = swim_exit_depth(HUMAN_MALE) - 0.5;
+        let run = |mut player: Player, depth: f32| -> String {
             let mut w = crate::ui_action::usable_cache::tests::world(Vec::new(), &[], &[]);
             w.insert_resource(crate::tutorial::Tutorials::banked_for_test());
             let script = benilla_ui::script::UiScript::new().unwrap();
@@ -470,24 +738,37 @@ mod tests {
                 )
                 .unwrap();
             w.insert_non_send_resource(script);
-            let deep = swim_enter_depth(HUMAN_MALE) as f32 + 1.0;
             w.run_system_once(move |mut commands: Commands| {
-                let mut player = player_at(0.0);
-                player.swimming = was;
-                let swimming = decide(&mut player, Some(deep), PLAYER, was, &mut commands);
-                status_edge(&mut commands, was, swimming && !breach);
+                let was = player.swimming;
+                let was_status = player.swim_status;
+                decide(&mut player, Some(depth), PLAYER, was, &mut commands);
+                status_edge(&mut commands, was_status, player.swim_status);
             })
             .unwrap();
             w.non_send_resource::<benilla_ui::script::UiScript>()
                 .eval("return table.concat(SEEN, ',')")
                 .unwrap()
         };
-        assert_eq!(run(false, false), "TUTORIAL_TRIGGER 28,SPELL_UPDATE_USABLE");
-        assert_eq!(run(true, false), "", "already swimming");
         assert_eq!(
-            run(false, true),
-            "TUTORIAL_TRIGGER 28",
-            "a breach on the entry frame"
+            run(player_at(0.0), deep),
+            "TUTORIAL_TRIGGER 28,SPELL_UPDATE_USABLE"
         );
+        let swimmer = || {
+            let mut p = player_at(0.0);
+            p.swimming = true;
+            p.swim_status = true;
+            p
+        };
+        assert_eq!(run(swimmer(), deep), "", "already swimming");
+        assert_eq!(run(swimmer(), shallow), "", "the stopping decision");
+        let mut stopped = player_at(0.0);
+        stopped.swim_status = true;
+        assert_eq!(run(stopped, shallow), "SPELL_UPDATE_USABLE", "the next one");
+        let mut launched = player_at(0.0);
+        assert!(launched.driven.block.start_falling(-SWIM_JUMP_SPEED));
+        assert_eq!(run(launched, deep), "SPELL_UPDATE_USABLE", "held back");
+        let mut driving = player_at(0.0);
+        driving.foreign_mover = Some(0xBB);
+        assert_eq!(run(driving, deep), "", "a unit in our body's place");
     }
 }

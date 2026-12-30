@@ -775,10 +775,22 @@ pub(super) fn flush_server(
     asked
 }
 
+/// A change of the block's transport onto one (`0x6ec400`, past `0x6ec647`) stops a swim on it by
+/// the raw verb, with no message of its own (`0x6ec717`-`0x6ec722` -> `0x98bff0`), once the block
+/// is in the new frame (`0x98ba20` at `0x6ec661`) and before the transport is stored (`0x6ec778`):
+/// SWIMMING and the climb end, the pitch with its bits unless the second word keeps them, and a
+/// body neither falling nor free, nor rooted, starts to fall from rest (`0x98c019` -> `0x988370`).
+/// The change's own message then carries that word. A change to none stops nothing.
+pub(crate) fn board_stops_swim(b: &mut MoveBlock, target: u64) {
+    if target != 0 && b.flags & mf::SWIMMING != 0 {
+        b.stop_swim();
+    }
+}
+
 impl Unit for PlayerUnit<'_> {
     /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
     /// (`0x74b5e0`), its box for a hull not read; a facet of a transport boards it, any other leaves (`0x6f0c70`), the
-    /// position carried between the two frames.
+    /// position carried between the two frames, and a swim stopped on boarding ([`board_stops_swim`]).
     fn set_transport(&mut self, b: &mut MoveBlock, id: u64) -> bool {
         let target = if self.deck(id).is_some() { id } else { 0 };
         if target == b.transport {
@@ -807,6 +819,7 @@ impl Unit for PlayerUnit<'_> {
         if let Some(d) = self.deck(target) {
             b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
         }
+        board_stops_swim(b, target);
         b.transport = target;
         b.boarded = target != 0;
         b.update_anchors(false);
@@ -1070,7 +1083,8 @@ impl Driven {
 
     /// Puts the body on the transport `guid` names, or off any for zero, whatever it stands in
     /// (`0x6f0c70` -> `0x6ec400`): off the old deck's frame, onto the new one's, the position, the
-    /// facing and the move's state carried between them. A deck not streamed is none.
+    /// facing and the move's state carried between them, and a swim stopped on boarding
+    /// ([`board_stops_swim`]). A deck not streamed is none.
     pub(super) fn take_transport(&mut self, guid: u64, decks: &[Deck]) {
         let target = decks.iter().find(|d| d.guid == guid).map_or(0, |d| d.guid);
         let b = &mut self.block;
@@ -1084,6 +1098,7 @@ impl Driven {
         if let Some(d) = decks.iter().find(|d| d.guid == target) {
             b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
         }
+        board_stops_swim(b, target);
         b.transport = target;
         b.boarded = target != 0;
         b.update_anchors(false);
@@ -2591,6 +2606,108 @@ mod tests {
         let asked = land(&mut untold);
         assert!(asked.ran.is_empty());
         assert!(!asked.fall_land, "nothing told and no drop");
+    }
+
+    /// A swimmer boarding a deck, by the step's collision (`0x6ec7b0` -> `0x6ec400`) or a move's
+    /// forced transport (`0x73c926` -> `0x6f0c70` -> `0x6ec400`): the change stops the swim by the
+    /// raw verb (`0x6ec717` -> `0x98bff0`), SWIMMING and the climb gone, the pitch and its bits
+    /// unless the second word keeps them, and a body not rooted starts to fall from rest
+    /// (`0x988370`); a rooted one does not (`0x988376`). Leaving for none stops nothing
+    /// (`0x6ec647`), nor does staying on the same deck (`0x6ec414`).
+    #[test]
+    fn boarding_a_deck_stops_a_swim_on_the_block() {
+        let guid = 0xB0A7;
+        let decks = [Deck {
+            guid,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: deck_matrix(&Transform::default()),
+            world_box: None,
+            hull: None,
+        }];
+        let swimmer = |extra: u32, flags2: u16| {
+            let mut b = MoveBlock {
+                flags: mf::FORWARD | extra,
+                flags2,
+                ..Default::default()
+            };
+            b.start_swim();
+            b.flags |= mf::ASCENDING | mf::PITCH_UP;
+            b.pitch = 0.5;
+            b
+        };
+        let by_step = |mut b: MoveBlock, to: u64| {
+            let (mut asked, mut deadline, mut path) = (Asked::default(), 0, None);
+            let mut player = crate::player::Player::default();
+            let mut unit = PlayerUnit {
+                asked: &mut asked,
+                deadline: &mut deadline,
+                decks: &decks,
+                repick: &mut Repicks::default(),
+                path: &mut path,
+                target: &|_| None,
+                liquid: &|_| false,
+                present: &|_| true,
+                events: None,
+                waiting: false,
+                waited: false,
+                packet_offset: 0,
+                send: super::super::movement_net::memory(&mut player),
+                flags2: 0,
+                seat: None,
+                mover: true,
+            };
+            unit.set_transport(&mut b, to);
+            b
+        };
+        let by_move = |b: MoveBlock, to: u64| {
+            let mut d = Driven {
+                block: b,
+                ..Default::default()
+            };
+            d.take_transport(to, &decks);
+            d.block
+        };
+        for (how, board) in [
+            ("step", &by_step as &dyn Fn(MoveBlock, u64) -> MoveBlock),
+            ("move", &by_move),
+        ] {
+            let b = board(swimmer(0, 0), guid);
+            assert_eq!(b.transport, guid, "{how}: aboard");
+            assert_eq!(
+                b.flags & (mf::SWIMMING | mf::ASCENDING),
+                0,
+                "{how}: stopped"
+            );
+            assert_eq!(b.flags & mf::PITCH_UP, 0, "{how}: the pitch bits go");
+            assert_eq!(b.pitch, 0.0, "{how}: and the pitch");
+            assert_ne!(b.flags & mf::FALLING, 0, "{how}: a fall from rest");
+            assert_eq!(
+                (b.fall_time_ms, b.fall_velocity),
+                (0, 0.0),
+                "{how}: at rest"
+            );
+            let b = board(swimmer(mf::ROOT, 0), guid);
+            assert_eq!(b.flags & mf::SWIMMING, 0, "{how}: rooted, stopped");
+            assert_eq!(b.flags & mf::FALLING, 0, "{how}: rooted, no fall");
+            let b = board(swimmer(0, 0x20), guid);
+            assert_ne!(
+                b.flags & mf::PITCH_UP,
+                0,
+                "{how}: the second word keeps the bits"
+            );
+            assert_eq!(b.pitch, 0.5, "{how}: and the pitch");
+            let mut aboard = swimmer(0, 0);
+            aboard.transport = guid;
+            let b = board(aboard, guid);
+            assert_ne!(
+                b.flags & mf::SWIMMING,
+                0,
+                "{how}: the same deck changes nothing"
+            );
+            let b = board(swimmer(0, 0), 0);
+            assert_ne!(b.flags & mf::SWIMMING, 0, "{how}: none boards nothing");
+        }
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).

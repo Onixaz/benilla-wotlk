@@ -2858,7 +2858,7 @@ fn inhibit_legs(
     // The water leg: 0x50 "Cannot use while swimming" for mounts, Travel Form and food, 0x58 "Can
     // only use while swimming" for Aquatic Form. Local, because vmangos's CheckCast has no such arm
     // and would grant Aquatic Form on land.
-    if let Some(reason) = validator::cast_water_refusal(ctx.self_move_flags, def) {
+    if let Some(reason) = validator::cast_water_refusal(ctx.self_swimming, def) {
         debug!("ui_action: cast {spell_id} refused locally — water side ({reason:#x})");
         return Err((reason, None));
     }
@@ -3174,6 +3174,7 @@ mod tests {
             self_owner_auras: None,
             target_auras: None,
             self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
+            self_swimming: false,
             auto_dismount: true,
             stand_state: 0,
             auto_stand: true,

@@ -120,6 +120,8 @@ impl PetSlotWalk<'_, '_> {
                 self.map.as_deref().map(|m| m.0),
                 None,
             ),
+            // The pet's swim status bit is not kept: the water legs pass.
+            swim_status: None,
         };
         crate::spell::usable::spell_usable(
             spell_id,

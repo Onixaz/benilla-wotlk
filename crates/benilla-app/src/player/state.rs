@@ -429,6 +429,13 @@ pub(crate) struct Player {
     /// Swimming (`MOVEFLAG_SWIMMING`): the water over the feet crossed the swim-enter depth,
     /// latched with hysteresis ([`super::swim::update_swimming`]).
     pub(crate) swimming: bool,
+    /// Our own body's swim status, bit `0x200000` of `[unit+0xa30]`, which `IsSwimming`, the
+    /// `[swimming]` macro condition, the cast's water refusal and the usable walk's water legs read
+    /// (`0x6124c2`, `0x5efa63`, `0x739f7d`, `0x80bbc6`): the swim decision sets it when the block
+    /// swims or the water is deep enough for a unit that may swim, before the start applies
+    /// ([`super::swim::update_swimming`]).
+    /// Written only while we drive our own body; its change runs the usable update (`0x730f1e`).
+    pub(crate) swim_status: bool,
     /// Flying (3.3.5a `MOVEFLAG_FLYING`): taken off under [`MoveModes::can_fly`], ended by the
     /// landing check, a revoke or the water ([`super::flight`]).
     pub(crate) flying: bool,
@@ -724,6 +731,27 @@ impl Player {
     /// The rendered heading (Bevy yaw), which chases [`Self::facing`].
     pub(crate) fn model_yaw(&self) -> f32 {
         self.model_yaw
+    }
+
+    /// A change of our mover's transport onto one (`0x6ec400`) stops a swim on its block by the raw
+    /// verb, with no message of its own (`0x6ec717`-`0x6ec722` -> `0x98bff0`), before the new
+    /// transport is stored (`0x6ec778`) and the change's `0x38d` goes out from the block
+    /// (`0x6f0cd7`): the latch and the last word lose SWIMMING and the climb, the pitch goes unless
+    /// `ALWAYS_ALLOW_PITCHING` keeps it (`0x98bffb`), and a fall the stop starts on a body neither
+    /// rooted nor falling nor free goes into the word with its tail at 0 (`0x988370`), so the
+    /// change's message carries what 12340's does ([`super::driven::board_stops_swim`]). A change
+    /// to none (`onto` 0) stops nothing (`0x6ec647`).
+    pub(crate) fn board_stops_swim(&mut self, onto: u64) {
+        let swam = self.driven.block.flags & benilla_movement::flags::SWIMMING != 0;
+        super::driven::board_stops_swim(&mut self.driven.block, onto);
+        if onto == 0 || !(swam || self.swimming) {
+            return;
+        }
+        self.swimming = false;
+        if self.move_flags2() & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING == 0 {
+            self.mover_pitch = 0.0;
+        }
+        self.take_swim_stop_word();
     }
 
     /// Hold our mover on `seat`, or on none, faced `facing`; how far that turns it.
