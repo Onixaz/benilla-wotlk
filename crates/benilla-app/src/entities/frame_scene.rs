@@ -45,10 +45,11 @@ pub(crate) struct FrameBody {
 /// advances on the frame's own update, by the elapsed time in milliseconds (`0x960280`: `0x81c9c0`
 /// at `0x960313`).
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+// The portraits' and panes' spawners, which a later part moves onto frame units, are the first
+// to make either.
+#[allow(dead_code)]
 pub(crate) enum FrameClock {
     Still,
-    // The panes' spawner, which a later part moves onto frame units, is the first to arm one.
-    #[allow(dead_code)]
     Live,
 }
 
@@ -61,7 +62,9 @@ pub(crate) struct FrameArmed;
 /// and frees the models at ids 15, 16, 17, 18, 29, 19, 20, 38, 21, 22, 23, 24, 25, 34, 35 and 12,
 /// in that order (`0x827560` each, `0x4eaf7a`-`0x4eb005`): `0xf`–`0x19`, `0x1d`, the directed
 /// spell hand `0x26`, `0x22`, the nocked arrow `0x23` and the back `0xc`. It keeps the hands, the
-/// sheath family and the other worn points.
+/// sheath family and the other worn points. The character select screen strips its one model too
+/// (`0x4e3983`), before it dresses it as the next character: Benilla's select scene needs no
+/// call, since it builds each character's model anew, despawning every model the last one hung.
 pub(crate) fn stripped_from_copy(attach: u16) -> bool {
     matches!(attach, 0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26)
 }
@@ -75,11 +78,14 @@ pub(super) fn build_then_arm() -> ScheduleConfigs<ScheduleSystem> {
 
 /// Arms each built frame unit's first sequence, as the frame arms its copy: Stand on the whole
 /// model from its start, resolved through the model's own fallback. The pane arms it at rate 1
-/// with blend flag 1 (`0x832ab0(-1, 0, -1, 0, 1.0, 1, 1)` at `0x59768f`) and loops it on its
-/// clock; the portrait arms it at rate 0 with blend flag 0 (`0x832ab0(-1, 0, 0, 0, 0.0, 0, 1)` at
-/// `0x61982c`), so its still is held at the first frame, its global-sequence bones at zero too.
-/// Variation -1 and 0 both start on Stand's first variation (`0x832bc5`). A frame unit has no
-/// unit driver: nothing of the world's unit state reaches its copy.
+/// with blend flag 1 and variation -1 (`0x832ab0(-1, 0, -1, 0, 1.0, 1, 1)` at `0x59768f`), which
+/// rolls Stand's variation by frequency (`0x826e60` at `0x832cdf`, the flag kept at `0x832d9a`)
+/// and rolls again at each end of its loop (`0x831fc0`: `0x8320a2`-`0x8320f6`): the model rule a
+/// posed item's idle follows, so the pane takes [`crate::entities::ItemIdleRoll`], its arm's roll
+/// taken here and its loop-end rolls `roll_item_idle`'s. The portrait arms it at rate 0 with blend
+/// flag 0 and variation 0 (`0x832ab0(-1, 0, 0, 0, 0.0, 0, 1)` at `0x61982c`), which rolls nothing:
+/// its still holds Stand's first variation at its first frame, its global-sequence bones at zero
+/// too. A frame unit has no unit driver: nothing of the world's unit state reaches its copy.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn arm_frame_units(
     mut commands: Commands,
@@ -94,7 +100,11 @@ pub(crate) fn arm_frame_units(
         (With<FrameBody>, Without<FrameArmed>),
     >,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    time: Res<Time>,
+    // The client's single `_rand` stream, which the pane's variation roll draws from.
+    mut rng: ResMut<benilla_assets::AnimRng>,
 ) {
+    let now = time.elapsed_secs();
     for (entity, anims, mut player, clock, pose) in &mut units {
         let stand = anim_data.as_deref().map_or(
             benilla_assets::ResolvedAnim {
@@ -103,31 +113,56 @@ pub(crate) fn arm_frame_units(
             },
             |a| anims.resolve(0, &a.0),
         );
-        if let Some(clip) = anims.find(stand.id) {
-            let active = player.play(clip.node);
-            // A Stand reached through a held fallback holds as `0x826b00` arms it.
-            if stand.dir_flags != 0 {
-                stand.apply(active, 1.0, clip.duration);
+        match clock {
+            // A Stand of several variations rolls at the arm and at each loop's end.
+            FrameClock::Live if stand.dir_flags == 0 && variations(anims, stand.id) > 1 => {
+                let mut roll = crate::entities::ItemIdleRoll::new(stand.id, now);
+                // The pane's arm blends (flag 1); with nothing playing yet it fades out of nothing.
+                roll.rearm(now);
+                roll.roll(now, &mut rng, anims, &mut player);
+                commands.entity(entity).insert(roll);
             }
-            match clock {
-                FrameClock::Still => {
-                    active.pause();
-                }
-                FrameClock::Live => {
+            // The arm's roll draws once whatever the count (`0x88b867` at `0x826e72`); a Stand of
+            // one variation is not rolled again at its loop's end (`0x8320a2`-`0x8320b9`). A Stand
+            // reached through a fallback with a direction mode, reversed or held, is armed as
+            // `0x826b00` arms it; its loop-end rolls are not carried: the idle roll seeks forward,
+            // which would undo the mode.
+            FrameClock::Live => {
+                let roll = rng.draw();
+                if let Some(clip) = anims
+                    .find(stand.id)
+                    .and_then(|_| anims.pick_variation(stand.id, roll))
+                {
+                    let active = player.play(clip.node);
+                    if stand.dir_flags != 0 {
+                        stand.apply(active, 1.0, clip.duration);
+                    }
                     active.repeat();
                 }
             }
-        }
-        if *clock == FrameClock::Still {
-            commands
-                .entity(entity)
-                .remove::<benilla_world::rig_anim::GlobalSeqDrive>();
-            if let Some(mut pose) = pose {
-                freeze_global_bones(&mut pose, anims);
+            FrameClock::Still => {
+                if let Some(clip) = anims.find(stand.id) {
+                    let active = player.play(clip.node);
+                    if stand.dir_flags != 0 {
+                        stand.apply(active, 1.0, clip.duration);
+                    }
+                    active.pause();
+                }
+                commands
+                    .entity(entity)
+                    .remove::<benilla_world::rig_anim::GlobalSeqDrive>();
+                if let Some(mut pose) = pose {
+                    freeze_global_bones(&mut pose, anims);
+                }
             }
         }
         commands.entity(entity).insert(FrameArmed);
     }
+}
+
+/// How many sequences of `id` the model has.
+fn variations(anims: &benilla_assets::ModelAnimations, id: u16) -> usize {
+    anims.clips.iter().filter(|c| c.anim_id == id).count()
 }
 
 /// A still's global-sequence bones at t = 0, written into the bind-pose `locals`, so untouched
@@ -257,7 +292,8 @@ mod tests {
     #[test]
     fn a_frame_unit_stands_on_its_frames_arm_held_for_a_still_and_looped_for_a_pane() {
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<benilla_assets::AnimRng>();
         app.add_systems(Update, arm_frame_units);
         let frame = |clock| {
             (
@@ -310,7 +346,8 @@ mod tests {
         use benilla_world::rig_anim::{GlobalSeqDrive, RigPose};
 
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<benilla_assets::AnimRng>();
         app.add_systems(Update, arm_frame_units);
         let rest = Vec3::new(0.0, 0.0, 2.0);
         let first_key = Vec3::new(0.0, 0.0, 0.5);
@@ -391,6 +428,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<benilla_assets::materials::WowModelMaterial>();
         super::super::attach::tests::init_build(app.world_mut());
+        app.init_resource::<benilla_assets::AnimRng>();
         app.world_mut().insert_resource(super::super::Creatures {
             catalog: Default::default(),
             // A display that names its M2: one naming none builds the cube, which has no
@@ -445,6 +483,97 @@ mod tests {
         assert_eq!(
             looped.repeat_mode(),
             bevy::animation::RepeatAnimation::Forever
+        );
+    }
+
+    /// [`standing`] with a second Stand variation: two of equal frequency, 1 s and 0.5 s long on
+    /// nodes 1 and 2, looping, with no blend time, so each roll plays its variation alone.
+    fn two_stands() -> benilla_assets::ModelAnimations {
+        let mut anims = standing();
+        let mut first = anims.clips[0].clone();
+        first.frequency = 0x4000;
+        first.blend_time = 0.0;
+        let second = benilla_assets::AnimClip {
+            seq_index: 1,
+            node: AnimationNodeIndex::new(2),
+            duration: 0.5,
+            ..first.clone()
+        };
+        anims.clips = vec![first, second];
+        anims
+    }
+
+    /// A pane's arm passes variation -1 (`0x59768f`), which rolls Stand's variation by frequency
+    /// (`0x826e60` at `0x832cdf`) and rolls again at each end of its loop (`0x831fc0`:
+    /// `0x8320a2`-`0x8320f6`), the new one starting at that end; the rolls are the client's stream's
+    /// draws, in order. The portrait's variation 0 (`0x61982c`) rolls nothing: it holds the first
+    /// variation and draws nothing from the stream.
+    #[test]
+    fn a_panes_stand_rolls_at_its_arm_and_each_loops_end_and_a_still_holds_the_first() {
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::Duration;
+        let body = || FrameBody {
+            net: NetEntity {
+                kind: EntityKind::Player,
+                display_id: Some(49),
+                scale: 1.0,
+            },
+            layer: RenderLayers::layer(9),
+            source: None,
+        };
+        let world_with = |clock| {
+            let mut world = World::new();
+            world.init_resource::<Time>();
+            world.init_resource::<benilla_assets::AnimRng>();
+            let e = world
+                .spawn((body(), clock, two_stands(), AnimationPlayer::default()))
+                .id();
+            world.run_system_once(arm_frame_units).unwrap();
+            (world, e)
+        };
+        let playing = |world: &World, e: Entity| {
+            let player = world.get::<AnimationPlayer>(e).unwrap();
+            let mut it = player.playing_animations();
+            let (node, _) = it.next().expect("the unit plays its Stand");
+            assert!(it.next().is_none(), "one variation at a time");
+            *node
+        };
+
+        let (mut still_world, still) = world_with(FrameClock::Still);
+        assert_eq!(playing(&still_world, still), AnimationNodeIndex::new(1));
+        assert!(still_world
+            .get::<AnimationPlayer>(still)
+            .unwrap()
+            .animation(AnimationNodeIndex::new(1))
+            .unwrap()
+            .is_paused());
+        assert_eq!(
+            still_world.resource_mut::<benilla_assets::AnimRng>().draw(),
+            benilla_assets::AnimRng::default().draw(),
+            "a still's arm draws nothing"
+        );
+
+        let anims = two_stands();
+        let mut expect = benilla_assets::AnimRng::default();
+        let (mut world, pane) = world_with(FrameClock::Live);
+        let mut seen = Vec::new();
+        let mut end = 0.0;
+        for pass in 0..8 {
+            let want = anims.pick_variation(0, expect.draw()).unwrap();
+            assert_eq!(playing(&world, pane), want.node, "pass {pass}");
+            seen.push(want.node);
+            end += want.duration;
+            world
+                .resource_mut::<Time>()
+                .advance_to(Duration::from_secs_f32(end + 0.01));
+            world
+                .run_system_once(crate::entities::roll_item_idle)
+                .unwrap();
+        }
+        assert!(
+            seen.contains(&AnimationNodeIndex::new(1))
+                && seen.contains(&AnimationNodeIndex::new(2)),
+            "the stream rolls both variations in eight passes: {seen:?}"
         );
     }
 }

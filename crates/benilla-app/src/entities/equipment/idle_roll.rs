@@ -22,7 +22,8 @@ use benilla_assets::{AnimRng, ModelAnimations};
 use benilla_world::doodad_anim::SequenceFade;
 
 /// The idle arm of a posed item whose idle id has more than one variation; on the item root, beside
-/// its `AnimationPlayer` and `ModelAnimations`.
+/// its `AnimationPlayer` and `ModelAnimations`. A model pane's unit takes it for its Stand too, which
+/// the pane arms with variation −1 (`0x59768f`; [`crate::entities::frame_scene::arm_frame_units`]).
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct ItemIdleRoll {
     /// The id the arm rolls variations of ([`ModelAnimations::idle_clip`]'s).
