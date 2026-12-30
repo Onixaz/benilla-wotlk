@@ -710,6 +710,12 @@ pub(crate) fn sync_companion_booth(
     if booth.call != call {
         booth.call = call;
     }
+    let dress = crate::entities::frame_scene::CreatureDress::of_pane(
+        script.model_pane_kind("CompanionModelFrame"),
+    );
+    if booth.dress != dress {
+        booth.dress = dress;
+    }
 }
 
 #[cfg(test)]

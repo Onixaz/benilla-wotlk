@@ -314,8 +314,9 @@ const BOOTH_PANES: [&str; 2] = ["DressUpModel", "AuctionDressUpModel"];
 
 /// The booth's render sync: the shown pane's model and facing, which 12340's model frame draws on
 /// every frame render (`0x960240`); it reads the pane's model and writes no game state. A pane
-/// that `SetCreature` gave a creature shows the record's display, dressed by its extra row when
-/// the row names a baked texture ([`CreatureDress::Extra`]); else the pane's room on the player.
+/// that `SetCreature` gave a creature shows the record's display, dressed as its kind dresses one
+/// ([`CreatureDress::of_pane`]: by its extra row when the row names a baked texture); else the
+/// pane's room on the player.
 pub(crate) fn sync_dressup_booth(
     script: Option<NonSend<UiScript>>,
     rooms: Option<Res<DressUpRooms>>,
@@ -331,14 +332,15 @@ pub(crate) fn sync_dressup_booth(
     };
     let shown = BOOTH_PANES.iter().find_map(|name| {
         let (pane, yaw) = script.shown_model_pane(name)?;
-        Some((pane, yaw, script.model_pane(name)))
+        let dress = CreatureDress::of_pane(script.model_pane_kind(name));
+        Some((pane, yaw, script.model_pane(name), dress))
     });
-    if let Some((_, yaw, _)) = shown {
+    if let Some((_, yaw, _, _)) = shown {
         // The stock rotate buttons set the yaw with `SetRotation`; the booth mirrors it.
         preview.yaw = yaw;
     }
     // A hidden pane draws nothing; its model stays as the verbs left it.
-    let unit = shown.and_then(|(pane, _, model)| {
+    let unit = shown.and_then(|(pane, _, model, dress)| {
         // `SetCreature` (`0x597960`), the first display of its cached record (`0x5979f0`).
         if let Some(entry) = model.as_ref().and_then(|m| m.creature) {
             let display_id = names
@@ -348,10 +350,7 @@ pub(crate) fn sync_dressup_booth(
             return Some(PaneUnit {
                 // Apart from the room's rebuilds: a creature and the player are two models.
                 build: 1 << 63 | u64::from(model.as_ref().map_or(0, |m| m.creature_set)),
-                what: PaneUnitKind::Creature {
-                    display_id,
-                    dress: CreatureDress::Extra,
-                },
+                what: PaneUnitKind::Creature { display_id, dress },
             });
         }
         let room = rooms.as_ref()?.0.get(&pane.bits()).filter(|r| r.open)?;

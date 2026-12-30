@@ -337,6 +337,12 @@ pub(crate) fn sync_stable_booth(
     if booth.call != call {
         booth.call = call;
     }
+    let dress = crate::entities::frame_scene::CreatureDress::of_pane(
+        script.model_pane_kind("PetStableModel"),
+    );
+    if booth.dress != dress {
+        booth.dress = dress;
+    }
 }
 
 /// `StableSlotPrices.dbc`, the purchase row's prices; absent, the row quotes 0.

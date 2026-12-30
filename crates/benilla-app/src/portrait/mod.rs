@@ -424,6 +424,8 @@ pub(crate) struct StableBooth {
     pub(crate) display_id: Option<u32>,
     /// The pane's set calls so far ([`PaneUnit::build`]).
     pub(crate) call: u32,
+    /// How the pane's kind dresses its creature ([`crate::entities::frame_scene::CreatureDress::of_pane`]).
+    pub(crate) dress: crate::entities::frame_scene::CreatureDress,
 }
 
 impl Default for StableBooth {
@@ -433,6 +435,7 @@ impl Default for StableBooth {
             yaw: 0.61,
             display_id: None,
             call: 0,
+            dress: crate::entities::frame_scene::CreatureDress::Skins,
         }
     }
 }
@@ -445,6 +448,8 @@ pub(crate) struct CompanionBooth {
     pub(crate) display_id: Option<u32>,
     /// The pane's set calls so far ([`PaneUnit::build`]).
     pub(crate) call: u32,
+    /// How the pane's kind dresses its creature ([`crate::entities::frame_scene::CreatureDress::of_pane`]).
+    pub(crate) dress: crate::entities::frame_scene::CreatureDress,
 }
 
 impl Default for CompanionBooth {
@@ -454,6 +459,7 @@ impl Default for CompanionBooth {
             yaw: 0.61,
             display_id: None,
             call: 0,
+            dress: crate::entities::frame_scene::CreatureDress::Skins,
         }
     }
 }
@@ -2275,9 +2281,10 @@ fn stand_pane_unit(
 }
 
 /// The two creature panes, the stable window's and the companion page's: each the record's
-/// display, built anew by every call that sets it ([`PaneUnit`]), dressed as a `<PlayerModel>`
-/// dresses a creature: its skins and particle colour alone
-/// ([`crate::entities::frame_scene::CreatureDress::Skins`]).
+/// display, built anew by every call that sets it ([`PaneUnit`]), dressed as its frame's kind
+/// dresses a creature ([`crate::entities::frame_scene::CreatureDress::of_pane`]): the stable's
+/// `<PlayerModel>` by its skins and particle colour alone, the companion page's `<DressUpModel>`
+/// by its extra row too when the row names a baked texture.
 #[allow(clippy::too_many_arguments)] // a Bevy system's full input set
 fn sync_creature_panes(
     mut commands: Commands,
@@ -2294,24 +2301,21 @@ fn sync_creature_panes(
     if test_mode(&mut env_cache) {
         return;
     }
-    let want = |display: Option<u32>, call: u32| {
+    let want = |display: Option<u32>, call: u32, dress| {
         display.map(|display_id| PaneUnit {
             build: u64::from(call),
-            what: PaneUnitKind::Creature {
-                display_id,
-                dress: crate::entities::frame_scene::CreatureDress::Skins,
-            },
+            what: PaneUnitKind::Creature { display_id, dress },
         })
     };
     let subjects = [
         (
             STABLE_SLOT,
-            want(stable.display_id, stable.call),
+            want(stable.display_id, stable.call, stable.dress),
             stable.yaw,
         ),
         (
             COMPANION_SLOT,
-            want(companion.display_id, companion.call),
+            want(companion.display_id, companion.call, companion.dress),
             companion.yaw,
         ),
     ];
@@ -4153,6 +4157,27 @@ mod tests {
         app.world_mut().resource_mut::<StableBooth>().display_id = None;
         app.update();
         assert!(stage(&app, root).is_empty(), "no creature, an empty stage");
+    }
+
+    /// A creature pane's unit is dressed as its booth's pane kind dresses one (`0x597700` hands the
+    /// model to the frame's `SetModel`, `0x597794`): by its skins alone for a `<PlayerModel>`, by
+    /// its extra row too for a `<DressUpModel>` such as the companion page's.
+    #[test]
+    fn a_creature_panes_unit_takes_the_dress_of_its_panes_kind() {
+        use crate::entities::frame_scene::CreatureDress;
+        let (mut app, root) = creature_panes(true);
+        set_stable(&mut app, 31, 1);
+        app.update();
+        assert_eq!(stage(&app, root)[0].2, CreatureDress::Skins);
+        app.world_mut().resource_mut::<StableBooth>().dress = CreatureDress::Extra;
+        set_stable(&mut app, 31, 2);
+        app.update();
+        let staged = stage(&app, root);
+        assert_eq!(
+            (staged.len(), staged[0].2),
+            (1, CreatureDress::Extra),
+            "a dressing-room kind dresses by the extra row"
+        );
     }
 
     /// `SetCreature` on a hidden pane stores the record and builds nothing (`0x5979de`: the

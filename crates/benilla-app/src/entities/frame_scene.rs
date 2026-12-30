@@ -56,9 +56,10 @@ pub(crate) enum FrameClock {
 /// calls (`0x4f20c0`): the model's folder and each non-empty texture variation as replaceable
 /// texture 11 + i (`0x825260` at `0x4f21a5`), then the display's particle colour (`0x4ea9e0` at
 /// `0x4f21c5`), and nothing else. Its `SetModel` is the base's (`0x9600e0`), which dresses
-/// nothing: no `CreatureDisplayInfoExtra` row reaches a stable or companion pane. The dressing
-/// room's `SetModel` (`0x5989e0`) dresses a creature by its extra row too, but only when the row
-/// names a baked texture (`0x598c77`-`0x598db2`).
+/// nothing: no `CreatureDisplayInfoExtra` row reaches the stable's pane, a `<PlayerModel>`. A
+/// `DressUpModel`'s `SetModel` (`0x5989e0`) dresses a creature by its extra row too, but only when
+/// the row names a baked texture (`0x598c77`-`0x598db2`): the dressing rooms and the companion
+/// page's pane, a `<DressUpModel>` (`PetPaperDollFrame.xml:679`).
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CreatureDress {
     /// The display's skins and particle colour alone: `PlayerModel`'s.
@@ -66,6 +67,18 @@ pub(crate) enum CreatureDress {
     /// The skins, then the extra row's look, baked texture and eleven item displays when the row
     /// has a bake name: `DressUpModel`'s.
     Extra,
+}
+
+impl CreatureDress {
+    /// The dress a pane of `kind` gives a creature: `0x597700` hands the model to the frame's own
+    /// `SetModel` (vtable `+0xe4` at `0x597794`), `0x5989e0` in `DressUpModel` (`0xa147a4`), the
+    /// base `0x9600e0` in `PlayerModel` and `TabardModel`.
+    pub(crate) fn of_pane(kind: Option<benilla_ui::widget::FrameKind>) -> Self {
+        match kind {
+            Some(benilla_ui::widget::FrameKind::DressUpModel) => Self::Extra,
+            _ => Self::Skins,
+        }
+    }
 }
 
 /// A frame unit built from a creature display ([`spawn_creature_unit`]).
@@ -767,6 +780,28 @@ impl<'a> SceneOf<'a> {
 mod tests {
     use super::*;
     use benilla_protocol::EntityKind;
+
+    /// The `SetModel` slot (`+0xe4`) a creature's build calls (`0x597794`): `0x5989e0` in
+    /// `DressUpModel` (`0xa147a4`) dresses by the extra row; `PlayerModel` and `TabardModel` keep the
+    /// base `0x9600e0`, skins alone, as does a pane that isn't there.
+    #[test]
+    fn a_panes_kind_picks_how_it_dresses_a_creature() {
+        use benilla_ui::widget::FrameKind;
+        assert_eq!(
+            [
+                FrameKind::DressUpModel,
+                FrameKind::PlayerModel,
+                FrameKind::TabardModel,
+            ]
+            .map(|k| CreatureDress::of_pane(Some(k))),
+            [
+                CreatureDress::Extra,
+                CreatureDress::Skins,
+                CreatureDress::Skins
+            ]
+        );
+        assert_eq!(CreatureDress::of_pane(None), CreatureDress::Skins);
+    }
 
     /// A model with Stand (clip 0) alone.
     fn standing() -> benilla_assets::ModelAnimations {

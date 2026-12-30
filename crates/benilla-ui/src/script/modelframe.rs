@@ -647,6 +647,15 @@ impl crate::script::UiScript {
             })
     }
 
+    /// A named model pane's kind, `None` before the pane exists: its vtable, which picks the
+    /// `SetModel` a creature's build hands its model to (`0x597794`).
+    pub fn model_pane_kind(&self, name: &str) -> Option<crate::widget::FrameKind> {
+        self.model_ref()
+            .arena
+            .frames_named(name)
+            .find_map(|(_, f)| matches!(f.kind_state, KindState::Model(_)).then_some(f.kind))
+    }
+
     /// A named pane's yaw in radians, 0.0 before the pane exists; the stock `Model_OnLoad` sets
     /// 0.61 (`UIParent.lua:1422`).
     pub fn model_pane_facing(&self, name: &str) -> f32 {
