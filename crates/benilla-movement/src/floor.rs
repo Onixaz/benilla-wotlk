@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::math::{Bounds, Vec3};
 use crate::matrix;
 use crate::portal::{self, Portals};
-use crate::wmo::{BspNode, Group, Model, PlacedWmo, LEAF, NO_CHILD};
+use crate::wmo::{self, BspNode, Group, Model, PlacedWmo, RayFaces, LEAF, NO_CHILD};
 use crate::x87::{store, MS_TO_S};
 
 /// How far over the unit's link point the ray starts (`0x9e3004`).
@@ -32,8 +32,6 @@ const PORTAL_TIE: f32 = 1.0e-4;
 const GROUP_PASSED: u32 = 0x41_0080;
 /// The MOGI flag of an outdoor group (`0x7c268c`).
 const GROUP_OUTDOOR: u32 = 0x8;
-/// The MOPY flags of a face the ray passes, besides one it has met (`0x7c78ca`).
-const FACE_PASSED: u8 = 0x02;
 /// The MOPY flag of a face that is drawn (`0x7c667c`).
 const FACE_RENDERED: u8 = 0x20;
 /// The MOPY flag of a face that only collides, read where that one is clear (`0x7c66b8`).
@@ -223,7 +221,9 @@ fn cast(defs: &[Arc<PlacedWmo>], leg: Leg, both: bool) -> [Nearest; 2] {
                 def: def.unique_id,
                 group: i,
             };
-            ray.meet(model, group, 0, link, hit);
+            wmo::ray_faces(group, ray.from, ray.to, |faces| {
+                ray.meet(model, group, faces, 0, link, hit);
+            });
             if flags & GROUP_OUTDOOR == 0 {
                 ray.meet_portals(model, group, link, hit);
             }
@@ -247,16 +247,21 @@ impl Ray {
     }
 
     /// The faces of `group` under the BSP node `node` (`0x7ca600`), the side the ray starts on
-    /// first, as a later face wins a tie.
-    fn meet(&self, model: &Model, group: &Group, node: usize, link: Link, hit: &mut Nearest) {
+    /// first, as a later face wins a tie; at a leaf, those the group's walk `faces` tests.
+    fn meet(
+        &self,
+        model: &Model,
+        group: &Group,
+        faces: &mut RayFaces<'_>,
+        node: usize,
+        link: Link,
+        hit: &mut Nearest,
+    ) {
         let Some(n) = group.nodes.get(node) else {
             return;
         };
         if n.flags & LEAF != 0 {
-            let start = n.start as usize;
-            for &face in group.refs.iter().skip(start).take(usize::from(n.count)) {
-                self.meet_face(model, group, usize::from(face), link, hit);
-            }
+            faces.leaf(n, |face| self.meet_face(model, group, face, link, hit));
             return;
         }
         let (a, b) = (axis(self.from, n), axis(self.to, n));
@@ -272,17 +277,18 @@ impl Ray {
         for (child, reached) in order {
             // A child always follows its parent in the file, so a bad file cannot loop.
             if reached && child != NO_CHILD && usize::from(child) > node {
-                self.meet(model, group, usize::from(child), link, hit);
+                self.meet(model, group, faces, usize::from(child), link, hit);
             }
         }
     }
 
-    /// One face (`0x7c6600`): either side of it stops the ray.
+    /// One face the walk tests (`0x7c6600`): either side of it stops the ray. A face with none of
+    /// the three kinds' flags keeps no record, so its crossing is not worked out.
     fn meet_face(&self, model: &Model, group: &Group, face: usize, link: Link, hit: &mut Nearest) {
         let Some(&flags) = group.face_flags.get(face) else {
             return;
         };
-        if flags & FACE_PASSED != 0 || flags & (FACE_RENDERED | FACE_COLLIDES | FACE_DETAIL) == 0 {
+        if flags & (FACE_RENDERED | FACE_COLLIDES | FACE_DETAIL) == 0 {
             return;
         }
         let corner = |i: usize| {
@@ -681,7 +687,7 @@ mod tests {
         assert_eq!(on(SOLID), Floor::Wmo(Some(7)));
         assert_eq!(on(0x04), Floor::Wmo(Some(7)), "detail");
         assert_eq!(on(FACE_COLLIDES), Floor::Wmo(None), "collision alone");
-        assert_eq!(on(SOLID | FACE_PASSED), Floor::Ground);
+        assert_eq!(on(SOLID | 0x02), Floor::Ground);
         assert_eq!(on(0), Floor::Ground);
     }
 
@@ -713,9 +719,10 @@ mod tests {
 
     #[test]
     fn a_floor_reaches_a_little_past_its_edge() {
-        // Wider boxes than the 20 yard floor, so only the faces' edges decide.
+        // Wider boxes than the 20 yard floor, so only the faces' edges decide, and a leaf too big
+        // for a digest, whose outcodes would drop a face past its edge by more than 0.01.
         let wide = || {
-            let mut def = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+            let mut def = wmo(vec![(OUTDOOR, undigested(floor(0.0, SOLID, 0)))]);
             let mut model = Model::clone(def.model.as_deref().unwrap());
             for b in model.group_bounds.iter_mut().chain([&mut model.bounds]) {
                 (b.min.x, b.min.y, b.max.x, b.max.y) = (-12.0, -12.0, 12.0, 12.0);
@@ -735,8 +742,8 @@ mod tests {
     /// A face is met out to 1.05 of the ray (`0xa40314`), past its end, in a box the ray reaches.
     #[test]
     fn a_floor_is_met_out_to_a_twentieth_past_the_rays_end() {
-        let deep = |z: f32| {
-            let mut def = wmo(vec![(OUTDOOR, floor(z, SOLID, 0))]);
+        let deep = |z: f32, leaf: fn(Group) -> Group| {
+            let mut def = wmo(vec![(OUTDOOR, leaf(floor(z, SOLID, 0)))]);
             let mut model = Model::clone(def.model.as_deref().unwrap());
             for b in model.group_bounds.iter_mut().chain([&mut model.bounds]) {
                 (b.min.z, b.max.z) = (-1100.0, 10.0);
@@ -745,9 +752,142 @@ mod tests {
             def
         };
         // The way down runs from 1.1 to -999, 1000.1 yards: -1048.5 lies at 1.0495 of it,
-        // -1049.6 at 1.0506.
-        assert_eq!(at(vec![deep(-1048.5)], 1.0, None), Floor::Wmo(Some(7)));
-        assert_eq!(at(vec![deep(-1049.6)], 1.0, None), Floor::Ground);
+        // -1049.6 at 1.0506. A leaf too big for a digest tests each face by itself.
+        assert_eq!(
+            at(vec![deep(-1048.5, undigested)], 1.0, None),
+            Floor::Wmo(Some(7))
+        );
+        assert_eq!(
+            at(vec![deep(-1049.6, undigested)], 1.0, None),
+            Floor::Ground
+        );
+        // A digest's outcodes drop a face past the ray's end and its 0.01 slack (`0x7c6b2c`).
+        assert_eq!(at(vec![deep(-1048.5, |g| g)], 1.0, None), Floor::Ground);
+        assert_eq!(
+            at(vec![deep(-999.0 - 0.009, |g| g)], 1.0, None),
+            Floor::Wmo(Some(7))
+        );
+    }
+
+    /// `group` with 300 more faces in its leaf, which keep no record (flags 0), so that the leaf
+    /// is too big for a digest (`0x79aed4`, more than 300 faces) and its faces are tested one by one
+    /// (`0x7c9aec`).
+    fn undigested(mut group: Group) -> Group {
+        for _ in 0..300 {
+            group.indices.extend([0, 1, 2]);
+            group.face_flags.push(0);
+            group.face_materials.push(0);
+            group.refs.push(group.refs.len() as u16);
+        }
+        group.nodes[0].count = group.refs.len() as u16;
+        group
+    }
+
+    /// Just past a floor's edge, its edge slack (`0xa32f78`) meets the ray where the leaf is
+    /// tested face by face; a digest's outcodes drop the floor, whose corners all lie past the
+    /// ray's box and its 0.01 slack (`0x9f1968`, `0x7c6b2c`).
+    #[test]
+    fn a_digest_drops_a_face_its_edge_slack_would_meet() {
+        // The floor reaches x 10; its faces' slack, 0.002 of their 20 yards, to 10.04.
+        let past = |leaf: fn(Group) -> Group, x: f32| {
+            let mut def = wmo(vec![(OUTDOOR, leaf(floor(0.0, SOLID, 0)))]);
+            // Boxes that hold the ray, so that only the faces' tests decide.
+            let mut model = Model::clone(def.model.as_deref().unwrap());
+            for b in model.group_bounds.iter_mut().chain([&mut model.bounds]) {
+                (b.min.x, b.max.x) = (-11.0, 11.0);
+            }
+            def.prepare(Arc::new(model));
+            under(&[Arc::new(def)], Vec3::new(x, 2.0, 1.0), Some(-3.0))
+        };
+        assert_eq!(past(undigested, 10.02), Floor::Wmo(Some(7)));
+        assert_eq!(past(|g| g, 10.02), Floor::Ground);
+        // Within the box's slack the digest passes it.
+        assert_eq!(past(|g| g, 10.005), Floor::Wmo(Some(7)));
+    }
+
+    /// A face is tested once in a group's walk (`0x7c6644`), and the walk tests at most `0x2000`
+    /// faces (`0xd2dbf8`); a face whose file sets `0x80` or `0x02` is not tested (`0x7c78ca`).
+    #[test]
+    fn a_groups_walk_tests_each_face_once_and_at_most_0x2000() {
+        // A file's 0x80 passes the face as its 0x02 does.
+        for flags in [0x02, 0x80] {
+            let defs = vec![Arc::new(wmo(vec![(OUTDOOR, floor(0.0, SOLID | flags, 0))]))];
+            assert_eq!(
+                under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
+                Floor::Ground
+            );
+        }
+        // 0x2000 faces with no record fill the walk's list before the floor's two, in a leaf
+        // too big for a digest.
+        let full = |extra: usize| {
+            let mut g = floor(0.0, SOLID, 0);
+            let floor_faces = g.refs.clone();
+            g.refs.clear();
+            for _ in 0..extra {
+                g.indices.extend([0, 1, 2]);
+                g.face_flags.push(0);
+                g.face_materials.push(0);
+                g.refs.push((g.face_flags.len() - 1) as u16);
+            }
+            // The face under the unit first.
+            g.refs.extend(floor_faces.iter().rev());
+            g.nodes[0].count = g.refs.len() as u16;
+            let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
+            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0))
+        };
+        assert_eq!(full(0x2000 - 2), Floor::Wmo(Some(7)));
+        assert_eq!(
+            full(0x2000 - 1),
+            Floor::Wmo(Some(7)),
+            "the face under it is the last"
+        );
+        assert_eq!(full(0x2000), Floor::Ground);
+        // Met once: a leaf listing a face again does not test it again. Two leaves list face 1,
+        // the floor's face under the unit; the second copy is skipped, so face 2, a copy of it of
+        // material 1 listed between them, keeps the tie.
+        let mut g = floor(0.0, SOLID, 0);
+        g.vertices.extend([
+            Vec3::new(-10.0, -10.0, 0.0),
+            Vec3::new(10.0, 10.0, 0.0),
+            Vec3::new(-10.0, 10.0, 0.0),
+        ]);
+        g.indices.extend([4, 5, 6]);
+        g.face_flags.push(SOLID);
+        g.face_materials.push(1);
+        // Root splits on z at 0.5: both children are reached by the way down (pos first).
+        g.nodes = vec![
+            BspNode {
+                flags: 2,
+                neg: 2,
+                pos: 1,
+                count: 0,
+                start: 0,
+                dist: 0.5,
+            },
+            BspNode {
+                flags: LEAF,
+                neg: NO_CHILD,
+                pos: NO_CHILD,
+                count: 2,
+                start: 0,
+                dist: 0.0,
+            },
+            BspNode {
+                flags: LEAF,
+                neg: NO_CHILD,
+                pos: NO_CHILD,
+                count: 1,
+                start: 2,
+                dist: 0.0,
+            },
+        ];
+        // Leaf 1: face 1, then face 2; leaf 2: face 1 again.
+        g.refs = vec![1, 2, 1];
+        let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
+        assert_eq!(
+            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
+            Floor::Wmo(Some(9))
+        );
     }
 
     /// An outdoor group's box is tested against the ray as an indoor one's is (`0x7ae880`): its

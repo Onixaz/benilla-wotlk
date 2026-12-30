@@ -561,6 +561,7 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
         let mut q = Query {
             group,
             local,
+            ray: None,
             ignore: (ignore | u32::from(FACE_MET)) as u16,
             scratch,
             tested: 0,
@@ -574,11 +575,107 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
     })
 }
 
+/// The MOPY flags a ray's walk skips, besides a face it has met (`0x7c78ca`).
+const RAY_IGNORED: u16 = 0x02;
+/// How far a ray's box reaches past its ends for the digest's outcodes (`0x9f1968`).
+const RAY_BOX_SLACK: f32 = 0.01;
+
+/// A ray's box for a leaf digest's outcodes (`0x7c67d9`-`0x7c682f`): the least and the most of
+/// its two ends on each axis, less and plus [`RAY_BOX_SLACK`], kept in the unit's 53 bits.
+#[derive(Clone, Copy)]
+struct RayBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl RayBox {
+    fn new(from: Vec3, to: Vec3) -> Self {
+        let slack = f64::from(RAY_BOX_SLACK);
+        let (a, b) = ([from.x, from.y, from.z], [to.x, to.y, to.z]);
+        let lo = [0, 1, 2].map(|i| f64::from(a[i].min(b[i])) - slack);
+        let hi = [0, 1, 2].map(|i| f64::from(a[i].max(b[i])) + slack);
+        Self { lo, hi }
+    }
+
+    /// A vertex's outcode (`0x7c6842`-`0x7c6894`): strictly outside each side.
+    fn code(&self, v: Vec3) -> u8 {
+        let v = [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+        let mut c = 0u8;
+        for (i, (out_lo, out_hi)) in [(0x20, 0x10), (0x8, 0x4), (0x2, 0x1)]
+            .into_iter()
+            .enumerate()
+        {
+            if self.lo[i] > v[i] {
+                c |= out_lo;
+            }
+            if self.hi[i] < v[i] {
+                c |= out_hi;
+            }
+        }
+        c
+    }
+}
+
+/// One group's walk along a ray (`0x7cb260`): the faces of each BSP leaf the walk reaches that
+/// it tests, each at most once (`0x80`, the met mark, `0x7c6644`), none of a face whose flags
+/// hold `0x02` or `0x80` (`0x7c78ca`), at most `0x2000` (`0xd2dbf8`); a leaf small enough for a
+/// digest (the node cache, CVar `bspcache`, on by default: `0x7c6790`) passes only the faces its
+/// vertices' outcodes leave against the ray's box (`0x7c6b2c`). The marks clear when the walk
+/// ends (`0x7c7610`).
+pub struct RayFaces<'a> {
+    q: Query<'a>,
+}
+
+/// Runs `walk` over one group's [`RayFaces`] for the ray `from` -> `to` in the group's space.
+pub fn ray_faces<R>(
+    group: &Group,
+    from: Vec3,
+    to: Vec3,
+    walk: impl FnOnce(&mut RayFaces<'_>) -> R,
+) -> R {
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.fit(group.face_flags.len());
+        let hits = std::mem::take(&mut scratch.ray_hits);
+        let mut faces = RayFaces {
+            q: Query {
+                group,
+                local: &group.bounds,
+                ray: Some(RayBox::new(from, to)),
+                ignore: RAY_IGNORED | u16::from(FACE_MET),
+                scratch,
+                tested: 0,
+                hits,
+            },
+        };
+        let r = walk(&mut faces);
+        let Query {
+            scratch, mut hits, ..
+        } = faces.q;
+        scratch.clear_met();
+        hits.clear();
+        scratch.ray_hits = hits;
+        r
+    })
+}
+
+impl RayFaces<'_> {
+    /// The faces of leaf `n` the walk tests, in their order (`0x7c9ab0`).
+    pub fn leaf(&mut self, n: &BspNode, mut test: impl FnMut(usize)) {
+        self.q.hits.clear();
+        self.q.leaf(n);
+        for &face in &self.q.hits {
+            test(usize::from(face));
+        }
+    }
+}
+
 /// A face query's reused marks, the faces met and the digest's vertices, each listed for clearing.
 #[derive(Default)]
 struct Scratch {
     met: Vec<u64>,
     met_faces: Vec<u16>,
+    /// A ray walk's faces of one leaf, kept for the next walk.
+    ray_hits: Vec<u16>,
     seen: Vec<u64>,
     seen_vertices: Vec<u16>,
 }
@@ -640,6 +737,9 @@ struct Query<'a> {
     group: &'a Group,
     /// The query box in the group's space; the outcodes test against it.
     local: &'a Bounds,
+    /// A ray's walk ([`RayFaces`]): its box, the outcodes' strict bounds in the unit's 53 bits.
+    /// `None` for a box query.
+    ray: Option<RayBox>,
     /// The skipped flags with [`FACE_MET`].
     ignore: u16,
     /// The faces tested, which count as [`FACE_MET`] on top of their MOPY flags.
@@ -718,6 +818,10 @@ impl Query<'_> {
             .unwrap_or(&[]);
         if self.digest_fits(faces) {
             self.digest(faces);
+        } else if self.ray.is_some() {
+            for &face in faces {
+                self.ray_face(face);
+            }
         } else {
             for &face in faces {
                 self.one_face(face);
@@ -774,7 +878,11 @@ impl Query<'_> {
     /// by its vertices against the query box with the faces' planes inclusive.
     fn digest(&mut self, faces: &[u16]) {
         let b = self.local;
+        let ray = self.ray;
         let code = |v: Vec3| {
+            if let Some(r) = ray {
+                return r.code(v);
+            }
             let mut c = 0u8;
             if b.min.x >= v.x {
                 c |= 0x20;
@@ -815,6 +923,14 @@ impl Query<'_> {
                 self.hits.push(face);
             }
         }
+    }
+
+    /// One face by itself on a ray's walk (`0x7c6600`): marked and kept, with no outcodes.
+    fn ray_face(&mut self, face: u16) {
+        if self.skipped(usize::from(face)) || !self.take(face) {
+            return;
+        }
+        self.hits.push(face);
     }
 
     /// One face by itself (`0x7c9b10`): kept unless all three vertices lie outside one face of
