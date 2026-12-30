@@ -424,14 +424,14 @@ fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond(
     let near = app
         .world_mut()
         .spawn((
-            DoodadAnimHost::staged_map(0.5, near_center, None, 0.0, false).with_box_size(2.0),
+            DoodadAnimHost::staged_map(0.5, near_center, false).with_box_size(2.0),
             GlobalTransform::from_translation(near_center),
         ))
         .id();
     let far = app
         .world_mut()
         .spawn((
-            DoodadAnimHost::staged_map(0.5, far_center, None, 0.0, false).with_box_size(2.0),
+            DoodadAnimHost::staged_map(0.5, far_center, false).with_box_size(2.0),
             GlobalTransform::from_translation(far_center),
         ))
         .id();

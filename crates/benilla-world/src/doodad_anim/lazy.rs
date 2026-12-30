@@ -205,10 +205,6 @@ mod tests {
                 DoodadAnimHost {
                     meshes: vec![part],
                     fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
-                    clip: Some((0, 2.0)),
-                    armed_at: 0.0,
-                    window_hi: f32::INFINITY,
-                    anim_id: Some(0),
                     kept,
                     linked: false,
                     active: false,

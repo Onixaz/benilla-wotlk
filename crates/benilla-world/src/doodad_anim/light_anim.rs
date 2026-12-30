@@ -86,7 +86,7 @@ pub fn sample_light_anims(
         let attach = *c.gseq_attach.get_or_insert(shared);
         // A placed doodad's light samples slot 0 on its spawn clock (see `spawn_lights_for`), so
         // no light reads a doodad host's armed variation.
-        let (seq, t) = instance_clock(&hosts, c.host, false, c.seq, spawned_at, now);
+        let (seq, t) = instance_clock(&hosts, c.host, c.seq, spawned_at, now);
         c.seq = seq;
         let s = c.anim.sample(seq, t, shared - attach);
         if c.visible != s.visible {

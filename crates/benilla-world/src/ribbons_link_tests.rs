@@ -87,10 +87,6 @@ pub(super) fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity
             DoodadAnimHost {
                 meshes: Vec::new(),
                 fade: crate::particles::EmitterFade::sphere(1.0, center),
-                clip: None,
-                armed_at: 0.0,
-                window_hi: f32::NEG_INFINITY,
-                anim_id: None,
                 linked: true,
                 // The culls keep what stands ahead of the camera.
                 kept: at[0] > 0.0,

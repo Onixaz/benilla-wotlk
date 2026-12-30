@@ -700,41 +700,6 @@ impl AnimPlayer {
         }
     }
 
-    /// Arm a looping clip on `bone` directly from `(clip_idx, duration_ms)` at `phase_ms` without
-    /// a blend, for hosts whose [`ModelAnimations`] is absent in minimal tests.
-    pub fn arm_loop_ms(
-        &mut self,
-        bone: u16,
-        clip_idx: u16,
-        duration_ms: u32,
-        phase_ms: i64,
-        now_ms: i64,
-    ) {
-        let state = self.bone_or_insert(bone);
-        let start_ms = now_ms - phase_ms;
-        state.outgoing = AnimSlot::default();
-        state.blend_end_ms = 0;
-        state.inv_blend_ms = 1.0;
-        state.amplitude = 0.0;
-        state.blend_weight = 0.0;
-        state.current = AnimSlot {
-            clip: Some(clip_idx),
-            anim_id: 0,
-            seq_index: 0,
-            duration_ms,
-            looping: true,
-            outgoing_clamps: false,
-            start_ms,
-            end_ms: start_ms + i64::from(duration_ms),
-            rate: 1.0,
-            inv_rate: 1.0,
-            offset_ms: 0,
-            replay: 1,
-            auto_vary: true,
-            ended: false,
-        };
-    }
-
     /// Update the playback speed on `bone`'s current slot continuously without jumping phase
     /// (`0x827000`).
     ///

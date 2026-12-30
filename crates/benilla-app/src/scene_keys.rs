@@ -46,18 +46,16 @@
 //! the animate list: a cull that visits the doodad sets it when its sphere is in view or within
 //! 10 yd (`0x799a79`, `0x7988fc`, `0x799c18`) and stops it beyond (`0x823f10` with 0), while the
 //! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). That
-//! list membership is the doodad gate's animate edge too: a linked host's player runs and its
-//! park marker is absent, so one rejected inside 10 yd keeps animating and firing its keys. A
+//! list membership is the doodad gate's animate edge too: a linked host's park marker is absent, so
+//! one rejected inside 10 yd keeps animating and firing its keys. A
 //! doodad outside the list fires nothing and starts no loop. A bind-posed model with a sound
-//! marker gets a clock-only host (`doodad_anim::spawn_anim_host`). A loop ends only by `$DSE` or
-//! the doodad's teardown, so a campfire behind the camera keeps sounding.
+//! marker is armed too (`doodad_anim::spawn_anim_host`). A loop ends only by `$DSE` or the doodad's
+//! teardown, so a campfire behind the camera keeps sounding.
 //!
-//! A doodad's clock is [`DoodadAnimHost::arm_clock`]'s, which the gate's resume seeks the player
-//! to. Its scan window is one frame wide off the absolute scene clock, which the reference advances
-//! whether or not the model is linked, with no persisted cursor: markers crossed while unlinked are
-//! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
-//! memory is dropped, and on its first walk back any model scans this frame's step alone
-//! ([`benilla_world::rig_anim::AnimPlayer::walk_callbacks`]).
+//! A doodad's scan window is one frame wide off the absolute scene clock, which the reference
+//! advances whether or not the model is linked, with no persisted cursor: markers and pass ends
+//! crossed while unlinked are lost, its sequence runs on, and on its first walk back any model scans
+//! this frame's step alone ([`benilla_world::rig_anim::AnimPlayer::walk_callbacks`]).
 
 use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
@@ -67,7 +65,9 @@ use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate, Objec
 use benilla_world::ext_shadow::EntityCasts;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::{DespawnFade, ParentModel};
-use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, ArmParams, RigPose};
+#[cfg(test)]
+use benilla_world::rig_anim::ArmParams;
+use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, RigPose};
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
     self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
@@ -92,16 +92,13 @@ use crate::transport::Transport;
 use crate::vehicle::SeatRide;
 use benilla_assets::ModelAnimations;
 
-/// Per doodad host: its clock, optional player, the frame its fired keys resolve in and its
-/// placement id.
+/// Per doodad host: its player and the frame its fired keys resolve in.
 type ScannedDoodad = (
     Entity,
-    &'static DoodadAnimHost,
     &'static ModelAnimations,
-    Option<&'static mut AnimPlayer>,
+    &'static mut AnimPlayer,
     &'static GlobalTransform,
     Option<&'static RigPose>,
-    Option<&'static WorldObject>,
 );
 
 /// Per doodad host the culls judge: its sphere and the map placement id its chunks' MCRF lists
@@ -631,6 +628,7 @@ pub(crate) fn fire_scene_anim_keys(
         Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
         Query<(ScannedUnit, Option<&MountBody>), HeardUnit>,
         Query<ScannedGo, KeyedMapModel>,
+        Query<(&DoodadAnimHost, &ModelAnimations, &mut AnimPlayer), With<MoverGate>>,
     )>,
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
@@ -696,33 +694,29 @@ pub(crate) fn fire_scene_anim_keys(
             Model::Doodad => {
                 #[cfg(test)]
                 walked_last.insert(entity);
-                if let Ok((_, host, anims, player, world, pose, _)) = queries.p0().get_mut(entity) {
+                if let Ok((entity, anims, mut player, world, pose)) = queries.p0().get_mut(entity) {
                     let world = placed.of(entity).unwrap_or(*world);
                     let root = pose.and_then(|p| placed.frame(p));
                     let frame = EventFrame {
                         world: &world,
                         rig: pose.zip(root.as_ref()),
                     };
-                    if let Some(mut player) = player {
-                        player.walk_callbacks(
-                            anims,
-                            now_ms,
-                            dt_ms,
-                            true,
-                            |key| {
-                                if let Some(clip) = anims.clip(key.clip_idx) {
-                                    if let Some(ev) = clip.events.get(key.event_idx) {
-                                        fire_clip_event(clip, entity, ev, &frame, fired);
-                                    }
+                    player.walk_callbacks(
+                        anims,
+                        now_ms,
+                        dt_ms,
+                        true,
+                        |key| {
+                            if let Some(clip) = anims.clip(key.clip_idx) {
+                                if let Some(ev) = clip.events.get(key.event_idx) {
+                                    fire_clip_event(clip, entity, ev, &frame, fired);
                                 }
-                            },
-                            |p, comp, cb_clock| {
-                                p.default_variation_rearm(comp, anims, rng, cb_clock);
-                            },
-                        );
-                    } else {
-                        fire_clock_doodad(host, anims, entity, now_ms, dt_ms, &frame, fired);
-                    }
+                            }
+                        },
+                        |p, comp, cb_clock| {
+                            p.default_variation_rearm(comp, anims, rng, cb_clock);
+                        },
+                    );
                 }
             }
             Model::Object => {
@@ -852,6 +846,20 @@ pub(crate) fn fire_scene_anim_keys(
         }
         if fired.len() > from {
             runs.push((step, entity, model, from..fired.len()));
+        }
+    }
+    // No map cull lists a prop riding a mover, so no list step orders it: one its mover draws rolls
+    // its variation at its pass ends (`0x831fc0`) after the list.
+    for (host, anims, mut player) in &mut queries.p4() {
+        if host.active {
+            player.walk_callbacks(
+                anims,
+                now_ms,
+                dt_ms,
+                false,
+                |_| {},
+                |p, end, walk| p.default_variation_rearm(end, anims, rng, walk),
+            );
         }
     }
     runs.sort_unstable_by_key(|(step, entity, ..)| walk_key(*step, *entity));
@@ -985,31 +993,6 @@ impl KeyOut for AreaKeys<'_> {
     }
 }
 
-/// Fires the event keys a clock-only doodad host's armed clip crossed this frame via
-/// [`AnimPlayer::walk_callbacks`].
-#[allow(clippy::too_many_arguments)]
-fn fire_clock_doodad(
-    host: &DoodadAnimHost,
-    anims: &ModelAnimations,
-    entity: Entity,
-    now_ms: i64,
-    dt_ms: i64,
-    frame: &EventFrame<'_>,
-    out: &mut impl KeyOut,
-) {
-    let Some((clip_idx, _)) = host.arm_clock(now_ms as f32 / 1000.0) else {
-        return; // a gseq-only host with no sound arm
-    };
-    let Some(clip) = anims.clip(clip_idx) else {
-        return;
-    };
-    let armed_ms = (now_ms as f32 / 1000.0 - host.play_time(now_ms as f32 / 1000.0)) * 1000.0;
-    let arm_clock = AnimClock::at(armed_ms.round() as i64);
-    let mut player = AnimPlayer::default();
-    player.arm_bone(0, clip_idx, clip, ArmParams::default(), &arm_clock);
-    walk_model_events(entity, anims, &mut player, now_ms, dt_ms, frame, out);
-}
-
 /// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
 /// attachment record byte by [`gate_attached_children`].
 #[derive(Component)]
@@ -1052,7 +1035,6 @@ fn gate_attached_children(
         &AttachmentVisibility,
         Option<&AnimPlayer>,
         Option<&ModelAnimations>,
-        Option<&DoodadAnimHost>,
     )>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -1084,13 +1066,12 @@ fn gate_attached_children(
             } else {
                 None
             };
-            if let Some((slot, (track, p_player, p_anims, p_host))) = edge {
+            if let Some((slot, (track, p_player, p_anims))) = edge {
                 shown = slot_shown(
                     track,
                     AttachmentPose {
                         player: p_player,
                         animations: p_anims,
-                        host: p_host,
                     },
                     slot.0,
                     now_ms,
@@ -1571,6 +1552,15 @@ mod tests {
     }
 
     /// One looping 1 s clip with a `$TST` key at `event_time`.
+    /// [`clip_anims`] with its clip running from the scene clock's start.
+    fn running_clip(event_time: f32) -> (benilla_assets::ModelAnimations, AnimPlayer) {
+        let anims = clip_anims(0, event_time);
+        let mut player = AnimPlayer::default();
+        let clock = AnimClock::at(0);
+        player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
+        (anims, player)
+    }
+
     fn clip_anims(_clip_idx: usize, event_time: f32) -> benilla_assets::ModelAnimations {
         benilla_assets::ModelAnimations {
             clips: vec![benilla_assets::AnimClip {
@@ -1850,7 +1840,6 @@ mod tests {
         use benilla_assets::{WmoGroupNav, WmoModel};
         use benilla_world::doodad_anim::DoodadAnimHost;
         let mut app = key_app();
-        let node = 0u16;
         // One exterior (`0x8`) group the sort table takes from outdoors, in bucket 2.
         let model = WmoModel {
             group_nav: vec![WmoGroupNav {
@@ -1886,17 +1875,8 @@ mod tests {
             let center = benilla_assets::coords::wow_to_bevy(at);
             app.world_mut()
                 .spawn((
-                    DoodadAnimHost::staged(
-                        0.5,
-                        center,
-                        building,
-                        &[0],
-                        Some((node, 1.0)),
-                        0.0,
-                        true,
-                    )
-                    .with_box_size(2.0),
-                    clip_anims(0, 0.5),
+                    DoodadAnimHost::staged(0.5, center, building, &[0], true).with_box_size(2.0),
+                    running_clip(0.5),
                     GlobalTransform::from_translation(center),
                     order,
                 ))
@@ -2144,12 +2124,10 @@ mod tests {
                     center,
                     building,
                     &[0],
-                    Some((0u16, 1.0)),
-                    0.0,
                     true,
                 )
                 .with_box_size(box_size),
-                clip_anims(0, 0.5),
+                running_clip(0.5),
                 GlobalTransform::from_translation(center),
                 DoodadOrder::listed(&[0]),
             ))
@@ -2314,7 +2292,7 @@ mod tests {
                 .rem_euclid(1.0);
             (phase - 0.6).abs() < 0.01
         };
-        let frame = |app: &mut App| keys_at(app, doodad, 0.0);
+        let frame = |app: &mut App| keys_over(app, 1).iter().filter(|&&e| e == doodad).count();
         app.update();
         while !in_window(&app) {
             frame(&mut app);
@@ -2327,6 +2305,63 @@ mod tests {
         assert_eq!(frame(&mut app), 1, "listed again on the key's frame");
         assert!(in_window(&app));
         assert_eq!(frame(&mut app), 0, "and not twice");
+    }
+
+    /// A prop on a mover, which no map cull lists, rolls its variation at each pass end while its
+    /// mover draws it (`0x831fc0`): from the pass end, blending out of the variation that ended. An
+    /// undrawn one hears no pass end, and neither fires a key.
+    #[test]
+    fn a_mover_prop_rolls_its_variation_at_each_pass_end_while_drawn() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = key_app();
+        let spawn = |app: &mut App, active: bool| {
+            let mut anims = clip_anims(0, 0.5);
+            anims.clips[0].blend_time = 0.15;
+            anims.clips.push(anims.clips[0].clone());
+            anims.clips[0].frequency = 16384;
+            anims.clips[1].frequency = 16384;
+            let mut player = AnimPlayer::default();
+            let idle = ArmParams {
+                auto_vary: true,
+                ..ArmParams::default()
+            };
+            player.arm_bone(0, 0, &anims.clips[0], idle, &AnimClock::at(0));
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged_map(0.5, Vec3::ZERO, active),
+                    anims,
+                    player,
+                    GlobalTransform::default(),
+                ))
+                .id()
+        };
+        let (drawn, hidden) = (spawn(&mut app, true), spawn(&mut app, false));
+        let root =
+            |app: &App, e: Entity| *app.world().get::<AnimPlayer>(e).unwrap().root().unwrap();
+        // The walk alone: the gate would take the props' draw set off a camera with no such mover.
+        let walk = |app: &mut App, now: i64| {
+            app.insert_resource(AnimClock::in_walk(now, now - 100));
+            app.world_mut()
+                .run_system_once(fire_scene_anim_keys)
+                .expect("the walk runs");
+        };
+        for e in [drawn, hidden] {
+            app.world_mut().entity_mut(e).insert(MoverGate::staged());
+        }
+        let (mut rolled, mut start) = ([0u32; 2], 1);
+        for pass in 1..=60 {
+            for ms in (100..=1000).step_by(100) {
+                walk(&mut app, (pass - 1) * 1000 + ms);
+            }
+            let b = root(&app, drawn);
+            assert_eq!(b.current.start_ms, start + 999, "from the pass end");
+            assert_eq!(b.outgoing.start_ms, start, "out of the pass that ended");
+            start = b.current.start_ms;
+            rolled[usize::from(b.current.clip.unwrap())] += 1;
+        }
+        assert!(rolled.iter().all(|&n| n > 10), "both come up: {rolled:?}");
+        assert_eq!(root(&app, hidden).current.start_ms, 1, "undrawn: runs on");
+        assert!(keys_over(&mut app, 1).is_empty());
     }
 
     /// A model past the last bucket gets no cull call and no sorted-models set, so with the
@@ -2552,9 +2587,8 @@ mod tests {
         let centre = benilla_assets::coords::wow_to_bevy(at);
         app.world_mut()
             .spawn((
-                DoodadAnimHost::staged(0.5, centre, building, &[0], Some((0u16, 1.0)), 0.0, true)
-                    .with_box_size(15.0),
-                clip_anims(0, 0.5),
+                DoodadAnimHost::staged(0.5, centre, building, &[0], true).with_box_size(15.0),
+                running_clip(0.5),
                 GlobalTransform::from_translation(centre),
                 DoodadOrder::listed(&[0]),
             ))
@@ -2709,13 +2743,11 @@ mod tests {
     #[test]
     fn a_doodad_whose_chunk_box_leaves_the_view_unlinks_and_fires_nothing() {
         let mut app = key_app();
-        let node = 0u16;
         let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
         let doodad = app
             .world_mut()
             .spawn((
-                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
-                    .with_box_size(2.0),
+                DoodadAnimHost::staged_map(0.5, center, true).with_box_size(2.0),
                 clip_anims(0, 0.5),
                 GlobalTransform::from_translation(center),
             ))
@@ -2844,8 +2876,6 @@ mod tests {
                     center,
                     building,
                     &[0],
-                    Some((0u16, 1.0)),
-                    0.0,
                     false,
                 )
                 .with_box_size(box_size),
@@ -2857,19 +2887,12 @@ mod tests {
             .id()
     }
 
-    /// A host's animation state: its ticking flag, whether it is parked, and whether its player
-    /// has a running animation.
-    fn anim_state(app: &App, host: Entity) -> (bool, bool, usize) {
+    /// A host's animation state: its ticking flag, and whether it is parked.
+    fn anim_state(app: &App, host: Entity) -> (bool, bool) {
         let world = app.world();
         let ticking = world.entity(host).get::<DoodadAnimHost>().unwrap().active;
         let parked = world.entity(host).contains::<AnimParked>();
-        let playing = world
-            .entity(host)
-            .get::<AnimPlayer>()
-            .unwrap()
-            .armed_bones()
-            .len();
-        (ticking, parked, playing)
+        (ticking, parked)
     }
 
     /// A doodad the frustum rejects stays animating within 10 yd and fires its keys, while one
@@ -2882,8 +2905,8 @@ mod tests {
         let far = spawn_anim_doodad(&mut app, building, [15.0, 0.5, 0.0], 0.5, 2.0);
         // In view facing +X: both link and animate.
         app.update();
-        assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
-        assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        assert_eq!(anim_state(&app, near), (true, false), "near in view");
+        assert_eq!(anim_state(&app, far), (true, false), "far in view");
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
@@ -2895,14 +2918,14 @@ mod tests {
             app.update();
             assert_eq!(
                 anim_state(&app, near),
-                (true, false, 1),
+                (true, false),
                 "5 yd behind stays animating"
             );
         }
         assert_eq!(
             anim_state(&app, far),
-            (false, true, 0),
-            "15 yd behind stops, parks and stops its player"
+            (false, true),
+            "15 yd behind stops and parks"
         );
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();
         let fired: Vec<Entity> = cursor
@@ -2927,13 +2950,13 @@ mod tests {
         let (mut app, building) = exterior_group_app();
         let near = spawn_anim_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
         app.update();
-        assert_eq!(anim_state(&app, near), (true, false, 1), "in view");
+        assert_eq!(anim_state(&app, near), (true, false), "in view");
         look_along(&mut app, [0.0, 1.0, 0.0]);
         for _ in 0..3 {
             app.update();
             assert_eq!(
                 anim_state(&app, near),
-                (true, false, 1),
+                (true, false),
                 "behind the camera within 10 yd: never stopped"
             );
         }
@@ -2942,7 +2965,7 @@ mod tests {
             app.update();
             assert_eq!(
                 anim_state(&app, near),
-                (true, false, 1),
+                (true, false),
                 "back in view: still the same run"
             );
         }
@@ -2964,7 +2987,7 @@ mod tests {
         app.update();
         assert_eq!(
             anim_state(&app, prop),
-            (true, false, 1),
+            (true, false),
             "the in-view prop past 10 yd is set again and animates"
         );
         // Pin bone 0's start_ms: a stop and resume would re-arm and change start_ms.
@@ -2978,7 +3001,7 @@ mod tests {
             app.update();
             assert_eq!(
                 anim_state(&app, prop),
-                (true, false, 1),
+                (true, false),
                 "set again each frame without a stop"
             );
             let player = app.world().entity(prop).get::<AnimPlayer>().unwrap();
@@ -3004,8 +3027,7 @@ mod tests {
             player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
             app.world_mut()
                 .spawn((
-                    DoodadAnimHost::staged_map(0.5, center, Some((0u16, 1.0)), 0.0, false)
-                        .with_box_size(2.0),
+                    DoodadAnimHost::staged_map(0.5, center, false).with_box_size(2.0),
                     anims,
                     player,
                     GlobalTransform::from_translation(center),
@@ -3015,20 +3037,20 @@ mod tests {
         let doodad = spawn(&mut app, [65.0, 0.0, 0.0]);
         let stopped = spawn(&mut app, [20.0, 0.0, 0.0]);
         app.update();
-        assert_eq!(anim_state(&app, doodad), (true, false, 1), "in view");
-        assert_eq!(anim_state(&app, stopped), (true, false, 1), "in view");
+        assert_eq!(anim_state(&app, doodad), (true, false), "in view");
+        assert_eq!(anim_state(&app, stopped), (true, false), "in view");
         // The camera at x = 32 facing +X: the second doodad's chunk cell [0, 33] still passes the
         // frustum, but its sphere sits 12 yd behind the camera, so the cull stops it (`0x799a8c`).
         place_camera(&mut app, [32.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         app.update();
         assert_eq!(
             anim_state(&app, stopped),
-            (false, true, 0),
+            (false, true),
             "rejected 12 yd behind a kept chunk cell stops"
         );
         assert_eq!(
             anim_state(&app, doodad),
-            (true, false, 1),
+            (true, false),
             "the doodad ahead is still set"
         );
         let mut cursor = app
@@ -3043,12 +3065,12 @@ mod tests {
             app.update();
             assert_eq!(
                 anim_state(&app, doodad),
-                (false, true, 0),
+                (false, true),
                 "the unreached doodad unlinks, stops and parks"
             );
             assert_eq!(
                 anim_state(&app, stopped),
-                (false, true, 0),
+                (false, true),
                 "the unreached stopped doodad stays stopped"
             );
             fired.extend(keys_since(&app, &mut cursor));
@@ -3189,10 +3211,10 @@ mod tests {
             let center = benilla_assets::coords::wow_to_bevy([at, 0.0, 0.0]);
             app.world_mut()
                 .spawn((
-                    DoodadAnimHost::staged_map(0.5, center, Some((0u16, 1.0)), 0.0, true)
+                    DoodadAnimHost::staged_map(0.5, center, true)
                         .with_box_size(1.0) // fade level 0: the 25..30 yd band
                         .with_no_fade(),
-                    clip_anims(0, 0.5),
+                    running_clip(0.5),
                     GlobalTransform::from_translation(center),
                 ))
                 .id()
@@ -3322,15 +3344,9 @@ mod tests {
         let center = benilla_assets::coords::wow_to_bevy(at);
         app.world_mut()
             .spawn((
-                benilla_world::doodad_anim::DoodadAnimHost::staged_map(
-                    0.5,
-                    center,
-                    Some((0u16, 1.0)),
-                    0.0,
-                    true,
-                )
-                .with_box_size(20.0),
-                clip_anims(0, 0.5),
+                benilla_world::doodad_anim::DoodadAnimHost::staged_map(0.5, center, true)
+                    .with_box_size(20.0),
+                running_clip(0.5),
                 GlobalTransform::from_translation(center),
                 benilla_world::interact::WorldObject {
                     kind: benilla_world::model_render::ModelKind::Doodad,
@@ -4053,8 +4069,7 @@ mod tests {
         player.seek_bone_ms(0, 750, clock.now_ms);
         app.world_mut()
             .spawn((
-                DoodadAnimHost::staged_map(0.5, center, Some((0u16, 1.0)), 0.0, false)
-                    .with_box_size(2.0),
+                DoodadAnimHost::staged_map(0.5, center, false).with_box_size(2.0),
                 anims,
                 player,
                 GlobalTransform::from_translation(center),
@@ -4062,8 +4077,8 @@ mod tests {
             .id()
     }
 
-    /// A host's gate state (animating, parked, running clips) and its player's root `start_ms`.
-    fn gate_state(app: &App, host: Entity) -> ((bool, bool, usize), Option<i64>) {
+    /// A host's gate state (animating, parked) and its player's root `start_ms`.
+    fn gate_state(app: &App, host: Entity) -> ((bool, bool), Option<i64>) {
         let start = app
             .world()
             .entity(host)
@@ -4098,8 +4113,8 @@ mod tests {
         // Facing −X from x = −1: both in view, both set.
         place_camera(&mut app, [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
         app.update();
-        assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
-        assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        assert_eq!(anim_state(&app, near), (true, false), "near in view");
+        assert_eq!(anim_state(&app, far), (true, false), "far in view");
         let now_ms = app.world().resource::<AnimClock>().now_ms;
         for e in [near, far] {
             app.world_mut()
@@ -4125,19 +4140,19 @@ mod tests {
         app.update();
         assert_eq!(
             gate_state(&app, near),
-            ((true, false, 1), Some(near_start)),
+            ((true, false), Some(near_start)),
             "5 yd behind: the same run, never stopped or reseeked"
         );
         assert_eq!(
             anim_state(&app, far),
-            (false, true, 0),
+            (false, true),
             "15 yd behind: stopped and parked on the turning frame itself"
         );
         let mut fired = keys_since(&app, &mut cursor);
         for _ in 0..6 {
             app.update();
-            assert_eq!(gate_state(&app, near), ((true, false, 1), Some(near_start)));
-            assert_eq!(anim_state(&app, far), (false, true, 0));
+            assert_eq!(gate_state(&app, near), ((true, false), Some(near_start)));
+            assert_eq!(anim_state(&app, far), (false, true));
             fired.extend(keys_since(&app, &mut cursor));
         }
         assert!(
@@ -4160,8 +4175,8 @@ mod tests {
         let far = spawn_chunk_doodad(&mut app, [-16.0, 0.0, 0.0]);
         place_camera(&mut app, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         app.update();
-        assert_eq!(anim_state(&app, near), (true, false, 1), "set within 10 yd");
-        assert_eq!(anim_state(&app, far), (false, true, 0), "stopped beyond");
+        assert_eq!(anim_state(&app, near), (true, false), "set within 10 yd");
+        assert_eq!(anim_state(&app, far), (false, true), "stopped beyond");
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
@@ -4173,12 +4188,12 @@ mod tests {
             app.update();
             assert_eq!(
                 anim_state(&app, near),
-                (false, true, 0),
+                (false, true),
                 "unreached at 11 yd: unlinked, stopped and parked"
             );
             assert_eq!(
                 anim_state(&app, far),
-                (false, true, 0),
+                (false, true),
                 "unreached: still stopped"
             );
             fired.extend(keys_since(&app, &mut cursor));

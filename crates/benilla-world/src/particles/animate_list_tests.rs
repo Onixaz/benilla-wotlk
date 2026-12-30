@@ -57,10 +57,6 @@ fn spawn_host(app: &mut App, at: [f32; 3], linked: bool) -> Entity {
     let host = DoodadAnimHost {
         meshes: Vec::new(),
         fade: EmitterFade::sphere(1.0, center),
-        clip: None,
-        armed_at: 0.0,
-        window_hi: f32::NEG_INFINITY,
-        anim_id: None,
         linked,
         // The culls keep what stands ahead of the camera.
         kept: at[0] > 0.0,

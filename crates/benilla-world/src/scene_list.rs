@@ -253,7 +253,6 @@ type AttachmentClock = (
     &'static AttachmentVisibility,
     Option<&'static crate::rig_anim::AnimPlayer>,
     Option<&'static benilla_assets::ModelAnimations>,
-    Option<&'static DoodadAnimHost>,
 );
 
 /// The `Visibility` reads [`ModelLinks`] stays disjoint on from the scene's other
@@ -345,12 +344,11 @@ impl ModelLinks<'_, '_> {
                 break;
             };
             let parent = parent.0;
-            if let Ok((tracks, player, anims, host)) = self.tracks.get(parent) {
+            if let Ok((tracks, player, anims)) = self.tracks.get(parent) {
                 if !tracks.0.is_empty() {
                     let clock = AttachmentPose {
                         player,
                         animations: anims,
-                        host,
                     }
                     .bone_play(tracks.0.bone(slot.0), shared_now);
                     if !tracks.0.shown(slot.0, clock.seq, clock.time, shared_now) {
@@ -370,7 +368,6 @@ impl ModelLinks<'_, '_> {
 pub struct AttachmentPose<'a> {
     pub player: Option<&'a crate::rig_anim::AnimPlayer>,
     pub animations: Option<&'a benilla_assets::ModelAnimations>,
-    pub host: Option<&'a DoodadAnimHost>,
 }
 
 /// A host model's live clip state for [`AttachmentPose::bone_play`], as a query item.
@@ -380,29 +377,26 @@ pub type BoneHostQuery<'w, 's> = Query<
     (
         &'static crate::rig_anim::AnimPlayer,
         &'static benilla_assets::ModelAnimations,
-        Option<&'static DoodadAnimHost>,
     ),
 >;
 
 impl<'a> AttachmentPose<'a> {
     /// The pose sampler for one host queried as [`BoneHostQuery`].
     pub fn from_host(
-        (player, animations, host): (
+        (player, animations): (
             &'a crate::rig_anim::AnimPlayer,
             &'a benilla_assets::ModelAnimations,
-            Option<&'a DoodadAnimHost>,
         ),
     ) -> Self {
         Self {
             player: Some(player),
             animations: Some(animations),
-            host,
         }
     }
 
     /// The bone state posing `bone` at scene time `now_ms` (or `shared_now` in seconds when
-    /// `now_ms` is `None`): a placed doodad's armed clip, else the player's bone state (with
-    /// inheritance and smoothstep blend, `0x82b280`, `0x82b3ca`), else the loader idle at t = 0.
+    /// `now_ms` is `None`): the player's (with inheritance and smoothstep blend, `0x82b280`,
+    /// `0x82b3ca`), else the loader idle at t = 0.
     pub fn bone_play_at(
         &self,
         bone: u16,
@@ -415,24 +409,10 @@ impl<'a> AttachmentPose<'a> {
                 return player.bone_clock(bone, anims, now_ms);
             }
         }
-        let armed = self
-            .host
-            .and_then(|h| h.arm_clock(shared_now as f32))
-            .and_then(|(clip_idx, t)| {
-                let anims = self.animations?;
-                anims
-                    .clip(clip_idx)
-                    .map(|c| benilla_formats::TrackClock::primary(Some(c.seq_index), t))
-            });
-        if let Some(clock) = armed {
-            return clock;
-        }
         benilla_formats::TrackClock::primary(self.animations.and_then(|a| a.idle_seq()), 0.0)
     }
 
-    /// The bone state posing `bone`: a placed doodad's armed clip, else the player's bone state
-    /// (with inheritance and smoothstep blend, `0x82b280`, `0x82b3ca`), else the loader idle at
-    /// t = 0.
+    /// The bone state posing `bone` at `shared_now` seconds ([`Self::bone_play_at`]).
     pub fn bone_play(&self, bone: u16, shared_now: f64) -> benilla_formats::TrackClock {
         self.bone_play_at(bone, None, shared_now)
     }
@@ -2287,10 +2267,6 @@ pub(crate) mod tests {
         DoodadAnimHost {
             meshes: Vec::new(),
             fade,
-            clip: None,
-            armed_at: 0.0,
-            window_hi: f32::NEG_INFINITY,
-            anim_id: None,
             linked: false,
             kept: true,
             active: true,
