@@ -74,8 +74,9 @@ impl ItemIdleRoll {
         self.pending = None;
     }
 
-    /// Make the arm that is due, if any: roll a variation by frequency (`0x826e60` at `0x832cdf`)
-    /// and mark the slot for the loop-end rolls (`0x832d9a`). A booth bake also takes it at once,
+    /// Make the arm that is due, if any: roll a variation by frequency (`0x826e60` at `0x832cdf`),
+    /// then its replay count (`0x826b21`), and mark the slot for the loop-end rolls (`0x832d9a`),
+    /// which draw the same two. A booth bake also takes it at once,
     /// so its first image poses the variation the arm rolled.
     pub(crate) fn arm_due(
         &mut self,
@@ -89,14 +90,17 @@ impl ItemIdleRoll {
         let Some(clip_idx) = anims.pick_variation_index(self.anim_id, rng.draw()) else {
             return true;
         };
+        let clip = &anims.clips[usize::from(clip_idx)];
+        let replay = rng.replay_count(clip.replay);
         player.arm_bone(
             0,
             clip_idx,
-            &anims.clips[usize::from(clip_idx)],
+            clip,
             ArmParams {
                 requested_id: Some(self.anim_id),
                 blend: due.blend,
                 auto_vary: true,
+                replay,
                 ..ArmParams::default()
             },
             &due.clock,
@@ -203,7 +207,7 @@ mod tests {
     /// The arm rolls a variation by frequency, as 12340's load arm does with variation −1
     /// (`0x826e60` at `0x832cdf`), from the spawn; each end of the loop rolls again, the new one
     /// starting at that end (`0x831fc0`, `0x8320f6`). The rolls are the same draws that
-    /// `pick_variation` walks, in order.
+    /// `pick_variation` walks, in order, each arm's replay count drawn between (`0x826b21`).
     #[test]
     fn a_posed_items_idle_rolls_a_variation_at_the_arm_and_at_each_loops_end() {
         let anims = two_stands(true);
@@ -222,6 +226,7 @@ mod tests {
         run_at(&mut world, 400);
         let first_idx = anims.pick_variation_index(0, expect.draw()).unwrap();
         let first = &anims.clips[first_idx as usize];
+        expect.replay_count(first.replay);
         let (clip_idx, seek) = playing(&mut world, item);
         assert_eq!(clip_idx, first_idx, "the arm plays the rolled variation");
         assert!(
@@ -263,8 +268,17 @@ mod tests {
         w
     }
 
-    /// The default stream's first two draws (41, 18467) pick the first and then the second of two
-    /// equal variations. The load arm starts the first at once (blend off, `0x8342e1`); the
+    /// The stream past one arm's two draws, from where [`two_stands`]' next two arms roll the first
+    /// variation, then the second.
+    fn first_then_second() -> AnimRng {
+        let mut rng = AnimRng::default();
+        rng.draw();
+        rng.replay_count((0, 0));
+        rng
+    }
+
+    /// The two arms of [`first_then_second`] roll the first and then the second of two equal
+    /// variations. The load arm starts the first at once (blend off, `0x8342e1`); the
     /// loop-end roll arms the second with blend on (`0x832154`), so the first fades out over the
     /// second's blend time on `smoothstep` (`0x826cf8`-`0x826d45`, `0x82f71e`-`0x82f76b`): weight 1
     /// at the roll, ½ halfway, then gone.
@@ -274,7 +288,7 @@ mod tests {
         let (first, second) = (0u16, 1u16);
         let mut world = World::new();
         world.init_resource::<Time>();
-        world.init_resource::<AnimRng>();
+        world.insert_resource(first_then_second());
         let item = world
             .spawn((
                 ItemIdleRoll::new(0, AnimClock::at(0)),
@@ -323,7 +337,7 @@ mod tests {
         let second = 1u16;
         let mut world = World::new();
         world.init_resource::<Time>();
-        world.init_resource::<AnimRng>();
+        world.insert_resource(first_then_second());
         let item = world
             .spawn((
                 ItemIdleRoll::new(0, AnimClock::at(0)),
