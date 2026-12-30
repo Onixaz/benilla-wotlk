@@ -77,6 +77,15 @@ fn body_takes_facing(player: &Player, mouse_turns_body: bool) -> bool {
     mouse_turns_body && !player.control_lost && !player.reseat && !player.path_holds()
 }
 
+/// Whether a free-look sync's pitch set reaches a body we drive.
+fn pitch_reaches_body(player: &Player) -> bool {
+    player.active
+        && !player.detached
+        && !player.server_riding
+        && !player.control_lost
+        && !player.reseat
+}
+
 /// One free-look sync's two sets (`0x6023d0`), at its clock read: its facing set (`0x5fb260` at
 /// `0x6025c5` -> `0x72ea50` at `0x5fb345`), then its pitch set (`0x5fbe70` at `0x6025f4`), queued
 /// in call order as its caller runs. The body hand-off skips a body that is stunned, dead or
@@ -96,11 +105,7 @@ pub(super) fn apply_look_sync(
     angles: &mut crate::vehicle::Angles,
 ) {
     let turn_gate = body_takes_facing(player, mouse_turns_body);
-    let pitch_gate = player.active
-        && !player.detached
-        && !player.server_riding
-        && !player.control_lost
-        && !player.reseat;
+    let pitch_gate = pitch_reaches_body(player);
     if turn_gate && sync.facing != player.face_yaw {
         if player.active && !player.detached {
             player.queue_facing(sync.facing, sync.at);
@@ -142,16 +147,39 @@ pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookM
     if sets {
         super::mover_sync::set_ends_auto_move(world);
     }
+    close_loot_for_pitch_set(world, turned);
     let _ = world.run_system_cached_with(look_sets, turned);
 }
 
-/// A relative move's turn of the look, with the sync it owes the body.
-struct Turned {
-    sync: camera::LookSync,
-    at: u32,
-    vehicle: Option<crate::vehicle::AimFacts>,
+/// The sync's pitch set closes our loot inside its call, ahead of its event (`0x72eb53`), whether
+/// or not the pitch changes.
+pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
+    if world
+        .run_system_cached_with(sets_pitch, turned)
+        .unwrap_or(false)
+    {
+        crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now);
+    }
+}
+
+/// Whether the sync's sets reach the mover's pitch set (`0x72ead0`): only past the free look's
+/// gate (`0x5fbbaf`), then the pitch's own (`0x5fa790`).
+fn sets_pitch(In(turned): In<Turned>, player: Res<Player>, live: crate::vehicle::LiveAim) -> bool {
+    turned.turns_body
+        && (turned.vehicle.is_some() || pitch_reaches_body(&player))
+        && live.sets_pitch(turned.vehicle, turned.moved, &player)
+}
+
+/// A turn of the look, with the sync it owes the body.
+#[derive(Clone, Copy)]
+pub(super) struct Turned {
+    pub(super) sync: camera::LookSync,
+    pub(super) at: u32,
+    pub(super) vehicle: Option<crate::vehicle::AimFacts>,
     /// The free look's gate passed (`0x5fa110`).
-    turns_body: bool,
+    pub(super) turns_body: bool,
+    /// From a relative move (`0x5fba60`), which has the suppressed pitch route ahead of its sync.
+    pub(super) moved: bool,
 }
 
 /// [`take_relative_move`]'s turn of the look.
@@ -242,11 +270,12 @@ fn relative_move(
         at: m.at,
         vehicle,
         turns_body,
+        moved: true,
     })
 }
 
-/// The sets of a relative move's sync.
-fn look_sets(
+/// The sets of a sync, behind a relative move's own.
+pub(super) fn look_sets(
     In(turned): In<Turned>,
     mut player: ResMut<Player>,
     mut live: crate::vehicle::LiveAim,
@@ -257,9 +286,10 @@ fn look_sets(
         at,
         vehicle,
         turns_body,
+        moved,
     } = turned;
     let mut angles = crate::vehicle::Angles::new();
-    if let Some(facts) = vehicle {
+    if let Some(facts) = vehicle.filter(|_| moved) {
         // `0x5fbb3d`-`0x5fbba2`: the suppressed route's pitch set at the move's own clock, ahead of
         // the sync's sets (`0x6023d0`).
         live.held_pitch(facts, &mut player, sync.held_pitch_delta, at, &mut angles);
