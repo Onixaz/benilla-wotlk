@@ -1642,9 +1642,9 @@ pub(crate) struct AnimDriver {
     /// The reference's `unit+0xb88`: a combat clip requested over another doubles the playing
     /// clip's rate and parks here until no one-shot is live; any normal arm clears it.
     deferred: Option<u16>,
-    /// The looping arm's clip index and rolled budget `R` (`block+0xbc`): the watchdog re-picks
-    /// after `R` passes. `None` for a one-shot or a freeze.
-    pub(crate) loop_window: Option<(u16, u32)>,
+    /// The looping arm's clip and the pass whose end the unit answers next: each one
+    /// (`0x832364`-`0x8323a7`), however many the arm rolled. `None` for a one-shot or a freeze.
+    pub(crate) loop_end: Option<(u16, u32)>,
     /// The rate last written to the base slot, recorded for the hover inspector.
     gait_rate: f32,
     /// The last mount display id: any change arms bone 0, like the reference's field watcher: Mount
@@ -1685,6 +1685,11 @@ pub(crate) struct AnimDriver {
     /// The base's anim ended and its re-pick is yet to come: the enable bit `0x20` is clear for that
     /// one (`0x73bee8`).
     base_ended: bool,
+    /// This pass is not the scene walk's, which alone hears a loop's pass end (`0x8323dc`): a model
+    /// off the animate list loops on, and its next end back on the list is answered.
+    unwalked: bool,
+    /// The directions the last pass travelled in.
+    travelled: select::move_flags::MoveFlags,
     /// The [`RepickCue`] last seen.
     repick_cue: RepickCue,
     /// The spell's clears last seen of the effects ([`AnimKitEffects::spell_clears`]).
@@ -1889,7 +1894,7 @@ struct Overlay {
     bone: u16,
     id: u16,
     looping: bool,
-    /// The passes a looping play runs to its end, as rolled.
+    /// The pass whose end a looping play is over at: its first, or none once it is told so.
     passes: u32,
     /// The chooser's own pick over a seat's lower anim, which any other pick replaces.
     picked: bool,
@@ -1923,7 +1928,7 @@ impl Default for AnimDriver {
             last_arc: None,
             halted_walk: None,
             deferred: None,
-            loop_window: None,
+            loop_end: None,
             gait_rate: 1.0,
             mount_display: 0,
             last_special: None,
@@ -1939,6 +1944,8 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             repicked: None,
             base_ended: false,
+            unwalked: false,
+            travelled: select::move_flags::MoveFlags::empty(),
             repick_cue: RepickCue::default(),
             kit_clears: 0,
             kit_lies: false,

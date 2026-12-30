@@ -8,6 +8,7 @@ use crate::vehicle::SeatPose;
 
 mod cast_and_stand;
 mod kit_loops;
+mod pass_ends;
 
 const STAND: u16 = 0;
 const DEATH: u16 = 1;
@@ -2838,6 +2839,45 @@ fn a_stop_takes_a_torsos_cast_or_swing_down_to_the_base() {
     }
 }
 
+/// A swing that misses after its runner stopped plays on the torso and the base (`0x73901d`-
+/// `0x73909d`): the slow-down takes both, so the base never jumps back to a slower torso's time.
+#[test]
+fn a_missed_swing_slows_on_the_torso_and_the_base() {
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.play(MELEE);
+    rig.run(400);
+    rig.moves(MoveFlags::empty());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(MELEE), Some(MELEE)));
+    let unit = rig.unit;
+    rig.app
+        .world_mut()
+        .write_message(crate::creature_anim::SwingSlowdown(unit));
+    rig.app.update();
+    let torso = rig.drv().overlay.unwrap().bone;
+    let slot = |rig: &Rig, bone| {
+        let player = rig.app.world().get::<AnimPlayer>(unit).unwrap();
+        let slot = player.bone(bone)?.current;
+        slot.clip?;
+        Some((slot.rate, slot.sample_time_ms(clock_now(&rig.app))))
+    };
+    let mut last = 0;
+    while rig.base() == Some(MELEE) {
+        let (rate, at) = slot(&rig, 0).unwrap();
+        assert_eq!(rate, 0.5, "the base at {at}");
+        assert!(at >= last, "the base jumps back: {last} to {at}");
+        if let Some((rate, torso_at)) = slot(&rig, torso) {
+            assert_eq!(rate, 0.5, "the torso at {torso_at}");
+            assert!(torso_at.abs_diff(at) <= 1, "{torso_at} beside {at}");
+        }
+        last = at;
+        advance(&mut rig.app, 50);
+    }
+    assert!(last >= 900, "played to its end: {last}");
+    assert_eq!(rig.base(), Some(STAND));
+}
+
 /// A precast over a torso's cast takes that cast down (`0x739049`), and the hold follows its end; over
 /// a torso's swing it has the base itself (`0x738c92`).
 #[test]
@@ -3323,7 +3363,6 @@ fn a_re_pick_past_a_loops_first_pass_starts_it_again() {
         for (wait, again) in [(length / 2, false), (length / 2 + 300, true)] {
             if !again {
                 // The loop from its start.
-                rig.drv_mut().loop_window = None;
                 let node = main_node(&rig.app, rig.unit).unwrap();
                 let now = clock_now(&rig.app);
                 let mut e = rig.app.world_mut().entity_mut(rig.unit);
@@ -3331,8 +3370,7 @@ fn a_re_pick_past_a_loops_first_pass_starts_it_again() {
                 let root = player.bone_mut(0).unwrap();
                 root.current.start_ms = now;
                 root.current.offset_ms = 0;
-                rig.drv_mut().loop_window = Some((node, 3));
-                rig.drv_mut().arm.rearm_loop(0);
+                rig.drv_mut().loop_end = Some((node, 1));
             }
             advance(&mut rig.app, wait);
             let before = base_time(&rig);

@@ -614,6 +614,8 @@ pub(crate) struct DriveWorld<'w, 's> {
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
     /// The session seed each unit's own variation stream is cut from.
     session_rng: Res<'w, benilla_assets::AnimRng>,
+    /// The scene walk's list, absent from a harness that runs no walk.
+    walk: Option<Res<'w, crate::scene_keys::AnimateList>>,
 }
 
 impl DriveWorld<'_, '_> {
@@ -652,6 +654,7 @@ impl DriveWorld<'_, '_> {
                 .and_then(|t| t.0)
                 .and_then(|guid| self.entity_of(guid)),
             session_rng: &self.session_rng,
+            unwalked: self.walk.is_some() && !clock.in_callback_walk,
             clock,
             cost,
         }
@@ -1005,6 +1008,8 @@ struct UnitCx<'a> {
     /// The interact target's unit.
     interact: Option<Entity>,
     session_rng: &'a benilla_assets::AnimRng,
+    /// This pass is not the scene walk's, and there is one ([`AnimDriver::unwalked`]).
+    unwalked: bool,
     clock: AnimClock,
     cost: &'a DriveCost,
 }
@@ -1047,6 +1052,7 @@ fn drive_unit(
         names,
         interact,
         session_rng,
+        unwalked,
         clock,
         cost,
     } = *cx;
@@ -1094,6 +1100,7 @@ fn drive_unit(
     ) = item;
     let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
     drv.flinch = None;
+    drv.unwalked = unwalked;
     let engaged = engaged || attack_sent;
     let repick_cue = repick_cue.copied().unwrap_or_default();
     // A mount fades with its host, so it plays on with it too.
@@ -1297,7 +1304,7 @@ fn drive_unit(
                 STAND,
                 catalog,
                 rng,
-                &mut drv.loop_window,
+                &mut drv.loop_end,
                 &clock,
             );
         }
@@ -1542,6 +1549,11 @@ fn drive_unit(
     // where no cast or Ready idle is picked ahead, and each return to Stand re-rolls the fidget. A
     // positive step is counterclockwise, turning left.
     let latches = !mv.flags.intersects(move_flags::TURN_LATCH_VOID) && mv.stand_state == 0;
+    let turns = move_flags::LEFT | move_flags::RIGHT;
+    let eases = latches && facing_step.is_some() && !mv.flags.intersects(turns);
+    let dirs = mv.flags & move_flags::DIRECTIONS;
+    let travelled = std::mem::replace(&mut drv.travelled, dirs);
+    let halts = move_event::stops_between(travelled, dirs, eases);
     if let Some(step) = facing_step.filter(|_| latches) {
         mv.flags |= if step.0 > 0.0 {
             move_flags::LEFT
@@ -1940,7 +1952,7 @@ fn drive_unit(
                 STAND,
                 catalog,
                 rng,
-                &mut drv.loop_window,
+                &mut drv.loop_end,
                 &clock,
             );
             drv.arm.arm(Bone::Base, STAND, catalog);
@@ -2598,13 +2610,13 @@ fn drive_unit(
         let picked = anims.find_index(dir.id).map(|head_idx| {
             if looping_override || held {
                 let (idx, c, budget) = roll_loop(anims, head_idx, relaxed, catalog, rng);
-                (idx, c, true, budget, Some((idx, budget)))
+                (idx, c, true, budget, Some((idx, 1)))
             } else if dir.id == STAND {
-                // Under combat or a cast Stand takes its head variation (`0x737f83`). Its passes are
-                // its own, not the idle Stand's window left on the same clip.
-                drv.loop_window = None;
+                // Under combat or a cast Stand takes its head variation (`0x737f83`). Its end is its
+                // own, not the idle Stand's left on the same clip.
+                drv.loop_end = None;
                 let (idx, c, passes) = roll_loop(anims, head_idx, relaxed, catalog, rng);
-                (idx, c, false, passes, None)
+                (idx, c, false, play::single_pass(c, passes), None)
             } else {
                 let (idx, c, replay) = roll_oneshot(anims, head_idx, rng);
                 (idx, c, false, replay, None)
@@ -2615,7 +2627,7 @@ fn drive_unit(
         if masked && (upper_bone.is_none() || (picked.is_none() && mounted)) {
             continue;
         }
-        if let (true, Some(bone), Some((clip_idx, c, looping, replay, window))) =
+        if let (true, Some(bone), Some((clip_idx, c, looping, replay, _))) =
             (masked, upper_bone, picked)
         {
             // Masked: a blended key-bone re-arm (`0x826c40` with blend = true) over the incoming
@@ -2645,10 +2657,7 @@ fn drive_unit(
                 bone,
                 id,
                 looping: held,
-                passes: match window {
-                    Some((_, budget)) if held => budget,
-                    _ => 1,
-                },
+                passes: 1,
                 picked: false,
                 kit: false,
                 lifted: false,
@@ -2672,7 +2681,7 @@ fn drive_unit(
                 }
             }
             if let Some((clip_idx, c, looping, replay, window)) = picked {
-                drv.loop_window = window;
+                drv.loop_end = window;
                 let (at, rate) = match kit_base {
                     Some(KitBase::From { at, rate }) => (at, rate),
                     _ => (0.0, 1.0),
@@ -2797,16 +2806,17 @@ fn drive_unit(
     let base_hold = base_hold.filter(|_| base_asked(&drv, &player, anims, clock.now_ms).is_some());
 
     // The whiff slow-down: a miss, dodge or evade plays the rest of the swing at 0.5. Deviation:
-    // the reference writes bone 0's rate blindly; we scope it to the swing's own bone, because a
-    // moving attacker's gait would otherwise slow too. The id is re-checked, as `Mode::Swing` also
-    // holds non-swing one-shots.
+    // the reference writes bone 0's rate blindly; we scope it to the swing's own bones, because a
+    // moving attacker's gait would otherwise slow too. A stop leaves the swing on the torso and the
+    // base at one time (`0x73901d`-`0x73909d`), so both slow and end together. The id is re-checked,
+    // as `Mode::Swing` also holds non-swing one-shots.
     if pending_slow.contains(&entity) {
-        let bone = match drv.overlay {
-            Some(ov) if is_swing_id(ov.id) => Some(ov.bone),
-            _ if matches!(drv.mode, Mode::Swing { id: m, .. } if is_swing_id(m)) => Some(0),
-            _ => None,
-        };
-        if let Some(bone) = bone {
+        let torso = drv
+            .overlay
+            .filter(|ov| is_swing_id(ov.id))
+            .map(|ov| ov.bone);
+        let base = matches!(drv.mode, Mode::Swing { id: m, .. } if is_swing_id(m)).then_some(0);
+        for bone in torso.into_iter().chain(base) {
             player.set_bone_speed(bone, 0.5, clock.now_ms);
         }
     }
@@ -2831,11 +2841,10 @@ fn drive_unit(
             }
         }
     }
-    // Looping-variation advance (the unit's `model+0x70` callback): when bone 0 completes its `R`
-    // passes, a fresh weighted pick with a fresh window follows (a gryphon's flap/glide, a
-    // multi-part /dance). In the gait slot the callback is a base recompute with no id, a
-    // re-selection: clearing the target lets `mode::run` re-pick, which is what ends a
-    // turn-shuffle.
+    // A loop's pass end (the unit's `model+0x70` callback, raised each pass, `0x83234d`-`0x8323a7`):
+    // a fresh weighted pick follows (a gryphon's flap/glide, a multi-part /dance). In the gait slot
+    // the callback is a base recompute with no id, a re-selection: clearing the target lets
+    // `mode::run` re-pick, which is what ends a turn-shuffle.
     let main = player.root_clip();
     // A unit left lying by a dying kit lies to its anim's end or the next event (`0x73ba72`).
     let lies_on = lies_on
@@ -2848,15 +2857,10 @@ fn drive_unit(
         .and_then(|idx| Some((idx, player.root()?)))
     {
         if s.current.looping {
-            drv.loop_window = Some((idx, s.current.completions(clock.now_ms) + 1));
+            drv.loop_end = Some((idx, s.current.completions(clock.now_ms) + 1));
         }
     }
-    let window = drv.loop_window.filter(|&(idx, _)| main == Some(idx));
-    let done = || {
-        player
-            .root()
-            .map_or(0, |s| s.current.completions(clock.now_ms))
-    };
+    let window = drv.loop_end.filter(|&(idx, _)| main == Some(idx));
     // A jump's or a fall's anim a re-pick left on the base (`0x724250`) loops at its end (`0x73b6d3`,
     // `0x73b6eb`), a flyer's re-picks (`0x73b6c3`, `0x73ee9f`).
     let arc_loop = play::base_id(&drv, &player, anims)
@@ -2874,7 +2878,7 @@ fn drive_unit(
             _ => None,
         });
     let ends = match window {
-        Some((_, budget)) => done() >= budget,
+        Some(_) => loop_ran_out(&drv, &player, clock.now_ms),
         // A state kit's anim of one pass in a Special loop's place, or the jump's start.
         None => {
             (matches!(drv.mode, Mode::Looping(_)) || arc_loop.is_some())
@@ -2896,35 +2900,9 @@ fn drive_unit(
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
         match (drv.mode, window) {
-            (Mode::Gait, Some((idx, _))) if held.is_some() => {
-                let passes_done = done();
-                if anims.clip(idx).is_some() {
-                    let (rate, dir_flags, req_id) = player.root().map_or((1.0, 0, None), |s| {
-                        (s.current.rate, s.dir_flags, s.requested_id)
-                    });
-                    let (next_idx, c, fresh) = model_loop_end(anims, idx, relaxed, catalog, rng);
-                    if next_idx == idx {
-                        drv.loop_window = Some((idx, passes_done + fresh));
-                        drv.arm.rearm_loop(passes_done);
-                    } else {
-                        // The model's own re-roll (`0x831fc0`) sets no bit.
-                        play::arm(
-                            &mut player,
-                            next_idx,
-                            c,
-                            req_id.unwrap_or(c.anim_id),
-                            dir_flags,
-                            true,
-                            fresh,
-                            true,
-                            rate,
-                            true,
-                            &clock,
-                        );
-                        drv.loop_window = Some((next_idx, fresh));
-                        drv.arm.rearm_loop(0);
-                    }
-                }
+            // The model's own re-roll (`0x831fc0`), which sets no bit.
+            (Mode::Gait, Some(_)) if held.is_some() => {
+                model_loop_end(&mut drv, &mut player, anims, rng, &clock);
             }
             // The loop again, through the effect live by now (`0x73b60c`, `0x73b62a`, `0x73b712`, `0x73b6eb`).
             (Mode::Entering(sp) | Mode::Looping(sp), _) if airborne || !sp.is_arc() => {
@@ -3038,7 +3016,7 @@ fn drive_unit(
                 1.0,
                 catalog,
                 rng,
-                &mut drv.loop_window,
+                &mut drv.loop_end,
                 &clock,
             );
             drv.mode = Mode::Gait;
@@ -3174,6 +3152,7 @@ fn drive_unit(
         traced,
         subject: &subject,
         moved,
+        stopped: halts,
     };
     mode::run(frame, &mut drv, &mut player, rng, &clock);
     let on_base = play::base_id(&drv, &player, anims);
@@ -3261,13 +3240,7 @@ fn drive_unit(
     let mut torso_free = false;
     let mut torso_kit = false;
     if let Some(ov) = drv.overlay {
-        let state = player
-            .bone(ov.bone)
-            .filter(|s| s.current.clip == Some(ov.clip));
-        let done = state.is_none_or(|s| {
-            s.current.is_finished(clock.now_ms)
-                || ov.looping && s.current.completions(clock.now_ms) >= ov.passes
-        });
+        let done = play::torso_over(&drv, &player, ov, clock.now_ms);
         if split.seated_lower {
             torso_ended = !drv.arm.frozen && done;
             if torso_ended {
@@ -3773,7 +3746,7 @@ fn set_sheath(
     Some(cur)
 }
 
-/// Whether the body clip ended by itself this frame: a one-shot finished, or a loop ran its window.
+/// Whether the body clip ended by itself this frame: a one-shot finished, or a loop's pass did.
 fn body_clip_ended(
     drv: &AnimDriver,
     player: &AnimPlayer,

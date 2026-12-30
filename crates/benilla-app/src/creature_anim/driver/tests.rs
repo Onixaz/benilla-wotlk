@@ -6364,9 +6364,9 @@ fn spawn_kit_holder(app: &mut App, play: super::super::AnimPlayFlags) -> (Entity
 }
 
 /// Kit flag `0x40`: at the held kit anim's clip end the hold is picked and played again from its
-/// start (`0x7243d4`); without it nothing is picked and the clip runs on, the model's own end
-/// re-rolling only among its variations (`0x831fc0`). Either way the hold's arm rolls its
-/// variation, as only Stand and the ready ids keep the head under a cast (`0x737f51`).
+/// start (`0x7243d4`); without it nothing is picked and the model's own end re-rolls among its
+/// variations (`0x831fc0`), from where the pass ended (`0x832116`). Either way the hold's arm rolls
+/// its variation, as only Stand and the ready ids keep the head under a cast (`0x737f51`).
 #[test]
 fn a_held_kit_anim_is_played_again_at_its_end_only_under_kit_flag_0x40() {
     use super::super::AnimPlayFlags;
@@ -6378,36 +6378,26 @@ fn a_held_kit_anim_is_played_again_at_its_end_only_under_kit_flag_0x40() {
             0
         });
         let (unit, nodes) = spawn_kit_holder(&mut app, flags);
-        let completions = |app: &App| {
-            let now = clock_now(app);
-            app.world()
-                .entity(unit)
-                .get::<AnimPlayer>()
-                .unwrap()
-                .root()
-                .filter(|s| s.current.clip == Some(nodes[2]))
-                .map(|s| s.current.completions(now))
+        let start = |app: &App| {
+            let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+            let root = player.root().filter(|s| s.current.clip == Some(nodes[2]));
+            root.map(|s| s.current.start_ms)
         };
         app.update();
         assert_eq!(
             app.world().entity(unit).get::<AnimDriver>().unwrap().gait,
             Some(51)
         );
-        assert_eq!(completions(&app), Some(0), "the rolled variation armed");
+        let first = start(&app).expect("the rolled variation armed");
         assert!(!plays_node(&app, unit, nodes[1]), "not the head");
-        // Past the 100 ms clip's end, then two more frames.
-        for _ in 0..6 {
-            advance(&mut app, 25);
-        }
-        if repick {
-            assert_eq!(
-                completions(&app),
-                Some(0),
-                "0x40: played again from its start"
-            );
-        } else {
-            assert_eq!(completions(&app), Some(1), "no 0x40: the clip runs on");
-        }
+        // Past the 100 ms clip's end, which the next frame hears.
+        advance(&mut app, 150);
+        let heard = clock_now(&app);
+        app.update();
+        let pass_end = first + 99;
+        let want = if repick { heard } else { pass_end };
+        let late = start(&app).map(|s| s - want);
+        assert!(matches!(late, Some(0 | 1)), "{repick}: {late:?}");
     }
 }
 

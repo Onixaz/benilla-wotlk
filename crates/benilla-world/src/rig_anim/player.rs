@@ -296,11 +296,20 @@ impl AnimSlot {
         self.start_ms + (key_ms as f64 * f64::from(self.inv_rate)).trunc() as i64
     }
 
-    /// Unwrapped played time in ms since `start_ms`, scaled by `|rate|` (`0x82677e`).
+    /// The clip time the slot has run to at `now_ms`, never wrapped (`0x826754`-`0x82677e`), so a
+    /// loop on its second pass reads past its length.
     #[inline]
-    pub fn played_ms(&self, now_ms: i64) -> i64 {
+    pub fn run_ms(&self, now_ms: i64) -> i64 {
         let elapsed = (now_ms - self.start_ms).max(0);
-        (elapsed as f32 * self.rate.abs()).trunc() as i64
+        (elapsed as f32 * self.rate).trunc() as i64 + i64::from(self.offset_ms)
+    }
+
+    /// Starts the slot `ms` of clip time in, as the time argument of its arm does
+    /// (`0x826ba6`-`0x826bde`).
+    pub fn start_in(&mut self, ms: i32) {
+        let shift = (f64::from(ms) * f64::from(self.inv_rate).abs()).trunc() as i64;
+        self.start_ms -= shift;
+        self.end_ms -= shift;
     }
 }
 

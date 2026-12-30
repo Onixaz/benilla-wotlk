@@ -871,8 +871,8 @@ pub(crate) struct EndedUnit {
     pub(crate) unit: Entity,
     /// The scene time of its first such end.
     pub(crate) from_ms: i64,
-    /// The scene time bone 0's loop ran out its passes, which holds the walk there until its
-    /// driver answers.
+    /// The scene time a pass of bone 0's loop ended at, which holds the walk there until its driver
+    /// answers.
     pub(crate) held_ms: Option<i64>,
 }
 
@@ -882,8 +882,8 @@ pub(crate) struct EndedUnit {
 pub(crate) struct EndedUnits(pub(crate) Vec<EndedUnit>);
 
 /// Walks a unit's callbacks over `(now_ms - dt_ms, now_ms]` and lists it in `ended` if one was a
-/// completion. The driver answers that after the walk, not inside it, so a loop that ran out its
-/// passes stops here ahead of the next pass's keys, which the driver's pass fires.
+/// completion. The driver answers that after the walk, not inside it, so a loop whose pass ended
+/// stops here ahead of the next pass's keys, which the driver's pass fires.
 #[allow(clippy::too_many_arguments)]
 fn walk_unit_events(
     entity: Entity,
@@ -917,13 +917,14 @@ fn walk_unit_events(
                 from_ms: pass_end,
                 held_ms: None,
             });
-            let runs_out = drv.loop_window.is_some_and(|(c, _)| c == comp.clip_idx);
-            if comp.bone_state != 0 || comp.start_ms > prev_ms || !runs_out {
+            let answered = drv.loop_end.filter(|&(c, _)| c == comp.clip_idx);
+            let Some((_, pass)) =
+                answered.filter(|_| comp.bone_state == 0 && comp.start_ms <= prev_ms)
+            else {
                 return;
-            }
-            let passes = drv.loop_window.map_or(0, |(_, passes)| passes);
+            };
             if let Some(root) = p.bone_mut(0) {
-                if root.current.looping && root.current.completions(pass_end) >= passes {
+                if root.current.looping && root.current.completions(pass_end) >= pass {
                     root.current.ended = true;
                     end.held_ms = Some(pass_end);
                 }

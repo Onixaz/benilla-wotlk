@@ -16,8 +16,9 @@ use super::super::{
 };
 use super::play::{
     base_asked, base_id, base_play_id, enter_special, kit_on_base, kit_override_id,
-    kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
-    play_clip, play_requested, repick_loop, roll_loop, seek_base, torso_asked, HoldEnd, KitBase,
+    kit_override_raw, leave_special, loop_ran_out, model_loop_end, oneshot_finished,
+    override_applies, override_loops, play, play_clip, play_requested, repick_loop, roll_loop,
+    seek_base, stride_start, torso_asked, HoldEnd, KitBase,
 };
 use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
 
@@ -117,6 +118,8 @@ pub(super) struct Frame<'a> {
     pub(super) subject: &'a str,
     /// Whether a move event came this pass (`0x73ed10`, `0x73d28c`, the poll at `0x73e3d1`).
     pub(super) moved: bool,
+    /// The unit stopped ahead of what this pass picks ([`move_event::stops_between`]).
+    pub(super) stopped: bool,
 }
 
 /// The inputs of the base pick whose change is a re-pick event in 12340, each a caller of the
@@ -488,6 +491,7 @@ pub(super) fn run(
         traced,
         subject,
         moved,
+        stopped,
     } = f;
     // A closed base takes no play, a death or a birth neither (`0x738677`, `0x738695`); a changed
     // stand state still stows (`0x73f0ba`) and is stored (`0x73f1be`).
@@ -1161,7 +1165,7 @@ pub(super) fn run(
                         1.0,
                         catalog,
                         rng,
-                        &mut drv.loop_window,
+                        &mut drv.loop_end,
                         clock,
                     );
                     drv.mode = Mode::Swing {
@@ -1446,20 +1450,63 @@ pub(super) fn run(
                 });
                 let kit_kept = kit_base == Some(KitBase::Runs);
                 // So does the pick's own loop, but past its first pass it reads as none (`0x7174b0`).
-                let loops = drv.loop_window.map(|(idx, _)| idx);
+                let loops = drv.loop_end.map(|(idx, _)| idx);
                 let again = loops.is_some()
                     && loops == player.root_clip()
                     && base_asked(drv, player, anims, clock.now_ms).is_none();
+                // And so does any loop its own end or an event picks again in its first pass
+                // (`0x738000`), as one whose pass ends on the frame's own time still is.
+                let runs_on = drv.gait.is_none()
+                    && player.root().is_some_and(|s| s.current.looping)
+                    && base_asked(drv, player, anims, clock.now_ms).is_some_and(|p| p.id == target);
                 if drv.gait == Some(target) && !again || kit_kept {
                     // Already armed; the per-frame rate write keeps its rate.
                     if kit_kept {
                         drv.gait = Some(target);
+                    }
+                } else if runs_on {
+                    drv.gait = Some(target);
+                    if loop_ran_out(drv, player, clock.now_ms) {
+                        model_loop_end(drv, player, anims, rng, clock);
+                    } else if drv.loop_end.is_none() {
+                        drv.loop_end = player.root_clip().map(|c| (c, 1));
                     }
                 } else if let Some((head_idx, dir)) = clip {
                     // The mount attach arms past the lock (`0x73d7d5`). Locked: no roll. The
                     // reference re-picks on events, so a per-frame retry would drain the shared
                     // random stream; it picks on release.
                     if mount_attach && target == mount_anim || !drv.arm.refuses(raw, catalog) {
+                        // A stop's own event picks its idle ahead of what follows it in the frame, so
+                        // that starts over the idle, in the time the idle blends.
+                        let halted = stopped && !mounted && target != STAND;
+                        let still = halted.then(|| match engaged {
+                            true => ready_anim(
+                                wielded.and_then(|w| w.armed_main()),
+                                wielded.and_then(|w| w.armed_off()),
+                            ),
+                            false => STAND,
+                        });
+                        let still = still.map(|id| (id, resolved(anims, id, catalog)));
+                        if let Some((id, dir, idx)) =
+                            still.and_then(|(id, d)| Some((id, d, anims.find_index(d.id)?)))
+                        {
+                            let (idx, c, r) = roll_loop(anims, idx, relaxed, catalog, rng);
+                            let vary = !select::takes_head(relaxed, c.anim_id, catalog);
+                            play_clip(
+                                &mut drv.arm,
+                                player,
+                                idx,
+                                c,
+                                id,
+                                dir.dir_flags,
+                                true,
+                                r,
+                                vary,
+                                1.0,
+                                catalog,
+                                clock,
+                            );
+                        }
                         // Variation (when relaxed) and budget, the watchdog window.
                         let (clip_idx, c, budget) = match hold_down {
                             Some((idx, c, _)) => (idx, c, rng.replay_count(c.replay)),
@@ -1491,10 +1538,10 @@ pub(super) fn run(
                             || select::is_submerge_oneshot(target);
                         let (looping, replay, auto_vary) = if clamped {
                             // No watchdog window either, so nothing re-arms them.
-                            drv.loop_window = None;
+                            drv.loop_end = None;
                             (false, 1, false)
                         } else {
-                            drv.loop_window = Some((clip_idx, budget));
+                            drv.loop_end = Some((clip_idx, 1));
                             let vary = !select::takes_head(relaxed, c.anim_id, catalog);
                             (true, budget, vary)
                         };
@@ -1503,6 +1550,14 @@ pub(super) fn run(
                             _ => playback_rate(c, mv.rated_speed(), model_scale),
                         };
                         drv.gait_rate = rate;
+                        let stride = match (hold_down, kit_base) {
+                            (None, None) => {
+                                let head = &anims.clips[usize::from(head_idx)];
+                                let speed = mv.rated_speed();
+                                stride_start(player, anims, target, head, speed, clock.now_ms)
+                            }
+                            _ => 0,
+                        };
                         play_clip(
                             &mut drv.arm,
                             player,
@@ -1517,6 +1572,9 @@ pub(super) fn run(
                             catalog,
                             clock,
                         );
+                        if let Some(root) = player.bone_mut(0).filter(|_| stride != 0) {
+                            root.current.start_in(stride);
+                        }
                         if let Some((_, _, at)) = hold_down {
                             if at > 0.0 {
                                 player.seek_bone_ms(0, (at * 1000.0).round() as i32, clock.now_ms);
@@ -1616,7 +1674,7 @@ pub(super) fn play_direct_base(
             rate,
             catalog,
             rng,
-            &mut drv.loop_window,
+            &mut drv.loop_end,
             clock,
         );
         seek_base(player, at, clock.now_ms);

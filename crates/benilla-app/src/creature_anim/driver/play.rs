@@ -2,9 +2,9 @@
 
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::AnimDataCatalog;
-use benilla_world::rig_anim::{AnimClock, AnimPlayer, AnimSlot, ArmParams};
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, AnimSlot, ArmParams, WalkedCompletion};
 
-use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect};
+use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect, Overlay};
 use super::select::{self, jump_land_pick, Mode, Special};
 
 /// Bit `0x8` of the animation-state word `[unit+0xa38]`: a Birth (behaviour 127) plays on the
@@ -71,7 +71,6 @@ pub(crate) struct BaseArm {
     /// The anim each [`Bone`] holds until its end, as requested, with the bit it set.
     held: [Option<(u16, u32)>; 2],
     /// The passes the base's loop had run when the model last armed it again by itself (`0x831fc0`).
-    rearmed: u32,
     /// A type-0 kit's anim, set after its play (`0x73b397`).
     latch: Option<u16>,
     /// The display the [`WHOLE_BODY`] bit was read for.
@@ -95,7 +94,6 @@ impl Default for BaseArm {
         Self {
             bits: STAND_EDGE,
             held: [None; 2],
-            rearmed: 0,
             latch: None,
             display: None,
             mount: false,
@@ -200,13 +198,7 @@ impl BaseArm {
         self.bits |= bit;
         if bone == Bone::Base {
             self.armed = true;
-            self.rearmed = 0;
         }
-    }
-
-    /// The model armed the base's loop again by itself (`0x832182`), `passes` run on its node.
-    pub(super) fn rearm_loop(&mut self, passes: u32) {
-        self.rearmed = passes;
     }
 
     /// `id` played on the key bone at its last anim's end, past the helper (`0x737ece`): no bit.
@@ -311,13 +303,28 @@ impl BaseArm {
     }
 }
 
-/// Whether the base's loop has run the passes its arm rolled.
+/// Whether the base's loop has come to the pass end the unit answers.
 pub(super) fn loop_ran_out(drv: &AnimDriver, player: &AnimPlayer, now_ms: i64) -> bool {
-    drv.loop_window.is_some_and(|(clip_idx, budget)| {
-        player.root().is_some_and(|s| {
-            s.current.clip == Some(clip_idx) && s.current.completions(now_ms) >= budget
-        })
+    drv.loop_end.is_some_and(|(clip_idx, pass)| {
+        !drv.unwalked
+            && player.root().is_some_and(|s| {
+                s.current.clip == Some(clip_idx) && s.current.completions(now_ms) >= pass
+            })
     })
+}
+
+/// Whether the torso's play `ov` is over: a one-shot played out, or a loop at the pass end it is
+/// told of.
+pub(super) fn torso_over(drv: &AnimDriver, player: &AnimPlayer, ov: Overlay, now_ms: i64) -> bool {
+    player
+        .bone(ov.bone)
+        .filter(|s| s.current.clip == Some(ov.clip))
+        .is_none_or(|s| {
+            s.current.is_finished(now_ms)
+                || ov.looping
+                    && (ov.passes == 0
+                        || !drv.unwalked && s.current.completions(now_ms) >= ov.passes)
+        })
 }
 
 /// Ends the sequences that played out (`0x73bbd0`), but a held Birth or Submerge, whose end is
@@ -333,15 +340,10 @@ pub(super) fn end_finished(
     if drv.arm.frozen || !drv.arm.locked() && drv.arm.latch.is_none() {
         return None;
     }
-    if drv.overlay.is_some_and(|ov| {
-        player
-            .bone(ov.bone)
-            .filter(|s| s.current.clip == Some(ov.clip))
-            .is_none_or(|s| {
-                s.current.is_finished(now_ms)
-                    || ov.looping && s.current.completions(now_ms) >= ov.passes
-            })
-    }) {
+    if drv
+        .overlay
+        .is_some_and(|ov| torso_over(drv, player, ov, now_ms))
+    {
         drv.arm.end(Bone::Key);
     }
     let (id, bit) = drv.arm.held[Bone::Base as usize].filter(|_| !drv.arm.holds())?;
@@ -417,14 +419,14 @@ pub(super) fn play_seat(
     let (clip_idx, c, looping, replay, window) = match hold {
         SeatHold::Ride => {
             let (idx, c, passes) = roll_loop(anims, head_idx, relaxed, catalog, rng);
-            (idx, c, true, passes, Some((idx, passes)))
+            (idx, c, true, passes, Some((idx, 1)))
         }
         SeatHold::Transit => {
             let (idx, c, replay) = roll_oneshot(anims, head_idx, rng);
             (idx, c, false, replay, None)
         }
     };
-    drv.loop_window = window;
+    drv.loop_end = window;
     play_clip(
         &mut drv.arm,
         player,
@@ -485,7 +487,7 @@ pub(super) fn cut_loop(
         return;
     };
     let (clip_idx, c, r) = roll_loop(anims, head_idx, true, catalog, rng);
-    *window = Some((clip_idx, r));
+    *window = Some((clip_idx, 1));
     arm(
         player,
         clip_idx,
@@ -535,7 +537,7 @@ pub(super) fn arm(
 }
 
 /// A one-shot arm's rolls in `0x826c40`'s order: the variation, then the picked clip's replay
-/// budget `R`.
+/// count, of which a clip authored as a loop plays its first ([`single_pass`]).
 pub(super) fn roll_oneshot<'a>(
     anims: &'a ModelAnimations,
     head_idx: u16,
@@ -547,7 +549,17 @@ pub(super) fn roll_oneshot<'a>(
         .unwrap_or(head_idx);
     let c = &anims.clips[idx as usize];
     let r = rng.replay_count(c.replay);
-    (idx, c, r)
+    (idx, c, single_pass(c, r))
+}
+
+/// The passes a play of `c` made once runs of the `rolled` ones: a clip without flag `0x1` ends at its
+/// first (`0x83234d`), and that end picks again.
+pub(super) fn single_pass(c: &AnimClip, rolled: u32) -> u32 {
+    if c.looping {
+        1
+    } else {
+        rolled
+    }
 }
 
 /// A looping arm's variation (`variationIdx = -1`): the weighted walk (the idle fidget), but the
@@ -570,8 +582,8 @@ pub(super) fn pick_loop_variation<'a>(
     (idx, &anims.clips[idx as usize])
 }
 
-/// A looping arm's rolls in `0x826c40`'s order; the budget `R ∈ [min, max−1]`, floored to 1, sets
-/// the watchdog window `windowHi = arm + span·R`.
+/// A looping arm's rolls in `0x826c40`'s order. The replay count is drawn and set (`0x826b56`), but
+/// ends a clamped sequence alone (`0x83234d`): a loop's every pass ends.
 pub(super) fn roll_loop<'a>(
     anims: &'a ModelAnimations,
     head_idx: u16,
@@ -584,30 +596,73 @@ pub(super) fn roll_loop<'a>(
     (idx, c, r)
 }
 
-/// The model's own end of a loop no pick replayed (`0x831fc0`): a rolled arm of an id with
-/// variations picks one again by frequency, else the armed clip loops on; with a fresh budget.
-pub(super) fn model_loop_end<'a>(
-    anims: &'a ModelAnimations,
-    armed_idx: u16,
-    relaxed: bool,
-    catalog: Option<&AnimDataCatalog>,
+/// The model's own end of a pass no pick replaced (`0x831fc0`): an arm that rolled its variation,
+/// of an id with several, rolls again from where the pass ended; any other loops on as it is.
+pub(super) fn model_loop_end(
+    drv: &mut AnimDriver,
+    player: &mut AnimPlayer,
+    anims: &ModelAnimations,
     rng: &mut benilla_assets::AnimRng,
-) -> (u16, &'a AnimClip, u32) {
-    let armed = &anims.clips[armed_idx as usize];
-    let variants = anims.variation_count(armed.anim_id);
-    let idx = if variants > 1 && !select::takes_head(relaxed, armed.anim_id, catalog) {
-        anims
-            .pick_variation_index(armed.anim_id, rng.draw())
-            .unwrap_or(armed_idx)
-    } else {
-        armed_idx
+    clock: &AnimClock,
+) {
+    let Some(state) = player.root() else {
+        return;
     };
-    let c = &anims.clips[idx as usize];
-    (idx, c, rng.replay_count(c.replay))
+    let (slot, requested_id) = (state.current, state.requested_id);
+    let Some(clip_idx) = slot.clip else {
+        return;
+    };
+    let passes = slot.completions(clock.now_ms);
+    let pass_end = slot.start_ms + i64::from(passes) * slot.period_ms() - 1;
+    let end = WalkedCompletion {
+        bone_state: 0,
+        clip_idx,
+        anim_id: slot.anim_id,
+        requested_id,
+        start_ms: slot.start_ms,
+        overshoot_ms: (clock.now_ms - pass_end).max(0),
+    };
+    player.default_variation_rearm(end, anims, rng, clock);
+    drv.loop_end = match player.root().map(|s| s.current) {
+        Some(now) if now.start_ms != slot.start_ms || now.clip != slot.clip => {
+            now.clip.map(|c| (c, 1))
+        }
+        _ => Some((clip_idx, passes + 1)),
+    };
+}
+
+/// How far into its stride a moving unit's gait starts (`0x7388b4`-`0x73898c`): as far as the base's
+/// anim had run into its own when that one travels too, scaled to the new one's length, so a gait
+/// that replays itself loses no time to the frame its pass ended in. Any other starts at 0.
+pub(super) fn stride_start(
+    player: &AnimPlayer,
+    anims: &ModelAnimations,
+    id: u16,
+    head: &AnimClip,
+    speed: Option<f32>,
+    now_ms: i64,
+) -> i32 {
+    let Some(was) = player.root().map(|s| s.current) else {
+        return 0;
+    };
+    let Some(from) = was.clip.and_then(|c| anims.clip(c)) else {
+        return 0;
+    };
+    let (from_ms, to_ms) = (i64::from(from.duration_ms()), i64::from(head.duration_ms()));
+    if speed.is_none()
+        || !select::is_locomotion(id)
+        || head.move_speed == 0.0
+        || from.move_speed == 0.0
+        || from_ms == 0
+        || to_ms == 0
+    {
+        return 0;
+    }
+    (was.run_ms(now_ms).max(0) * to_ms / from_ms % to_ms) as i32
 }
 
 /// Resolves `id` through the model's baked fallback and cross-fades into it with its rolls; a loop
-/// publishes its `(clip_idx, R)` to `window` for the watchdog, a one-shot clears it. The lock
+/// publishes its clip and first pass to `window`, a one-shot clears it. The lock
 /// tests `raw`, the id asked for before the override made it `id`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play(
@@ -633,7 +688,7 @@ pub(super) fn play(
     if let Some(head_idx) = anims.find_index(dir.id) {
         let (clip_idx, c, replay, auto_vary) = if looping {
             let (idx, c, r) = roll_loop(anims, head_idx, relaxed, catalog, rng);
-            *window = Some((idx, r));
+            *window = Some((idx, 1));
             let vary = !select::takes_head(relaxed, c.anim_id, catalog);
             (idx, c, r, vary)
         } else {
@@ -819,17 +874,12 @@ pub(super) struct Playing {
 
 /// Whether a base play reads no anim there: its time, never wrapped, is out of its one length
 /// (`0x8267b0`-`0x8267bc`, `0x717495`-`0x7174b0`), however many passes were rolled (`0x826b56`). So one
-/// of several passes is over after its first, `rearmed` passes in, and a reversed one, which starts at
-/// all `passes`' end (`0x826b7a`), until its last. One held on a frame ends as it is armed (`0x826c26`).
-pub(super) fn past_one_pass(slot: &AnimSlot, rearmed: u32, passes: u32, now_ms: i64) -> bool {
-    let passes = if !slot.looping { slot.replay } else { passes };
-    let run = slot.completions(now_ms).saturating_sub(rearmed);
+/// of several passes is over after its first, and a reversed one, which starts at all its passes' end
+/// (`0x826b7a`), until its last. One held on a frame ends as it is armed (`0x826c26`).
+pub(super) fn past_one_pass(slot: &AnimSlot, now_ms: i64) -> bool {
     slot.is_finished(now_ms)
-        || if slot.rate > 0.0 {
-            run >= 1
-        } else {
-            slot.rate == 0.0 || run + 1 < passes
-        }
+        || slot.rate == 0.0
+        || slot.run_ms(now_ms) >= i64::from(slot.duration_ms)
 }
 
 /// The base's anim as a base play reads it, `None` past its first pass ([`past_one_pass`]).
@@ -841,12 +891,9 @@ pub(super) fn base_asked(
 ) -> Option<Playing> {
     let state = player.root()?;
     let clip_idx = state.current.clip?;
-    let passes = drv.loop_window.filter(|&(c, _)| c == clip_idx);
-    let rearmed = drv.arm.rearmed;
-    let passes = passes.map_or(1, |(_, to)| to.saturating_sub(rearmed));
     // An arc's clip a landing stilled still counts as running, at its own rate.
     let stilled = drv.frozen == Some(clip_idx);
-    if !stilled && past_one_pass(&state.current, rearmed, passes, now_ms) {
+    if !stilled && past_one_pass(&state.current, now_ms) {
         return None;
     }
     let id = drv
@@ -869,7 +916,7 @@ pub(super) fn torso_asked(drv: &AnimDriver, player: &AnimPlayer, now_ms: i64) ->
     if state.current.clip != Some(ov.clip) {
         return None;
     }
-    (!past_one_pass(&state.current, 0, ov.passes, now_ms)).then(|| Playing {
+    (!past_one_pass(&state.current, now_ms)).then(|| Playing {
         id: ov.id,
         clip: ov.clip,
         bone: ov.bone,
@@ -1062,7 +1109,7 @@ pub(super) fn play_requested(
         rate,
         catalog,
         rng,
-        &mut drv.loop_window,
+        &mut drv.loop_end,
         clock,
     );
     seek_base(player, at, clock.now_ms);
