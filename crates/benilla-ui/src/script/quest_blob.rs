@@ -121,18 +121,19 @@ fn blob_outline(points: &[(i32, i32)], smoothing: bool, samples: i32) -> Vec<(i3
     out
 }
 
-/// `0x9830d0` over the x/y axes: `point` inside the closed polygon, the even-odd crossing test.
+/// `0x9830d0` over the x/y axes: `point` inside the closed polygon, the even-odd crossing test. The
+/// differences and products are a double's, as on 12340's x87 unit, which its graphics device
+/// leaves at 53 bits (`FPU_PRESERVE`, `0x68f4d4`): on a slanted edge a float's rounding answers the
+/// other way.
 fn inside(point: [f32; 2], verts: &[[f32; 2]]) -> bool {
     let mut vtx0 = verts[verts.len() - 1];
     let mut yflag0 = point[1] <= vtx0[1];
     let mut hit = false;
+    let [px, py] = point.map(f64::from);
     for &vtx1 in verts {
         let yflag1 = point[1] <= vtx1[1];
-        if yflag0 != yflag1
-            && ((vtx1[0] - point[0]) * (vtx0[1] - vtx1[1])
-                <= (vtx0[0] - vtx1[0]) * (vtx1[1] - point[1]))
-                == yflag1
-        {
+        let ([x0, y0], [x1, y1]) = (vtx0.map(f64::from), vtx1.map(f64::from));
+        if yflag0 != yflag1 && ((x1 - px) * (y0 - y1) <= (x0 - x1) * (y1 - py)) == yflag1 {
             hit = !hit;
         }
         yflag0 = yflag1;
@@ -556,6 +557,15 @@ mod tests {
         assert!(inside([0.5, 0.5], &square));
         assert!(!inside([1.5, 0.5], &square));
         assert!(!inside([0.5, -0.5], &square));
+    }
+
+    /// The product test at 53 bits (`0x9830d0`), as on 12340's x87 unit: of two points on a
+    /// slanted edge the first is in and the second out, where floats answer the other way.
+    #[test]
+    fn a_slanted_edge_is_counted_at_53_bits() {
+        let quad = [[-2.5, 0.0], [2.5, 0.0], [1.75, 4.25], [-2.5, 4.25]];
+        assert!(inside([2.366_129_6, 0.758_598_7], &quad), "in");
+        assert!(!inside([2.277_716, 1.259_609_8], &quad), "out");
     }
 
     fn blob(objective: i32, min: f32, max: f32) -> BlobRender {

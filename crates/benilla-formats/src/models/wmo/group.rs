@@ -521,13 +521,20 @@ struct Doorway<'a> {
 }
 
 /// Whether a portal's outline holds a point on its plane (`0x9830d0`): crossings counted with the
-/// normal's largest component (`0x9829b0`) dropped. A door's frame has vertices on the outline
-/// itself, so which axis counts and which comparisons take an equal value are the reference's.
+/// normal's largest component (`0x9829b0`) dropped, strictly, so a tie goes to the later axis. A
+/// door's frame has vertices on the outline itself, so which axis counts and which comparisons take
+/// an equal value are the reference's. The differences and products are a double's, as on 12340's
+/// x87 unit, which its graphics device leaves at 53 bits (`FPU_PRESERVE`, `0x68f4d4`): on a slanted
+/// edge a float's rounding answers the other way. The same test as movement's portal crossing.
 fn outline_holds(corners: &[[f32; 3]], plane: [f32; 4], p: [f32; 3]) -> bool {
     let [nx, ny, nz] = [plane[0].abs(), plane[1].abs(), plane[2].abs()];
-    let (u, v) = if nx > ny && nx > nz {
-        (1, 2)
-    } else if nx <= ny && ny > nz {
+    let (u, v) = if nx > ny {
+        if nx > nz {
+            (1, 2)
+        } else {
+            (0, 1)
+        }
+    } else if ny > nz {
         (2, 0)
     } else {
         (0, 1)
@@ -536,9 +543,8 @@ fn outline_holds(corners: &[[f32; 3]], plane: [f32; 4], p: [f32; 3]) -> bool {
     for (i, b) in corners.iter().enumerate() {
         let a = corners[(i + corners.len() - 1) % corners.len()];
         let over = b[v] >= p[v];
-        if (a[v] >= p[v]) != over
-            && ((b[u] - p[u]) * (a[v] - b[v]) <= (a[u] - b[u]) * (b[v] - p[v])) == over
-        {
+        let [bu, bv, au, av, pu, pv] = [b[u], b[v], a[u], a[v], p[u], p[v]].map(f64::from);
+        if (a[v] >= p[v]) != over && ((bu - pu) * (av - bv) <= (au - bu) * (bv - pv)) == over {
             inside = !inside;
         }
     }
@@ -1504,6 +1510,40 @@ mod tests {
         let across_y = [0.0, 1.0, 0.0, 0.0];
         assert!(outline_holds(&turned, across_y, [5.0, 0.0, 5.0]));
         assert!(!outline_holds(&turned, across_y, [-5.0, 0.0, 5.0]));
+    }
+
+    /// The product test at 53 bits, as on 12340's x87 unit: of two points on a door's slanted post
+    /// the first is in and the second out, where floats answer the other way.
+    #[test]
+    fn a_slanted_post_is_counted_at_53_bits() {
+        let x = 1234.5;
+        let corners = [
+            [x, -2.5, 0.0],
+            [x, 2.5, 0.0],
+            [x, 1.75, 4.25],
+            [x, -2.5, 4.25],
+        ];
+        let at = |y, z| outline_holds(&corners, [1.0, 0.0, 0.0, -x], [x, y, z]);
+        assert!(at(2.366_129_6, 0.758_598_7), "in");
+        assert!(!at(2.277_716, 1.259_609_8), "out");
+    }
+
+    /// A normal whose two largest components tie drops the later axis (`0x9829b0`); one whose x is
+    /// not a number drops y when |y| is over |z|, since every comparison with it is false.
+    #[test]
+    fn an_outline_drops_the_later_axis_of_a_tie() {
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let wall = [
+            [-5.0, 5.0, 0.0],
+            [5.0, -5.0, 0.0],
+            [5.0, -5.0, 10.0],
+            [-5.0, 5.0, 10.0],
+        ];
+        // Counted as across y, along x: the post at +x is in, the lintel out.
+        assert!(outline_holds(&wall, [s, s, 0.0, 0.0], [5.0, -5.0, 5.0]));
+        assert!(!outline_holds(&wall, [s, s, 0.0, 0.0], [0.0, 0.0, 10.0]));
+        let nan_x = [f32::NAN, s, 0.0, 0.0];
+        assert!(outline_holds(&wall, nan_x, [5.0, -5.0, 5.0]));
     }
 
     /// An INT batch reads its vertices' alpha as self-illumination past the TRANS end alone.
