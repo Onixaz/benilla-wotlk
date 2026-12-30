@@ -926,6 +926,72 @@ fn the_required_item_chance_and_reagent_lines_on_real_data() {
         Some("Reagents: |cffff2020Light Feather|r"),
         "count 1 prints no (N); unowned wraps in the builder's inline red"
     );
+
+    // 4. `0x624e36` leaves the line out while the no-reagent-cost waiver (`0x800d60`) holds: the
+    // class mask on the spell's own family and a set family bit, then preparation.
+    let slow = spells.catalog.get(130).expect("Slow Fall 130");
+    let bit = slow.spell_family_flags.trailing_zeros();
+    assert!(
+        bit < 96 && slow.spell_family != 0,
+        "Slow Fall's family mask"
+    );
+    let word = (bit / 32) as u16;
+    let masked = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_PLAYER_NO_REAGENT_COST_1 + word,
+        1 << (bit % 32),
+    )]));
+    let mut mods = crate::spell::SpellModifiers::default();
+    mods.set_class_family(slow.spell_family);
+    t.spell_mods = mods;
+    let v = spell_tooltip_view(
+        130,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&masked)),
+    )
+    .expect("Slow Fall view");
+    assert_eq!(v.reagents, None, "the class mask drops the reagents line");
+    t.spell_mods.set_class_family(0);
+    let v = spell_tooltip_view(
+        130,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&masked)),
+    )
+    .expect("Slow Fall view");
+    assert!(v.reagents.is_some(), "another class keeps the line");
+    let reagents = slow.reagents;
+    let prepared = benilla_formats::SpellDisplay {
+        name: "Slow Fall".into(),
+        reagents,
+        attributes_ex5: 0x2,
+        ..Default::default()
+    };
+    let spells_prep = Spells {
+        catalog: benilla_formats::SpellCatalog::from_displays(
+            [(130u32, prepared)].into_iter().collect(),
+        ),
+        ..Spells::empty_for_tests()
+    };
+    let v = spell_tooltip_view(
+        130,
+        &spells_prep,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("unprepared Slow Fall view");
+    assert!(v.reagents.is_some(), "without the flag the line stays");
+    let with_flag = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_FLAGS,
+        0x20,
+    )]));
+    let v = spell_tooltip_view(
+        130,
+        &spells_prep,
+        &mut t.ctx_for(&objects, 0, None, Some(&with_flag)),
+    )
+    .expect("prepared Slow Fall view");
+    assert_eq!(
+        v.reagents, None,
+        "preparation with the spell's AttributesEx5 bit 2 drops the line"
+    );
 }
 
 /// Red only when the resolver finds no opener; a key, no requirement and no `Lock.dbc` row read

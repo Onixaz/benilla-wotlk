@@ -221,6 +221,11 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads and takes the cursor's sale off the model; its talks run as steps with the `World`",
     ),
     (
+        "target/click.rs",
+        "skin_arm_loot_step",
+        "reads the auto-loot test off the model; its raises fire in its caller's turn",
+    ),
+    (
         "target/by_name.rs",
         "follow_gate",
         "reads the focus and the names a token resolves through off the model",

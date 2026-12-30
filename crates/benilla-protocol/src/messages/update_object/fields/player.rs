@@ -371,6 +371,16 @@ impl ObjectFields {
             .flatten()
             .unwrap_or(0.0)
     }
+    /// `PLAYER_NO_REAGENT_COST_1..3` (private): the three class-family words the no-reagent-cost
+    /// waiver reads at `+0x1224` (`0x800da9`); an absent word is 0.
+    pub fn player_no_reagent_cost(&self) -> [u32; 3] {
+        [
+            FIELD_PLAYER_NO_REAGENT_COST_1,
+            FIELD_PLAYER_NO_REAGENT_COST_2,
+            FIELD_PLAYER_NO_REAGENT_COST_3,
+        ]
+        .map(|f| self.get_u32(f).unwrap_or(0))
+    }
     /// `PLAYER_FIELD_GLYPH_SLOTS_1 + socket` (private): the socket's `GlyphSlot.dbc` id, 0
     /// when absent.
     pub fn player_glyph_slot(&self, socket: u8) -> u32 {
@@ -756,6 +766,11 @@ impl ObjectFields {
     /// `OBJECT_FIELD_TYPE`'s unit bit `0x8`, a player included: the object-pointer type mask 8.
     pub fn is_unit(&self) -> bool {
         self.get_u32(FIELD_OBJECT_TYPE).unwrap_or(0) & 0x8 != 0
+    }
+
+    /// `OBJECT_FIELD_TYPE`'s corpse bit `0x80`, the target bind's corpse arm (`0x80c1e5`).
+    pub fn is_corpse(&self) -> bool {
+        self.get_u32(FIELD_OBJECT_TYPE).unwrap_or(0) & 0x80 != 0
     }
 
     /// The object's class from `OBJECT_FIELD_TYPE`, for updates with no `TypeId`; the player bit

@@ -540,5 +540,82 @@ mod tests {
                 CastWireTarget::Unit(THEM)
             );
         }
+
+        /// A corpse candidate binds through the target bind's corpse arm (`0x80c1e5`-`0x80c27f`):
+        /// the corpse bit and its guid, never the unit arm's health read, which on a corpse store
+        /// reads `CORPSE_FIELD_ITEM + 13`.
+        #[test]
+        fn a_corpse_store_binds_through_the_corpse_arm() {
+            use benilla_protocol::field::{
+                FIELD_CORPSE_BYTES_1, FIELD_CORPSE_FLAGS, FIELD_CORPSE_ITEM, FIELD_OBJECT_TYPE,
+            };
+            use benilla_protocol::messages::CorpseTarget;
+            let corpse = |race: u8, trinket: bool| {
+                let mut pairs = vec![
+                    (FIELD_OBJECT_TYPE, 0x81),
+                    (FIELD_CORPSE_BYTES_1, u32::from(race) << 8),
+                ];
+                if trinket {
+                    pairs.push((FIELD_CORPSE_ITEM + 13, 0x1234));
+                }
+                ObjectStore(ObjectFields::from_pairs(&pairs))
+            };
+            let insignia = spell_at(0x200, 0);
+            for trinket in [false, true] {
+                assert_eq!(
+                    press_as(
+                        &player(&[]),
+                        &insignia,
+                        &corpse(fx::ORC, trinket),
+                        false,
+                        false
+                    ),
+                    CastWireTarget::Corpse(THEM, CorpseTarget::Enemy),
+                    "enemy corpse, trinket {trinket}"
+                );
+                assert_eq!(
+                    press_as(
+                        &player(&[]),
+                        &insignia,
+                        &corpse(fx::HUMAN, trinket),
+                        false,
+                        false
+                    ),
+                    CastWireTarget::Targeting(0x200),
+                    "a friendly corpse leaves the word to the cursor, trinket {trinket}"
+                );
+            }
+            let resurrection = spell_at(0x8000, 0);
+            assert_eq!(
+                press_as(
+                    &player(&[]),
+                    &resurrection,
+                    &corpse(fx::HUMAN, true),
+                    false,
+                    false
+                ),
+                CastWireTarget::Corpse(THEM, CorpseTarget::Ally)
+            );
+            assert_eq!(
+                press_as(
+                    &player(&[]),
+                    &resurrection,
+                    &corpse(fx::ORC, true),
+                    false,
+                    false
+                ),
+                CastWireTarget::Targeting(0x8000)
+            );
+            let bones = ObjectStore(ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x81),
+                (FIELD_CORPSE_BYTES_1, u32::from(fx::ORC) << 8),
+                (FIELD_CORPSE_FLAGS, 1),
+            ]));
+            assert_eq!(
+                press_as(&player(&[]), &insignia, &bones, false, false),
+                CastWireTarget::Targeting(0x200),
+                "bones bind nothing"
+            );
+        }
     }
 }

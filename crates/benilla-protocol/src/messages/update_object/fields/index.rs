@@ -257,6 +257,10 @@ pub const FIELD_PLAYER_MAX_LEVEL: u16 = UNIT_END + 0x46b;
 pub const FIELD_PLAYER_DAILY_QUESTS_1: u16 = UNIT_END + 0x46c;
 /// Four floats, read at `+0x1214 + 4 * type` (`0x613092`).
 pub const FIELD_PLAYER_RUNE_REGEN_1: u16 = UNIT_END + 0x485;
+/// The three class-family words whose bits waive a spell's reagents (`0x800da9`).
+pub const FIELD_PLAYER_NO_REAGENT_COST_1: u16 = UNIT_END + 0x489;
+pub const FIELD_PLAYER_NO_REAGENT_COST_2: u16 = UNIT_END + 0x48a;
+pub const FIELD_PLAYER_NO_REAGENT_COST_3: u16 = UNIT_END + 0x48b;
 /// Six `GlyphSlot.dbc` ids, at player block `+0x1230` (`0x80c3e0`).
 pub const FIELD_PLAYER_GLYPH_SLOTS_1: u16 = UNIT_END + 0x48c;
 /// Six `GlyphProperties.dbc` ids, at `+0x1248` (`0x80c3e0`).

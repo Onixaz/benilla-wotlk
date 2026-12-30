@@ -233,6 +233,8 @@ pub(crate) struct UsableTables<'w> {
     rune_costs: Option<Res<'w, crate::ui_rune::RuneCosts>>,
     items: Option<Res<'w, Items>>,
     commands: Option<Res<'w, NetCommands>>,
+    /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
+    totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -261,6 +263,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) rune_costs: Option<&'a crate::ui_rune::RuneCosts>,
     pub(crate) items: Option<&'a Items>,
     pub(crate) commands: Option<&'a NetCommands>,
+    /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
+    pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
 }
 
 /// One walk's reads, borrowed for its length.
@@ -285,6 +289,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     items: &'a Items,
     commands: &'a NetCommands,
     carried: HashMap<u32, u32>,
+    tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    carried_tools: Vec<u32>,
     rune_check: Option<usable::RuneCheck<'a>>,
     auto_unshift: bool,
     /// Where the player and the pet stand, as their walks' place legs read it.
@@ -329,6 +335,17 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             .and_then(|e| Some((e, self.stores.get(e).ok()?)));
         let carried = me
             .map(|(_, s)| crate::ui_items::carried_counts(&s.0, self.objects))
+            .unwrap_or_default();
+        let carried_tools = me
+            .map(|(_, s)| {
+                crate::ui_items::tool_categories(
+                    &s.0,
+                    self.objects,
+                    items,
+                    commands,
+                    crate::ui_items::InventoryScope::CARRIED,
+                )
+            })
             .unwrap_or_default();
         let rune_check =
             self.runes
@@ -376,6 +393,8 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             items,
             commands,
             carried,
+            tool_categories: self.tool_categories,
+            carried_tools,
             rune_check,
             auto_unshift,
             place,
@@ -422,6 +441,7 @@ impl UsableInputs<'_, '_> {
             rune_costs: t.rune_costs.as_deref(),
             items: t.items.as_deref(),
             commands: t.commands.as_deref(),
+            tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
         }
         .reads()?;
         Some(f(&reads))
@@ -469,6 +489,8 @@ impl Reads<'_, '_, '_> {
             party: crate::target::party_of(self.group),
             cooldowns: self.cooldowns,
             carried: &self.carried,
+            tool_categories: self.tool_categories,
+            carried_tools: &self.carried_tools,
             spell_mods: self.mods,
             predicted: self.predicted,
             runes: self.rune_check,
@@ -503,6 +525,7 @@ impl Reads<'_, '_, '_> {
             self.objects,
             self.items,
             self.commands,
+            0,
         ))
     }
 
@@ -576,6 +599,7 @@ impl Reads<'_, '_, '_> {
                                 self.objects,
                                 self.items,
                                 self.commands,
+                                0,
                             ))
                         }
                         Some(d) => self.pet_spell(*s, d),
@@ -636,6 +660,7 @@ impl Reads<'_, '_, '_> {
                     self.objects,
                     self.items,
                     self.commands,
+                    0,
                 ))
             }
             ACTION_KIND_ITEM => {
@@ -700,6 +725,8 @@ impl Reads<'_, '_, '_> {
             party: crate::target::party_of(self.group),
             cooldowns: &bar.cooldowns,
             carried: &HashMap::new(),
+            tool_categories: None,
+            carried_tools: &[],
             spell_mods: self.mods,
             predicted: self.predicted,
             runes: None,
@@ -715,6 +742,7 @@ impl Reads<'_, '_, '_> {
             self.objects,
             self.items,
             self.commands,
+            0,
         ))
     }
 

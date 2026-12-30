@@ -874,14 +874,22 @@ fn control_body(
             can_fly: player.modes.can_fly,
             moving: block_moving,
             turning: block_turning,
-            deep: surface_y.is_some_and(|s| s - player.pos.y > player.collision_height.0 * 0.5),
+            deep: crate::creature_anim::net::deep_in_liquid(
+                surface_y,
+                player.pos.y,
+                player.collision_height.0,
+            ),
         });
         let ascending = player.driven.block.flags & benilla_movement::flags::ASCENDING != 0;
         let hop = was_swimming
             && press == vertical::JumpPress::Jump
             && !player.modes.rooted
             && surface_y.is_some_and(|s| {
-                vertical::surface_hop(ascending, s - player.pos.y, player.collision_height.0)
+                vertical::surface_hop(
+                    ascending,
+                    swim::depth_over_feet(s, player.pos.y),
+                    player.collision_height.0,
+                )
             });
         // The last knockback queued, an event the executor launches and acks (`0x6f027e`); its
         // receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
