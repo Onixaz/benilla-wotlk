@@ -41,6 +41,10 @@ struct WearerCtx<'a> {
     scale: f32,
     /// The `$BWP` latch: the ammo's model spawns on the body only while it holds (`0x7207a3`).
     nocked: bool,
+    /// The scene the wearer's model is in: an attached model is in its parent's (`0x834810`
+    /// copies each attachment into the copy's scene), so a frame's unit's items take its layer
+    /// and none of the world scene's marks.
+    scene: super::super::frame_scene::SceneOf<'a>,
 }
 
 /// Everything under an item root that caches where on the body it sits, re-seated on a move.
@@ -155,6 +159,8 @@ pub(in crate::entities) fn attach_held_items(
             // The attach joint spawns on demand from the live pose, never the rest pose.
             Option<&mut benilla_world::rig_anim::RigPose>,
             Has<crate::creature_anim::NockLatch>,
+            // A model frame's unit, whose items are in its frame's scene.
+            Option<&super::super::frame_scene::FrameBody>,
         ),
         // A torn-down wearer gets no new item model: the reference frees it at once.
         Without<benilla_world::model_fade::DespawnFade>,
@@ -171,7 +177,9 @@ pub(in crate::entities) fn attach_held_items(
         return;
     };
     let now = time.elapsed_secs();
-    for (items, bones, attached, entity, unit_fade, unit_tf, skin, mut pose, nocked) in &mut units {
+    for (items, bones, attached, entity, unit_fade, unit_tf, skin, mut pose, nocked, frame) in
+        &mut units
+    {
         // The reference fades a unit and its attachments as one, so a late part joins the ramp.
         let ctx = WearerCtx {
             wearer: entity,
@@ -181,6 +189,7 @@ pub(in crate::entities) fn attach_held_items(
             rig_slot: skin.map_or(0, |rb| rb.slot),
             scale: unit_tf.map_or(1.0, |t| t.scale.max_element()),
             nocked,
+            scene: super::super::frame_scene::SceneOf::of(frame),
         };
         // Settled: every slot is applied, and readiness only moves when a model builds.
         if !held.is_changed() && attached.as_ref().is_some_and(|a| a.applied == *items) {
@@ -324,6 +333,9 @@ fn spawn_slot(
 ) -> Option<Entity> {
     let entity = ctx.wearer;
     let (bones, joined, now) = (ctx.bones, ctx.joined, ctx.now);
+    // Only the world's scene gets the world's marks, mirrors and world-drawn extras.
+    let scene = ctx.scene;
+    let world = scene.is_world();
     let dm = held.models.get(&(hs.display, hs.kind))?;
     let parts = dm.parts.as_ref()?;
     let &(bone, offset) = bones.points.get(&hs.attach)?;
@@ -347,6 +359,7 @@ fn spawn_slot(
         ))
         .vis_chain_only()
         .id();
+    scene.place(commands, root);
     if seat_hidden {
         commands.entity(root).insert(super::SeatHidden);
     }
@@ -357,7 +370,8 @@ fn spawn_slot(
     }
     commands.entity(joint).add_child(root);
     // The glow hangs off the item's own attachment points, so it lives and dies with this root.
-    if hs.visual != NO_GLOW {
+    // A frame's copy hangs none yet: the glow's lane spawns into the world's scene alone.
+    if hs.visual != NO_GLOW && world {
         commands
             .entity(root)
             .insert(super::super::item_glow::ItemGlow {
@@ -374,7 +388,9 @@ fn spawn_slot(
     // The bowstring, for a drawn bow only, the ranged slot in the left hand: the reference
     // registers its string anchors for subclass Bow alone. The `$WTT`/`$WTB` markers are not the
     // gate, as melee weapons author them too for the swing trail.
-    if slot_idx == 2 && hs.attach == attach_id::HAND_LEFT {
+    // A frame's copy is no world object: its string, trail, line and prop flex follow the world
+    // unit's events, which never reach it.
+    if world && slot_idx == 2 && hs.attach == attach_id::HAND_LEFT {
         if let Some([top, bottom]) = dm.string_anchors {
             commands.entity(root).insert(crate::bowstring::Bowstring {
                 owner: entity,
@@ -386,7 +402,7 @@ fn spawn_slot(
     }
     // The swing trail's `WTOBJECT`, one per weapon hand and freed with the model, for a model with
     // both markers.
-    if slot_idx <= 1 {
+    if world && slot_idx <= 1 {
         if let Some([top, bottom]) = dm.string_anchors {
             commands
                 .entity(root)
@@ -395,7 +411,7 @@ fn spawn_slot(
     }
     // The fishing line's near anchor. The reference gates on class 2 subclass 20 and `$CCH`; only
     // one weapon model in the data authors `$CCH`, so the marker alone is equivalent.
-    if slot_idx == 0 {
+    if world && slot_idx == 0 {
         if let Some(tip) = dm.cch_marker {
             commands
                 .entity(root)
@@ -405,7 +421,8 @@ fn spawn_slot(
     // The ranged prop (unit `+0xb40`) animates off the body's `$BWP`/`$BWR` keys: BowPull (160)
     // on the pull, then Stand or BowRelease (161), a firearm's muzzle blast (`crate::ranged_flex`).
     // So it gets a pose, a player and bone anchors; only bows, crossbows and firearms author them.
-    let flexes = slot_idx == 2
+    let flexes = world
+        && slot_idx == 2
         && !dm.skeleton.joints.is_empty()
         && dm.animations.as_ref().is_some_and(|a| {
             a.owns(crate::ranged_flex::BOW_PULL) || a.owns(crate::ranged_flex::BOW_RELEASE)
@@ -583,7 +600,8 @@ fn spawn_slot(
             }
         }
     }
-    if !flexes || prop_pose.is_none() {
+    // The mouse trace's sphere, a world object's alone.
+    if world && (!flexes || prop_pose.is_none()) {
         if let Some((center, radius)) = dm.idle_seq_bounds {
             commands
                 .entity(root)
@@ -612,7 +630,7 @@ fn spawn_slot(
                 Some(row) => Some(rigid.mesh(&part.geometry, row)),
                 None => item_rig.or(rider).and(part.skinned_mesh.clone()),
             };
-            let mut child = parent.spawn((
+            let common = (
                 Mesh3d(skinned.clone().unwrap_or_else(|| part.mesh.clone())),
                 MeshMaterial3d(init_mat),
                 Transform::default(),
@@ -620,29 +638,39 @@ fn spawn_slot(
                     kind: ModelKind::Creature,
                     blend: part.blend,
                 },
-                // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
-                benilla_world::interact::PickMesh(part.geometry.clone()),
-                // The booth's mirror: the static mesh and steady material at the bone's bind pose.
-                crate::portrait::PortraitRider {
-                    static_mesh: part.mesh.clone(),
-                    material: part.material.clone(),
-                    bone,
-                    offset,
-                    attach: Some(hs.attach),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                    pose: booth_rig.as_ref().zip(part.skinned_mesh.clone()).map(
-                        |(rig, skinned)| crate::portrait::PosedRider {
-                            skinned,
-                            rig: rig.clone(),
+            );
+            let mut child = match scene {
+                super::super::frame_scene::SceneOf::Frame(layer) => parent.spawn((
+                    common,
+                    layer.clone(),
+                    benilla_world::scene_list::FrameSceneMember,
+                )),
+                super::super::frame_scene::SceneOf::World => parent.spawn((
+                    common,
+                    // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
+                    benilla_world::interact::PickMesh(part.geometry.clone()),
+                    // The booth's mirror: the static mesh and steady material at the bone's bind pose.
+                    crate::portrait::PortraitRider {
+                        static_mesh: part.mesh.clone(),
+                        material: part.material.clone(),
+                        bone,
+                        offset,
+                        attach: Some(hs.attach),
+                        loops: part.booth_loops(),
+                        sort: part.geometry.sort,
+                        twins: crate::portrait::BoothTwins {
+                            blend: part.fade_blend.clone(),
+                            zfill: part.zfill.clone(),
                         },
-                    ),
-                },
-            ));
+                        pose: booth_rig.as_ref().zip(part.skinned_mesh.clone()).map(
+                            |(rig, skinned)| crate::portrait::PosedRider {
+                                skinned,
+                                rig: rig.clone(),
+                            },
+                        ),
+                    },
+                )),
+            };
             // The item's batches rank among the wearer's (`0x82e371`).
             if let Some(sort) =
                 benilla_world::model_render::M2BatchSort::of(&part.geometry, root.to_bits())
@@ -672,7 +700,9 @@ fn spawn_slot(
                 part.material_interior.as_ref(),
                 part.material_interior_bake.as_ref(),
                 entity,
-            ) {
+            )
+            .filter(|_| world)
+            {
                 child.insert(lit);
             }
             // The authored alpha, `colourAlpha × weight`, pinned to the file's first sequence and
@@ -694,28 +724,30 @@ fn spawn_slot(
     // The billboard cards: world-root entities following `root`, which they despawn with.
     for (info, part) in billboard_parts {
         // The booths mirror only the unit's descendants, so the card's mirror sits under `root`,
-        // seated at the attach point plus the batch's own pivot.
-        commands.entity(root).with_child((
-            Transform::default(),
-            Visibility::default(),
-            crate::portrait::PortraitBillboard {
-                mesh: part.mesh.clone(),
-                material: part.material.clone(),
-                bone,
-                seat: crate::portrait::PortraitSeat::Rider {
-                    origin: offset,
-                    pivot: info.pivot,
+        // seated at the attach point plus the batch's own pivot. A frame's copy mirrors nothing.
+        if world {
+            commands.entity(root).with_child((
+                Transform::default(),
+                Visibility::default(),
+                crate::portrait::PortraitBillboard {
+                    mesh: part.mesh.clone(),
+                    material: part.material.clone(),
+                    bone,
+                    seat: crate::portrait::PortraitSeat::Rider {
+                        origin: offset,
+                        pivot: info.pivot,
+                    },
+                    kind: info.kind,
+                    attach: Some(hs.attach),
+                    loops: part.booth_loops(),
+                    sort: part.geometry.sort,
+                    twins: crate::portrait::BoothTwins {
+                        blend: part.fade_blend.clone(),
+                        zfill: part.zfill.clone(),
+                    },
                 },
-                kind: info.kind,
-                attach: Some(hs.attach),
-                loops: part.booth_loops(),
-                sort: part.geometry.sort,
-                twins: crate::portrait::BoothTwins {
-                    blend: part.fade_blend.clone(),
-                    zfill: part.zfill.clone(),
-                },
-            },
-        ));
+            ));
+        }
         // A posed item's card rides its live bone, which bakes the pivot and the scale.
         let follow = prop_pose
             .as_mut()
@@ -728,18 +760,21 @@ fn spawn_slot(
         let set = item_fade_set(part);
         let effective = PartFade::resolve(joined, &set);
         let (init_mat, tag_alpha) = effective.seed(&set, now);
-        let mut card = commands.spawn((
-            Mesh3d(part.mesh.clone()),
-            MeshMaterial3d(init_mat),
-            Transform::default(),
-            ModelPart {
-                kind: ModelKind::Creature,
-                blend: part.blend,
-            },
+        let mut card = scene.spawn(
+            commands,
+            (
+                Mesh3d(part.mesh.clone()),
+                MeshMaterial3d(init_mat),
+                Transform::default(),
+                ModelPart {
+                    kind: ModelKind::Creature,
+                    blend: part.blend,
+                },
+                follow,
+            ),
             // The picker's triangles, pivot-centred by the caster like the bake.
-            benilla_world::interact::PickMesh(part.geometry.clone()),
-            follow,
-        ));
+            || benilla_world::interact::PickMesh(part.geometry.clone()),
+        );
         // Ranked as its mesh siblings are.
         if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
             &part.geometry,
@@ -760,7 +795,9 @@ fn spawn_slot(
             part.material_interior.as_ref(),
             part.material_interior_bake.as_ref(),
             entity,
-        ) {
+        )
+        .filter(|_| world)
+        {
             card.insert(lit);
         }
         // The card's authored alpha, on the clock the mesh parts' is.
@@ -782,7 +819,7 @@ fn spawn_slot(
     let spawn_tf = Transform::from_translation(Vec3::splat(root.to_bits() as f32))
         .with_scale(Vec3::splat(ctx.scale));
     // The booths' mirror of those emitters, which are not unit descendants.
-    if !dm.emitters.is_empty() {
+    if world && !dm.emitters.is_empty() {
         commands
             .entity(root)
             .insert(crate::portrait::PortraitEffects {
@@ -817,6 +854,7 @@ fn spawn_slot(
                 let frame = commands
                     .spawn(BillboardCard::frame_following(kind, at, on))
                     .id();
+                scene.place(commands, frame);
                 let d = (0..3)
                     .map(|c| (em.def.position[c] - pivot[c]).powi(2))
                     .sum::<f32>()
@@ -830,7 +868,7 @@ fn spawn_slot(
             }
             None => (root, [0.0; 3]),
         };
-        benilla_world::particles::spawn_emitter(
+        let spawned = benilla_world::particles::spawn_emitter(
             commands,
             em,
             spawn_tf,
@@ -842,12 +880,14 @@ fn spawn_slot(
                 on_owner_loss: benilla_world::particles::OwnerLoss::Free,
                 // The item root, whose chain is an attached model's alpha.
                 alpha: Some(root),
-                // The wearer's light node, aliased into each attached model.
-                light_node: Some(entity),
+                // The wearer's light node, aliased into each attached model; a frame's unit is
+                // none of the world's.
+                light_node: world.then_some(entity),
                 sort_group: Some(entity.to_bits()),
                 sort_host: Some(entity),
-                // The wearer's scene animate list membership gates the item's emitters.
-                link_root: Some(entity),
+                // The wearer's scene animate list membership gates the item's emitters; a frame's
+                // unit is on its own scene's list.
+                link_root: world.then_some(entity),
             },
             // A resting item's emitters run its loader-idle sequence; a posed item's the one its
             // player plays: a flexing prop's gun blast is keyed only in BowRelease, and another
@@ -858,6 +898,9 @@ fn spawn_slot(
                 benilla_world::particles::EmitClock::Pinned
             },
         );
+        if let Some(e) = spawned {
+            scene.place(commands, e);
+        }
     }
     // The item's own M2 point lights (a held torch's glow): a posed item's ride their live bones,
     // another's `root`.
@@ -871,12 +914,15 @@ fn spawn_slot(
             Some((l.def.bone, anchor))
         })
         .collect();
-    spawn_carried_lights(commands, &dm.lights, root, None, |bone| {
-        light_anchors
-            .iter()
-            .find(|(b, _)| *b == bone)
-            .map(|&(_, a)| a)
-    });
+    // A carried light lights the world's scene; a frame's copy spawns none into it.
+    if world {
+        spawn_carried_lights(commands, &dm.lights, root, None, |bone| {
+            light_anchors
+                .iter()
+                .find(|(b, _)| *b == bone)
+                .map(|&(_, a)| a)
+        });
+    }
     // The ribbons sample the item model's own bone state (`0x830785`-`0x83078f`): a posed item's
     // the sequence its player plays (a flexing prop's BowPull/BowRelease, another's rolled idle
     // variation), a resting item's Stand slot 0.
@@ -891,7 +937,7 @@ fn spawn_slot(
             .as_mut()
             .and_then(|p| p.anchor_for(commands, root, rb.def.bone))
             .map_or((root, false), |j| (j, true));
-        benilla_world::ribbons::spawn_ribbon_linked(
+        let spawned = benilla_world::ribbons::spawn_ribbon_linked(
             commands,
             rb,
             owner,
@@ -902,12 +948,15 @@ fn spawn_slot(
             Some(root),
             // Entity-owned, no placed doodad.
             false,
-            Some(entity),
+            world.then_some(entity),
             Some((
                 entity.to_bits(),
                 benilla_world::model_render::SortOrigin::Entity(entity),
             )),
         );
+        if let Some(e) = spawned {
+            scene.place(commands, e);
+        }
     }
     // Last, so every `anchor_for` above is already registered in it.
     if let Some(pose) = prop_pose {
@@ -1167,6 +1216,147 @@ mod tests {
             rider,
             joints,
         }
+    }
+
+    /// An attached model is in its parent's scene: the copy's attachments are copied into the
+    /// copy's scene (`0x834810`: `0x81f970` and `0x831630` for each). So a model frame's unit wears
+    /// its shoulder, the shoulder's card, cloud and trail on its frame's layer, with the frame's
+    /// mark and none of the world's picking marks or booth mirrors, while a world unit beside it
+    /// wears the same item with all of them.
+    #[test]
+    fn a_frame_units_item_is_spawned_in_its_frames_scene_alone() {
+        use benilla_world::interact::PickMesh;
+        use benilla_world::scene_list::FrameSceneMember;
+        use bevy::camera::visibility::RenderLayers;
+        const KIND: ItemModelKind = ItemModelKind::ShoulderLeft;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        app.init_resource::<Assets<Mesh>>();
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        let mut dm = empty_display();
+        let sorted = std::sync::Arc::new(benilla_formats::RenderSubmesh {
+            sort: Some(Default::default()),
+            ..Default::default()
+        });
+        let mut mesh_part = part(false);
+        mesh_part.geometry = sorted.clone();
+        dm.parts = Some(vec![
+            mesh_part,
+            EntityPart {
+                geometry: sorted,
+                ..crate::entities::display_mirror_tests::part(Some(0))
+            },
+        ]);
+        let (emitter, ribbon) = crate::entities::spell_fx::plain_effects();
+        (dm.emitters, dm.ribbons) = (vec![emitter], vec![ribbon]);
+        displays.models.insert((7, KIND), dm);
+        app.insert_resource(displays);
+        let layer = RenderLayers::layer(9);
+        let wear = |app: &mut App, frame: bool| {
+            let mut items = HeldItems::default();
+            items.slots[4] = Some(HeldSlot {
+                display: 7,
+                kind: KIND,
+                attach: attach_id::SHOULDER_LEFT,
+                visual: NO_GLOW,
+            });
+            let bones = BoneAttach {
+                points: HashMap::from([(attach_id::SHOULDER_LEFT, (3u16, Vec3::ZERO))]),
+                markers: HashMap::new(),
+            };
+            let wearer = app
+                .world_mut()
+                .spawn((items, bones, Transform::default()))
+                .id();
+            if frame {
+                app.world_mut().entity_mut(wearer).insert(
+                    crate::entities::frame_scene::FrameBody {
+                        net: crate::net::NetEntity {
+                            kind: benilla_protocol::EntityKind::Player,
+                            display_id: Some(49),
+                            scale: 1.0,
+                        },
+                        layer: layer.clone(),
+                        source: None,
+                    },
+                );
+            }
+            let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+            app.world_mut().entity_mut(wearer).insert(pose);
+            wearer
+        };
+        wear(&mut app, false);
+        wear(&mut app, true);
+        app.add_systems(Update, attach_held_items);
+        app.update();
+
+        let world = app.world_mut();
+        // Each drawn batch, card, cloud and trail: (on the frame's layer with its mark, picked).
+        let scenes = |world: &mut World, what: &str, of: Vec<Entity>| {
+            let mut got: Vec<(bool, bool)> = of
+                .iter()
+                .map(|&e| {
+                    let e = world.entity(e);
+                    let framed =
+                        e.get::<RenderLayers>() == Some(&layer) && e.contains::<FrameSceneMember>();
+                    (framed, e.contains::<PickMesh>())
+                })
+                .collect();
+            got.sort();
+            assert_eq!(got, [(false, true), (true, false)], "{what}");
+        };
+        let batches = world
+            .query_filtered::<Entity, (With<ModelPart>, Without<BillboardCard>)>()
+            .iter(world)
+            .collect();
+        scenes(world, "batches", batches);
+        let cards = world
+            .query_filtered::<Entity, (With<ModelPart>, With<BillboardCard>)>()
+            .iter(world)
+            .collect();
+        scenes(world, "cards", cards);
+        for (what, of) in [
+            (
+                "clouds",
+                world
+                    .query_filtered::<Entity, With<benilla_world::particles::ParticleEmitter>>()
+                    .iter(world)
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "trails",
+                world
+                    .query_filtered::<Entity, With<benilla_world::ribbons::RibbonTrail>>()
+                    .iter(world)
+                    .collect(),
+            ),
+        ] {
+            let framed = of
+                .iter()
+                .filter(|&&e| {
+                    world.entity(e).get::<RenderLayers>() == Some(&layer)
+                        && world.entity(e).contains::<FrameSceneMember>()
+                })
+                .count();
+            assert_eq!((of.len(), framed), (2, 1), "{what}");
+        }
+        // The booths mirror the world unit's item alone.
+        let riders = world
+            .query::<&crate::portrait::PortraitRider>()
+            .iter(world)
+            .count();
+        let mirrors = world
+            .query::<&crate::portrait::PortraitBillboard>()
+            .iter(world)
+            .count();
+        let effects = world
+            .query::<&crate::portrait::PortraitEffects>()
+            .iter(world)
+            .count();
+        assert_eq!((riders, mirrors, effects), (1, 1, 1));
     }
 
     fn attach_a_welded_shoulder() -> Attached {
@@ -3169,6 +3359,7 @@ mod tests {
                     texture: None,
                     blend: benilla_formats::ParticleBlend::Add,
                     blend_mode: None,
+                    fogged: true,
                     color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
                     alpha: track(1.0),
                     height_above: track(1.0),
@@ -3380,6 +3571,7 @@ mod tests {
                 texture: None,
                 blend: benilla_formats::ParticleBlend::Add,
                 blend_mode: None,
+                fogged: true,
                 color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
                 alpha: track(1.0),
                 height_above: track(1.0),

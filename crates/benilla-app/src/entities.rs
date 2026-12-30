@@ -27,9 +27,11 @@ use display::{
 
 /// Attaching a visual to each net entity: skeleton, animation, character geosets and skin, fade.
 mod attach;
+// A model frame's units, dressed by `attach` as world units are.
+pub(crate) mod frame_scene;
 #[cfg(test)]
 pub(crate) use attach::appear_ramps;
-use attach::{attach_entity_visuals, build_dressup_preview, build_glue_pet, build_glue_preview};
+use attach::{build_dressup_preview, build_glue_pet, build_glue_preview};
 
 /// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
 /// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
@@ -1149,7 +1151,8 @@ impl Plugin for EntitiesPlugin {
                 build_glue_pet,
                 // The dressing room's preview, the same assembly and latch.
                 build_dressup_preview,
-                attach_entity_visuals,
+                // A model frame's copy arms its own first sequence once its model is built.
+                frame_scene::build_then_arm(),
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 (
                     resolve_wmo_gameobject_props,

@@ -1061,9 +1061,23 @@ pub(super) fn wound_weight(remaining_frac: f32, others: f32) -> f32 {
 
 /// The client's per-bone blend weight at amplitude 1, `t` the fraction left: the 150 ms
 /// fade-to-rest and the blended re-arm.
+///
+/// 12340 has one cross-fade, per bone, for every model in every scene, a world unit's and a model
+/// frame's alike: each frame the bone's animate sets `λ = (3 − 2t)·t²·λ₀`, `t` the window left
+/// `(end − now)·rate` clamped to `[0, 1]` (`0x82f71e`-`0x82f771`, into `[blk+0xa8]`), and `λ = 0`
+/// once the window ran out or the secondary track is the primary's own (`0x82f70a`-`0x82f71c`).
 pub(crate) fn blend_lambda(remaining_frac: f32) -> f32 {
     let t = remaining_frac.clamp(0.0, 1.0);
     (3.0 - 2.0 * t) * t * t
+}
+
+/// Whether a blended arm leaves a running cross-fade as it is: the arm computes the running
+/// window's λ and, above one half, keeps the old secondary and its window, so only the primary
+/// changes; at or below one half the live primary is copied into the secondary and a new window
+/// opens over the incoming sequence's `blendTime` (`0x826c95`-`0x826d45`, the same test in
+/// `0x832a06`-`0x832a17`). Every arm that cross-fades meets this one rule.
+pub(crate) fn keeps_running_fade(lambda: f32) -> bool {
+    lambda > 0.5
 }
 
 /// The engaged idle (`0x714dd0`) by the mainhand weapon, else the offhand one: fist, dagger and
@@ -1407,7 +1421,8 @@ pub(super) fn scaled_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> Opti
 /// `creature_swimming` supplies the `SWIMMING` the wire never sends for a creature; `modes`, the
 /// word a create or movement block seeds and the `SMSG_SPLINE_MOVE_*` grants change, join the
 /// remote and creature flags (one word in the reference). `path` is a server-moved body's walk on
-/// its live path ([`crate::net::path_gait`]), which outranks the spline's own speed.
+/// its live path, which outranks the spline's own speed, or by its own word
+/// ([`crate::net::path_gait`]).
 pub(crate) fn unify(
     movement: Option<&MovementState>,
     remote: Option<&RemoteMotion>,
@@ -1467,6 +1482,16 @@ fn unify_path(
     } else {
         MoveFlags::empty()
     };
+    // The move pick reads the unit's own word on a path or not (`0x717057`).
+    if let Some(p) = path.filter(|p| spline.is_none() && !p.own.is_empty()) {
+        return MovementState {
+            speed: p.speed,
+            flags: granted | swim | p.own,
+            flying,
+            ..default()
+        };
+    }
+    let path = path.filter(|p| p.own.is_empty());
     // A falling path falls until it lands, as the fall start the install calls means to set
     // (`0x98c872` -> `0x988370`: FALLING, swim/ascend/descend/fly cleared), though 12340 skips it
     // there (`0x98838a`; docs/DEVIATIONS.md). A deck path is on a transport, which it refuses.

@@ -3,17 +3,18 @@
 //!
 //! - Exertion, the attacker's vocal: packet-driven at swing start, only when victimState is
 //!   nonzero, crit bit as class, rolled unless a crit.
-//! - `$CSS`, the whoosh: victimState alone picks it ([`whiffed`]), the miss whoosh by handedness or
-//!   `WeaponSwingSounds2` by weapon weight ([`swing_weight`]).
+//! - `$CSS`, the whoosh: `WeaponSwingSounds2` by weapon weight ([`swing_weight`]), silent for the
+//!   states that [`whiffed`].
 //! - Contact, at the `$AH0-3`/`$CAH` crossing ([`SwingImpact`]): first the natural weapon's
 //!   `CustomAttack[n]` column on an `$AHn` (`0x7562ec`), then the weapon's impact for the victim's
-//!   slot (`0x755df5`), each only for a round with damage, then the victim dispatch (the parry or
-//!   block clang, the deflect and absorb stubs, the injury vocal).
+//!   slot (`0x755df5`), each only for a round with damage, or else the miss sound
+//!   ([`feedback_misses`]), then the victim dispatch (the parry or block clang, the deflect and
+//!   absorb stubs, the injury vocal).
 //! - A hit key with no round waiting ([`UnansweredHit`]): a player's cast strikes (`0x7563f1`), any
 //!   other unit exerts itself, neither rolled nor muted (`0x756415`).
 //!
-//! Metal vs wood is `Material.dbc`'s `Flags & 1` throughout. A `text_only` flush plays nothing. `$CPP` and
-//! `$CST` are not audio.
+//! Metal vs wood is `Material.dbc`'s `Flags & 1` throughout. A `text_only` flush plays the hit
+//! feedback alone, the hit or miss sound (`0x755a60`). `$CPP` and `$CST` are not audio.
 
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -56,7 +57,7 @@ const VICTIM_DEFLECT: u32 = 8;
 /// (`(hitInfo >> 2) & 1`).
 const HITINFO_LEFTSWING: u32 = 0x4;
 
-/// The `(DONOTRENAME)Combat Miss 1H/2H` whooshes, cached by name at startup.
+/// The `(DONOTRENAME)Combat Miss 1H/2H` sounds, cached by name at startup.
 const COMBAT_MISS_1H: u32 = 7080;
 const COMBAT_MISS_2H: u32 = 7081;
 
@@ -77,8 +78,8 @@ const STUB_HEIGHT: f32 = 2.0;
 /// `ItemClass` 2, a weapon; any other held item swings in silence.
 const ITEM_CLASS_WEAPON: u32 = 2;
 
-/// Weapon subclasses swung two-handed, for the 2H miss whoosh.
-const TWO_HANDED: [u32; 6] = [1, 5, 6, 8, 10, 17];
+/// Weapon subclasses swung two-handed, for the 2H miss sound (`0x714c80`).
+const TWO_HANDED: [u32; 8] = [1, 5, 6, 8, 10, 12, 17, 20];
 /// The fist subclass, the row a weaponless swing uses.
 const UNARMED_SUBCLASS: u32 = 13;
 
@@ -116,9 +117,23 @@ fn load_weapon_impacts(mut commands: Commands, assets: Option<Res<WorldAssets>>)
     }
 }
 
-/// The latest swing per attacker, read when its `$CSS` event fires in a later frame.
+/// The round each attacker holds, read when its `$CSS` event fires in a later frame.
 #[derive(Default)]
 struct LastSwing(EntityHashMap<SwingMessage>);
+
+impl LastSwing {
+    /// Drops `swing` where its attacker still holds it: a flush (`0x7561c9`) and a hit key
+    /// (`0x75646a`) both clear the round, so a later `$CSS` finds none (`0x7566ad`).
+    fn end(&mut self, swing: &SwingMessage) {
+        if self
+            .0
+            .get(&swing.attacker)
+            .is_some_and(|s| s.seq == swing.seq)
+        {
+            self.0.remove(&swing.attacker);
+        }
+    }
+}
 
 /// The attacker's swinging weapon (`0x755540`) as `(subclass, metal)`, unarmed for an empty hand.
 /// `metal` is the item's `Material` with `Flags & 1`, so leather, cloth and the unknown id 0 are
@@ -184,9 +199,9 @@ fn creature_impact_slot(impact_type: u32) -> usize {
     }
 }
 
-/// The `$CSS` split, on victimState alone: unaffected, dodge and evade take the miss whoosh, every
-/// other outcome the connecting swing, never both. Not [`no_contact`]: this reads no hit flags, and
-/// immune and deflect connect.
+/// The states silent at `$CSS` (`0x7566b5`-`0x7566cf`): unaffected, dodge and evade; every other
+/// outcome plays the swing. Not [`no_contact`]: this reads no hit flags, and immune and deflect
+/// connect.
 fn whiffed(victim_state: u32) -> bool {
     matches!(victim_state, 0 | VICTIM_DODGE | VICTIM_EVADE)
 }
@@ -229,6 +244,17 @@ fn weapon_hits(swing: &SwingMessage) -> bool {
     swing.displayed
         && (swing.damage > 0 || swing.hit_info & HITINFO_FAKE_DAMAGE != 0)
         && matches!(swing.victim_state, 0 | 1 | 4)
+}
+
+/// Whether the hit feedback plays the miss sound (`0x755a60`): a dodge (`0x755b26`), or a round
+/// with no damage and no faked kind that no word has ended (`0x755c49`), a full absorb included.
+fn feedback_misses(swing: &SwingMessage) -> bool {
+    let unhurt = swing.damage == 0 && swing.hit_info & HITINFO_FAKE_DAMAGE == 0;
+    let worded = matches!(
+        swing.victim_state,
+        VICTIM_PARRY | VICTIM_BLOCK | VICTIM_EVADE | VICTIM_IMMUNE | VICTIM_DEFLECT
+    );
+    swing.displayed && (swing.victim_state == VICTIM_DODGE || (unhurt && !worded))
 }
 
 /// Parry or block: the sound is the victim's clang ([`defense_clang`]), not the weapon impact.
@@ -309,9 +335,6 @@ fn spell_clang(
         .map_or(0, |row| defense_clang(row, item, materials, false))
 }
 
-/// The attachment a whiffed swing's whoosh plays from.
-const MISS_ATTACH: u16 = 1;
-
 /// The DBC tables the melee sounds read, each optional: a missing one silences its own branch.
 #[derive(bevy::ecs::system::SystemParam)]
 struct MeleeTables<'w, 's> {
@@ -335,7 +358,6 @@ fn combat_sounds(
     mut last: Local<LastSwing>,
     (units, drivers, held): (Query<CombatUnit>, Query<&AnimDriver>, Query<&HeldAttached>),
     tables: MeleeTables,
-    attach: crate::entities::AttachPoints,
     objects: crate::net::Objects,
     items: Option<Res<crate::items::Items>>,
     net_commands: Res<crate::net::NetCommands>,
@@ -467,40 +489,26 @@ fn combat_sounds(
         }
     }
 
-    // `$CSS`: the miss whoosh on bus 0, or `WeaponSwingSounds2` on bus 10 (cap 2).
+    let contacts: Vec<SwingImpact> = contacts.read().copied().collect();
+    // A flush comes with a packet, ahead of the frame's keys.
+    for flush in contacts.iter().filter(|imp| imp.text_only) {
+        last.end(&flush.swing);
+    }
+    // `$CSS`: `WeaponSwingSounds2` on bus 10 (cap 2).
     for ev in events.read() {
         if ev.ident != *b"$CSS" {
             continue;
         }
         let Some(swing) = last.0.get(&ev.entity) else {
-            continue; // an attack anim without a tracked swing (e.g. spawned mid-fight)
+            continue; // no round held: flushed, past its hit key, or spawned mid-fight
         };
         let Ok((attacker_tr, wielded, ..)) = units.get(ev.entity) else {
             continue;
         };
-        let offhand = swing.hit_info & HITINFO_LEFTSWING != 0;
         if whiffed(swing.victim_state) {
-            let (subclass, _) = swing_weapon(wielded, offhand, mats);
-            let kit = if TWO_HANDED.contains(&subclass) {
-                COMBAT_MISS_2H
-            } else {
-                COMBAT_MISS_1H
-            };
-            // Attachment 1, not the event's point: a whiff plays from the hand.
-            let at = attach.point(ev.entity, MISS_ATTACH, attacker_tr.translation);
-            play(
-                &mut kits,
-                &mut out,
-                kit,
-                at,
-                PlayExtras {
-                    bus: Bus::DEFAULT,
-                    ..default()
-                },
-                "miss whoosh",
-            );
             continue;
         }
+        let offhand = swing.hit_info & HITINFO_LEFTSWING != 0;
         // The connecting swing.
         let (Some(swings), Some(subs)) = (swing_sounds.as_deref(), sub_classes.as_deref()) else {
             continue;
@@ -555,11 +563,9 @@ fn combat_sounds(
     }
 
     // The contact family: the weapon-sound block, then the victim dispatch.
-    for imp in contacts.read() {
-        if imp.text_only {
-            continue; // a supersede/stop flush carries only the floating text
-        }
+    for imp in &contacts {
         let swing = &imp.swing;
+        last.end(swing);
         let attacker = units.get(swing.attacker).ok();
         let victim = swing.victim.and_then(|v| units.get(v).ok());
         // The fired tag's own point; the receive-time fallback fired no tag, so it takes the
@@ -631,6 +637,35 @@ fn combat_sounds(
                 },
                 "impact",
             );
+        }
+
+        // The miss sound, at the attacker and by its main hand, off-hand swings too
+        // (`0x755b5f`, `0x755cda`); it wants both units.
+        if let (true, Some((at, wielded, ..)), Some(_)) = (feedback_misses(swing), attacker, victim)
+        {
+            let (subclass, _) = swing_weapon(wielded, false, mats);
+            let kit = if TWO_HANDED.contains(&subclass) {
+                COMBAT_MISS_2H
+            } else {
+                COMBAT_MISS_1H
+            };
+            play(
+                &mut kits,
+                &mut out,
+                kit,
+                at.translation,
+                PlayExtras {
+                    bus: Bus::DEFAULT,
+                    ..default()
+                },
+                "miss",
+            );
+        }
+
+        // A supersede or stop flush (`0x756180`) runs the hit feedback (`0x755a60`) alone, not the
+        // victim's round (`0x755e40`).
+        if imp.text_only {
+            continue;
         }
 
         if !no_contact(swing) {
@@ -784,11 +819,11 @@ mod tests {
     use crate::entities::mount::{MountBody, MountChild};
     use crate::sound::creature::CreatureVoices;
 
-    /// The reference's whoosh split is `{0, 2, 6}`; immune and deflect take the connecting swing.
+    /// The reference's `$CSS` split is `{0, 2, 6}`; immune and deflect take the connecting swing.
     #[test]
-    fn only_unaffected_dodge_and_evade_take_the_miss_whoosh() {
+    fn only_unaffected_dodge_and_evade_are_silent_at_the_swing_key() {
         for whiff in [0, VICTIM_DODGE, VICTIM_EVADE] {
-            assert!(whiffed(whiff), "victimState {whiff} whiffs");
+            assert!(whiffed(whiff), "victimState {whiff} is silent");
         }
         for connects in [
             1,
@@ -1430,6 +1465,255 @@ mod tests {
             pos: Some(key),
         });
         world.run_system_once(combat_sounds).unwrap();
+    }
+
+    /// One round between a wielding attacker and a creature, heard at `$CSS` or at its impact.
+    struct Heard {
+        world: World,
+        attacker: Entity,
+        swing: SwingMessage,
+    }
+
+    impl Heard {
+        /// The kits read by [`Heard::kits`]: the 1H and 2H miss sounds and the unarmed hit.
+        fn new(
+            data: &std::path::Path,
+            wielded: Wielded,
+            (victim_state, hit_info, damage): (u32, u32, u32),
+            at: Vec3,
+        ) -> Self {
+            let (mut world, ..) = natural_rig(data);
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(999_999),
+                scale: 1.0,
+            };
+            let attacker = world
+                .spawn((net, Transform::from_translation(at), wielded))
+                .id();
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(999_999),
+                scale: 1.0,
+            };
+            let victim = world.spawn((net, Transform::default())).id();
+            let swing = SwingMessage {
+                attacker,
+                victim: Some(victim),
+                hit_info,
+                victim_state,
+                damage,
+                displayed: true,
+                school: 1,
+                seq: 0,
+            };
+            Self {
+                world,
+                attacker,
+                swing,
+            }
+        }
+
+        fn run(&mut self) {
+            use bevy::ecs::system::RunSystemOnce;
+            self.world.run_system_once(combat_sounds).unwrap();
+        }
+
+        fn swing_key(&mut self) {
+            self.world.write_message(self.swing);
+            self.world.write_message(AnimSoundEvent {
+                entity: self.attacker,
+                ident: *b"$CSS",
+                data: 0,
+                anim_id: 0,
+                pos: None,
+                effect: None,
+            });
+            self.run();
+        }
+
+        fn impact(&mut self, impact: SwingImpact) {
+            self.world.write_message(impact);
+            self.run();
+        }
+
+        fn hit_key(&mut self) {
+            self.impact(SwingImpact {
+                swing: self.swing,
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+        }
+
+        /// The 1H miss, the 2H miss and the unarmed hit.
+        fn kits(&self) -> [bool; 3] {
+            let impacts = &self.world.resource::<WeaponImpacts>().0;
+            let unarmed = impacts.get(UNARMED_SUBCLASS, false).expect("a row");
+            let hit = landed_impact(unarmed, impact_slot::FLESH, false);
+            let opened = self.world.resource::<SoundKits>();
+            [COMBAT_MISS_1H, COMBAT_MISS_2H, hit].map(|kit| opened.opened(kit))
+        }
+    }
+
+    const MISS_1H: [bool; 3] = [true, false, false];
+    const MISS_2H: [bool; 3] = [false, true, false];
+    const QUIET: [bool; 3] = [false; 3];
+
+    /// A miss and a dodge sound at the hit key and not at `$CSS` (`0x7566b5`, `0x755a60`), an evade
+    /// at neither (`0x755af4`), and a hit absorbed in full as a miss (`0x755c49`).
+    #[test]
+    fn the_miss_sound_is_the_hit_feedbacks() {
+        const ABSORB: u32 = benilla_protocol::messages::hit_info::FULL_ABSORB;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (round, heard) in [
+            ((0, HITINFO_MISS, 0), MISS_1H),
+            ((VICTIM_DODGE, 0, 0), MISS_1H),
+            ((VICTIM_EVADE, 0, 0), QUIET),
+            ((1, ABSORB, 0), MISS_1H),
+        ] {
+            let mut rig = Heard::new(&data, Wielded::default(), round, Vec3::ZERO);
+            if whiffed(round.0) {
+                rig.swing_key();
+                assert_eq!(rig.kits(), QUIET, "{round:?} at $CSS");
+            }
+            rig.hit_key();
+            assert_eq!(rig.kits(), heard, "{round:?} at the hit key");
+        }
+    }
+
+    /// Which rounds the feedback sounds a miss for: none that a word ended, that drew no number
+    /// (`0x755a75`), or that faked its damage (`0x755c56`).
+    #[test]
+    fn a_word_or_a_faked_hit_is_no_miss() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let round = |state, hit_info, damage| {
+            Heard::new(
+                &data,
+                Wielded::default(),
+                (state, hit_info, damage),
+                Vec3::ZERO,
+            )
+            .swing
+        };
+        for state in [
+            VICTIM_PARRY,
+            VICTIM_BLOCK,
+            VICTIM_EVADE,
+            VICTIM_IMMUNE,
+            VICTIM_DEFLECT,
+        ] {
+            assert!(!feedback_misses(&round(state, 0, 0)), "{state}");
+        }
+        for state in [0, 1, 4] {
+            assert!(feedback_misses(&round(state, 0, 0)), "{state}");
+            assert!(!feedback_misses(&round(state, 0, 5)), "{state}");
+            assert!(
+                !feedback_misses(&round(state, HITINFO_FAKE_DAMAGE, 0)),
+                "{state}"
+            );
+        }
+        let undisplayed = SwingMessage {
+            displayed: false,
+            ..round(VICTIM_DODGE, 0, 0)
+        };
+        assert!(!feedback_misses(&undisplayed));
+    }
+
+    /// The miss sound goes by the main hand, for an off-hand swing too (`0x755b5f`, `0x714c80`),
+    /// and plays at the attacker (`0x755b9f`).
+    #[test]
+    fn the_miss_sound_goes_by_the_main_hand_and_plays_at_the_attacker() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let pair = |main, off| Wielded {
+            main: Some((2, main)),
+            off: Some((2, off)),
+            ..default()
+        };
+        // A two-handed sword, a fishing pole and a spear beside a dagger; a dagger beside a sword.
+        for (wielded, heard) in [
+            (pair(8, 15), MISS_2H),
+            (pair(20, 15), MISS_2H),
+            (pair(12, 15), MISS_2H),
+            (pair(15, 8), MISS_1H),
+        ] {
+            let round = (0, HITINFO_MISS | HITINFO_LEFTSWING, 0);
+            let mut rig = Heard::new(&data, wielded, round, Vec3::ZERO);
+            rig.hit_key();
+            assert_eq!(rig.kits(), heard, "{:?}", wielded.main);
+        }
+        let far = Vec3::X * 1.0e6;
+        let mut rig = Heard::new(&data, Wielded::default(), (0, HITINFO_MISS, 0), far);
+        rig.hit_key();
+        assert_eq!(rig.kits(), QUIET, "the attacker is out of earshot");
+    }
+
+    /// A round flushed by an attack stop (`0x756794` -> `0x756180`) plays its hit or miss sound,
+    /// and none of the victim's round's (`0x755e40`).
+    #[test]
+    fn a_flushed_round_plays_its_hit_or_miss_sound() {
+        const HIT: [bool; 3] = [false, false, true];
+        let data = benilla_formats::wow_data_or_skip!();
+        let flushed = |swing| SwingImpact {
+            swing,
+            text_only: true,
+            natural: None,
+            pos: None,
+        };
+        for (round, heard) in [((1, 0, 5), HIT), ((0, HITINFO_MISS, 0), MISS_1H)] {
+            let mut rig = Heard::new(&data, Wielded::default(), round, Vec3::ZERO);
+            rig.impact(flushed(rig.swing));
+            assert_eq!(rig.kits(), heard, "{round:?}");
+        }
+        let mut rig = Heard::new(
+            &data,
+            Wielded::default(),
+            (VICTIM_DEFLECT, 0, 0),
+            Vec3::ZERO,
+        );
+        rig.impact(flushed(rig.swing));
+        assert!(!rig.world.resource::<SoundKits>().opened(DEFLECT_KIT));
+    }
+
+    /// The swing key is silent once its round is flushed (`0x7561c9`) or past its hit key
+    /// (`0x75646a`), and still sounds a round that took the flushed one's place (`0x756904`).
+    #[test]
+    fn a_round_that_ended_has_no_swing_sound() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let round = |seq| {
+            let hit = Heard::new(&data, Wielded::default(), (1, 0, 5), Vec3::ZERO);
+            SwingMessage { seq, ..hit.swing }
+        };
+        let (old, new) = (round(1), round(2));
+        let mut held = LastSwing::default();
+        held.0.insert(old.attacker, old);
+        held.end(&old);
+        assert!(held.0.is_empty(), "its own flush or hit key ends it");
+        held.0.insert(new.attacker, new);
+        held.end(&old);
+        assert!(held.0.contains_key(&new.attacker), "the next round stays");
+
+        let landed = |swing, text_only| SwingImpact {
+            swing,
+            text_only,
+            natural: None,
+            pos: None,
+        };
+        // Whether `$CSS` sounds beside this frame's flush, then beside its hit key.
+        for (text_only, sounds) in [(true, false), (false, true)] {
+            let mut rig = Heard::new(&data, Wielded::default(), (1, 0, 5), Vec3::ZERO);
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let swings = benilla_formats::load_weapon_swing_catalog(&mut chain).expect("swings");
+            let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("subs");
+            let kit = swings.kit(0, false).expect("a light swing");
+            rig.world.insert_resource(WeaponSwings(swings));
+            rig.world
+                .insert_resource(crate::ui_items::ItemSubClasses(subs));
+            rig.world.write_message(landed(rig.swing, text_only));
+            rig.swing_key();
+            let heard = rig.world.resource::<SoundKits>().opened(kit);
+            assert_eq!(heard, sounds, "flushed: {text_only}");
+        }
     }
 
     /// A melee spell's round that did not hit plays no hit sound (`0x755a75`-`0x755a87`).

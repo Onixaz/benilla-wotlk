@@ -118,9 +118,12 @@ pub(crate) use state::{
     Player, SeatHold, DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY,
     MOUSELOOK_PITCH_CLAMP, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
 };
-/// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
-/// footstep splash, which have no `Player`.
-pub(crate) use swim::{may_swim, swim_enter_depth, SKIPS_SWIM_DECISION};
+/// The swim decision's depth tests against `0.75·h` and its stay line, for the creature swim
+/// marker, which has no `Player`.
+pub(crate) use swim::{deep_enough_to_start, deep_enough_to_stay, may_swim, SKIPS_SWIM_DECISION};
+/// The two lines themselves, for the creature marker's tests.
+#[cfg(test)]
+pub(crate) use swim::{swim_enter_depth, swim_exit_depth};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
 #[cfg(test)]

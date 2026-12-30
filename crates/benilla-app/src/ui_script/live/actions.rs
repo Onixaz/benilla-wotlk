@@ -81,13 +81,10 @@ impl<'w, 's> LiveView<'w, 's> {
     }
 
     /// `IsUsableItem` (`0x51c450`): a held copy (mask 0, `0x51c4dc`); not on hold under its first
-    /// on-use spell (`0x80ac10`); in an arena, unless the template's flags carry `0x200000`,
-    /// neither used up by its charges nor on a cooldown past 15 minutes (`0x51c538`-`0x51c5ae`);
-    /// then the use spell's walk with no target and its power check, or usable with no spell row.
-    /// The charges and cooldowns are the template's on-use block's: a use enchant is not built.
+    /// on-use spell (`0x80ac10`); in an arena, the arena leg the bar shares
+    /// ([`crate::spell::usable::arena_refuses`], `0x51c538`-`0x51c5ae`); then the use spell's walk
+    /// with no target and its power check, or usable with no spell row.
     pub(super) fn item_usable_now(&self, item_id: u32) -> (bool, bool) {
-        const ARENA_USABLE: u32 = 0x0020_0000;
-        const COOLDOWN_CAP_MS: i32 = 900_000;
         let (Some((_, me)), Some((objects, items, commands))) =
             (self.me(), self.containers.as_ref().map(|c| c.item_reads()))
         else {
@@ -118,15 +115,9 @@ impl<'w, 's> LiveView<'w, 's> {
                 return (false, false);
             }
         }
-        if let Some(t) = template.filter(|t| t.flags & ARENA_USABLE == 0) {
-            if self.usable_world.in_arena() {
-                let (cooldown, category) =
-                    use_spell.map_or((0, 0), |u| (u.cooldown_ms, u.category_cooldown_ms));
-                if t.spell_charges_0 < 0 || cooldown > COOLDOWN_CAP_MS || category > COOLDOWN_CAP_MS
-                {
-                    return (false, false);
-                }
-            }
+        if self.usable_world.in_arena() && template.is_some_and(crate::spell::usable::arena_refuses)
+        {
+            return (false, false);
         }
         let Some(spell) = use_spell.map(|u| u.spell_id).filter(|&id| {
             self.spells

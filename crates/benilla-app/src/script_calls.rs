@@ -2780,6 +2780,60 @@ mod tests {
         bar.spells.bar[0] = PetActionEntry::from(spell | (u32::from(PET_ACT_ENABLED) << 24));
     }
 
+    /// 12340's pet-action send runs the attack validator with its messages off (`0x5d44f4`), so an
+    /// Attack it refuses shows no line from any route, where the player's own Attack does.
+    #[test]
+    fn a_refused_pet_attack_order_shows_no_line() {
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_COMMAND, PET_COMMAND_ATTACK};
+        const PET_GUID: u64 = 0x51;
+        let attack = (u32::from(PET_ACT_COMMAND) << 24) | PET_COMMAND_ATTACK;
+        for lua in ["CastPetAction(1)", "PetAttack()", "UseAction(1)"] {
+            // Nothing to attack, a target that fails the final check, then a dead pet.
+            for (selected_before, dead) in [(false, false), (true, false), (true, true)] {
+                let mut f = frame(selected_before);
+                with_controlled_pet(&mut f, PET_GUID, 0);
+                with_factions(&mut f, FRIEND, &[]);
+                let world = f.app.world_mut();
+                world.resource_mut::<crate::ui_pet::PetBar>().spells.bar[0] =
+                    PetActionEntry::from(attack);
+                world
+                    .resource_mut::<crate::ui_action::ActionSlots>()
+                    .buttons
+                    .insert(
+                        0,
+                        ActionButton {
+                            slot: 0,
+                            action: 0,
+                            kind: crate::ui_action::ACTION_KIND_PET,
+                        },
+                    );
+                if dead {
+                    let pet = world.resource::<GuidIndex>().0[&PET_GUID];
+                    use benilla_protocol::field::{
+                        FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH, FIELD_UNIT_SUMMONEDBY,
+                    };
+                    world.entity_mut(pet).insert(ObjectStore(
+                        benilla_protocol::ObjectFields::from_pairs(&[
+                            (FIELD_UNIT_SUMMONEDBY, ME as u32),
+                            (FIELD_UNIT_SUMMONEDBY + 1, 0),
+                            (FIELD_UNIT_HEALTH, 0),
+                            (FIELD_UNIT_MAXHEALTH, 100),
+                        ]),
+                    ));
+                }
+                errors(&mut f);
+                run(&mut f, lua);
+                let case = format!("{lua}, selected: {selected_before}, dead: {dead}");
+                assert_eq!(errors(&mut f), Vec::<&str>::new(), "{case}");
+                let orders =
+                    f.rx.try_iter()
+                        .filter(|c| matches!(c, ClientCommand::PetAction { .. }))
+                        .count();
+                assert_eq!(orders, 0, "{case}");
+            }
+        }
+    }
+
     /// The player casts among `sent`, as `(spell, target)`.
     fn player_casts(sent: &[ClientCommand]) -> Vec<(u32, Option<u64>)> {
         sent.iter()

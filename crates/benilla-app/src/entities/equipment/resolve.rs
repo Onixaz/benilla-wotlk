@@ -5,7 +5,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 
-use crate::creature_anim::{HandGrip, NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED};
+use crate::creature_anim::{NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED};
 use crate::items::Items;
 use crate::net::{NetCommands, NetEntity, ObjectStore};
 
@@ -1009,18 +1009,7 @@ pub(in crate::entities) fn resolve_equipment(
         }
         let next = HeldItems { slots };
         // A weapon at a hand's attachment closes that hand; a forearm shield does not.
-        let grip = HandGrip {
-            right: next
-                .slots
-                .iter()
-                .flatten()
-                .any(|s| s.attach == attach_id::HAND_RIGHT),
-            left: next
-                .slots
-                .iter()
-                .flatten()
-                .any(|s| s.attach == attach_id::HAND_LEFT),
-        };
+        let grip = next.grip();
         if current != Some(&next) {
             commands.entity(entity).insert((next, grip));
         }

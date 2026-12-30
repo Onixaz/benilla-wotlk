@@ -12,7 +12,10 @@
 //   α = 1.
 // - BLEND_SHADOW:   (shade, 1) under BLEND_MULTIPLY's state, the blob shadow's (`shadow_shade`).
 // - BLEND_MOD2X:    (rgb, 1) under (Dst, Src) = `2·src·dst`, rain's state; reads no alpha.
-//   EffectBlend::ModAdd shares it under (Dst, One), and AlphaDepthWrite shares BLEND_ALPHA.
+//   EffectBlend::ModAdd shares it under (Dst, One), and the M2 pair ModKeyed and Mod2xKeyed
+//   under (Dst, Zero) and (Dst, Src), behind EFFECT_MOD_KEY; AlphaDepthWrite shares BLEND_ALPHA.
+// - EFFECT_MOD_KEY: the alpha test at 1/255 (GEQUAL) that 12340 gives M2 Mod and Mod2x particles
+//   and ribbons, the only place their alpha reaches.
 
 #import bevy_render::view::View
 
@@ -50,13 +53,15 @@ struct EffectParams {
 };
 @group(1) @binding(3) var<uniform> wow_params: EffectParams;
 
+// The M2 Mod/Mod2x alpha test, 1/255 less a rounding margin (wow_model.wgsl's MULTIPLY_ALPHA_REF).
+const MOD_KEY_REF: f32 = 0.0039;
+
 // The rain pass's forced fog colour: 0x80808080 → grey (render-state 0x0d).
 const RAIN_FOG_GREY: vec3<f32> = vec3<f32>(0.50196078, 0.50196078, 0.50196078);
 
 // The reference's fog curve, as its vertex programs compute it from c30, which the fog setter
 // builds from start, end and rate (`0x873210`, uploaded at `0x8733cb`): the linear factor
-// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1). The
-// reference raises per vertex and interpolates; per pixel here, which agrees exactly only at rate 1.
+// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1).
 fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
     let linear = clamp((span.y - eye_z) / max(span.y - span.x, 0.001), 0.0, 1.0);
     let r = select(1.0, rate, rate > 0.0);
@@ -71,6 +76,23 @@ fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
 fn effect_fog(fog: vec4<f32>, eye_z: f32) -> f32 {
     let rate = select(1.0, wow_light.point_count.z, fog.z > 0.5);
     return fog_curve(wow_light.fog_params.xy, rate, eye_z);
+}
+
+// Rain's forced fog factor at planar eye-Z `eye_z`: linear over the draw's own start and end
+// (`fog.zw`).
+fn rain_fog(fog: vec4<f32>, eye_z: f32) -> f32 {
+    return clamp((fog.w - eye_z) / max(fog.w - fog.z, 0.001), 0.0, 1.0);
+}
+
+// One vertex's fog factors at planar eye-Z `eye_z`: x the scene fog's (`effect_fog`), y rain's
+// forced fog's (`rain_fog`). The reference writes the factor per vertex, in the M2 effects'
+// programs (`CDiffuse_T1`, `Color_T1`, `Diffuse_Proj_Proj`) and in `rain.bls` as
+// `result.fogcoord`, and the drift cloud, which binds no program, through the device's linear
+// vertex fog (`D3DRS_FOGVERTEXMODE`, set at `0x6a3ab5`); the pixel takes it interpolated, so a
+// quad crossing the fog's start or end, or under a rate other than 1, fogs by its corners'
+// factors, not by the curve of the interpolated depth.
+fn vertex_fog(fog: vec4<f32>, eye_z: f32) -> vec2<f32> {
+    return vec2<f32>(effect_fog(fog, eye_z), rain_fog(fog, eye_z));
 }
 
 struct Vertex {
@@ -91,6 +113,8 @@ struct VertexOutput {
     // The height above the map's own.
     @location(3) rise: f32,
 #endif
+    // The fog factors (`vertex_fog`), per vertex, then interpolated.
+    @location(4) fog: vec2<f32>,
 };
 
 #ifdef EFFECT_GROUND_MAP
@@ -210,6 +234,7 @@ fn dead() -> VertexOutput {
     out.uv = vec2<f32>(0.0);
     out.color = vec4<f32>(0.0);
     out.view_z = 0.0;
+    out.fog = vec2<f32>(1.0);
     return out;
 }
 
@@ -370,6 +395,7 @@ fn vertex(
     ) * rel;
     out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
     out.view_z = -view_pos.z;
+    out.fog = vertex_fog(wow_params.fog, out.view_z);
     out.uv = uv;
     out.color = color;
     return out;
@@ -417,6 +443,7 @@ fn vertex(@builtin(vertex_index) corner: u32, drop: Streak) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
     out.view_z = -view_pos.z;
+    out.fog = vertex_fog(wow_params.fog, out.view_z);
     out.uv = uv;
     out.color = vec4<f32>(1.0);
     return out;
@@ -443,6 +470,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     out.clip_position = view.clip_from_view * vec4<f32>(view_pos, 1.0);
     out.view_z = -view_pos.z;
 #endif
+    out.fog = vertex_fog(wow_params.fog, out.view_z);
     out.uv = v.uv;
     out.color = v.color;
 #ifdef EFFECT_GROUND_MAP
@@ -498,7 +526,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sum = map * fade;
     var fogged = sum.rgb;
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
-        let factor = effect_fog(wow_params.fog, in.view_z);
+        let factor = in.fog.x;
         var fog_rgb = wow_light.fog_color.xyz;
         if (wow_params.fog.x > 1.5) { fog_rgb = vec3<f32>(0.0); }
         fogged = mix(fog_rgb * sum.a, sum.rgb, factor);
@@ -510,6 +538,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(shadow_shade(disc, in.color.r, in.color.a), 1.0);
 #else
     let c = textureSampleBias(effect_texture, effect_sampler, in.uv, view.mip_bias) * in.color;
+#ifdef EFFECT_MOD_KEY
+    // Render state 0x07 at 1/255 (`0x81ff88` particles, `0x873ee0` ribbons), `GL_GEQUAL`: a texel
+    // of alpha 0 leaves what is behind it; any other multiplies at full strength.
+    if (c.a < MOD_KEY_REF) {
+        discard;
+    }
+#endif
 #ifdef BLEND_ALPHAKEY
     // The fixed-function alpha test (render state 0x08, `glAlphaFunc(GL_GEQUAL, ref/255)`): the
     // draw sets ref = round(instanceAlpha × 224), 224 at full alpha, and `c.a` is the reference's
@@ -534,9 +569,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     rgb = rgb * lit;
 #endif
     // Scene fog: the world's start and end on planar eye-Z, in gamma space before the blend, by the
-    // draw's curve (`effect_fog`); its colour follows the per-blend policy in `wow_params.fog.x`.
+    // draw's curve (`effect_fog`) per vertex, interpolated; its colour follows the per-blend policy
+    // in `wow_params.fog.x`.
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
-        let factor = effect_fog(wow_params.fog, in.view_z);
+        let factor = in.fog.x;
         var fog_rgb = wow_light.fog_color.xyz;
         if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
         else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
@@ -546,8 +582,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Rain's forced fog: grey over the draw's own start/end, whatever the scene fog; grey is
     // neutral under Mod2x, so this is the streaks' distance fade.
     if (wow_params.fog.y > 0.5) {
-        let denom = max(wow_params.fog.w - wow_params.fog.z, 0.001);
-        let factor = clamp((wow_params.fog.w - in.view_z) / denom, 0.0, 1.0);
+        let factor = in.fog.y;
         rgb = mix(RAIN_FOG_GREY, rgb, factor);
     }
 #ifdef BLEND_ADD

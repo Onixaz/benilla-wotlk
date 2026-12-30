@@ -7,9 +7,10 @@
 const SURFACE_HOP_BAND: f32 = 1.0 / 3.0;
 
 /// The swim decision's hop (`0x730e52`-`0x730e7a`): an `ascending` mover with the depth over the
-/// feet `depth` at most `0.75·h + 1/3` jumps (`0x72eb80`).
+/// feet `depth` at most `0.75·h + 1/3` jumps (`0x72eb80`). The difference is taken on the 53-bit
+/// x87 from the unrounded line, and a NaN depth does not hop (`0x730e5c`-`0x730e6a`).
 pub(super) fn surface_hop(ascending: bool, depth: f32, h: f32) -> bool {
-    ascending && depth - super::swim::swim_enter_depth(h) <= SURFACE_HOP_BAND
+    ascending && f64::from(depth) - super::swim::swim_enter_depth(h) <= f64::from(SURFACE_HOP_BAND)
 }
 
 /// What the jump-key core (`0x72eb80`) does with a press.
@@ -149,10 +150,28 @@ mod tests {
     #[test]
     fn the_hop_waits_for_the_last_third_of_a_yard() {
         let h = 2.0;
-        let rest = super::super::swim::swim_enter_depth(h);
+        let rest = super::super::swim::swim_enter_depth(h) as f32;
         assert!(!surface_hop(false, rest, h), "not ascending");
         assert!(surface_hop(true, rest, h));
         assert!(surface_hop(true, rest + SURFACE_HOP_BAND - 0.001, h));
         assert!(!surface_hop(true, rest + SURFACE_HOP_BAND + 0.001, h));
+    }
+
+    /// The hop's band is measured from the unrounded line on the 53-bit x87 (`0x730e5c`): a human
+    /// male at 1.85658323765 yd (0x3feda485) is 0.33333331347 over 1.52324992418, inside 1/3f
+    /// (0.33333334327), where `depth - f32(line)` rounds to 0.33333337307, outside. NaN does not
+    /// hop.
+    #[test]
+    fn the_hop_takes_its_band_from_the_unrounded_line() {
+        let h = 2.031;
+        assert!(
+            surface_hop(true, f32::from_bits(0x3fed_a485), h),
+            "inside the band"
+        );
+        assert!(
+            !surface_hop(true, f32::from_bits(0x3fed_a486), h),
+            "an ulp deeper"
+        );
+        assert!(!surface_hop(true, f32::NAN, h), "NaN");
     }
 }

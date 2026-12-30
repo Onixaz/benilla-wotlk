@@ -12,6 +12,7 @@ use benilla_protocol::ObjectFields;
 use super::super::skin_composite::{land_skin_composites, SkinKey};
 use super::super::{Equipment, ItemDisplays};
 use super::*;
+use crate::net::NetEntity;
 
 /// The one character-body display every arrival wears.
 const BODY: u32 = 42;
@@ -280,6 +281,76 @@ fn a_body_that_waited_for_its_atlas_fades_from_its_arrival() {
             arrived,
         }),
         "its ramp runs from its arrival, its backstop from its build"
+    );
+}
+
+/// A model frame's copy is dressed in the look of the unit it copies: the copy holds its source
+/// (`[copy+0x30]`) until its load takes the source's geosets and textures (`0x832ea0`), and a
+/// frame's unit has no object of its own. So its body waits on the composite of its source's
+/// look and is built over that atlas.
+#[test]
+fn a_frames_copy_is_dressed_in_its_sources_look() {
+    let Some(mut app) = app() else { return };
+    app.world_mut().insert_resource(Creatures {
+        catalog: Default::default(),
+        models: HashMap::from([(BODY, body_display(None))]),
+    });
+    let look = Look {
+        race: 2,
+        sex: 1,
+        face: 1,
+        hair: 2,
+        equip: SETS[1],
+    };
+    // The source's object alone: no world body of its own composites the look.
+    let bytes_0 = u32::from(look.race) | u32::from(look.sex) << 16;
+    let bytes = u32::from(look.face) << 8 | u32::from(look.hair) << 16;
+    let source = app
+        .world_mut()
+        .spawn(ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_BYTES_0, bytes_0),
+            (benilla_protocol::field::FIELD_PLAYER_BYTES, bytes),
+        ])))
+        .id();
+    let copy = app
+        .world_mut()
+        .spawn((
+            super::super::frame_scene::FrameBody {
+                net: NetEntity {
+                    kind: EntityKind::Player,
+                    display_id: Some(BODY),
+                    scale: 1.0,
+                },
+                layer: bevy::camera::visibility::RenderLayers::layer(9),
+                source: Some(source),
+            },
+            Equipment {
+                bodyslots: look.equip,
+                settled: true,
+                ..Default::default()
+            },
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    app.update();
+    assert!(!built(&app, copy), "the copy waits on its source's look");
+    assert_eq!(app.world().resource::<SkinComposites>().running(), 1);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !built(&app, copy) {
+        assert!(Instant::now() < deadline, "the composite lands");
+        std::thread::sleep(Duration::from_millis(1));
+        app.update();
+    }
+    let atlas = app
+        .world_mut()
+        .resource_mut::<SkinComposites>()
+        .done
+        .fetch(&look.key());
+    assert!(
+        matches!(atlas, Some(Some(_))),
+        "the copy is built over its source's look"
     );
 }
 

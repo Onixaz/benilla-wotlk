@@ -614,28 +614,6 @@ pub(crate) fn stand_stage(
     hung
 }
 
-/// A still's global-sequence bones at t = 0, written into the bind-pose `locals`, so untouched
-/// properties keep the rest transform.
-fn freeze_global_bones(
-    pose: &mut benilla_world::rig_anim::RigPose,
-    anims: &benilla_assets::ModelAnimations,
-) {
-    for gb in &anims.global_bones {
-        let Some(tf) = pose.locals.get_mut(gb.bone as usize) else {
-            continue;
-        };
-        if let Some(c) = &gb.translation {
-            tf.translation = c.sample(0.0);
-        }
-        if let Some(c) = &gb.rotation {
-            tf.rotation = c.sample(0.0);
-        }
-        if let Some(c) = &gb.scale {
-            tf.scale = c.sample(0.0);
-        }
-    }
-}
-
 /// Spawns a posed item's root at `offset` under its seat's `anchor`: a rig of its own, as a model
 /// frame's attachment pass animates each child on its own sequence and the frame's scene clock
 /// (`0x82e550`, `0x82f0f0`), never the wearer's. It loops its idle (`Loop`) or holds its t = 0
@@ -676,7 +654,7 @@ fn spawn_booth_item(
     match motion {
         BoothMotion::Frozen => {
             active.pause();
-            freeze_global_bones(&mut pose, anims);
+            crate::entities::frame_scene::freeze_global_bones(&mut pose, anims);
         }
         BoothMotion::Loop => {
             active.repeat();
@@ -859,7 +837,9 @@ pub(super) fn spawn_booth_model(
                     commands.entity(root).insert(drive);
                 }
             }
-            BoothMotion::Frozen => freeze_global_bones(&mut pose, anims),
+            BoothMotion::Frozen => {
+                crate::entities::frame_scene::freeze_global_bones(&mut pose, anims)
+            }
         }
     }
     for p in parts {
@@ -1139,9 +1119,10 @@ fn arm_turn(
     // The half-blend refusal: a running blend with λ > 0.5 is not re-seeded; the old secondary
     // keeps its window and the primary is dropped. λ equal to 0.5 re-seeds. A second arrow nudge
     // within 250 ms of a release meets it.
-    let refused = turn
-        .fade
-        .is_some_and(|f| crate::creature_anim::select::blend_lambda(fade_frac(&f, now)) > 0.5);
+    let refused = turn.fade.is_some_and(|f| {
+        use crate::creature_anim::select::{blend_lambda, keeps_running_fade};
+        keeps_running_fade(blend_lambda(fade_frac(&f, now)))
+    });
     if refused {
         // The outgoing primary is dropped; the secondary keeps its older pose and λ.
         if let Some(out) = outgoing.filter(|o| *o != node) {

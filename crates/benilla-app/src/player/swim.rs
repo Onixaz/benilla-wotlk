@@ -35,23 +35,44 @@ pub(crate) const SKIPS_SWIM_DECISION: u16 = 0x4;
 
 /// The depth over the feet (yd) past which a unit swims: 0.75 × its own collision height
 /// ([`crate::entities::CollisionHeight`]), about 1.52 yd for a human male and 0.86 for a gnome
-/// female.
-pub(crate) fn swim_enter_depth(h: f32) -> f32 {
-    SWIM_DEPTH_FRAC * h
+/// female. The reference keeps this line on the 53-bit x87 and never rounds it to an f32 for the
+/// start and the hop (`0x730d90`-`0x730d9c`); `0.75·h` is exact in an f64.
+pub(crate) fn swim_enter_depth(h: f32) -> f64 {
+    f64::from(SWIM_DEPTH_FRAC) * f64::from(h)
 }
 /// The depth (yd) below which swimming stops, `0.75·h - 1/36`: the band is absolute, never scaled
-/// by `h`.
-pub(super) fn swim_exit_depth(h: f32) -> f32 {
-    swim_enter_depth(h) - SWIM_HYSTERESIS
+/// by `h`. Taken from the unrounded line and stored once as an f32 (`0x730dae`-`0x730db6`).
+pub(crate) fn swim_exit_depth(h: f32) -> f32 {
+    (swim_enter_depth(h) - f64::from(SWIM_HYSTERESIS)) as f32
 }
 
-/// The Bevy-Y surface of any liquid over the feet: magma and slime are swum in like water. The
-/// subject is the player, so its own interior claim picks which room's liquid answers.
+/// The start leg's depth test (`0x730dbf`-`0x730dc7`): the unrounded line under the depth,
+/// strictly; a NaN depth never starts.
+pub(crate) fn deep_enough_to_start(depth: f32, h: f32) -> bool {
+    swim_enter_depth(h) < f64::from(depth)
+}
+
+/// The stay leg's depth test (`0x730e91`-`0x730e9e`): no liquid stops, and so does a stay line over
+/// the depth; at or under it, or a NaN depth, the swimmer stays.
+pub(crate) fn deep_enough_to_stay(depth: Option<f32>, h: f32) -> bool {
+    depth.is_some_and(|d| swim_exit_depth(h).partial_cmp(&d) != Some(std::cmp::Ordering::Greater))
+}
+
+/// The level of any liquid over the feet, as the liquid query gives it (`0x77f1e0`): the
+/// reference's Z, which is Bevy Y. Magma and slime are swum in like water. The subject is the
+/// player, so its own interior claim picks which room's liquid answers. Each reader takes its own
+/// depth from the level and the feet, as the reference does: [`depth_over_feet`] for the swim
+/// decision, the unrounded difference for the jump key's deep test and the walk's pitch.
 pub(super) fn surface_over_feet(world: &WorldPoint, feet: Vec3) -> Option<f32> {
-    let wow = bevy_to_wow(feet);
     world
-        .liquid_at(Subject::Player, wow)
-        .map(|hit| feet.y + (hit.surface_z - wow[2]))
+        .liquid_at(Subject::Player, bevy_to_wow(feet))
+        .map(|hit| hit.surface_z)
+}
+
+/// The swim decision's depth over the feet (`0x730d5d`-`0x730d63`): `level - z` on the 53-bit x87,
+/// stored once as an f32, which the start, the stay and the hop read (`[ebp-0x4]`).
+pub(super) fn depth_over_feet(level: f32, z: f32) -> f32 {
+    (f64::from(level) - f64::from(z)) as f32
 }
 
 /// Latches [`Player::swimming`] as the swim decision (`0x730d10`) does and returns it: enter on a
@@ -73,12 +94,12 @@ pub(super) fn update_swimming(
     let was = player.swimming;
     let can_swim = may_swim(unit_flags) && !player.on_transport();
     // No liquid reads as depth 0 (`0x730d42`), which enters nothing.
-    let depth = surface_y.map(|surface| surface - player.pos.y);
+    let depth = surface_y.map(|level| depth_over_feet(level, player.pos.y));
     let h = player.collision_height.0;
     player.swimming = if player.swimming {
-        player.flying || (depth.is_some_and(|d| d >= swim_exit_depth(h)) && can_swim)
+        player.flying || (deep_enough_to_stay(depth, h) && can_swim)
     } else {
-        depth.is_some_and(|d| d > swim_enter_depth(h))
+        depth.is_some_and(|d| deep_enough_to_start(d, h))
             && can_swim
             && !benilla_movement::fall::rising(&player.driven.block)
     };
@@ -147,6 +168,50 @@ mod tests {
         }
     }
 
+    /// The start and the stay read the line `0.75·h` unrounded (`0x730d90`-`0x730db6`): the start
+    /// takes the 53-bit line against the depth, the stay the f32 of `line - 1/36` taken from it.
+    /// Depths an f32 line puts on the other side, and a NaN depth, which keeps a swimmer.
+    #[test]
+    fn the_start_and_the_stay_take_the_line_unrounded() {
+        let at = |bits: u32| Some(f32::from_bits(bits));
+        // h 2.0310004 (0x4001fbe9): the line 1.52325028181 rounds up to 1.52325034142
+        // (0x3fc2f9de), a depth just past the line, so it starts; one ulp less does not.
+        let h = f32::from_bits(0x4001_fbe9);
+        let mut p = player_of_height(0.0, h);
+        assert!(
+            !update_swimming(&mut p, at(0x3fc2_f9dd), PLAYER),
+            "short of the line"
+        );
+        assert!(
+            update_swimming(&mut p, at(0x3fc2_f9de), PLAYER),
+            "past it: it starts"
+        );
+
+        // A human male's stay line is f32(1.52324992418 - 1/36) = 1.49547219276 (0x3fbf6ba2), one
+        // ulp over the line rounded first (0x3fbf6ba1): a swimmer at that depth stops.
+        assert_eq!(swim_exit_depth(HUMAN_MALE).to_bits(), 0x3fbf_6ba2);
+        let mut p = player_at(0.0);
+        p.swimming = true;
+        assert!(
+            update_swimming(&mut p, at(0x3fbf_6ba2), PLAYER),
+            "at the stay line"
+        );
+        assert!(
+            !update_swimming(&mut p, at(0x3fbf_6ba1), PLAYER),
+            "under it: it stops"
+        );
+
+        // A NaN depth keeps a swimmer and starts nobody; no liquid stops.
+        let nan = Some(f32::NAN);
+        assert!(
+            !update_swimming(&mut p, nan, PLAYER),
+            "a walker does not start"
+        );
+        p.swimming = true;
+        assert!(update_swimming(&mut p, nan, PLAYER), "a swimmer stays");
+        assert!(!update_swimming(&mut p, None, PLAYER), "no liquid stops");
+    }
+
     /// `0x4000` refuses first, then any one of `0x8`, `0x800`, `0x10` admits, else `0x8000`
     /// (`0x4f53d0`).
     #[test]
@@ -159,11 +224,56 @@ mod tests {
         assert!(!may_swim(!(0x8 | 0x800 | 0x10 | 0x8000)));
     }
 
+    /// The level over the feet is the liquid query's own (`0x77f1e0`), and each reader takes its
+    /// own depth from it and the feet: the swim decision `level - z` once as an f32 (`0x730d63`),
+    /// the jump key's deep test unrounded (`0x718a5d`). Near the feet's zero a level rebuilt as
+    /// `z + (level - z)` in f32 comes out an ulp low, which leaves the decision's depth as it was
+    /// but takes the deep test under half the height.
+    #[test]
+    fn the_level_over_the_feet_is_the_query_s_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let level = f32::from_bits(0x3ed9_751d); // 0.42472163
+        let z = f32::from_bits(0xbf17_3d40); // -0.59077835
+        let mut world = World::new();
+        benilla_world::world_point::init_world_point_resources(&mut world);
+        let still = benilla_formats::LiquidKind::Still;
+        benilla_world::world_point::lay_liquid_for_tests(&mut world, still, level);
+        let feet = benilla_assets::coords::wow_to_bevy([0.0, 0.0, z]);
+        let got = world
+            .run_system_once(move |point: WorldPoint| surface_over_feet(&point, feet))
+            .unwrap();
+        assert_eq!(
+            got.map(f32::to_bits),
+            Some(level.to_bits()),
+            "the level as laid"
+        );
+
+        // The decision's depth: one f32, 1.0155 (0x3f81fbe7), the same from either level.
+        let rebuilt = z + (level - z);
+        assert_eq!(
+            rebuilt.to_bits(),
+            0x3ed9_751c,
+            "a rebuilt level is an ulp low"
+        );
+        assert_eq!(depth_over_feet(level, z).to_bits(), 0x3f81_fbe7);
+        assert_eq!(depth_over_feet(rebuilt, z).to_bits(), 0x3f81_fbe7);
+        assert_eq!((rebuilt - z).to_bits(), 0x3f81_fbe7);
+
+        // The jump key's: 1.01549997926 over half of 2.031 (1.01549994946), from the level
+        // itself only.
+        let deep = crate::creature_anim::net::deep_in_liquid;
+        assert!(deep(got, z, HUMAN_MALE), "deep");
+        assert!(
+            !deep(Some(rebuilt), z, HUMAN_MALE),
+            "not from a rebuilt level"
+        );
+    }
+
     /// A unit that may not swim neither enters nor stays, and neither does one on a transport
     /// (`0x730d75`).
     #[test]
     fn a_unit_that_may_not_swim_or_rides_a_transport_leaves_the_water() {
-        let deep = Some(swim_enter_depth(HUMAN_MALE) + 1.0);
+        let deep = Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0);
         let mut p = player_at(0.0);
         assert!(!update_swimming(&mut p, deep, PLAYER | 0x4000));
         assert!(update_swimming(&mut p, deep, PLAYER));
@@ -214,11 +324,14 @@ mod tests {
     #[test]
     fn swim_entry_and_exit_hysteresis() {
         for h in [HUMAN_MALE, GNOME_FEMALE, NIGHT_ELF_MALE] {
-            assert!((swim_enter_depth(h) - swim_exit_depth(h) - 1.0 / 36.0).abs() < 1e-6);
-            assert!((swim_enter_depth(h) - 0.75 * h).abs() < 1e-6);
+            assert!(
+                (swim_enter_depth(h) - f64::from(swim_exit_depth(h)) - 1.0 / 36.0).abs() < 1e-6
+            );
+            assert_eq!(swim_enter_depth(h), 0.75 * f64::from(h));
         }
 
-        let (enter, exit) = (swim_enter_depth(HUMAN_MALE), swim_exit_depth(HUMAN_MALE));
+        let enter = swim_enter_depth(HUMAN_MALE) as f32;
+        let exit = swim_exit_depth(HUMAN_MALE);
         let mut p = player_at(0.0); // feet at 0, so the surface height is the depth
         let mid_band = (enter + exit) * 0.5;
         assert!(
@@ -261,7 +374,7 @@ mod tests {
         );
         let mut dry = player_at(0.0);
         dry.modes.flags2 = 0x4;
-        let deep = Some(swim_enter_depth(HUMAN_MALE) + 1.0);
+        let deep = Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0);
         assert!(
             !update_swimming(&mut dry, deep, PLAYER),
             "nor does depth start"
@@ -277,7 +390,10 @@ mod tests {
     #[test]
     fn the_latch_leaves_the_settle_hold_alone() {
         for (surface, name) in [
-            (Some(swim_enter_depth(HUMAN_MALE) + 1.0), "swim depth"),
+            (
+                Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0),
+                "swim depth",
+            ),
             (Some(swim_exit_depth(HUMAN_MALE) - 0.5), "wading depth"),
             (None, "dry land"),
         ] {
@@ -293,7 +409,7 @@ mod tests {
     /// speed, or a downward one, never blocks.
     #[test]
     fn a_launch_blocks_the_swim_start_until_its_block_passes_the_apex() {
-        let deep = Some(swim_enter_depth(HUMAN_MALE) + 1.0);
+        let deep = Some(swim_enter_depth(HUMAN_MALE) as f32 + 1.0);
         // The swim jump tops out at 471.55 ms.
         let launched = |speed: f32, ms: u32| {
             let mut p = player_at(0.0);
@@ -354,7 +470,7 @@ mod tests {
                 )
                 .unwrap();
             w.insert_non_send_resource(script);
-            let deep = swim_enter_depth(HUMAN_MALE) + 1.0;
+            let deep = swim_enter_depth(HUMAN_MALE) as f32 + 1.0;
             w.run_system_once(move |mut commands: Commands| {
                 let mut player = player_at(0.0);
                 player.swimming = was;

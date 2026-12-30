@@ -215,7 +215,7 @@ impl AttackPress<'_, '_> {
             seam,
             ..
         } = self;
-        let gated = pick.gated(selection.as_ref(), true, sink);
+        let gated = pick.gated(selection.as_ref(), true, true, sink);
         let Some(guid) = gated else {
             return;
         };
@@ -296,7 +296,7 @@ impl AttackPress<'_, '_> {
         if attack_actor_refusal(me, my_guid, mounted, sink) {
             return None;
         }
-        pick.target(passed, selection.as_mut(), seam, check_range, sink)
+        pick.target(passed, selection.as_mut(), seam, check_range, true, sink)
     }
 }
 

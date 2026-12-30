@@ -158,6 +158,10 @@ struct WowVsOut {
     // A WMO Composite batch's blend between its textures, the second MOCV's alpha.
     @location(12) layer_blend: f32,
 #endif
+    // The fog factors ([`vertex_fog`]), per vertex as the reference's programs write
+    // `result.fogcoord`, then interpolated: x the batch's own fog, y the scene fog of a unified
+    // TRANS batch's lit pass.
+    @location(14) fog: vec2<f32>,
 }
 
 // Zero-safe normalize. M2s author `(0,0,0)` normals (`Creature\QuirajProphet`) and the reference
@@ -640,6 +644,13 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     out.merged_slot = vertex.merged_slot;
 #endif
 #endif
+    // Planar eye depth, camera-relative: the fog's z.
+    out.fog = vertex_fog(
+        (mesh_functions::get_tag(vertex.instance_index) & 0x40000000u) != 0u,
+        -(view_rot * p_cam).z,
+    );
+#else
+    out.fog = vec2<f32>(1.0);
 #endif
 
     let combiner_flags = u32(m.combiner.y);
@@ -834,13 +845,27 @@ fn wow_m2_unlit(
     return tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
-// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1). The
-// reference raises per vertex and interpolates; per pixel here, which agrees exactly only at rate 1.
+// The reference's fog curve, as every model vertex program computes it from c30, which the fog
+// setter builds from start, end and rate (`0x873210`, uploaded at `0x8733cb`): the linear factor
+// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1).
 fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
     let linear = clamp((span.y - eye_z) / max(span.y - span.x, 0.001), 0.0, 1.0);
     let r = select(1.0, rate, rate > 0.0);
     return select(pow(linear, r), linear, r == 1.0);
+}
+
+// One vertex's fog factors at planar eye depth `eye_z`: x the batch's own fog, the interior triple
+// under tag bit 30 (`interior`), else the scene's; y the scene fog, which a unified TRANS batch's
+// lit pass always takes. The reference writes the factor per vertex (`result.fogcoord`) and the
+// pixel programs (`ARB_fog_linear`) take it interpolated, so a triangle that crosses the fog's
+// start or end, or any triangle under a rate other than 1, fogs by the interpolation of its
+// corners' factors, not by the curve of the interpolated depth.
+fn vertex_fog(interior: bool, eye_z: f32) -> vec2<f32> {
+    let span = select(wow_light.fog_params.xy, wow_light.wmo_fog_params.xy, interior);
+    let rate = select(wow_light.point_count.z, wow_light.point_count.w, interior);
+    let own = fog_curve(span, rate, eye_z);
+    let scene = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
+    return vec2<f32>(own, scene);
 }
 
 @fragment
@@ -1226,7 +1251,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         rgb = base.rgb * select(1.0, 0.5, is_mod2x);
     }
 
-    // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch colour policy (`clutter_fade.z`
+    // Fog by planar eye depth, as in terrain.wgsl. Per-batch colour policy (`clutter_fade.z`
     // bits 4-6, the M2 state setter): 0 scene, 1 black (additive), 2 white (Mod),
     // 3 grey (Mod2x), 4 unfogged (render flag 0x02). Tag bit 30, not the static `model_flags.z`,
     // selects the interior triple: WMO content by the per-group gate on the pushes
@@ -1243,18 +1268,11 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     } else if (combined) {
         rgb = clamp(rgb + combine_add, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    var fog_color = wow_light.fog_color;
-    var fog_span = wow_light.fog_params.xy;
-    var fog_rate = wow_light.point_count.z;
-    if (interior_fogged) {
-        fog_color = wow_light.wmo_fog_color;
-        fog_span = wow_light.wmo_fog_params.xy;
-        fog_rate = wow_light.point_count.w;
-    }
+    // The factors are the vertex stage's, interpolated ([`vertex_fog`]); the colour stays here.
+    let fog_color = select(wow_light.fog_color, wow_light.wmo_fog_color, interior_fogged);
     let fog_policy = (u32(m.clutter_fade.z) >> 4u) & 7u;
     if (fog_color.w > 0.5 && fog_policy != 4u) {
-        let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
-        let factor = fog_curve(fog_span, fog_rate, eye_z);
+        let factor = in.fog.x;
         var fog_rgb = fog_color.xyz;
         if (fog_policy == 1u) { fog_rgb = vec3<f32>(0.0); }
         else if (fog_policy == 2u) { fog_rgb = vec3<f32>(1.0); }
@@ -1262,7 +1280,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         rgb = mix(fog_rgb, rgb, factor);
         if (two_pass) {
             // The lit pass always takes the scene fog (mode 2), the ambient pass the group's.
-            let lit_factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
+            let lit_factor = in.fog.y;
             rgb = mix(
                 mix(fog_rgb, pass_amb, factor),
                 mix(wow_light.fog_color.xyz, pass_lit, lit_factor),
