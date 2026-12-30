@@ -173,6 +173,11 @@ pub(crate) enum CastBarEdge {
     TradeSkillOpen(u32),
     /// A cancel's repeat stop, its caller passing it on (`0x806375` -> `0x5d9ff0`): a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST`.
     RecastStop,
+    /// Cancel every pending record of `spell_id` but `except` at this edge's turn (`0x806440` -> `0x806200`, reason `0x1b`).
+    AutoRepeatRecords {
+        spell_id: u32,
+        except: Option<(u32, u8)>,
+    },
     /// The targeting cursor's arm re-walks the mouse focus on the next layer update (`0x80d8e5`).
     TargetingRepick,
 }
@@ -233,6 +238,16 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Line(line));
         }
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        let Some(edges) = self.edges.as_mut() else {
+            return false;
+        };
+        edges
+            .0
+            .push(CastBarEdge::AutoRepeatRecords { spell_id, except });
+        true
     }
 }
 
@@ -1027,6 +1042,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         }
         return;
     }
+    if let CastBarEdge::AutoRepeatRecords { spell_id, except } = edge {
+        crate::spell::cancel_auto_repeat_records(world, spell_id, except);
+        return;
+    }
     if let CastBarEdge::CastItemCancelled(item) = edge {
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
             ui.write(move |script| script.cast_item_cancelled(item));
@@ -1290,6 +1309,7 @@ fn edge_system(
         | CastBarEdge::TradeSkillOpen(_)
         | CastBarEdge::CursorStop { .. }
         | CastBarEdge::RecastStop
+        | CastBarEdge::AutoRepeatRecords { .. }
         | CastBarEdge::PendingBail => {}
         CastBarEdge::TargetingRepick => ui.write(|s| s.request_hover_repick()),
         CastBarEdge::Selection => crate::ui_action::signals::selection(&mut ui),

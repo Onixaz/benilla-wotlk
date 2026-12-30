@@ -51,6 +51,13 @@ pub(crate) trait SignalSink {
         let _ = index;
         false
     }
+
+    /// Cancel every pending record of `spell_id` but `except` here, in turn (`0x806440`); false
+    /// when the sink cannot, and the caller queues it on its commands.
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        let _ = (spell_id, except);
+        false
+    }
 }
 
 impl SignalSink for UiEvents {
@@ -80,6 +87,11 @@ impl SignalSink for UiEvents {
 
     fn line(&mut self, line: UiError) {
         super::show_in_turn(self, "ui_lines", line);
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        self.world(move |world| crate::spell::cancel_auto_repeat_records(world, spell_id, except));
+        true
     }
 
     fn post_bind_confirm(&mut self, index: u32) -> bool {
@@ -129,6 +141,13 @@ impl SignalSink for UiScript {
         let text = super::ui_error_text(&line, &|key| self.lua().globals().get::<String>(key).ok())
             .unwrap_or_default();
         self.show_text(line.key, text);
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::spell::cancel_auto_repeat_records(world, spell_id, except)
+        })
+        .is_some()
     }
 }
 
@@ -180,6 +199,12 @@ impl SignalSink for QueuedSignals<'_> {
         if let Some(ui) = self.ui.as_mut() {
             ui.line(line);
         }
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        self.ui
+            .as_mut()
+            .is_some_and(|ui| ui.cancel_auto_repeat_records(spell_id, except))
     }
 }
 

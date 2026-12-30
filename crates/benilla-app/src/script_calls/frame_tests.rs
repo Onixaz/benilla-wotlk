@@ -2598,54 +2598,87 @@ fn a_locked_bag_item_returns_before_the_item_cursor() {
 
 /// `/cast Attack` (effect 0x4e) presses the attack icon at the target inside the attempt
 /// (`0x80d1f4`-`0x80d263`): the swing starts, no cast packet goes out and `UNIT_SPELLCAST_SUCCEEDED`
-/// fires once (result 0xbb, `0x80d222` -> `0x8055c0`).
+/// fires once (result 0xbb, `0x80d222` -> `0x8055c0`); `/cast Attack` and `CastSpellByID` share
+/// the attempt.
 #[test]
 fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
     const ATTACK: u32 = 6603;
-    let mut rig = rig_or_skip!(&[Step::Tick]);
-    {
-        let world = rig.app.world_mut();
-        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
-        spells.catalog = SpellCatalog::from_displays(HashMap::from([(
-            ATTACK,
-            SpellDisplay {
-                name: "Attack".into(),
-                effects: [78, 0, 0],
-                attributes: 0x10,
+    for call in [
+        r#"CastSpellByID(6603)"#,
+        r#"CastSpellByName("Attack")"#,
+        r#"CastSpell(1, BOOKTYPE_SPELL)"#,
+        "UseAction(1)",
+    ] {
+        let mut rig = rig_or_skip!(&[Step::Tick]);
+        {
+            let world = rig.app.world_mut();
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = SpellCatalog::from_displays(HashMap::from([(
+                ATTACK,
+                SpellDisplay {
+                    name: "Attack".into(),
+                    effects: [78, 0, 0],
+                    attributes: 0x10,
+                    ..Default::default()
+                },
+            )]));
+            world
+                .resource_mut::<crate::ui_action::PlayerActions>()
+                .spells = [ATTACK].into();
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    ActionButton {
+                        slot: 0,
+                        action: ATTACK,
+                        kind: benilla_protocol::messages::ACTION_KIND_SPELL,
+                    },
+                );
+            world.insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
+                tabs: vec![SpellTabView {
+                    name: "General".into(),
+                    texture: None,
+                    offset: 0,
+                    num_spells: 1,
+                }],
+                slots: vec![SpellSlotView {
+                    spell_id: ATTACK,
+                    name: "Attack".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            },
-        )]));
-        world
-            .resource_mut::<crate::ui_action::PlayerActions>()
-            .spells = [ATTACK].into();
-    }
-    rig.lua(TICK_DO);
-    rig.lua(
-        r#"SUCC = 0
+            }));
+        }
+        rig.lua(TICK_DO);
+        rig.lua(&format!(
+            r#"SUCC = 0
         local f = CreateFrame("Frame")
         f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
         f:SetScript("OnEvent", function() SUCC = SUCC + 1 end)
-        TICK_DO = function() CastSpellByID(6603) TICK_DO = nil end"#,
-    );
-    rig.sent();
-    rig.frame();
-    let sent = rig.sent();
-    assert!(
-        sent.iter()
-            .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
-        "the attack started: {sent:?}"
-    );
-    assert!(
-        !sent.iter().any(|c| matches!(
-            c,
-            ClientCommand::CastSpell { .. }
-                | ClientCommand::CastSpellItem { .. }
-                | ClientCommand::CastSpellGameObject { .. }
-                | ClientCommand::CastSpellCorpse { .. }
-        )),
-        "no cast packet: {sent:?}"
-    );
-    assert_eq!(rig.vm().eval::<i64>("return SUCC").unwrap(), 1);
+        TICK_DO = function() {call} TICK_DO = nil end"#
+        ));
+        rig.sent();
+        rig.frame();
+        let sent = rig.sent();
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
+            "{call}: the attack started: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell { .. }
+                    | ClientCommand::CastSpellItem { .. }
+                    | ClientCommand::CastSpellGameObject { .. }
+                    | ClientCommand::CastSpellCorpse { .. }
+            )),
+            "{call}: no cast packet: {sent:?}"
+        );
+        assert_eq!(rig.vm().eval::<i64>("return SUCC").unwrap(), 1, "{call}");
+    }
 }
 
 /// An Attack-effect spell with no valid target: the icon's validator fails, nothing is sent and
@@ -2653,55 +2686,87 @@ fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
 #[test]
 fn cast_attack_with_no_valid_target_sends_nothing_and_fires_no_event() {
     const ATTACK: u32 = 6603;
-    let mut rig = rig_or_skip!(&[Step::Tick]);
-    {
-        let world = rig.app.world_mut();
-        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
-        spells.catalog = SpellCatalog::from_displays(HashMap::from([(
-            ATTACK,
-            SpellDisplay {
-                name: "Attack".into(),
-                effects: [78, 0, 0],
-                attributes: 0x10,
+    for call in [
+        r#"CastSpellByID(6603)"#,
+        r#"CastSpellByName("Attack")"#,
+        r#"CastSpell(1, BOOKTYPE_SPELL)"#,
+        "UseAction(1)",
+    ] {
+        let mut rig = rig_or_skip!(&[Step::Tick]);
+        {
+            let world = rig.app.world_mut();
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = SpellCatalog::from_displays(HashMap::from([(
+                ATTACK,
+                SpellDisplay {
+                    name: "Attack".into(),
+                    effects: [78, 0, 0],
+                    attributes: 0x10,
+                    ..Default::default()
+                },
+            )]));
+            world
+                .resource_mut::<crate::ui_action::PlayerActions>()
+                .spells = [ATTACK].into();
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    ActionButton {
+                        slot: 0,
+                        action: ATTACK,
+                        kind: benilla_protocol::messages::ACTION_KIND_SPELL,
+                    },
+                );
+            world.insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
+                tabs: vec![SpellTabView {
+                    name: "General".into(),
+                    texture: None,
+                    offset: 0,
+                    num_spells: 1,
+                }],
+                slots: vec![SpellSlotView {
+                    spell_id: ATTACK,
+                    name: "Attack".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            },
-        )]));
-        world
-            .resource_mut::<crate::ui_action::PlayerActions>()
-            .spells = [ATTACK].into();
-    }
-    {
-        let world = rig.app.world_mut();
-        let gone: Vec<Entity> = [OLD, NEW, PET]
-            .into_iter()
-            .filter_map(|guid| world.resource_mut::<GuidIndex>().0.remove(&guid))
-            .collect();
-        for entity in gone {
-            world.despawn(entity);
+            }));
         }
-        *world.resource_mut::<Selection>() = Selection::default();
-    }
-    rig.lua(TICK_DO);
-    rig.lua(
-        r#"SUCC = 0
+        {
+            let world = rig.app.world_mut();
+            let gone: Vec<Entity> = [OLD, NEW, PET]
+                .into_iter()
+                .filter_map(|guid| world.resource_mut::<GuidIndex>().0.remove(&guid))
+                .collect();
+            for entity in gone {
+                world.despawn(entity);
+            }
+            *world.resource_mut::<Selection>() = Selection::default();
+        }
+        rig.lua(TICK_DO);
+        rig.lua(&format!(
+            r#"SUCC = 0
         local f = CreateFrame("Frame")
         f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
         f:SetScript("OnEvent", function() SUCC = SUCC + 1 end)
-        TICK_DO = function() CastSpellByID(6603) TICK_DO = nil end"#,
-    );
-    rig.sent();
-    rig.frame();
-    let sent = rig.sent();
-    assert!(
-        !sent.iter().any(|c| matches!(
-            c,
-            ClientCommand::AttackSwing { .. }
-                | ClientCommand::CastSpell { .. }
-                | ClientCommand::CastSpellItem { .. }
-        )),
-        "nothing sent: {sent:?}"
-    );
-    assert_eq!(rig.vm().eval::<i64>("return SUCC").unwrap(), 0);
+        TICK_DO = function() {call} TICK_DO = nil end"#
+        ));
+        rig.sent();
+        rig.frame();
+        let sent = rig.sent();
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::AttackSwing { .. }
+                    | ClientCommand::CastSpell { .. }
+                    | ClientCommand::CastSpellItem { .. }
+            )),
+            "{call}: nothing sent: {sent:?}"
+        );
+        assert_eq!(rig.vm().eval::<i64>("return SUCC").unwrap(), 0, "{call}");
+    }
 }
 
 /// `UseInventoryItem` on a worn item inside a stopped cursor's end, the cursor taking an item,

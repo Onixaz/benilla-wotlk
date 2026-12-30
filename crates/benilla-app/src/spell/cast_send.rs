@@ -2898,29 +2898,9 @@ fn attempt_tail(
                 commands,
                 &mut *press,
             );
-            // Then every pending record of it ends (`0x8075e2` -> `0x806440` -> `0x806200`), each naming its own count (`0x8062de`).
-            ecs.queue(move |world: &mut World| {
-                let me = world
-                    .get_resource::<crate::net::SelfGuid>()
-                    .and_then(|g| g.0);
-                let Some(me) = me else { return };
-                let Some(mut pending) = world.get_resource_mut::<crate::spell::PendingCast>()
-                else {
-                    return;
-                };
-                let records: Vec<_> = pending
-                    .release_spell(cached)
-                    .into_iter()
-                    .map(|r| (r, me))
-                    .collect();
-                crate::spell::cancel_records(world, &records, WAND_END_REASON, true);
-            });
         }
     }
 }
-
-/// The wand end's cancel reason (`0x806467`).
-const WAND_END_REASON: u8 = 0x1b;
 
 /// Queues the send's stops ([`crate::vehicle::stop_for_cast`]): they run after this system, and
 /// their move reports leave after the cast's packet.
@@ -6799,6 +6779,7 @@ mod tests {
         weapon: Option<(u32, u32, u32, u32, u32, (u32, u32))>,
         ammo_id: u32,
         arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
     ) -> (Vec<CastFail>, Vec<ClientCommand>) {
         use crate::net::ObjectStore;
         use benilla_protocol::field::{
@@ -6815,6 +6796,9 @@ mod tests {
             [(RANGED_SPELL, def)].into_iter().collect(),
         );
         world.insert_resource(spells);
+        if let Some(cat) = sub_classes {
+            world.insert_resource(crate::ui_items::ItemSubClasses(cat));
+        }
         let slot_ranged = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
         let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
         if let Some((entry, class, subclass, ammo_type, flags, (dur, max))) = weapon {
@@ -6903,31 +6887,67 @@ mod tests {
             );
         };
         refused(
-            ranged_attempt(def(), None, 0, None),
+            ranged_attempt(def(), None, 0, None, None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
         );
         refused(
-            ranged_attempt(def(), bow(2, (0, 45)), 0, None),
+            ranged_attempt(def(), bow(2, (0, 45)), 0, None, None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
         );
         refused(
-            ranged_attempt(def(), bow(2, (45, 45)), 0, None),
+            ranged_attempt(def(), bow(2, (45, 45)), 0, None, None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
         );
         refused(
-            ranged_attempt(def(), bow(2, (45, 45)), AMMO, None),
+            ranged_attempt(def(), bow(2, (45, 45)), AMMO, None, None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
         );
         refused(
-            ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 3))),
+            ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 3)), None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
         );
-        let (refusals, sent) = ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 2)));
+        let (refusals, sent) =
+            ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 2)), None);
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
             sent.iter()
                 .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
             "{sent:?}"
+        );
+    }
+
+    /// A thrown or wand weapon subclass (`ItemSubClass` flags `0x10`) needs no ammo in the attempt
+    /// (`0x809540`); the same weapon without the catalog row refuses `0x34`.
+    #[test]
+    fn a_thrown_or_wand_subclass_attempt_needs_no_ammo() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let sub_classes = benilla_formats::load_item_sub_classes(&mut chain).expect("subclasses");
+        let subclass = (0..32)
+            .find(|&s| sub_classes.flags(2, s) & 0x10 != 0)
+            .expect("a weapon subclass flagged 0x10");
+        let def = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << subclass,
+            ..Default::default()
+        };
+        let weapon = Some((3001, 2, subclass, 2, 0, (45, 45)));
+        let (refusals, sent) = ranged_attempt(def(), weapon, 0, None, Some(sub_classes));
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
+            "{sent:?}"
+        );
+        let (refusals, sent) = ranged_attempt(def(), weapon, 0, None, None);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(
+            refusals,
+            vec![CastFail::local(
+                5001,
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x34)
+            )]
         );
     }
 
@@ -6943,13 +6963,13 @@ mod tests {
         };
         let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
         let item = |dur| Some((3001, 2, 2, 0, 0, dur));
-        let (refusals, sent) = ranged_attempt(def(), None, 0, None);
+        let (refusals, sent) = ranged_attempt(def(), None, 0, None, None);
         assert!(sent.is_empty());
         assert_eq!(refusals, vec![CastFail::local(5001, reason)]);
-        let (refusals, sent) = ranged_attempt(def(), item((0, 45)), 0, None);
+        let (refusals, sent) = ranged_attempt(def(), item((0, 45)), 0, None, None);
         assert!(sent.is_empty());
         assert_eq!(refusals, vec![CastFail::local(5001, reason)]);
-        let (refusals, sent) = ranged_attempt(def(), item((45, 45)), 0, None);
+        let (refusals, sent) = ranged_attempt(def(), item((45, 45)), 0, None, None);
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
             sent.iter()

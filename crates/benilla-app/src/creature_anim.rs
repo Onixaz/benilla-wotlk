@@ -193,8 +193,8 @@ pub(crate) fn drive_nock_latch(
     }
 }
 
-/// The one local auto-repeat cancel, as in the reference: clears the key, both idle bits and the
-/// nock and sends `CMSG_CANCEL_AUTO_REPEAT_SPELL`; the sheath stays drawn.
+/// The one local auto-repeat cancel (`0x807560`): the send, the ranged mode's end, the repeating
+/// spell's pending records (`0x806440`), then the repeat's clear and stop; the sheath stays drawn.
 pub(crate) fn cancel_auto_repeat_local(
     entity: Option<Entity>,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
@@ -202,9 +202,14 @@ pub(crate) fn cancel_auto_repeat_local(
     net: &crate::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
-    if clear_auto_repeat(entity, auto_repeat, commands, sink) {
-        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
-    }
+    let _ = crate::spell::press_cancel_auto_repeat(
+        true,
+        entity,
+        auto_repeat,
+        commands,
+        Some(net),
+        sink,
+    );
 }
 
 /// The cancel without its send, the server-ordered form (`0x807560` with argument 0): `false`, and
@@ -215,16 +220,7 @@ pub(crate) fn clear_auto_repeat(
     commands: &mut Commands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> bool {
-    // The reference's early-out: nothing running, nothing sent.
-    if !auto_repeat.clear(sink) {
-        return false;
-    }
-    if let Some(e) = entity {
-        commands
-            .entity(e)
-            .remove::<(AutoRepeatArmed, RangedHold, NockedAmmo, NockLatch)>();
-    }
-    true
+    crate::spell::press_cancel_auto_repeat(false, entity, auto_repeat, commands, None, sink)
 }
 
 /// A unit's ranged mode ends (`0x72afe0`), with its auto-repeat bit (`0x72d187`): the nock latch
@@ -566,6 +562,12 @@ impl AttackSeam<'_, '_> {
             &self.net,
             sink,
         );
+    }
+
+    /// The melee leave's gate (`0x6d5f8c`-`0x6d5f9c`): the attack-target test or the swing-sent flag.
+    pub(crate) fn melee_leave_gate(&self) -> bool {
+        let (engaged, sent) = self.attack.single().unwrap_or((false, false));
+        engaged || sent || self.swing.as_deref().is_some_and(|s| s.sent)
     }
 
     /// The setter's targeting-cursor leg (`0x524ce9`): the cursor's click on the held unit, run as the held step returns ([`crate::target::hold_setter_rest`]); with no step held there is no cursor to click.

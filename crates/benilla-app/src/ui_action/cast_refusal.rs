@@ -659,66 +659,6 @@ fn active_player_present(world: &mut World) -> bool {
         .is_some()
 }
 
-/// Our player's entity, the unit the ranged mode ends on (`0x8083e4`).
-fn self_entity(world: &World) -> Option<Entity> {
-    let guid = world.get_resource::<SelfGuid>().and_then(|g| g.0)?;
-    world
-        .get_resource::<crate::net::GuidIndex>()
-        .and_then(|i| i.0.get(&guid).copied())
-}
-
-/// `0x72afe0`: the active player's ranged mode ends (the nock latch and the nocked ammo drop).
-fn cancel_ranged_mode(world: &mut World) {
-    let Some(entity) = self_entity(world) else {
-        return;
-    };
-    if let Ok(mut e) = world.get_entity_mut(entity) {
-        e.remove::<(
-            crate::creature_anim::AutoRepeatArmed,
-            crate::creature_anim::RangedHold,
-            crate::creature_anim::NockedAmmo,
-            crate::creature_anim::NockLatch,
-        )>();
-    }
-}
-
-/// `0x807560` with its send: `CMSG_CANCEL_AUTO_REPEAT`, the ranged mode's end, `spell_id`'s other pending records cancelled through `0x806440` (`0x806200`, reason `0x1b`), the repeat cleared and `STOP_AUTOREPEAT_SPELL`; `current` is left to its own display.
-fn clear_repeat_with_cancel(world: &mut World, spell_id: u32, current: Option<(u32, u8)>) {
-    if let Some(net) = world.get_resource::<NetCommands>() {
-        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
-    }
-    cancel_ranged_mode(world);
-    let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
-    let records: Vec<_> = world
-        .get_resource_mut::<crate::spell::PendingCast>()
-        .map_or_else(Vec::new, |mut pending| {
-            pending.release_spell_except(spell_id, current)
-        });
-    if !records.is_empty() {
-        let records: Vec<_> = records
-            .into_iter()
-            .map(|r| {
-                let unit = if r.pet { r.caster } else { me.unwrap_or(0) };
-                (r, unit)
-            })
-            .collect();
-        crate::spell::cancel_records(world, &records, 0x1b, true);
-    }
-    let (_, stop) = match world.get_resource_mut::<crate::spell::AutoRepeatActive>() {
-        Some(mut a) => {
-            let held = a.0.take().is_some();
-            (held, held && a.1.is_none())
-        }
-        None => (false, false),
-    };
-    if stop {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            ui.fire("STOP_AUTOREPEAT_SPELL", Vec::new());
-        }
-        crate::ui_script::live::fire_handler_events(world);
-    }
-}
-
 /// `0x808200`'s repeat arms before its line: `0x808234`-`0x808304` cancels a repeating spell holding `AttributesEx3 0x400000` on not-ready or in-progress; `0x808360`-`0x8083e6` cancels the repeat when the refused spell is the running one and ends the ranged mode for the ranged reasons on any other spell; `reset_cooldown` is 12340's argument (true from `0x809bcd`, false locally).
 pub(crate) fn cancel_repeat_on_refusal(
     world: &mut World,
@@ -744,7 +684,7 @@ pub(crate) fn cancel_repeat_on_refusal(
                     count: 0,
                 });
             }
-            clear_repeat_with_cancel(world, cached, current);
+            crate::spell::cancel_auto_repeat_world(world, true, current);
             repeat = None;
         }
     }
@@ -769,13 +709,14 @@ pub(crate) fn cancel_repeat_on_refusal(
             check = shared_reason(reason, &AUTO_RANGED_FATAL_WIRE);
         }
         if check && cancel {
-            clear_repeat_with_cancel(world, spell_id, current);
+            // `0x807560` with its send, leaving the refusing cast's own record (`current`) to its own display.
+            crate::spell::cancel_auto_repeat_world(world, true, current);
             if shared_reason(reason, &CANCEL_RANGED_AFTER_WIRE) {
-                cancel_ranged_mode(world);
+                crate::spell::end_ranged_mode(world);
             }
         }
     } else if ranged_mode {
-        cancel_ranged_mode(world);
+        crate::spell::end_ranged_mode(world);
     }
 }
 

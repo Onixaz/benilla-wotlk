@@ -1899,5 +1899,94 @@ pub(crate) mod tests {
         );
         let (up, fired) = usable(&mut world);
         assert!(up && fired, "the carried arrow lights it again");
+
+        // The arrow gone again: the count dropping greys it with a repaint.
+        set_player(
+            &mut world,
+            with(&[bow_add[0], bow_add[1], (FIELD_PLAYER_AMMO_ID, AMMO)]),
+        );
+        let (up, fired) = usable(&mut world);
+        assert!(!up && fired, "the last arrow spent greys it");
+    }
+
+    /// A thrown or wand subclass (`ItemSubClass` flags `0x10`) needs no ammo on the button
+    /// (`0x809540`): the bow lights it with the catalog resource and greys it without.
+    #[test]
+    fn the_thrown_or_wand_button_needs_no_ammo() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_INV_SLOT_HEAD,
+        };
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let sub_classes = benilla_formats::load_item_sub_classes(&mut chain).expect("subclasses");
+        let subclass = (0..32)
+            .find(|&s| sub_classes.flags(2, s) & 0x10 != 0)
+            .expect("a weapon subclass flagged 0x10");
+        const SPELL: u32 = 5002;
+        const BOW: u32 = 3002;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00c0;
+        let rows = vec![(
+            SPELL,
+            SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << subclass,
+                ..Default::default()
+            },
+        )];
+        let ranged_slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let fields = [
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+            (ranged_slot, BOW_GUID as u32),
+            (ranged_slot + 1, (BOW_GUID >> 32) as u32),
+        ];
+        let mut world = world(rows, &[SPELL], &fields);
+        world.insert_resource(crate::ui_items::ItemSubClasses(sub_classes));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: SPELL,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
+        );
+        {
+            let mut items = world.resource_mut::<Items>();
+            let mut bow = crate::items::test_template("Wand");
+            bow.class = 2;
+            bow.subclass = subclass;
+            bow.ammo_type = 2;
+            items.insert_template(BOW, Some(bow));
+        }
+        let usable = |world: &mut World| {
+            step(Pass::Bar)(world);
+            let fired = fired(world);
+            (
+                world.resource::<UsableCaches>().slots[0].usable,
+                fired.contains(&"ACTIONBAR_UPDATE_USABLE"),
+            )
+        };
+        let (up, fired) = usable(&mut world);
+        assert!(up && fired, "a flagged subclass needs no ammo");
+        world.remove_resource::<crate::ui_items::ItemSubClasses>();
+        let (up, fired) = usable(&mut world);
+        assert!(!up && fired, "without the catalog the ammo leg greys it");
     }
 }

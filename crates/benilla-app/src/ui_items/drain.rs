@@ -1205,7 +1205,20 @@ mod tests {
             }),
         );
 
-        let script = UiScript::new().unwrap();
+        let mut script = UiScript::new().unwrap();
+        let mut bag = benilla_ui::script::ContainerState {
+            num_slots: 16,
+            ..Default::default()
+        };
+        bag.slots.insert(
+            1,
+            benilla_ui::script::ContainerSlot {
+                item_id: CLAM_ENTRY,
+                count: 1,
+                ..Default::default()
+            },
+        );
+        script.set_container(0, Some(bag));
         script.run("UseContainerItem(0, 1)").unwrap();
         app.insert_non_send_resource(script);
         run_container_clicks(app.world_mut());

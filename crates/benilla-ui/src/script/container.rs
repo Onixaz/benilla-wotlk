@@ -2489,6 +2489,20 @@ mod tests {
         assert_eq!(s.take_container_uses(), vec![(0, 1)], "the click went on");
     }
 
+    /// With no targeting cursor up the cursor legs do nothing (`0x5d8728`): no stop, no pick, and
+    /// the click uses the item.
+    #[test]
+    fn use_container_item_with_no_cursor_leaves_the_cursor_alone() {
+        use crate::script::live::{lending, TestView};
+        let mut s = swap_rig();
+        lending(&mut TestView::default(), || {
+            s.run("UseContainerItem(0, 1)").unwrap();
+        });
+        assert!(!s.take_stop_targeting(), "no cursor to stop");
+        assert!(s.take_item_pick_calls().is_empty(), "no item picked");
+        assert_eq!(s.take_container_uses(), vec![(0, 1)]);
+    }
+
     /// The item lookup's lock test (`0x5d870c`-`0x5d8713`) returns before the cursor legs: a locked
     /// bag item is neither handed over nor used.
     #[test]

@@ -1341,6 +1341,10 @@ impl crate::ui_action::signals::SignalSink for StepSink<'_> {
         self.0
             .write(move |script| crate::ui_action::signals::SignalSink::line(script, line));
     }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        crate::ui_action::signals::SignalSink::cancel_auto_repeat_records(self.0, spell_id, except)
+    }
 }
 
 /// A pet press, then the `PET_BAR_UPDATE`s its latch raised (`0x5d4530`) and what its cooldown start made (`0x805d70`): an on-hold start's usable update (`0x805ed1`), then the pet's cooldown flush (`0x805eda`), in turn on `ui` as the press returns; its `CMSG_PET_ACTION` after their listeners (`0x5d4556`).
@@ -4474,6 +4478,7 @@ mod tests {
                     .resource_mut::<crate::creature_anim::SwingFlags>()
                     .sent = true;
             }
+            give_ranged_weapon(&mut f);
             run(&mut f, &cast_end_log("UseAction(1)"));
             let events = chain_events(&mut f);
             assert!(
@@ -4550,6 +4555,7 @@ mod tests {
                         .resource_mut::<crate::creature_anim::SwingFlags>()
                         .sent = true;
                 }
+                give_ranged_weapon(&mut f);
                 run(&mut f, &cast_end_log("UseAction(1)"));
                 let sent: Vec<_> = f.rx.try_iter().collect();
                 assert!(
@@ -4569,6 +4575,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Re-pressing the running auto-repeat spell with `autoRangedCombat` off cancels it (`0x807560`):
+    /// the repeat's pending record ends through `0x806440` -> `0x806200` (reason `0x1b`), the
+    /// button stops reading current and the repeat key clears.
+    #[test]
+    fn toggling_auto_shot_off_with_auto_ranged_off_clears_its_record_and_button() {
+        use std::collections::HashMap;
+        const AUTO_SHOT: u32 = 75;
+        let mut f = frame(true);
+        {
+            let world = f.app.world_mut();
+            world.insert_resource(crate::auto_combat::AutoRangedCombat(false));
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+                    AUTO_SHOT,
+                    benilla_formats::SpellDisplay {
+                        name: "Auto Shot".into(),
+                        targets: 0x2,
+                        attributes_ex2: 0x20,
+                        ..Default::default()
+                    },
+                )])),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            world
+                .resource_mut::<crate::ui_action::PlayerActions>()
+                .spells = [AUTO_SHOT].into();
+        }
+        slot_one(&mut f, AUTO_SHOT);
+        run(&mut f, &pin_log("UseAction(1)"));
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell { spell_id, .. } if *spell_id == AUTO_SHOT
+            )),
+            "the first press starts Auto Shot: {sent:?}"
+        );
+        {
+            let pending = f.app.world().resource::<crate::spell::PendingCast>();
+            assert!(
+                pending.records().iter().any(|r| r.spell_id == AUTO_SHOT),
+                "its cast is pending"
+            );
+        }
+        assert_eq!(
+            f.app.world().resource::<crate::spell::AutoRepeatActive>().0,
+            Some(AUTO_SHOT)
+        );
+        run(&mut f, "BEFORE = IsCurrentAction(1) and 1 or 0");
+        let before: i64 = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return BEFORE")
+            .unwrap();
+        assert_eq!(before, 1, "the running Auto Shot's button reads current");
+        run(&mut f, &pin_log("UseAction(1)"));
+        let sent: Vec<_> = f.rx.try_iter().collect();
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CancelAutoRepeat)),
+            "the re-press sends the cancel: {sent:?}"
+        );
+        assert!(
+            !f.app
+                .world()
+                .resource::<crate::spell::PendingCast>()
+                .records()
+                .iter()
+                .any(|r| r.spell_id == AUTO_SHOT),
+            "every pending record of the repeat ends"
+        );
+        assert_eq!(
+            f.app.world().resource::<crate::spell::AutoRepeatActive>().0,
+            None,
+            "the repeat key clears"
+        );
+        run(&mut f, "AFTER = IsCurrentAction(1) and 1 or 0");
+        let after: i64 = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return AFTER")
+            .unwrap();
+        assert_eq!(after, 0, "the button goes dark");
     }
 
     /// A server cast failure fires its line, end and selection update once, not twice.
@@ -4697,6 +4790,36 @@ mod tests {
             f.app.world().resource::<crate::spell::AutoRepeatActive>().0,
             None,
             "the repeat key drops"
+        );
+    }
+
+    /// Puts a usable ranged weapon in slot 17 for a cast of an `Attributes & 0x2` spell
+    /// (`0x80d47f`-`0x80d4e1`).
+    fn give_ranged_weapon(f: &mut Frame) {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_INV_SLOT_HEAD,
+        };
+        const BOW: u64 = 0x4000_0000_0000_0b0b;
+        let world = f.app.world_mut();
+        let slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let me = world.resource::<GuidIndex>().0[&ME];
+        {
+            let mut store = world.get_mut::<ObjectStore>(me).expect("our fields");
+            store.0.merge(benilla_protocol::ObjectFields::from_pairs(&[
+                (slot, BOW as u32),
+                (slot + 1, (BOW >> 32) as u32),
+            ]));
+        }
+        crate::items::test_spawn_item(
+            world,
+            BOW,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
         );
     }
 
@@ -4883,6 +5006,7 @@ mod tests {
             Default::default(),
         ));
         slot_one(&mut f, REPEATER);
+        give_ranged_weapon(&mut f);
         run(&mut f, &pin_log("UseAction(1)"));
         assert_eq!(
             chain_events(&mut f),
@@ -5186,6 +5310,7 @@ mod tests {
                 .resource_mut::<crate::creature_anim::SwingFlags>()
                 .sent = swinging;
             slot_one(&mut f, PINNED);
+            give_ranged_weapon(&mut f);
             run(&mut f, "UseAction(1)");
             let sent: Vec<_> = f.rx.try_iter().collect();
             let count = |of: fn(&ClientCommand) -> bool| sent.iter().filter(|c| of(c)).count();

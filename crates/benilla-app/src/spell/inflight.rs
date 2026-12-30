@@ -159,6 +159,7 @@ impl PendingCast {
     }
 
     /// Release every record of `spell_id`, oldest first (`0x806440`'s walk).
+    #[cfg(test)]
     pub(crate) fn release_spell(&mut self, spell_id: u32) -> Vec<PendingRecord> {
         self.release_where(|r| r.spell_id == spell_id)
     }
@@ -585,6 +586,7 @@ impl AutoRepeatActive {
 
     /// Clear it (`0x807560`): a held spell signals the stop while no auto-ranged spell is set.
     /// Whether one was held.
+    #[cfg(test)]
     pub(crate) fn clear(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) -> bool {
         let held = self.0.take().is_some();
         if held && self.1.is_none() {
@@ -617,6 +619,236 @@ impl AutoRepeatActive {
             });
         }
     }
+}
+
+/// Every pending record of `spell_id` but `except` released and cancelled (`0x806440` ->
+/// `0x806200`, reason `0x1b`).
+pub(crate) fn cancel_auto_repeat_records(
+    world: &mut World,
+    spell_id: u32,
+    except: Option<(u32, u8)>,
+) {
+    let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+    let records = {
+        let Some(mut pending) = world.get_resource_mut::<PendingCast>() else {
+            return;
+        };
+        pending.release_spell_except(spell_id, except)
+    };
+    if records.is_empty() {
+        return;
+    }
+    let records: Vec<_> = records
+        .into_iter()
+        .map(|r| (r, if r.pet { r.caster } else { me.unwrap_or(0) }))
+        .collect();
+    cancel_records(world, &records, STOP_CANCEL_REASON, true);
+}
+
+fn auto_repeat_entity(world: &World) -> Option<Entity> {
+    let guid = world.get_resource::<SelfGuid>().and_then(|g| g.0)?;
+    world
+        .get_resource::<GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+}
+
+/// `0x715ac0`, `0x72afe0`: the active player's casting repeat, ranged mode and nock drop.
+pub(crate) fn end_ranged_mode(world: &mut World) {
+    let Some(entity) = auto_repeat_entity(world) else {
+        return;
+    };
+    if let Ok(mut e) = world.get_entity_mut(entity) {
+        e.remove::<(
+            crate::creature_anim::AutoRepeatArmed,
+            crate::creature_anim::RangedHold,
+            crate::creature_anim::NockedAmmo,
+            crate::creature_anim::NockLatch,
+        )>();
+    }
+}
+
+/// The auto-repeat cancel's outside steps (`0x807560`-`0x80763c`): the press pipeline queues them
+/// on its sink and commands; a world step runs them here.
+pub(crate) trait AutoRepeatCancel {
+    /// The repeating spell (`[0xd397d0]`) now (`0x7fe130`).
+    fn repeat(&self) -> Option<u32>;
+    /// The auto-ranged-combat spell (`[0xd397cc]`) now (`0x7fe180`).
+    fn auto_ranged(&self) -> Option<u32>;
+    /// Clear the repeating spell (`0x8075fb`).
+    fn clear_repeat(&mut self);
+    /// `0x807573`-`0x8075a4`: `CMSG_CANCEL_AUTO_REPEAT`.
+    fn send_cancel(&mut self);
+    /// `0x715ac0`, `0x72afe0`: the active player's repeat bit and ranged mode drop.
+    fn end_ranged_mode(&mut self);
+    /// `0x8075e2` -> `0x806440`: cancel every pending record of `spell_id` but `except` (`0x806200`, reason `0x1b`).
+    fn cancel_records(&mut self, spell_id: u32, except: Option<(u32, u8)>);
+    /// `0x807609`: `STOP_AUTOREPEAT_SPELL`, synchronous when the sink runs its handlers.
+    fn stop_event(&mut self);
+    /// `0x80761f`: the melee leave (`0x6d5f70`), when a handler restarted the repeat during the stop event.
+    fn melee_leave(&mut self);
+
+    /// The auto-repeat cancel (`0x807560`-`0x80763c`): false, and nothing touched, when no repeat runs.
+    fn cancel_auto_repeat(&mut self, send: bool, except: Option<(u32, u8)>) -> bool {
+        let Some(spell_id) = self.repeat() else {
+            return false;
+        };
+        if send {
+            self.send_cancel();
+        }
+        self.end_ranged_mode();
+        self.cancel_records(spell_id, except);
+        // `0x8075ea`: a record cancel may have cleared the repeat.
+        if self.repeat().is_none() {
+            return true;
+        }
+        self.clear_repeat();
+        // `0x8075f4`-`0x807605`: the stop event is skipped while an auto-ranged spell is set.
+        if self.auto_ranged().is_some() {
+            return true;
+        }
+        self.stop_event();
+        // `0x807616`: a handler restarted the repeat during the stop event.
+        if self.repeat().is_some() {
+            self.melee_leave();
+        }
+        true
+    }
+}
+
+/// The world sink: the cancel runs immediately with `World` access (`0x8083c6`).
+struct WorldAutoRepeat<'a> {
+    world: &'a mut World,
+}
+
+impl AutoRepeatCancel for WorldAutoRepeat<'_> {
+    fn repeat(&self) -> Option<u32> {
+        self.world
+            .get_resource::<AutoRepeatActive>()
+            .and_then(|a| a.0)
+    }
+
+    fn auto_ranged(&self) -> Option<u32> {
+        self.world
+            .get_resource::<AutoRepeatActive>()
+            .and_then(|a| a.1)
+    }
+
+    fn clear_repeat(&mut self) {
+        if let Some(mut a) = self.world.get_resource_mut::<AutoRepeatActive>() {
+            a.0 = None;
+        }
+    }
+
+    fn send_cancel(&mut self) {
+        if let Some(net) = self.world.get_resource::<NetCommands>() {
+            let _ = net.0.send(ClientCommand::CancelAutoRepeat);
+        }
+    }
+
+    fn end_ranged_mode(&mut self) {
+        end_ranged_mode(self.world);
+    }
+
+    fn cancel_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) {
+        cancel_auto_repeat_records(self.world, spell_id, except);
+    }
+
+    fn stop_event(&mut self) {
+        if let Some(mut ui) = self
+            .world
+            .get_resource_mut::<crate::ui_script::live::UiEvents>()
+        {
+            ui.fire("STOP_AUTOREPEAT_SPELL", Vec::new());
+        }
+        crate::ui_script::live::fire_handler_events(self.world);
+    }
+
+    fn melee_leave(&mut self) {
+        crate::auto_combat::melee_leave_now(self.world);
+    }
+}
+
+/// The press sink: its signals join the press's edges in turn, and the records cancel through the
+/// sink or its commands (`0x806440`).
+struct PressAutoRepeat<'a, 'w, 's> {
+    entity: Option<Entity>,
+    auto_repeat: &'a mut AutoRepeatActive,
+    commands: &'a mut Commands<'w, 's>,
+    net: Option<&'a NetCommands>,
+    sink: &'a mut dyn crate::ui_action::signals::SignalSink,
+}
+
+impl AutoRepeatCancel for PressAutoRepeat<'_, '_, '_> {
+    fn repeat(&self) -> Option<u32> {
+        self.auto_repeat.0
+    }
+
+    fn auto_ranged(&self) -> Option<u32> {
+        self.auto_repeat.1
+    }
+
+    fn clear_repeat(&mut self) {
+        self.auto_repeat.0 = None;
+    }
+
+    fn send_cancel(&mut self) {
+        if let Some(net) = self.net {
+            let _ = net.0.send(ClientCommand::CancelAutoRepeat);
+        }
+    }
+
+    fn end_ranged_mode(&mut self) {
+        if let Some(e) = self.entity {
+            self.commands.entity(e).remove::<(
+                crate::creature_anim::AutoRepeatArmed,
+                crate::creature_anim::RangedHold,
+                crate::creature_anim::NockedAmmo,
+                crate::creature_anim::NockLatch,
+            )>();
+        }
+    }
+
+    fn cancel_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) {
+        if !self.sink.cancel_auto_repeat_records(spell_id, except) {
+            self.commands.queue(move |world: &mut World| {
+                cancel_auto_repeat_records(world, spell_id, except);
+            });
+        }
+    }
+
+    fn stop_event(&mut self) {
+        self.sink.signal("STOP_AUTOREPEAT_SPELL");
+    }
+
+    fn melee_leave(&mut self) {
+        // The press sink queues the stop event, so no handler has run before this returns.
+    }
+}
+
+/// The auto-repeat cancel (`0x807560`-`0x80763c`) for a world step: `except` leaves the refusing
+/// cast's own record to its own display.
+pub(crate) fn cancel_auto_repeat_world(world: &mut World, send: bool, except: Option<(u32, u8)>) {
+    WorldAutoRepeat { world }.cancel_auto_repeat(send, except);
+}
+
+/// The auto-repeat cancel (`0x807560`-`0x80763c`) for a press: `sink` carries its stop and record
+/// cancels in turn with the press's other edges.
+pub(crate) fn press_cancel_auto_repeat(
+    send: bool,
+    entity: Option<Entity>,
+    auto_repeat: &mut AutoRepeatActive,
+    commands: &mut Commands,
+    net: Option<&NetCommands>,
+    sink: &mut dyn crate::ui_action::signals::SignalSink,
+) -> bool {
+    PressAutoRepeat {
+        entity,
+        auto_repeat,
+        commands,
+        net,
+        sink,
+    }
+    .cancel_auto_repeat(send, None)
 }
 
 /// The per-spell movement gates of the local self-cancel, tested. The move keybinds' dispatcher
