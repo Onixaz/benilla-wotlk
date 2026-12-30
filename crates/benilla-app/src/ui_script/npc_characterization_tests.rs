@@ -2150,12 +2150,16 @@ fn the_petition_vendor_opens_from_its_list_and_closes_inside_its_call() {
 /// `DressUpModel` edits its pane's model inside each verb's call: a cached record lands before the call returns, an uncached one sends `CMSG_ITEM_QUERY` inside the call and leaves the pane's callback (`0x5980fa`), which the answer's handler runs (`0x5980b0`); hiding the window keeps the model and empties only the booth, and showing it again rebuilds the model from the unit, unless the unit has no model, when nothing is copied.
 #[test]
 fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() {
-    use benilla_protocol::field::{FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID};
-    // A human warrior's body, which the booth's look is built on.
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID, FIELD_UNIT_NATIVEDISPLAYID,
+    };
+    // A human warrior's body, which the booth's look is built on: the pane's model is the native
+    // display's (`0x597e10`).
     let body = [
         OBJECT_TYPE_PLAYER,
         (FIELD_UNIT_BYTES_0, 1 | 1 << 8),
         (FIELD_UNIT_DISPLAYID, 49),
+        (FIELD_UNIT_NATIVEDISPLAYID, 49),
     ];
     let Some(mut rig) = Rig::login(&body) else {
         return;
