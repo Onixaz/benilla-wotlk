@@ -360,8 +360,14 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             unit_body::now_ms(&sc.real),
         );
         // A revived unit runs no constructor (`0x4d6c44`), so only a new one has yet to take its box.
+        // A new player's init decides it again, on its own box (`0x6e8397`).
         if let Some(b) = body.as_mut().filter(|b| b.swim_owed != SwimOwed::None) {
-            b.swim_owed = SwimOwed::Create;
+            b.swim_owed = match (kind, mover) {
+                (EntityKind::Player, Some(m)) => SwimOwed::CreatePlayer {
+                    still: m.flags.bits() & benilla_movement::flags::KEEPS_LISTED == 0,
+                },
+                _ => SwimOwed::Create,
+            };
         }
         object_create(
             guid,
@@ -681,8 +687,10 @@ fn apply_mover(
 }
 
 /// The movement body a create or movement block gives a server-moved unit (`0x6f1520`): any
-/// creature, and another player already on a path; never our own, a rider, or a block with no
-/// mover. A create's init then sets the hover from the anim tier (`0x6e9920` -> `0x987460`).
+/// creature and any other player, whose block 12340 builds and decides as it does a creature's
+/// (`0x6eb9a6`, `0x6e8397`) until a relayed move takes it over; never our own, a rider, or a block
+/// with no mover. A create's init then sets the hover from the anim tier (`0x6e9920` ->
+/// `0x987460`).
 #[allow(clippy::too_many_arguments)]
 fn created_body(
     kind: EntityKind,
@@ -696,11 +704,7 @@ fn created_body(
     init_tier: Option<u8>,
     now: u32,
 ) -> Option<UnitBody> {
-    let takes = match kind {
-        EntityKind::Unit => true,
-        EntityKind::Player => spline.is_some(),
-        _ => false,
-    };
+    let takes = matches!(kind, EntityKind::Unit | EntityKind::Player);
     if !takes || own || transport.is_some() {
         return None;
     }
@@ -716,9 +720,7 @@ fn created_body(
         now,
     );
     unit_body::init_hover(&mut body, init_tier);
-    if kind == EntityKind::Unit {
-        body.swim_owed = SwimOwed::Status;
-    }
+    body.swim_owed = SwimOwed::Status;
     Some(body)
 }
 

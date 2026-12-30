@@ -72,6 +72,11 @@ pub(crate) enum SwimOwed {
     /// A create's, on the height the constructor set (`0x6ebd75`): it runs (`0x73fd0b`) before the
     /// unit takes its own box (`0x73febf`).
     Create,
+    /// Another player's create, two decisions: its movement's (`0x4d649f` -> `0x6f1520` ->
+    /// `0x6eb9a6`), on the constructor's height and only if the block it took was `still`, then
+    /// its init's (`0x6e8397`), on its own height, which the unit's init took before
+    /// (`0x73febf`); the unit's own create decision skips a player (`0x73fd0b`).
+    CreatePlayer { still: bool },
     /// A later status's, on the unit's own height (`0x6eb9a6`).
     Status,
 }
@@ -374,28 +379,11 @@ impl Unit for Still {
 /// hoverer is not yet at its height (`0x75f520`, `0x6e9320`); a live path is stopped with `stop`
 /// (`0x6eae70`), else only marked ended.
 pub(crate) fn unlist(body: &mut UnitBody, stop: bool, world: &mut dyn FacetSource) {
-    if !body.listed || body.block.flags & KEEPS_LISTED != 0 {
+    if !body.listed
+        || body.block.flags & KEEPS_LISTED != 0
+        || hover_keeps_listed(&mut body.block, &mut body.lists, world)
+    {
         return;
-    }
-    if body.block.flags & mf::HOVER != 0 {
-        let ground = Resolve {
-            block: &mut body.block,
-            lists: &mut body.lists,
-            gather: Gather {
-                mover: Mover::default(),
-                transport: None,
-                world,
-            },
-            unit: &mut Still,
-        }
-        .hover_height();
-        let Some(g) = ground else {
-            return;
-        };
-        let d = (f64::from(g.height) - f64::from(body.block.hover_height)).abs();
-        if d.is_nan() || d >= f64::from(HOVER_EQUAL) {
-            return;
-        }
     }
     if let Some(p) = body.path.as_mut().filter(|p| p.live()) {
         if stop {
@@ -410,6 +398,35 @@ pub(crate) fn unlist(body: &mut UnitBody, stop: bool, world: &mut dyn FacetSourc
         }
     }
     body.listed = false;
+}
+
+/// The hover test of the unlisting (`0x6eaf82`-`0x6eafba`): a hoverer stays on the movers list
+/// while the ground under it is not found (`0x75f520`) or it is not yet at its hover height
+/// (`0x6e9320`); any other body may leave.
+pub(in crate::net) fn hover_keeps_listed(
+    block: &mut MoveBlock,
+    lists: &mut FacetLists,
+    world: &mut dyn FacetSource,
+) -> bool {
+    if block.flags & mf::HOVER == 0 {
+        return false;
+    }
+    let ground = Resolve {
+        block: &mut *block,
+        lists,
+        gather: Gather {
+            mover: Mover::default(),
+            transport: None,
+            world,
+        },
+        unit: &mut Still,
+    }
+    .hover_height();
+    let Some(g) = ground else {
+        return true;
+    };
+    let d = (f64::from(g.height) - f64::from(block.hover_height)).abs();
+    d.is_nan() || d >= f64::from(HOVER_EQUAL)
 }
 
 /// A monster move on a body (`0x73c8e0`), from `start`, at `now`: the path it builds and starts,
@@ -627,15 +644,21 @@ pub(crate) fn spline_mode(
 /// unless the body is falling or free, and lists it; a start ends the fall, and the next update
 /// takes the body off the list once nothing keeps it moving.
 pub(crate) fn swim_decided(body: &mut UnitBody, swims: bool) {
-    let b = &mut body.block;
+    swim_verb(&mut body.block, swims);
+    if !swims && body.block.flags & KEEPS_LISTED != 0 {
+        body.listed = true;
+    }
+}
+
+/// The block's side of the swim verbs, at once or queued alike: the start (`0x989660`) and the
+/// moves that waited on it (`0x6eb3b0`), or the stop (`0x98bff0`), which starts a fall from rest
+/// unless the body is falling or free.
+pub(in crate::net) fn swim_verb(b: &mut MoveBlock, swims: bool) {
     if swims {
         b.start_swim();
         b.apply_pending();
     } else {
         b.stop_swim();
-        if b.flags & KEEPS_LISTED != 0 {
-            body.listed = true;
-        }
     }
 }
 

@@ -529,3 +529,352 @@ fn a_watched_paths_end_reaches_the_unit_with_its_walks() {
     }
     assert!(ran > 1, "flew a while");
 }
+
+/// Another player's guid.
+const PLAYER: u64 = 0x0000_0000_0000_0042;
+
+/// Another player, its feet at `at`, 2 yd tall, a player's `UNIT_FIELD_FLAGS` and its room
+/// outdoors, seeded by a relayed move with `flags`, over a 20 yd square of still water at
+/// `level` round the origin in a map that answers every ask; and the player's entity.
+fn relayed_player(at: [f32; 3], flags: MoveFlags, level: f32) -> (App, Entity) {
+    let (mut app, _, _) = world();
+    let world = app.world_mut();
+    world.insert_resource(benilla_world::terrain_stream::FacetMap::new(
+        false,
+        |_, _| false,
+    ));
+    benilla_world::world_point::lay_liquid_for_tests(
+        world,
+        benilla_formats::LiquidKind::Still,
+        level,
+    );
+    let e = world
+        .spawn((
+            Transform::default(),
+            benilla_world::wmo_portal::UnitWmoRoom::default(),
+            unit_flags(0x8),
+            CollisionHeight(2.0),
+        ))
+        .id();
+    world.resource_mut::<GuidIndex>().0.insert(PLAYER, e);
+    let mut seed = relay(PLAYER, RelayVerb::Pose);
+    if let SessionEvent::UnitMove {
+        position, flags: f, ..
+    } = &mut seed
+    {
+        (*position, *f) = (at, flags);
+    }
+    crate::net::handlers::dispatch(world, vec![seed]);
+    world.flush();
+    (app, e)
+}
+
+fn unit_flags(flags: u32) -> crate::net::ObjectStore {
+    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_FLAGS,
+        flags,
+    )]))
+}
+
+/// A relayed status at `at` with `flags`, due now, so the next frame takes it at once.
+fn status_now(world: &mut World, e: Entity, at: [f32; 3], flags: MoveFlags) {
+    use crate::net::motion::{PendingMove, RelayMove};
+    use bevy::time::Real;
+    let now = world.resource::<Time<Real>>().elapsed_secs_f64() * 1000.0;
+    world
+        .get_mut::<RemoteMotion>(e)
+        .expect("seeded")
+        .pending
+        .push_back(PendingMove {
+            fire_ms: now,
+            mv: RelayMove {
+                wire_ms: 0,
+                position: at,
+                orientation: 0.0,
+                flags,
+                pitch: 0.0,
+                fall_time: 0,
+                jump: None,
+                transport: None,
+                verb: RelayVerb::Pose,
+                flags2: 0,
+                spline_elevation: 0.0,
+            },
+            armed: false,
+        });
+}
+
+/// One frame of the movement update, `ms` after the last; the body's flags after it.
+fn relayed_frame(world: &mut World, e: Entity, ms: u64) -> u32 {
+    use bevy::time::Real;
+    world
+        .resource_mut::<Time<Real>>()
+        .advance_by(std::time::Duration::from_millis(ms));
+    world
+        .run_system_cached(crate::net::motion::move_remote_units)
+        .expect("runs");
+    world
+        .get::<crate::net::motion::RemoteBody>(e)
+        .expect("seeded")
+        .block
+        .flags
+}
+
+/// The reference decides another player's swim as it decides any unit's (`0x73ab20`): when a
+/// status taken at once leaves it still (`0x6eb9a6`), and after each frame's update while it is on
+/// the movers list (`0x6f0bba`), which a still body with nothing queued leaves (`0x6f0b78`). A
+/// still swimmer 3 yd under water keeps swimming; barred from swimming by its `UNIT_FIELD_FLAGS`
+/// (`0x4000`) while still, it is not decided again until its next status, which stops it in the
+/// water and starts its fall (`0x6eb020`).
+#[test]
+fn a_still_relayed_swimmer_is_decided_again_only_when_its_status_arrives() {
+    use benilla_movement::flags::{FALLING, SWIMMING};
+    let at = [0.0, 0.0, 3.0];
+    let (mut app, e) = relayed_player(at, move_flags::SWIMMING, 6.0);
+    let world = app.world_mut();
+    assert_ne!(relayed_frame(world, e, 0) & SWIMMING, 0, "deep: it swims");
+    world.entity_mut(e).insert(unit_flags(0x8 | 0x4000));
+    for _ in 0..3 {
+        let flags = relayed_frame(world, e, 50);
+        assert_ne!(flags & SWIMMING, 0, "still and off the list: not decided");
+    }
+    // A granted swim is the same word in the reference, which the stop clears too.
+    world
+        .entity_mut(e)
+        .insert(crate::net::UnitMoveModes(move_flags::SWIMMING));
+    status_now(world, e, at, move_flags::SWIMMING);
+    let flags = relayed_frame(world, e, 50);
+    assert_eq!(
+        flags & SWIMMING,
+        0,
+        "its status decides it: it may not swim"
+    );
+    assert_ne!(flags & FALLING, 0, "and falls");
+    let shown = world.get::<RemoteMotion>(e).unwrap().flags;
+    assert!(
+        !shown.intersects(move_flags::SWIMMING),
+        "the animation reads it"
+    );
+    let granted = world.get::<crate::net::UnitMoveModes>(e).unwrap().0;
+    assert!(!granted.intersects(move_flags::SWIMMING), "nor granted");
+}
+
+/// A player's first relayed move is due past the last update, so the queue takes it
+/// (`0x6eb8da`-`0x6eb8e2`), which lists the body (`0x6ec950`), and the frame that takes it
+/// decides it (`0x6f0bba`): a still swimmer relayed 1 yd under water, under its stay line, stops.
+#[test]
+fn a_relayed_players_first_move_is_decided_in_the_frame_that_takes_it() {
+    use benilla_movement::flags::SWIMMING;
+    let (mut app, e) = relayed_player([0.0, 0.0, 3.0], move_flags::SWIMMING, 4.0);
+    let world = app.world_mut();
+    assert_eq!(
+        relayed_frame(world, e, 0) & SWIMMING,
+        0,
+        "shallow: it stops"
+    );
+}
+
+/// A relayed walker is decided in each frame its update moves it (`0x6f0bba`): standing dry
+/// beside a lake it stays so, and walking in 3 yd deep it swims in that frame, past the line at
+/// three quarters of its height (`0x730dbf`).
+#[test]
+fn a_relayed_walker_is_decided_in_the_frame_it_walks_into_deep_water() {
+    use benilla_movement::flags::SWIMMING;
+    let (mut app, e) = relayed_player([15.0, 0.0, 3.0], MoveFlags::empty(), 6.0);
+    let world = app.world_mut();
+    assert_eq!(relayed_frame(world, e, 0) & SWIMMING, 0, "dry");
+    status_now(world, e, [0.0, 0.0, 3.0], move_flags::FORWARD);
+    let flags = relayed_frame(world, e, 50);
+    assert_ne!(flags & SWIMMING, 0, "deep: it swims as it walks");
+}
+
+/// A relayed swimmer aboard a transport may not swim (`0x730d75`): its still status there stops
+/// it, deep under water or not.
+#[test]
+fn a_relayed_swimmer_aboard_a_transport_stops_on_its_status() {
+    use benilla_movement::flags::SWIMMING;
+    let at = [0.0, 0.0, 3.0];
+    let (mut app, e) = relayed_player(at, move_flags::SWIMMING, 6.0);
+    let world = app.world_mut();
+    assert_ne!(relayed_frame(world, e, 0) & SWIMMING, 0, "deep: it swims");
+    status_now(
+        world,
+        e,
+        at,
+        move_flags::SWIMMING | move_flags::ON_TRANSPORT,
+    );
+    world
+        .get_mut::<RemoteMotion>(e)
+        .unwrap()
+        .pending
+        .back_mut()
+        .unwrap()
+        .mv
+        .transport = Some(benilla_protocol::TransportPose {
+        guid: 0xF150_0000_0000_0099,
+        pos: benilla_protocol::wire::Vector3d {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        orientation: 0.0,
+        seat: -1,
+    });
+    let flags = relayed_frame(world, e, 50);
+    assert_eq!(flags & SWIMMING, 0, "aboard, it stops");
+}
+
+/// A walked body's decision that the world cannot answer yet stays owed when the update takes the
+/// body off the list (`0x6f0b78`): 12340 decided it there (`0x6f0bba`), so it is made once the
+/// ground loads, with no move or status between.
+#[test]
+fn a_walked_decision_the_world_could_not_answer_is_made_once_it_can() {
+    use benilla_movement::flags::SWIMMING;
+    use benilla_world::terrain_stream::FacetMap;
+    let (mut app, e) = relayed_player([0.0, 0.0, 3.0], move_flags::SWIMMING, 4.0);
+    let world = app.world_mut();
+    world.insert_resource(FacetMap::new(false, |_, _| true));
+    assert_ne!(
+        relayed_frame(world, e, 0) & SWIMMING,
+        0,
+        "the ground is loading"
+    );
+    world.insert_resource(FacetMap::new(false, |_, _| false));
+    assert_eq!(
+        relayed_frame(world, e, 50) & SWIMMING,
+        0,
+        "off the list, still decided: it stops"
+    );
+}
+
+/// Another player created at `at` with `flags`, `h` yd tall, its room outdoors and a player's
+/// `UNIT_FIELD_FLAGS`, over a 20 yd square of still water at `level`; its entity. No relayed move
+/// has reached it.
+fn created_player(at: [f32; 3], flags: MoveFlags, level: f32, h: f32) -> (App, Entity) {
+    let (mut app, _, _) = world();
+    let world = app.world_mut();
+    world.insert_resource(benilla_world::terrain_stream::FacetMap::new(
+        false,
+        |_, _| false,
+    ));
+    benilla_world::world_point::lay_liquid_for_tests(
+        world,
+        benilla_formats::LiquidKind::Still,
+        level,
+    );
+    let create = SessionEvent::ObjectCreate {
+        guid: PLAYER,
+        kind: benilla_protocol::EntityKind::Player,
+        display_id: None,
+        position: at,
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: Some(benilla_protocol::MoveSpeeds {
+            walk: 2.5,
+            run: 7.0,
+            ..Default::default()
+        }),
+        mover: Some(benilla_protocol::MoverState {
+            flags,
+            pitch: 0.0,
+            flags2: 0,
+        }),
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: false,
+        fields: benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_FLAGS,
+            0x8,
+        )])
+        .into_created(benilla_protocol::messages::ObjectType::Player),
+    };
+    crate::net::handlers::dispatch(world, vec![create]);
+    world.flush();
+    let e = world.resource::<GuidIndex>().0[&PLAYER];
+    world.entity_mut(e).insert((
+        benilla_world::wmo_portal::UnitWmoRoom::default(),
+        CollisionHeight(h),
+    ));
+    (app, e)
+}
+
+/// The swim mark's pass; the player's block flags after it.
+fn marked(world: &mut World, e: Entity) -> u32 {
+    world
+        .run_system_cached(crate::net::motion::mark_swimming_creatures)
+        .expect("runs");
+    world
+        .get::<crate::net::UnitBody>(e)
+        .expect("a create or block gives another player a body")
+        .block
+        .flags
+}
+
+/// 12340 decides another player as it is created, before any relayed move: its movement's
+/// decision (`0x4d649f` -> `0x6f1520` -> `0x6eb9a6`) on the constructor's height when the block
+/// it took is still, then its init's (`0x6e8397`) on its own height, which the unit's init took
+/// first (`0x6e82ac` -> `0x73febf`). An 8 yd swimmer 2.5 yd under water passes the first and is
+/// stopped by the second; a 1 yd one 0.74 yd under, over its own stay line, is stopped by the
+/// first and not started again by the second; moving, it skips the first and swims on.
+#[test]
+fn another_player_is_decided_as_it_is_created() {
+    use benilla_movement::flags::{FALLING, SWIMMING};
+    let (mut app, e) = created_player([0.0, 0.0, 3.5], move_flags::SWIMMING, 6.0, 8.0);
+    let flags = marked(app.world_mut(), e);
+    assert_eq!(
+        flags & (SWIMMING | FALLING),
+        FALLING,
+        "tall: its own line stops it"
+    );
+    let (mut app, e) = created_player([0.0, 0.0, 3.26], move_flags::SWIMMING, 4.0, 1.0);
+    let flags = marked(app.world_mut(), e);
+    assert_eq!(
+        flags & SWIMMING,
+        0,
+        "small and still: the constructor's line stops it"
+    );
+    let moving = move_flags::SWIMMING | move_flags::FORWARD;
+    let (mut app, e) = created_player([0.0, 0.0, 3.26], moving, 4.0, 1.0);
+    let flags = marked(app.world_mut(), e);
+    assert_ne!(flags & SWIMMING, 0, "moving: its own line keeps it");
+}
+
+/// A movement block for another player builds its block anew and decides it if still
+/// (`0x4d6e5c` -> `0x73c220` -> `0x6f1520` -> `0x6eb9a6`), on its own height: a relayed player
+/// put 1 yd under water swimming by one stops.
+#[test]
+fn a_movement_block_decides_another_player() {
+    use benilla_movement::flags::SWIMMING;
+    let (mut app, e) = relayed_player([0.0, 0.0, 3.0], move_flags::SWIMMING, 4.0);
+    let world = app.world_mut();
+    crate::net::handlers::dispatch(
+        world,
+        vec![SessionEvent::ObjectMove {
+            guid: PLAYER,
+            position: [0.0, 0.0, 3.0],
+            orientation: 0.0,
+            mover: benilla_protocol::MoverState {
+                flags: move_flags::SWIMMING,
+                pitch: 0.0,
+                flags2: 0,
+            },
+            speeds: benilla_protocol::MoveSpeeds::default(),
+            transport: None,
+            spline: None,
+        }],
+    );
+    world.flush();
+    assert!(
+        world.get::<RemoteMotion>(e).is_none(),
+        "the block takes it over"
+    );
+    world.entity_mut(e).insert(crate::net::NetEntity {
+        kind: benilla_protocol::EntityKind::Player,
+        display_id: None,
+        scale: 1.0,
+    });
+    assert_eq!(marked(world, e) & SWIMMING, 0, "shallow: it stops");
+}
