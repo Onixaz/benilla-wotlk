@@ -744,10 +744,10 @@ mod tests {
             def.prepare(Arc::new(model));
             def
         };
-        // The way down runs from 1.1 to -999, 1000.1 yards: -1020 lies at 1.021 of it, -1060
-        // at 1.061.
-        assert_eq!(at(vec![deep(-1020.0)], 1.0, None), Floor::Wmo(Some(7)));
-        assert_eq!(at(vec![deep(-1060.0)], 1.0, None), Floor::Ground);
+        // The way down runs from 1.1 to -999, 1000.1 yards: -1048.5 lies at 1.0495 of it,
+        // -1049.6 at 1.0506.
+        assert_eq!(at(vec![deep(-1048.5)], 1.0, None), Floor::Wmo(Some(7)));
+        assert_eq!(at(vec![deep(-1049.6)], 1.0, None), Floor::Ground);
     }
 
     /// An outdoor group's box is tested against the ray as an indoor one's is (`0x7ae880`): its
