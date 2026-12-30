@@ -2400,6 +2400,128 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     );
 }
 
+/// A dressing room's model is the player as its last rebuild dressed them: the rebuild
+/// (`0x5989e0`) reads the worn items once, and only the setter (`0x597828`: `SetUnit`,
+/// `RefreshUnit`, `Dress`) and the show (`0x5978ab`) rebuild it. A gear change while the room is
+/// open leaves the pane as it was until one of them runs.
+#[test]
+fn a_dressing_room_keeps_the_gear_its_last_rebuild_read() {
+    use benilla_protocol::field::{
+        FIELD_PLAYER_VISIBLE_ITEM_1_ENTRYID, FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID,
+        FIELD_UNIT_NATIVEDISPLAYID,
+    };
+    const CHEST: u16 = FIELD_PLAYER_VISIBLE_ITEM_1_ENTRYID + 2 * 4;
+    let body = [
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8),
+        (FIELD_UNIT_DISPLAYID, 49),
+        (FIELD_UNIT_NATIVEDISPLAYID, 49),
+        (CHEST, 2000),
+    ];
+    let Some(mut rig) = Rig::login(&body) else {
+        return;
+    };
+    // The world's model of our player, which the copy needs (`0x5975f8`): the display the wire's
+    // create carries, which the rig's create block leaves unset.
+    {
+        use bevy::prelude::DetectChangesMut;
+        let world = rig.app.world_mut();
+        let me = world
+            .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .single(world)
+            .expect("our player");
+        world
+            .get_mut::<crate::net::NetEntity>(me)
+            .expect("our player's net entity")
+            .bypass_change_detection()
+            .display_id = Some(49);
+    }
+    let worn = |name: &str, display_info_id: u32| {
+        Some(Box::new(benilla_protocol::ItemInfo {
+            display_info_id,
+            inventory_type: 5,
+            ..crate::items::test_template(name)
+        }))
+    };
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: 2000,
+                info: worn("Old Chest", 7000),
+            },
+            SessionEvent::ItemTemplate {
+                entry: 2001,
+                info: worn("New Chest", 7100),
+            },
+        ],
+        2,
+    );
+    let chest = |rig: &Rig| match rig
+        .app
+        .world()
+        .resource::<crate::portrait::DressUpPreview>()
+        .unit
+        .map(|u| u.what)
+    {
+        Some(crate::portrait::PaneUnitKind::Look(look)) => Some(look.equipment[4].display_id),
+        _ => None,
+    };
+    call(
+        &mut rig,
+        "ShowUIPanel(DressUpFrame) DressUpModel:SetUnit('player')",
+    );
+    rig.run(2);
+    assert_eq!(chest(&rig), Some(7000), "SetUnit dressed the worn chest");
+
+    rig.packets(vec![self_values(&[(CHEST, 2001)])], 3);
+    assert_eq!(
+        chest(&rig),
+        Some(7000),
+        "a gear change leaves the open room as it was"
+    );
+    call(&mut rig, "DressUpModel:Dress()");
+    rig.run(1);
+    assert_eq!(chest(&rig), Some(7100), "Dress reads the gear anew");
+
+    rig.packets(vec![self_values(&[(CHEST, 2000)])], 3);
+    assert_eq!(chest(&rig), Some(7100), "and keeps it");
+    call(&mut rig, "DressUpModel:RefreshUnit()");
+    rig.run(1);
+    assert_eq!(chest(&rig), Some(7000), "RefreshUnit reads it anew");
+
+    rig.packets(vec![self_values(&[(CHEST, 2001)])], 3);
+    call(&mut rig, "HideUIPanel(DressUpFrame)");
+    rig.run(1);
+    call(&mut rig, "ShowUIPanel(DressUpFrame)");
+    rig.run(1);
+    assert_eq!(chest(&rig), Some(7100), "the show rebuilds it");
+
+    // A worn item whose record isn't cached: the rebuild's try-on worker asks for it
+    // (`0x5980fa`), and its callback tries it on when it lands (`0x5980b0`).
+    let rx = tap(&mut rig);
+    rig.packets(vec![self_values(&[(CHEST, 2002)])], 3);
+    call(&mut rig, "DressUpModel:Dress()");
+    let asks: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::ItemQuery { entry, .. } => Some(entry),
+            _ => None,
+        })
+        .collect();
+    // The world's own read of the visible item may have asked first; one ask goes out either way.
+    assert!(asks.contains(&2002), "the uncached record is asked for");
+    rig.run(1);
+    assert_eq!(chest(&rig), Some(0), "nothing on the chest until it lands");
+    rig.packets(
+        vec![SessionEvent::ItemTemplate {
+            entry: 2002,
+            info: worn("Late Chest", 7200),
+        }],
+        2,
+    );
+    assert_eq!(chest(&rig), Some(7200), "its landing tries it on");
+}
+
 /// The stock popup showing `which`, `nil` with none (`StaticPopup.lua`'s own lookup).
 fn popup(rig: &mut Rig, which: &str) -> String {
     eval(rig, &format!("StaticPopup_Visible(\"{which}\")"))

@@ -2116,8 +2116,8 @@ pub(crate) struct PaneUnit {
     pub(crate) what: PaneUnitKind,
 }
 
-/// The two kinds of [`PaneUnit`]. The look is held inline, not boxed: the dressing room builds
-/// its [`PaneUnit`] anew every frame to compare it with the booth's (`sync_dressup_booth`), one
+/// The two kinds of [`PaneUnit`]. The look is held inline, not boxed: the dressing room copies
+/// its pane's [`PaneUnit`] every frame to compare it with the booth's (`sync_dressup_booth`), one
 /// value per pane, so a box would allocate each frame where the copy is a few hundred bytes.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, PartialEq, Debug)]
