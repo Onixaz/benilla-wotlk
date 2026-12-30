@@ -7,8 +7,9 @@
 //!   mount model exists and the body authors it ([`overhead_slot`]). With neither, the marker is
 //!   never parented and so invisible. The reference re-runs the attach from the
 //!   `UNIT_FIELD_MOUNTDISPLAYID` watch, so a mount moves the slot.
-//! - Scale: `1/L`, `L = ‖row0‖` of the attach point's world matrix, computed once at attach into
-//!   the marker's base matrix (`marker+0xbc`); not distance-based, no clamp. The compose is
+//! - Scale: `S/L`, `L = ‖row0‖` of the attach point's world matrix and `S` the [`tall_scale`] of
+//!   the unit's stand height, computed at attach and at each step of a scale change (`0x7193c0`)
+//!   into the marker's base matrix (`marker+0xbc`); not distance-based. The compose is
 //!   `marker+0xfc = marker+0xbc × parentAttachMatrix`, so `1/L` cancels the whole attach basis,
 //!   model scale included. [`bake_seat_scale`] has the reference's race.
 //! - Animation: the marker's own looping bob, anim 0 at the attach point (WoW z 0 to −0.089), anim
@@ -19,7 +20,7 @@
 //!   unit's.
 //!
 //! Every marker M2 is one bone with a three-key translation bob. A seat entity under the unit's
-//! overhead joint carries the `1/L`. The `!` models (a plain bone) animate through the doodad rail
+//! overhead joint carries the `S/L`. The `!` models (a plain bone) animate through the doodad rail
 //! ([`benilla_world::doodad_anim::spawn_anim_host`]), ungated, since markers are few. The `?`
 //! models (a cylindrical billboard bone) are [`BillboardCard`]s under the identity root, which
 //! [`re_seat_cards`] re-seats from the seat each frame, their bob played by the card's own loop.
@@ -129,11 +130,26 @@ impl QuestMarkerRoot {
 }
 
 /// The attach seat under the unit's overhead joint, at the attachment offset. It carries the
-/// marker's joints and plain meshes, and [`bake_seat_scale`] bakes the `1/L` into its transform.
+/// marker's joints and plain meshes, and [`bake_seat_scale`] bakes the `S/L` into its transform.
 #[derive(Component)]
 struct MarkerSeat {
-    /// Latched once baked: the reference computes the scale once, at attach.
-    scaled: bool,
+    /// The unit or object it hangs over.
+    unit: Entity,
+    /// The placed scale of [`Self::unit`] it was baked at, `None` until then.
+    scaled_at: Option<f32>,
+}
+
+/// The least change of a marker's scale that is written (`0x9f1968`, `0x744601`).
+const SCALE_STEP: f32 = 0.01;
+
+/// The marker's scale by the height under it (`0x7e5420`): 1, or three eighths of a height past 4
+/// yards.
+fn tall_scale(height: f32) -> f32 {
+    if height > 4.0 {
+        height * 0.375
+    } else {
+        1.0
+    }
 }
 
 /// A billboard card's model-local pivot, [`BillboardCard::re_place`]'s second argument.
@@ -349,9 +365,12 @@ fn build_markers(
             Some(h) => h.root,
             None => commands.spawn((seat_tf, Visibility::default())).id(),
         };
-        commands.entity(seat).insert(MarkerSeat { scaled: false });
+        commands.entity(seat).insert(MarkerSeat {
+            unit,
+            scaled_at: None,
+        });
         if objects.is_gameobject(unit) {
-            commands.entity(seat).insert(object::UprightSeat(unit));
+            commands.entity(seat).insert(object::UprightSeat);
         }
         commands.entity(joint).add_child(seat);
         debug!(
@@ -537,37 +556,55 @@ fn show_markers(
     }
 }
 
-/// Bakes each new seat's `1/L` once, as the reference does at attach, skipped at exactly 1.0 (the
-/// reference's identity guard).
+/// Bakes a unit's seat with its `S/L` (`0x7444e0`) at attach and again as the unit's scale moves
+/// (`0x724e06`, `0x724e4b`), when it changes by more than [`SCALE_STEP`]. 12340 writes nothing for
+/// a result of 1 either (`0x744580`), a bug we do not copy (docs/DEVIATIONS.md, "Bugs in 12340").
 ///
 /// Deviation: we wait for the joint to be placed, so the marker is always constant size. The
 /// reference reads the parent's `model+0xbc` as it stands at attach, and a parent still at its
 /// constructor identity (a body still streaming, or a mount model pending) leaves the marker
 /// unscaled and proportional to the NPC for good. We keep the settled read because it is
 /// deterministic and is what the reference shows over a placed NPC.
+#[allow(clippy::type_complexity)]
 fn bake_seat_scale(
     mut commands: Commands,
-    mut seats: Query<(Entity, &mut MarkerSeat, &ChildOf, &Transform)>,
-    joints: Query<&GlobalTransform, Without<MarkerSeat>>,
+    mut seats: Query<(Entity, &mut MarkerSeat, &ChildOf, &Transform), Without<object::UprightSeat>>,
+    placed: Query<&GlobalTransform, Without<MarkerSeat>>,
+    units: Query<(
+        &crate::net::NetEntity,
+        Option<&crate::entities::model_scale::ModelScale>,
+    )>,
+    creatures: Option<Res<crate::entities::Creatures>>,
 ) {
     for (entity, mut seat, parent, tf) in &mut seats {
-        if seat.scaled {
-            continue;
-        }
-        let Ok(joint) = joints.get(parent.parent()) else {
+        let (Ok(joint), Ok(body)) = (placed.get(parent.parent()), placed.get(seat.unit)) else {
             continue;
         };
+        let at = body.affine().matrix3.x_axis.length();
+        // A turn moves the length by rounding alone.
+        if seat.scaled_at.is_some_and(|was| (was - at).abs() < 1e-3) {
+            continue;
+        }
         let l = joint.affine().matrix3.x_axis.length();
         if l <= 0.0 {
             continue; // not placed yet: retry next frame
         }
-        #[allow(clippy::float_cmp)] // the reference's exact identity guard (fcomp 1.0)
-        if l != 1.0 {
+        // The stand height (`0x717ad0`), 0 without model data.
+        let height = units.get(seat.unit).map_or(0.0, |(net, model)| {
+            creatures
+                .as_deref()
+                .zip(net.display_id)
+                .and_then(|(c, id)| c.stand_height(id))
+                .unwrap_or(0.0)
+                * crate::entities::model_scale::true_scale(net, model)
+        });
+        let scale = tall_scale(height) / l;
+        if (scale - tf.scale.x).abs() > SCALE_STEP {
             commands
                 .entity(entity)
-                .insert(tf.with_scale(Vec3::splat(1.0 / l)));
+                .insert(tf.with_scale(Vec3::splat(scale)));
         }
-        seat.scaled = true;
+        seat.scaled_at = Some(at);
     }
 }
 
@@ -705,62 +742,86 @@ mod tests {
         assert!(!seat_is_stale(&unbuilt, true, Some(29)));
     }
 
-    /// `1/L` baked once, never re-baked on a later rescale, and skipped at 1.0.
-    #[test]
-    fn seat_counter_scale_bakes_once_from_the_attach_basis() {
-        let mut app = App::new();
-        app.add_systems(Update, bake_seat_scale);
-        let joint = app
-            .world_mut()
-            .spawn((
-                Transform::default(),
-                GlobalTransform::from(Transform::from_scale(Vec3::splat(2.0))),
-            ))
-            .id();
+    /// A unit's seat hung under a joint placed at `scale` with it.
+    fn hung(app: &mut App, scale: f32, seat_tf: Transform) -> (Entity, Entity, Entity) {
+        let placed = GlobalTransform::from(Transform::from_scale(Vec3::splat(scale)));
+        let unit = app.world_mut().spawn(placed).id();
+        let joint = app.world_mut().spawn(placed).id();
+        let marker = MarkerSeat {
+            unit,
+            scaled_at: None,
+        };
         let seat = app
             .world_mut()
-            .spawn((
-                MarkerSeat { scaled: false },
-                Transform::IDENTITY,
-                GlobalTransform::default(),
-                ChildOf(joint),
-            ))
+            .spawn((marker, seat_tf, ChildOf(joint)))
             .id();
-        app.update();
-        let scale = |app: &App, e: Entity| app.world().entity(e).get::<Transform>().unwrap().scale;
-        assert_eq!(scale(&app, seat), Vec3::splat(0.5), "1/L off the basis");
+        (unit, joint, seat)
+    }
 
-        // A later joint rescale: the latch holds.
-        *app.world_mut()
-            .entity_mut(joint)
-            .get_mut::<GlobalTransform>()
-            .unwrap() = GlobalTransform::from(Transform::from_scale(Vec3::splat(4.0)));
-        app.update();
-        assert_eq!(scale(&app, seat), Vec3::splat(0.5), "one-time latch");
+    fn seat_scale(app: &App, seat: Entity) -> Vec3 {
+        app.world().entity(seat).get::<Transform>().unwrap().scale
+    }
 
-        // An identity basis skips the write (`fcomp 1.0`) but still latches.
-        let plain_joint = app
-            .world_mut()
-            .spawn((Transform::default(), GlobalTransform::IDENTITY))
-            .id();
-        let plain_seat = app
-            .world_mut()
-            .spawn((
-                MarkerSeat { scaled: false },
-                Transform::from_scale(Vec3::splat(3.0)), // a sentinel the no-op must not touch
-                GlobalTransform::default(),
-                ChildOf(plain_joint),
-            ))
-            .id();
+    /// `1/L` baked at attach and again as the unit's scale moves (`0x724e06`), not as its joint's
+    /// alone does, in steps past 0.01 (`0x744601`).
+    #[test]
+    fn a_seats_counter_scale_follows_its_units_scale() {
+        let mut app = App::new();
+        app.add_systems(Update, bake_seat_scale);
+        let (unit, joint, seat) = hung(&mut app, 2.0, Transform::IDENTITY);
         app.update();
-        assert_eq!(scale(&app, plain_seat), Vec3::splat(3.0), "identity skips");
-        assert!(
-            app.world()
-                .entity(plain_seat)
-                .get::<MarkerSeat>()
-                .unwrap()
-                .scaled
-        );
+        assert_eq!(seat_scale(&app, seat), Vec3::splat(0.5), "1/L at attach");
+
+        let quadruple = GlobalTransform::from(Transform::from_scale(Vec3::splat(4.0)));
+        app.world_mut().entity_mut(joint).insert(quadruple);
+        app.update();
+        assert_eq!(seat_scale(&app, seat), Vec3::splat(0.5), "an animated bone");
+        app.world_mut().entity_mut(unit).insert(quadruple);
+        app.update();
+        assert_eq!(seat_scale(&app, seat), Vec3::splat(0.25), "the unit grew");
+        for e in [joint, unit] {
+            app.world_mut()
+                .entity_mut(e)
+                .insert(GlobalTransform::IDENTITY);
+        }
+        app.update();
+        assert_eq!(seat_scale(&app, seat), Vec3::ONE, "and shrank to 1");
+
+        for (grown, want) in [(1.005, 1.0), (1.25, 0.8)] {
+            for e in [joint, unit] {
+                let at = Transform::from_scale(Vec3::splat(grown));
+                app.world_mut()
+                    .entity_mut(e)
+                    .insert(GlobalTransform::from(at));
+            }
+            app.update();
+            let got = seat_scale(&app, seat).x;
+            assert!((got - want).abs() < 1e-6, "{grown}: {got}");
+        }
+    }
+
+    /// A unit past 4 yards of stand height wears its marker at three eighths of it (`0x7e5420`).
+    #[test]
+    fn a_tall_units_marker_grows_with_its_stand_height() {
+        let mut app = App::new();
+        let boxed = |id, top| (id, 0.0, [[0.0; 3], [0.0, 0.0, top]]);
+        app.insert_resource(crate::entities::Creatures::from_catalog(
+            benilla_formats::CreatureCatalog::from_geo_boxes([boxed(1, 2.0), boxed(2, 4.0)]),
+        ))
+        .add_systems(Update, bake_seat_scale);
+        // At scale 2: 4 yards is not past 4, 8 yards is.
+        for (display, want) in [(1, 1.0), (2, 3.0)] {
+            let (unit, _, seat) = hung(&mut app, 2.0, Transform::IDENTITY);
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: Some(display),
+                    scale: 2.0,
+                });
+            app.update();
+            assert_eq!(seat_scale(&app, seat) * 2.0, Vec3::splat(want), "{display}");
+        }
     }
 
     /// The flag hides a built marker's cards and its seat, and brings them back (`0x745140`).
