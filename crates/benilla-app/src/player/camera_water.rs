@@ -195,6 +195,11 @@ impl DiveTilt {
         self.channel.advance(dt)
     }
 
+    /// Move a running turn's goal; `false` with none running.
+    pub(super) fn move_goal(&mut self, goal: impl FnOnce(f32) -> f32) -> bool {
+        self.channel.move_goal(goal)
+    }
+
     /// Ends a running turn where it is, as the start of a mouse-look does (`0x602046`-`0x60205d`).
     pub(super) fn stop(&mut self) {
         self.channel.snap(self.channel.live());

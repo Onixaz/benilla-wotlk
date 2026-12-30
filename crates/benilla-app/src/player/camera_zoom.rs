@@ -3,6 +3,8 @@
 
 use bevy::prelude::*;
 
+use benilla_ui::script::ViewMotion;
+
 use super::camera::CameraControl;
 
 /// The zoom floor, yd (`ds:` = 0.0): at 0 the eye sits at the framing pivot, inside the head, and
@@ -26,7 +28,9 @@ pub(crate) const CAM_DISTANCE_MAX_RANGE: std::ops::RangeInclusive<f32> =
 const CAM_ZOOM_STEP: f32 = 1.0;
 /// Zoom speed in yd/s, `cameraDistanceMoveSpeed`'s default: the reference glides the distance to
 /// the wheel target at this constant speed, not an ease.
-const CAM_MOVE_SPEED: f32 = 8.33;
+pub(super) const CAM_MOVE_SPEED: f32 = 8.33;
+/// `cameraDistanceMoveSpeed`'s validator (`0x5fd860`): 1/360 to 50.
+const MOVE_SPEED_RANGE: std::ops::RangeInclusive<f32> = 1.0 / 360.0..=50.0;
 
 /// The max orbit distance, yd, from `cameraDistanceMax` and `cameraDistanceMaxFactor`: 15 at the
 /// reference's defaults. Lowering it pulls the live target in on the next frame.
@@ -37,6 +41,8 @@ pub(crate) struct ZoomLimit {
     /// The barber chair's floor, the body's bounds radius (`0x52e480`), while the shop is open;
     /// the wheel there moves a fifth as far (`0x6017e0`, `0x601840`).
     pub(crate) barber_floor: Option<f32>,
+    /// `cameraDistanceMoveSpeed`, yd/s: `MoveViewIn` and `MoveViewOut`'s.
+    pub(super) move_speed: f32,
     distance_max: f32,
     factor: f32,
 }
@@ -73,6 +79,7 @@ impl Default for ZoomLimit {
         Self {
             max: orbit_limit(distance_max, factor),
             barber_floor: None,
+            move_speed: CAM_MOVE_SPEED,
             distance_max,
             factor,
         }
@@ -89,6 +96,16 @@ impl ZoomLimit {
         self.distance_max = v;
         self.max = orbit_limit(self.distance_max, self.factor);
         true
+    }
+
+    /// `cameraDistanceMoveSpeed`, through its validator's range; `false` when refused, the old
+    /// value standing.
+    pub(crate) fn set_move_speed(&mut self, v: f32) -> bool {
+        let accepted = MOVE_SPEED_RANGE.contains(&v);
+        if accepted {
+            self.move_speed = v;
+        }
+        accepted
     }
 
     /// `cameraDistanceMaxFactor`, taken as it comes: the reference registers it with no validator.
@@ -226,7 +243,16 @@ pub(crate) fn zoom_in_call(world: &mut World, scroll: f32) {
     }) else {
         return;
     };
+    let now = world
+        .get_resource::<crate::async_clock::InputEventTime>()
+        .map_or(0, |t| t.0);
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        // A wheel step is in 12340 the same motion on a timer: it stops the other direction and
+        // times out a held one (`0x5ff950`, `0x5ffa60`).
+        if scroll != 0.0 {
+            rig.move_view.stop(ViewMotion::In, now);
+            rig.move_view.stop(ViewMotion::Out, now);
+        }
         zoom_target(scroll, &mut rig, bounds.0, bounds.1);
     }
 }
