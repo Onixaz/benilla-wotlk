@@ -180,6 +180,10 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) items: Res<'w, Items>,
     /// `TotemCategory.dbc`, the pre-send check's tool leg; absent without client data.
     pub(crate) totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
+    /// `ItemSubClass.dbc`, the equipped-item ammo leg's subclass flags (`0x809540`).
+    pub(crate) sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    /// `Item.dbc`, a pet's ranged virtual item (`0x80d5af` -> `0x71f440`).
+    pub(crate) displays: Option<Res<'w, crate::entities::ItemDisplays>>,
     /// The reagent check walks the bags through it; the item arms resolve an instance guid here.
     pub(crate) objects: Objects<'w, 's>,
     pub(crate) sheath: MessageWriter<'w, crate::creature_anim::SheathRequest>,
@@ -679,6 +683,33 @@ impl CastLadder<'_, '_> {
                     count,
                     from: Rung::CursorStop,
                 });
+                return;
+            }
+        }
+        // A ranged-slot spell on another caster needs its ranged virtual item (`0x80d47f` ->
+        // `0x80d5af` -> `0x71f440`), else refusal `0x1c`.
+        if d.attributes & 0x2 != 0 {
+            let usable = ctx.rel.self_store.is_some_and(|store| {
+                let entry = store.0.unit_virtual_item_entry(2).unwrap_or(0);
+                let display = entry != 0
+                    && self.displays.as_deref().is_some_and(|d| {
+                        d.item_dbc
+                            .get(&entry)
+                            .is_some_and(|row| row.display != 0)
+                    });
+                display && store.0.unit_flags2() & 0x400 == 0
+            });
+            if !usable {
+                let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
+                debug!(
+                    "ui_pet: pet cast {spell_id} refused locally — no ranged item ({reason:#x})"
+                );
+                attempt.refuse(
+                    &mut self.press,
+                    self.pending.as_mut(),
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
         }
@@ -1261,6 +1292,7 @@ impl CastLadder<'_, '_> {
             &self.objects,
             &self.items,
             self.totem_categories.as_deref().map(|t| &t.0),
+            self.sub_classes.as_deref().map(|s| &s.0),
             &mut self.sheath,
             &mut self.ecs,
             self.pending.as_mut(),
@@ -1365,6 +1397,7 @@ fn send_spell_cast(
     objects: &Objects,
     items: &Items,
     totem_categories: Option<&benilla_formats::TotemCategoryCatalog>,
+    sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
     ecs: &mut Commands,
     pending: &mut crate::spell::PendingCast,
@@ -1562,14 +1595,60 @@ fn send_spell_cast(
     {
         return;
     }
-    // The equipped-item requirement, the same search the button greying and tooltip use. It sits
-    // above the crowd-control rung, so a stunned caster without the weapon is told about the
-    // weapon.
+    // The equipped-item requirement and its ammo leg (`0x8093d0`), the same check the button
+    // greying uses. It sits above the crowd-control rung, so a stunned caster without the weapon
+    // is told about the weapon.
     if let Some(d) = def.filter(|_| above_pick) {
         if let Some(store) = ctx.rel.self_store {
-            if !super::usable::equipped_item_fits_cached(d, store, objects, items) {
-                let reason = super::usable::equipped_item_reason(d);
+            let refusal = match super::usable::equipped_check_cached(
+                d, store, objects, items, true,
+            ) {
+                Err(reason) => Some(reason),
+                Ok(matched) => super::usable::ammo_refusal(
+                    matched.as_ref(),
+                    store,
+                    items,
+                    |id| {
+                        crate::ui_items::count_of(
+                            &store.0,
+                            objects,
+                            id,
+                            crate::ui_items::InventoryScope::CARRIED,
+                        ) > 0
+                    },
+                    sub_classes,
+                ),
+            };
+            if let Some(reason) = refusal {
                 debug!("ui_action: cast {spell_id} refused locally — equipped item ({reason:#x})");
+                attempt.refuse(
+                    &mut *press,
+                    &mut *pending,
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
+                return;
+            }
+        }
+    }
+    // A ranged-slot spell (`Attributes & 0x2`) needs a usable ranged item in slot 17 for the active
+    // player (`0x80d47f`-`0x80d4e1`), else refusal `0x1c`.
+    if let (Some(d), Some(store), true) = (def, ctx.rel.self_store, above_pick) {
+        if d.attributes & 0x2 != 0
+            && !matches!(commit, CastCommit::Pet { .. })
+        {
+            let usable = store
+                .0
+                .player_inv_slot(crate::items::EQUIPMENT_SLOT_RANGED)
+                .is_some_and(|guid| {
+                    guid != 0
+                        && objects.object(guid).is_some_and(|o| {
+                            o.type_mask() & 0x2 != 0 && super::usable::held_item_usable(o)
+                        })
+                });
+            if !usable {
+                let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
+                debug!("ui_action: cast {spell_id} refused locally — no ranged item ({reason:#x})");
                 attempt.refuse(
                     &mut *press,
                     &mut *pending,
@@ -6570,5 +6649,250 @@ mod tests {
             crate::ui_action::take_refusals(&mut world),
             vec![CastFail::local(ITEM_SPELL, 0x5c)]
         );
+    }
+
+    /// Run a ranged-slot spell's cast attempt: `weapon` is `(entry, class, subclass, ammo_type,
+    /// flags, (durability, max))`; `arrow` `(entry, class, subclass)` in the backpack.
+    #[allow(clippy::type_complexity)]
+    fn ranged_attempt(
+        def: benilla_formats::SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+    ) -> (Vec<CastFail>, Vec<ClientCommand>) {
+        use crate::net::ObjectStore;
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD,
+            FIELD_PLAYER_PACK_SLOT_1, FIELD_UNIT_HEALTH,
+        };
+        const RANGED_SPELL: u32 = 5001;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00b0;
+        const ARROW_GUID: u64 = 0x4000_0000_0000_00a1;
+        let (mut world, rx) = world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(RANGED_SPELL, def)].into_iter().collect(),
+        );
+        world.insert_resource(spells);
+        let slot_ranged = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
+        if let Some((entry, class, subclass, ammo_type, flags, (dur, max))) = weapon {
+            pairs.push((slot_ranged, BOW_GUID as u32));
+            pairs.push((slot_ranged + 1, (BOW_GUID >> 32) as u32));
+            crate::items::test_spawn_item(
+                &mut world,
+                BOW_GUID,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x2),
+                    (FIELD_OBJECT_ENTRY, entry),
+                    (FIELD_ITEM_FLAGS, flags),
+                    (FIELD_ITEM_DURABILITY, dur),
+                    (FIELD_ITEM_MAXDURABILITY, max),
+                ]),
+                false,
+            );
+            let mut t = crate::items::test_template("Bow");
+            t.class = class;
+            t.subclass = subclass;
+            t.ammo_type = ammo_type;
+            t.flags = flags;
+            world.resource_mut::<Items>().insert_template(entry, Some(t));
+        }
+        if let Some((entry, class, subclass)) = arrow {
+            pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
+            pairs.push((FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32));
+            crate::items::test_spawn_item(
+                &mut world,
+                ARROW_GUID,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x2),
+                    (FIELD_OBJECT_ENTRY, entry),
+                ]),
+                false,
+            );
+            let mut t = crate::items::test_template("Arrow");
+            t.class = class;
+            t.subclass = subclass;
+            world.resource_mut::<Items>().insert_template(entry, Some(t));
+        }
+        if ammo_id != 0 {
+            pairs.push((FIELD_PLAYER_AMMO_ID, ammo_id));
+        }
+        let store: &'static ObjectStore = Box::leak(Box::new(ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&pairs),
+        )));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let mut c = ctx();
+                c.rel.self_store = Some(&*store);
+                ladder.send(RANGED_SPELL, &c, CastCommit::Spell);
+            })
+            .expect("the ladder runs as a one-shot system");
+        (
+            crate::ui_action::take_refusals(&mut world),
+            rx.try_iter().collect(),
+        )
+    }
+
+    /// The ranged-slot spell's equipped-item and ammo legs (`0x8093d0`, `0x80d47f`): a missing or
+    /// broken ranged weapon, no ammo selected and none carried refuse; a carried arrow of the
+    /// weapon's ammo subtype sends.
+    #[test]
+    fn a_ranged_spell_needs_its_ranged_item_and_its_ammo() {
+        let def = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 2,
+            ..Default::default()
+        };
+        let bow = |ammo_type, dur| Some((3001, 2, 2, ammo_type, 0, dur));
+        const AMMO: u32 = 2512;
+        let refused = |(refusals, sent): (Vec<CastFail>, Vec<ClientCommand>), reason: u8| {
+            assert!(
+                sent.is_empty(),
+                "no packet on refusal: {sent:?} {refusals:?}"
+            );
+            assert!(
+                refusals.iter().any(|r| r.reason == reason),
+                "refusal {reason:#x}: {refusals:?}"
+            );
+        };
+        refused(
+            ranged_attempt(def(), None, 0, None),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
+        );
+        refused(
+            ranged_attempt(def(), bow(2, (0, 45)), 0, None),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
+        );
+        refused(
+            ranged_attempt(def(), bow(2, (45, 45)), 0, None),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
+        );
+        refused(
+            ranged_attempt(def(), bow(2, (45, 45)), AMMO, None),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
+        );
+        refused(
+            ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 3))),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
+        );
+        let (refusals, sent) = ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 2)));
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell {
+                    spell_id: 5001,
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+    }
+
+    /// A ranged-slot spell with no equipped-item requirement still needs a usable item in slot 17
+    /// (`0x80d47f`-`0x80d4e1`), refusal `0x1c` converted to shared `0x18`.
+    #[test]
+    fn a_ranged_slot_spell_without_a_class_requirement_checks_slot_17() {
+        let def = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: -1,
+            equipped_item_subclass_mask: 0,
+            ..Default::default()
+        };
+        let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
+        let item = |dur| Some((3001, 2, 2, 0, 0, dur));
+        let (refusals, sent) = ranged_attempt(def(), None, 0, None);
+        assert!(sent.is_empty());
+        assert_eq!(refusals, vec![CastFail::local(5001, reason)]);
+        let (refusals, sent) = ranged_attempt(def(), item((0, 45)), 0, None);
+        assert!(sent.is_empty());
+        assert_eq!(refusals, vec![CastFail::local(5001, reason)]);
+        let (refusals, sent) = ranged_attempt(def(), item((45, 45)), 0, None);
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell {
+                    spell_id: 5001,
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+    }
+
+    /// Another caster (`0x80d5af`) needs its ranged virtual item (`0x71f440`) and no ranged disarm
+    /// (`UNIT_FIELD_FLAGS_2 & 0x400`).
+    #[test]
+    fn a_pet_ranged_attempt_needs_its_virtual_ranged_item() {
+        use crate::net::ObjectStore;
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH, FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID,
+        };
+        const PET: u64 = 0x2a;
+        let def = || benilla_formats::SpellDisplay {
+            attributes: 0x2,
+            ..Default::default()
+        };
+        let run = |displays: Option<crate::entities::ItemDisplays>, item: u32, flags2: u32| {
+            let (mut world, rx) = world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(5001, def())].into_iter().collect(),
+            );
+            world.insert_resource(spells);
+            if let Some(d) = displays {
+                world.insert_resource(d);
+            }
+            let pet: &'static ObjectStore = Box::leak(Box::new(ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x9),
+                    (FIELD_UNIT_HEALTH, 100),
+                    (FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID + 2, item),
+                    (FIELD_UNIT_FLAGS_2, flags2),
+                ]),
+            )));
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let mut c = ctx();
+                    c.self_guid = Some(PET);
+                    c.rel.self_store = Some(&*pet);
+                    ladder.send_pet(5001, &c, PET);
+                })
+                .expect("the ladder runs as a one-shot system");
+            (
+                crate::ui_action::take_refusals(&mut world),
+                rx.try_iter().collect::<Vec<_>>(),
+            )
+        };
+        let displays = || {
+            let mut d = crate::entities::ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            );
+            d.item_dbc.insert(
+                3001,
+                benilla_formats::ItemDbcRow {
+                    display: 8106,
+                    ..Default::default()
+                },
+            );
+            d
+        };
+        let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
+        for (name, (refusals, sent)) in [
+            ("no displays", run(None, 3001, 0)),
+            ("disarmed", run(Some(displays()), 3001, 0x400)),
+        ] {
+            assert!(
+                sent.is_empty(),
+                "{name}: no packet: {sent:?} {refusals:?}"
+            );
+            assert_eq!(refusals, vec![CastFail::local(5001, reason)], "{name}");
+        }
+        let (refusals, _) = run(Some(displays()), 3001, 0);
+        assert!(refusals.is_empty(), "the virtual ranged item passes: {refusals:?}");
     }
 }

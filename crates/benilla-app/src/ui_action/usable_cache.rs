@@ -235,6 +235,8 @@ pub(crate) struct UsableTables<'w> {
     commands: Option<Res<'w, NetCommands>>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
+    /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
+    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -265,6 +267,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) commands: Option<&'a NetCommands>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
+    pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
 }
 
 /// One walk's reads, borrowed for its length.
@@ -290,6 +294,7 @@ pub(crate) struct Reads<'a, 'w, 's> {
     commands: &'a NetCommands,
     carried: HashMap<u32, u32>,
     tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
     carried_tools: Vec<u32>,
     rune_check: Option<usable::RuneCheck<'a>>,
     auto_unshift: bool,
@@ -394,6 +399,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             commands,
             carried,
             tool_categories: self.tool_categories,
+            sub_classes: self.sub_classes,
             carried_tools,
             rune_check,
             auto_unshift,
@@ -442,6 +448,7 @@ impl UsableInputs<'_, '_> {
             items: t.items.as_deref(),
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
+            sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
         }
         .reads()?;
         Some(f(&reads))
@@ -490,6 +497,7 @@ impl Reads<'_, '_, '_> {
             cooldowns: self.cooldowns,
             carried: &self.carried,
             tool_categories: self.tool_categories,
+            sub_classes: self.sub_classes,
             carried_tools: &self.carried_tools,
             spell_mods: self.mods,
             predicted: self.predicted,
@@ -726,6 +734,7 @@ impl Reads<'_, '_, '_> {
             cooldowns: &bar.cooldowns,
             carried: &HashMap::new(),
             tool_categories: None,
+            sub_classes: None,
             carried_tools: &[],
             spell_mods: self.mods,
             predicted: self.predicted,
@@ -1722,5 +1731,169 @@ pub(crate) mod tests {
             seen(&mut app),
             "ACTIONBAR_UPDATE_USABLE SPELL_UPDATE_USABLE SPELL_UPDATE_USABLE "
         );
+    }
+
+    /// The ranged button's usable bytes: no ranged item, a broken one, no ammo selected, ammo
+    /// selected but none carried, and an arrow carried light and grey it; each move of the state
+    /// repaints (`ACTIONBAR_UPDATE_USABLE`).
+    #[test]
+    fn the_ranged_button_follows_its_ranged_item_and_its_ammo() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
+        };
+        const SPELL: u32 = 5001;
+        const BOW: u32 = 3001;
+        const AMMO: u32 = 2512;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00b0;
+        const ARROW_GUID: u64 = 0x4000_0000_0000_00a1;
+        let rows = vec![(
+            SPELL,
+            SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << 2,
+                ..Default::default()
+            },
+        )];
+        let base = vec![
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+        ];
+        let with = |add: &[(u16, u32)]| {
+            let mut f = base.clone();
+            f.extend_from_slice(add);
+            f
+        };
+        let ranged_slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let bow_add = [
+            (ranged_slot, BOW_GUID as u32),
+            (ranged_slot + 1, (BOW_GUID >> 32) as u32),
+        ];
+        let arrow_add = [
+            (FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32),
+            (FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32),
+        ];
+        let mut world = world(
+            rows,
+            &[SPELL],
+            &with(&[
+                bow_add[0],
+                bow_add[1],
+                arrow_add[0],
+                arrow_add[1],
+                (FIELD_PLAYER_AMMO_ID, AMMO),
+            ]),
+        );
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: SPELL,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        let bow_entity = crate::items::test_spawn_item(
+            &mut world,
+            BOW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
+        );
+        let _arrow_entity = crate::items::test_spawn_item(
+            &mut world,
+            ARROW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, AMMO),
+            ]),
+            false,
+        );
+        {
+            let mut items = world.resource_mut::<Items>();
+            let mut bow = crate::items::test_template("Bow");
+            bow.class = 2;
+            bow.subclass = 2;
+            bow.ammo_type = 2;
+            items.insert_template(BOW, Some(bow));
+            let mut arrow = crate::items::test_template("Arrow");
+            arrow.class = 6;
+            arrow.subclass = 2;
+            items.insert_template(AMMO, Some(arrow));
+        }
+        let set_player = |world: &mut World, fields: Vec<(u16, u32)>| {
+            let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+            world.entity_mut(me).insert(ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&fields),
+            ));
+        };
+        let usable = |world: &mut World| {
+            step(Pass::Bar)(world);
+            let fired = fired(world);
+            (
+                world.resource::<UsableCaches>().slots[0].usable,
+                fired.contains(&"ACTIONBAR_UPDATE_USABLE"),
+            )
+        };
+        let (up, fired) = usable(&mut world);
+        assert!(up && fired, "a bow and a carried arrow light the button");
+
+        // No ranged item: the state moves and the button greys with a repaint.
+        set_player(&mut world, with(&[]));
+        let (up, fired) = usable(&mut world);
+        assert!(!up && fired, "no ranged item");
+
+        // A broken bow.
+        set_player(&mut world, with(&bow_add));
+        world.entity_mut(bow_entity).insert(ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 0),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+        ));
+        let (up, _) = usable(&mut world);
+        assert!(!up, "a broken bow");
+
+        // A usable bow, no ammo selected.
+        world.entity_mut(bow_entity).insert(ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+        ));
+        set_player(&mut world, with(&bow_add));
+        let (up, _) = usable(&mut world);
+        assert!(!up, "no ammo selected");
+
+        // Ammo selected but none carried.
+        set_player(&mut world, with(&[bow_add[0], bow_add[1], (FIELD_PLAYER_AMMO_ID, AMMO)]));
+        let (up, _) = usable(&mut world);
+        assert!(!up, "ammo selected but none carried");
+
+        // The arrow carried.
+        set_player(
+            &mut world,
+            with(&[
+                bow_add[0],
+                bow_add[1],
+                arrow_add[0],
+                arrow_add[1],
+                (FIELD_PLAYER_AMMO_ID, AMMO),
+            ]),
+        );
+        let (up, fired) = usable(&mut world);
+        assert!(up && fired, "the carried arrow lights it again");
     }
 }

@@ -106,6 +106,7 @@ impl PetSlotWalk<'_, '_> {
             predicted: crate::spell::usable::Predicted::read(self.cvars.as_deref()),
             carried: &std::collections::HashMap::new(),
             tool_categories: None,
+            sub_classes: None,
             carried_tools: &[],
             // The pet is not the active player: no rune spell is usable on it (`0x80182d`).
             runes: None,
