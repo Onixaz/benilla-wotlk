@@ -6461,6 +6461,82 @@ mod tests {
         }
     }
 
+    /// Adds the target's change to the log, with whether Auto Shot still repeats.
+    fn watch_target_repeat(f: &mut Frame) {
+        run(
+            f,
+            r#"local t = CreateFrame("Frame")
+            t:RegisterEvent('PLAYER_TARGET_CHANGED')
+            t:SetScript("OnEvent", function(_, e)
+                table.insert(Seen, e .. (IsAutoRepeatAction(1) and ' on' or ' off'))
+            end)"#,
+        );
+    }
+
+    /// A break of our selected target ends the repeat's pending record first (`0x524358`-`0x52436e`
+    /// -> `0x8075e2` -> `0x806440` -> `0x806200`), the quiet end still reading the repeat on, then
+    /// clears and stops it (`0x8075fb`, `0x807609`) ahead of the target's `PLAYER_TARGET_CHANGED`
+    /// (`0x52437a`).
+    #[test]
+    fn a_break_of_our_target_ends_the_pending_shot_before_the_stop_and_target_changed() {
+        let mut f = auto_shot_repeating();
+        watch_target_repeat(&mut f);
+        crate::net::handlers::dispatch(
+            f.app.world_mut(),
+            vec![benilla_protocol::SessionEvent::BreakTarget { guid: OLD }],
+        );
+        assert_eq!(repeat_state(&f), (None, 0));
+        assert_eq!(
+            chain_events(&mut f),
+            "UNIT_SPELLCAST_FAILED_QUIET on,STOP_AUTOREPEAT_SPELL off,PLAYER_TARGET_CHANGED off"
+        );
+        let wire: Vec<&str> =
+            f.rx.try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::CancelAutoRepeat => Some("cancel"),
+                    ClientCommand::SetSelection { guid: 0 } => Some("select"),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(wire, ["cancel", "select"]);
+    }
+
+    /// A stand-state death of our selected target ends the repeat's pending record first
+    /// (`0x73f127` -> `0x71eecb` -> `0x807560`), the quiet end reading the repeat on, then clears
+    /// and stops it (`0x8075fb`, `0x807609`) ahead of the target's `PLAYER_TARGET_CHANGED`.
+    #[test]
+    fn a_target_standing_dead_ends_the_pending_shot_before_the_stop_and_target_changed() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_BYTES_1, FIELD_UNIT_DYNAMIC_FLAGS,
+        };
+        let mut f = auto_shot_repeating();
+        watch_target_repeat(&mut f);
+        let old = f.app.world().resource::<GuidIndex>().0[&OLD];
+        if let Some(mut store) = f.app.world_mut().get_mut::<ObjectStore>(old) {
+            store.0 = benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x9),
+                (HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Unit);
+        }
+        crate::net::handlers::dispatch(
+            f.app.world_mut(),
+            vec![benilla_protocol::SessionEvent::ObjectValues {
+                guid: OLD,
+                fields: benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_UNIT_BYTES_1, 7),
+                    (FIELD_UNIT_DYNAMIC_FLAGS, 0),
+                ]),
+            }],
+        );
+        assert_eq!(repeat_state(&f), (None, 0));
+        assert_eq!(
+            chain_events(&mut f),
+            "UNIT_SPELLCAST_FAILED_QUIET on,STOP_AUTOREPEAT_SPELL off,PLAYER_TARGET_CHANGED off"
+        );
+    }
+
     /// Attack's own row beside Heal, and a log of every cast event with its unit.
     fn with_attack(f: &mut Frame) {
         f.app.world_mut().insert_resource(chain_spells(

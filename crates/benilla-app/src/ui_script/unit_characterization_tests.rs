@@ -2349,6 +2349,66 @@ fn a_reload_clears_the_target_ahead_of_the_focus() {
     }
 }
 
+/// A `/reload`'s shutdown ends the repeat's pending record first (`0x528f76` -> `0x8075e2` ->
+/// `0x806440` -> `0x806200`), its quiet end still reading the repeat on, then clears and stops it
+/// (`0x8075fb`, `0x807609`) ahead of the focus clear (`0x528f89`); the target's
+/// `PLAYER_TARGET_CHANGED` (`0x528f63` -> `0x5241b0`) comes first with the repeat still on.
+#[test]
+fn a_reload_ends_the_repeats_pending_record_before_the_stop() {
+    const AUTO_SHOT: u32 = 75;
+    const SHUTDOWN_REPEAT_SPY: &str = "RegisterCVar('charzShutdown', '') local f = CreateFrame('Frame') \
+        for _, e in ipairs({'PLAYER_TARGET_CHANGED', 'UNIT_SPELLCAST_FAILED_QUIET', \
+          'STOP_AUTOREPEAT_SPELL', 'PLAYER_FOCUS_CHANGED'}) do f:RegisterEvent(e) end \
+        f:SetScript('OnEvent', function(_, e) SetCVar('charzShutdown', GetCVar('charzShutdown') .. e .. \
+          (IsAutoRepeatAction(1) and '+' or '-') .. ' ') end)";
+    let Some((mut rig, _rx)) = focused_tapped() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    world
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            0,
+            benilla_protocol::messages::ActionButton {
+                slot: 0,
+                action: AUTO_SHOT,
+                kind: benilla_protocol::messages::ACTION_KIND_SPELL,
+            },
+        );
+    world
+        .resource_mut::<crate::ui_action::PlayerActions>()
+        .spells = [AUTO_SHOT].into();
+    world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(AUTO_SHOT);
+    world
+        .resource_mut::<crate::spell::PendingCast>()
+        .file(crate::spell::PendingRecord {
+            target: MOB,
+            ..crate::spell::PendingRecord::player(AUTO_SHOT, 4, super::characterization_tests::ME)
+        });
+    super::live::with_live_world(world, |s| s.run(SHUTDOWN_REPEAT_SPY))
+        .expect("a VM")
+        .expect("the spy loads");
+    rig.reload();
+    let world = rig.app.world();
+    let log = world
+        .resource::<crate::cvars::Cvars>()
+        .get("charzShutdown")
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        log,
+        "PLAYER_TARGET_CHANGED+ UNIT_SPELLCAST_FAILED_QUIET+ STOP_AUTOREPEAT_SPELL- \
+         PLAYER_FOCUS_CHANGED- "
+    );
+    assert_eq!(world.resource::<crate::spell::AutoRepeatActive>().0, None);
+    assert!(!world
+        .resource::<crate::spell::PendingCast>()
+        .records()
+        .iter()
+        .any(|r| r.spell_id == AUTO_SHOT));
+}
+
 /// The world leave keeps a group member targeted (`0x528de5`), so a logout's UI shutdown still
 /// finds it: with the object manager gone (`0x406601`) its clear keeps it as the last target
 /// (`0x528f58`), zeroes the target, and neither sends nor fires (`0x52428b`).

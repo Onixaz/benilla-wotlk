@@ -148,18 +148,10 @@ pub(crate) fn shutdown_clear_target(world: &mut World, held: bool) {
     cancel_auto_repeat(world);
 }
 
-/// The auto-repeat cancel with its send (`0x807560`, argument 1), its `STOP_AUTOREPEAT_SPELL`
-/// fired at the step with the `World` lent.
+/// The auto-repeat cancel with its send (`0x807560`, argument 1), its record cancel, stop and
+/// melee leave in turn with the `World` lent.
 fn cancel_auto_repeat(world: &mut World) {
-    let fired = world
-        .run_system_cached(|mut seam: crate::creature_anim::AttackSeam| {
-            let mut fired: Vec<&'static str> = Vec::new();
-            seam.cancel_auto_repeat(&mut fired);
-            fired
-        })
-        .unwrap_or_default();
-    fire_signals(world, fired);
-    crate::spell::auto_repeat_melee_leave(world);
+    crate::spell::cancel_auto_repeat_world(world, true, None);
 }
 
 /// The cancel's and the stop's signals, fired with the `World` lent.
@@ -222,13 +214,12 @@ fn death_target(world: &mut World, guid: u64) {
                 if seam.attacking(engaged) {
                     seam.stop(engaged, &mut fired);
                 }
-                seam.cancel_auto_repeat(&mut fired);
                 fired
             },
         )
         .unwrap_or_default();
     fire_signals(world, fired);
-    crate::spell::auto_repeat_melee_leave(world);
+    crate::spell::cancel_auto_repeat_world(world, true, None);
     if death_spares(world, guid) {
         return;
     }

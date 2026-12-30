@@ -750,6 +750,27 @@ fn begin_auto_repeat_cancel(active: &mut AutoRepeatActive) -> Option<u32> {
     Some(spell_id)
 }
 
+/// The cancel's tail after [`begin_auto_repeat_cancel`] (`0x8075e2`-`0x80763c`): the record cancel
+/// and its handlers (`0x806440` -> `0x806200`), the `0x8075ea` recheck, the clear (`0x8075fb`),
+/// `STOP_AUTOREPEAT_SPELL` (`0x807609`) and the melee leave (`0x807616`), one turn each with the
+/// `World` lent; a world with no event queue runs them in place.
+fn finish_auto_repeat_cancel(world: &mut World, spell_id: u32, except: Option<(u32, u8)>) {
+    if world
+        .get_resource::<crate::ui_script::live::UiEvents>()
+        .is_some()
+    {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+            ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatRecords { spell_id, except });
+            ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatFinish);
+        }
+        crate::ui_script::live::fire_handler_events(world);
+        return;
+    }
+    cancel_auto_repeat_records_started(world, spell_id, except);
+    auto_repeat_finish(world);
+    auto_repeat_melee_leave(world);
+}
+
 /// The auto-repeat cancel (`0x807560`-`0x80763c`) for a world step: `except` leaves the refusing
 /// cast's own record to its own display.
 pub(crate) fn cancel_auto_repeat_world(
@@ -769,21 +790,7 @@ pub(crate) fn cancel_auto_repeat_world(
         }
     }
     end_ranged_mode(world);
-    // `0x8075e2` runs its handlers in turn (`0x81b530`); a world without an event queue runs the
-    // whole tail now.
-    if world
-        .get_resource::<crate::ui_script::live::UiEvents>()
-        .is_some()
-    {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatRecords { spell_id, except });
-            ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatFinish);
-        }
-        crate::ui_script::live::fire_handler_events(world);
-        return true;
-    }
-    cancel_auto_repeat_records_started(world, spell_id, except);
-    auto_repeat_finish(world);
+    finish_auto_repeat_cancel(world, spell_id, except);
     true
 }
 
@@ -814,16 +821,10 @@ pub(crate) fn press_cancel_auto_repeat(
         )>();
     }
     if !sink.cancel_auto_repeat_records(spell_id, None) {
-        // A sink with no world step gets the records cancel on its commands (`0x8075e2`) and the
-        // same clear and stop now (`0x8075fb`, `0x807609`).
+        // A sink with no event queue runs the same cancel and tail once its commands apply.
         commands.queue(move |world: &mut World| {
-            cancel_auto_repeat_records(world, spell_id, None);
+            finish_auto_repeat_cancel(world, spell_id, None);
         });
-        auto_repeat.2 = None;
-        let held = auto_repeat.0.take().is_some();
-        if held && auto_repeat.1.is_none() {
-            sink.signal("STOP_AUTOREPEAT_SPELL");
-        }
     }
     true
 }
