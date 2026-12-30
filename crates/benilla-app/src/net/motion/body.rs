@@ -72,10 +72,11 @@ pub(crate) enum SwimOwed {
     /// A create's, on the height the constructor set (`0x6ebd75`): it runs (`0x73fd0b`) before the
     /// unit takes its own box (`0x73febf`).
     Create,
-    /// Another player's create, two decisions: its movement's (`0x4d649f` -> `0x6f1520` ->
-    /// `0x6eb9a6`), on the constructor's height and only if the block it took was `still`, then
-    /// its init's (`0x6e8397`), on its own height, which the unit's init took before
-    /// (`0x73febf`); the unit's own create decision skips a player (`0x73fd0b`).
+    /// Another player's create, two decisions: its movement's, in the unit's constructor
+    /// (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`), on the constructor's height and only
+    /// if the block it took was `still`, then its init's (`0x6e8397`), on its own height, which the
+    /// unit's init took before (`0x73febf`); the unit's own create decision skips a player
+    /// (`0x73fd0b`).
     CreatePlayer { still: bool },
     /// A later status's, on the unit's own height (`0x6eb9a6`).
     Status,

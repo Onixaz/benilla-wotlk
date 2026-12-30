@@ -814,11 +814,12 @@ fn marked(world: &mut World, e: Entity) -> u32 {
 }
 
 /// 12340 decides another player as it is created, before any relayed move: its movement's
-/// decision (`0x4d649f` -> `0x6f1520` -> `0x6eb9a6`) on the constructor's height when the block
-/// it took is still, then its init's (`0x6e8397`) on its own height, which the unit's init took
-/// first (`0x6e82ac` -> `0x73febf`). An 8 yd swimmer 2.5 yd under water passes the first and is
-/// stopped by the second; a 1 yd one 0.74 yd under, over its own stay line, is stopped by the
-/// first and not started again by the second; moving, it skips the first and swims on.
+/// decision in the unit's constructor (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`) on
+/// the constructor's height when the block it took is still, then its init's (`0x6e8397`) on its
+/// own height, which the unit's init took first (`0x6e82ac` -> `0x73febf`). An 8 yd swimmer
+/// 2.5 yd under water passes the first and is stopped by the second; a 1 yd one 0.74 yd under,
+/// over its own stay line, is stopped by the first and not started again by the second; moving,
+/// it skips the first and swims on.
 #[test]
 fn another_player_is_decided_as_it_is_created() {
     use benilla_movement::flags::{FALLING, SWIMMING};
