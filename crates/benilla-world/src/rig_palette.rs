@@ -717,6 +717,12 @@ impl RigSkin {
         self.len
     }
 
+    /// The rig's first row in its slot, for a test that writes its rows by hand.
+    #[cfg(test)]
+    pub(crate) fn base(&self) -> u32 {
+        self.base
+    }
+
     /// The rig's inverse bindposes, for `WOW_JITTER` to probe rows at each bone's bind position: a
     /// row's translation column lies up to a model's height away, magnifying a rotation ~10x.
     pub fn ibp(&self) -> &Handle<SkinnedMeshInverseBindposes> {
@@ -803,6 +809,8 @@ pub(crate) struct RigPaletteExtract {
     rows: Arc<Vec<[f32; 4]>>,
     table: Arc<Vec<u32>>,
     origins: Arc<Vec<[f32; 4]>>,
+    /// How many slots were ever handed out; an origin past them is never read.
+    slots: usize,
     dirty: Arc<Vec<(u32, u32, bool)>>,
     /// The main-world frame of the last publish: a publish in the same frame appends to
     /// `dirty`, and extraction takes the list at the frame's end.
@@ -818,6 +826,7 @@ impl Default for RigPaletteExtract {
             rows: Arc::new(Vec::new()),
             table: Arc::new(Vec::new()),
             origins: Arc::new(Vec::new()),
+            slots: 0,
             dirty: Arc::new(Vec::new()),
             published_frame: u64::MAX,
             // != RigPalettes' initial 0, so the first publish uploads even an empty table.
@@ -825,6 +834,12 @@ impl Default for RigPaletteExtract {
             origin_generation: u64::MAX,
             origin_mirror_generation: u64::MAX,
         }
+    }
+}
+
+impl RigPaletteExtract {
+    fn used_origins(&self) -> &[[f32; 4]] {
+        &self.origins[..self.slots.min(self.origins.len())]
     }
 }
 
@@ -874,6 +889,7 @@ fn publish_into(palettes: &mut RigPalettes, out: &mut RigPaletteExtract) {
     out.rows = Arc::clone(&p.rows);
     out.table = Arc::clone(&p.table);
     out.origins = Arc::clone(&p.origins);
+    out.slots = p.slot_high;
     if out.published_frame == p.frame {
         // A same-frame publish appends to the list extraction has not taken yet; a fresh `Arc`
         // keeps the upload's pointer check firing for the new ranges.
@@ -936,7 +952,8 @@ fn upload_rig_palettes(
     let dirty_ptr = Arc::as_ptr(&data.dirty) as u64;
     let table_new = last.table != Some(data.table_generation);
     let dirty_new = last.dirty != dirty_ptr && !data.dirty.is_empty();
-    // The 32 KB origin table is written whole; the mirrors gate on their own generation.
+    // The origin table is written up to its last used slot; the mirrors gate on their own
+    // generation.
     let origin_new = last.origin != Some(data.origin_generation) && !data.origins.is_empty();
     let origin_mirror_new =
         last.origin_mirror != Some(data.origin_mirror_generation) && !data.origins.is_empty();
@@ -982,10 +999,10 @@ fn upload_rig_palettes(
             queue.write_buffer(
                 buffer,
                 rig_origin_region_offset(),
-                bytemuck::cast_slice(&data.origins),
+                bytemuck::cast_slice(data.used_origins()),
             );
             cost_calls += 1;
-            cost_bytes += rig_origin_region_bytes();
+            cost_bytes += std::mem::size_of_val(data.used_origins()) as u64;
         }
         if dirty_new {
             let ranges = if mirror_only { &mirrored_only } else { &all };
@@ -1449,6 +1466,21 @@ mod tests {
         assert_ne!(p.origins[slot as usize], [0.0; 4]);
         p.free(slot);
         assert_eq!(p.origins[slot as usize], [0.0; 4]);
+    }
+
+    /// The upload takes every origin a slot can still read, and none past the last slot handed out.
+    #[test]
+    fn the_published_origins_reach_the_last_used_slot() {
+        let mut p = RigPalettes::default();
+        let mut out = RigPaletteExtract::default();
+        assert!(out.used_origins().is_empty(), "before any publish");
+        let slots: Vec<u16> = (0..3).map(|_| p.alloc(4).unwrap().0).collect();
+        let last = slots[2];
+        p.set_origin(last, Vec3::X);
+        p.free(slots[0]);
+        publish_into(&mut p, &mut out);
+        assert_eq!(out.used_origins().len(), last as usize + 1);
+        assert_eq!(out.used_origins()[last as usize], [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

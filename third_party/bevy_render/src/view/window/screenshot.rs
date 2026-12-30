@@ -289,15 +289,24 @@ fn prepare_screenshots(
                 let (texture_view, state) = prepare_screenshot_state(
                     size,
                     view_format,
+                    surface_data.plain_view_format,
                     &render_device,
                     &screenshot_pipeline,
                     &pipeline_cache,
                     &mut pipelines,
                 );
+                // benilla: the capture carries the window's plain view too.
+                let plain = surface_data.plain_view_format.map(|format| {
+                    let view = state.texture.create_view(&wgpu::TextureViewDescriptor {
+                        format: Some(format),
+                        ..Default::default()
+                    });
+                    (view, format)
+                });
                 prepared.insert(*entity, state);
                 view_target_attachments.insert(
                     target.clone(),
-                    OutputColorAttachment::new(texture_view.clone(), view_format),
+                    OutputColorAttachment::new(texture_view.clone(), view_format).with_plain(plain),
                 );
             }
             NormalizedRenderTarget::Image(image) => {
@@ -311,6 +320,7 @@ fn prepare_screenshots(
                 let (texture_view, state) = prepare_screenshot_state(
                     gpu_image.size,
                     view_format,
+                    None,
                     &render_device,
                     &screenshot_pipeline,
                     &pipeline_cache,
@@ -335,6 +345,7 @@ fn prepare_screenshots(
                 let (texture_view, state) = prepare_screenshot_state(
                     size,
                     view_format,
+                    None,
                     &render_device,
                     &screenshot_pipeline,
                     &pipeline_cache,
@@ -356,6 +367,7 @@ fn prepare_screenshots(
 fn prepare_screenshot_state(
     size: Extent3d,
     format: TextureFormat,
+    plain_format: Option<TextureFormat>,
     render_device: &RenderDevice,
     pipeline: &ScreenshotToScreenPipeline,
     pipeline_cache: &PipelineCache,
@@ -371,7 +383,7 @@ fn prepare_screenshot_state(
         usage: TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_SRC
             | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
+        view_formats: plain_format.as_slice(),
     });
     let texture_view = texture.create_view(&Default::default());
     let buffer = render_device.create_buffer(&wgpu::BufferDescriptor {

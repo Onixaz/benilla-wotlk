@@ -1,7 +1,8 @@
-//! The far-clip wall, compiled out where it cannot cut. `wow_model.wgsl` clips the detailed world
-//! per pixel at `farclip` on planar eye-Z (the reference's far plane), and a reachable `discard`
-//! costs a draw a tile GPU's hidden-surface removal even where it never fires. A part whose bound
-//! lies wholly inside the wall draws through an opaque twin without it ([`NO_FAR_WALL_MARKER`]).
+//! The far-clip wall, compiled out where it cannot cut. `wow_model.wgsl` and `terrain.wgsl` clip
+//! the detailed world per pixel at `farclip` on planar eye-Z (the reference's far plane), and a
+//! reachable `discard` costs a draw a tile GPU's hidden-surface removal even where it never fires.
+//! A model part or a terrain cell whose bound lies wholly inside the wall draws through an opaque
+//! twin without it ([`FarWallMaterial`]).
 //!
 //! The swap happens in the render world after material extraction, judged by the camera of the
 //! frame being drawn, so no main-world handle writer sees it, and a part this does not decide
@@ -23,9 +24,10 @@ use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
 
-use benilla_assets::materials::WowModelMaterial;
+use benilla_assets::materials::{TerrainMaterial, WowModelMaterial};
 
 use crate::model_render::ModelPart;
+use crate::scene_draw::TerrainCell;
 use crate::view::{ViewDistance, WorldCamera};
 
 /// The `clutter_fade.z` bit that compiles the wall out (`WowModelKey::no_far_wall`).
@@ -35,14 +37,61 @@ pub const NO_FAR_WALL_MARKER: u16 = 1 << 14;
 /// bound, and a part this near the wall keeps it.
 const WALL_MARGIN: f32 = 0.1;
 
-/// The wall-free twin of each opaque base material a visible part binds, strongly held until the
-/// base goes.
-#[derive(Resource, Default)]
-pub struct FarWallTwins {
-    twins: HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
+/// A material whose shader has the wall, and the component of the parts that draw it.
+pub trait FarWallMaterial: Material {
+    /// What a part drawing this material carries.
+    type Part: Component;
+
+    /// Whether this base takes a twin.
+    fn takes_twin(&self) -> bool;
+
+    /// The wall-free clone, everything else kept.
+    fn twin(&self) -> Self;
 }
 
-impl FarWallTwins {
+impl FarWallMaterial for WowModelMaterial {
+    type Part = ModelPart;
+
+    fn takes_twin(&self) -> bool {
+        takes_twin(self)
+    }
+
+    fn twin(&self) -> Self {
+        twin_of(self)
+    }
+}
+
+/// Every cell of a tile binds the tile's one material, so near cells and far ones part here.
+impl FarWallMaterial for TerrainMaterial {
+    type Part = TerrainCell;
+
+    fn takes_twin(&self) -> bool {
+        true
+    }
+
+    fn twin(&self) -> Self {
+        let mut twin = self.clone();
+        twin.extension.no_far_wall = true;
+        twin
+    }
+}
+
+/// The wall-free twin of each opaque base material a visible part binds, strongly held until the
+/// base goes.
+#[derive(Resource)]
+pub struct FarWallTwins<M: FarWallMaterial> {
+    twins: HashMap<AssetId<M>, Handle<M>>,
+}
+
+impl<M: FarWallMaterial> Default for FarWallTwins<M> {
+    fn default() -> Self {
+        Self {
+            twins: HashMap::default(),
+        }
+    }
+}
+
+impl<M: FarWallMaterial> FarWallTwins<M> {
     /// The live twin count, for the census.
     pub fn len(&self) -> usize {
         self.twins.len()
@@ -73,10 +122,10 @@ fn twin_word(z: f32) -> f32 {
 }
 
 /// One visible part's row for [`swap_far_wall_twins`].
-type PartRow = (
+type PartRow<M> = (
     &'static GlobalTransform,
     Option<&'static Aabb>,
-    &'static MeshMaterial3d<WowModelMaterial>,
+    &'static MeshMaterial3d<M>,
 );
 
 /// Whether a bound lies wholly inside the wall with [`WALL_MARGIN`] to spare: its farthest point
@@ -85,14 +134,14 @@ pub fn inside_wall(farclip: f32, cam_pos: Vec3, cam_fwd: Vec3, center: Vec3, rad
     (center - cam_pos).dot(cam_fwd) + radius <= farclip * (1.0 - WALL_MARGIN)
 }
 
-/// Mint a twin for each base material the world camera sees on a model part ([`takes_twin`]), and
+/// Mint a twin for each base material the world camera sees on a part, and
 /// keep each twin a copy of its base.
-fn mint_far_wall_twins(
+fn mint_far_wall_twins<M: FarWallMaterial>(
     cam: Query<&VisibleEntities, With<WorldCamera>>,
-    parts: Query<&MeshMaterial3d<WowModelMaterial>, With<ModelPart>>,
-    mut materials: ResMut<Assets<WowModelMaterial>>,
-    mut edits: MessageReader<AssetEvent<WowModelMaterial>>,
-    mut twins: ResMut<FarWallTwins>,
+    parts: Query<&MeshMaterial3d<M>, With<M::Part>>,
+    mut materials: ResMut<Assets<M>>,
+    mut edits: MessageReader<AssetEvent<M>>,
+    mut twins: ResMut<FarWallTwins<M>>,
 ) {
     // A base edit re-clones its twin; a base going drops it. Twin writes touch only twin ids,
     // which are never keys, so this cannot feed back.
@@ -100,7 +149,7 @@ fn mint_far_wall_twins(
         match ev {
             AssetEvent::Modified { id } => {
                 if let (Some(base), Some(twin)) = (materials.get(*id), twins.twins.get(id)) {
-                    let (twin_id, value) = (twin.id(), twin_of(base));
+                    let (twin_id, value) = (twin.id(), base.twin());
                     // Cannot fail: the map holds the twin's strong handle.
                     materials
                         .insert(twin_id, value)
@@ -125,25 +174,25 @@ fn mint_far_wall_twins(
             let Some(base) = materials.get(id) else {
                 continue;
             };
-            if !takes_twin(base) {
+            if !base.takes_twin() {
                 continue;
             }
-            let value = twin_of(base);
+            let value = base.twin();
             let twin = materials.add(value);
             twins.twins.insert(id, twin);
         }
     }
 }
 
-/// Point each visible model part inside the wall at its base's twin, and every other back at its
+/// Point each visible part inside the wall at its base's twin, and every other back at its
 /// base, after the material extraction wrote this frame's bases. A twin not yet prepared waits a
 /// frame on the base, so a part never goes undrawn.
 #[allow(clippy::too_many_arguments)]
-fn swap_far_wall_twins(
+fn swap_far_wall_twins<M: FarWallMaterial>(
     view: Extract<Res<ViewDistance>>,
     cam: Extract<Query<(&GlobalTransform, &VisibleEntities), With<WorldCamera>>>,
-    parts: Extract<Query<PartRow, With<ModelPart>>>,
-    twins: Extract<Res<FarWallTwins>>,
+    parts: Extract<Query<PartRow<M>, With<M::Part>>>,
+    twins: Extract<Res<FarWallTwins<M>>>,
     prepared: Res<ErasedRenderAssets<PreparedMaterial>>,
     mut instances: ResMut<RenderMaterialInstances>,
     mut spec_ticks: ResMut<EntitySpecializationTicks>,
@@ -190,10 +239,15 @@ fn swap_far_wall_twins(
 
 /// The far-wall twin lane's registrations.
 pub fn plugin(app: &mut App) {
-    app.init_resource::<FarWallTwins>().add_systems(
+    lane::<WowModelMaterial>(app);
+    lane::<TerrainMaterial>(app);
+}
+
+fn lane<M: FarWallMaterial>(app: &mut App) {
+    app.init_resource::<FarWallTwins<M>>().add_systems(
         PostUpdate,
         // The render's draw set (`0x4f8ea0`).
-        mint_far_wall_twins
+        mint_far_wall_twins::<M>
             .in_set(crate::schedule::WorldWork::Render)
             .after(crate::scene_draw::ViewFill)
             .after(bevy::asset::AssetEventSystems)
@@ -203,7 +257,7 @@ pub fn plugin(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             ExtractSchedule,
-            swap_far_wall_twins
+            swap_far_wall_twins::<M>
                 .after(MaterialExtractionSystems)
                 .after(MaterialExtractEntitiesNeedingSpecializationSystems)
                 .before(late_sweep_material_instances),
@@ -243,6 +297,18 @@ mod tests {
         ));
         // Behind the eye is inside.
         assert!(inside_wall(777.0, eye, fwd, Vec3::new(0.0, 0.0, 50.0), 5.0));
+    }
+
+    /// Terrain's one `discard` is the wall's, so the twin compiles without any.
+    #[test]
+    fn terrain_compiles_the_wall_in_by_default() {
+        let wgsl = include_str!("../../benilla-assets/src/shaders/terrain.wgsl");
+        let (before, wall) = wgsl
+            .split_once("#ifdef WOW_FAR_WALL")
+            .expect("the wall's def");
+        let (wall, after) = wall.split_once("#endif").expect("its end");
+        assert!(wall.contains("discard;"));
+        assert!(!before.contains("discard;") && !after.contains("discard;"));
     }
 
     #[test]

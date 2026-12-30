@@ -1,5 +1,6 @@
-// The UI lane's one gamma decode, after the display-gamma ramp: the sampled value is the byte the
-// reference's RAMDAC would read, and `srgb_to_linear` re-encodes it to the exact swapchain byte.
+// The UI lane's last pass: the display-gamma ramp over the byte the reference's RAMDAC would read.
+// A plain swapchain view stores the result as it is; an sRGB one (`SRGB_OUT`) converts on write,
+// which `srgb_to_linear` undoes to the exact byte.
 // Alpha is coverage and passes through.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
@@ -25,5 +26,8 @@ fn fs_decode(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if (ramp.x != 1.0) {
         rgb = pow(max(rgb, vec3<f32>(1e-6)), vec3<f32>(ramp.x));
     }
-    return vec4<f32>(srgb_to_linear(rgb), ui.a);
+#ifdef SRGB_OUT
+    rgb = srgb_to_linear(rgb);
+#endif
+    return vec4<f32>(rgb, ui.a);
 }

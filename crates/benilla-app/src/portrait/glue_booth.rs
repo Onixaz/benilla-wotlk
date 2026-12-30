@@ -6,8 +6,9 @@
 
 use benilla_assets::M2Model;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::PerspectiveProjection;
+use bevy::camera::{CameraMainTextureUsages, PerspectiveProjection};
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureUsages;
 use bevy::window::PrimaryWindow;
 
 use crate::entities::Creatures;
@@ -650,6 +651,8 @@ pub(crate) struct PreviewRider {
     pub(crate) loops: PreviewLoops,
     /// The batch's transparent sort key.
     pub(crate) sort: Option<benilla_formats::BatchSort>,
+    /// As [`crate::portrait::PortraitRider::pose`].
+    pub(crate) pose: Option<super::PosedRider>,
 }
 
 /// A booth batch's animated material: its authored alpha (colour alpha × transparency weight), its
@@ -780,6 +783,9 @@ pub(super) fn spawn_glue_booth(
         // GlueXML frames draw over it, so a ghost selection tints the scene and not the UI.
         benilla_world::ffx_glow::FfxGlow::GLUE_SCENE,
         crate::world_backdrop::SceneBackdrop,
+        // A main texture apart from the UI camera's, which samples this one while it draws: Bevy
+        // shares one between the cameras of a target whose format, samples and usages agree.
+        CameraMainTextureUsages(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING),
         // Placeholder: `sync_glue_booth` sets transform and projection on the first bake.
         Projection::from(bevy::camera::PerspectiveProjection {
             fov: super::PORTRAIT_FOV,
@@ -1510,6 +1516,7 @@ pub(super) fn sync_glue_booth(
                     twins,
                     alpha_anim: r.loops.alpha.clone(),
                     sort: r.sort,
+                    pose: r.pose.clone(),
                 }
             })
             .collect();
@@ -1564,13 +1571,15 @@ pub(super) fn sync_glue_booth(
         );
         // The whole-model tint ([`GhostKit::tint`]), per rig slot, identity when living so a
         // ghost's colour never carries over.
-        tints.set(
-            booth_rig.slot(),
-            match bake.ghost {
-                Some(g) => benilla_world::instance_tint::pack(g.tint),
-                None => benilla_world::instance_tint::IDENTITY,
-            },
-        );
+        let tint = match bake.ghost {
+            Some(g) => benilla_world::instance_tint::pack(g.tint),
+            None => benilla_world::instance_tint::IDENTITY,
+        };
+        tints.set(booth_rig.slot(), tint);
+        // A posed item draws through its own slot, and the tint composes onto attached models.
+        for slot in booth_rig.item_slots() {
+            tints.set(slot, tint);
+        }
         // The worn items' effects, through the reference's world attach primitive; the enum carries
         // no enchant, so only intrinsic effects show.
         let (fx_emitters, fx_frames) = spawn_booth_effects(
@@ -1990,6 +1999,47 @@ mod tests {
     }
 
     const WINDOWS: [(u32, u32); 4] = [(1024, 768), (1280, 800), (1920, 1080), (2560, 1080)];
+
+    /// The UI pass samples the scene's main texture while it draws into its own; one shared between
+    /// the two is a validation error at the login screen.
+    #[test]
+    fn the_scene_camera_does_not_share_the_ui_cameras_texture() {
+        use bevy::ecs::system::RunSystemOnce as _;
+        let mut world = World::new();
+        world.init_resource::<PortraitImages>();
+        world.init_resource::<Booths>();
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut portraits: ResMut<PortraitImages>,
+                 mut booths: ResMut<Booths>| {
+                    spawn_glue_booth(&mut commands, &mut portraits, &mut booths);
+                },
+            )
+            .unwrap();
+        world
+            .run_system_once(crate::ui_pass::spawn_ui_camera)
+            .unwrap();
+        world.flush();
+        let key = |usages: &CameraMainTextureUsages, hdr: bool, msaa: &Msaa| {
+            (usages.0, hdr, msaa.samples())
+        };
+        let mut scene = world.query_filtered::<(
+            &CameraMainTextureUsages,
+            Has<bevy::render::view::Hdr>,
+            &Msaa,
+        ), With<crate::world_backdrop::SceneBackdrop>>();
+        let mut ui = world.query_filtered::<(
+            &CameraMainTextureUsages,
+            Has<bevy::render::view::Hdr>,
+            &Msaa,
+        ), With<crate::ui_pass::PlayerUiCamera>>();
+        let (u, h, m) = scene.single(&world).unwrap();
+        let scene_key = key(u, h, m);
+        let (u, h, m) = ui.single(&world).unwrap();
+        assert_ne!(scene_key, key(u, h, m));
+        assert!(h, "the UI camera's target is the plain format");
+    }
 
     /// Under the stock screens the scene fills the pane, `GlueParent`'s rect, at the pane's
     /// aspect, `min(window, 16:9)`, through the diagonal law: no box inside it, and the only bars

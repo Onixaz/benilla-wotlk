@@ -208,6 +208,7 @@ pub(super) fn sync_dressup_booth(
                     alpha_anim: r.loops.alpha.clone(),
                     sort: r.sort,
                     mat_anim,
+                    pose: r.pose.clone(),
                 }
             })
             .collect();

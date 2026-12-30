@@ -1081,7 +1081,6 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
             .map(|(key, _, _)| key);
         if let Some(impacts) = impacts {
             for suffix in [
-                "bevy_text::font_atlas_set::free_unused_font_atlases_system",
                 "bevy_sprite_render::texture_slice::computed_slices::compute_slices_on_asset_event",
                 "bevy_light::directional_light::validate_shadow_map_size",
                 "bevy_light::cluster::add_clusters",

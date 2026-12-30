@@ -224,6 +224,46 @@ impl CreatureCatalog {
         catalog
     }
 
+    /// One display per `(display id, CreatureModelData.Flags, extra row's Flags)`, the extra row
+    /// (keyed by the display id) only where its flags are given.
+    pub fn from_worn_flags(rows: impl IntoIterator<Item = (u32, u32, Option<u32>)>) -> Self {
+        let mut catalog = Self::default();
+        for (id, flags, extra_flags) in rows {
+            let model = ModelRow {
+                scale: 1.0,
+                flags,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                extended_id: extra_flags.map_or(0, |_| id),
+                scale: 1.0,
+                ..Default::default()
+            };
+            if let Some(flags) = extra_flags {
+                catalog.extra.insert(
+                    id,
+                    NpcAppearance {
+                        race: 0,
+                        sex: 0,
+                        skin: 0,
+                        face: 0,
+                        hair_style: 0,
+                        hair_color: 0,
+                        facial_hair: 0,
+                        equipment: [0; 10],
+                        cape: 0,
+                        bake_name: None,
+                        flags,
+                    },
+                );
+            }
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
     /// The size a display's model row gives an effect planted on its unit; 1 with no row.
     pub fn world_effect_scale(&self, display_id: u32) -> f32 {
         self.display
@@ -816,6 +856,25 @@ fn load_creature_display_info_extra(chain: &mut Chain) -> Result<HashMap<u32, Np
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The form gate's first leg (`0x7202ce`-`0x7202ec`): the model's `Flags & 0x4` and an extra
+    /// row with `Flags & 0x1`, both; a missing row or model refuses.
+    #[test]
+    fn a_display_wears_items_only_with_both_flags() {
+        let cat = CreatureCatalog::from_worn_flags([
+            (1, 0x4, Some(0x1)),
+            (2, 0x4, Some(0x0)),
+            (3, 0x4, None),
+            (4, 0x10, Some(0x1)),
+            (5, 0x805, Some(0x3)),
+        ]);
+        assert!(cat.wears_items(1));
+        assert!(!cat.wears_items(2), "the extra row's bit 0x1 is needed");
+        assert!(!cat.wears_items(3), "a character model with no extra row");
+        assert!(!cat.wears_items(4), "the model's bit 0x4 is needed");
+        assert!(cat.wears_items(5), "other bits beside them don't matter");
+        assert!(!cat.wears_items(6), "no display row");
+    }
 
     /// `BloodID = −1` is a tier-2 miss, so 595 displays reach tier 3 and bleed red.
     #[test]

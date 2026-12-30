@@ -939,3 +939,12 @@ means and records the difference here.
   creator resolves to a known unit (`0x72ab10`-`0x72ab46`), with no check for a unit it already
   walked: a unit created by itself, or two units naming each other, loops for ever.
 - **benilla:** ends the walk at the last unit before the first repeat and asks that unit's auras.
+
+### Held weapons: a weapon field that changes on a model that hides weapons
+
+- **12340:** A model whose `CreatureModelData.Flags` has `0x10` (a wolf, a bear, a gorilla) shows no
+  weapon in its unit's hands: the two routines that hang one test the flag first (`0x72dbd2`,
+  `0x72b802`). The handler for a creature's `UNIT_VIRTUAL_ITEM_SLOT_ID` changing (`0x725010`) hangs
+  the new weapon itself (`0x725177`) with no such test. So a creature given another weapon while it
+  stands in such a model shows it in its paw, until it sheathes or its model changes.
+- **benilla:** keeps the weapon off there too.

@@ -147,14 +147,15 @@ impl MsaaSetting {
 }
 
 /// The sample counts this GPU accepts in all three formats we multisample into (the
-/// `Rgba16Float` target, `Depth32Float` depth, the swapchain), each a separate wgpu capability;
-/// Bevy passes a count on unchecked, and wgpu fails validation on one the device lacks.
+/// `ViewTarget::TEXTURE_FORMAT_HDR` target, `Depth32Float` depth, the swapchain), each a separate
+/// wgpu capability; Bevy passes a count on unchecked, and wgpu fails validation on one the device
+/// lacks.
 fn supported_sample_counts(adapter: &bevy::render::renderer::RenderAdapter) -> Vec<u32> {
     use bevy::image::BevyDefault as _;
     use bevy::render::render_resource::TextureFormat;
 
     let formats = [
-        TextureFormat::Rgba16Float,
+        bevy::render::view::ViewTarget::TEXTURE_FORMAT_HDR,
         TextureFormat::Depth32Float,
         TextureFormat::bevy_default(),
     ];
@@ -343,7 +344,7 @@ pub(crate) type SceneObject = (
 );
 
 /// The `$WOW_MSAA` knob as a Bevy `Msaa` level, 4x when unset. `8` falls back to 4x:
-/// `Rgba16Float` is only guaranteed `[1, 4]` samples, and there is no adapter to ask here.
+/// a color target is only guaranteed `[1, 4]` samples, and there is no adapter to ask here.
 pub fn msaa_from_env() -> bevy::render::view::Msaa {
     use bevy::render::view::Msaa;
     match std::env::var("WOW_MSAA").ok().as_deref() {
@@ -351,7 +352,7 @@ pub fn msaa_from_env() -> bevy::render::view::Msaa {
         Some("2") => Msaa::Sample2,
         Some("8") => {
             warn!(
-                "WOW_MSAA=8: Rgba16Float is only guaranteed [1, 4] samples and this adapter \
+                "WOW_MSAA=8: a color target is only guaranteed [1, 4] samples and this adapter \
                  reports [1, 2, 4] — falling back to 4x rather than panicking the render thread"
             );
             Msaa::Sample4

@@ -40,6 +40,8 @@ pub(crate) struct ModelFrameAlphas(pub(crate) std::collections::HashMap<ModelSlo
 pub(crate) fn model_frame_shape() -> impl Bundle {
     (
         Camera3d::default(),
+        // The UI camera's format, as the view draws into its target.
+        bevy::render::view::Hdr,
         Msaa::Off,
         Tonemapping::None,
         DebandDither::Disabled,

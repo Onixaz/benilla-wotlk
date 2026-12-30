@@ -1029,7 +1029,6 @@ mod tests {
         app.add_plugins((
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             avian3d::prelude::PhysicsPlugins::new(PostUpdate),
         ));
         app.init_asset::<Mesh>()

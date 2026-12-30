@@ -490,7 +490,7 @@ pub(crate) fn cost_systems(app: &mut App) {
 }
 
 /// The full-window player-UI camera: the world, then the quads, then the gamma decode.
-fn spawn_ui_camera(mut commands: Commands) {
+pub(crate) fn spawn_ui_camera(mut commands: Commands) {
     commands.spawn((
         PlayerUiCamera,
         Name::new("player-UI camera"),
@@ -500,7 +500,10 @@ fn spawn_ui_camera(mut commands: Commands) {
         // No MSAA, named because silence means 4×: `Camera` requires `Msaa`, whose default is
         // `Sample4`. The world arrives resolved, and the quads are axis-aligned.
         bevy::render::view::Msaa::Off,
-        // The lane's mandatory decode: the quad pass leaves gamma bytes in the target.
+        // A plain 8-bit target (`ViewTarget::TEXTURE_FORMAT_HDR`), which keeps each gamma byte: an
+        // sRGB one holds 183 of the 256.
+        bevy::render::view::Hdr,
+        // The lane's mandatory last pass, from the target to the swapchain.
         crate::ui_gamma::UiGammaLane::default(),
         // The world as this pass's first draw; `source` is `None` until a world camera draws.
         benilla_world::ffx_glow::FfxBackdrop::default(),

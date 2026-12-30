@@ -860,6 +860,7 @@ fn stream_terrain(
                 env_cubes: adt.env_cubes.clone(),
                 params: tile_params(adt),
                 light_buf: shared_light.0.clone(),
+                no_far_wall: false,
             },
         });
         // One static trimesh per tile from the drawn chunks, built off-thread, riding the root.

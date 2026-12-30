@@ -24,3 +24,7 @@ benilla-wmo = { path = "../benilla-wmo" }
 # bytes, with no averaging to darken mid-tones.
 image = { version = "0.25", default-features = false }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# Counts the group parses, for the test that the loader parses a group once.
+benilla-wmo = { path = "../benilla-wmo", features = ["parse-count"] }

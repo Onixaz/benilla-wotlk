@@ -36,7 +36,6 @@ impl PluginGroup for WorldPlugins {
             .disable::<SolverBodyPlugin>()
             .disable::<IntegratorPlugin>()
             .disable::<SolverPlugin>()
-            .disable::<XpbdSolverPlugin>()
             .disable::<CcdPlugin>()
             .disable::<IslandPlugin>()
             .disable::<IslandSleepingPlugin>()
@@ -248,14 +247,49 @@ impl Plugin for WorldFoundation {
     }
 
     fn finish(&self, app: &mut App) {
-        // Bevy's prepass copies every mesh's `GlobalTransform` into `PreviousGlobalTransform` each
-        // frame for motion vectors; no view here asks for them (no `MotionVectorPrepass`, no TAA),
-        // and a mesh without the component extracts its current transform as its previous one.
-        let _ = app.remove_systems_in_set(
-            PreUpdate,
-            bevy::pbr::update_mesh_previous_global_transforms,
-            bevy::ecs::schedule::ScheduleCleanupPolicy::RemoveSetAndSystems,
-        );
+        crate::scene_draw::drop_prepass_and_oit(app);
         crate::scene_draw::drop_bevy_passes(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::pbr::{
+        prepare_prepass_view_bind_group, prepare_previous_view_uniforms,
+        queue_prepass_material_meshes, specialize_prepass_material_meshes,
+    };
+    use bevy::render::{Render, RenderApp};
+
+    /// The shadow maps draw with the prepass's commands, which bind what
+    /// `prepare_prepass_view_bind_group` builds: with it removed, the first creature that casts a
+    /// shadow (`extShadowQuality` 1 to 5) panics the renderer. The rest of the prepass goes.
+    #[test]
+    fn the_shadow_maps_keep_their_view_bind_group() {
+        let mut render_app = SubApp::new();
+        render_app.add_systems(
+            Render,
+            (
+                prepare_prepass_view_bind_group,
+                prepare_previous_view_uniforms,
+                specialize_prepass_material_meshes,
+                queue_prepass_material_meshes,
+            ),
+        );
+        let mut app = App::new();
+        app.insert_sub_app(RenderApp, render_app);
+
+        WorldFoundation.finish(&mut app);
+
+        app.sub_app_mut(RenderApp)
+            .edit_schedule(Render, |schedule| {
+                let graph = schedule.graph_mut();
+                let kept = graph.remove_unbuilt_systems_in_set(prepare_prepass_view_bind_group);
+                assert_eq!(kept, 1, "the shadow maps' bind group is no longer prepared");
+                let prepass = graph.remove_unbuilt_systems_in_set(prepare_previous_view_uniforms)
+                    + graph.remove_unbuilt_systems_in_set(specialize_prepass_material_meshes)
+                    + graph.remove_unbuilt_systems_in_set(queue_prepass_material_meshes);
+                assert_eq!(prepass, 0, "the unused prepass still runs");
+            });
     }
 }

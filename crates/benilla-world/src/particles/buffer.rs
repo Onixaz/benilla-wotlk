@@ -102,7 +102,7 @@ impl EffectBlend {
 pub enum EffectTopology {
     /// Whole quads: 4 perimeter-order corners each, indexed `[b, b+1, b+2, b, b+2, b+3]`.
     Quads,
-    /// A plain triangle list: identity indices (the decal projector's fans, rain's streaks).
+    /// A plain triangle list: identity indices (the decal projector's fans, rain's splashes).
     Tris,
     /// Particles expanded on the GPU: the range counts [`GpuParticle`] instances in
     /// [`EffectQuads::particles`], drawn instanced over [`EffectDraw::particle_verts`].
@@ -110,6 +110,26 @@ pub enum EffectTopology {
     /// A triangle list that lays a ground map ([`EffectDraw::map`]) over the terrain: `uv` is the
     /// map's, `color.x` the height the map's own heights are measured from.
     GroundMap,
+    /// Rain's falling drops, each expanded on the GPU to its triangle: the range counts [`Streak`]
+    /// instances in [`EffectQuads::streaks`].
+    Streaks,
+}
+
+/// One falling raindrop as the GPU expansion reads it, in world space.
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct Streak {
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+}
+
+/// What every [`Streak`] of a frame shares.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct StreakShape {
+    /// Turns the tail alone, never the base.
+    pub tilt: Quat,
+    pub half_width: f32,
+    pub tail: f32,
 }
 
 /// Which vertex-id range (`0..6` head, `6..12` tail, `0..12` both) a GPU-expanded particle draw
@@ -187,7 +207,14 @@ pub const GPU_ROTATES: u32 = 4;
 pub const GPU_RANDOM_SPIN_SIGN: u32 = 8;
 pub const GPU_TAIL_CLAMPS: u32 = 16;
 
-/// One draw's fog colour policy, one canonical row of the shader's params uniform.
+/// One draw's fog: its colour policy and its curve, one canonical row of the shader's params
+/// uniform ([`Self::params_row`]).
+///
+/// The policies of an M2 material (particles, ribbons, ground effects, a missile's) take its
+/// model's curve, the scene rate included: the reference sets their fog with the model's light in
+/// the M2 material state (`0x81fb10` → `0x873210`, rate `[light+0xb4]` into c30.z), and the
+/// `Particle` effects' programs (`CDiffuse_T1`, `Color_T1`) raise the factor to it, as every model
+/// batch's do.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum EffectFog {
     /// No fog (params.x = 0): file flag 0x8, the decals and foam.
@@ -202,6 +229,9 @@ pub enum EffectFog {
     Grey,
     /// Rain's forced grey fog (params.y = 1, zw 70..75), its Mod2x distance fade.
     Rain,
+    /// The scene fog without the rate (params.x = 1, z = 0): the underwater drift cloud, which the
+    /// reference draws with no effect bound (`0x79ca70`), so no program raises its factor.
+    FixedScene,
 }
 
 impl EffectFog {
@@ -236,6 +266,38 @@ impl EffectFog {
             EffectFog::White => 3,
             EffectFog::Grey => 4,
             EffectFog::Rain => 5,
+            EffectFog::FixedScene => 6,
+        }
+    }
+
+    /// Every policy, in [`Self::slot`] order.
+    pub(crate) const ALL: [EffectFog; 7] = [
+        EffectFog::Off,
+        EffectFog::Scene,
+        EffectFog::Black,
+        EffectFog::White,
+        EffectFog::Grey,
+        EffectFog::Rain,
+        EffectFog::FixedScene,
+    ];
+
+    /// The shader's params row: `x` the colour policy (0 off, 1 scene, 2 black, 3 white, 4 grey);
+    /// `y` rain's forced fog with `zw` its start and end; otherwise `z` 1 for the M2 effect's curve,
+    /// `factor^rate` with the scene rate (shared-light row 20), and 0 for the linear factor.
+    pub(crate) fn params_row(self) -> Vec4 {
+        match self {
+            EffectFog::Off => Vec4::ZERO,
+            EffectFog::Scene => Vec4::new(1.0, 0.0, 1.0, 0.0),
+            EffectFog::Black => Vec4::new(2.0, 0.0, 1.0, 0.0),
+            EffectFog::White => Vec4::new(3.0, 0.0, 1.0, 0.0),
+            EffectFog::Grey => Vec4::new(4.0, 0.0, 1.0, 0.0),
+            EffectFog::Rain => Vec4::new(
+                0.0,
+                1.0,
+                crate::weather::RAIN_FOG_START,
+                crate::weather::RAIN_FOG_END,
+            ),
+            EffectFog::FixedScene => Vec4::new(1.0, 0.0, 0.0, 0.0),
         }
     }
 }
@@ -282,7 +344,8 @@ pub struct EffectDraw {
     pub(crate) cam_relative: bool,
     pub(crate) no_depth_test: bool,
     /// Vertex range in [`EffectQuads::verts`] (a multiple of 4 for quads, 3 for tris), or
-    /// particle range in [`EffectQuads::particles`] for [`EffectTopology::Particles`].
+    /// particle range in [`EffectQuads::particles`] for [`EffectTopology::Particles`], or drop
+    /// range in [`EffectQuads::streaks`] for [`EffectTopology::Streaks`].
     pub range: Range<u32>,
     /// Per-instance vertex-id range (`0..6`, `6..12`, or `0..12`) for [`EffectTopology::Particles`].
     pub(crate) particle_verts: Range<u32>,
@@ -303,6 +366,9 @@ pub struct EffectQuads {
     /// The GPU-expanded pools and their particles ([`EffectTopology::Particles`]).
     pub pools: Vec<GpuPool>,
     pub particles: Vec<GpuParticle>,
+    /// The GPU-expanded raindrops ([`EffectTopology::Streaks`]) and their shape.
+    pub streaks: Vec<Streak>,
+    pub streak_shape: StreakShape,
     /// This frame's ground maps, each a run of [`Self::map_verts`].
     pub(crate) maps: Vec<GroundMapDraw>,
     pub(crate) map_verts: Vec<MapVertex>,
@@ -319,6 +385,8 @@ impl Default for EffectQuads {
             draws: Vec::new(),
             pools: Vec::new(),
             particles: Vec::new(),
+            streaks: Vec::new(),
+            streak_shape: StreakShape::default(),
             maps: Vec::new(),
             map_verts: Vec::new(),
             // True, so a fixture with no clear can commit; the app's `Last` reset arms the check.
@@ -433,6 +501,24 @@ impl EffectQuads {
         self.push_draw(first..end, vert_range, EffectTopology::Particles, spec);
     }
 
+    /// Push raindrops for the GPU expansion and close their draw; none commits nothing.
+    pub fn commit_streaks(
+        &mut self,
+        drops: impl IntoIterator<Item = Streak>,
+        spec: EffectDrawSpec,
+    ) {
+        debug_assert!(
+            self.cleared_this_frame,
+            "effect-stream write before `begin_effect_frame`: this draw is about to be erased."
+        );
+        let start = self.streaks.len() as u32;
+        self.streaks.extend(drops);
+        let end = self.streaks.len() as u32;
+        if end > start {
+            self.push_draw(start..end, 0..0, EffectTopology::Streaks, spec);
+        }
+    }
+
     /// Reserve one GPU-expanded pool and its draw record ahead of a parallel pack into
     /// [`Self::particles`]; returns `(pool_index, first_particle)` for the pack pass.
     pub(crate) fn reserve_particle_draw(
@@ -518,6 +604,7 @@ pub fn begin_effect_frame(mut quads: ResMut<EffectQuads>) {
     quads.draws.clear();
     quads.pools.clear();
     quads.particles.clear();
+    quads.streaks.clear();
     quads.maps.clear();
     quads.map_verts.clear();
     quads.cleared_this_frame = true;

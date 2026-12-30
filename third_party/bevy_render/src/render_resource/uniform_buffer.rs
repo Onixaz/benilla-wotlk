@@ -1,11 +1,12 @@
-use core::{marker::PhantomData, num::NonZero};
+use core::marker::PhantomData;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::{
     render_resource::Buffer,
     renderer::{RenderDevice, RenderQueue},
 };
 use encase::{
-    internal::{AlignmentValue, BufferMut, WriteInto},
+    internal::{AlignmentValue, WriteInto},
     DynamicUniformBuffer as DynamicUniformBufferWrapper, ShaderType,
     UniformBuffer as UniformBufferWrapper,
 };
@@ -179,7 +180,25 @@ pub struct DynamicUniformBuffer<T: ShaderType> {
     label: Option<String>,
     changed: bool,
     buffer_usage: BufferUsages,
+    uploaded: Arc<Mutex<Uploaded>>,
     _marker: PhantomData<fn() -> T>,
+}
+
+/// What the last [`DynamicUniformBufferWriter`] left in the GPU-side buffer.
+#[derive(Default)]
+struct Uploaded {
+    bytes: Vec<u8>,
+    /// The bytes before those, kept for their allocation.
+    spare: Vec<u8>,
+}
+
+impl Uploaded {
+    /// Take the bytes a writer wrote; `true` when the buffer does not hold them yet.
+    fn take(&mut self, bytes: Vec<u8>) -> bool {
+        let changed = self.bytes != bytes;
+        self.spare = core::mem::replace(&mut self.bytes, bytes);
+        changed
+    }
 }
 
 impl<T: ShaderType> Default for DynamicUniformBuffer<T> {
@@ -190,6 +209,7 @@ impl<T: ShaderType> Default for DynamicUniformBuffer<T> {
             label: None,
             changed: false,
             buffer_usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
+            uploaded: Arc::default(),
             _marker: PhantomData,
         }
     }
@@ -203,6 +223,7 @@ impl<T: ShaderType + WriteInto> DynamicUniformBuffer<T> {
             label: None,
             changed: false,
             buffer_usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
+            uploaded: Arc::default(),
             _marker: PhantomData,
         }
     }
@@ -256,21 +277,17 @@ impl<T: ShaderType + WriteInto> DynamicUniformBuffer<T> {
         self.changed = true;
     }
 
-    /// Creates a writer that can be used to directly write elements into the target buffer.
-    ///
-    /// This method uses less memory and performs fewer memory copies using over [`push`] and [`write_buffer`].
+    /// Creates a writer that writes elements into the target buffer when it is dropped, and only if
+    /// they differ from what the last writer left there.
     ///
     /// `max_count` *must* be greater than or equal to the number of elements that are to be written to the buffer, or
-    /// the writer will panic while writing.  Dropping the writer will schedule the buffer write into the provided
-    /// [`RenderQueue`].
+    /// the write will overrun the buffer, a validation error.  Dropping the writer will schedule the buffer write into
+    /// the provided [`RenderQueue`].
     ///
     /// If there is no GPU-side buffer allocated to hold the data currently stored, or if a GPU-side buffer previously
     /// allocated does not have enough capacity to hold `max_count` elements, a new GPU-side buffer is created.
     ///
     /// Returns `None` if there is no allocated GPU-side buffer, and `max_count` is 0.
-    ///
-    /// [`push`]: Self::push
-    /// [`write_buffer`]: Self::write_buffer
     #[inline]
     pub fn get_writer<'a>(
         &'a mut self,
@@ -288,7 +305,7 @@ impl<T: ShaderType + WriteInto> DynamicUniformBuffer<T> {
             AlignmentValue::new(device.limits().min_uniform_buffer_offset_alignment as u64)
         };
 
-        let mut capacity = self.buffer.as_deref().map(wgpu::Buffer::size).unwrap_or(0);
+        let capacity = self.buffer.as_deref().map(wgpu::Buffer::size).unwrap_or(0);
         let size = alignment
             .round_up(T::min_size().get())
             .checked_mul(max_count as u64)
@@ -301,28 +318,28 @@ impl<T: ShaderType + WriteInto> DynamicUniformBuffer<T> {
                 size,
                 mapped_at_creation: false,
             });
-            capacity = buffer.size();
             self.buffer = Some(buffer);
             self.changed = false;
+            self.forget_uploaded();
         }
 
-        if let Some(buffer) = self.buffer.as_deref() {
-            let buffer_view = queue
-                .write_buffer_with(buffer, 0, NonZero::<u64>::new(buffer.size())?)
-                .unwrap();
-            Some(DynamicUniformBufferWriter {
-                buffer: encase::DynamicUniformBuffer::new_with_alignment(
-                    QueueWriteBufferViewWrapper {
-                        capacity: capacity as usize,
-                        buffer_view,
-                    },
-                    alignment.get(),
-                ),
-                _marker: PhantomData,
-            })
-        } else {
-            None
-        }
+        let target = self.buffer.clone()?;
+        let mut uploaded = self.uploaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut bytes = core::mem::take(&mut uploaded.spare);
+        bytes.clear();
+        Some(DynamicUniformBufferWriter {
+            buffer: DynamicUniformBufferWrapper::new_with_alignment(bytes, alignment.get()),
+            uploaded: self.uploaded.clone(),
+            target,
+            queue: queue.clone(),
+            _marker: PhantomData,
+        })
+    }
+
+    /// The GPU-side buffer no longer holds what the last writer left.
+    fn forget_uploaded(&self) {
+        let mut uploaded = self.uploaded.lock().unwrap_or_else(PoisonError::into_inner);
+        uploaded.bytes.clear();
     }
 
     /// Queues writing of data from system RAM to VRAM using the [`RenderDevice`]
@@ -332,6 +349,7 @@ impl<T: ShaderType + WriteInto> DynamicUniformBuffer<T> {
     /// allocated does not have enough capacity, a new GPU-side buffer is created.
     #[inline]
     pub fn write_buffer(&mut self, device: &RenderDevice, queue: &RenderQueue) {
+        self.forget_uploaded();
         let capacity = self.buffer.as_deref().map(wgpu::Buffer::size).unwrap_or(0);
         let size = self.scratch.as_ref().len() as u64;
 
@@ -358,7 +376,10 @@ impl<T: ShaderType + WriteInto> DynamicUniformBuffer<T> {
 ///
 /// For more information, see [`DynamicUniformBuffer::get_writer`].
 pub struct DynamicUniformBufferWriter<T> {
-    buffer: encase::DynamicUniformBuffer<QueueWriteBufferViewWrapper>,
+    buffer: DynamicUniformBufferWrapper<Vec<u8>>,
+    uploaded: Arc<Mutex<Uploaded>>,
+    target: Buffer,
+    queue: RenderQueue,
     _marker: PhantomData<fn() -> T>,
 }
 
@@ -368,29 +389,13 @@ impl<T: ShaderType + WriteInto> DynamicUniformBufferWriter<T> {
     }
 }
 
-/// A wrapper to work around the orphan rule so that [`wgpu::QueueWriteBufferView`] can implement
-/// [`BufferMut`].
-struct QueueWriteBufferViewWrapper {
-    buffer_view: wgpu::QueueWriteBufferView,
-    // Must be kept separately and cannot be retrieved from buffer_view, as the read-only access will
-    // invoke a panic.
-    capacity: usize,
-}
-
-impl BufferMut for QueueWriteBufferViewWrapper {
-    #[inline]
-    fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    #[inline]
-    fn write<const N: usize>(&mut self, offset: usize, val: &[u8; N]) {
-        self.buffer_view.write(offset, val);
-    }
-
-    #[inline]
-    fn write_slice(&mut self, offset: usize, val: &[u8]) {
-        self.buffer_view.write_slice(offset, val);
+impl<T> Drop for DynamicUniformBufferWriter<T> {
+    fn drop(&mut self) {
+        let bytes = core::mem::take(self.buffer.as_mut());
+        let mut uploaded = self.uploaded.lock().unwrap_or_else(PoisonError::into_inner);
+        if uploaded.take(bytes) {
+            self.queue.write_buffer(&self.target, 0, &uploaded.bytes);
+        }
     }
 }
 

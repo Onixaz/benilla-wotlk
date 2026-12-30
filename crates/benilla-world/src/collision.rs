@@ -718,7 +718,6 @@ mod collider_mass_update {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
         if drop {
@@ -763,7 +762,6 @@ mod moved_position_sync {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
         app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
@@ -844,7 +842,6 @@ mod moved_position_sync {
         app.add_plugins((
             MinimalPlugins,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(bevy::app::PreUpdate),
         ));
         app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
@@ -1017,7 +1014,6 @@ mod liquid_trace_mask {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
         app.init_asset::<Mesh>();
@@ -1077,7 +1073,6 @@ mod liquid_trace_mask {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
         app.init_asset::<Mesh>();
@@ -1372,7 +1367,6 @@ mod contact_pipeline {
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
         ));
         if broad_phase {
             app.add_plugins(physics);

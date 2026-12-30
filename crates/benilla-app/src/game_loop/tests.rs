@@ -764,7 +764,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("bevy_render::", "Engine"),
     ("bevy_sprite::", "Engine"),
     ("bevy_sprite_render::", "Engine"),
-    ("bevy_text::", "Engine"),
 ];
 
 /// The idle handlers' work, by a suffix of each system's name.

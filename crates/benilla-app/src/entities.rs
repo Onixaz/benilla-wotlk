@@ -2384,6 +2384,72 @@ mod display_mirror_tests {
     use super::*;
     use crate::portrait::PortraitSeat;
 
+    /// A one-bone model whose Stand loops one sequence: `moves` says whether that Stand poses the
+    /// bone, as an item, a glow or an effect model may.
+    pub(super) fn model_whose_idle(moves: bool) -> crate::entities::display::DisplayModel {
+        let mut dm = crate::entities::display::empty_shell();
+        dm.parts = Some(vec![part(None), part(None)]);
+        dm.skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            ..Default::default()
+        };
+        dm.inverse_bindposes = Some(Handle::default());
+        // Stand's pose source: bone 0 keyed down from its rest, or at its rest.
+        let node = bevy::animation::graph::AnimationNodeIndex::new(1);
+        let mut pose = benilla_assets::PoseSource::default();
+        pose.set_node(node, 0, 0);
+        pose.set_node_seq(node, 0);
+        let mut clip = benilla_assets::PoseClip::default();
+        clip.push(benilla_assets::PoseBone {
+            bone: 0,
+            translation: benilla_assets::PoseTrack::new(&[(
+                0.0,
+                if moves {
+                    Vec3::new(0.0, -0.2, 0.0)
+                } else {
+                    Vec3::ZERO
+                },
+            )]),
+            rotation: benilla_assets::PoseTrack::default(),
+            scale: benilla_assets::PoseTrack::default(),
+        });
+        pose.clips.push(clip);
+        dm.animations = Some(benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node,
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: moves,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: vec![0],
+            global_bones: Vec::new(),
+            first_seq: moves.then_some(0),
+            pose: std::sync::Arc::new(pose),
+        });
+        dm
+    }
+
     /// One synthetic batch, plain or camera-facing on `bone`.
     pub(super) fn part(billboard: Option<u16>) -> crate::entities::display::EntityPart {
         crate::entities::display::EntityPart {

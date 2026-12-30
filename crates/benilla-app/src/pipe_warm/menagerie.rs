@@ -46,18 +46,14 @@ pub(super) struct WarmLanes<'w> {
     ui_quads: ResMut<'w, Assets<crate::ui_pass::UiQuadMaterial>>,
 }
 
-/// A booth camera, its layer and whether it is a bake (HDR) or a model frame (not). Booths run
-/// `Msaa::Off`, so each model pipeline has a samples=1 twin per projection class and HDR bit: a
-/// real booth's Perspective placeholder, and the custom projection its first bake installs, which
-/// the twins ([`crate::portrait::spawn_warm_booth`], [`crate::portrait::spawn_warm_frame`]) carry.
+/// A booth camera and its layer. Booths run `Msaa::Off`, so each model pipeline has a samples=1
+/// twin per projection class: a real booth's Perspective placeholder, and the custom projection its
+/// first bake installs, which the twins ([`crate::portrait::spawn_warm_booth`],
+/// [`crate::portrait::spawn_warm_frame`]) carry.
 pub(super) type BoothCamQuery<'w, 's> = Query<
     'w,
     's,
-    (
-        Entity,
-        &'static bevy::camera::visibility::RenderLayers,
-        Has<bevy::render::view::Hdr>,
-    ),
+    (Entity, &'static bevy::camera::visibility::RenderLayers),
     With<crate::portrait::BoothCam>,
 >;
 
@@ -219,7 +215,7 @@ fn rig_cell_layouts<'a>(
 pub(super) fn spawn_menagerie(
     commands: &mut Commands,
     cam: Entity,
-    booths: &[(Entity, bevy::camera::visibility::RenderLayers, bool)],
+    booths: &[(Entity, bevy::camera::visibility::RenderLayers)],
     twins: &[(Entity, bevy::camera::visibility::RenderLayers)],
     warm_frame: &(Entity, bevy::camera::visibility::RenderLayers),
     warm_ortho: &(Entity, bevy::camera::visibility::RenderLayers),
@@ -488,7 +484,7 @@ pub(super) fn spawn_menagerie(
         for mat in &mats {
             spawn_model_rig(commands, cam, None, mesh, aabb, *skinned, mat);
             count += 1;
-            for (booth_cam, layers, _) in booths {
+            for (booth_cam, layers) in booths {
                 spawn_model_rig(
                     commands,
                     *booth_cam,
@@ -510,7 +506,7 @@ pub(super) fn spawn_menagerie(
         for mat in mats.iter().chain(far_mats.iter()) {
             spawn_model_rig(commands, cam, None, mesh, aabb, *skinned, mat);
             count += 1;
-            for (booth_cam, layers, _) in booths {
+            for (booth_cam, layers) in booths {
                 spawn_model_rig(
                     commands,
                     *booth_cam,
@@ -554,10 +550,10 @@ pub(super) fn spawn_menagerie(
             }
         }
     }
-    // The off-world rig lane: the glue scene and glue character draw it on the glue camera (the
-    // HDR Perspective booth), and the UI tiles draw it on the non-HDR custom and orthographic
-    // model-frame cameras, with the tile's cell scissor clone (`anim_slots.w`).
-    if let Some((glue_cam, glue_layers, _)) = booths.iter().find(|(_, _, hdr)| *hdr) {
+    // The off-world rig lane: the glue scene and glue character draw it on the glue camera (a
+    // Perspective booth), and the UI tiles draw it on the custom and orthographic model-frame
+    // cameras, with the tile's cell scissor clone (`anim_slots.w`).
+    if let Some((glue_cam, glue_layers)) = booths.first() {
         for (mesh, aabb, skinned) in layouts.iter().chain(&uv2_layouts) {
             for mat in rig_mats.iter().chain(rig_zfill_mats.iter()) {
                 spawn_model_rig(
@@ -736,7 +732,7 @@ pub(super) fn spawn_menagerie(
                 mat.clone(),
                 &mut count,
             );
-            for (booth_cam, layers, _) in booths {
+            for (booth_cam, layers) in booths {
                 spawn_lane_rig(
                     commands,
                     *booth_cam,
@@ -1140,7 +1136,8 @@ mod tests {
     #[test]
     fn every_material_lane_has_a_warm_contributor() {
         // Lanes that never need the menagerie:
-        // - TerrainMaterial / WdlMaterial: always drawn under the entry cover, no variant axis.
+        // - TerrainMaterial / WdlMaterial: always drawn under the entry cover. Terrain has one
+        //   variant, the far-wall twin, and a cell in sight draws its base first, then its twin.
         // - AddUiMaterial: glue screens only, and every pre-world frame counts as covered.
         let families: [(&str, &[&str]); 3] = [
             ("MaterialPlugin::<", &["TerrainMaterial", "WdlMaterial"]),

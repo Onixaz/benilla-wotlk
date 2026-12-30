@@ -735,7 +735,9 @@ impl From<ColorGrading> for ColorGradingUniform {
 pub struct NoIndirectDrawing;
 
 impl ViewTarget {
-    pub const TEXTURE_FORMAT_HDR: TextureFormat = TextureFormat::Rgba16Float;
+    // benilla: gamma-encoded 8-bit linear target instead of Rgba16Float (halves world/FFX
+    // bandwidth and hardware-saturates at [0, 1] as 12340's 8-bit backbuffer does).
+    pub const TEXTURE_FORMAT_HDR: TextureFormat = TextureFormat::Rgba8Unorm;
 
     /// Retrieve this target's main texture's color attachment.
     pub fn get_color_attachment(&self) -> RenderPassColorAttachment<'_> {
@@ -852,6 +854,20 @@ impl ViewTarget {
     #[inline]
     pub fn out_texture_view_format(&self) -> TextureFormat {
         self.out_texture.view_format
+    }
+
+    /// benilla: the format of the output's plain view ([`Self::out_texture_plain_attachment`]).
+    pub fn out_texture_plain_format(&self) -> Option<TextureFormat> {
+        self.out_texture.plain_format()
+    }
+
+    /// benilla: the output through a view that writes bytes as they are, with no sRGB conversion;
+    /// `None` for an image target, or a window whose surface takes no second view format.
+    pub fn out_texture_plain_attachment(
+        &self,
+        clear_color: Option<LinearRgba>,
+    ) -> Option<RenderPassColorAttachment<'_>> {
+        self.out_texture.get_plain_attachment(clear_color)
     }
 
     /// This will start a new "post process write", which assumes that the caller
@@ -1029,6 +1045,14 @@ pub fn prepare_view_attachments(
                     .cloned()
                     .zip(target.get_texture_view_format(&windows, &images, &manual_texture_views))
                     .map(|(view, format)| OutputColorAttachment::new(view.clone(), format))
+                    .map(|attachment| match target {
+                        NormalizedRenderTarget::Window(window) => attachment.with_plain(
+                            windows
+                                .get(&window.entity())
+                                .and_then(|window| window.swap_chain_plain_view.clone()),
+                        ),
+                        _ => attachment,
+                    })
                 else {
                     continue;
                 };

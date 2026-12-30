@@ -423,9 +423,6 @@ pub(crate) struct Player {
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
-    /// The arc's take-off vertical speed (yd/s, WoW +Z up), the client's fall-start argument
-    /// (`+0xb8`) and the jump tail's `zspeed`: the jump speed for a jump, exactly 0 for a step-off.
-    pub(super) jump_zspeed: f32,
     /// The facing (Bevy yaw, radians): the aim sent as orientation and the basis WASD move in.
     /// Right-drag and movement sync it to the camera, left-drag does not; the body is `model_yaw`.
     pub(super) face_yaw: f32,

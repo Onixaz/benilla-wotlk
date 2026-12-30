@@ -1900,7 +1900,6 @@ fn apply_self_move(
             let (vel_y, xy) = crate::net::jump_seed(m.jump, m.fall_time, player.modes.feather_fall);
             let t = m.fall_time as f32 / 1000.0;
             player.airborne_since = Some(time.elapsed_secs() - t);
-            player.jump_zspeed = m.jump.map_or(0.0, |j| -j.zspeed);
             player.vel_y = vel_y;
             player.horiz_vel = wow_to_bevy([xy[0], xy[1], 0.0]);
         }

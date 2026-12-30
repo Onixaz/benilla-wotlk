@@ -437,21 +437,14 @@ fn run_warm_pass(
         commands.entity(warm_ortho.0).insert(WarmRig);
         // The effect lane's stand-in texture, held for the life of the pass.
         warm.effect_tex = Some(lanes.images.add(Image::default()));
-        // One real booth of each view key: a bake's (HDR) and a model frame's (not).
-        let booths: Vec<(Entity, bevy::camera::visibility::RenderLayers, bool)> = [true, false]
-            .into_iter()
-            .filter_map(|hdr| {
-                booth
-                    .iter()
-                    .find(|(_, _, h)| *h == hdr)
-                    .map(|(e, l, h)| (e, l.clone(), h))
-            })
-            .collect();
+        // One real booth: a bake's view key is a model frame's.
+        let booths: Vec<(Entity, bevy::camera::visibility::RenderLayers)> =
+            booth.iter().take(1).map(|(e, l)| (e, l.clone())).collect();
         // Every camera the menagerie hangs rigs on, for the census.
         warm.anchors = vec![cam, warm_booth.0, warm_frame.0, warm_ortho.0];
-        warm.anchors.extend(booths.iter().map(|(e, _, _)| *e));
+        warm.anchors.extend(booths.iter().map(|(e, _)| *e));
         warm.warming_views.clear();
-        let twins = [warm_booth.clone(), warm_frame.clone()];
+        let twins = [warm_booth.clone()];
         let count = spawn_menagerie(
             &mut commands,
             cam,
@@ -824,6 +817,28 @@ fn warm_effect_lane(
                 );
             }
         }
+        // Rain's streaks (`EFFECT_STREAKS`), warmed as the one combination that ships. Without a
+        // shape it is zero-sized.
+        quads.commit_streaks(
+            [benilla_world::particles::buffer::Streak::default()],
+            EffectDrawSpec {
+                cam,
+                texture: tex.id(),
+                blend: EffectBlend::Mod2x,
+                fog: EffectFog::Rain,
+                lighting: benilla_world::particles::buffer::EffectLighting::None,
+                anchor: Vec3::ZERO,
+                bias: 0.0,
+                sort: None,
+                raster_bias: 0,
+                raster_slope: 0.0,
+                cam_relative: false,
+                no_depth_test: false,
+                main_entity: cam,
+                light: None,
+                clip: None,
+            },
+        );
         // Depth-test off, warmed as the one combination that ships: the weapon swing trail,
         // alpha-blended, unlit, no rasterizer settle.
         let start = quads.begin();

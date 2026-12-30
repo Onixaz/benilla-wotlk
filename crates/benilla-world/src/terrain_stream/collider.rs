@@ -474,7 +474,6 @@ mod tests {
                 MinimalPlugins,
                 bevy::transform::TransformPlugin,
                 bevy::asset::AssetPlugin::default(),
-                bevy::scene::ScenePlugin,
                 avian3d::prelude::PhysicsPlugins::new(bevy::app::PostUpdate),
             ));
             app.init_asset::<Mesh>();

@@ -195,10 +195,6 @@ pub(super) fn update(lua: &Lua, h: crate::widget::FrameHandle) {
 /// `MinimapCompassTexture` by minus its facing while the map rotates, else back to 0 (`0x57d5b0`),
 /// its corners written when the angle moves.
 pub(super) fn paint(lua: &Lua) {
-    // With no disc mask the draw returns before either turn (`0x581e89`): the corners stay put.
-    if !super::live::read_live(|l| l.minimap_has_mask()).unwrap_or(true) {
-        return;
-    }
     let angles: Vec<f32> = {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
@@ -225,16 +221,27 @@ pub(super) fn paint(lua: &Lua) {
     let Ok(rh) = super::region::region_handle_of(lua, &t) else {
         return;
     };
-    let mut model = crate::script::model_mut_of(lua);
-    let visible = !model.region_data.get(&rh).is_some_and(|d| d.hidden)
-        && model
-            .arena
-            .region(rh)
-            .and_then(|r| model.arena.frame(r.owner))
-            .is_some_and(|f| f.effective_visible);
+    let visible = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        !model.region_data.get(&rh).is_some_and(|d| d.hidden)
+            && model
+                .arena
+                .region(rh)
+                .and_then(|r| model.arena.frame(r.owner))
+                .is_some_and(|f| f.effective_visible)
+    };
     if !visible {
         return;
     }
+    // With no disc mask the draw returns before either turn (`0x581e89`): the corners stay put.
+    // Checked after compass visibility: with `rotateMinimap` off (default), `MinimapCompassTexture`
+    // is hidden, so steady-state frames skip the live world view lookup altogether.
+    if !super::live::read_live(|l| l.minimap_has_mask()).unwrap_or(true) {
+        return;
+    }
+    let mut model = crate::script::model_mut_of(lua);
     for radians in angles {
         let coords = Some(super::region::rotation_corners(radians, 0.5, 0.5));
         if model.region_data.get(&rh).map(|d| d.tex_coords) != Some(coords) {

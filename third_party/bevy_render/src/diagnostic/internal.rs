@@ -26,6 +26,10 @@ const MAX_PIPELINE_STATISTICS: u32 = 128;
 const TIMESTAMP_SIZE: u64 = 8;
 const PIPELINE_STATISTICS_SIZE: u64 = 40;
 
+// benilla: how many frames may wait for their statistics at once. Each holds query sets of its own,
+// and an Apple GPU refuses the 33rd timestamp set, which loses the device.
+const MAX_SUBMITTED_FRAMES: usize = 8;
+
 struct DiagnosticsRecorderInternal {
     timestamp_period_ns: f32,
     features: Features,
@@ -118,6 +122,15 @@ impl DiagnosticsRecorder {
         let tracy_gpu_context = self.0.tracy_gpu_context.clone();
 
         let internal = &mut self.0;
+
+        // benilla: with that many frames waiting and none back to reuse, this one goes unreported
+        // and its query sets serve the next.
+        if internal.finished_frames.is_empty()
+            && internal.submitted_frames.len() >= MAX_SUBMITTED_FRAMES
+        {
+            return;
+        }
+
         internal
             .current_frame
             .get_mut()
