@@ -430,6 +430,8 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_world::wdl::stream_wdl", "World/World"),
     ("benilla_world::weather::precip::", "World/World"),
+    // The taxi mount's call (`0x4d0110` at `0x4fab78`), ahead of the tail's trajectory.
+    ("benilla_app::sound::creature::taxi_calls", "World/Tail"),
     // The tail's trajectory update (`0x6fe7e0`), and the world state UI timers (`0x5488f0`).
     ("benilla_app::vehicle::shot::", "World/Tail"),
     ("benilla_app::vehicle::targeting::", "World/Tail"),

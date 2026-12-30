@@ -1,9 +1,8 @@
 //! Creature voice: `CreatureDisplayInfo.SoundID` to `CreatureSoundData.dbc`, 38 columns of
 //! per-display voice kits in 12340, whose names are the community's, since a DBC carries none.
 //! `SoundFidget` holds five kits (14-18), so the columns after it sit one later than 5875's; column
-//! 23 (`NPCSoundID`) is empty on every row and unread, and the taxi call's two delay floats (31, 32)
-//! are unread. A display whose own `SoundID` is 0, nearly every one, resolves through
-//! `CreatureModelData.SoundID` (col 13), as the client does.
+//! 23 (`NPCSoundID`) is empty on every row and unread. A display whose own `SoundID` is 0, nearly
+//! every one, resolves through `CreatureModelData.SoundID` (col 13), as the client does.
 
 use std::collections::HashMap;
 
@@ -12,7 +11,7 @@ use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
 use crate::creatures::{creature_display_info_schema, creature_model_data_schema};
-use crate::dbc::{parse, u32_at};
+use crate::dbc::{f32_at, parse, u32_at};
 use crate::dbc_layout::LAYOUTS;
 
 /// One `CreatureSoundData` row; every field is a `SoundEntries` kit id (0 for none) unless noted.
@@ -33,7 +32,7 @@ pub struct CreatureVoice {
     pub wing_flap: u32,
     pub wing_glide: u32,
     pub alert: u32,
-    /// Fired by `$FD1`..`$FD5` (`0x7471a0`).
+    /// Fired by `$FD1`..`$FD5` (`0x7471a0`); the fifth is also a taxi mount's call (`0x4d02d5`).
     pub fidget: [u32; 5],
     /// Fired by `$AH0`..`$AH3`.
     pub custom_attack: [u32; 4],
@@ -52,6 +51,9 @@ pub struct CreatureVoice {
     /// Column 30, `SMSG_PET_DISMISS_SOUND`'s parting line: 5875's handler reads `[row+0x74]` and
     /// plays it at a bare world position, since the pet is gone.
     pub pet_dismiss: u32,
+    /// Columns 31 and 32, the shortest and longest seconds between a taxi mount's calls
+    /// (`0x7462a0`, `0x7462c0`).
+    pub taxi_call_delay: [f32; 2],
     /// Column 33, fired by `$BRT` (`0x732faa`).
     pub birth: u32,
     /// Column 34, fired by `$SCD` (`0x732b1d`).
@@ -159,6 +161,7 @@ pub fn load_creature_voice_catalog(chain: &mut Chain) -> Result<CreatureVoiceCat
     for r in rs.records() {
         let Some(id) = u32_at(r, 0) else { continue };
         let g = |i: usize| u32_at(r, i).unwrap_or(0);
+        let float = |i: usize| f32_at(r, i).unwrap_or(0.0);
         rows.insert(
             id,
             CreatureVoice {
@@ -181,6 +184,7 @@ pub fn load_creature_voice_catalog(chain: &mut Chain) -> Result<CreatureVoiceCat
                 pet_attack: g(28),
                 pet_order: g(29),
                 pet_dismiss: g(30),
+                taxi_call_delay: [float(31), float(32)],
                 birth: g(33),
                 directed_cast: g(34),
                 submerge: g(35),
@@ -291,6 +295,35 @@ mod tests {
             .expect("human male resolves via the model");
         assert_eq!(human.footstep_class, 7);
     }
+    /// The eight rows with a fifth fidget kit, the taxi call, and their delays (columns 18, 31, 32).
+    #[test]
+    fn the_taxi_mounts_carry_a_call_and_its_delays() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_voice_catalog(&mut chain).expect("load creature voices");
+        let mut calls: Vec<(u32, [f32; 2])> = cat
+            .rows
+            .iter()
+            .filter(|(_, v)| v.fidget[4] != 0)
+            .map(|(id, v)| (*id, v.taxi_call_delay))
+            .collect();
+        calls.sort_unstable_by_key(|c| c.0);
+        let slow = [30.0, 60.0];
+        assert_eq!(
+            calls,
+            [
+                (85, slow),
+                (90, slow),
+                (145, slow),
+                (308, slow),
+                (508, slow),
+                (2228, slow),
+                (2236, [10.0, 30.0]),
+                (2614, slow),
+            ]
+        );
+    }
+
     /// A voice that names another for a pet gives it that row; every other pet keeps its own.
     #[test]
     fn a_pets_voice_is_the_one_its_row_names() {

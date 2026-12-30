@@ -28,7 +28,7 @@ mod passenger;
 mod place;
 mod ride;
 mod seats;
-mod shot;
+pub(crate) mod shot;
 mod targeting;
 mod transit;
 
