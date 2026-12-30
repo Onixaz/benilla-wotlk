@@ -335,6 +335,10 @@ pub(crate) mod schedule_tests {
             connect: false,
             start: crate::char_select::ClientState::Login,
         });
+        // The two asset types the real app's loaders register that the movement update of other
+        // units reads (the surface under a unit); nothing loads into them here.
+        app.init_asset::<benilla_assets::WmoModel>()
+            .init_asset::<benilla_assets::AdtTile>();
         app.finish();
         app.cleanup();
         // Both frame schedules' systems initialized, so a resource either touches is registered

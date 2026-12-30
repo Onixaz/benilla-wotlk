@@ -613,10 +613,9 @@ impl Rig {
             bevy::window::CursorOptions::default(),
             bevy::window::PrimaryWindow,
         ));
-        // What `register_asset_loaders` adds in the real app; nothing loads into them here.
+        // The rest of what `register_asset_loaders` adds in the real app (the headless client has
+        // the WMO and ADT stores already); nothing loads into them here.
         app.init_asset::<benilla_assets::M2Model>()
-            .init_asset::<benilla_assets::WmoModel>()
-            .init_asset::<benilla_assets::AdtTile>()
             .init_asset::<benilla_assets::WdtIndex>();
         // The reference's relative moves, one per window message, on every host: the macOS poll
         // would read this machine's mouse.
