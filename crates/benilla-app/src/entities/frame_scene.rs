@@ -85,7 +85,13 @@ pub(crate) fn stripped_from_copy(attach: u16) -> bool {
 /// built: the frame's set-unit call sets the copy's model (`[vtable+0xe4]` at `0x597650`) and arms
 /// it (`0x59768f`) in one call, with no frame between.
 pub(super) fn build_then_arm() -> ScheduleConfigs<ScheduleSystem> {
-    (super::attach::attach_entity_visuals, arm_frame_units).chain()
+    (super::attach::attach_entity_visuals, arm_pass()).chain()
+}
+
+/// [`arm_frame_units`], run only while a frame unit exists: with none it has nothing to arm, and
+/// a unit set while it was skipped is still one it has not seen, so nothing is missed.
+pub(crate) fn arm_pass() -> ScheduleConfigs<ScheduleSystem> {
+    arm_frame_units.run_if(bevy::ecs::schedule::common_conditions::any_with_component::<FrameBody>)
 }
 
 /// Arms each built frame unit's first sequence, as the frame arms its copy: Stand on the whole
