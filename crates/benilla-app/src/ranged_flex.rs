@@ -370,7 +370,6 @@ fn remaining(
     anim_id: u16,
     now_ms: i64,
 ) -> Option<f32> {
-    let now_ms = player.effective_now_ms(now_ms);
     let slot = player.armed_bones().iter().find_map(|(_, state)| {
         let clip = anims.clip(state.current.clip?)?;
         (clip.anim_id == anim_id).then_some((clip, state.current))

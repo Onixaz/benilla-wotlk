@@ -408,8 +408,6 @@ pub struct AnimPlayer {
     /// both slots' `start_ms`/`end_ms` shift with scene time while `blend_end_ms` does not
     /// (`0x82f455`, `0x82f571`), and the callback walk is skipped (`0x832269`).
     frozen_at_ms: Option<i64>,
-    /// Private scene clock in ms for off-world `<Model>` panes (`None` uses the world [`AnimClock`]).
-    private_now_ms: Option<i64>,
     /// Vehicle passenger claims on key bones (`0x756f80`, `0x747980`), empty on non-vehicles.
     vehicle_rides: Vec<VehicleKeyRide>,
 }
@@ -522,18 +520,6 @@ impl AnimPlayer {
         } else {
             self.frozen_at_ms = None;
         }
-    }
-
-    /// Set a private scene clock in ms (for off-world `<Model>` panes).
-    #[inline]
-    pub fn set_private_clock(&mut self, now_ms: Option<i64>) {
-        self.private_now_ms = now_ms;
-    }
-
-    /// Effective scene time in ms for this player.
-    #[inline]
-    pub fn effective_now_ms(&self, world_now_ms: i64) -> i64 {
-        self.private_now_ms.unwrap_or(world_now_ms)
     }
 
     /// Stop all sequences on all bones.
@@ -788,8 +774,7 @@ impl AnimPlayer {
 
     /// Advance the freeze shift (`0x82f401`-`0x82f461`, `0x82f571`-`0x82f57d`) and expire finished
     /// outgoing slots (`0x82f636`-`0x82f644`) at `now_ms`.
-    pub fn step_clocks(&mut self, world_now_ms: i64) {
-        let now_ms = self.effective_now_ms(world_now_ms);
+    pub fn step_clocks(&mut self, now_ms: i64) {
         // `0x82f401`-`0x82f415`: on a frozen model, both slots' start and end move by scene delta;
         // `blend_end_ms` does not.
         if let Some(last) = self.frozen_at_ms {
@@ -838,8 +823,7 @@ impl AnimPlayer {
 
     /// Evaluate every bone in `0..parents.len()` into `out`, applying 12340's exact inheritance
     /// rules (`0x82f51e`-`0x82f771`).
-    pub fn evaluate_bones(&self, parents: &[i16], world_now_ms: i64, out: &mut Vec<EvaluatedBone>) {
-        let now_ms = self.effective_now_ms(world_now_ms);
+    pub fn evaluate_bones(&self, parents: &[i16], now_ms: i64, out: &mut Vec<EvaluatedBone>) {
         let nbones = parents.len();
         out.clear();
         out.resize(nbones, EvaluatedBone::default());
@@ -924,9 +908,8 @@ impl AnimPlayer {
         &self,
         bone: u16,
         anims: &ModelAnimations,
-        world_now_ms: i64,
+        now_ms: i64,
     ) -> benilla_formats::TrackClock {
-        let now_ms = self.effective_now_ms(world_now_ms);
         let parents = &anims.pose.bone_parents;
         if parents.is_empty() || self.armed.len() <= 1 && self.root().is_some() {
             // Fast path: only bone 0 is armed (or boneless model).
@@ -1079,8 +1062,7 @@ impl AnimPlayer {
     }
 
     /// Bone 0's playing `(seq_index, time_secs)` for material/UV/tint/light samplers (`0x82f0f0`).
-    pub fn playing_seq(&self, anims: &ModelAnimations, world_now_ms: i64) -> Option<(usize, f32)> {
-        let now_ms = self.effective_now_ms(world_now_ms);
+    pub fn playing_seq(&self, anims: &ModelAnimations, now_ms: i64) -> Option<(usize, f32)> {
         if let Some(s) = self.root() {
             if let Some(clip_idx) = s.current.clip {
                 if let Some(clip) = anims.clip(clip_idx) {

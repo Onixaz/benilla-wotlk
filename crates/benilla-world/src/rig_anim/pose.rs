@@ -274,11 +274,11 @@ pub fn evaluate_rig_poses(
     });
 }
 
-/// Pose one rig from its [`AnimPlayer`] at `world_now_ms` (`0x82f0f0`, `0x828680`).
+/// Pose one rig from its [`AnimPlayer`] at `now_ms` (`0x82f0f0`, `0x828680`).
 pub(super) fn pose_one(
     player: &AnimPlayer,
     anims: &ModelAnimations,
-    world_now_ms: i64,
+    now_ms: i64,
     rig: &mut impl DerefMut<Target = RigPose>,
 ) {
     let src = &anims.pose;
@@ -286,7 +286,6 @@ pub(super) fn pose_one(
     if armed.is_empty() || rig.locals.is_empty() {
         return;
     }
-    let now_ms = player.effective_now_ms(world_now_ms);
 
     // Fast path: only bone 0 is armed (doodads, GameObjects, spell effects, mounts, idle units).
     // Every bone inherits bone 0's current, outgoing and blend weight directly.
@@ -356,7 +355,7 @@ pub(super) fn pose_one(
     }
     EVAL.with(|cell| {
         let mut eval = cell.borrow_mut();
-        player.evaluate_bones(&rig.parents, world_now_ms, &mut eval);
+        player.evaluate_bones(&rig.parents, now_ms, &mut eval);
         pose_from_evaluated(src, &eval, rig);
     });
 }

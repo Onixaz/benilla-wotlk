@@ -113,8 +113,7 @@ fn node_blend(
     let Some(&(_, mode)) = spec.sequences.iter().find(|(s, _)| *s == clip.seq_index) else {
         return 0.0;
     };
-    let eff_ms = player.effective_now_ms(now_ms);
-    let time = slot.sample_time_secs(eff_ms);
+    let time = slot.sample_time_secs(now_ms);
     sequence_blend(mode, time, clip.duration, slot.rate)
 }
 

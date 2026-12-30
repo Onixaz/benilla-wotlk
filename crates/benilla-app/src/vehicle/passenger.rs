@@ -1209,12 +1209,11 @@ impl VehicleWaits<'_, '_> {
                 // Inserted via commands on the first frame; if still absent after a frame, done.
                 return waited > 0.1;
             };
-            let eff_ms = player.effective_now_ms(now_ms);
             let slot = state.current;
             let period = slot.period_ms();
             let window_ended = slot.clip.is_none()
-                || slot.is_finished(eff_ms)
-                || (slot.looping && period > 0 && eff_ms >= slot.start_ms + period - 1);
+                || slot.is_finished(now_ms)
+                || (slot.looping && period > 0 && now_ms >= slot.start_ms + period - 1);
             return window_ended;
         }
         let catalog = self.anim_data.as_deref().map(|d| &d.0);

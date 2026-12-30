@@ -647,14 +647,11 @@ fn played_slots(
     let mount = match mount {
         None => None,
         Some(None) => return None,
-        Some(Some((anims, player))) => {
-            let eff_ms = player.effective_now_ms(now_ms);
-            player
-                .root()
-                .filter(|s| !s.current.is_finished(eff_ms))
-                .and_then(|s| s.current.clip)
-                .and_then(|c| played(anims, c))
-        }
+        Some(Some((anims, player))) => player
+            .root()
+            .filter(|s| !s.current.is_finished(now_ms))
+            .and_then(|s| s.current.clip)
+            .and_then(|c| played(anims, c)),
     };
     let (anims, player) = unit?;
     let base = played(anims, player.root()?.current.clip?)?;

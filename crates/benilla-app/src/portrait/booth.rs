@@ -285,6 +285,7 @@ pub(super) struct StageItems(pub(super) Vec<Entity>);
 pub(super) fn clear_booth_rig(commands: &mut Commands, root: Entity) {
     commands.entity(root).remove::<(
         AnimPlayer,
+        crate::entities::ItemIdleRoll,
         benilla_assets::ModelAnimations,
         benilla_world::rig_anim::GlobalSeqDrive,
         benilla_world::rig_anim::RigPose,
@@ -712,29 +713,34 @@ fn spawn_booth_item(
     // the bake's first pose, as the reference's set-up rolls before the first draw; the loop-end
     // rolls are `roll_item_idle`'s.
     if matches!(motion, BoothMotion::Loop) && anims.idle_variations().nth(1).is_some() {
-        let anim_id = idle.anim_id;
-        commands
-            .entity(root)
-            .queue(move |mut item: EntityWorldMut| {
-                let clock = item
-                    .world()
-                    .get_resource::<Time>()
-                    .map_or_else(AnimClock::default, AnimClock::from_time);
-                let mut roll = crate::entities::ItemIdleRoll::new(anim_id, clock);
-                let id = item.id();
-                item.world_scope(|world| {
-                    world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
-                        let mut q =
-                            world.query::<(&benilla_assets::ModelAnimations, &mut AnimPlayer)>();
-                        if let Ok((anims, mut player)) = q.get_mut(world, id) {
-                            roll.arm_due(&mut rng, anims, &mut player);
-                        }
-                    });
-                });
-                item.insert(roll);
-            });
+        roll_idle(commands, root, idle.anim_id);
     }
     Some((root, slot))
+}
+
+/// Arms `anim_id` on the rig `root` with variation −1, and leaves its loop ends to
+/// [`crate::entities::ItemIdleRoll`].
+fn roll_idle(commands: &mut Commands, root: Entity, anim_id: u16) {
+    commands
+        .entity(root)
+        .queue(move |mut item: EntityWorldMut| {
+            let clock = item
+                .world()
+                .get_resource::<Time>()
+                .map_or_else(AnimClock::default, AnimClock::from_time);
+            let mut roll = crate::entities::ItemIdleRoll::new(anim_id, clock);
+            let id = item.id();
+            item.world_scope(|world| {
+                world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                    let mut q =
+                        world.query::<(&benilla_assets::ModelAnimations, &mut AnimPlayer)>();
+                    if let Ok((anims, mut player)) = q.get_mut(world, id) {
+                        roll.arm_due(&mut rng, anims, &mut player);
+                    }
+                });
+            });
+            item.insert(roll);
+        });
 }
 
 /// Spawns a booth bake under `root`: a fresh throwaway instance posed at Stand, never the unit's
@@ -1073,6 +1079,14 @@ pub(super) fn spawn_booth_model(
                 }
             }
             commands.entity(root).insert((player, anims.clone()));
+            // A pane's doll is armed with variation −1 (`0x59768f`, `0x4e3ee3`, `0x4eac70`), so its idle
+            // rolls again at each loop's end. A glue scene is armed with 0 (`0x4e1460`) and has one.
+            if matches!(motion, BoothMotion::Loop)
+                && stand.dir_flags == 0
+                && anims.variation_count(stand.id) > 1
+            {
+                roll_idle(commands, root, stand.id);
+            }
         }
     }
     booth_rig
@@ -1155,7 +1169,7 @@ fn arm_turn(
 /// track's clock, so the shuffle keeps stepping under the whole fade. Body panes only
 /// ([`Booth::live`]); a booth root has no `AnimDriver`, so it fires no footstep sounds.
 pub(super) fn drive_booth_turn(
-    time: Res<Time<bevy::time::Real>>,
+    clock: Res<AnimClock>,
     mut booths: ResMut<super::Booths>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut rigs: ParamSet<(
@@ -1169,8 +1183,7 @@ pub(super) fn drive_booth_turn(
     let Some(anim_data) = anim_data.as_deref() else {
         return;
     };
-    let now = time.elapsed_secs_f64();
-    let now_ms = (now * 1000.0).round() as i64;
+    let now = clock.now_ms as f64 / 1000.0;
     // The turns that write their player pose their doll again in this paint (`0x95ff39`).
     let mut turned = Vec::new();
     for booth in booths.0.values_mut() {
@@ -1196,9 +1209,6 @@ pub(super) fn drive_booth_turn(
             &mut booth.turn,
             now,
         );
-        if blending || player.bone(0).is_some_and(|b| b.outgoing.clip.is_some()) {
-            player.set_private_clock(Some(now_ms));
-        }
     }
     if !turned.is_empty() {
         rigs.p1().trees(&turned);
@@ -1215,7 +1225,6 @@ fn step_turn(
     now: f64,
 ) {
     let now_ms = (now * 1000.0).round() as i64;
-    player.set_private_clock(Some(now_ms));
     // Arm: the reference compares the id against the root bone's, so a held direction arms once and
     // loops while a reversal restarts from t = 0.
     if let Some(want) = turn.spun.take() {
@@ -2610,6 +2619,89 @@ mod tests {
             return Some(1.0 - w_out);
         }
         None
+    }
+
+    /// A live pane's doll takes its Stand with variation −1 (`0x59768f`): one rolled by frequency at the
+    /// arm, and another at each loop's end. A still holds the head, a Stand of one variation loops on, and
+    /// an emptied booth rolls no more.
+    #[test]
+    fn a_live_dolls_idle_rolls_at_the_bake_and_at_each_loops_end() {
+        use bevy::ecs::system::RunSystemOnce;
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let bake = |motion, stands: usize| {
+            let mut anims = turning_model();
+            anims.clips.drain(stands..2);
+            let mut app = App::new();
+            benilla_world::rig_anim::place_plugin(&mut app);
+            app.init_resource::<benilla_assets::AnimRng>()
+                .init_resource::<Time>();
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut palettes = app
+                .world_mut()
+                .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+                .expect("just inserted");
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            spawn_booth_model(
+                &mut Commands::new(&mut queue, app.world()),
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &[],
+                &[],
+                Some((&skeleton, &Handle::default(), Some(&anims))),
+                Some(&benilla_formats::AnimDataCatalog::from_rows([])),
+                motion,
+                [false, false],
+                &[],
+                BoothInstance::default(),
+            )
+            .finish(&mut Commands::new(&mut queue, app.world()));
+            app.world_mut().insert_resource(palettes);
+            queue.apply(app.world_mut());
+            (app, root)
+        };
+        let stand = |app: &App, root| {
+            let player = app.world().get::<AnimPlayer>(root).unwrap();
+            let slot = player.root().unwrap().current;
+            (slot.clip, slot.start_ms)
+        };
+        let loop_ends = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(505));
+            app.world_mut()
+                .run_system_once(crate::entities::roll_item_idle)
+                .expect("the roll runs");
+        };
+
+        let (mut app, root) = bake(BoothMotion::Loop, 2);
+        assert_eq!(stand(&app, root), (Some(1), 1), "the roll, not the head");
+        loop_ends(&mut app);
+        assert_eq!(stand(&app, root), (Some(1), 500), "from the pass's end");
+        clear_booth_rig(&mut app.world_mut().commands(), root);
+        app.world_mut().flush();
+        assert!(!app
+            .world()
+            .entity(root)
+            .contains::<crate::entities::ItemIdleRoll>());
+
+        for (motion, stands) in [(BoothMotion::Loop, 1), (BoothMotion::Frozen, 2)] {
+            let (mut app, root) = bake(motion, stands);
+            let was = stand(&app, root);
+            assert_eq!(was.0, Some(0));
+            loop_ends(&mut app);
+            assert_eq!(stand(&app, root), was);
+        }
     }
 
     /// Every arm the turn makes carries `blendFlag = 1`, each over the incoming clip's `blendTime`;
