@@ -540,10 +540,6 @@ impl LiveState for LiveView<'_, '_> {
         self.unit_live.model_alpha(guid)
     }
 
-    fn unit_held(&self, guid: u64) -> bool {
-        self.unit_live.held(guid)
-    }
-
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
         let &entity = self.index.as_ref()?.0.get(&guid)?;
         let store = self.stores.get(entity).ok()?;

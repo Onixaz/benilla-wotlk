@@ -2147,7 +2147,7 @@ fn the_petition_vendor_opens_from_its_list_and_closes_inside_its_call() {
     );
 }
 
-/// `DressUpModel` edits its pane's model inside each verb's call: a cached record lands before the call returns, an uncached one sends `CMSG_ITEM_QUERY` inside the call and leaves the pane's callback (`0x5980fa`), which the answer's handler runs (`0x5980b0`); hiding the window keeps the model and empties only the booth, and showing it again rebuilds the model from the unit.
+/// `DressUpModel` edits its pane's model inside each verb's call: a cached record lands before the call returns, an uncached one sends `CMSG_ITEM_QUERY` inside the call and leaves the pane's callback (`0x5980fa`), which the answer's handler runs (`0x5980b0`); hiding the window keeps the model and empties only the booth, and showing it again rebuilds the model from the unit, unless the unit has no model, when nothing is copied.
 #[test]
 fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() {
     use benilla_protocol::field::{FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID};
@@ -2160,6 +2160,29 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     let Some(mut rig) = Rig::login(&body) else {
         return;
     };
+    // The world's model of our player, which the pane's copy needs (`0x5975f8`, `0x597610`): the
+    // display the wire's create carries, which the rig's create block leaves unset. Written past
+    // change detection, so the world's visual is not rebuilt for it.
+    let set_display = |rig: &mut Rig, display: Option<u32>| {
+        let world = rig.app.world_mut();
+        let me = world
+            .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .single(world)
+            .expect("our player");
+        world
+            .get_mut::<crate::net::NetEntity>(me)
+            .expect("our player's net entity")
+            .bypass_change_detection()
+            .display_id = display;
+    };
+    set_display(&mut rig, Some(49));
+    assert!(
+        rig.app
+            .world()
+            .get_resource::<crate::entities::Creatures>()
+            .is_some_and(|c| c.resolves_model(49)),
+        "display 49 has its model row"
+    );
     let worn = |name: &str, display_info_id: u32, inventory_type: u32| {
         Some(Box::new(benilla_protocol::ItemInfo {
             display_info_id,
@@ -2260,6 +2283,23 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         (None, None),
         "the show rebuilt the pane from the player"
     );
+
+    // A held player with no model copies nothing (`0x597610`): neither the show nor `Dress` drops
+    // the try-ons.
+    call(&mut rig, "DressUpModel:TryOn(2000)");
+    assert_eq!(slot(&rig, 4), Some(7000), "the try-on lands");
+    call(&mut rig, "HideUIPanel(DressUpFrame)");
+    rig.run(1);
+    set_display(&mut rig, None);
+    call(&mut rig, "ShowUIPanel(DressUpFrame)");
+    rig.run(1);
+    assert_eq!(
+        slot(&rig, 4),
+        Some(7000),
+        "a show with no model copies nothing"
+    );
+    call(&mut rig, "DressUpModel:Dress()");
+    assert_eq!(slot(&rig, 4), Some(7000), "nor does Dress");
 }
 
 /// The stock popup showing `which`, `nil` with none (`StaticPopup.lua`'s own lookup).

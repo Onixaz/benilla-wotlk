@@ -274,11 +274,6 @@ impl UnitLive<'_, '_> {
         Some(creatures.display_base_alpha(display).unwrap_or(1.0))
     }
 
-    /// The object lookup with the unit type (`0x4d4db0` with 8): `guid` is a unit held now.
-    pub(crate) fn held(&self, guid: u64) -> bool {
-        self.store(guid).is_some_and(|s| s.0.type_mask() & 0x8 != 0)
-    }
-
     /// The object lookup (`0x4d4db0`): `guid`'s held descriptor, whatever its type.
     fn store(&self, guid: u64) -> Option<&ObjectStore> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;

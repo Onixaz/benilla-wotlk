@@ -107,14 +107,27 @@ thread_local! {
     static NOTICES: RefCell<NoticeAnswers> = RefCell::default();
     static INSTANCE: RefCell<InstanceAnswers> = RefCell::default();
     static MAP: RefCell<MapAnswers> = RefCell::default();
-    /// The player object is held at [`MAP_ME`], whose look a model pane's `SetUnit("player")`
-    /// copies (`0x4d4db0` at `0x597819`), with no world map answers.
+    /// The player object is held at [`MAP_ME`] with its model, whose look a model pane's
+    /// `SetUnit("player")` copies (`0x4d4db0` at `0x597819`, the model at `0x597610`), with no
+    /// world map answers.
     static PLAYER_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Holds the player object in [`View`]'s world: `"player"` names [`MAP_ME`], a held unit.
-pub(crate) fn hold_player() {
+/// Holds the player object in [`View`]'s world until the guard drops: `"player"` names
+/// [`MAP_ME`], a held unit with a model.
+#[must_use = "the player is held only while the guard lives"]
+pub(crate) fn hold_player() -> HeldPlayer {
     PLAYER_HELD.with(|p| p.set(true));
+    HeldPlayer(())
+}
+
+/// [`hold_player`]'s guard: dropping it lets the player go, so no later test on the thread holds it.
+pub(crate) struct HeldPlayer(());
+
+impl Drop for HeldPlayer {
+    fn drop(&mut self) {
+        PLAYER_HELD.with(|p| p.set(false));
+    }
 }
 
 /// The guid `"player"` resolves to in [`View`]'s world.
@@ -641,8 +654,9 @@ impl LiveState for View {
         None
     }
 
-    fn unit_held(&self, guid: u64) -> bool {
-        guid == MAP_ME && PLAYER_HELD.with(|p| p.get())
+    /// The held player's model alpha, 1.0 as a display with no alpha row gives (`0x715b50`).
+    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
+        (guid == MAP_ME && PLAYER_HELD.with(|p| p.get())).then_some(1.0)
     }
 
     fn active_player(&self) -> Option<u64> {
