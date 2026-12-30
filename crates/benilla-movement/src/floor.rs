@@ -883,6 +883,29 @@ mod tests {
         ];
         // Leaf 1: face 1, then face 2; leaf 2: face 1 again.
         g.refs = vec![1, 2, 1];
+        let small = g.clone();
+        let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
+        assert_eq!(
+            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
+            Floor::Wmo(Some(9))
+        );
+        // The same where both leaves are too big for a digest: tested face by face (`0x7c9aec`),
+        // the mark holds as well (`0x7c6616`).
+        let mut g = small;
+        let pad = |g: &mut Group| -> Vec<u16> {
+            (0..300)
+                .map(|_| {
+                    g.indices.extend([0, 1, 2]);
+                    g.face_flags.push(0);
+                    g.face_materials.push(0);
+                    (g.face_flags.len() - 1) as u16
+                })
+                .collect()
+        };
+        let (pad1, pad2) = (pad(&mut g), pad(&mut g));
+        g.refs = [vec![1, 2], pad1, vec![1], pad2].concat();
+        (g.nodes[1].start, g.nodes[1].count) = (0, 302);
+        (g.nodes[2].start, g.nodes[2].count) = (302, 301);
         let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
         assert_eq!(
             under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
