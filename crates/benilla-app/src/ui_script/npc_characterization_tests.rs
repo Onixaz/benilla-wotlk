@@ -2300,44 +2300,13 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         "the show rebuilt the pane from the player"
     );
 
-    // A held player with no model copies nothing (`0x597610`): neither the show nor `Dress` sends a
-    // Dress edit. The kept try-on is Benilla's hide, not 12340's: there the hide already frees the
-    // pane's outfit (`0x597210` → `0x5989e0(0)`, `0x598a00`-`0x598a09`), so the pane is blank; here
-    // the room keeps it across the hide, so the slot shows that no redress ran.
+    // A held player whose native display has no model row: the room's getter builds the native
+    // display (`0x597e10`), null here (`0x597610`), so nothing is copied. The kept try-on is
+    // Benilla's hide, not 12340's: there the hide already frees the pane's outfit (`0x597210` →
+    // `0x5989e0(0)`, `0x598a00`-`0x598a09`), so the pane is blank; here the room keeps it across
+    // the hide, so the slot shows that no redress ran.
     call(&mut rig, "DressUpModel:TryOn(2000)");
     assert_eq!(slot(&rig, 4), Some(7000), "the try-on lands");
-    call(&mut rig, "HideUIPanel(DressUpFrame)");
-    rig.run(1);
-    // The player's display, sent as the wire does, is one with no model row: the world's display
-    // sync keeps the entity's display on it, where a write past change detection would be put back
-    // to the store's display by the next pass that finds the entity changed.
-    const UNMODELLED: u32 = 999_999;
-    assert!(
-        rig.app
-            .world()
-            .get_resource::<crate::entities::Creatures>()
-            .is_some_and(|c| !c.resolves_model(UNMODELLED)),
-        "display {UNMODELLED} has no model row"
-    );
-    rig.packets(vec![self_values(&[(FIELD_UNIT_DISPLAYID, UNMODELLED)])], 1);
-    assert_eq!(
-        net_display(&mut rig),
-        Some(UNMODELLED),
-        "the world holds the player on the display with no model"
-    );
-    call(&mut rig, "ShowUIPanel(DressUpFrame)");
-    rig.run(1);
-    assert_eq!(
-        slot(&rig, 4),
-        Some(7000),
-        "a show with no model copies nothing"
-    );
-    assert_eq!(net_display(&mut rig), Some(UNMODELLED), "and still none");
-    call(&mut rig, "DressUpModel:Dress()");
-    assert_eq!(slot(&rig, 4), Some(7000), "nor does Dress");
-
-    // The world model back, the native display with no model row: the room's getter builds the
-    // native display (`0x597e10`), null here (`0x597610`), so again nothing is copied.
     rig.packets(
         vec![self_values(&[
             (FIELD_UNIT_DISPLAYID, 49),
@@ -2361,6 +2330,73 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         net_display(&mut rig),
         Some(49),
         "with the world model there"
+    );
+
+    // A player created with a display that has no model row has no world model, so its copy waits
+    // (`0x617a60` → `0x5975f8`) and never comes. SetUnit, the show and Dress copy nothing, and with
+    // no model a try-on lands nowhere (`0x5980d0`, no model at `[+0x2a0]`). A display changed to
+    // such a one by a values update is not this case: 12340 keeps the old model then (`0x72a480`
+    // returns 0 at `0x72a4dd`, so `0x73e426` skips the rebuild).
+    drop(rig);
+    const UNMODELLED: u32 = 999_999;
+    let body = [
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8),
+        (FIELD_UNIT_DISPLAYID, UNMODELLED),
+        (FIELD_UNIT_NATIVEDISPLAYID, 49),
+    ];
+    let Some(mut rig) = Rig::login(&body) else {
+        return;
+    };
+    assert!(
+        rig.app
+            .world()
+            .get_resource::<crate::entities::Creatures>()
+            .is_some_and(|c| !c.resolves_model(UNMODELLED) && c.resolves_model(49)),
+        "display {UNMODELLED} has no model row, native 49 has"
+    );
+    set_display(&mut rig, Some(UNMODELLED));
+    rig.packets(
+        vec![SessionEvent::ItemTemplate {
+            entry: 2000,
+            info: worn("Charz Chest", 7000, 5),
+        }],
+        2,
+    );
+    call(
+        &mut rig,
+        "ShowUIPanel(DressUpFrame) DressUpModel:SetUnit('player') DressUpModel:TryOn(2000)",
+    );
+    rig.run(1);
+    let pane = rig
+        .app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .shown_model_pane("DressUpModel")
+        .expect("the dressing room is shown")
+        .0
+        .bits();
+    let slot = |rig: &Rig, slot: usize| {
+        rig.app
+            .world()
+            .resource::<crate::ui_dressup::DressUpRooms>()
+            .worn_display(pane, slot)
+    };
+    assert_eq!(slot(&rig, 4), None, "SetUnit copied nothing to try on");
+    call(&mut rig, "HideUIPanel(DressUpFrame)");
+    rig.run(1);
+    call(
+        &mut rig,
+        "ShowUIPanel(DressUpFrame) DressUpModel:TryOn(2000)",
+    );
+    rig.run(1);
+    assert_eq!(slot(&rig, 4), None, "nor did the show");
+    call(&mut rig, "DressUpModel:Dress() DressUpModel:TryOn(2000)");
+    assert_eq!(slot(&rig, 4), None, "nor did Dress");
+    assert_eq!(
+        net_display(&mut rig),
+        Some(UNMODELLED),
+        "the player still has no model"
     );
 }
 
