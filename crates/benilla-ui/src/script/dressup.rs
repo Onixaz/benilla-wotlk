@@ -357,8 +357,8 @@ mod tests {
     /// (`0x617a60` → `0x5975f8`), and a `DressUpModel` also its native display's model, which its
     /// getter builds (`0x597e10`, null → `0x597610`). Either one missing, no caller of the copy
     /// (`SetUnit`, `RefreshUnit`, `Dress`, the show) sends a redress or takes the unit's alpha; a
-    /// `PlayerModel`'s getter takes the world model (`0x5975b0`), so its native display is never
-    /// read.
+    /// `PlayerModel`'s and a `TabardModel`'s getter takes the world model (`0x5975b0`), so their
+    /// native display is never read.
     #[test]
     fn a_dress_up_pane_copies_only_a_unit_whose_native_display_and_world_model_are_there() {
         let mut s = room();
@@ -366,7 +366,7 @@ mod tests {
             player: 10,
             ..Default::default()
         });
-        s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent)"#)
+        s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent) tm = CreateFrame("TabardModel", "TM", UIParent)"#)
             .unwrap();
         let mut loan_v = crate::script::live::TestView::default();
         crate::script::live::lending(&mut loan_v, || {
@@ -427,10 +427,18 @@ mod tests {
             assert_eq!(byte(&s, "pm"), 51, "the PlayerModel's setter copies");
             s.run("pm:SetAlpha(0.5) pm:Hide() pm:Show()").unwrap();
             assert_eq!(byte(&s, "pm"), 51, "and its show");
+            // A TabardModel's getter is the PlayerModel's too (`0x5975b0` at slot `+0xfc`,
+            // `0xa14a6c`).
+            s.run(r#"tm:SetAlpha(0.5) tm:SetUnit("player")"#).unwrap();
+            assert_eq!(byte(&s, "tm"), 51, "the TabardModel's setter copies");
+            s.run("tm:SetAlpha(0.5) tm:Hide() tm:Show()").unwrap();
+            assert_eq!(byte(&s, "tm"), 51, "and its show");
             crate::script::live::test_view(|v| v.unit_model_alphas.clear());
             s.run("pm:SetAlpha(0.5) pm:RefreshUnit()").unwrap();
             assert_eq!(byte(&s, "pm"), 127, "with no world model it copies nothing");
-            assert!(edits().is_empty(), "a PlayerModel never redresses");
+            s.run("tm:SetAlpha(0.5) tm:RefreshUnit()").unwrap();
+            assert_eq!(byte(&s, "tm"), 127, "nor into a TabardModel");
+            assert!(edits().is_empty(), "neither ever redresses");
         });
     }
 
