@@ -144,6 +144,7 @@ pub(crate) mod font;
 pub(crate) mod font_block;
 mod frame_enum;
 mod get_text;
+pub use get_text::{UKNOWNOBJECT, UNKNOWN_BEING};
 mod glue;
 mod glue_addons;
 mod glue_core;
