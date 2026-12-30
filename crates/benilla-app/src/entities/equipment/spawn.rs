@@ -654,11 +654,21 @@ fn spawn_slot(
                 },
             );
             let mut child = match scene {
-                super::super::frame_scene::SceneOf::Frame(layer, _) => parent.spawn((
-                    common,
-                    layer.clone(),
-                    benilla_world::scene_list::FrameSceneMember,
-                )),
+                super::super::frame_scene::SceneOf::Frame(layer, _) => {
+                    match crate::portrait::batch_marks(layer) {
+                        Some(marks) => parent.spawn((
+                            common,
+                            layer.clone(),
+                            benilla_world::scene_list::FrameSceneMember,
+                            marks,
+                        )),
+                        None => parent.spawn((
+                            common,
+                            layer.clone(),
+                            benilla_world::scene_list::FrameSceneMember,
+                        )),
+                    }
+                }
                 super::super::frame_scene::SceneOf::World => parent.spawn((
                     common,
                     // The picker's triangles; the render meshes are `RENDER_WORLD`-only.

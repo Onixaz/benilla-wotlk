@@ -463,7 +463,7 @@ fn spawn_billboard_part(
     let world = dress.scene.is_world();
     let anchor = dress
         .scene
-        .spawn(
+        .spawn_holder(
             commands,
             (
                 Transform::default(),

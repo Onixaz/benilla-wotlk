@@ -1420,7 +1420,8 @@ pub(super) fn face_booth_billboards(
 /// 1 its steady material. A frame's effect batch with an alpha of its own picks from its
 /// [`benilla_world::model_fade::AlphaTwin`] the same way, as the world's walk picks it, and a base
 /// material blending above AlphaKey takes the blend twin at every alpha (`0x821f32`-`0x821f4c`).
-/// The alpha field is written alone, keeping the rig slot. Writes on change only.
+/// The alpha field is written alone, keeping the rig slot. Writes on change only. A frame's batch
+/// is left alone until its frame's light reaches it ([`super::frame_units::FrameRelit`]).
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn push_booth_mat_alpha(
@@ -1434,11 +1435,15 @@ pub(super) fn push_booth_mat_alpha(
             Option<&FadeMaterials>,
             Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
             Option<&benilla_world::model_fade::AlphaTwin>,
+            Option<&super::frame_units::FrameRelit>,
         ),
         With<BoothMatAlpha>,
     >,
 ) {
-    for (marker, anim, mut tag, mut vis, fm, mat, own) in &mut parts {
+    for (marker, anim, mut tag, mut vis, fm, mat, own, relit) in &mut parts {
+        if relit.is_some_and(|r| !r.0) {
+            continue; // a frame's batch its frame's light has not reached: `frame_lights` holds it
+        }
         let (anim_alpha, anim_factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
         let pane_alpha = marker
             .slot

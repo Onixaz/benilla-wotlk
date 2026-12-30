@@ -60,7 +60,7 @@ pub(crate) use glue_booth::{
     SceneFog, SelectLook, GLUE_SLOT,
 };
 mod frame_units;
-pub(crate) use frame_units::FrameLoops;
+pub(crate) use frame_units::{batch_marks, FrameLoops};
 mod light;
 pub(crate) use light::{material_variant, VariantLane};
 use light::{model_pane_light, studio_light, BoothLight};

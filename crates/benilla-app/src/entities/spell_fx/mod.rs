@@ -405,7 +405,11 @@ pub(crate) fn attach_effect_visuals_in(
                 child.insert(benilla_world::interact::PickMesh(part.geometry.clone()));
             }
             if let Some(marks) = &frame_marks {
-                child.insert(marks.clone());
+                // The frame's batch marks come in the same insert, never one after.
+                match crate::portrait::batch_marks(&marks.0) {
+                    Some(batch) => child.insert((marks.clone(), batch)),
+                    None => child.insert(marks.clone()),
+                };
             }
             if host.shadowless {
                 child.insert(bevy::light::NotShadowCaster);
@@ -471,7 +475,11 @@ pub(crate) fn attach_effect_visuals_in(
             spawned.insert(benilla_world::interact::PickMesh(part.geometry.clone()));
         }
         if let Some(marks) = &frame_marks {
-            spawned.insert(marks.clone());
+            // The frame's batch marks come in the same insert, never one after.
+            match crate::portrait::batch_marks(&marks.0) {
+                Some(batch) => spawned.insert((marks.clone(), batch)),
+                None => spawned.insert(marks.clone()),
+            };
         }
         if host.shadowless {
             spawned.insert(bevy::light::NotShadowCaster);

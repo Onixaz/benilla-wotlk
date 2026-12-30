@@ -563,10 +563,28 @@ impl<'a> SceneOf<'a> {
         }
     }
 
-    /// Spawns a model entity of this scene in one command: `common`, plus the world scene's marks
-    /// (`world`, built only for the world) or the frame's layer and scene mark. A world entity
-    /// gets the same single spawn it had before frames shared the path.
+    /// Spawns a model batch of this scene in one command: `common`, plus the world scene's marks
+    /// (`world`, built only for the world) or the frame's layer, scene mark and batch marks
+    /// ([`crate::portrait::batch_marks`]). A world entity gets the same single spawn it had before
+    /// frames shared the path.
     pub(crate) fn spawn<'c, B: Bundle, W: Bundle>(
+        self,
+        commands: &'c mut Commands,
+        common: B,
+        world: impl FnOnce() -> W,
+    ) -> bevy::ecs::system::EntityCommands<'c> {
+        match self {
+            Self::World => commands.spawn((common, world())),
+            Self::Frame(l, _) => match crate::portrait::batch_marks(l) {
+                Some(marks) => commands.spawn((common, l.clone(), FrameSceneMember, marks)),
+                None => commands.spawn((common, l.clone(), FrameSceneMember)),
+            },
+        }
+    }
+
+    /// Spawns an entity of this scene that draws nothing (a billboard card's anchor) in one
+    /// command: as [`Self::spawn`], without the batch marks, which only a drawn batch takes.
+    pub(crate) fn spawn_holder<'c, B: Bundle, W: Bundle>(
         self,
         commands: &'c mut Commands,
         common: B,

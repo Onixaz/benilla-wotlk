@@ -55,9 +55,27 @@ pub(super) fn frame_booth(layers: &RenderLayers) -> Option<(&'static str, FrameL
 #[derive(Component, Clone)]
 pub(crate) struct FrameLoops(pub(crate) super::PreviewLoops);
 
-/// A frame batch drawn with its frame's light and alpha.
+/// Whether a frame batch draws with its frame's light yet: born unset with the batch
+/// ([`batch_marks`]) and set once by [`frame_lights`]. While unset the frame's alpha pass leaves
+/// the batch alone, so it stays hidden until it can be relit.
 #[derive(Component)]
-pub(super) struct FrameRelit;
+pub(super) struct FrameRelit(pub(super) bool);
+
+/// The marks a frame unit's batch is born with on `layers`: its frame's alpha ([`BoothMatAlpha`],
+/// the pane's slot; none for a portrait) and [`FrameRelit`] unset. They come with the batch
+/// rather than after it, since 12340 hands the copy its frame's light and alpha once, on the model
+/// (`0x96015d`-`0x960167`, `0x96010a`-`0x960145`), and does nothing per batch afterwards. `None`
+/// on a layer of no booth, whose batches the frame's passes leave alone.
+pub(crate) fn batch_marks(layers: &RenderLayers) -> Option<impl Bundle> {
+    frame_booth(layers)?;
+    Some((
+        BoothMatAlpha {
+            base: 1.0,
+            slot: super::booth_slot_of_layer(layers),
+        },
+        FrameRelit(false),
+    ))
+}
 
 /// The lane a relit frame batch's moving texture joins.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -77,6 +95,7 @@ type FrameBatch = (
     &'static mut Visibility,
     Option<&'static FrameLoops>,
     Option<&'static mut AlphaTwin>,
+    &'static mut FrameRelit,
 );
 
 /// Gives each new batch of a frame unit its frame's light and alpha, once:
@@ -85,7 +104,8 @@ type FrameBatch = (
 ///   the light swapped and nothing else, an effect batch's own alpha twins ([`AlphaTwin`]) too; a
 ///   twin whose source is not resident yet keeps the batch hidden and its booth awake, and is
 ///   retried, so no batch draws under the world's light;
-/// - it takes its frame's alpha ([`BoothMatAlpha`], the pane's slot; none for a portrait);
+/// - it takes its frame's alpha ([`BoothMatAlpha`], the pane's slot; none for a portrait), which
+///   it was born with ([`batch_marks`]) and which reaches it from now on;
 /// - its emitters and trails take the frame's light buffer and alpha ([`BoothEmitter`]);
 /// - the unit's rig rows reach the booth lights, which the relit batches bind, and its billboard
 ///   bones face the frame's camera.
@@ -97,7 +117,7 @@ pub(super) fn frame_lights(
     mut booths: ResMut<Booths>,
     mut lights: ResMut<light::BoothLight>,
     mut mats: FrameMats,
-    mut batches: Query<FrameBatch, (With<FrameSceneMember>, Without<FrameRelit>)>,
+    mut batches: Query<FrameBatch, With<FrameSceneMember>>,
     effects: Query<
         (Entity, &RenderLayers),
         (
@@ -142,7 +162,11 @@ pub(super) fn frame_lights(
         };
         pose.view = cams.iter().find(|(_, c)| c.0 == token).map(|(e, _)| e);
     }
-    for (entity, layers, mut material, fade, mut vis, loops, alpha_twin) in &mut batches {
+    for (entity, layers, mut material, fade, mut vis, loops, alpha_twin, mut relit) in &mut batches
+    {
+        if relit.0 {
+            continue;
+        }
         let Some((token, which)) = frame_booth(layers) else {
             continue;
         };
@@ -229,16 +253,11 @@ pub(super) fn frame_lights(
         if *vis == Visibility::Hidden {
             *vis = Visibility::Inherited;
         }
-        let mut batch = commands.entity(entity);
-        batch.insert((
-            FrameRelit,
-            BoothMatAlpha {
-                base: 1.0,
-                slot: super::booth_slot_of_layer(layers),
-            },
-        ));
+        relit.0 = true;
         if animates {
-            batch.insert(benilla_world::doodad_anim::AnimMatPart);
+            commands
+                .entity(entity)
+                .insert(benilla_world::doodad_anim::AnimMatPart);
         }
     }
     for (entity, layers) in &effects {
@@ -277,6 +296,14 @@ mod tests {
         })
     }
 
+    /// A frame batch as the dressing path spawns it: with its frame's marks on a booth's layer.
+    fn born(app: &mut App, e: Entity, layer: usize) -> Entity {
+        if let Some(marks) = batch_marks(&RenderLayers::layer(layer)) {
+            app.world_mut().entity_mut(e).insert(marks);
+        }
+        e
+    }
+
     fn built(light_buf: &bevy::render::render_resource::Buffer) -> WowModelMaterial {
         WowModelMaterial {
             base: StandardMaterial::default(),
@@ -294,6 +321,58 @@ mod tests {
                 light_buf: light_buf.clone(),
             },
         }
+    }
+
+    /// A frame's batch is born with its frame's alpha and its relight pending, in the spawn that
+    /// makes it, as 12340 hands the copy its frame's light and alpha once on the model
+    /// (`0x96015d`-`0x960167`, `0x96010a`-`0x960145`) and nothing per batch afterwards: a pane's
+    /// with the pane's slot, a portrait's with none; a world batch, or one on a layer of no booth,
+    /// with neither. An entity of the frame that draws nothing (a card's anchor) takes the frame's
+    /// layer and scene mark but no batch marks, as before.
+    #[test]
+    fn a_frames_batch_is_born_with_its_frames_marks() {
+        use crate::entities::frame_scene::SceneOf;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        let spawned = app
+            .world_mut()
+            .run_system_once(|mut commands: Commands| {
+                let pane = RenderLayers::layer(super::super::PAPERDOLL_LAYER);
+                let portrait = RenderLayers::layer(super::super::PORTRAIT_LAYER_BASE);
+                let tile = RenderLayers::layer(super::super::UI_MODEL_FRAME_LAYER_BASE);
+                let mut one = |scene: SceneOf| scene.spawn(&mut commands, (), || ()).id();
+                let batches = [
+                    one(SceneOf::Frame(&pane, true)),
+                    one(SceneOf::Frame(&portrait, false)),
+                    one(SceneOf::Frame(&tile, true)),
+                    one(SceneOf::World),
+                ];
+                let holder = SceneOf::Frame(&pane, true)
+                    .spawn_holder(&mut commands, (), || ())
+                    .id();
+                (batches, holder)
+            })
+            .expect("the batches spawn");
+        let world = app.world();
+        let marks = |e: Entity| {
+            (
+                world.get::<BoothMatAlpha>(e).map(|m| (m.base, m.slot)),
+                world.get::<FrameRelit>(e).map(|r| r.0),
+            )
+        };
+        let ([pane, portrait, tile, world_batch], holder) = spawned;
+        assert_eq!(
+            marks(pane),
+            (
+                Some((1.0, Some(ModelSlot::Booth(super::super::PAPERDOLL_SLOT)))),
+                Some(false)
+            )
+        );
+        assert_eq!(marks(portrait), (Some((1.0, None)), Some(false)));
+        assert_eq!(marks(tile), (None, None), "no booth's layer");
+        assert_eq!(marks(world_batch), (None, None), "the world's");
+        assert_eq!(marks(holder), (None, None), "a card's anchor draws nothing");
+        assert!(world.get::<FrameSceneMember>(holder).is_some());
     }
 
     /// A frame unit's batch draws with its frame's light and alpha, by its frame's layer
@@ -342,6 +421,10 @@ mod tests {
                     FrameSceneMember,
                 ))
                 .id()
+        };
+        let batch = |app: &mut App, layer: usize, material: &Handle<WowModelMaterial>| {
+            let e = batch(app, layer, material);
+            born(app, e, layer)
         };
         let pane = batch(&mut app, super::super::PAPERDOLL_LAYER, &steady);
         let portrait = batch(&mut app, super::super::PORTRAIT_LAYER_BASE, &steady);
@@ -418,7 +501,8 @@ mod tests {
             Visibility::Hidden,
             "no world-lit batch in a frame"
         );
-        assert!(!world.entity(waiting).contains::<FrameRelit>(), "retried");
+        assert!(!world.get::<FrameRelit>(waiting).unwrap().0, "retried");
+        assert!(world.get::<FrameRelit>(pane).unwrap().0, "relit once");
         let em = world.entity(cloud);
         assert_eq!(
             em.get::<BoothEmitter>().map(|b| b.slot),
@@ -502,6 +586,10 @@ mod tests {
                     FrameSceneMember,
                 ))
                 .id()
+        };
+        let batch = |app: &mut App, layer: usize, always_transparent: bool| {
+            let e = batch(app, layer, always_transparent);
+            born(app, e, layer)
         };
         let pane = batch(&mut app, super::super::PAPERDOLL_LAYER, false);
         let portrait = batch(&mut app, super::super::PORTRAIT_LAYER_BASE, true);
@@ -628,7 +716,8 @@ mod tests {
             if let Some(a) = own {
                 e.insert(own_alpha(a));
             }
-            e.id()
+            let e = e.id();
+            born(app, e, super::super::PAPERDOLL_LAYER)
         };
         let plain = batch(&mut app, None);
         let own = batch(&mut app, Some(0.999_994));
