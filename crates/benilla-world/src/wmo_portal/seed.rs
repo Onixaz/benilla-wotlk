@@ -940,28 +940,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn vertical_doorway_snaps_only_within_the_window() {
-        // A vertical doorway in the x=0 plane between room A (x<0) and room B (x>0), with room A's
-        // floor running past it to x=0.5: the face under the column lags the room boundary.
+    /// A vertical doorway in the x=0 plane between room A (x<0) and room B (x>0), spanning
+    /// y ∈ [-2,2] and z ∈ [low,high].
+    struct Doorway {
+        rooms: [WmoGroupNav; 2],
+        vertices: Vec<[f32; 3]>,
+        infos: [WmoPortalInfo; 1],
+        refs: [WmoPortalRef; 2],
+    }
+
+    /// The [`Doorway`] from `low` to `high`.
+    fn doorway(low: f32, high: f32) -> Doorway {
         let room_a = nav(0, [-10.0, -10.0, 0.0], [0.5, 10.0, 10.0], 0, 1);
         let room_b = nav(0, [-0.5, -10.0, 0.0], [10.0, 10.0, 10.0], 1, 1);
-        let groups = [room_a, room_b];
-        let tris = [
-            vec![
-                [[-10.0, -10.0, 0.0], [0.5, -10.0, 0.0], [0.5, 10.0, 0.0]],
-                [[-10.0, -10.0, 0.0], [0.5, 10.0, 0.0], [-10.0, 10.0, 0.0]],
-            ],
-            vec![
-                [[0.5, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
-                [[0.5, -10.0, 0.0], [10.0, 10.0, 0.0], [0.5, 10.0, 0.0]],
-            ],
-        ];
         let verts = vec![
-            [0.0, -2.0, 0.0],
-            [0.0, 2.0, 0.0],
-            [0.0, 2.0, 4.0],
-            [0.0, -2.0, 4.0],
+            [0.0, -2.0, low],
+            [0.0, 2.0, low],
+            [0.0, 2.0, high],
+            [0.0, -2.0, high],
         ];
         let infos = [WmoPortalInfo {
             start_vertex: 0,
@@ -980,24 +976,87 @@ mod tests {
                 side: 1,
             }, // room B is on the +normal side
         ];
-        // Eye 0.05 into room B, within the 0.1 yd snap: the doorway is crossed at the eye and beats
-        // room A's floor; B is the in-group and A rides along.
-        assert_eq!(
-            no_terrain(&tris, &groups, &verts, &infos, &refs, [0.05, 0.0, 1.7]),
-            DownRaySeeds {
-                in_group: Some(1),
-                across: Some(0)
-            }
-        );
+        Doorway {
+            rooms: [room_a, room_b],
+            vertices: verts,
+            infos,
+            refs,
+        }
+    }
+
+    /// The down ray's seeds from `eye` by the [`Doorway`], with room A's floor running past it to
+    /// x=0.5: the face under the column lags the room boundary.
+    fn doorway_seeds(low: f32, high: f32, eye: [f32; 3]) -> DownRaySeeds {
+        let door = doorway(low, high);
+        let tris = [
+            vec![
+                [[-10.0, -10.0, 0.0], [0.5, -10.0, 0.0], [0.5, 10.0, 0.0]],
+                [[-10.0, -10.0, 0.0], [0.5, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+            ],
+            vec![
+                [[0.5, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+                [[0.5, -10.0, 0.0], [10.0, 10.0, 0.0], [0.5, 10.0, 0.0]],
+            ],
+        ];
+        no_terrain(
+            &tris,
+            &door.rooms,
+            &door.vertices,
+            &door.infos,
+            &door.refs,
+            eye,
+        )
+    }
+
+    /// Eye 0.05 into room B, within the 0.1 yd snap: the doorway is crossed at the eye and beats
+    /// room A's floor; B is the in-group and A rides along.
+    const IN_THE_DOORWAY: DownRaySeeds = DownRaySeeds {
+        in_group: Some(1),
+        across: Some(0),
+    };
+
+    /// Room A's floor decides, and no portal is crossed.
+    const ON_ROOM_AS_FLOOR: DownRaySeeds = DownRaySeeds {
+        in_group: Some(0),
+        across: None,
+    };
+
+    #[test]
+    fn vertical_doorway_snaps_only_within_the_window() {
+        assert_eq!(doorway_seeds(0.0, 4.0, [0.05, 0.0, 1.7]), IN_THE_DOORWAY);
         // Eye 0.3 in, beyond the snap: the doorway is not crossed and room A's floor decides. Real
         // collision meshes track the room boundary to sub-yard.
-        assert_eq!(
-            no_terrain(&tris, &groups, &verts, &infos, &refs, [0.3, 0.0, 1.7]),
-            DownRaySeeds {
-                in_group: Some(0),
-                across: None
-            }
-        );
+        assert_eq!(doorway_seeds(0.0, 4.0, [0.3, 0.0, 1.7]), ON_ROOM_AS_FLOOR);
+    }
+
+    /// `0x9830d0` on the doorway's outline itself: an eye at the height of the lintel is in the
+    /// doorway, one at the height of the sill is not.
+    #[test]
+    fn a_doorway_holds_its_lintel_and_not_its_sill() {
+        let eye = [0.05, 0.0, 1.7];
+        assert_eq!(doorway_seeds(-2.3, 1.7, eye), IN_THE_DOORWAY, "the lintel");
+        assert_eq!(doorway_seeds(1.7, 5.7, eye), ON_ROOM_AS_FLOOR, "the sill");
+    }
+
+    /// The link cast's portal leg (`0x7af69c`) on the [`Doorway`]'s outline itself, with no face
+    /// to link: a body standing in the doorway at the height of its lintel links into room B at its
+    /// start, one at the height of its sill links nowhere.
+    #[test]
+    fn a_links_portal_leg_holds_the_lintel_and_not_the_sill() {
+        let links = WmoLinkFaces::new(vec![Vec::new(); 2], vec![Vec::new(); 2]);
+        let body = [0.05, 0.0, 1.7];
+        let link = |low, high| {
+            let door = doorway(low, high);
+            let portals = LinkPortals {
+                vertices: &door.vertices,
+                infos: &door.infos,
+                refs: &door.refs,
+            };
+            link_ray(&links, &door.rooms, portals, body, body, false).map(|h| (h.group, h.depth))
+        };
+        assert_eq!(link(-2.3, 1.7), Some((1, 0.0)), "the lintel");
+        assert_eq!(link(1.7, 5.7), None, "the sill");
+        assert_eq!(link(0.0, 4.0), Some((1, 0.0)), "the middle");
     }
 
     /// `area_down_ray` on the zone-text law (`0x8` alone), with the loader's own face bounds.

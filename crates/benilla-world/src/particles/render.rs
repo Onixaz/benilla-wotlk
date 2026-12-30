@@ -44,8 +44,8 @@ use bevy::shader::Shader;
 use crate::lighting::SharedLightBuffer;
 
 use super::buffer::{
-    EffectBlend, EffectDraw, EffectQuads, EffectTopology, EffectVertex, GpuParticle, GpuPool,
-    Streak, StreakShape,
+    EffectBlend, EffectDraw, EffectFog, EffectQuads, EffectTopology, EffectVertex, GpuParticle,
+    GpuPool, Streak, StreakShape,
 };
 
 /// One GPU draw after the merge walk: an index (or particle-instance) range and the bind-group
@@ -86,8 +86,8 @@ pub struct EffectMeta {
     merged: Vec<MergedDraw>,
     view_bind_group: Option<BindGroup>,
     params: DynamicUniformBuffer<EffectParams>,
-    /// The six canonical fog rows' dynamic offsets, in [`EffectFog::slot`] order.
-    params_offsets: [u32; 6],
+    /// The canonical fog rows' dynamic offsets, in [`EffectFog::slot`] order.
+    params_offsets: [u32; EffectFog::ALL.len()],
     /// The params buffer last written; a new one invalidates the bind-group cache.
     params_buffer: Option<BufferId>,
     /// Whether the currently uploaded `params` buffer carries any per-draw clip rows.
@@ -153,7 +153,7 @@ impl Default for EffectMeta {
             merged: Vec::new(),
             view_bind_group: None,
             params: DynamicUniformBuffer::default(),
-            params_offsets: [0; 6],
+            params_offsets: [0; EffectFog::ALL.len()],
             params_buffer: None,
             params_has_clips: false,
             params_shape: StreakShape::default(),
@@ -166,8 +166,8 @@ const MAX_CLIP_ROWS: usize = 64;
 
 impl EffectMeta {
     /// Write this frame's uniform rows and return the clipped rows' offsets by (fog slot, clip
-    /// bits). Rows 0..6 are the fog policies in [`EffectFog::slot`] order: `fog.x` the colour
-    /// policy, `fog.y` rain's forced fog with `zw` its start and end.
+    /// bits). The first rows are the fog policies in [`EffectFog::slot`] order
+    /// ([`EffectFog::params_row`]).
     fn build_params(
         &mut self,
         device: &RenderDevice,
@@ -182,21 +182,9 @@ impl EffectMeta {
             return HashMap::default();
         }
         const NO_CLIP: Vec4 = Vec4::ZERO;
-        let fog_rows = [
-            Vec4::new(0.0, 0.0, 0.0, 0.0),
-            Vec4::new(1.0, 0.0, 0.0, 0.0),
-            Vec4::new(2.0, 0.0, 0.0, 0.0),
-            Vec4::new(3.0, 0.0, 0.0, 0.0),
-            Vec4::new(4.0, 0.0, 0.0, 0.0),
-            Vec4::new(
-                0.0,
-                1.0,
-                crate::weather::RAIN_FOG_START,
-                crate::weather::RAIN_FOG_END,
-            ),
-        ];
+        let fog_rows = EffectFog::ALL.map(EffectFog::params_row);
         self.params.clear();
-        let mut offsets = [0u32; 6];
+        let mut offsets = [0u32; EffectFog::ALL.len()];
         for (i, fog) in fog_rows.iter().enumerate() {
             offsets[i] = self
                 .params
@@ -1128,7 +1116,9 @@ fn effect_trace() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::{Mat3, Mat4, Vec3};
+    use bevy::math::{Mat3, Mat4, Vec3, Vec4};
+
+    use crate::particles::buffer::EffectFog;
 
     /// One constant-bias unit at a `Depth32Float` depth: `2^(e−23)`, the step at its exponent.
     fn bias_unit(depth: f32) -> f32 {
@@ -1278,5 +1268,181 @@ mod tests {
             "Rung::DECAL_RASTER leaves under 2× headroom against the 3-ulp residual \
              (worst {worst_over_new:.2}×) — raise it"
         );
+    }
+
+    /// A shipped `wow_effect.wgsl` function's parameter names and body.
+    fn effect_fn(src: &str, name: &str) -> (Vec<String>, String) {
+        let at = src.find(&format!("fn {name}(")).expect("the function");
+        let open = at + name.len() + 4;
+        let close = open + src[open..].find(')').expect("the parameters");
+        let params = src[open..close]
+            .split(',')
+            .map(|p| p.split(':').next().unwrap().trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let start = close + src[close..].find("{\n").expect("the body") + 2;
+        let body = src[start..start + src[start..].find("\n}").expect("closed")].to_string();
+        (params, body)
+    }
+
+    /// `text` with each of `names` prefixed `c_`, member accesses left alone.
+    fn prefixed(text: &str, names: &[&str]) -> String {
+        let mut out = String::new();
+        let mut word = String::new();
+        let mut prev = ' ';
+        let flush = |word: &mut String, out: &mut String, prev: char| {
+            if prev != '.' && names.contains(&word.as_str()) {
+                out.push_str("c_");
+            }
+            out.push_str(word);
+            word.clear();
+        };
+        for ch in text.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                if word.is_empty() {
+                    prev = out.chars().last().unwrap_or(' ');
+                }
+                word.push(ch);
+            } else {
+                flush(&mut word, &mut out, prev);
+                out.push(ch);
+            }
+        }
+        flush(&mut word, &mut out, prev);
+        out
+    }
+
+    /// Whether the shipped `effect_fog` returns `want` (to 1e-6) for one draw's params row at
+    /// planar eye-Z `eye_z`, under a scene fog of `span` and `rate`: naga folds both functions'
+    /// statements as constants at parse time, `effect_fog`'s call into `fog_curve` bound to the
+    /// latter's renamed parameters.
+    fn effect_fog_is(row: Vec4, eye_z: f32, span: [f32; 2], rate: f32, want: f32) -> bool {
+        let src = include_str!("../shaders/wow_effect.wgsl").replace('\r', "");
+        let (outer_params, outer) = effect_fn(&src, "effect_fog");
+        assert_eq!(outer_params, ["fog", "eye_z"]);
+        let (inner_params, inner) = effect_fn(&src, "fog_curve");
+        let call = "    return fog_curve(";
+        let (outer, args) = outer
+            .split_once(call)
+            .expect("effect_fog returns fog_curve");
+        let args = args.strip_suffix(");").expect("one call");
+        let mut m = format!(
+            "const fog = vec4<f32>({:?}, {:?}, {:?}, {:?});\nconst eye_z = {eye_z:?};\n",
+            row.x, row.y, row.z, row.w
+        );
+        m += &outer
+            .replace("let ", "const ")
+            .replace("wow_light.point_count.z", &format!("{rate:?}"));
+        for (name, arg) in inner_params.iter().zip(args.split(", ")) {
+            let arg = arg.replace(
+                "wow_light.fog_params.xy",
+                &format!("vec2<f32>({:?}, {:?})", span[0], span[1]),
+            );
+            m += &format!("const c_{name} = {arg};\n");
+        }
+        let locals: Vec<String> = inner
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("let "))
+            .map(|l| l.split(' ').next().unwrap().to_string())
+            .collect();
+        let names: Vec<&str> = inner_params
+            .iter()
+            .chain(&locals)
+            .map(String::as_str)
+            .collect();
+        m += &prefixed(&inner, &names)
+            .replace("let ", "const ")
+            .replace("return ", "const got = ");
+        m += "\n";
+        assert!(!m.contains("wow_light"), "a binding left unbound:\n{m}");
+        let holds = |test: String| {
+            wgpu::naga::front::wgsl::parse_str(&format!("{m}const_assert {test};\n")).is_ok()
+        };
+        let yes = holds(format!("abs(got - {want:?}) < 1e-6"));
+        let no = holds(format!("!(abs(got - {want:?}) < 1e-6)"));
+        assert!(yes != no, "not a constant any more:\n{m}");
+        yes
+    }
+
+    /// An M2 effect fogs by its model's curve, the scene rate included, as `CDiffuse_T1` and
+    /// `Color_T1` raise c30's linear factor to c30.z, which the M2 material state sets from the
+    /// model's light (`0x81fb10` → `0x873210`, `[light+0xb4]`): every policy the particle, ribbon
+    /// and ground-effect families draw with. The drift cloud, drawn with no effect bound
+    /// (`0x79ca70`), stays linear, as does any rate at 1 or unset.
+    #[test]
+    fn an_m2_effect_fogs_by_its_models_rate_and_the_drift_cloud_linearly() {
+        use benilla_formats::ParticleBlend;
+        let m2 = [
+            (
+                "a particle or ribbon",
+                EffectFog::for_blend(0, ParticleBlend::Alpha),
+            ),
+            (
+                "an additive particle",
+                EffectFog::for_blend(0, ParticleBlend::Add),
+            ),
+            (
+                "an opaque particle",
+                EffectFog::for_blend(0, ParticleBlend::Opaque),
+            ),
+            ("a ground effect", EffectFog::from_model_policy(0)),
+            ("an additive ground effect", EffectFog::from_model_policy(1)),
+            ("a Mod ground effect", EffectFog::from_model_policy(2)),
+            ("a Mod2x ground effect", EffectFog::from_model_policy(3)),
+        ];
+        // 200 yd into a 100..300 yd fog: linear 0.5.
+        let (span, z) = ([100.0, 300.0], 200.0);
+        for (what, fog) in m2 {
+            assert_eq!(EffectFog::ALL[fog.slot() as usize], fog, "{what}: its row");
+            let row = fog.params_row();
+            assert!(row.x > 0.5, "{what}: fogged");
+            for (rate, want) in [(2.0, 0.25), (0.5, 0.5_f32.sqrt()), (1.0, 0.5), (0.0, 0.5)] {
+                assert!(
+                    effect_fog_is(row, z, span, rate, want),
+                    "{what} at rate {rate}: not {want}"
+                );
+            }
+            // The curve clamps before it raises: wholly fogged past the end, clear before the start.
+            assert!(
+                effect_fog_is(row, 350.0, span, 2.0, 0.0),
+                "{what}: past the end"
+            );
+            assert!(
+                effect_fog_is(row, 50.0, span, 2.0, 1.0),
+                "{what}: before the start"
+            );
+        }
+        let drift = EffectFog::FixedScene;
+        assert_eq!(EffectFog::ALL[drift.slot() as usize], drift);
+        assert_eq!(
+            drift.params_row().x,
+            EffectFog::Scene.params_row().x,
+            "the scene colour"
+        );
+        for rate in [2.0, 0.5, 1.0] {
+            assert!(
+                effect_fog_is(drift.params_row(), z, span, rate, 0.5),
+                "drift at {rate}"
+            );
+        }
+    }
+
+    /// Both of the lane's fogged fragments, the plain one and the ground map's, take the draw's
+    /// curve, and neither keeps a factor of its own.
+    #[test]
+    fn every_effect_fragment_fogs_through_the_draws_curve() {
+        let src = include_str!("../shaders/wow_effect.wgsl").replace('\r', "");
+        let fragment = &src[src.find("fn fragment(").expect("the fragment")..];
+        let map = &fragment[fragment
+            .find("#ifdef EFFECT_GROUND_MAP")
+            .expect("the map path")..];
+        let map = &map[..map.find("#else").expect("its end")];
+        let call = "let factor = effect_fog(wow_params.fog, in.view_z);";
+        assert_eq!(map.matches(call).count(), 1, "the ground map's fog");
+        assert_eq!(fragment.matches(call).count(), 2, "the plain path's fog");
+        // Only rain's forced fog, over its own span, still writes a linear factor here.
+        assert_eq!(fragment.matches("let factor = ").count(), 3);
+        assert!(fragment.contains("(wow_params.fog.w - in.view_z) / denom"));
+        assert!(!fragment.contains("wow_light.fog_params.y - in.view_z"));
     }
 }

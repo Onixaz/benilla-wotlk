@@ -18373,6 +18373,78 @@ fn the_inebriation_line_adds_in_its_handler_or_its_records_callback() {
     );
 }
 
+/// The inebriation line names its player with `follow` on (`0x6d00d2` -> `0x72a000`): a player
+/// holding an applied aura 279 (`SPELL_AURA_INITIALIZE_IMAGES`) is named by its caster.
+#[test]
+fn the_inebriation_line_names_an_image_holder_by_its_caster() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const HOLDER: u64 = 0x0000_0000_0000_0B0D;
+    const MAGE: u64 = 0x0000_0000_0000_0B0E;
+    const IMAGE_SPELL: u32 = 58836;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.packets(
+        vec![
+            player_create(HOLDER),
+            name_answer(HOLDER, "Charzother"),
+            name_answer(MAGE, "Jaina"),
+        ],
+        2,
+    );
+    {
+        let world = rig.app.world_mut();
+        let holder = world.resource::<crate::net::GuidIndex>().0[&HOLDER];
+        world
+            .entity_mut(holder)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        let mut spells = world
+            .get_resource::<crate::ui_action::Spells>()
+            .cloned()
+            .unwrap_or_else(crate::ui_action::Spells::empty_for_tests);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+    }
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let added = rig.packets(
+        vec![
+            SessionEvent::InebriationThreshold(InebriationThreshold {
+                player: HOLDER,
+                threshold: 0,
+                item: 0,
+            }),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&added),
+        vec![
+            format!(
+                "CHAT_MSG_SYSTEM {}",
+                benilla_ui::strings::fill(&other1, &[benilla_ui::strings::Arg::S("Jaina")])
+            ),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ],
+        "the holder reads as its aura's caster"
+    );
+}
+
 /// `SMSG_SERVER_FIRST_ACHIEVEMENT` (`0x50b010`) adds its realm-first line in its handler, in wire
 /// order between its neighbours.
 #[test]

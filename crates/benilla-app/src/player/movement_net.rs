@@ -1631,7 +1631,7 @@ mod tests {
     fn a_knockback_acks_and_sends_no_jump() {
         let (tx, rx) = crossbeam_channel::unbounded();
         // Mid-launch, the arc seeded from the quad below: Bevy −Z is WoW +X (north), so a 25 yd/s
-        // push north is `horiz_vel.z = −25`, and `jump_zspeed` is up-positive.
+        // push north is `horiz_vel.z = −25`.
         let launch = benilla_protocol::JumpInfo {
             zspeed: -12.0,
             cos_angle: 1.0,
@@ -1640,7 +1640,6 @@ mod tests {
         };
         let mut player = Player {
             horiz_vel: bevy::prelude::Vec3::new(0.0, 0.0, -25.0),
-            jump_zspeed: 12.0,
             ..Default::default()
         };
         stream_self_movement(
@@ -1712,10 +1711,7 @@ mod tests {
             launch: launch(cos),
             arrival: counter as u64,
         };
-        let mut player = Player {
-            jump_zspeed: 9.5,
-            ..Default::default()
-        };
+        let mut player = Player::default();
         stream_self_movement(
             &tx,
             &mut player,

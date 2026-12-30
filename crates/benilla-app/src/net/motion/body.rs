@@ -639,24 +639,6 @@ pub(crate) fn swim_decided(body: &mut UnitBody, swims: bool) {
     }
 }
 
-/// `-1/g` as the rising test scales a take-off speed by it (`0xaa33a8`).
-const RISE_PER_SPEED: f32 = f32::from_bits(0xbd54_536a);
-/// `0.001`: ms to s (`0x9e1134`).
-const MS: f32 = f32::from_bits(0x3a83_126f);
-
-/// Still rising from a take-off (`0x986ea0`), which keeps a swim from starting: falling with a
-/// start speed other than zero, and `fall_time · 0.001 < start speed · -1/g`; a downward speed,
-/// or a NaN on either side, never rises.
-pub(crate) fn rising(b: &MoveBlock) -> bool {
-    // `0x986eba`: an equal zero is no speed; a NaN goes on to the time test, which it fails.
-    if b.flags & mf::FALLING == 0 || f64::from(b.fall_velocity) == 0.0 {
-        return false;
-    }
-    let apex = f64::from(b.fall_velocity) * f64::from(RISE_PER_SPEED);
-    // `0x986ed0`: `fild` of the ms as unsigned.
-    f64::from(b.fall_time_ms) * f64::from(MS) < apex
-}
-
 /// `0x6eba60`: a body whose gravity went off, and is on no falling path, stops falling and
 /// leaves the list; one whose gravity came on tries a fall.
 fn gravity_changed(body: &mut UnitBody, world: &mut dyn FacetSource) {

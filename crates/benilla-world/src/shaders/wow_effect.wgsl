@@ -28,6 +28,9 @@ struct WowLight {
     shadow_mode: vec4<f32>,
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
+    _wmo_fog: array<vec4<f32>, 2>,
+    // Row 20: z = the scene fog's rate (`point_count` in wow_model.wgsl).
+    point_count: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -36,7 +39,7 @@ struct WowLight {
 @group(1) @binding(2) var<storage, read> wow_light: WowLight;
 // Per-draw params. `fog`: x the fog colour policy, the reference's per-blend table (0 off for file
 // flag 0x8, 1 scene, 2 black for Add, 3 white for Mod, 4 grey for Mod2x); y rain's forced fog, zw
-// its start and end. `clip`: the target rect in pixels (min.xy, max.xy), the whole target when
+// its start and end; otherwise z the curve (`effect_fog`). `clip`: the target rect in pixels (min.xy, max.xy), the whole target when
 // z <= x; the reference clips a UI model to its widget's viewport, and model panes share an atlas.
 struct EffectParams {
     fog: vec4<f32>,
@@ -49,6 +52,26 @@ struct EffectParams {
 
 // The rain pass's forced fog colour: 0x80808080 → grey (render-state 0x0d).
 const RAIN_FOG_GREY: vec3<f32> = vec3<f32>(0.50196078, 0.50196078, 0.50196078);
+
+// The reference's fog curve, as its vertex programs compute it from c30, which the fog setter
+// builds from start, end and rate (`0x873210`, uploaded at `0x8733cb`): the linear factor
+// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1). The
+// reference raises per vertex and interpolates; per pixel here, which agrees exactly only at rate 1.
+fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
+    let linear = clamp((span.y - eye_z) / max(span.y - span.x, 0.001), 0.0, 1.0);
+    let r = select(1.0, rate, rate > 0.0);
+    return select(pow(linear, r), linear, r == 1.0);
+}
+
+// The scene fog's factor for one draw at planar eye-Z `eye_z`. An M2 effect (`fog.z` set:
+// particles, ribbons, ground effects) takes its model's curve, the scene rate included: the
+// reference fogs it in the M2 material state with the model's light (`0x81fb10` → `0x873210`, rate
+// into c30.z), and the `Particle` effects' programs (`CDiffuse_T1`, `Color_T1`) raise the factor
+// to c30.z. The drift cloud binds no effect and stays linear.
+fn effect_fog(fog: vec4<f32>, eye_z: f32) -> f32 {
+    let rate = select(1.0, wow_light.point_count.z, fog.z > 0.5);
+    return fog_curve(wow_light.fog_params.xy, rate, eye_z);
+}
 
 struct Vertex {
     // Camera-relative for f32 precision (absolute verts through `clip_from_world` shear thin
@@ -475,8 +498,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sum = map * fade;
     var fogged = sum.rgb;
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
-        let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-        let factor = clamp((wow_light.fog_params.y - in.view_z) / denom, 0.0, 1.0);
+        let factor = effect_fog(wow_params.fog, in.view_z);
         var fog_rgb = wow_light.fog_color.xyz;
         if (wow_params.fog.x > 1.5) { fog_rgb = vec3<f32>(0.0); }
         fogged = mix(fog_rgb * sum.a, sum.rgb, factor);
@@ -511,12 +533,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     );
     rgb = rgb * lit;
 #endif
-    // Scene fog: the world's start and end on planar eye-Z, in gamma space before the blend; only
-    // its colour follows the per-blend policy in `wow_params.fog.x`. Linear, without the world
-    // shaders' rate: this lane is fixed-function in the reference, with no vertex program.
+    // Scene fog: the world's start and end on planar eye-Z, in gamma space before the blend, by the
+    // draw's curve (`effect_fog`); its colour follows the per-blend policy in `wow_params.fog.x`.
     if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
-        let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
-        let factor = clamp((wow_light.fog_params.y - in.view_z) / denom, 0.0, 1.0);
+        let factor = effect_fog(wow_params.fog, in.view_z);
         var fog_rgb = wow_light.fog_color.xyz;
         if (wow_params.fog.x > 1.5 && wow_params.fog.x < 2.5) { fog_rgb = vec3<f32>(0.0); }
         else if (wow_params.fog.x > 2.5 && wow_params.fog.x < 3.5) { fog_rgb = vec3<f32>(1.0); }
