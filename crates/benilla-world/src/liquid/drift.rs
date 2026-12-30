@@ -126,11 +126,12 @@ impl DriftMode {
         }
     }
 
-    /// Fog is on for magma alone (the reference sets gx id `0x0f` to `mode == 2`).
+    /// Fog is on for magma alone (the reference sets gx id `0x0f` to `mode == 2`), linear: the
+    /// draw binds no effect, so no program raises the factor to the scene rate.
     fn fog(self) -> EffectFog {
         match self {
             DriftMode::Water => EffectFog::Off,
-            DriftMode::Magma => EffectFog::Scene,
+            DriftMode::Magma => EffectFog::FixedScene,
         }
     }
 }
@@ -820,7 +821,7 @@ mod tests {
         let q = world.resource::<EffectQuads>();
         assert_eq!(q.draws.len(), 1);
         assert!(
-            matches!(q.draws[0].fog, EffectFog::Scene),
+            matches!(q.draws[0].fog, EffectFog::FixedScene),
             "the change's render drew the old mode's motes"
         );
     }
