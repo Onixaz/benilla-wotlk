@@ -853,58 +853,49 @@ pub(super) fn run_setter(lua: &Lua, this: &Table) -> mlua::Result<()> {
         .arena
         .frame(h)
         .is_some_and(|f| f.effective_visible);
-    if visible && stored_unit_held(lua, h) {
-        take_unit_alpha(lua, h);
+    if let Some(alpha) = visible.then(|| stored_unit_copy(lua, h)).flatten() {
+        take_unit_alpha(lua, h, alpha);
         super::dressup::redress(lua, h);
     }
     Ok(())
 }
 
-/// The pane's stored guid names a held unit with a model: the copy's lookup (`0x4d4db0`, by the
-/// setter at `0x597819`/`0x597823` and the show at `0x59789c`/`0x5978a6`), a guid out of view
-/// copying nothing; and the copy's own exits, a unit whose model isn't loaded (`0x5975f8`) or a
-/// pane that builds no model for it (`0x597610`), where no alpha, model or redress is copied.
-fn stored_unit_held(lua: &Lua, h: FrameHandle) -> bool {
-    let guid = {
+/// The copy of the pane's stored unit (`0x5975e0`), when it copies: the unit's alpha. `None`
+/// copies nothing, no alpha, no model and no redress, for:
+/// - a guid out of view: the lookup (`0x4d4db0`, by the setter at `0x597819`/`0x597823` and the
+///   show at `0x59789c`/`0x5978a6`) misses;
+/// - a unit whose world model isn't there, on every kind (`0x617a60` → `0x5975f8`);
+/// - on a `DressUpModel`, a unit whose native display has no model: its getter (`0x597e10`,
+///   slot `+0xfc`) is null (`0x597610`). `PlayerModel` and `TabardModel` take the world model
+///   (`0x5975b0`), which the first test already holds.
+fn stored_unit_copy(lua: &Lua, h: FrameHandle) -> Option<f32> {
+    let (guid, dressup) = {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        match model.arena.frame(h).map(|f| &f.kind_state) {
-            Some(KindState::Model(m)) => m.unit_guid,
-            _ => None,
+        let frame = model.arena.frame(h)?;
+        match &frame.kind_state {
+            KindState::Model(m) => (
+                m.unit_guid?,
+                frame.kind == crate::widget::FrameKind::DressUpModel,
+            ),
+            _ => return None,
         }
     };
-    guid.is_some_and(|guid| {
-        crate::script::read_live(|live| live.unit_model_alpha(guid))
-            .flatten()
-            .is_some()
-    })
+    let unit = crate::script::read_live(|live| live.unit_model(guid)).flatten()?;
+    (!dressup || unit.native_model).then_some(unit.alpha)
 }
 
-/// The frame's own alpha from its unit's copy, as `0x5975e0` sets it: the unit's alpha getter
-/// (vtable `+0xe8` = `0x715b50`) reads `CreatureModelAlpha / 255` off the display row at
-/// `[unit+0x968]`, 1.0 with none; `× 255` rounded at `0x597667` and stored as the frame's alpha
-/// byte by `0x48ea10` at `0x597673`. Only for a unit the call copies: a held unit (`0x5975f8`)
-/// with a model, since a null copy sets nothing (`0x597610`).
-fn take_unit_alpha(lua: &Lua, h: FrameHandle) {
-    let guid = {
-        let model = lua
-            .app_data_ref::<crate::script::ModelCell>()
-            .expect("model app_data");
-        match model.arena.frame(h).map(|f| &f.kind_state) {
-            Some(KindState::Model(m)) => m.unit_guid,
-            _ => None,
-        }
-    };
-    let alpha = guid
-        .and_then(|guid| crate::script::read_live(|live| live.unit_model_alpha(guid)).flatten());
-    if let Some(alpha) = alpha {
-        let alpha = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-        let mut model = crate::script::model_mut_of(lua);
-        // Paint only, as `SetAlpha`'s: the alpha carries down the subtree.
-        let targets = model.arena.subtree_targets(h);
-        model.paint_mut(&targets).arena.set_alpha(h, alpha);
-    }
+/// The frame's own alpha from its unit's copy, as `0x5975e0` sets it past both exits: the unit's
+/// alpha getter (vtable `+0xe8` = `0x715b50`) reads `CreatureModelAlpha / 255` off the display row
+/// at `[unit+0x968]`, 1.0 with none; `× 255` rounded at `0x597667` and stored as the frame's alpha
+/// byte by `0x48ea10` at `0x597673`.
+fn take_unit_alpha(lua: &Lua, h: FrameHandle, alpha: f32) {
+    let alpha = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+    let mut model = crate::script::model_mut_of(lua);
+    // Paint only, as `SetAlpha`'s: the alpha carries down the subtree.
+    let targets = model.arena.subtree_targets(h);
+    model.paint_mut(&targets).arena.set_alpha(h, alpha);
 }
 
 /// The show override of `PlayerModel`, `DressUpModel` and `TabardModel` (`0x597870`, slot `+0xcc`
@@ -934,8 +925,8 @@ pub(super) fn copy_on_show(lua: &Lua, h: FrameHandle, shown: bool) {
     if !reached {
         return;
     }
-    if stored_unit_held(lua, h) {
-        take_unit_alpha(lua, h);
+    if let Some(alpha) = stored_unit_copy(lua, h) {
+        take_unit_alpha(lua, h, alpha);
         super::dressup::redress(lua, h);
         return;
     }

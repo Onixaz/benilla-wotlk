@@ -353,6 +353,87 @@ mod tests {
         });
     }
 
+    /// The copy's two model tests (`0x5975e0`): every kind needs the unit's world model
+    /// (`0x617a60` → `0x5975f8`), and a `DressUpModel` also its native display's model, which its
+    /// getter builds (`0x597e10`, null → `0x597610`). Either one missing, no caller of the copy
+    /// (`SetUnit`, `RefreshUnit`, `Dress`, the show) sends a redress or takes the unit's alpha; a
+    /// `PlayerModel`'s getter takes the world model (`0x5975b0`), so its native display is never
+    /// read.
+    #[test]
+    fn a_dress_up_pane_copies_only_a_unit_whose_native_display_and_world_model_are_there() {
+        let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            ..Default::default()
+        });
+        s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent)"#)
+            .unwrap();
+        let mut loan_v = crate::script::live::TestView::default();
+        crate::script::live::lending(&mut loan_v, || {
+            let edits = || {
+                crate::script::live::test_view(|v| std::mem::take(&mut v.dressup))
+                    .into_iter()
+                    .map(|(_, i)| i)
+                    .collect::<Vec<_>>()
+            };
+            let byte = |s: &UiScript, pane: &str| {
+                (s.eval::<f64>(&format!("return {pane}:GetAlpha()")).unwrap() * 255.0).round()
+                    as u32
+            };
+            // Each caller of the copy, on the dressing room, with the script's alpha set first.
+            let callers = |s: &mut UiScript| {
+                let mut seen = Vec::new();
+                for (name, chunk) in [
+                    ("SetUnit", r#"DM:SetUnit("player")"#),
+                    ("RefreshUnit", "DM:RefreshUnit()"),
+                    ("Dress", "DM:Dress()"),
+                    ("show", "DM:Hide() DM:Show()"),
+                ] {
+                    s.run("DM:SetAlpha(0.5)").unwrap();
+                    s.run(chunk).unwrap();
+                    seen.push((name, edits(), byte(s, "DM")));
+                }
+                seen
+            };
+            let copied = |name| (name, vec![DressUpIntent::Dress], 51);
+            let none = |name| (name, vec![], 127);
+            let names = ["SetUnit", "RefreshUnit", "Dress", "show"];
+
+            // Both there: every caller copies, the alpha and the outfit.
+            crate::script::live::test_view(|v| {
+                v.unit_model_alphas.insert(10, 51.0 / 255.0);
+            });
+            assert_eq!(callers(&mut s), names.map(copied).to_vec(), "both models");
+
+            // The world model there, the native display with none: the getter is null.
+            crate::script::live::test_view(|v| {
+                v.unit_native_unmodelled.insert(10);
+            });
+            assert_eq!(callers(&mut s), names.map(none).to_vec(), "no native model");
+
+            // The native display's model there, no world model: the copy is deferred.
+            crate::script::live::test_view(|v| {
+                v.unit_native_unmodelled.clear();
+                v.unit_model_alphas.clear();
+            });
+            assert_eq!(callers(&mut s), names.map(none).to_vec(), "no world model");
+
+            // A PlayerModel needs only the world model: a native display with none still copies.
+            crate::script::live::test_view(|v| {
+                v.unit_model_alphas.insert(10, 51.0 / 255.0);
+                v.unit_native_unmodelled.insert(10);
+            });
+            s.run(r#"pm:SetAlpha(0.5) pm:SetUnit("player")"#).unwrap();
+            assert_eq!(byte(&s, "pm"), 51, "the PlayerModel's setter copies");
+            s.run("pm:SetAlpha(0.5) pm:Hide() pm:Show()").unwrap();
+            assert_eq!(byte(&s, "pm"), 51, "and its show");
+            crate::script::live::test_view(|v| v.unit_model_alphas.clear());
+            s.run("pm:SetAlpha(0.5) pm:RefreshUnit()").unwrap();
+            assert_eq!(byte(&s, "pm"), 127, "with no world model it copies nothing");
+            assert!(edits().is_empty(), "a PlayerModel never redresses");
+        });
+    }
+
     /// `IsDressableItem` (`0x517530`): a cached template with an InventoryType, or a recipe whose
     /// product is one, by id, link or cached name; nil otherwise.
     #[test]

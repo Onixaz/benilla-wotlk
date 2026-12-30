@@ -2307,6 +2307,22 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     );
     call(&mut rig, "DressUpModel:Dress()");
     assert_eq!(slot(&rig, 4), Some(7000), "nor does Dress");
+
+    // The world model back, the native display with no model row: the room's getter builds the
+    // native display (`0x597e10`), null here (`0x597610`), so again nothing is copied.
+    set_display(&mut rig, Some(49));
+    rig.packets(vec![self_values(&[(FIELD_UNIT_NATIVEDISPLAYID, 0)])], 1);
+    call(&mut rig, "HideUIPanel(DressUpFrame)");
+    rig.run(1);
+    call(&mut rig, "ShowUIPanel(DressUpFrame)");
+    rig.run(1);
+    assert_eq!(
+        slot(&rig, 4),
+        Some(7000),
+        "a show with no native model copies nothing"
+    );
+    call(&mut rig, "DressUpModel:Dress()");
+    assert_eq!(slot(&rig, 4), Some(7000), "nor does Dress");
 }
 
 /// The stock popup showing `which`, `nil` with none (`StaticPopup.lua`'s own lookup).

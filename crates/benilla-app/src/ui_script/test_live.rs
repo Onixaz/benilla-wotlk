@@ -654,9 +654,13 @@ impl LiveState for View {
         None
     }
 
-    /// The held player's model alpha, 1.0 as a display with no alpha row gives (`0x715b50`).
-    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
-        (guid == MAP_ME && PLAYER_HELD.with(|p| p.get())).then_some(1.0)
+    /// The held player with its world model, alpha 1.0 as a display with no alpha row gives
+    /// (`0x715b50`), and a native display with a model (`0x597e10`).
+    fn unit_model(&self, guid: u64) -> Option<benilla_ui::script::UnitModel> {
+        (guid == MAP_ME && PLAYER_HELD.with(|p| p.get())).then_some(benilla_ui::script::UnitModel {
+            alpha: 1.0,
+            native_model: true,
+        })
     }
 
     fn active_player(&self) -> Option<u64> {

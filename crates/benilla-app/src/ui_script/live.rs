@@ -536,8 +536,8 @@ impl LiveState for LiveView<'_, '_> {
         Some(0.0)
     }
 
-    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
-        self.unit_live.model_alpha(guid)
+    fn unit_model(&self, guid: u64) -> Option<benilla_ui::script::UnitModel> {
+        self.unit_live.pane_model(guid)
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
