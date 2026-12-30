@@ -497,8 +497,12 @@ fn own_entries(store: &ObjectStore) -> impl Iterator<Item = u32> + '_ {
 /// The player's own look as a rebuild dresses it (`0x5989e0`), on the player's native display:
 /// the pane's model maker builds the unit's `UNIT_FIELD_NATIVEDISPLAYID` model
 /// (`[unit+0xd0]+0xf8`, `0x597e1a`-`0x597e20`), never its current one, so a morph or a form
-/// shows the player as they are. An item whose record isn't cached is left out; its ask lands it
-/// later through the pane's callback.
+/// shows the player as they are. The look's race and class are `UNIT_FIELD_BYTES_0`'s bytes 0 and
+/// 1 (`[unit+0xd0]+0x44`, `+0x45`, `0x598a64`, `0x598a7e`), but its sex is the player's own copy,
+/// `PLAYER_BYTES_3` byte 0 (`[unit+0x1008]+0x1c`, `0x598a74`), never `UNIT_FIELD_BYTES_0`'s
+/// gender, which a server may set to a morph's model (a wolf's is 2, which names no skin), and the
+/// rest is `PLAYER_BYTES` and `PLAYER_BYTES_2` (`+0x14`-`+0x18`, `0x598a88`-`0x598ab0`). An item
+/// whose record isn't cached is left out; its ask lands it later through the pane's callback.
 fn own_look(store: &ObjectStore, items: &Items, glow: &WornGlow<'_>) -> Option<FrameLook> {
     let s = &store.0;
     let mut equipment = [CharEnumItem::default(); 19];
@@ -527,7 +531,8 @@ fn own_look(store: &ObjectStore, items: &Items, glow: &WornGlow<'_>) -> Option<F
     Some(FrameLook {
         display_id,
         race: s.unit_race()?,
-        sex: s.unit_gender()?,
+        // An absent field is 0 (a server leaves an all-zero field out of the create mask).
+        sex: s.player_gender_byte().unwrap_or(0),
         class: s.unit_class().unwrap_or(0),
         skin: s.player_skin().unwrap_or(0),
         face: s.player_face().unwrap_or(0),
@@ -1189,6 +1194,95 @@ mod tests {
         ]);
         let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(look.display_id, 49, "the native body, not the morph");
+    }
+
+    /// A morph leaves the room's body its own: the server sets `UNIT_FIELD_BYTES_0`'s gender to the
+    /// morph model's (a wolf's, 2, at `.morph target 31049`), but the room reads the player's own
+    /// copy in `PLAYER_BYTES_3` (`[unit+0x1008]+0x1c`, `0x598a74`). So, on the stock tables, the
+    /// native body's composite has its base skin and the worn robe's textures, where a sex of 2
+    /// names no skin row and the body would draw untextured.
+    #[test]
+    fn a_morphed_players_room_body_has_its_skin_and_worn_items_textured() {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_BYTES, FIELD_PLAYER_BYTES_3, FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID,
+        };
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        // The test character's robe (item 56) at its stock display.
+        items.insert_template(56, Some(worn("Apprentice's Robe", 12647, 20)));
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let store = player_with(
+            &[(4, 56)],
+            &[
+                // A gnome (race 7), class 8; the morph's gender 2 in byte 2.
+                (FIELD_UNIT_BYTES_0, 7 | 8 << 8 | 2 << 16),
+                (FIELD_UNIT_DISPLAYID, 31049), // the morph: a wolf
+                (FIELD_PLAYER_BYTES_3, 0),     // the player's own gender: male
+                (FIELD_PLAYER_BYTES, 0),       // skin, face, hair 0: the test character's
+            ],
+        );
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
+        assert_eq!(look.display_id, 49, "the native body, not the morph");
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let tables = benilla_formats::CharSections::load(&mut chain).expect("CharSections");
+        let displays = benilla_formats::load_item_display_catalog(&mut chain).expect("items");
+        let mut worn_rows: [Option<&benilla_formats::ItemDisplay>; 8] = [None; 8];
+        // The armor composite's slots and their body-slot index (shirt to tabard).
+        let composite = [
+            (3u8, 0usize),
+            (4, 1),
+            (5, 2),
+            (6, 3),
+            (7, 4),
+            (8, 5),
+            (9, 6),
+            (18, 7),
+        ];
+        for (slot, idx) in composite {
+            let id = look.equipment[usize::from(slot)].display_id;
+            if id != 0 {
+                worn_rows[idx] = displays.get(id);
+            }
+        }
+        let plan = tables
+            .composite_plan(
+                look.race,
+                look.sex,
+                look.skin,
+                look.face,
+                look.facial_hair,
+                look.hair_style,
+                look.hair_color,
+                worn_rows,
+                look.emblem,
+                false,
+            )
+            .expect("the body has a skin row to composite");
+        let mut read = Vec::new();
+        plan.run(64, |path| {
+            read.push(path.to_ascii_lowercase());
+            let name = path.replace('/', "\\");
+            let bytes = chain.read_file(&name)?;
+            benilla_formats::blp_bytes_to_mip_chain(&bytes)
+        })
+        .expect("the composite runs");
+        assert!(
+            read.iter()
+                .any(|p| p.starts_with("character\\gnome\\male\\gnomemaleskin")),
+            "the gnome's own skin is read: {read:?}"
+        );
+        assert!(
+            read.iter().any(|p| p.contains("texturecomponents")),
+            "the worn robe's textures are read: {read:?}"
+        );
+        assert_eq!(
+            (look.race, look.sex),
+            (7, 0),
+            "the player's own sex, not the morph's"
+        );
     }
 
     /// The pane's dress hangs the player's worn weapons in their hands, drawn whatever the
