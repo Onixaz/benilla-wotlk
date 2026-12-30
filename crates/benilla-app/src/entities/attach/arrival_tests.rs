@@ -12,6 +12,7 @@ use benilla_protocol::ObjectFields;
 use super::super::skin_composite::{land_skin_composites, SkinKey};
 use super::super::{Equipment, ItemDisplays};
 use super::*;
+use crate::net::NetEntity;
 
 /// The one character-body display every arrival wears.
 const BODY: u32 = 42;

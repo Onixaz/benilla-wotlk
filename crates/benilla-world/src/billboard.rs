@@ -273,7 +273,11 @@ pub(crate) fn face_billboards(
             // This frame's draw verdict: the model `Visibility` authority runs in `Update`.
             Ref<Visibility>,
         ),
-        crate::view::SceneObject,
+        // A model frame's cards face its own camera, not the world's.
+        (
+            crate::view::SceneObject,
+            Without<crate::scene_list::FrameSceneMember>,
+        ),
     >,
 ) {
     let Ok(cam_tf) = cam.single() else {
@@ -686,6 +690,55 @@ mod tests {
             (tf.translation - pivot_world).length() < 1e-5,
             "a new card sits at its pivot, not at the origin: {:?}",
             tf.translation
+        );
+    }
+
+    /// A model frame's card faces its frame's camera, so the world's pass leaves it where it is,
+    /// beside a world card of the same owner that it places.
+    #[test]
+    fn the_worlds_card_pass_leaves_a_frame_scenes_card() {
+        use benilla_assets::coords::wow_to_bevy;
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.add_systems(Update, face_billboards);
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
+        app.update();
+        let root = app
+            .world_mut()
+            .spawn(GlobalTransform::from_translation(Vec3::new(3.0, 1.5, 0.0)))
+            .id();
+        let pivot = wow_to_bevy([-0.012, 0.162, -0.060]);
+        let card = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    BillboardCard::frame_following(BillboardKind::Spherical, pivot, root),
+                    Transform::IDENTITY,
+                ))
+                .id()
+        };
+        let world = card(&mut app);
+        let frame = card(&mut app);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(crate::scene_list::FrameSceneMember);
+        app.update();
+        let at = |e: Entity| {
+            app.world()
+                .entity(e)
+                .get::<Transform>()
+                .unwrap()
+                .translation
+        };
+        assert!(
+            (at(world) - (Vec3::new(3.0, 1.5, 0.0) + pivot)).length() < 1e-5,
+            "the world's card is placed: {:?}",
+            at(world)
+        );
+        assert_eq!(
+            at(frame),
+            Vec3::ZERO,
+            "the frame's card is not the world's to place"
         );
     }
 
