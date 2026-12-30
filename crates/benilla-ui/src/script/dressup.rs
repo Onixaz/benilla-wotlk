@@ -269,6 +269,9 @@ mod tests {
     #[test]
     fn each_show_of_a_dress_up_pane_dresses_it_again_from_its_unit_before_its_on_show() {
         let mut s = room();
+        // A parent of its own, which the bare VM has no `UIParent` for.
+        s.run(r#"Root = CreateFrame("Frame", "Root") DM:SetParent(Root)"#)
+            .unwrap();
         s.set_unit_guids(&crate::script::UnitGuids {
             player: 10,
             ..Default::default()
@@ -300,11 +303,11 @@ mod tests {
             );
 
             // The parent's show reaches the pane (the interface toggled off and on).
-            s.run("UIParent:Hide() UIParent:Show()").unwrap();
+            s.run("Root:Hide() Root:Show()").unwrap();
             assert_eq!(edits(), vec![DressUpIntent::Dress]);
 
             // Already visible: no show edge, no rebuild.
-            s.run("DM:Show() UIParent:Show()").unwrap();
+            s.run("DM:Show() Root:Show()").unwrap();
             assert!(edits().is_empty());
 
             // The rebuild comes before `OnShow`, so a try-on made there stays.
