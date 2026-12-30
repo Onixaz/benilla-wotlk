@@ -232,7 +232,11 @@ impl Ray {
         }
     }
 
-    /// Where the ray crosses a triangle, as a share of its length (`0x983490`).
+    /// Where the ray crosses a triangle, as a share of its length (`0x983490`). The first
+    /// coordinate, along `b - a`, has to lie within the slack of both its ends
+    /// (`0x98359b`-`0x9835b3`); the second only over its lower end (`0x9835ee`), its upper end
+    /// being the sum's (`0x9835fa`-`0x98360b`). So the slack past the corner `b` is narrower than
+    /// past `c`.
     fn crossing(&self, [a, b, c]: [Vec3; 3]) -> Option<f32> {
         /// The slack at a triangle's edges (`0xa32f78`, passed at `0x7c6670` and `0x7c6b56`).
         const EDGE: f32 = 0.002;
@@ -247,8 +251,8 @@ impl Ray {
         let q = cross(s, e1);
         let v = dot(dir, q) / det;
         let t = dot(e2, q) / det;
-        (u >= -EDGE && v >= -EDGE && u + v <= 1.0 + EDGE && (0.0..=LONGEST).contains(&t))
-            .then_some(t)
+        let within = (-EDGE..=1.0 + EDGE).contains(&u) && v >= -EDGE && u + v <= 1.0 + EDGE;
+        (within && (0.0..=LONGEST).contains(&t)).then_some(t)
     }
 }
 
@@ -490,6 +494,37 @@ mod tests {
                 assert_eq!(floor, answers, "{x} {y}");
             }
         }
+    }
+
+    /// The edge slack is lopsided at the corners (`0x983490`): the coordinate along the first
+    /// edge stops at `1 + slack` (`0x9835ab`), the one along the second only through the sum. A
+    /// ray just past the first edge's far corner misses a face that one just past the second's
+    /// far corner meets, though both lie within the sum's slack.
+    #[test]
+    fn a_faces_slack_past_its_second_corner_is_narrower_than_past_its_third() {
+        // A two-yard face in the group's space, set so that the unit (-1, -2 there, under the
+        // def's half turn) lies at `u` along its first edge and `v` along its second.
+        let face = |u: f32, v: f32| {
+            let a = Vec3::new(-1.0 - 2.0 * u, -2.0 - 2.0 * v, 0.0);
+            let mut g = floor(0.0, SOLID, 0);
+            g.vertices = vec![
+                a,
+                Vec3::new(a.x + 2.0, a.y, 0.0),
+                Vec3::new(a.x, a.y + 2.0, 0.0),
+            ];
+            g.indices = vec![0, 1, 2];
+            (g.face_flags, g.face_materials) = (vec![SOLID], vec![0]);
+            (g.refs, g.nodes[0].count) = (vec![0], 1);
+            at(vec![wmo(vec![(OUTDOOR, g)])], 1.0, Some(-3.0))
+        };
+        // Past the second corner, 0.003 along the first edge and 0.0015 back along the second:
+        // the sum 1.0015 is within 1.002, but 1.003 is past the first coordinate's 1.002.
+        assert_eq!(face(1.003, -0.0015), Floor::Ground);
+        // The same past the third corner meets it: the second coordinate has no upper bound.
+        assert_eq!(face(-0.0015, 1.003), Floor::Wmo(Some(7)));
+        // Inside the face and just over its first edge's end, both meet it.
+        assert_eq!(face(0.5, 0.25), Floor::Wmo(Some(7)));
+        assert_eq!(face(1.0015, -0.001), Floor::Wmo(Some(7)));
     }
 
     /// A room whose floor of `flags` faces is at 0, with a second room behind the portal.
