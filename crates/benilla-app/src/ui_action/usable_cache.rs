@@ -300,6 +300,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     pending: Option<&'a crate::pending_item_ops::PendingItemOps>,
     /// Whether we hold the client's control (`0xbcfb8c`), which a slot with no spell needs.
     control: bool,
+    /// Whether we stand in an arena, for the item slots' arena leg (`0x5a9f03`).
+    in_arena: bool,
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
@@ -401,6 +403,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             combo,
             pending: self.pending,
             control: self.world.control.as_deref().is_none_or(|c| c.0),
+            in_arena: self.world.in_arena(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
         })
@@ -664,10 +667,8 @@ impl Reads<'_, '_, '_> {
                 ))
             }
             ACTION_KIND_ITEM => {
-                let use_spell = self
-                    .items
-                    .template(id, 0, self.commands)
-                    .and_then(|t| t.use_spell);
+                let template = self.items.template(id, 0, self.commands);
+                let use_spell = template.and_then(|t| t.use_spell);
                 // An item with no use spell is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
                 if use_spell.is_none() && !self.control {
                     return Usable::default();
@@ -681,6 +682,11 @@ impl Reads<'_, '_, '_> {
                         .and_then(|o| o.object_entry())
                         == Some(id)
                 });
+                // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
+                // held count and the on-hold test in the reference; each refusal reads the same.
+                if self.in_arena && template.is_some_and(usable::arena_refuses) {
+                    return Usable::default();
+                }
                 let ctx = self.ctx(store);
                 Usable::of_walk(usable::item_usable(
                     id,

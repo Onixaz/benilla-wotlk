@@ -1421,7 +1421,8 @@ pub(super) fn scaled_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> Opti
 /// `creature_swimming` supplies the `SWIMMING` the wire never sends for a creature; `modes`, the
 /// word a create or movement block seeds and the `SMSG_SPLINE_MOVE_*` grants change, join the
 /// remote and creature flags (one word in the reference). `path` is a server-moved body's walk on
-/// its live path ([`crate::net::path_gait`]), which outranks the spline's own speed.
+/// its live path, which outranks the spline's own speed, or by its own word
+/// ([`crate::net::path_gait`]).
 pub(crate) fn unify(
     movement: Option<&MovementState>,
     remote: Option<&RemoteMotion>,
@@ -1481,6 +1482,16 @@ fn unify_path(
     } else {
         MoveFlags::empty()
     };
+    // The move pick reads the unit's own word on a path or not (`0x717057`).
+    if let Some(p) = path.filter(|p| spline.is_none() && !p.own.is_empty()) {
+        return MovementState {
+            speed: p.speed,
+            flags: granted | swim | p.own,
+            flying,
+            ..default()
+        };
+    }
+    let path = path.filter(|p| p.own.is_empty());
     // A falling path falls until it lands, as the fall start the install calls means to set
     // (`0x98c872` -> `0x988370`: FALLING, swim/ascend/descend/fly cleared), though 12340 skips it
     // there (`0x98838a`; docs/DEVIATIONS.md). A deck path is on a transport, which it refuses.

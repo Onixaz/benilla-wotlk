@@ -266,36 +266,25 @@ impl PetPress<'_, '_> {
         let refused = if is_attack_order(entry) {
             let mounted =
                 crate::spell::validator::MountedGate::creature(pet_store, names.as_deref());
-            match at {
-                // A passed unit is validated as it is, with no pick (`0x72c0d6`), no change of target (`0x72c18c`) and no message (`0x5d44f4`).
-                PressAt::Passed(guid) => {
-                    crate::ui_action::attack_actor_blocked(
-                        Some(pet_store),
-                        pet.self_guid.0,
-                        mounted,
-                    )
-                    .is_some()
-                        || !pick.takes(guid)
-                }
-                PressAt::Selection | PressAt::Unit(_) => {
-                    let unit = match at {
-                        PressAt::Unit(guid) => Some(guid),
-                        _ => None,
-                    };
-                    crate::ui_action::attack_actor_refusal(
-                        Some(pet_store),
-                        pet.self_guid.0,
-                        mounted,
-                        sink,
-                        // No range leg: a mounted pet that got this far fights mounted (`0x72bdb0`).
-                    ) || {
-                        let picked = pick.target(unit, selection.as_mut(), seam, false, sink);
+            // The send runs the validator with its message switch off (`0x5d44f4`), so no refusal of the pet's shows a line.
+            crate::ui_action::attack_actor_blocked(Some(pet_store), pet.self_guid.0, mounted)
+                .is_some()
+                || match at {
+                    // A passed unit is validated as it is, with no pick (`0x72c0d6`) and no change of target (`0x72c18c`).
+                    PressAt::Passed(guid) => !pick.takes(guid),
+                    // No range leg: a mounted pet that got this far fights mounted (`0x72bdb0`).
+                    PressAt::Selection | PressAt::Unit(_) => {
+                        let unit = match at {
+                            PressAt::Unit(guid) => Some(guid),
+                            _ => None,
+                        };
+                        let picked =
+                            pick.target(unit, selection.as_mut(), seam, false, false, sink);
                         // The send takes the guid the pick left, refused or not (`0x72c13e`).
                         target_guid = selection.guid.unwrap_or(0);
                         picked.is_none()
                     }
                 }
-            }
         } else {
             false
         };
