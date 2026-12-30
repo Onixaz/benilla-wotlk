@@ -3534,6 +3534,23 @@ mod tests {
                         kind: benilla_protocol::messages::ACTION_KIND_SPELL,
                     },
                 );
+            // Attack's Spell.dbc row: Effect[0] 78, Attributes 0x10.
+            f.app.world_mut().insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        crate::ui_action::SPELL_ATTACK,
+                        benilla_formats::SpellDisplay {
+                            name: "Attack".into(),
+                            effects: [78, 0, 0],
+                            attributes: 0x10,
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
             run(&mut f, lua);
             assert_eq!(selected(&f), Some(MOB), "{lua}");
             assert_eq!(swings(&f), (vec![MOB], false), "{lua}");

@@ -33,10 +33,26 @@ pub(crate) struct RefusalTail {
     pub(crate) target: u64,
 }
 
+/// The cast attempt's effect-0x4e branch (`0x80d209` -> `0x72c2b0`): the attack icon press and
+/// the record `0x80d222` ends with 0xbb when it returns 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AttackIconCall {
+    pub caster: Option<u64>,
+    pub spell_id: u32,
+    pub cast_count: u8,
+    /// The caster gate of the record's finish (`0x805501`).
+    pub gate: bool,
+    /// The attempt's target, `None` the selection.
+    pub target: Option<u64>,
+}
+
 /// One edge of a unit's cast, queued by the spell's packet handlers, the cast send and the
 /// local cancel.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CastBarEdge {
+    /// The cast attempt's effect-0x4e branch: press the attack icon at its target and end the
+    /// record with 0xbb when the press returns 1.
+    AttackIcon(AttackIconCall),
     /// Our `CMSG_CAST_SPELL` went out (`UNIT_SPELLCAST_SENT`, `0x80b556`), at the bound target or none.
     Sent { spell_id: u32, target: Option<u64> },
     /// `SMSG_SPELL_START`; an instant (`cast_time_ms == 0`) opens no cast (`0x805409`).
@@ -171,6 +187,7 @@ impl CastBarEdge {
                 | Self::RefusalFinish(_)
                 | Self::LadderRest(_)
                 | Self::AttackPick(_)
+                | Self::AttackIcon(_)
                 | Self::SendCommit(_)
                 | Self::ItemUseRest(_)
         )
@@ -254,6 +271,7 @@ impl PressEdges {
                     .run_system_cached_with(crate::spell::run_ladder_rest, rest)
                     .expect("the ladder's rest runs"),
                 CastBarEdge::AttackPick(rest) => crate::spell::attack_pick_step(world, rest),
+                CastBarEdge::AttackIcon(call) => apply_attack_icon(world, call),
                 CastBarEdge::SendCommit(commit) => world
                     .run_system_cached_with(crate::spell::run_send_commit, commit)
                     .expect("the send's commit runs"),
@@ -488,6 +506,13 @@ impl PressSignals<'_> {
     pub(crate) fn attack_pick(&mut self, rest: crate::spell::LadderRest) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::AttackPick(rest));
+        }
+    }
+
+    /// The cast attempt's effect-0x4e attack icon press (`0x80d209`).
+    pub(crate) fn attack_icon(&mut self, call: AttackIconCall) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::AttackIcon(call));
         }
     }
 
@@ -1026,6 +1051,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         crate::spell::attack_pick_step(world, rest);
         return;
     }
+    if let CastBarEdge::AttackIcon(call) = edge {
+        apply_attack_icon(world, call);
+        return;
+    }
     if let CastBarEdge::SendCommit(commit) = edge {
         let ran = world.run_system_cached_with(crate::spell::run_send_commit, commit);
         step_ran(ran, "a cast send's commit");
@@ -1069,6 +1098,33 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     let focus = focus_of(world);
     if let Err(e) = world.run_system_cached_with(edge_system, (edge, focus)) {
         warn!("ui_cast: a cast edge did not apply: {e}");
+    }
+}
+
+/// The cast attempt's effect-0x4e branch (`0x80d209` -> `0x72c2b0`): press the attack icon at the
+/// attempt's target; when it returns 1 the record ends with 0xbb (`0x80d222` -> `0x8055c0`), else
+/// nothing fires (`0x80d241`, `0x80d24b`).
+pub(crate) fn apply_attack_icon(world: &mut World, call: AttackIconCall) {
+    if !crate::ui_action::AttackPress::attack_icon_edge(world, call.target) {
+        return;
+    }
+    let Some(caster) = call.caster else {
+        return;
+    };
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.cast_edge(CastBarEdge::Succeeded {
+            caster,
+            spell_id: call.spell_id,
+            cast_count: call.cast_count,
+        });
+        ui.cast_edge(CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
+            spell_id: call.spell_id,
+            cast_count: call.cast_count,
+            caster,
+            unit: None,
+            gate: call.gate,
+            target: 0,
+        }));
     }
 }
 
@@ -1223,6 +1279,7 @@ fn edge_system(
         | CastBarEdge::RefusalFinish(_)
         | CastBarEdge::LadderRest(_)
         | CastBarEdge::AttackPick(_)
+        | CastBarEdge::AttackIcon(_)
         | CastBarEdge::SendCommit(_)
         | CastBarEdge::FormCancel(_)
         | CastBarEdge::AuraCancel(_)

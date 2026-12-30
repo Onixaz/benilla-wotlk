@@ -1481,6 +1481,27 @@ fn send_spell_cast(
     {
         return;
     }
+    // `0x80d1f4`: an Attack-effect spell presses the attack icon at the attempt's target; return 1
+    // ends the record with 0xbb (`0x80d222` -> `0x8055c0`), else it is released silently
+    // (`0x80d241`, `0x80d24b`). No packet either way.
+    if top && def.is_some_and(|d| d.is_melee_auto_attack()) {
+        debug!("ui_action: cast {spell_id} presses the attack icon, no packet");
+        let call = crate::ui_cast::AttackIconCall {
+            caster: ctx.self_guid,
+            spell_id,
+            cast_count: count,
+            gate: attempt.gate,
+            target: ctx.selection_guid,
+        };
+        if press.raises_at_step() {
+            press.attack_icon(call);
+        } else {
+            ecs.queue(move |world: &mut World| {
+                crate::ui_cast::apply_attack_icon(world, call);
+            });
+        }
+        return;
+    }
     // `0x80d264`: disenchant, prospecting and milling fail while a loot target stands.
     if top && looting && def.is_some_and(|d| matches!(d.effects[0], 99 | 127 | 158)) {
         attempt.refuse(
