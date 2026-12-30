@@ -856,6 +856,8 @@ fn popup_children_inherit_the_dialog_stratum() {
 fn reward_rows_preview_and_post_and_a_plain_click_stays_inert() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = open_log(eight_entries());
+    // The dressing room copies the player's look, a unit the world holds while it plays.
+    crate::ui_script::test_live::hold_player();
     let mut writes_v = crate::ui_script::test_live::View;
     crate::ui_script::test_live::lending(&mut writes_v, || {
         // A main-hand template makes the hammer dressable (`IsDressableItem` `0x517530`).

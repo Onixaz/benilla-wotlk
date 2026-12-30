@@ -107,6 +107,14 @@ thread_local! {
     static NOTICES: RefCell<NoticeAnswers> = RefCell::default();
     static INSTANCE: RefCell<InstanceAnswers> = RefCell::default();
     static MAP: RefCell<MapAnswers> = RefCell::default();
+    /// The player object is held at [`MAP_ME`], whose look a model pane's `SetUnit("player")`
+    /// copies (`0x4d4db0` at `0x597819`), with no world map answers.
+    static PLAYER_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Holds the player object in [`View`]'s world: `"player"` names [`MAP_ME`], a held unit.
+pub(crate) fn hold_player() {
+    PLAYER_HELD.with(|p| p.set(true));
 }
 
 /// The guid `"player"` resolves to in [`View`]'s world.
@@ -125,7 +133,7 @@ pub(super) fn map_unit_base(base: UnitBase) -> Option<u64> {
     map_answers(|m| {
         Some(match base {
             UnitBase::Player => {
-                if m.player.is_some() {
+                if m.player.is_some() || PLAYER_HELD.with(|p| p.get()) {
                     MAP_ME
                 } else {
                     0
@@ -631,6 +639,10 @@ impl LiveState for View {
 
     fn unit_health(&self, _: u64) -> Option<u32> {
         None
+    }
+
+    fn unit_held(&self, guid: u64) -> bool {
+        guid == MAP_ME && PLAYER_HELD.with(|p| p.get())
     }
 
     fn active_player(&self) -> Option<u64> {

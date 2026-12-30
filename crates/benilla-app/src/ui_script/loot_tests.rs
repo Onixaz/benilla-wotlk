@@ -636,6 +636,8 @@ fn ctrl_and_shift_on_a_loot_row_preview_and_post_without_looting() {
         s.mouse_button(x, y, "LeftButton", false);
         s.set_modifiers(false, false, false);
     };
+    // The dressing room copies the player's look, a unit the world holds while it plays.
+    crate::ui_script::test_live::hold_player();
     let mut writes_v = crate::ui_script::test_live::View;
     crate::ui_script::test_live::lending(&mut writes_v, || {
         ctrl_click(&mut s, (x, y));

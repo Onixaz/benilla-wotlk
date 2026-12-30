@@ -1013,6 +1013,12 @@ pub trait LiveState {
         None
     }
 
+    /// Whether `guid` is a unit the object manager holds now: the model pane's lookup of its stored
+    /// unit (`0x4d4db0` with type 8, at `0x597819` and `0x59789c`).
+    fn unit_held(&self, _guid: u64) -> bool {
+        false
+    }
+
     /// The possess spell `[0xc234e0]`'s record when called, `None` while none is held.
     fn possess(&self) -> Option<super::PossessView> {
         None
@@ -3853,6 +3859,11 @@ impl LiveState for TestView {
 
     fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
         self.unit_model_alphas.get(&guid).copied()
+    }
+
+    /// The view holds the units it gives a model alpha.
+    fn unit_held(&self, guid: u64) -> bool {
+        self.unit_model_alphas.contains_key(&guid)
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {

@@ -4068,6 +4068,7 @@ mod tests {
             panes.0.insert(STABLE_SLOT.to_string(), 1.0);
         }
         app.insert_resource(panes);
+        init_lane(&mut app);
         app.add_systems(Update, sync_creature_panes);
         (app, root)
     }
@@ -4220,6 +4221,7 @@ mod tests {
                 (49, Vec::new(), Vec::new()),
                 (31, Vec::new(), Vec::new()),
             ]));
+        init_lane(&mut app);
         app.add_systems(Update, dressup::sync_dressup_booth);
         let mut look = FrameLook {
             display_id: 49,

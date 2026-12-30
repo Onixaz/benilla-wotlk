@@ -862,7 +862,7 @@ pub(super) fn run_setter(lua: &Lua, this: &Table) -> mlua::Result<()> {
 
 /// The pane's stored guid names a held unit: the copy's lookup (`0x4d4db0`, by the setter at
 /// `0x597819`/`0x597823` and the show at `0x59789c`/`0x5978a6`), a guid out of view copying
-/// nothing.
+/// nothing. A held unit with no model copies no alpha ([`take_unit_alpha`], `0x597610`).
 fn stored_unit_held(lua: &Lua, h: FrameHandle) -> bool {
     let guid = {
         let model = lua
@@ -873,11 +873,7 @@ fn stored_unit_held(lua: &Lua, h: FrameHandle) -> bool {
             _ => None,
         }
     };
-    guid.is_some_and(|guid| {
-        crate::script::read_live(|live| live.unit_model_alpha(guid))
-            .flatten()
-            .is_some()
-    })
+    guid.is_some_and(|guid| crate::script::read_live(|live| live.unit_held(guid)) == Some(true))
 }
 
 /// The frame's own alpha from its unit's copy, as `0x5975e0` sets it: the unit's alpha getter
