@@ -345,7 +345,11 @@ pub(crate) fn attach_effect_visuals_in(
         .zip(&part_materials)
         .map(|(p, steady)| {
             let always_transparent = p.geometry.always_transparent;
-            if is_ground_decal(p) || p.alpha_anim.is_none() && !always_transparent {
+            // A frame's copy blends every batch while its frame's alpha is partial (the walk's
+            // model alpha × batch alpha below 0.99999, `0x821f52`-`0x821f68`, the frame's alpha
+            // reaching all the copy carries, `0x82e1d6`-`0x82e2c1`), so there every solid batch
+            // keeps its blend twin; in the world only one whose own alpha can be partial does.
+            if is_ground_decal(p) || world && p.alpha_anim.is_none() && !always_transparent {
                 return None;
             }
             let blend = p.fade_blend.as_ref().filter(|b| **b != p.material)?;
@@ -3419,7 +3423,10 @@ mod tests {
     }
 
     /// An effect's solid batch with loops of its own alpha carries its blend twin and depth prime,
-    /// and one at full alpha, or its own twin already, carries none.
+    /// and one at full alpha, or its own twin already, carries none. In a model frame's copy every
+    /// solid batch carries its twin, since the frame's alpha blends every batch of the copy while it
+    /// is partial (`0x821f52`-`0x821f68`, the frame's alpha reaching all the copy carries,
+    /// `0x82e1d6`-`0x82e2c1`): one at full alpha of its own too.
     #[test]
     fn an_effects_solid_batch_with_its_own_alpha_carries_a_blend_twin() {
         use benilla_world::model_fade::AlphaTwin;
@@ -3456,56 +3463,71 @@ mod tests {
             part(None, &blend),
             part(alpha, &steady),
         ]);
+        let dm = std::sync::Arc::new(dm);
 
-        let mut world = World::new();
-        world.init_resource::<Assets<WowModelMaterial>>();
-        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
-        world.init_resource::<FxTintAnims>();
-        world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
-        world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
-        world.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        let root = world.spawn(Transform::default()).id();
-        world
-            .run_system_once(
-                move |mut commands: Commands,
-                      mut store: ResMut<Assets<WowModelMaterial>>,
-                      mut tint: ResMut<FxTintAnims>,
-                      mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-                      mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-                      ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-                      mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
-                    assert!(attach_effect_visuals(
-                        &mut commands,
-                        root,
-                        &dm,
-                        0.0,
-                        false,
-                        EffectHost::default(),
-                        None,
-                        &mut FxMaterials {
-                            store: &mut store,
-                            tint: &mut tint,
-                            uv: &mut uv,
-                            table: &mut table,
-                        },
-                        &ibps,
-                        &mut palettes,
-                        None,
-                    ));
-                },
-            )
-            .expect("the attach runs");
-        let twins: Vec<_> = world
-            .get::<Children>(root)
-            .expect("three parts")
-            .iter()
-            .map(|c| {
-                world
-                    .get::<AlphaTwin>(c)
-                    .map(|t| (t.steady.clone(), t.blend.clone(), t.zfill.clone()))
-            })
-            .collect();
-        assert_eq!(twins, [Some((steady, blend, Some(prime))), None, None]);
+        let twins_in = |frame: Option<bevy::camera::visibility::RenderLayers>| {
+            let dm = dm.clone();
+            let mut world = World::new();
+            world.init_resource::<Assets<WowModelMaterial>>();
+            world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            world.init_resource::<FxTintAnims>();
+            world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+            world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+            world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            let root = world.spawn(Transform::default()).id();
+            world
+                .run_system_once(
+                    move |mut commands: Commands,
+                          mut store: ResMut<Assets<WowModelMaterial>>,
+                          mut tint: ResMut<FxTintAnims>,
+                          mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                          mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                          ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+                          mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                        let scene = match &frame {
+                            Some(layer) => super::super::frame_scene::SceneOf::Frame(layer, true),
+                            None => super::super::frame_scene::SceneOf::World,
+                        };
+                        assert!(attach_effect_visuals_in(
+                            scene,
+                            &mut commands,
+                            root,
+                            &dm,
+                            0.0,
+                            false,
+                            EffectHost::default(),
+                            None,
+                            &mut FxMaterials {
+                                store: &mut store,
+                                tint: &mut tint,
+                                uv: &mut uv,
+                                table: &mut table,
+                            },
+                            &ibps,
+                            &mut palettes,
+                            None,
+                        ));
+                    },
+                )
+                .expect("the attach runs");
+            world
+                .get::<Children>(root)
+                .expect("three parts")
+                .iter()
+                .map(|c| {
+                    world
+                        .get::<AlphaTwin>(c)
+                        .map(|t| (t.steady.clone(), t.blend.clone(), t.zfill.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let own = Some((steady.clone(), blend.clone(), Some(prime.clone())));
+        assert_eq!(twins_in(None), [own.clone(), None, None], "the world's");
+        assert_eq!(
+            twins_in(Some(bevy::camera::visibility::RenderLayers::layer(9))),
+            [own.clone(), own, None],
+            "a frame's: the batch at full alpha of its own too"
+        );
     }
 
     /// Whatever plays an effect, its alpha, its colour and its emitters follow the sequence its
