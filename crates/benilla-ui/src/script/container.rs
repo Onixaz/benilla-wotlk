@@ -234,7 +234,29 @@ pub(crate) fn index_slot(model: &super::Model, bag: i64, slot: u32) -> Option<Co
     }
 }
 
-/// A slot's cooldown as [`index_slot`] names the bag, read at the call (`0x5d7d90`).
+/// A cooldown triple from ms to seconds on the `GetTime` clock.
+fn ms_triple((start_ms, duration_ms, enabled): (i64, u32, bool)) -> (f64, f64, bool) {
+    (
+        start_ms as f64 / 1000.0,
+        f64::from(duration_ms) / 1000.0,
+        enabled,
+    )
+}
+
+/// A history read's `start, duration, enable` at `GetTime` `now` (`0x8090c0`): what runs, or
+/// `0, 0, 1` with nothing running. An expired triple reads cold, so a re-feed cannot replay the
+/// finish flash.
+pub(crate) fn history_answer(cooldown: Option<(f64, f64, bool)>, now: f64) -> (f64, f64, i32) {
+    match cooldown {
+        Some((start, duration, enabled)) if start + duration > now || !enabled => {
+            (start, duration, i32::from(enabled))
+        }
+        _ => (0.0, 0.0, 1),
+    }
+}
+
+/// A slot's cooldown as [`index_slot`] names the bag, read at the call: the history read the
+/// bag's verb and the quest item's make (`0x8090c0`).
 pub(crate) fn index_cooldown(
     model: &super::Model,
     bag: i64,
@@ -860,21 +882,42 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetContainerItemCooldown(bag, slot) → start, duration, enable on the `GetTime` clock, as
-    // `GetActionCooldown`; enable 0 is a held cooldown. An expired one reads cold, so a re-feed
-    // cannot replay the finish flash.
+    // GetContainerItemCooldown(index, slot) (`0x5d7d90`) → start, duration, enable on the
+    // `GetTime` clock, as `GetActionCooldown`; enable 0 is a held cooldown. The usage line unless
+    // both arguments are numbers (`0x5d7ed8`); `0, 0, 0` for a slot the resolver refuses, the
+    // token container's among them (`0x5d7380`), an empty one, or a charged item with no charge
+    // left (`0x5d7ea0`); else the slot's history read ([`history_answer`]).
     lua.globals().set(
         "GetContainerItemCooldown",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (Value, Value)| {
+            let (Some(bag), Some(slot)) = (lua.coerce_number(bag)?, lua.coerce_number(slot)?)
+            else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetContainerItemCooldown(index, slot)",
+                ));
+            };
+            let (bag, slot) = (bag as i64, slot as u32);
+            let off = (0.0, 0.0, 0);
+            if bag == -4 {
+                return Ok(off);
+            }
             let now = crate::script::clock::now(lua);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(match index_cooldown(&model, bag, slot) {
-                Some((start, duration, enabled)) if start + duration > now || !enabled => {
-                    (start, duration, i32::from(enabled))
+            let (anchor, ui_now) = (model.clock_wall.get(), model.now);
+            let live = super::read_live(|l| l.container_item_cooldown(bag, slot, anchor, ui_now))
+                .flatten();
+            Ok(match live {
+                Some(super::InventoryItemCooldown::Off) => off,
+                Some(super::InventoryItemCooldown::History(c)) => {
+                    history_answer(c.map(ms_triple), now)
                 }
-                _ => (0.0, 0.0, 1),
+                // The stand-in: no charges are held, so only an empty slot reads off.
+                None => match index_slot(&model, bag, slot) {
+                    None => off,
+                    Some(_) => history_answer(index_cooldown(&model, bag, slot), now),
+                },
             })
         })?,
     )?;
@@ -2089,10 +2132,18 @@ mod tests {
                  return s == 96 and d == 10 and e == 1"
             )
             .unwrap());
+        // Slot 3 holds an item with no cooldown: cold, enabled.
         assert!(s
             .eval::<bool>(
                 "local s, d, e = GetContainerItemCooldown(0, 3)\n\
                  return s == 0 and d == 0 and e == 1"
+            )
+            .unwrap());
+        // An empty slot reads off (`0x5d7ea0`).
+        assert!(s
+            .eval::<bool>(
+                "local s, d, e = GetContainerItemCooldown(0, 2)\n\
+                 return s == 0 and d == 0 and e == 0"
             )
             .unwrap());
         // Past expiry, the same stored triple reads cold.
@@ -2111,6 +2162,95 @@ mod tests {
                  return s == 0 and d == 0"
             )
             .unwrap());
+    }
+
+    /// `GetContainerItemCooldown`'s arguments (`0x5d7d9a`-`0x5d7dba`): two numbers, numeric
+    /// strings among them, else the usage line (`0x5d7ed8`); `0, 0, 0` for the token container,
+    /// which the slot resolver refuses (`0x5d748c`'s first case), and for a slot it holds nothing in.
+    #[test]
+    fn container_item_cooldown_takes_two_numbers_and_refuses_the_token_container() {
+        let mut s = UiScript::new().unwrap();
+        s.tick(100.0);
+        let mut state = backpack();
+        state.slots.get_mut(&1).unwrap().cooldown = Some((96_000, 10_000, true));
+        s.set_container(0, Some(state.clone()));
+        s.set_container(-4, Some(state));
+        let read = |s: &UiScript, call: &str| {
+            s.eval::<String>(&format!(
+                "local s, d, e = {call} return s .. ',' .. d .. ',' .. e"
+            ))
+            .unwrap()
+        };
+        assert_eq!(read(&s, "GetContainerItemCooldown(0, 1)"), "96,10,1");
+        assert_eq!(read(&s, "GetContainerItemCooldown('0', '1')"), "96,10,1");
+        assert_eq!(read(&s, "GetContainerItemCooldown(0, 1.5)"), "96,10,1");
+        assert_eq!(read(&s, "GetContainerItemCooldown(-4, 1)"), "0,0,0");
+        assert_eq!(read(&s, "GetContainerItemCooldown(0, 0)"), "0,0,0");
+        assert_eq!(read(&s, "GetContainerItemCooldown(0, -1)"), "0,0,0");
+        assert_eq!(read(&s, "GetContainerItemCooldown(5, 1)"), "0,0,0");
+        for call in [
+            "GetContainerItemCooldown()",
+            "GetContainerItemCooldown(0)",
+            "GetContainerItemCooldown(nil, 1)",
+            "GetContainerItemCooldown('bag', 1)",
+        ] {
+            let err = s
+                .eval::<mlua::Value>(&format!("return {call}"))
+                .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("Usage: GetContainerItemCooldown(index, slot)"),
+                "{call}: {err}"
+            );
+        }
+    }
+
+    /// With a view lent, the view answers past the arguments: its off for a charged item with no
+    /// charge left (`0x5d7df5`-`0x5d7e21`) or a slot with nothing, else the slot's own triple; the
+    /// token container stays refused before the view is asked.
+    #[test]
+    fn container_item_cooldown_reads_the_lent_views_answer() {
+        use crate::script::live::TestView;
+        let mut s = UiScript::new().unwrap();
+        s.tick(100.0);
+        let slot = ContainerSlot {
+            item_id: 118,
+            cooldown: Some((96_000, 10_000, true)),
+            ..Default::default()
+        };
+        let mut view = TestView {
+            bag_slots: Some(
+                [
+                    ((0, 1), slot.clone()),
+                    ((0, 2), slot.clone()),
+                    ((-4, 1), slot),
+                ]
+                .into(),
+            ),
+            spent: [(0, 2)].into(),
+            ..Default::default()
+        };
+        let read = |s: &UiScript, call: &str| {
+            s.eval::<String>(&format!(
+                "local s, d, e = {call} return s .. ',' .. d .. ',' .. e"
+            ))
+            .unwrap()
+        };
+        s.with_live(&mut view, |s| {
+            let s = &*s;
+            assert_eq!(read(s, "GetContainerItemCooldown(0, 1)"), "96,10,1");
+            assert_eq!(
+                read(s, "GetContainerItemCooldown(0, 2)"),
+                "0,0,0",
+                "none left"
+            );
+            assert_eq!(read(s, "GetContainerItemCooldown(0, 3)"), "0,0,0", "empty");
+            assert_eq!(
+                read(s, "GetContainerItemCooldown(-4, 1)"),
+                "0,0,0",
+                "tokens"
+            );
+        });
     }
 
     // ── `ContainerIDToInventoryID` (`0x5d6f60`) ─────────────────────────────────────
