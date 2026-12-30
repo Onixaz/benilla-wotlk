@@ -386,18 +386,49 @@ fn face_world_cards(
                     return;
                 }
             }
-            place_card(
-                &mut card,
-                &mut tf,
-                &mut global,
-                elapsed_ms,
-                (fwd, right, up),
-            );
+            // The gseq attach anchor, stamped on the first placement pass (model `+0x68`). Written
+            // once: a `get_or_insert` through the `Mut` would mark the card changed every frame.
+            let attach_ms = match card.gseq_attach_ms {
+                Some(ms) => ms,
+                None => {
+                    card.gseq_attach_ms = Some(elapsed_ms);
+                    elapsed_ms
+                }
+            };
+            let card = &*card;
+            let rotation = billboard_basis(card.kind, card.placement_rot, fwd, right, up);
+            // The global-sequence scale pulse on the instance's anchored cursor, `sceneNow − attach`.
+            let pulse = card.scale_anim.as_ref().map_or(Vec3::ONE, |a| {
+                Vec3::from_array(a.sample(elapsed_ms.wrapping_sub(attach_ms)))
+            });
+            // The armed bob on the arm cursor `elapsed − arm_ms`, turned and sized by the placement.
+            let bob = card.seq_translation.as_ref().map_or(Vec3::ZERO, |a| {
+                card.placement_rot
+                    * (Vec3::from_array(a.sample(elapsed_ms.wrapping_add(card.arm_neg_ms)))
+                        * card.scale)
+            });
+            let placed = Transform {
+                translation: card.world_pivot + bob,
+                rotation,
+                scale: card.scale * pulse,
+            };
+            // The local takes no change mark: the global written below is the pose.
+            if *tf != placed {
+                *tf.bypass_change_detection() = placed;
+            }
+            // Past the animate, which places no card: this write is what renders.
+            let placed_global = GlobalTransform::from(placed);
+            if *global != placed_global {
+                *global = placed_global;
+            }
         });
 }
 
-/// Turns one card to a camera basis about its pivot, with its scale pulse and armed bob, the one
-/// placement both the world's pass and a model frame's run.
+/// Turns one of a model frame's cards to its camera's basis about its pivot, with its scale pulse
+/// and armed bob: the placement the world's pass writes in its own loop. The world's keeps its
+/// text there because a call costs it: with this function called per card, the city's 7,700
+/// cards took 0.405 ms a frame against main's 0.341 ms (median, play profile, 8 cores), and with
+/// the text in the loop 0.331 ms, the same cards placed the same.
 fn place_card(
     card: &mut Mut<'_, BillboardCard>,
     tf: &mut Mut<'_, Transform>,
