@@ -832,6 +832,102 @@ pub(crate) struct LinkCast<'w, 's> {
     wmos: Res<'w, Assets<WmoModel>>,
     streamer: Res<'w, TerrainStreamer>,
     adt_tiles: Res<'w, Assets<AdtTile>>,
+    memo: Option<Res<'w, LinkCastMemo>>,
+}
+
+/// The frame's link casts by their exact inputs: the defs' revision, both legs and the ground
+/// under them, bit for bit. The cast reads nothing else and keeps nothing, so a second one with
+/// the same inputs answers as the first; the rooms, the area, the minimap and the sounds each
+/// cast a body's link of their own, where 12340 casts it once when the body moves
+/// (`0x7c2f80`) and they all read the list it made. Emptied at the start of every frame
+/// ([`clear_link_cast_memo`]); a def that may have changed gives the list a new revision, so
+/// what was cast before misses.
+#[derive(Resource, Default)]
+pub(crate) struct LinkCastMemo(
+    std::sync::Mutex<std::collections::HashMap<LinkCastKey, floor::Links>>,
+);
+
+/// A link cast's inputs, bit for bit ([`LinkCastMemo`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LinkCastKey {
+    revision: u64,
+    legs: [u32; 18],
+    both: bool,
+    ground: Option<u32>,
+}
+
+impl LinkCastKey {
+    fn of(revision: u64, legs: &floor::Pose, ground: Option<f32>) -> Self {
+        let mut bits = [0; 18];
+        let points = [legs.down, legs.up]
+            .into_iter()
+            .flat_map(|l| [l.from, l.to, l.point])
+            .flat_map(|p| [p.x, p.y, p.z]);
+        for (b, v) in bits.iter_mut().zip(points) {
+            *b = v.to_bits();
+        }
+        Self {
+            revision,
+            legs: bits,
+            both: legs.both,
+            ground: ground.map(f32::to_bits),
+        }
+    }
+}
+
+impl LinkCastMemo {
+    fn get(&self, key: &LinkCastKey) -> Option<floor::Links> {
+        self.0.lock().ok()?.get(key).copied()
+    }
+
+    fn put(&self, key: LinkCastKey, links: floor::Links) {
+        if let Ok(mut held) = self.0.lock() {
+            held.insert(key, links);
+        }
+    }
+
+    /// Test only: holds one cast of no pose.
+    #[cfg(test)]
+    pub(crate) fn hold_one(&self) {
+        let none = floor::Pose {
+            down: floor::Leg {
+                from: MVec3::new(0.0, 0.0, 0.0),
+                to: MVec3::new(0.0, 0.0, 0.0),
+                point: MVec3::new(0.0, 0.0, 0.0),
+            },
+            up: floor::Leg {
+                from: MVec3::new(0.0, 0.0, 0.0),
+                to: MVec3::new(0.0, 0.0, 0.0),
+                point: MVec3::new(0.0, 0.0, 0.0),
+            },
+            both: true,
+        };
+        self.put(LinkCastKey::of(0, &none, None), floor::Links::default());
+    }
+
+    /// The casts held now.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().map_or(0, |h| h.len())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LINK_CASTS_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test only: how many link casts this thread ran, not taken from [`LinkCastMemo`].
+#[cfg(test)]
+pub(crate) fn link_casts_run() -> usize {
+    LINK_CASTS_RUN.get()
+}
+
+/// Empties [`LinkCastMemo`], in `First`: it keeps one frame's casts, whatever moves between frames.
+pub(crate) fn clear_link_cast_memo(memo: Res<LinkCastMemo>) {
+    if let Ok(mut held) = memo.0.lock() {
+        held.clear();
+    }
 }
 
 impl LinkCast<'_, '_> {
@@ -844,7 +940,20 @@ impl LinkCast<'_, '_> {
         };
         // None on a WMO-only map; the cast drops ground over its start.
         let ground = terrain_height_under(&self.streamer, &self.adt_tiles, pose.probe);
-        let links = floor::links(facets.wmo_defs(), pose.legs(), ground);
+        let legs = pose.legs();
+        let key = LinkCastKey::of(facets.wmo_defs_revision(), &legs, ground);
+        let links = match self.memo.as_deref().and_then(|m| m.get(&key)) {
+            Some(links) => links,
+            None => {
+                #[cfg(test)]
+                LINK_CASTS_RUN.set(LINK_CASTS_RUN.get() + 1);
+                let links = floor::links(facets.wmo_defs(), legs, ground);
+                if let Some(memo) = self.memo.as_deref() {
+                    memo.put(key, links);
+                }
+                links
+            }
+        };
         LinkClaims {
             moved: links.moved.and_then(|l| self.claim(l)),
             fixed: links.placed.and_then(|l| self.claim(l)),
