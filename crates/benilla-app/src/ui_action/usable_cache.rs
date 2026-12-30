@@ -1829,12 +1829,13 @@ pub(crate) mod tests {
             arrow.subclass = 2;
             items.insert_template(AMMO, Some(arrow));
         }
-        let set_player = |world: &mut World, fields: Vec<(u16, u32)>| {
-            let me = world.resource::<crate::net::GuidIndex>().0[&ME];
-            world.entity_mut(me).insert(ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&fields),
-            ));
-        };
+        let set_player =
+            |world: &mut World, fields: Vec<(u16, u32)>| {
+                let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+                world.entity_mut(me).insert(ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&fields),
+                ));
+            };
         let usable = |world: &mut World| {
             step(Pass::Bar)(world);
             let fired = fired(world);
@@ -1878,7 +1879,10 @@ pub(crate) mod tests {
         assert!(!up, "no ammo selected");
 
         // Ammo selected but none carried.
-        set_player(&mut world, with(&[bow_add[0], bow_add[1], (FIELD_PLAYER_AMMO_ID, AMMO)]));
+        set_player(
+            &mut world,
+            with(&[bow_add[0], bow_add[1], (FIELD_PLAYER_AMMO_ID, AMMO)]),
+        );
         let (up, _) = usable(&mut world);
         assert!(!up, "ammo selected but none carried");
 

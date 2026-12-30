@@ -619,13 +619,9 @@ fn equipped_check(
     let class = d.equipped_item_class as u32;
     // The disarm strips each hidden hand from the mask (`0x6de230`).
     let mask = hand_mask(d, ranged_rule) & !disarmed;
-    let Some(found) = equipped_slots_match(
-        store,
-        mask,
-        class,
-        d.equipped_item_subclass_mask,
-        &mut worn,
-    ) else {
+    let Some(found) =
+        equipped_slots_match(store, mask, class, d.equipped_item_subclass_mask, &mut worn)
+    else {
         return Err(equipped_item_reason(d));
     };
     if d.attributes_ex3 & 0x0100_0400 == 0x0100_0400 {
@@ -902,8 +898,7 @@ pub(crate) fn spell_usable(
         .store
         .is_some_and(|p| std::ptr::eq(p, ctx.store));
     if active_player {
-        let Ok(matched) = equipped_check_full(d, ctx.store, objects, items, commands, true)
-        else {
+        let Ok(matched) = equipped_check_full(d, ctx.store, objects, items, commands, true) else {
             return (false, false);
         };
         if ammo_refusal(
@@ -3520,8 +3515,8 @@ mod tests {
     ) -> (bool, bool) {
         use crate::items::TestDeps;
         use benilla_protocol::field::{
-            FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY,
-            FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD,
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD,
             FIELD_PLAYER_PACK_SLOT_1, FIELD_UNIT_HEALTH, FIELD_UNIT_POWER1,
         };
         const BOW_GUID: u64 = 0x4000_0000_0000_00b0;
@@ -3684,7 +3679,9 @@ mod tests {
         const MAIN: u64 = 0x4000_0000_0000_00b1;
         const OFF: u64 = 0x4000_0000_0000_00b2;
         use crate::items::TestDeps;
-        use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_INV_SLOT_HEAD};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_INV_SLOT_HEAD,
+        };
         let d = SpellDisplay {
             equipped_item_class: 2,
             equipped_item_subclass_mask: 1 << 7,
@@ -3695,14 +3692,21 @@ mod tests {
             let mut deps = TestDeps::new();
             let main_field = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
             let off_field = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 16;
-            let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (main_field, MAIN as u32), (main_field + 1, (MAIN >> 32) as u32)];
+            let mut pairs = vec![
+                (FIELD_OBJECT_TYPE, 0x19),
+                (main_field, MAIN as u32),
+                (main_field + 1, (MAIN >> 32) as u32),
+            ];
             for (guid, field) in [(Some(MAIN), main_field), (off, off_field)] {
                 let Some(guid) = guid else { continue };
                 if field == off_field {
                     pairs.push((field, guid as u32));
                     pairs.push((field + 1, (guid >> 32) as u32));
                 }
-                deps.spawn_item(guid, benilla_protocol::ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, 3001)]));
+                deps.spawn_item(
+                    guid,
+                    benilla_protocol::ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, 3001)]),
+                );
             }
             deps.items.insert_template(
                 3001,

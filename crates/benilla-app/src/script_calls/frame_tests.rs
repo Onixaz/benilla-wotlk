@@ -2631,8 +2631,7 @@ fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
     rig.frame();
     let sent = rig.sent();
     assert!(
-        sent
-            .iter()
+        sent.iter()
             .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
         "the attack started: {sent:?}"
     );
