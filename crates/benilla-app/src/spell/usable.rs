@@ -60,7 +60,7 @@ const ATTR_LEVEL_SCALED_COST: u32 = 0x0008_0000;
 const ATTR_EX4_WEAPON_SPEED_COST: u32 = 0x0000_0400;
 /// The weapon term's speed with no usable weapon on an armed hand (`0x801445`).
 const UNARMED_COST_SPEED: u32 = 2000;
-/// The item flag that keeps a broken item usable (`0x6d71ab`).
+/// `ITEM_FIELD_FLAGS` bit `0x8`: a broken item carrying it still passes the held-item test (`0x6d71ab`).
 const ITEM_FLAG_BREAK_IGNORED: u32 = 0x0000_0008;
 
 /// `Attributes` bits 14 and 15, the place legs' first pair: indoors only and outdoors only, tested
@@ -535,15 +535,14 @@ pub(crate) const EQUIPMENT_SLOTS: u8 = 23;
 const ATTR_EX3_MAIN_HAND_ONLY: u32 = 0x0000_0400;
 const ATTR_EX3_OFF_HAND_ONLY: u32 = 0x0100_0000;
 
-/// `ITEM_FLAG_DEPRECATED` (vmangos `ItemPrototype.h`): a worn item carrying it never satisfies
-/// the search.
+/// `ITEM_FIELD_FLAGS` bit `0x10`: a worn item carrying it never satisfies the search (`0x6de2db`).
 const ITEM_FLAG_DEPRECATED: u32 = 0x0000_0010;
 
 /// `TARGET_FLAG_ITEM` (`Targets`, column 13): the `EquippedItem*` columns describe the clicked
 /// item, not the caster's gear, so the search passes.
 const TARGET_FLAG_ITEM: u32 = 0x0000_0010;
 
-/// The slot mask from `AttributesEx3` and `Attributes` (`0x809415`-`0x809444`): main-hand-only,
+/// The slot mask from `AttributesEx3` and `Attributes` (`0x809415`-`0x809445`): main-hand-only,
 /// else off-hand-only, else the ranged slot for `Attributes & 0x2` when `ranged_rule`, else every
 /// slot.
 fn hand_mask(d: &SpellDisplay, ranged_rule: bool) -> u32 {
@@ -603,8 +602,8 @@ fn equipped_slots_match(
         })
 }
 
-/// `HaveEquippedSpellItems`'s requirement (`0x8093d0`): the matched item, or the shared refusal
-/// reason (`0x19`-`0x1b`), including the off-hand half of a main-hand-and-off-hand requirement
+/// `0x8093d0` checks the caster's worn items: the matched item, or the shared refusal reason
+/// (`0x19`-`0x1b`), including the off-hand half of a main-hand-and-off-hand requirement
 /// (`0x8094a3`). `Ok(None)` when the requirement does not apply or the item is unresolved.
 fn equipped_check(
     d: &SpellDisplay,
@@ -678,7 +677,7 @@ fn equipped_check_full(
             Some(WornItem {
                 class: t.class,
                 subclass: t.subclass,
-                flags: t.flags,
+                flags: obj.item_flags().unwrap_or(0),
                 durability,
                 max_durability,
                 entry,
@@ -698,7 +697,7 @@ fn worn_item_cached(guid: u64, objects: &Objects, items: &Items) -> Option<WornI
     Some(WornItem {
         class: t.class,
         subclass: t.subclass,
-        flags: t.flags,
+        flags: obj.item_flags().unwrap_or(0),
         durability: obj.item_durability(),
         max_durability: obj.item_max_durability(),
         entry,
@@ -765,12 +764,12 @@ pub(crate) fn ammo_refusal(
 pub(crate) struct WornItem {
     pub(crate) class: u32,
     pub(crate) subclass: u32,
-    /// The template flags.
+    /// The instance's `ITEM_FIELD_FLAGS` word (`[item+0xd4]+0x3c`, `0x6de2bc`).
     pub(crate) flags: u32,
     /// The instance durability pair (`[item+0x114]+0xa0`/`+0xa4`), not the template's.
     pub(crate) durability: Option<u32>,
     pub(crate) max_durability: Option<u32>,
-    /// The item's entry, whose template carries the ammo type (`ItemStats_C::m_ammoType`).
+    /// The item's entry, whose template carries the ammo type (`0x809578` reads the record's `+0xf8` word).
     pub(crate) entry: u32,
 }
 
@@ -891,7 +890,7 @@ pub(crate) fn spell_usable(
         }
     }
     // Leg 4, the active player alone (`0x80b7db` -> `0x8093d0`): the equipped-item search
-    // (`0x809415`-`0x809449`), the off-hand half (`0x8094a3`-`0x8094c3`), then its ammo leg
+    // (`0x809415`-`0x809445`), the off-hand half (`0x8094a3`-`0x8094c3`), then its ammo leg
     // (`0x8094f5`-`0x8095ee`).
     let active_player = ctx
         .active_player
@@ -1285,7 +1284,8 @@ mod tests {
         assert!(!fits(true, &[(INV_OFFHAND, 0x2b)]));
     }
 
-    /// The reference's slot mask and its two rejects, deprecated and broken.
+    /// The reference's slot mask and its two rejects, deprecated and broken; both flags read the
+    /// item instance's `ITEM_FIELD_FLAGS` (`0x6de2b6`), not the template's.
     #[test]
     fn the_equipped_item_search_masks_by_hand_and_rejects_broken_gear() {
         use crate::items::TestDeps;
@@ -1302,17 +1302,19 @@ mod tests {
             attributes_ex3: ex3,
             ..Default::default()
         };
-        // `hands`: (inv field, guid, template flags, max durability, durability).
-        let fits = |d: &SpellDisplay, hands: &[(u16, u64, u32, u32, u32)]| {
+        // `hands`: (inv field, guid, instance flags, template flags, max durability, durability).
+        let fits = |d: &SpellDisplay, hands: &[(u16, u64, u32, u32, u32, u32)]| {
             let mut deps = TestDeps::new();
             let mut pairs = vec![(benilla_protocol::field::FIELD_UNIT_FLAGS, 1u32 << 3)];
-            for (i, (field, guid, flags, max_dur, dur)) in hands.iter().enumerate() {
+            for (i, (field, guid, flags, template_flags, max_dur, dur)) in hands.iter().enumerate()
+            {
                 pairs.push((*field, *guid as u32));
                 let entry = 500 + i as u32;
                 deps.spawn_item(
                     *guid,
                     ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_ENTRY, entry),
+                        (benilla_protocol::field::FIELD_ITEM_FLAGS, *flags),
                         (ITEM_DURABILITY, *dur),
                         (ITEM_MAX_DURABILITY, *max_dur),
                     ]),
@@ -1322,7 +1324,7 @@ mod tests {
                     Some(benilla_protocol::messages::ItemInfo {
                         class: 2,
                         subclass: 7,
-                        flags: *flags,
+                        flags: *template_flags,
                         ..crate::items::test_template("Sword")
                     }),
                 );
@@ -1333,7 +1335,7 @@ mod tests {
             })
         };
 
-        let sound = |field| (field, 0x2au64, 0u32, 0u32, 0u32);
+        let sound = |field| (field, 0x2au64, 0u32, 0u32, 0u32, 0u32);
 
         // Hand-agnostic: either hand satisfies it.
         assert!(fits(&spell(0), &[sound(INV_MAINHAND)]));
@@ -1357,12 +1359,31 @@ mod tests {
         // Deprecated, and broken (`MaxDurability > 0 && Durability == 0`).
         assert!(!fits(
             &spell(0),
-            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_DEPRECATED, 0, 0)]
+            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_DEPRECATED, 0, 0, 0)]
         ));
-        assert!(!fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 45, 0)]));
+        assert!(!fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 45, 0)]));
+        // A template flag is not the instance flag the search reads: 0x8 on the template does
+        // not spare a broken item, 0x10 on the template does not bar a sound one.
+        assert!(!fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, 0, ITEM_FLAG_BREAK_IGNORED, 45, 0)]
+        ));
+        assert!(fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, 0, ITEM_FLAG_DEPRECATED, 45, 45)]
+        ));
+        // The instance's 0x8 spares a broken item and its 0x10 bars a sound one (`0x6de2c1`).
+        assert!(fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_BREAK_IGNORED, 0, 45, 0)]
+        ));
+        assert!(!fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_DEPRECATED, 0, 45, 45)]
+        ));
         // Damaged still counts, as does no durability at all.
-        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 45, 12)]));
-        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 0)]));
+        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 45, 12)]));
+        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 0, 0)]));
     }
 
     /// A main-hand-only ability has nothing left to match once the disarm hides the main hand.
@@ -3504,11 +3525,11 @@ mod tests {
     }
 
     /// One ranged-slot spell's walk on a player: `weapon` is `(entry, class, subclass, ammo_type,
-    /// flags, durability)`, `arrow` `(entry, class, subclass)`.
+    /// instance flags, template flags, durability)`, `arrow` `(entry, class, subclass)`.
     #[allow(clippy::type_complexity)]
     fn ranged_walk(
         d: &SpellDisplay,
-        weapon: Option<(u32, u32, u32, u32, u32, (u32, u32))>,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
         ammo_id: u32,
         arrow: Option<(u32, u32, u32)>,
         sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
@@ -3528,7 +3549,8 @@ mod tests {
             (FIELD_UNIT_HEALTH, 100),
             (FIELD_UNIT_POWER1, 500),
         ];
-        if let Some((entry, class, subclass, ammo_type, flags, (dur, max))) = weapon {
+        if let Some((entry, class, subclass, ammo_type, flags, template_flags, (dur, max))) = weapon
+        {
             pairs.push((SLOT_RANGED, BOW_GUID as u32));
             pairs.push((SLOT_RANGED + 1, (BOW_GUID >> 32) as u32));
             deps.spawn_item(
@@ -3545,7 +3567,7 @@ mod tests {
             t.class = class;
             t.subclass = subclass;
             t.ammo_type = ammo_type;
-            t.flags = flags;
+            t.flags = template_flags;
             deps.items.insert_template(entry, Some(t));
         }
         if let Some((entry, class, subclass)) = arrow {
@@ -3589,11 +3611,15 @@ mod tests {
     }
 
     /// A ranged-slot spell needs a usable item in slot 17: absent, broken and deprecated fail;
-    /// usable and break-ignored pass; the ranged disarm hides the slot (`0x809415`-`0x809449`).
+    /// usable and break-ignored pass; the flags read the item instance, not its template
+    /// (`0x809415`-`0x809445`).
     #[test]
     fn a_ranged_slot_spell_needs_a_usable_ranged_item() {
         let d = ranged_spell(2);
-        let bow = |flags, (dur, max)| Some((3001, 2, 2, 0, flags, (dur, max)));
+        let bow = |flags, (dur, max)| Some((3001, 2, 2, 0, flags, 0, (dur, max)));
+        let bowed = |flags, template_flags, (dur, max)| {
+            Some((3001, 2, 2, 0, flags, template_flags, (dur, max)))
+        };
         assert_eq!(ranged_walk(&d, None, 0, None, None), (false, false));
         assert_eq!(
             ranged_walk(&d, bow(0, (0, 45)), 0, None, None),
@@ -3611,6 +3637,16 @@ mod tests {
             "break ignored"
         );
         assert_eq!(
+            ranged_walk(&d, bowed(0, 0x8, (0, 45)), 0, None, None),
+            (false, false),
+            "a template 0x8 does not spare a broken item"
+        );
+        assert_eq!(
+            ranged_walk(&d, bowed(0, 0x10, (45, 45)), 0, None, None),
+            (true, false),
+            "a template 0x10 does not bar a sound item"
+        );
+        assert_eq!(
             ranged_walk(&d, bow(0, (45, 45)), 0, None, None),
             (true, false)
         );
@@ -3621,7 +3657,7 @@ mod tests {
     #[test]
     fn the_ammo_leg_needs_the_selected_ammo_carried_of_its_type() {
         let d = ranged_spell(2);
-        let bow = Some((3001, 2, 2, 2, 0, (45, 45)));
+        let bow = Some((3001, 2, 2, 2, 0, 0, (45, 45)));
         const AMMO: u32 = 2512;
         assert_eq!(
             ranged_walk(&d, bow, 0, Some((AMMO, 6, 2)), None),
@@ -3660,7 +3696,7 @@ mod tests {
             .find(|&s| sub_classes.flags(2, s) & 0x10 != 0)
             .expect("a weapon subclass flagged 0x10");
         let d = ranged_spell(subclass);
-        let weapon = Some((3001, 2, subclass, 2, 0, (45, 45)));
+        let weapon = Some((3001, 2, subclass, 2, 0, 0, (45, 45)));
         assert_eq!(
             ranged_walk(&d, weapon, 0, None, Some(&sub_classes)),
             (true, false),

@@ -6776,11 +6776,12 @@ mod tests {
     }
 
     /// Run a ranged-slot spell's cast attempt: `weapon` is `(entry, class, subclass, ammo_type,
-    /// flags, (durability, max))`; `arrow` `(entry, class, subclass)` in the backpack.
+    /// instance flags, template flags, (durability, max))`; `arrow` `(entry, class, subclass)` in
+    /// the backpack.
     #[allow(clippy::type_complexity)]
     fn ranged_attempt(
         def: benilla_formats::SpellDisplay,
-        weapon: Option<(u32, u32, u32, u32, u32, (u32, u32))>,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
         ammo_id: u32,
         arrow: Option<(u32, u32, u32)>,
         sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
@@ -6805,7 +6806,8 @@ mod tests {
         }
         let slot_ranged = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
         let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
-        if let Some((entry, class, subclass, ammo_type, flags, (dur, max))) = weapon {
+        if let Some((entry, class, subclass, ammo_type, flags, template_flags, (dur, max))) = weapon
+        {
             pairs.push((slot_ranged, BOW_GUID as u32));
             pairs.push((slot_ranged + 1, (BOW_GUID >> 32) as u32));
             crate::items::test_spawn_item(
@@ -6824,7 +6826,7 @@ mod tests {
             t.class = class;
             t.subclass = subclass;
             t.ammo_type = ammo_type;
-            t.flags = flags;
+            t.flags = template_flags;
             world
                 .resource_mut::<Items>()
                 .insert_template(entry, Some(t));
@@ -6869,7 +6871,7 @@ mod tests {
 
     /// The ranged-slot spell's equipped-item and ammo legs (`0x8093d0`, `0x80d47f`): a missing or
     /// broken ranged weapon, no ammo selected and none carried refuse; a carried arrow of the
-    /// weapon's ammo subtype sends.
+    /// weapon's ammo subtype sends. The worn flags read the item instance (`0x6de2b6`).
     #[test]
     fn a_ranged_spell_needs_its_ranged_item_and_its_ammo() {
         let def = || benilla_formats::SpellDisplay {
@@ -6878,7 +6880,10 @@ mod tests {
             equipped_item_subclass_mask: 1 << 2,
             ..Default::default()
         };
-        let bow = |ammo_type, dur| Some((3001, 2, 2, ammo_type, 0, dur));
+        let bow = |ammo_type, dur| Some((3001, 2, 2, ammo_type, 0, 0, dur));
+        let bowed = |ammo_type, flags, template_flags, dur| {
+            Some((3001, 2, 2, ammo_type, flags, template_flags, dur))
+        };
         const AMMO: u32 = 2512;
         let refused = |(refusals, sent): (Vec<CastFail>, Vec<ClientCommand>), reason: u8| {
             assert!(
@@ -6899,6 +6904,10 @@ mod tests {
             benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
         );
         refused(
+            ranged_attempt(def(), bowed(2, 0, 0x8, (0, 45)), 0, None, None),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
+        );
+        refused(
             ranged_attempt(def(), bow(2, (45, 45)), 0, None, None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
         );
@@ -6907,11 +6916,34 @@ mod tests {
             benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
         );
         refused(
+            ranged_attempt(
+                def(),
+                bowed(2, 0x10, 0, (45, 45)),
+                AMMO,
+                Some((AMMO, 6, 2)),
+                None,
+            ),
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x1d),
+        );
+        refused(
             ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 3)), None),
             benilla_protocol::messages::wotlk_cast_fail_shared(0x34),
         );
         let (refusals, sent) =
             ranged_attempt(def(), bow(2, (45, 45)), AMMO, Some((AMMO, 6, 2)), None);
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: 5001, .. })),
+            "{sent:?}"
+        );
+        let (refusals, sent) = ranged_attempt(
+            def(),
+            bowed(2, 0x8, 0, (0, 45)),
+            AMMO,
+            Some((AMMO, 6, 2)),
+            None,
+        );
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
             sent.iter()
@@ -6936,7 +6968,7 @@ mod tests {
             equipped_item_subclass_mask: 1 << subclass,
             ..Default::default()
         };
-        let weapon = Some((3001, 2, subclass, 2, 0, (45, 45)));
+        let weapon = Some((3001, 2, subclass, 2, 0, 0, (45, 45)));
         let (refusals, sent) = ranged_attempt(def(), weapon, 0, None, Some(sub_classes));
         assert!(refusals.is_empty(), "{refusals:?}");
         assert!(
@@ -6966,7 +6998,7 @@ mod tests {
             ..Default::default()
         };
         let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x1c);
-        let item = |dur| Some((3001, 2, 2, 0, 0, dur));
+        let item = |dur| Some((3001, 2, 2, 0, 0, 0, dur));
         let (refusals, sent) = ranged_attempt(def(), None, 0, None, None);
         assert!(sent.is_empty());
         assert_eq!(refusals, vec![CastFail::local(5001, reason)]);
