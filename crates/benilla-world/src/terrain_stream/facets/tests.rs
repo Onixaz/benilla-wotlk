@@ -227,6 +227,7 @@ impl FileMap<'_> {
                             l.tile_flags.clone(),
                         )
                     }),
+                    digests: wmo::Digests::default(),
                 })),
                 _ => None,
             });

@@ -656,6 +656,17 @@ impl FacetMap {
         &self.defs
     }
 
+    /// Test support for [`crate::wmo_portal::mirror_link_defs`]: unlinks the defs `gone` names,
+    /// then links `defs` at the list's tail.
+    pub fn mirror_defs(&mut self, gone: &[u32], defs: Vec<PlacedWmo>) {
+        for &uid in gone {
+            self.remove_def(uid);
+        }
+        for def in defs {
+            self.push_def(def);
+        }
+    }
+
     /// Links a def at the list's tail (`0x7bf1a5`).
     fn push_def(&mut self, def: PlacedWmo) {
         self.def_slots.insert(def.unique_id, self.defs.len());

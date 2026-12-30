@@ -28,17 +28,20 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
+#[cfg(test)]
+pub(crate) use interior::SyncedLinks;
 pub(crate) use interior::{column_in_collision_bounds, WmoAreas, POSITION_PROBE_LIFT};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
 };
-pub(crate) use interior::{link_cast, LinkClaim, LinkClaims, LinkPlacements, LinkPose};
+pub use interior::{mirror_link_defs, MirroredLinkDef};
 use interior::{track_area_wmo, track_current_interior, track_unit_interiors};
 pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, PlayerWmoRoom, UnitWmoRoom,
     WmoInteriorKeys,
 };
+pub(crate) use interior::{LinkCast, LinkClaim, LinkClaims, LinkPlacements, LinkPose};
 pub use objects::WmoObject;
 pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 use probe::TraceLog;

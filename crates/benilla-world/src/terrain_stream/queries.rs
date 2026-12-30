@@ -11,9 +11,8 @@ use bevy::prelude::*;
 
 use super::{TerrainStreamer, TileState};
 use crate::wmo_portal::{
-    column_in_collision_bounds, down_ray_claim, link_cast, terrain_z_local, LinkClaim, LinkClaims,
-    LinkPlacements, LinkPose, WmoAreas, WmoFootprint, WmoInteriorKeys, EXTERIOR,
-    POSITION_PROBE_LIFT,
+    column_in_collision_bounds, down_ray_claim, terrain_z_local, LinkCast, LinkClaim, LinkClaims,
+    LinkPlacements, LinkPose, WmoAreas, WmoInteriorKeys, EXTERIOR, POSITION_PROBE_LIFT,
 };
 
 /// The `AreaTable.dbc` id under the player's feet, written by [`update_current_area`]. `None` until
@@ -186,7 +185,7 @@ pub struct AreaAtPosition<'w, 's> {
     adt_tiles: Res<'w, Assets<AdtTile>>,
     wmos: Res<'w, Assets<WmoModel>>,
     instances: LinkPlacements<'w, 's>,
-    footprints: Query<'w, 's, &'static WmoFootprint>,
+    links: LinkCast<'w, 's>,
     wmo_areas: Option<Res<'w, WmoAreas>>,
     current_map: Option<Res<'w, crate::world_map::CurrentMap>>,
     maps: Option<Res<'w, MapCatalogRes>>,
@@ -284,17 +283,11 @@ impl AreaAtPosition<'_, '_> {
     }
 
     /// The body link cast at the half-height point `mid` (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`):
-    /// the claimed groups, any class. One call costs one terrain height read, a column bounds
-    /// test per placed WMO plus a link face cast for each owning the column; no allocation.
+    /// the claimed groups, any class. One call costs one terrain height read, a box test per
+    /// def of the map plus a BSP walk of each group the ray meets, and a scan of the placements
+    /// for the claimed ones; no allocation.
     fn link_cast_at(&self, mid: Vec3) -> LinkClaims {
-        link_cast(
-            &self.wmos,
-            &self.instances,
-            &self.footprints,
-            &self.streamer,
-            &self.adt_tiles,
-            LinkPose::unit(mid),
-        )
+        self.links.at(LinkPose::unit(mid))
     }
 
     /// A claimed group's identity.
@@ -531,6 +524,7 @@ pub(super) fn update_current_area(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wmo_portal::SyncedLinks;
     use crate::wmo_portal::{WmoMovedPlacement, WmoPortalInstance};
     use bevy::ecs::system::RunSystemOnce;
 
@@ -554,7 +548,7 @@ mod tests {
             [-8900.0, -130.0, 80.0],
             true,
         ));
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(
             w.resource::<CurrentArea>().0,
             Some(1519),
@@ -564,7 +558,7 @@ mod tests {
 
         // …then logged out: no body at either glue screen.
         w.insert_resource(crate::terrain_stream::ViewFocus::camera());
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(
             w.resource::<CurrentArea>().0,
             None,
@@ -578,7 +572,7 @@ mod tests {
             0,
             [-8900.0, -130.0, 80.0],
         ));
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(w.resource::<CurrentArea>().0, None);
     }
 
@@ -591,7 +585,7 @@ mod tests {
             [0.0, 0.0, 0.0],
             false,
         ));
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(w.resource::<CurrentArea>().0, Some(12));
     }
 
@@ -613,7 +607,8 @@ mod tests {
 
     fn area_at(w: &mut World, wow: [f32; 3]) -> Option<u32> {
         let pos = benilla_assets::coords::wow_to_bevy(wow);
-        w.run_system_once(move |q: AreaAtPosition| q.area_at(pos))
+        w.synced()
+            .run_system_once(move |q: AreaAtPosition| q.area_at(pos))
             .unwrap()
     }
 
@@ -918,6 +913,7 @@ mod tests {
         let pos = benilla_assets::coords::wow_to_bevy(wow);
         let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         assert!(
@@ -952,7 +948,8 @@ mod tests {
         );
         let pos = benilla_assets::coords::wow_to_bevy(wow);
         let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
-        w.run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+        w.synced()
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap()
     }
 
@@ -1078,6 +1075,7 @@ mod tests {
         let pos = benilla_assets::coords::wow_to_bevy([at[0], at[1], 10.0]);
         let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         assert_eq!(sample.area, Some(12), "the area query casts past a ship");
@@ -1123,16 +1121,8 @@ mod tests {
                 ..LinkPose::unit(mid)
             };
             let links = w
-                .run_system_once(move |q: AreaAtPosition| {
-                    link_cast(
-                        &q.wmos,
-                        &q.instances,
-                        &q.footprints,
-                        &q.streamer,
-                        &q.adt_tiles,
-                        pose,
-                    )
-                })
+                .synced()
+                .run_system_once(move |q: AreaAtPosition| q.links.at(pose))
                 .unwrap();
             (
                 links.moved.map(|c| c.instance),
@@ -1230,6 +1220,7 @@ mod tests {
         let pos = benilla_assets::coords::wow_to_bevy(wow);
         let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         assert_eq!(sample.area, Some(24), "the interior group's area");
@@ -1253,6 +1244,7 @@ mod tests {
         // Off the building's column: outdoors, no group claim, the terrain chunk answers.
         let off = benilla_assets::coords::wow_to_bevy([115.0, 50.0, 10.0]);
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(off, off))
             .unwrap();
         assert_eq!(sample.area, Some(12));
@@ -1292,7 +1284,7 @@ mod tests {
             w.insert_resource(streamer);
             w.insert_resource(tiles);
         }
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(
             w.resource::<CurrentArea>().0,
             Some(3817),
@@ -1301,12 +1293,12 @@ mod tests {
         // A terrain map reads the chunk.
         w.resource_mut::<TerrainStreamer>().global_wmo = false;
         w.insert_resource(crate::world_map::CurrentMap(489));
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(w.resource::<CurrentArea>().0, Some(12), "the chunk");
         // A single-WMO map whose Map.dbc row names no area falls through (`0x77fa3a`).
         w.resource_mut::<TerrainStreamer>().global_wmo = true;
         w.insert_resource(crate::world_map::CurrentMap(571));
-        w.run_system_once(update_current_area).unwrap();
+        w.synced().run_system_once(update_current_area).unwrap();
         assert_eq!(w.resource::<CurrentArea>().0, Some(12), "a zero Map area");
     }
 
@@ -1480,6 +1472,7 @@ mod tests {
             "the position ray reads the landing group's row"
         );
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         assert_eq!(sample.area, Some(24), "the leaf is the position query's");
@@ -1489,9 +1482,11 @@ mod tests {
         assert!(sample.inside, "the hall is an interior group");
         // The water sounds' `0x77f090` and the player's place read the same link: inside.
         assert!(w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.inside_at(mid))
             .unwrap());
         let place = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
             .unwrap();
         assert_eq!(
@@ -1524,6 +1519,7 @@ mod tests {
             "the position ray reads the floor below"
         );
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         assert_eq!(sample.area, Some(24), "the leaf is the position query's");
@@ -1536,6 +1532,7 @@ mod tests {
         let inside = benilla_assets::coords::wow_to_bevy([100.0, 50.0, 10.0]);
         let mid = inside + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(inside, mid))
             .unwrap();
         assert!(sample.nearest.is_some());
@@ -1559,12 +1556,15 @@ mod tests {
             flatten_seeded_ground(&mut w);
             place_wmo(&mut w, model, 1);
             let s = w
+                .synced()
                 .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
                 .unwrap();
             let inside = w
+                .synced()
                 .run_system_once(move |q: AreaAtPosition| q.inside_at(mid))
                 .unwrap();
             let place = w
+                .synced()
                 .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
                 .unwrap();
             (
@@ -1615,6 +1615,7 @@ mod tests {
         let pos = benilla_assets::coords::wow_to_bevy(wow);
         let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         let claimed = sample.nearest.expect("the unnamed group is claimed");
@@ -1646,6 +1647,7 @@ mod tests {
         let pos = benilla_assets::coords::wow_to_bevy(wow);
         let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let terrain = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
             .unwrap();
         assert!(terrain.claimed.is_none(), "no group over open terrain");
@@ -1657,12 +1659,14 @@ mod tests {
             1,
         );
         let sample = w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
             .unwrap();
         let claimed = sample.claimed.expect("the exterior group is claimed");
         assert!(claimed.exterior, "MOGP 0x8");
         assert_eq!(sample.group_flags, row_flags);
         assert!(!w
+            .synced()
             .run_system_once(move |q: AreaAtPosition| q.inside_at(mid))
             .unwrap());
     }
