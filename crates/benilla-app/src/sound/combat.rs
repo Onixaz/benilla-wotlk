@@ -117,9 +117,23 @@ fn load_weapon_impacts(mut commands: Commands, assets: Option<Res<WorldAssets>>)
     }
 }
 
-/// The latest swing per attacker, read when its `$CSS` event fires in a later frame.
+/// The round each attacker holds, read when its `$CSS` event fires in a later frame.
 #[derive(Default)]
 struct LastSwing(EntityHashMap<SwingMessage>);
+
+impl LastSwing {
+    /// Drops `swing` where its attacker still holds it: a flush (`0x7561c9`) and a hit key
+    /// (`0x75646a`) both clear the round, so a later `$CSS` finds none (`0x7566ad`).
+    fn end(&mut self, swing: &SwingMessage) {
+        if self
+            .0
+            .get(&swing.attacker)
+            .is_some_and(|s| s.seq == swing.seq)
+        {
+            self.0.remove(&swing.attacker);
+        }
+    }
+}
 
 /// The attacker's swinging weapon (`0x755540`) as `(subclass, metal)`, unarmed for an empty hand.
 /// `metal` is the item's `Material` with `Flags & 1`, so leather, cloth and the unknown id 0 are
@@ -475,13 +489,18 @@ fn combat_sounds(
         }
     }
 
+    let contacts: Vec<SwingImpact> = contacts.read().copied().collect();
+    // A flush comes with a packet, ahead of the frame's keys.
+    for flush in contacts.iter().filter(|imp| imp.text_only) {
+        last.end(&flush.swing);
+    }
     // `$CSS`: `WeaponSwingSounds2` on bus 10 (cap 2).
     for ev in events.read() {
         if ev.ident != *b"$CSS" {
             continue;
         }
         let Some(swing) = last.0.get(&ev.entity) else {
-            continue; // an attack anim without a tracked swing (e.g. spawned mid-fight)
+            continue; // no round held: flushed, past its hit key, or spawned mid-fight
         };
         let Ok((attacker_tr, wielded, ..)) = units.get(ev.entity) else {
             continue;
@@ -544,8 +563,9 @@ fn combat_sounds(
     }
 
     // The contact family: the weapon-sound block, then the victim dispatch.
-    for imp in contacts.read() {
+    for imp in &contacts {
         let swing = &imp.swing;
+        last.end(swing);
         let attacker = units.get(swing.attacker).ok();
         let victim = swing.victim.and_then(|v| units.get(v).ok());
         // The fired tag's own point; the receive-time fallback fired no tag, so it takes the
@@ -1653,6 +1673,47 @@ mod tests {
         );
         rig.impact(flushed(rig.swing));
         assert!(!rig.world.resource::<SoundKits>().opened(DEFLECT_KIT));
+    }
+
+    /// The swing key is silent once its round is flushed (`0x7561c9`) or past its hit key
+    /// (`0x75646a`), and still sounds a round that took the flushed one's place (`0x756904`).
+    #[test]
+    fn a_round_that_ended_has_no_swing_sound() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let round = |seq| {
+            let hit = Heard::new(&data, Wielded::default(), (1, 0, 5), Vec3::ZERO);
+            SwingMessage { seq, ..hit.swing }
+        };
+        let (old, new) = (round(1), round(2));
+        let mut held = LastSwing::default();
+        held.0.insert(old.attacker, old);
+        held.end(&old);
+        assert!(held.0.is_empty(), "its own flush or hit key ends it");
+        held.0.insert(new.attacker, new);
+        held.end(&old);
+        assert!(held.0.contains_key(&new.attacker), "the next round stays");
+
+        let landed = |swing, text_only| SwingImpact {
+            swing,
+            text_only,
+            natural: None,
+            pos: None,
+        };
+        // Whether `$CSS` sounds beside this frame's flush, then beside its hit key.
+        for (text_only, sounds) in [(true, false), (false, true)] {
+            let mut rig = Heard::new(&data, Wielded::default(), (1, 0, 5), Vec3::ZERO);
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let swings = benilla_formats::load_weapon_swing_catalog(&mut chain).expect("swings");
+            let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("subs");
+            let kit = swings.kit(0, false).expect("a light swing");
+            rig.world.insert_resource(WeaponSwings(swings));
+            rig.world
+                .insert_resource(crate::ui_items::ItemSubClasses(subs));
+            rig.world.write_message(landed(rig.swing, text_only));
+            rig.swing_key();
+            let heard = rig.world.resource::<SoundKits>().opened(kit);
+            assert_eq!(heard, sounds, "flushed: {text_only}");
+        }
     }
 
     /// A melee spell's round that did not hit plays no hit sound (`0x755a75`-`0x755a87`).
