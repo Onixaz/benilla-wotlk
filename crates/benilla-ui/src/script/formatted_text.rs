@@ -79,12 +79,12 @@ pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
         let conv = at(p);
         p += 1;
         match conv {
-            // The low byte of the truncated number, written raw: no width, no padding.
-            b'c' => put(&mut out, &mut room, &[truncate(number(arg)) as u8]),
+            // The low byte of `_ftol`'s integer, written raw: no width, no padding.
+            b'c' => put(&mut out, &mut room, &[ftol(number(arg)) as u8]),
             // `0x84f030` then swaps `.` and `,` between digits under a locale flag, which an
             // integer's text never holds.
             b'd' | b'i' => {
-                let v = truncate(number(arg));
+                let v = ftol(number(arg));
                 let text = spec.integer(v < 0, u64::from(v.unsigned_abs()), 10, false, true);
                 put(&mut out, &mut room, &text);
             }
@@ -130,9 +130,20 @@ fn to_bytes(lua: &Lua, v: Option<&Value>) -> Option<Vec<u8>> {
         .map(|s| s.as_bytes().to_vec())
 }
 
-/// x87 truncation to the low dword, as `_ftol` (`0x88b9c0`) and `fistp` under a chop control word
-/// (`0x818245`) leave it: a value past 64 bits, or NaN, is the integer indefinite, whose low dword
-/// is 0.
+/// `%c`, `%d` and `%i`'s integer: `_ftol` (`0x88b9c0`, called at `0x8181da` and `0x8181fa`), which
+/// runs `cvttsd2si` on every SSE2 machine: the value truncated toward zero, and the integer
+/// indefinite `0x80000000` for NaN, an infinity or a value whose truncation is outside 32 bits.
+fn ftol(n: f64) -> i32 {
+    // -2^31 - 1 and 2^31, exact as doubles: the open range whose truncations fit.
+    if n > -2_147_483_649.0 && n < 2_147_483_648.0 {
+        n as i32
+    } else {
+        i32::MIN
+    }
+}
+
+/// `%o`, `%u`, `%x` and `%X`'s integer: `fistp qword` under a chop control word (`0x818245`), its low
+/// dword taken: a value past 64 bits, or NaN, is the integer indefinite, whose low dword is 0.
 fn truncate(n: f64) -> i32 {
     // 2^63, exact as a double.
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
@@ -559,6 +570,168 @@ mod tests {
             formatted(&s, r#""%2$s %s", "a", "b", "c""#).as_deref(),
             Some("b c")
         );
+    }
+
+    /// `%d` and `%i` take `_ftol` (`0x88b9c0`): NaN and the infinities are the integer indefinite.
+    #[test]
+    fn a_signed_conversion_prints_nan_and_infinities_as_the_lowest_integer() {
+        let s = wotlk();
+        assert_eq!(
+            formatted(&s, r#""%d %d %i", 0/0, math.huge, -math.huge"#).as_deref(),
+            Some("-2147483648 -2147483648 -2147483648")
+        );
+    }
+
+    /// A truncation outside 32 bits is the integer indefinite too, never its low dword.
+    #[test]
+    fn a_signed_conversion_prints_a_number_past_32_bits_as_the_lowest_integer() {
+        let s = wotlk();
+        assert_eq!(
+            formatted(&s, r#""%d %i %d %d", 5e9, 4294967296, -5e9, 1e300"#).as_deref(),
+            Some("-2147483648 -2147483648 -2147483648 -2147483648")
+        );
+    }
+
+    /// Fractions truncate toward zero first, so the last ones inside the range still fit.
+    #[test]
+    fn a_signed_conversion_keeps_the_ends_of_the_32_bit_range() {
+        let s = wotlk();
+        assert_eq!(
+            formatted(
+                &s,
+                r#""%d %d %d %i", 2147483647.9, 2147483648, -2147483648.9, -2147483649"#
+            )
+            .as_deref(),
+            Some("2147483647 -2147483648 -2147483648 -2147483648")
+        );
+    }
+
+    /// `%c` writes the low byte of the same integer: 0 out of range, which ends the text.
+    #[test]
+    fn a_character_past_32_bits_ends_the_text() {
+        let s = wotlk();
+        // 2^32 + 65: its low dword's byte would be `A`.
+        assert_eq!(formatted(&s, r#""a%cb", 4294967361"#).as_deref(), Some("a"));
+        assert_eq!(formatted(&s, r#""a%cb", 0/0"#).as_deref(), Some("a"));
+    }
+
+    /// `%o %u %x %X` keep the chop store's low dword (`0x818259`), unlike `%d`.
+    #[test]
+    fn an_unsigned_conversion_keeps_the_low_dword() {
+        let s = wotlk();
+        assert_eq!(
+            formatted(&s, r#""%u %x %u %d", 5e9, 0/0, math.huge, 5e9"#).as_deref(),
+            Some("705032704 0 0 -2147483648")
+        );
+    }
+
+    /// -0.0 made at run time, so that no constant folds it into a plain 0.
+    const NEGATIVE_ZERO: &str = "-1/math.huge";
+
+    #[test]
+    fn the_negative_zero_is_negative() {
+        let s = wotlk();
+        let negative: bool = s
+            .eval(&format!("return 1/({NEGATIVE_ZERO}) == -math.huge"))
+            .unwrap();
+        assert!(negative);
+    }
+
+    /// Each edge of `_ftol`'s range: the last values inside keep their truncation; the first ones
+    /// outside, NaN and the infinities are `0x80000000`; ±0.5 and -0.0 truncate to a plain 0.
+    #[test]
+    fn a_signed_conversion_pins_each_edge_of_the_range() {
+        let s = wotlk();
+        for (value, want) in [
+            ("2147483647", "2147483647"),
+            ("2147483648", "-2147483648"),
+            ("-2147483648", "-2147483648"),
+            ("-2147483649", "-2147483648"),
+            ("0.5", "0"),
+            ("-0.5", "0"),
+            (NEGATIVE_ZERO, "0"),
+            ("0/0", "-2147483648"),
+            ("math.huge", "-2147483648"),
+            ("-math.huge", "-2147483648"),
+        ] {
+            assert_eq!(
+                formatted(&s, &format!(r#""%d", {value}"#)).as_deref(),
+                Some(want),
+                "%d of {value}"
+            );
+        }
+        // The sign printed is the integer's, so -0.0 takes a plus.
+        assert_eq!(
+            formatted(&s, &format!(r#""%+d", {NEGATIVE_ZERO}"#)).as_deref(),
+            Some("+0")
+        );
+    }
+
+    /// `%c` at the same edges: `0x80000000`'s low byte is 0, which ends the text, as is a
+    /// fraction's 0; 2^31 + 65 and -2^31 - 191 would leave an `A` in the low dword.
+    #[test]
+    fn a_character_pins_each_edge_of_the_range() {
+        let s = wotlk();
+        for value in [
+            "2147483648",
+            "2147483713",
+            "-2147483648",
+            "-2147483649",
+            "-2147483839",
+            "0.5",
+            "-0.5",
+            NEGATIVE_ZERO,
+            "0/0",
+            "math.huge",
+            "-math.huge",
+        ] {
+            assert_eq!(
+                formatted(&s, &format!(r#""a%cb", {value}"#)).as_deref(),
+                Some("a"),
+                "%c of {value}"
+            );
+        }
+        // 2147483647 still fits: its low byte, 0xFF, is written and the text goes on.
+        let text = formatted(&s, r#""a%cb", 2147483647"#).unwrap();
+        assert!(
+            text.len() > 2 && text.starts_with('a') && text.ends_with('b'),
+            "{text:?}"
+        );
+    }
+
+    /// `%u` and `%x` at the same edges keep the chop store's low dword: -2^31 - 1 is 0x7fffffff
+    /// and NaN and the infinities are 0, where `_ftol` would give 0x80000000.
+    #[test]
+    fn an_unsigned_conversion_pins_each_edge_of_the_low_dword() {
+        let s = wotlk();
+        for (value, want) in [
+            ("2147483647", "2147483647 7fffffff"),
+            ("2147483648", "2147483648 80000000"),
+            ("-2147483648", "2147483648 80000000"),
+            ("-2147483649", "2147483647 7fffffff"),
+            ("0.5", "0 0"),
+            ("-0.5", "0 0"),
+            (NEGATIVE_ZERO, "0 0"),
+            ("0/0", "0 0"),
+            ("math.huge", "0 0"),
+            ("-math.huge", "0 0"),
+        ] {
+            assert_eq!(
+                formatted(&s, &format!(r#""%u %x", {value}, {value}"#)).as_deref(),
+                Some(want),
+                "%u %x of {value}"
+            );
+        }
+    }
+
+    /// The button's `SetFormattedText` (`0x9779b0`) formats through the same code.
+    #[test]
+    fn a_button_prints_a_number_past_32_bits_as_the_lowest_integer() {
+        let s = wotlk();
+        let text: Option<String> = s
+            .eval(r#"Btn:SetFormattedText("%d %i", 5e9, 0/0) return Btn:GetText()"#)
+            .unwrap();
+        assert_eq!(text.as_deref(), Some("-2147483648 -2147483648"));
     }
 
     #[test]

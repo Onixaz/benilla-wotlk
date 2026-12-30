@@ -182,6 +182,45 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
     names.resolve_unit(guid, unit_store(guid), net)
 }
 
+/// Whether the by-guid name (`0x74d750`) names `guid` through the unit name with `follow` on
+/// when it is a unit in view (`0x74d7ea`-`0x74d8b1`): its high word masked by `0xF0F0` reads
+/// `0xF030` (a creature) or `0xF050` (a vehicle). A player, a pet or a gameobject reads its cache.
+pub(crate) fn named_by_unit_walk(guid: u64) -> bool {
+    matches!(benilla_protocol::guid::high(guid) & 0xF0F0, 0xF030 | 0xF050)
+}
+
+/// [`resolve_unit_name`] off the `World`: the units in view, their auras and the spell rows.
+/// `None` while the name is not cached (asked) or without the name cache.
+pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> Option<String> {
+    let index = world.get_resource::<crate::net::GuidIndex>();
+    let spells = world.get_resource::<crate::ui_action::Spells>();
+    let (names, net) = world
+        .get_resource::<crate::names::NameCache>()
+        .zip(world.get_resource::<crate::net::NetCommands>())?;
+    resolve_unit_name(
+        guid,
+        follow,
+        |g| {
+            index
+                .and_then(|i| i.0.get(&g))
+                .and_then(|&e| world.get::<crate::net::ObjectStore>(e))
+        },
+        |g| {
+            index
+                .and_then(|i| i.0.get(&g))
+                .and_then(|&e| world.get::<crate::unit_auras::UnitAuras>(e))
+        },
+        |id| {
+            spells
+                .and_then(|s| s.catalog.get(id))
+                .map(|d| d.effect_apply_aura)
+        },
+        names,
+        net,
+    )
+    .map(str::to_string)
+}
+
 /// Each named unit's [`image_casters`], re-walked only when its aura packets or the spell table
 /// move, so a steady frame reads no spell rows.
 #[derive(Default)]

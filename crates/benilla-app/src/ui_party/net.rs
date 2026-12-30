@@ -1123,7 +1123,9 @@ fn member_stat_signals(
 /// `MSG_RAID_TARGET_UPDATE` (`0x5743b0`): the board's writes, then `RAID_TARGET_UPDATE` once per
 /// packet (`0x57449b`), then, after a one-mark update naming its setter, the last pair's target, when
 /// nonzero, gets the `CHAT_MSG_TARGETICONS` line (`0x5744cf` -> `0x50b0f0`): only for a target we
-/// hold, with the setter's name cached, never queried.
+/// hold, with the setter's name cached, never queried. The target is named with `follow` on
+/// (`0x50b153` -> `0x4fd0e0` -> `0x72a000`), so an image-aura holder reads as its caster.
+#[allow(clippy::too_many_arguments)] // one handler's full input set
 fn on_raid_target(
     In(ev): In<SessionEvent>,
     mut group: ResMut<GroupState>,
@@ -1132,7 +1134,12 @@ fn on_raid_target(
     index: Res<GuidIndex>,
     stores: Query<&ObjectStore>,
     commands: Res<NetCommands>,
+    images: (
+        Query<&crate::unit_auras::UnitAuras>,
+        Option<Res<crate::ui_action::Spells>>,
+    ),
 ) {
+    let (auras, spells) = images;
     let notice = match ev {
         SessionEvent::RaidTargetSet { setter, marks } => {
             group.apply_raid_targets(&marks);
@@ -1140,11 +1147,24 @@ fn on_raid_target(
                 if setter == 0 || target == 0 {
                     return None;
                 }
-                let store = index.0.get(&target).and_then(|e| stores.get(*e).ok())?;
+                index.0.get(&target).and_then(|e| stores.get(*e).ok())?;
                 let setter = names.peek(setter)?.to_string();
-                let target = names
-                    .resolve_unit(target, Some(store), &commands)
-                    .map(str::to_string);
+                let in_view = |g: u64| index.0.get(&g).copied();
+                let target = crate::nameplates::resolve_unit_name(
+                    target,
+                    true,
+                    |g| in_view(g).and_then(|e| stores.get(e).ok()),
+                    |g| in_view(g).and_then(|e| auras.get(e).ok()),
+                    |id| {
+                        spells
+                            .as_deref()
+                            .and_then(|s| s.catalog.get(id))
+                            .map(|d| d.effect_apply_aura)
+                    },
+                    &names,
+                    &commands,
+                )
+                .map(str::to_string);
                 Some((setter, icon, target))
             })
         }
@@ -1901,6 +1921,66 @@ mod tests {
                     "[Aldwyn|Aldwyn] 1 on Unknown".to_string()
                 ),
             ]
+        );
+    }
+
+    /// `0x50b153` -> `0x4fd0e0` -> `0x72a000` with `follow` on: a marked unit holding an applied
+    /// aura 279 (`SPELL_AURA_INITIALIZE_IMAGES`) is named by the aura's caster.
+    #[test]
+    fn a_mark_line_names_an_image_by_its_caster() {
+        use bevy::ecs::system::RunSystemOnce;
+        const IMAGE_SPELL: u32 = 58836;
+        let mut world = handler_world();
+        world.init_resource::<crate::ui_chat::ChatLog>();
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script
+            .run(r#"TARGET_ICON_SET = "[%s|%s] %d on %s" UNKNOWNOBJECT = "Unknown""#)
+            .unwrap();
+        world.insert_non_send_resource(script);
+        let (setter, mage, image) = (player_guid(1), player_guid(2), player_guid(3));
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(setter, "Aldwyn".into(), None);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(mage, "Jaina".into(), None);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(image, "Brisca".into(), None);
+        let held = world
+            .spawn((
+                ObjectStore::default(),
+                crate::unit_auras::UnitAuras::of(mage, &[(0, IMAGE_SPELL, 0x1)]),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(image, held);
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [279, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let ev = SessionEvent::RaidTargetSet {
+            setter,
+            marks: vec![(7, image)],
+        };
+        world.run_system_once_with(on_raid_target, ev).unwrap();
+        assert!(UiEvents::walk_to_for_test(&mut world, "RAID_TARGET_UPDATE"));
+        UiEvents::run_steps(&mut world);
+        assert_eq!(
+            world.resource::<crate::ui_chat::ChatLog>().pending_events(),
+            [(
+                Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                "[Aldwyn|Aldwyn] 8 on Jaina".to_string()
+            )]
         );
     }
 
