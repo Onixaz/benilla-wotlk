@@ -41,7 +41,7 @@ pub use ranges::{
     MOVING_BONUS_FLAGS, MOVING_RANGE_BONUS, ON_NEXT_SWING_RANGE,
 };
 pub use soft_float::modify as soft_modify;
-pub use tokens::{substitute, Caster, SpellMods, TokenContext, TokenNumber};
+pub use tokens::{effect_points_int, substitute, Caster, SpellMods, TokenContext, TokenNumber};
 
 use std::collections::HashMap;
 

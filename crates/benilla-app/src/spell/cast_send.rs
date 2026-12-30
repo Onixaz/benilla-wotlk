@@ -91,9 +91,12 @@ pub(crate) fn finishes_for(
     caster.is_some_and(|caster| active == Some(caster) || controlled == Some(caster))
 }
 
-/// A corpse target's range inputs (`0x801692`): the spell's own kind and the caster's reach,
-/// since the lookup has no unit to read the target reach from.
-fn corpse_range(mut range: cast_target::RangeInputs, helpful: bool) -> cast_target::RangeInputs {
+/// A corpse target's range inputs (`0x801673`-`0x8016a2`): the spell's own kind and the caster's
+/// reach, since the lookup has no unit to read the target reach from.
+pub(crate) fn corpse_range(
+    mut range: cast_target::RangeInputs,
+    helpful: bool,
+) -> cast_target::RangeInputs {
     range.target = Some(benilla_formats::RangeUnit {
         assist: helpful,
         ..benilla_formats::RangeUnit::still(range.caster.reach)
@@ -3074,15 +3077,13 @@ fn inhibit_legs(
     .map_err(|reason| (reason, None))?;
     let stand = seated_leg(spell_id, def, ctx.stand_state, ctx.auto_stand)
         .map_err(|reason| (reason, None))?;
-    // The water leg: 0x50 "Cannot use while swimming" for mounts, Travel Form and food, 0x58 "Can
-    // only use while swimming" for Aquatic Form. Local, because vmangos's CheckCast has no such arm
-    // and would grant Aquatic Form on land.
+    // The water leg (`0x739f6a`): 0x50 "Cannot use while swimming" for mounts, Travel Form and food,
+    // 0x58 "Can only use while swimming" for Aquatic Form.
     if let Some(reason) = validator::cast_water_refusal(ctx.self_move_flags, def) {
         debug!("ui_action: cast {spell_id} refused locally — water side ({reason:#x})");
         return Err((reason, None));
     }
-    // The moving leg: a cast-time press while moving refuses 0x2e. Local, because vmangos accepts
-    // the cast and then interrupts it mid-bar.
+    // The moving leg (`0x73a042`): a cast-time press while moving refuses 0x2e.
     if let Some(d) = def {
         let caster_level = ctx
             .rel
@@ -7479,5 +7480,21 @@ mod tests {
                 .all(|c| !matches!(c, ClientCommand::CastSpell { .. })),
             "{sent:?}"
         );
+    }
+
+    /// A corpse target's range pair takes the spell's helpful/harmful kind (`0x801673`-`0x8016a2`).
+    #[test]
+    fn a_corpse_range_target_reads_the_spells_kind() {
+        let range = cast_target::RangeInputs {
+            self_pos: None,
+            target_pos: None,
+            caster: benilla_formats::RangeUnit::still(2.0),
+            target: None,
+        };
+        let hostile = corpse_range(range, false).target.expect("a target unit");
+        let helpful = corpse_range(range, true).target.expect("a target unit");
+        assert!(!hostile.assist);
+        assert!(helpful.assist);
+        assert_eq!((hostile.reach, helpful.reach), (2.0, 2.0));
     }
 }
