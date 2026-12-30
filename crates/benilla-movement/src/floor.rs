@@ -817,6 +817,15 @@ mod tests {
                 Floor::Ground
             );
         }
+        // The def's half turn about z (`0x7bf460`) puts the unit over face 0 of the floor in the
+        // group's space (-1, -2), not face 1.
+        let only = |face: u16| {
+            let mut g = floor(0.0, SOLID, 0);
+            (g.refs, g.nodes[0].count) = (vec![face], 1);
+            let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
+            under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0))
+        };
+        assert_eq!((only(0), only(1)), (Floor::Wmo(Some(7)), Floor::Ground));
         // 0x2000 faces with no record fill the walk's list before the floor's two, in a leaf
         // too big for a digest.
         let full = |extra: usize| {
@@ -829,8 +838,8 @@ mod tests {
                 g.face_materials.push(0);
                 g.refs.push((g.face_flags.len() - 1) as u16);
             }
-            // The face under the unit first.
-            g.refs.extend(floor_faces.iter().rev());
+            // The face under the unit (0) first.
+            g.refs.extend(&floor_faces);
             g.nodes[0].count = g.refs.len() as u16;
             let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
             under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0))
@@ -842,14 +851,14 @@ mod tests {
             "the face under it is the last"
         );
         assert_eq!(full(0x2000), Floor::Ground);
-        // Met once: a leaf listing a face again does not test it again. Two leaves list face 1,
+        // Met once: a leaf listing a face again does not test it again. Two leaves list face 0,
         // the floor's face under the unit; the second copy is skipped, so face 2, a copy of it of
         // material 1 listed between them, keeps the tie.
         let mut g = floor(0.0, SOLID, 0);
         g.vertices.extend([
             Vec3::new(-10.0, -10.0, 0.0),
+            Vec3::new(10.0, -10.0, 0.0),
             Vec3::new(10.0, 10.0, 0.0),
-            Vec3::new(-10.0, 10.0, 0.0),
         ]);
         g.indices.extend([4, 5, 6]);
         g.face_flags.push(SOLID);
@@ -881,8 +890,8 @@ mod tests {
                 dist: 0.0,
             },
         ];
-        // Leaf 1: face 1, then face 2; leaf 2: face 1 again.
-        g.refs = vec![1, 2, 1];
+        // Leaf 1: face 0, then face 2; leaf 2: face 0 again.
+        g.refs = vec![0, 2, 0];
         let small = g.clone();
         let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
         assert_eq!(
@@ -903,7 +912,7 @@ mod tests {
                 .collect()
         };
         let (pad1, pad2) = (pad(&mut g), pad(&mut g));
-        g.refs = [vec![1, 2], pad1, vec![1], pad2].concat();
+        g.refs = [vec![0, 2], pad1, vec![0], pad2].concat();
         (g.nodes[1].start, g.nodes[1].count) = (0, 302);
         (g.nodes[2].start, g.nodes[2].count) = (302, 301);
         let defs = vec![Arc::new(wmo(vec![(OUTDOOR, g)]))];
@@ -911,6 +920,32 @@ mod tests {
             under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
             Floor::Wmo(Some(9))
         );
+    }
+
+    /// A group's walk clears its met marks when it ends (`0x7c7610`, from `0x7cb2d5`): the next
+    /// group's walk, and the next cast, test their faces again.
+    #[test]
+    fn a_groups_walk_clears_its_marks_when_it_ends() {
+        // Group 0's floor, 2 yards down, is walked first and marks faces 0 and 1; group 1's,
+        // nearer, has faces of the same numbers.
+        let defs = vec![Arc::new(wmo(vec![
+            (OUTDOOR, floor(-2.0, SOLID, 1)),
+            (OUTDOOR, floor(0.0, SOLID, 0)),
+        ]))];
+        for _ in 0..2 {
+            assert_eq!(
+                under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
+                Floor::Wmo(Some(7))
+            );
+        }
+        // One group alone, cast twice.
+        let defs = vec![Arc::new(wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]))];
+        for _ in 0..2 {
+            assert_eq!(
+                under(&defs, Vec3::new(1.0, 2.0, 1.0), Some(-3.0)),
+                Floor::Wmo(Some(7))
+            );
+        }
     }
 
     /// An outdoor group's box is tested against the ray as an indoor one's is (`0x7ae880`): its
