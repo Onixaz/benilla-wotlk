@@ -261,7 +261,7 @@ impl Ray {
             return;
         };
         if n.flags & LEAF != 0 {
-            faces.leaf(n, |face| self.meet_face(model, group, face, link, hit));
+            faces.leaf(node, |face| self.meet_face(model, group, face, link, hit));
             return;
         }
         let (a, b) = (axis(self.from, n), axis(self.to, n));

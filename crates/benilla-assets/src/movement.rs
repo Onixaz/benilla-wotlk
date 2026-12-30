@@ -59,7 +59,7 @@ pub fn wmo_group(bytes: &[u8], root_flags: u32) -> Option<wmo::Group> {
 pub fn wmo_group_of(file: WmoGroupFile<'_>, root_flags: u32) -> wmo::Group {
     let WmoGroupFile { bytes, group: g } = file;
     let v = |p: benilla_wmo::Vec3| Vec3::new(p.x, p.y, p.z);
-    wmo::Group {
+    let group = wmo::Group {
         flags: g.flags,
         bounds: Bounds::new(v(g.bounds[0]), v(g.bounds[1])),
         vertices: g.vertex_positions.iter().map(|&p| v(p)).collect(),
@@ -93,7 +93,11 @@ pub fn wmo_group_of(file: WmoGroupFile<'_>, root_flags: u32) -> wmo::Group {
                 l.tile_flags.clone(),
             )
         }),
-    }
+        digests: wmo::Digests::default(),
+    };
+    // The leaves' digests are built as the group loads, as 12340's node cache keeps them.
+    group.build_digests();
+    group
 }
 
 /// A WMO root's portals (MOPT, MOPV and MOPR). One whose corners the file does not have keeps its
