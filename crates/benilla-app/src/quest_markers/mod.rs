@@ -24,10 +24,11 @@
 //! models (a cylindrical billboard bone) are [`BillboardCard`]s under the identity root, which
 //! [`re_seat_cards`] re-seats from the seat each frame, their bob played by the card's own loop.
 
+mod object;
 mod query;
 
 use query::query_statuses;
-pub(crate) use query::{ask_all, refresh, sweep};
+pub(crate) use query::{ask_all, refresh, sweep, GO_TYPE_QUESTGIVER};
 
 use std::collections::HashMap;
 
@@ -274,6 +275,7 @@ fn build_markers(
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     index: Res<GuidIndex>,
     anchors: Query<&BoneAttach>,
+    objects: object::Objects,
     // The overhead joint spawns on first demand (`RigPose::anchor_for`).
     mut poses: Query<&mut benilla_world::rig_anim::RigPose>,
     mounts: Query<(), With<crate::entities::mount::MountChild>>,
@@ -290,23 +292,27 @@ fn build_markers(
         // frame late over its questgiver would be seen.
         forms.ensure_now_rigged(&marker.handle, &model.submeshes, &mut mesh_assets);
         // Absent while the unit's model loads, and for good on a unit without one.
-        let Some((unit, anchor)) = index
-            .0
-            .get(&marker.npc)
-            .and_then(|&e| Some((e, anchors.get(e).ok()?)))
-        else {
+        let Some(&unit) = index.0.get(&marker.npc) else {
             continue;
         };
+        let anchor = anchors.get(unit).ok();
+        let fixed = match anchor {
+            Some(_) => None,
+            None => objects.fixed_point(unit, &m2s),
+        };
+        if anchor.is_none() && fixed.is_none() {
+            continue;
+        }
         // This pass's slot, the reference's pick: 29 while mounted if the body authors it, else 18.
         // Neither: never parented, so invisible, as in the reference.
-        let Some((slot, joint, offset)) =
-            overhead_slot(anchor, mounts.contains(unit)).and_then(|slot| {
-                let &(bone, offset) = anchor.points.get(&slot)?;
-                let mut pose = poses.get_mut(unit).ok()?;
-                let joint = pose.anchor_for(&mut commands, unit, bone)?;
-                Some((slot, joint, offset))
-            })
-        else {
+        let posed = anchor.and_then(|anchor| {
+            let slot = overhead_slot(anchor, mounts.contains(unit))?;
+            let &(bone, offset) = anchor.points.get(&slot)?;
+            let mut pose = poses.get_mut(unit).ok()?;
+            let joint = pose.anchor_for(&mut commands, unit, bone)?;
+            Some((Some(slot), joint, offset))
+        });
+        let Some((slot, joint, offset)) = posed.or_else(|| Some((None, unit, fixed?))) else {
             debug!(
                 "quest_markers: {:#x} has no overhead attachment (18/29) — marker never parents (invisible, the client's own behavior)",
                 marker.npc
@@ -344,9 +350,12 @@ fn build_markers(
             None => commands.spawn((seat_tf, Visibility::default())).id(),
         };
         commands.entity(seat).insert(MarkerSeat { scaled: false });
+        if objects.is_gameobject(unit) {
+            commands.entity(seat).insert(object::UprightSeat(unit));
+        }
         commands.entity(joint).add_child(seat);
         debug!(
-            "quest_markers: {:#x} attached under the slot-{slot} joint (animated: {})",
+            "quest_markers: {:#x} attached at slot {slot:?} (animated: {})",
             marker.npc,
             host.is_some()
         );
@@ -431,7 +440,7 @@ fn build_markers(
             h.finish(&mut commands);
         }
         marker.seat = Some(seat);
-        marker.slot = Some(slot);
+        marker.slot = slot;
     }
 }
 
@@ -605,6 +614,7 @@ impl Plugin for QuestMarkersPlugin {
                     build_markers,
                     show_markers,
                     pose_markers,
+                    object::bake_upright_seats,
                     bake_seat_scale,
                 )
                     .chain()

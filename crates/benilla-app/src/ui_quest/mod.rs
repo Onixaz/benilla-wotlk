@@ -63,15 +63,11 @@ pub(crate) struct QuestGiver {
     failed_reason: u32,
 }
 
-/// The per-unit dialog statuses `SMSG_QUESTGIVER_STATUS` stores on each unit (`[unit+0xcb8]`), apart from the window, so they outlive its close: the markers', the minimap's and the click's read.
+/// The dialog statuses `SMSG_QUESTGIVER_STATUS` stores on each unit (`[unit+0xcb8]`) and questgiver GameObject (`+0x90`), apart from the window, so they outlive its close: the markers', the minimap's and the click's read.
 #[derive(Resource, Default)]
 pub(crate) struct QuestStatuses {
     /// Per-guid dialog status, the `!`/`?` marker's value.
     statuses: HashMap<u64, u32>,
-    /// The dialog statuses dropped at the reference's typemask-8 lookup (GameObject answers, which
-    /// vmangos sends), per guid, so a live probe can tell a drop from a query never sent.
-    refused: HashMap<u64, u32>,
-    refused_count: u32,
 }
 
 impl QuestGiver {
@@ -154,26 +150,11 @@ impl QuestStatuses {
     /// (`unit+0xcb8`), so it dies with the object, and a map needs the prune.
     pub(crate) fn retain_statuses(&mut self, live: impl Fn(u64) -> bool) {
         self.statuses.retain(|&npc, _| live(npc));
-        // The refusals follow the same lifetime.
-        self.refused.retain(|&npc, _| live(npc));
     }
 
     /// Drop one guid's status when it stops being a questgiver, as the reference's teardown does.
     pub(crate) fn clear_status(&mut self, npc: u64) {
         self.statuses.remove(&npc);
-    }
-
-    pub(crate) fn refuse_status(&mut self, npc: u64, status: u32) {
-        self.refused.insert(npc, status);
-        self.refused_count = self.refused_count.saturating_add(1);
-    }
-
-    pub(crate) fn refused_for(&self, npc: u64) -> Option<u32> {
-        self.refused.get(&npc).copied()
-    }
-
-    pub(crate) fn refused_count(&self) -> u32 {
-        self.refused_count
     }
 
     /// One guid's stored dialog status; the markers read the whole map instead.
