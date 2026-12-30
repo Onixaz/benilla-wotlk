@@ -7,12 +7,12 @@
 //! phase carries across matches and messages. Patterns apply in list order, not text order, every
 //! occurrence, and the length never changes.
 //!
-//! The chat add's line (its own copy of the walk, `0x50a732`-`0x50a86b`), a readable's text, the
-//! drunk slur's words and a joined channel's name pass the masker (`0x509a50`). 12340 masks more,
-//! not built here: the add's channel name (`0x50a4ad`), a mail's subject (`0x572139`, `0x572189`)
-//! and body (`0x570c97`), the calendar's titles and description (`0x5bd8da`, `0x5bd913`,
-//! `0x5c11bd`) and the dungeon finder's texts (`0x554b9b`, `0x556166`, `0x55645a`). Its memo of
-//! masked strings stays empty: no caller asks to store one.
+//! The chat add's channel name and line (its own copies of the walk, `0x50a4ad`-`0x50a5d5` and
+//! `0x50a732`-`0x50a86b`) are masked, and these pass the masker (`0x509a50`): a readable's text,
+//! the drunk slur's words, a joined channel's name, a mail's subject as the inbox arrives
+//! (`0x572139`, `0x572189`) and a player mail's body (`0x570c97`), the calendar's titles and
+//! description (`0x5bd8da`, `0x5bd913`, `0x5c11bd`) and the dungeon finder's texts (`0x554b9b`,
+//! `0x556166`, `0x55645a`). Its memo of masked strings stays empty: no caller asks to store one.
 //!
 //! The predicate has one call site, in the chat chokepoint; it never edits the text, and a hit
 //! drops the line silently. It tests the shipped list, then the server's (`SMSG_EXPECTED_SPAM_RECORDS`),
@@ -608,6 +608,14 @@ impl ChatTextFilter<'_> {
         self.filter.is_spam(self.switches.spam, text)
     }
 
+    /// The masker on a copy of `text`: `None` when it changed nothing.
+    pub(crate) fn masked(&mut self, text: &str) -> Option<String> {
+        let mut copy = text.to_owned();
+        self.filter
+            .mask(self.switches.profanity, &mut copy)
+            .then_some(copy)
+    }
+
     /// Arm 2: mask the line if the add's 3.3.5a type is in the reference's table (`0x50a621`); the
     /// CVar is the masker's own.
     pub(crate) fn mask_chat(&mut self, add_type: u8, text: &mut String) {
@@ -615,6 +623,16 @@ impl ChatTextFilter<'_> {
             return;
         }
         self.filter.mask(self.switches.profanity, text);
+    }
+}
+
+/// The masker (`0x509a50`) with the lists and the switch `world` holds, on by default.
+pub(crate) fn mask_in_world(world: &mut World, text: &mut String) {
+    let enabled = world
+        .get_resource::<TextFilterSwitches>()
+        .is_none_or(|s| s.profanity);
+    if let Some(mut filter) = world.get_resource_mut::<TextFilter>() {
+        filter.mask(enabled, text);
     }
 }
 

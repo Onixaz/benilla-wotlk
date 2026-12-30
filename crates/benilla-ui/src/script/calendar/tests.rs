@@ -353,3 +353,30 @@ fn an_accepted_event_alarms_fifteen_minutes_early() {
     });
     assert_eq!(log(&s), ["CALENDAR_EVENT_ALARM=Naxx"]);
 }
+
+/// The day's event title (`0x5c11bd`) and the open event's title and description (`0x5bd8da`,
+/// `0x5bd913`) are masked at the call.
+#[test]
+fn the_profanity_filter_masks_an_events_texts() {
+    let mut s = script();
+    s.run("CalendarSetAbsMonth(10, 2026)").unwrap();
+    let mut snapshot = snapshot_with_invite();
+    snapshot.events[0].title = "zork night".into();
+    s.calendar_packet(CalendarWire::SendCalendar(Box::new(snapshot)));
+    s.run("CalendarOpenEvent(0, 28, 1)").unwrap();
+    s.calendar_packet(CalendarWire::SendEvent(Box::new(CalendarEventView {
+        event_id: 7,
+        creator: FRIEND,
+        title: "zork night".into(),
+        description: "bring a zork".into(),
+        date: at(27, 20, 0),
+        ..Default::default()
+    })));
+    let read = "day = CalendarGetDayEvent(0, 28, 1) title, description = CalendarGetEventInfo()";
+    for (on, word) in [(true, "!@#$"), (false, "zork")] {
+        crate::script::calls::in_call::run_masking(&mut s, on, read);
+        let got: (String, String, String) = s.eval("return day, title, description").unwrap();
+        let night = format!("{word} night");
+        assert_eq!(got, (night.clone(), night, format!("bring a {word}")));
+    }
+}

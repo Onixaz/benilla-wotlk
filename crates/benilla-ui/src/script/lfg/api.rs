@@ -817,6 +817,17 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGBootProposal",
         lua.create_function(|lua, ()| {
+            // The held reason itself is masked (`0x554b96`, `0x554b9b`), so it stays masked until
+            // the next proposal update.
+            let reason = read(lua, |_m, lfg| {
+                lfg.boot.in_progress.then(|| lfg.boot.reason.clone())
+            });
+            if let Some(reason) = reason {
+                let masked = crate::script::calls::masked(lua, &reason);
+                if masked != reason {
+                    write(lua, |_m, lfg| lfg.boot.reason = masked);
+                }
+            }
             read(lua, |_m, lfg| {
                 let b = &lfg.boot;
                 if !b.in_progress {

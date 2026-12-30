@@ -862,6 +862,14 @@ fn answer_step(
     ask: &benilla_ui::script::HostAsk,
 ) -> Option<benilla_ui::script::HostAnswer> {
     use benilla_ui::script::{HostAnswer, HostAsk};
+    // A text through the masker, which self-gates on its CVar.
+    if let HostAsk::MaskProfanity(text) = ask {
+        let mut text = text.clone();
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::text_filter::mask_in_world(world, &mut text);
+        });
+        return Some(HostAnswer::Masked(text));
+    }
     // The mouse walk's Minimap track update, whose tooltip handlers run with no borrow held.
     if let HostAsk::MinimapTrack(track) = ask {
         crate::minimap::blips::track_update(lua, *track);
@@ -1012,7 +1020,7 @@ fn answer_step(
             }
         }
         // Answered above, outside the borrow.
-        HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit => None,
+        HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit | HostAsk::MaskProfanity(_) => None,
     }
     })
     .flatten()

@@ -154,7 +154,7 @@ pub(crate) fn compose(
             ),
             &[
                 Arg::D(i64::from(event.channel_number)),
-                Arg::S(&event.channel),
+                Arg::S(event.arg4()),
             ],
         ),
         K::ChannelNotice | K::ChannelNoticeUser => {
@@ -231,7 +231,7 @@ pub(crate) fn compose(
                 format!(
                     "|Hchannel:channel:{}|h[{}]|h {body}",
                     event.channel_number,
-                    strip_zone(&event.channel)
+                    strip_zone(event.arg4())
                 )
             }
         }
@@ -253,14 +253,15 @@ pub(crate) fn log_line(
 ) -> Option<String> {
     use ChatEventKind as K;
     let sender = event.sender.as_str();
-    let channel = event.channel.as_str();
+    let channel = event.arg4();
     Some(match kind {
         K::ChannelList => {
             let prefix = if channel.is_empty() {
                 String::new()
             } else {
+                // The roster's prefix takes the name as it came (`0x50aa05`).
                 let base = if event.channel_base.is_empty() {
-                    channel
+                    event.channel.as_str()
                 } else {
                     event.channel_base.as_str()
                 };
@@ -431,7 +432,7 @@ pub(crate) fn compose_notice(
 /// for CHANNEL_NOTICE_USER arg2 and any arg5; INVITE takes arg4 and arg2 alone.
 fn notice_args<'a>(event: &'a ChatEvent, kind: ChatEventKind, token: &str) -> Vec<Arg<'a>> {
     let number = Arg::D(i64::from(event.channel_number));
-    let channel = Arg::S(event.channel.as_str());
+    let channel = Arg::S(event.arg4());
     let sender = Arg::S(event.sender.as_str());
     if kind == ChatEventKind::ChannelNotice {
         vec![number, channel]
