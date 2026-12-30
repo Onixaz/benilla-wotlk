@@ -378,8 +378,10 @@ mod tests {
     }
 
     /// A frame unit is armed on the frame its model is built, through the build's own schedule: the
-    /// frame's set-unit call sets the copy's model and arms it in one call (`0x597650`, `0x59768f`).
-    /// A still stands held, a pane looped, both before any frame of theirs is drawn.
+    /// frame's set-unit call sets the copy's model and arms it in one call (`0x597650`, `0x59768f`);
+    /// on a copy not loaded yet the arm is queued (`0x832ae0`-`0x832b55`) and replayed by the load
+    /// right after its own default arm (`0x8342f0`, the queue at `0x83431a`-`0x834487`), in the
+    /// same call. A still stands held, a pane looped, both before any frame of theirs is drawn.
     #[test]
     fn a_frame_unit_is_armed_on_the_frame_its_model_is_built() {
         const DISPLAY: u32 = 7;
@@ -391,9 +393,14 @@ mod tests {
         super::super::attach::tests::init_build(app.world_mut());
         app.world_mut().insert_resource(super::super::Creatures {
             catalog: Default::default(),
+            // A display that names its M2: one naming none builds the cube, which has no
+            // sequence for the frame to arm.
             models: std::collections::HashMap::from([(
                 DISPLAY,
-                super::super::display_mirror_tests::model_whose_idle(true),
+                super::super::display::DisplayModel {
+                    handle: super::super::display::ModelHandle::M2(Handle::default()),
+                    ..super::super::display_mirror_tests::model_whose_idle(true)
+                },
             )]),
         });
         app.add_systems(Update, build_then_arm());
