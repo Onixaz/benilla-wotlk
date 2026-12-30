@@ -2164,6 +2164,7 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     // display the wire's create carries, which the rig's create block leaves unset. Written past
     // change detection, so the world's visual is not rebuilt for it.
     let set_display = |rig: &mut Rig, display: Option<u32>| {
+        use bevy::prelude::DetectChangesMut;
         let world = rig.app.world_mut();
         let me = world
             .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
