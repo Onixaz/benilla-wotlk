@@ -2284,8 +2284,10 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         "the show rebuilt the pane from the player"
     );
 
-    // A held player with no model copies nothing (`0x597610`): neither the show nor `Dress` drops
-    // the try-ons.
+    // A held player with no model copies nothing (`0x597610`): neither the show nor `Dress` sends a
+    // Dress edit. The kept try-on is Benilla's hide, not 12340's: there the hide already frees the
+    // pane's outfit (`0x597210` → `0x5989e0(0)`, `0x598a00`-`0x598a09`), so the pane is blank; here
+    // the room keeps it across the hide, so the slot shows that no redress ran.
     call(&mut rig, "DressUpModel:TryOn(2000)");
     assert_eq!(slot(&rig, 4), Some(7000), "the try-on lands");
     call(&mut rig, "HideUIPanel(DressUpFrame)");
