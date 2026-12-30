@@ -81,6 +81,20 @@ pub fn peak_time(b: &MoveBlock) -> f64 {
     }
 }
 
+/// Still rising from a take-off (`0x986ea0`): falling with a start speed other than zero, and
+/// `fall_time · 0.001 < start speed · −1/g`, all from the block, with no clock of its own. A
+/// downward speed, or a NaN on either side, never rises. The swim start (`0x730dd5`) and the
+/// flight take-off (`0x73aad0`) wait on it.
+pub fn rising(b: &MoveBlock) -> bool {
+    // `0x986eba`: an equal zero is no speed; a NaN goes on to the time test, which it fails.
+    if b.flags & FALLING == 0 || f64::from(b.fall_velocity) == 0.0 {
+        return false;
+    }
+    let apex = f64::from(b.fall_velocity) * f64::from(NEG_INV_GRAVITY);
+    // `0x986ed0`: the ms by an unsigned `fild`, times `0.001f`; `0x986eeb`: strict, unordered no.
+    ms_to_s(b.fall_time_ms) < apex
+}
+
 /// How far a body starting at `velocity` falls in `time` seconds, downward positive
 /// (`0x986f00`, stdcall `(time, safe_fall, velocity)`).
 pub fn drop_after(time: f32, safe_fall: bool, velocity: f32) -> f64 {
@@ -274,6 +288,27 @@ mod tests {
         assert_eq!(fall_speed(&feather), 7.0);
         // A start above terminal starts at terminal: it never exceeds it.
         assert_eq!(fall_speed(&falling(100.0, 0)), f64::from(TERMINAL_VELOCITY));
+    }
+
+    /// The rising test's bounds (`0x986ea0`): no fall, or a fall without a start speed, never
+    /// rises; a jump rises while `t·0.001 < v·−1/g`, strictly; a downward start, or a NaN, never.
+    #[test]
+    fn the_rising_test() {
+        assert!(!rising(&MoveBlock::default()), "no fall");
+        assert!(!rising(&falling(0.0, 0)), "a fall from rest");
+        // `−7` tops out at 362.86 ms.
+        assert!(rising(&falling(-7.0, 362)));
+        assert!(!rising(&falling(-7.0, 363)));
+        let mut still = falling(-7.0, 0);
+        still.flags = 0;
+        assert!(!rising(&still), "a speed without FALLING");
+        assert!(!rising(&falling(7.0, 0)), "downward");
+        assert!(!rising(&falling(f32::NAN, 0)), "NaN");
+        // The jump's own speed (`0xaa33dc`) tops out at 412.39 ms: the compare is of the ms
+        // count, never a clock.
+        let jump = crate::block::JUMP_VELOCITY;
+        assert!(rising(&falling(jump, 412)));
+        assert!(!rising(&falling(jump, 413)));
     }
 
     #[test]
