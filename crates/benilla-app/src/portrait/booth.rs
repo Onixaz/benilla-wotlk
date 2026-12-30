@@ -1081,6 +1081,9 @@ pub(super) fn spawn_booth_model(
             commands.entity(root).insert((player, anims.clone()));
             // A pane's doll is armed with variation −1 (`0x59768f`, `0x4e3ee3`, `0x4eac70`), so its idle
             // rolls again at each loop's end. A glue scene is armed with 0 (`0x4e1460`) and has one.
+            // A variation that clamps (the imp's and the cat's rare one) holds its last frame until the
+            // pane shows or turns the doll again: the roll passes it by (`0x832098`), the pane's answer
+            // is a script no stock pane has (`0x95f370`), and its paint still finds Stand (`0x5971d8`).
             if matches!(motion, BoothMotion::Loop)
                 && stand.dir_flags == 0
                 && anims.variation_count(stand.id) > 1
@@ -2622,8 +2625,8 @@ mod tests {
     }
 
     /// A live pane's doll takes its Stand with variation −1 (`0x59768f`): one rolled by frequency at the
-    /// arm, and another at each loop's end. A still holds the head, a Stand of one variation loops on, and
-    /// an emptied booth rolls no more.
+    /// arm, and another at each loop's end. A variation that clamps holds its last frame (`0x832098`), a
+    /// still holds the head, a Stand of one variation loops on, and an emptied booth rolls no more.
     #[test]
     fn a_live_dolls_idle_rolls_at_the_bake_and_at_each_loops_end() {
         use bevy::ecs::system::RunSystemOnce;
@@ -2638,8 +2641,9 @@ mod tests {
             head_bone: None,
             wheel_bones: [None; 8],
         };
-        let bake = |motion, stands: usize| {
+        let bake = |motion, stands: usize, clamps: bool| {
             let mut anims = turning_model();
+            anims.clips[1].looping = !clamps;
             anims.clips.drain(stands..2);
             let mut app = App::new();
             benilla_world::rig_anim::place_plugin(&mut app);
@@ -2684,7 +2688,7 @@ mod tests {
                 .expect("the roll runs");
         };
 
-        let (mut app, root) = bake(BoothMotion::Loop, 2);
+        let (mut app, root) = bake(BoothMotion::Loop, 2, false);
         assert_eq!(stand(&app, root), (Some(1), 1), "the roll, not the head");
         loop_ends(&mut app);
         assert_eq!(stand(&app, root), (Some(1), 500), "from the pass's end");
@@ -2695,10 +2699,14 @@ mod tests {
             .entity(root)
             .contains::<crate::entities::ItemIdleRoll>());
 
-        for (motion, stands) in [(BoothMotion::Loop, 1), (BoothMotion::Frozen, 2)] {
-            let (mut app, root) = bake(motion, stands);
+        for (motion, stands, clamps, holds) in [
+            (BoothMotion::Loop, 1, false, 0),
+            (BoothMotion::Frozen, 2, false, 0),
+            (BoothMotion::Loop, 2, true, 1),
+        ] {
+            let (mut app, root) = bake(motion, stands, clamps);
             let was = stand(&app, root);
-            assert_eq!(was.0, Some(0));
+            assert_eq!(was.0, Some(holds));
             loop_ends(&mut app);
             assert_eq!(stand(&app, root), was);
         }
