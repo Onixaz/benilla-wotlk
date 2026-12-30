@@ -1150,9 +1150,7 @@ impl Dispatch<'_, '_> {
         walk: bool,
         arm_loot: bool,
     ) {
-        // `0x6d6f4c` hands the body to the range lookup (`0x6d6f62`); the cursor's call passes
-        // none (`0x4f810a`), and a corpse pads by the caster's reach twice (`0x7ff5fa`-`0x7ff61f`),
-        // so the body's own reach is a still unit of that reach.
+        // A corpse pads the range by the caster's reach twice (`0x6d6f62`, `0x7ff5fa`-`0x7ff61f`); the cursor's own lookup does not (`0x4f810a`).
         let corpse_range = matches!(subject, crate::player::Subject::Corpse).then(|| {
             cursor_mode::spell_max_range(
                 self.skin.spells.as_deref(),
@@ -1437,7 +1435,7 @@ enum Select<'a, 'w> {
 /// Act on a pick by the cursor's classification of it: a GameObject, a corpse, an attack, loot,
 /// skin, or the `UNIT_NPC_FLAGS` ladder ([`service_arm`]); only the click selects first, and the
 /// attack leg of an [`Interact`] selects through StartAttack. The range gray (`unable`) suppresses
-/// every send but attack, which the server holds until in reach; with Click to Move on, each
+/// every send but attack, which the server holds until in reach, and skin, whose cast attempt refuses it itself (`0x6d6fb4`); with Click to Move on, each
 /// dispatcher walks there instead (the auto-interact test is their approach flag).
 fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
     let (hovered, hovered_object, cursor) = (&press.hovered, &press.object, &press.cursor);
@@ -5802,10 +5800,7 @@ mod tests {
         assert!(!world.resource::<crate::spell::SpellTargeting>().active());
     }
 
-    /// `0x6d6f40` hands the body to the range lookup (`0x6d6f62`), so the 10 yd insignia row pads
-    /// by the caster's reach twice (`0x7ff5fa`-`0x7ff61f`) to 13 yd: Click to Move casts inside it
-    /// and walks past it to 0.9 of the padded range (`0x71b51c`), while without it the cast attempt
-    /// refuses only past the pad.
+    /// A 10 yd insignia row reaches 13 yd (`0x6d6f62`, `0x7ff5fa`-`0x7ff61f`): the click casts inside that and walks to 0.9 of it from beyond (`0x71b51c`).
     #[test]
     fn a_corpse_skin_reads_its_padded_range_for_reach_and_stop() {
         use crate::spell::targeting::corpse_fixture as fx;
