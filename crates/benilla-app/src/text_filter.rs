@@ -529,27 +529,30 @@ mod tests {
         );
     }
 
-    /// Every shipped row compiles (the reference compiles all of them), and none matches the empty
-    /// string, which `mask_uncached`'s zero-length break rests on.
+    /// Every shipped row of every locale compiles (the reference compiles all of them), and none
+    /// matches the empty string, which `mask_uncached`'s zero-length break rests on.
     #[test]
     fn every_shipped_pattern_compiles_and_none_matches_empty() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let profanity = benilla_formats::load_chat_profanity(&mut chain).expect("profanity");
         let spam = benilla_formats::load_spam_messages(&mut chain).expect("spam");
-        let f = TextFilter::new(&profanity, &spam);
-        assert_eq!(
-            f.profanity_len(),
-            profanity.len(),
-            "every profanity row compiled"
-        );
-        assert_eq!(f.spam_len(), spam.len(), "every spam row compiled");
-        for (i, re) in f.profanity.each.iter().enumerate() {
-            assert!(
-                !re.is_match(""),
-                "profanity row {i} matches the empty string: {}",
-                re.as_str()
+        for locale in 0..9 {
+            let profanity =
+                benilla_formats::load_chat_profanity(&mut chain, locale).expect("profanity");
+            let f = TextFilter::new(&profanity, &spam);
+            assert_eq!(
+                f.profanity_len(),
+                profanity.len(),
+                "every profanity row of locale {locale} compiled"
             );
+            assert_eq!(f.spam_len(), spam.len(), "every spam row compiled");
+            for (i, re) in f.profanity.each.iter().enumerate() {
+                assert!(
+                    !re.is_match(""),
+                    "profanity row {i} of locale {locale} matches the empty string: {}",
+                    re.as_str()
+                );
+            }
         }
     }
 
@@ -558,7 +561,7 @@ mod tests {
     fn the_shipped_lists_reproduce_the_oracle_sentences() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let profanity = benilla_formats::load_chat_profanity(&mut chain).expect("profanity");
+        let profanity = benilla_formats::load_chat_profanity(&mut chain, 0).expect("profanity");
         let spam = benilla_formats::load_spam_messages(&mut chain).expect("spam");
         let mut f = TextFilter::new(&profanity, &spam);
 
@@ -572,6 +575,10 @@ mod tests {
         let mut clean = "hello friend, nice weather".to_string();
         assert!(!f.mask(true, &mut clean));
         assert_eq!(clean, "hello friend, nice weather");
+
+        // "gm" is a word of the zhCN list alone.
+        let mut channel = "General - GM Island".to_string();
+        assert!(!f.mask(true, &mut channel));
 
         assert!(f.is_spam(true, "buy gold at www.itembay.ca"));
         assert!(!f.is_spam(true, "hello friend"));
@@ -643,11 +650,13 @@ fn load_text_filter_lists(
     assets: Option<Res<benilla_assets::WorldAssets>>,
 ) {
     let Some(assets) = assets else { return };
+    // The running client's own words (`0x50a501`).
+    let locale = benilla_formats::client_locale().index;
     let (profanity, spam) = {
         use benilla_assets::LockRecover;
         let mut chain = assets.chain.lock_recover();
         (
-            benilla_formats::load_chat_profanity(&mut chain),
+            benilla_formats::load_chat_profanity(&mut chain, locale),
             benilla_formats::load_spam_messages(&mut chain),
         )
     };
