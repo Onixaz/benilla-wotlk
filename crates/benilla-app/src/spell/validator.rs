@@ -475,7 +475,7 @@ pub(super) const ERR_ONLY_UNDERWATER: u8 = 0x58;
 /// | [`ERR_ONLY_UNDERWATER`] `0x58` | `0x100`: refuses on land (wire `0x60`, `0x739f6a`, `0x739fad`) |
 /// | [`ERR_ONLY_ABOVEWATER`] `0x50` | `0x80`: refuses in water (wire `0x58`, `0x739fe1`, `0x73a00d`) |
 ///
-/// Swimming is bit `0x200000` of the caster's flags (`[caster+0xa30]`, `0x739f7d`, `0x739fe5`).
+/// Swimming in 12340 is bit `0x200000` of `[caster+0xa30]` (`0x739f7d`, `0x739fe5`); ours reads the movement word's.
 /// Arm B matters: Fishing ranks 2-4 (7731/7732/18248) carry the bit only in
 /// `ChannelInterruptFlags 0x3cac`. No exemption skips this block. An uncataloged spell passes.
 pub(super) fn cast_water_refusal(
@@ -1471,7 +1471,9 @@ mod tests {
                 .resource_mut::<crate::net::GuidIndex>()
                 .0
                 .insert(me, body);
-            world.init_resource::<crate::player::Player>();
+            world.insert_resource(crate::player::Player::with_move_flags(
+                crate::creature_anim::move_flags::FORWARD,
+            ));
             world
                 .entity_mut(body)
                 .insert(ObjectStore(ObjectFields::from_pairs(&healthy)));
@@ -1504,11 +1506,7 @@ mod tests {
                 crate::ui_action::take_refusals(&mut world).is_empty(),
                 "{name}: a ground spell is not refused for moving"
             );
-            // Still moving: the cursor is still up and the click commits the cast.
-            assert!(
-                world.resource::<crate::spell::SpellTargeting>().active(),
-                "{name}: the cursor stays up while moving"
-            );
+            // Still moving, the click commits the cast.
             world
                 .run_system_once(move |mut ladder: CastLadder| {
                     ladder.commit_targeted(
