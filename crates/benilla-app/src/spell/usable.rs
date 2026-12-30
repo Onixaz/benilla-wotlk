@@ -9,7 +9,7 @@
 //! pet-actions check, the aura-interrupt pair on client flag `0x200000`) and after them (the
 //! battleground-only `AttributesExC & 0x800` and not-in-raid `AttributesExF & 0x800` map tests).
 
-use benilla_protocol::messages::ItemUseSpell;
+use benilla_protocol::messages::{ItemInfo, ItemUseSpell};
 
 use benilla_formats::{
     SpellDisplay, ATTR_CASTABLE_WHILE_DEAD, ATTR_NOT_IN_COMBAT, ATTR_ONLY_STEALTHED,
@@ -731,6 +731,34 @@ fn equipped_slots_match(
         })
 }
 
+/// The arena leg both item usable tests run, `IsUsableItem`'s (`0x51c51f`-`0x51c5b1`) and the
+/// bar's (`0x5a9f03`-`0x5a9f8d`), once the caller knows it stands in an arena (`Map.dbc` instance
+/// type 4) and holds the item's cached template: unless the template's flags carry `0x200000`, an
+/// item whose first on-use block (a spell, trigger 0: `0x706bf0`, `0x706c50`) has negative charges,
+/// or a cooldown or category cooldown past 15 minutes (signed, `> 0xdbba0` ms), is refused. An item
+/// with no on-use block reads charges and cooldowns 0 and passes. A worn copy's use enchant, which
+/// the reference reads in their place for an item with no on-use block (`0x706f40`, `0x707e90`),
+/// is not built.
+pub(crate) fn arena_refuses(template: &ItemInfo) -> bool {
+    const ARENA_USABLE: u32 = 0x0020_0000;
+    const COOLDOWN_CAP_MS: i32 = 900_000;
+    if template.flags & ARENA_USABLE != 0 {
+        return false;
+    }
+    // `spells` holds the blocks with a spell, in block order: the first with trigger 0 is the
+    // reference's pick, and a block 0 without a spell, or an equip block before the use block,
+    // is never read.
+    template
+        .spells
+        .iter()
+        .find(|s| s.trigger == 0)
+        .is_some_and(|s| {
+            s.charges < 0
+                || s.cooldown_ms > COOLDOWN_CAP_MS
+                || s.category_cooldown_ms > COOLDOWN_CAP_MS
+        })
+}
+
 /// The item arm of the usable compute, gate by gate:
 ///
 /// 1. a held count of 0 answers `(false, false)`. `held` is carried copies
@@ -744,7 +772,8 @@ fn equipped_slots_match(
 ///    where food greys in combat: its rows carry [`ATTR_NOT_IN_COMBAT`], leg 8.
 /// 4. an item with no on-use spell, or no template yet, is usable.
 ///
-/// An on-use spell with no catalog row reads grey with `notEnoughMana = 0`.
+/// An on-use spell with no catalog row reads grey with `notEnoughMana = 0`. The bar runs
+/// [`arena_refuses`] before it.
 pub(crate) fn item_usable(
     entry: u32,
     use_spell: Option<&ItemUseSpell>,
