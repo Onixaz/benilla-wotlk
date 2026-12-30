@@ -1509,7 +1509,7 @@ mod driver;
 mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
 pub(crate) use driver::wound::KeyWound;
-use driver::{drive_animations, drive_hand_grip, wound::play_key_wounds};
+use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -2054,6 +2054,21 @@ pub(crate) struct UnitPreAnimate;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UnitKeyHandlers;
 
+/// Adds the units' completion callback (`0x73b510`) behind the walk that ends their sequences: ahead
+/// of the handlers, which hear the keys at the start of what it plays, and of the animate. Nothing
+/// behind it in the frame reads what it queues, so it waits for no flush.
+fn answer_sequence_ends(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        drive_ended_units
+            .run_if(|ended: Res<crate::scene_keys::EndedUnits>| !ended.0.is_empty())
+            .in_set(benilla_world::schedule::WorldWork::Scene)
+            .after(crate::go_anim::AnimKeyFire)
+            .before_ignore_deferred(UnitKeyHandlers)
+            .before_ignore_deferred(benilla_world::rig_anim::step_anim_players),
+    );
+}
+
 /// Drives unit animation in the objects' display (`0x4d4b30`), after the frame's movement.
 pub(crate) struct CreatureAnimPlugin;
 
@@ -2096,6 +2111,7 @@ impl Plugin for CreatureAnimPlugin {
                     .in_set(UnitKeyHandlers),
             ),
         );
+        answer_sequence_ends(app);
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
@@ -2347,7 +2363,14 @@ mod attack_stand_tests {
             ..crate::ui_action::Spells::empty_for_tests()
         });
         let me = world
-            .spawn((crate::net::SelfPlayer, crate::net::Guid(ME)))
+            .spawn((
+                crate::net::SelfPlayer,
+                crate::net::Guid(ME),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x19,
+                )])),
+            ))
             .id();
         world.insert_resource(crate::net::SelfGuid(Some(ME)));
         world.init_resource::<crate::net::GuidIndex>();

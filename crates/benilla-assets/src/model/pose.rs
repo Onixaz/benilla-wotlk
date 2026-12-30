@@ -3,12 +3,33 @@
 
 use bevy::prelude::*;
 
-/// Linear or spherical interpolation for a [`PoseTrack`] channel.
+/// The two mixes of a [`PoseTrack`] channel's value.
 pub trait PoseLerp: Clone {
+    /// From one key of a track to the next.
+    fn lerp_keys(&self, next: &Self, s: f32) -> Self;
+    /// From the current sequence's value to the outgoing one's.
     fn lerp_pose(&self, other: &Self, s: f32) -> Self;
 }
 
+/// A rotation between two keys of a track: the straight mix, normalised (`0x982630`), which takes
+/// the keys' signs as authored and not the shorter arc.
+#[inline]
+pub(super) fn mix_rotation_keys(a: Quat, b: Quat, s: f32) -> Quat {
+    let mixed = a + (b - a) * s;
+    // Two opposite keys pass through zero, which has no direction to keep.
+    if mixed.length_squared() > f32::EPSILON {
+        mixed.normalize()
+    } else {
+        a
+    }
+}
+
 impl PoseLerp for Vec3 {
+    #[inline]
+    fn lerp_keys(&self, next: &Self, s: f32) -> Self {
+        self.lerp(*next, s)
+    }
+
     #[inline]
     fn lerp_pose(&self, other: &Self, s: f32) -> Self {
         self.lerp(*other, s)
@@ -16,6 +37,12 @@ impl PoseLerp for Vec3 {
 }
 
 impl PoseLerp for Quat {
+    #[inline]
+    fn lerp_keys(&self, next: &Self, s: f32) -> Self {
+        mix_rotation_keys(*self, *next, s)
+    }
+
+    /// The shorter arc (`0x982460` at `0x8289c7`).
     #[inline]
     fn lerp_pose(&self, other: &Self, s: f32) -> Self {
         self.slerp(*other, s)
@@ -86,7 +113,7 @@ impl<T: PoseLerp> PoseTrack<T> {
             return Some(self.values[i - 1].clone());
         }
         let s = (t - t0) / (times[i] - t0);
-        Some(self.values[i - 1].lerp_pose(&self.values[i], s))
+        Some(self.values[i - 1].lerp_keys(&self.values[i], s))
     }
 
     /// Sample at `ms` milliseconds, clamped into the key span.
@@ -324,7 +351,7 @@ mod tests {
         let qkeys = [
             (0.0, Quat::from_rotation_y(0.3)),
             (0.25, Quat::from_rotation_x(1.4)),
-            // A >90° step, exercising slerp's shortest-path sign handling.
+            // A step past 90°, where the straight mix and the arc part.
             (0.6, Quat::from_axis_angle(Vec3::new(0.6, 0.8, 0.0), 2.9)),
         ];
         let track = PoseTrack::new(&qkeys);
@@ -332,6 +359,15 @@ mod tests {
         assert_eq!(track.sample(0.8), Some(qkeys[2].1));
         let qmid = track.sample(0.425).unwrap();
         assert!(qmid.dot(qkeys[1].1.slerp(qkeys[2].1, 0.5)).abs() > 0.99999);
+        // Off the middle the straight mix (`0x982630`) lags the arc: a quarter of the way through
+        // a 120° turn it stands at 27.8°, not 30°.
+        let turn = [(0.0, Quat::IDENTITY), (1.0, Quat::from_rotation_y(2.0944))];
+        let at = PoseTrack::new(&turn).sample(0.25).unwrap();
+        assert!((at.to_axis_angle().1.to_degrees() - 27.8).abs() < 0.5);
+        // The keys' signs are taken as authored: no shorter arc.
+        let flipped = [(0.0, Quat::IDENTITY), (1.0, -Quat::from_rotation_y(0.2))];
+        let at = PoseTrack::new(&flipped).sample(0.25).unwrap();
+        assert!(at.angle_between(Quat::IDENTITY) < 0.1 && at.y < 0.0);
     }
 
     #[test]

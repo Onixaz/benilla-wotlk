@@ -1286,7 +1286,7 @@ mod tests {
         world.init_resource::<crate::ui_party::GroupState>();
         world.init_resource::<crate::ui_guild::GuildCache>();
         let mut casts = crate::ui_cast::UnitCasts::default();
-        casts.run_for_test(NEW, 133);
+        casts.run_for_test(NEW, 133, 1);
         world.insert_resource(casts);
         world.insert_resource(crate::ui_action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(

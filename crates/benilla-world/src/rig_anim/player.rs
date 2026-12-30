@@ -6,7 +6,7 @@
 //! inherit current, outgoing and (when both are empty) blend weight from their parent chain,
 //! falling back to bone 0 (`0x82f51e`-`0x82f6ee`).
 
-use benilla_assets::{AnimClip, ModelAnimations};
+use benilla_assets::{AnimClip, ClipEvent, ModelAnimations};
 use bevy::prelude::*;
 
 /// The scene's integer-millisecond animation clock (`[scene+0xc]`, `[scene+0x10]`, `[scene+0x1c]`
@@ -125,6 +125,8 @@ pub struct AnimSlot {
     pub duration_ms: u32,
     /// Cached clip loop flag (`flags & 1 == 0`).
     pub looping: bool,
+    /// Cached clip flag `0x80`, which clamps the slot as the outgoing one (`0x82f592`).
+    pub outgoing_clamps: bool,
     /// Cached M2 file sequence index (`AnimClip::seq_index`).
     pub seq_index: u16,
     /// Cached `AnimationData.dbc` id (`AnimClip::anim_id`).
@@ -187,14 +189,29 @@ impl AnimSlot {
             replay,
             duration_ms,
             looping,
+            outgoing_clamps: clip.outgoing_clamps,
             seq_index: clip.seq_index as u16,
             anim_id: clip.anim_id,
         }
     }
 
-    /// Evaluate the slot's clip time in milliseconds at `now_ms` (`0x82f464`-`0x82f506`).
+    /// The slot's clip time in milliseconds at `now_ms` as its bone's current sequence
+    /// (`0x82f464`-`0x82f506`): a clamped sequence (flag `0x1`, `0x82f476`) holds its last time.
     #[inline]
     pub fn sample_time_ms(&self, now_ms: i64) -> u32 {
+        self.sample(now_ms, !self.looping)
+    }
+
+    /// The slot's clip time in milliseconds at `now_ms` as its bone's outgoing sequence
+    /// (`0x82f580`-`0x82f628`), which only flag `0x80` clamps (`0x82f592`).
+    #[inline]
+    pub fn sample_outgoing_ms(&self, now_ms: i64) -> u32 {
+        self.sample(now_ms, self.outgoing_clamps)
+    }
+
+    /// A clamped slot's time holds past its end; ahead of it, every pass of the replay count wraps
+    /// at the sequence's length (`0x82f4c2`-`0x82f504`).
+    fn sample(&self, now_ms: i64, clamps: bool) -> u32 {
         let duration = self.duration_ms;
         if duration == 0 {
             return 0;
@@ -204,27 +221,23 @@ impl AnimSlot {
         if self.rate == 0.0 {
             return (self.offset_ms.max(0) as u32).min(duration);
         }
-        if !self.looping && self.end_ms <= now_ms {
-            let elapsed = self.end_ms - self.start_ms;
-            let current = (elapsed as f32 * self.rate).trunc() as i64 + i64::from(self.offset_ms);
-            if current < 0 {
-                0
-            } else if current as u64 > u64::from(duration) {
-                duration
-            } else {
-                current as u32
-            }
+        let ended = clamps && self.end_ms <= now_ms;
+        let at = if ended {
+            self.end_ms
         } else {
-            let sample_now = now_ms.max(self.start_ms);
-            let elapsed = sample_now - self.start_ms;
-            let raw = (elapsed as f32 * self.rate).trunc() as i64 + i64::from(self.offset_ms);
-            if !self.looping {
-                raw.clamp(0, i64::from(duration)) as u32
-            } else if self.rate < 0.0 && raw == i64::from(duration) {
-                duration
-            } else {
-                raw.rem_euclid(i64::from(duration)) as u32
-            }
+            now_ms.max(self.start_ms)
+        };
+        let raw =
+            ((at - self.start_ms) as f32 * self.rate).trunc() as i64 + i64::from(self.offset_ms);
+        let duration = i64::from(duration);
+        if ended {
+            return raw.clamp(0, duration) as u32;
+        }
+        match raw.rem_euclid(duration) {
+            // A reversed pass opens on the sequence's end, where 12340's remainder shows the first
+            // pose for that millisecond.
+            0 if self.rate < 0.0 && raw > 0 => duration as u32,
+            time => time as u32,
         }
     }
 
@@ -275,6 +288,14 @@ impl AnimSlot {
         self.clip.is_none() || self.ended || (!self.looping && self.end_ms <= now_ms)
     }
 
+    /// The scene time of `ev` in this slot's first pass (`0x8310a6`-`0x8310d6`): the raw key ms
+    /// less the start offset, scaled by the inverse speed at x87 (f64) precision and truncated.
+    #[inline]
+    fn key_scene_ms(&self, ev: &ClipEvent) -> i64 {
+        let key_ms = ev.time_ms() - i64::from(self.offset_ms);
+        self.start_ms + (key_ms as f64 * f64::from(self.inv_rate)).trunc() as i64
+    }
+
     /// Unwrapped played time in ms since `start_ms`, scaled by `|rate|` (`0x82677e`).
     #[inline]
     pub fn played_ms(&self, now_ms: i64) -> i64 {
@@ -286,6 +307,9 @@ impl AnimSlot {
 /// One armed bone's two-slot animation state (`0xac` bytes at `[model+0x94]`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BoneAnimState {
+    /// Its place in the walk's list: a bone goes to the head as its first sequence is armed
+    /// (`0x826d86`-`0x826dc4`) and stays there over later ones, so a higher link is walked first.
+    link: u32,
     /// Current sequence slot (`+0x40`).
     pub current: AnimSlot,
     /// Outgoing blend sequence slot (`+0x64`).
@@ -369,6 +393,8 @@ struct VehicleKeyRide {
 pub struct AnimPlayer {
     /// Armed bones, kept sorted ascending by bone index; unarmed bones inherit their parent chain.
     armed: Vec<(u16, BoneAnimState)>,
+    /// Bones linked so far, the next one's [`BoneAnimState::link`].
+    links: u32,
     /// Frozen timestamp in scene ms (`[model+0x64]`, `0x735dd0`): `None` when running; when `Some`,
     /// both slots' `start_ms`/`end_ms` shift with scene time while `blend_end_ms` does not
     /// (`0x82f455`, `0x82f571`), and the callback walk is skipped (`0x832269`).
@@ -443,7 +469,12 @@ impl AnimPlayer {
         match self.armed.binary_search_by_key(&bone, |&(b, _)| b) {
             Ok(i) => &mut self.armed[i].1,
             Err(i) => {
-                self.armed.insert(i, (bone, BoneAnimState::default()));
+                let state = BoneAnimState {
+                    link: self.links,
+                    ..Default::default()
+                };
+                self.links = self.links.wrapping_add(1);
+                self.armed.insert(i, (bone, state));
                 &mut self.armed[i].1
             }
         }
@@ -588,7 +619,8 @@ impl AnimPlayer {
         );
     }
 
-    /// Clear `bone` (`0x832840`). Root bone 0 cannot be cleared (`0x8328f2`). With `primary = true`
+    /// Clear `bone` (`0x832840`). Root bone 0 cannot be cleared (`0x8328f2`);
+    /// 12340 refuses any bone without a parent (`0x832907`), which no caller here asks for. With `primary = true`
     /// and `blend = true`, copies current to outgoing over 150 ms (`0x96`) under the same `> 0.5`
     /// rule (`0x8329ba`-`0x832a50`).
     pub fn clear_bone(&mut self, bone: u16, blend: bool, primary: bool, clock: &AnimClock) {
@@ -682,6 +714,7 @@ impl AnimPlayer {
             seq_index: 0,
             duration_ms,
             looping: true,
+            outgoing_clamps: false,
             start_ms,
             end_ms: start_ms + i64::from(duration_ms),
             rate: 1.0,
@@ -695,6 +728,10 @@ impl AnimPlayer {
 
     /// Update the playback speed on `bone`'s current slot continuously without jumping phase
     /// (`0x827000`).
+    ///
+    /// Deviation, the maintainer's call: at speed zero the slot holds its frame until a speed is set
+    /// again. 12340 puts both the slot's start and its end at now (`0x82713f`, `0x82716c`), which
+    /// drops the pose back to the slot's opening frame.
     pub fn set_bone_speed(&mut self, bone: u16, new_rate: f32, now_ms: i64) {
         let Some(state) = self.bone_mut(bone) else {
             return;
@@ -811,7 +848,7 @@ impl AnimPlayer {
                     0.0
                 } else {
                     let cur_t = state.current.sample_time_ms(now_ms);
-                    let out_t = state.outgoing.sample_time_ms(now_ms);
+                    let out_t = state.outgoing.sample_outgoing_ms(now_ms);
                     if state.current.clip == state.outgoing.clip && cur_t == out_t {
                         0.0
                     } else {
@@ -864,7 +901,7 @@ impl AnimPlayer {
             // 2. Outgoing slot (`0x82f563`-`0x82f69a`).
             let (outgoing_clip, outgoing_time_ms) =
                 if let Some(s) = armed.filter(|s| s.outgoing.clip.is_some()) {
-                    (s.outgoing.clip, s.outgoing.sample_time_ms(now_ms))
+                    (s.outgoing.clip, s.outgoing.sample_outgoing_ms(now_ms))
                 } else if let Some(p) = parent_idx {
                     let pb = out[p];
                     (pb.outgoing_clip, pb.outgoing_time_ms)
@@ -935,9 +972,9 @@ impl AnimPlayer {
                     .clip
                     .and_then(|c| anims.clip(c))
                     .map(|c| c.seq_index);
-                let out_t = s.outgoing.sample_time_secs(now_ms);
+                let out_t = s.outgoing.sample_outgoing_ms(now_ms) as f32 / 1000.0;
                 let w = if cur_seq == out_seq
-                    && s.current.sample_time_ms(now_ms) == s.outgoing.sample_time_ms(now_ms)
+                    && s.current.sample_time_ms(now_ms) == s.outgoing.sample_outgoing_ms(now_ms)
                 {
                     0.0
                 } else {
@@ -984,7 +1021,7 @@ impl AnimPlayer {
                 (eval.current_clip, eval.current_time_ms, eval.source_bone)
             };
             let (out_c, out_t) = if let Some(s) = armed.filter(|s| s.outgoing.clip.is_some()) {
-                (s.outgoing.clip, s.outgoing.sample_time_ms(now_ms))
+                (s.outgoing.clip, s.outgoing.sample_outgoing_ms(now_ms))
             } else if b == 0 {
                 (cur_c, cur_t)
             } else {
@@ -1047,7 +1084,7 @@ impl AnimPlayer {
             0
         };
         let (out_c, out_t) = if s.outgoing.clip.is_some() {
-            (s.outgoing.clip, s.outgoing.sample_time_ms(now_ms))
+            (s.outgoing.clip, s.outgoing.sample_outgoing_ms(now_ms))
         } else {
             (cur_c, cur_t)
         };
@@ -1119,7 +1156,14 @@ impl AnimPlayer {
             let mut top = end_ms;
             queued.clear();
 
-            for &(bone, ref state) in &self.armed {
+            let mut below = u32::MAX;
+            while let Some(&(bone, ref state)) = self
+                .armed
+                .iter()
+                .filter(|(_, s)| s.link < below)
+                .max_by_key(|(_, s)| s.link)
+            {
+                below = state.link;
                 let slot = &state.current;
                 let Some(clip_idx) = slot.clip else {
                     continue;
@@ -1155,12 +1199,7 @@ impl AnimPlayer {
                         }
                         let mut offset = loop_offset;
                         loop {
-                            // `0x8310a6`-`0x8310d6`: raw key ms minus start offset, scaled by
-                            // inv_speed at x87 (f64) precision and truncated.
-                            let key_ms = ev.time_ms() - i64::from(slot.offset_ms);
-                            let time = offset
-                                + slot.start_ms
-                                + (key_ms as f64 * f64::from(slot.inv_rate)).trunc() as i64;
+                            let time = offset + slot.key_scene_ms(ev);
                             if time > start_ms && time <= top {
                                 if time != top {
                                     queued.clear();
@@ -1236,6 +1275,44 @@ impl AnimPlayer {
         }
     }
 
+    /// The keys of `bone`'s sequence over `(from_ms, now_ms]`: what the walk fires as it resumes
+    /// past a pass end (`0x83241f`-`0x832424`), for a bone whose completion was answered after
+    /// [`Self::walk_callbacks`] returned.
+    pub fn resume_keys(
+        &self,
+        bone: u16,
+        anims: &ModelAnimations,
+        from_ms: i64,
+        now_ms: i64,
+        mut on_event: impl FnMut(&AnimClip, &ClipEvent),
+    ) {
+        let Some(slot) = self.bone(bone).map(|s| &s.current) else {
+            return;
+        };
+        let period_ms = slot.period_ms();
+        let Some(clip) = slot.clip.and_then(|c| anims.clip(c)) else {
+            return;
+        };
+        if self.frozen_at_ms.is_some() || slot.ended || period_ms <= 0 {
+            return;
+        }
+        let passes = if slot.looping {
+            let first = (from_ms.max(slot.start_ms) - slot.start_ms) / period_ms;
+            first..=((now_ms - slot.start_ms) / period_ms).max(first)
+        } else {
+            0..=0
+        };
+        for pass in passes {
+            for ev in clip.events.iter() {
+                let time = pass * period_ms + slot.key_scene_ms(ev);
+                if time > from_ms && time <= now_ms && anims.pose.event_matches_bone(bone, ev.bone)
+                {
+                    on_event(clip, ev);
+                }
+            }
+        }
+    }
+
     /// 12340's built-in looping variation re-arm (`0x831fc0` at `0x832098`-`0x832182`): if the
     /// completion callback left the bone on the same looping clip armed with `auto_vary` and the
     /// id has more than one variation, rolls a weighted variation (`0x826e60`) and arms it at
@@ -1246,7 +1323,6 @@ impl AnimPlayer {
         anims: &ModelAnimations,
         rng: &mut benilla_assets::AnimRng,
         cb_clock: &AnimClock,
-        blend: bool,
     ) {
         let Some(state) = self.bone(comp.bone_state) else {
             return;
@@ -1283,7 +1359,7 @@ impl AnimPlayer {
                 dir_flags,
                 time_ms,
                 rate,
-                blend,
+                blend: true, // `0x832154`
                 auto_vary: true,
                 replay,
                 looping: None,
@@ -1294,16 +1370,14 @@ impl AnimPlayer {
 
     // ── Vehicle key-bone ride claims (`0x756f80`, `0x747980`) ──────────────────────────────────
 
-    /// Play `clip_idx` on vehicle key bone `key_bone` (mapped to skeleton bone `bone`).
+    /// Play `clip_idx` on the skeleton bone `bone` of a vehicle's key bone.
     pub fn play_vehicle_key_bone(
         &mut self,
-        key_bone: u8,
         bone: u16,
         clip_idx: u16,
         clip: &AnimClip,
         clock: &AnimClock,
     ) {
-        let _ = key_bone;
         self.arm_bone(
             bone,
             clip_idx,
@@ -1327,7 +1401,7 @@ impl AnimPlayer {
         clip: &AnimClip,
         clock: &AnimClock,
     ) {
-        self.play_vehicle_key_bone(key_bone, bone, clip_idx, clip, clock);
+        self.play_vehicle_key_bone(bone, clip_idx, clip, clock);
         self.vehicle_rides.retain(|r| r.rider != rider);
         self.vehicle_rides.push(VehicleKeyRide {
             rider,
@@ -1432,6 +1506,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }
     }
 
@@ -1445,6 +1520,171 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    /// A clamped sequence plays every pass of its replay count and holds only the last one's end
+    /// (`0x82f4c2`-`0x82f504`), forward and reversed.
+    #[test]
+    fn a_clamped_sequence_wraps_each_pass_and_holds_the_last_end() {
+        let c = clip(77, 0, 0.4, 0.15, false);
+        for (dir_flags, times) in [
+            (0, [(0, 0), (399, 399), (400, 0), (500, 100), (1199, 399)]),
+            (1, [(0, 400), (399, 1), (400, 400), (500, 300), (1199, 1)]),
+        ] {
+            let params = ArmParams {
+                replay: 3,
+                dir_flags,
+                ..Default::default()
+            };
+            let mut p = AnimPlayer::default();
+            p.arm_bone(0, 0, &c, params, &AnimClock::in_walk(1000, 990));
+            let slot = p.root().unwrap().current;
+            for (at, time) in times {
+                assert_eq!(slot.sample_time_ms(1000 + at), time, "{dir_flags} at {at}");
+                assert!(!slot.is_finished(1000 + at));
+            }
+            let end = if dir_flags == 0 { 400 } else { 0 };
+            for at in [1200, 5000] {
+                assert_eq!(slot.sample_time_ms(1000 + at), end, "{dir_flags} at {at}");
+                assert!(slot.is_finished(1000 + at));
+            }
+        }
+    }
+
+    /// The outgoing slot clamps on flag `0x80` (`0x82f592`), the current one on `0x1` (`0x82f476`):
+    /// an ended sequence without `0x80` plays on from its head as the bone blends out of it.
+    #[test]
+    fn the_outgoing_slot_clamps_on_its_own_flag() {
+        let next = clip(38, 1, 1.0, 0.2, true);
+        for (outgoing_clamps, during) in [(true, 500), (false, 50)] {
+            let start = AnimClip {
+                outgoing_clamps,
+                ..clip(37, 0, 0.5, 0.15, false)
+            };
+            let mut p = AnimPlayer::default();
+            p.arm_bone(
+                0,
+                0,
+                &start,
+                ArmParams::default(),
+                &AnimClock::in_walk(0, -10),
+            );
+            assert_eq!(p.root().unwrap().current.sample_time_ms(550), 500);
+            let blend = ArmParams {
+                blend: true,
+                ..Default::default()
+            };
+            p.arm_bone(0, 1, &next, blend, &AnimClock::in_walk(500, 490));
+            let mut out = Vec::new();
+            p.evaluate_bones(&[-1], 550, &mut out);
+            assert_eq!(out[0].outgoing_clip, Some(0));
+            assert_eq!(out[0].outgoing_time_ms, during, "0x80 {outgoing_clamps}");
+        }
+    }
+
+    /// Of two keys on one millisecond the bone linked last fires first (`0x826d86`).
+    #[test]
+    fn the_bone_armed_last_is_walked_first() {
+        let key = |bone| benilla_assets::ClipEvent {
+            time: 0.1,
+            ident: *b"$CSS",
+            data: 0,
+            bone,
+            offset: Vec3::ZERO,
+            point: Vec3::ZERO,
+        };
+        let mut both = clip(0, 0, 1.0, 0.0, true);
+        both.events = vec![key(0), key(1)].into();
+        let anims = anims_with(vec![both], vec![-1, 0], vec![-1, -1]);
+        for order in [[0u16, 1], [1, 0]] {
+            let mut p = AnimPlayer::default();
+            let clock = AnimClock::in_walk(0, 0);
+            for bone in order {
+                p.arm_bone(bone, 0, &anims.clips[0], ArmParams::default(), &clock);
+            }
+            // A later sequence on the first bone keeps its place.
+            p.arm_bone(order[0], 0, &anims.clips[0], ArmParams::default(), &clock);
+            let mut bones = Vec::new();
+            p.walk_callbacks(
+                &anims,
+                110,
+                20,
+                true,
+                |k| bones.push(k.bone_state),
+                |_, _, _| {},
+            );
+            bones.dedup();
+            assert_eq!(bones, [order[1], order[0]]);
+        }
+    }
+
+    /// Past a pass end the walk takes up the next pass's keys (`0x83241f`-`0x832424`), each once,
+    /// and a sequence armed on the frame's time gives its key at 0 alone.
+    #[test]
+    fn a_walk_resumed_past_a_pass_end_fires_the_keys_left_to_now() {
+        let mut stand = clip(0, 0, 1.0, 0.0, true);
+        let key = |time| benilla_assets::ClipEvent {
+            time,
+            ident: *b"$CSS",
+            data: 0,
+            bone: 0,
+            offset: Vec3::ZERO,
+            point: Vec3::ZERO,
+        };
+        stand.events = vec![key(0.0), key(0.01), key(0.5)].into();
+        let anims = anims_with(vec![stand], vec![-1], vec![-1]);
+        let mut p = AnimPlayer::default();
+        p.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::in_walk(0, 0),
+        );
+        let fired = |p: &AnimPlayer, from, now| {
+            let mut out = Vec::new();
+            p.resume_keys(0, &anims, from, now, |_, ev| out.push(ev.time_ms()));
+            out
+        };
+        assert_eq!(fired(&p, 999, 1016), [0, 10]);
+        assert_eq!(fired(&p, 999, 1005), [0]);
+        assert_eq!(fired(&p, 999, 999), [] as [i64; 0]);
+        p.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::in_walk(2000, 1984),
+        );
+        assert_eq!(fired(&p, 1990, 2000), [0]);
+        assert_eq!(fired(&p, 2000, 2000), [] as [i64; 0]);
+    }
+
+    /// A looping pass's end rolls a variation and blends into it (`0x832154`) from the pass's end.
+    #[test]
+    fn a_variation_re_roll_blends_out_of_the_one_that_ended() {
+        let mut b = clip(0, 1, 1.0, 0.2, true);
+        b.frequency = 0x7fff;
+        let anims = anims_with(vec![clip(0, 0, 1.0, 0.2, true), b], vec![-1], vec![-1]);
+        let mut p = AnimPlayer::default();
+        let vary = ArmParams {
+            auto_vary: true,
+            ..Default::default()
+        };
+        p.arm_bone(0, 0, &anims.clips[0], vary, &AnimClock::in_walk(0, -10));
+        let mut rng = benilla_assets::AnimRng::default();
+        p.walk_callbacks(
+            &anims,
+            1010,
+            20,
+            true,
+            |_| {},
+            |p, comp, clock| p.default_variation_rearm(comp, &anims, &mut rng, clock),
+        );
+        let root = p.root().unwrap();
+        assert_eq!(root.current.clip, Some(1), "the weighted variation");
+        assert_eq!(root.outgoing.clip, Some(0));
+        assert!(root.raw_blend_weight(1010) > 0.99);
     }
 
     /// Blended arm copies current -> outgoing, blend ends at `now + blendTime`, amp = 1.0,

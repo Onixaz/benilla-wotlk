@@ -7,13 +7,9 @@ use crate::column_grid::ColumnGrid;
 use std::sync::Arc;
 
 use benilla_formats::{
-    accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
-    accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
-    accumulate_wmo_group_pick_collision, parse_wmo_root, wmo_group_antiportal_segments,
-    wmo_group_doodad_refs, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
-    wmo_group_liquid_mesh, wmo_group_submeshes_in, Chain, CollisionMesh, FootprintTris, LiquidMesh,
-    RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLiquidRule, WmoPortalInfo,
-    WmoPortalRef, WmoRoot,
+    parse_wmo_root, wmo_group_doodad_refs, wmo_group_has_liquid_grid, wmo_group_header, Chain,
+    CollisionMesh, FootprintTris, LiquidMesh, RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog,
+    WmoGroupFile, WmoGroupInfo, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoRoot,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -235,13 +231,15 @@ impl WmoLinkFaces {
     /// One group file's two link classes, interior then ground-only, WMO-local.
     #[allow(clippy::type_complexity)]
     pub fn group_faces(group_bytes: &[u8]) -> (Vec<[[f32; 3]; 3]>, Vec<[[f32; 3]; 3]>) {
+        WmoGroupFile::parse(group_bytes).map_or_else(Default::default, |f| Self::file_faces(&f))
+    }
+
+    /// [`Self::group_faces`] of a group file parsed once.
+    #[allow(clippy::type_complexity)]
+    pub fn file_faces(file: &WmoGroupFile<'_>) -> (Vec<[[f32; 3]; 3]>, Vec<[[f32; 3]; 3]>) {
         let (mut ipos, mut iidx, mut gpos, mut gidx) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        accumulate_wmo_group_link_faces(
-            group_bytes,
-            (&mut ipos, &mut iidx),
-            (&mut gpos, &mut gidx),
-        );
+        file.accumulate_link_faces((&mut ipos, &mut iidx), (&mut gpos, &mut gidx));
         (
             indexed_tris(&ipos, &iidx).collect(),
             indexed_tris(&gpos, &gidx).collect(),
@@ -521,6 +519,10 @@ fn parse_wmo_group(
     liquid_rule: WmoLiquidRule,
 ) -> Result<ParsedWmoGroup, std::io::Error> {
     let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
+    // One parse, which every reader below shares and the movement group takes last, as 12340's
+    // group load reads the file once and keeps pointers into it (`0x7d82e0`). A file that does not
+    // parse as a group gives every reader nothing.
+    let file = WmoGroupFile::parse(gbytes);
     let nav = wmo_group_header(gbytes).map(|h| {
         (
             h.flags,
@@ -533,7 +535,9 @@ fn parse_wmo_group(
     });
     let mut gpos: Vec<[f32; 3]> = Vec::new();
     let mut gidx: Vec<u32> = Vec::new();
-    accumulate_wmo_group_collision(gbytes, &mut gpos, &mut gidx);
+    if let Some(f) = &file {
+        f.accumulate_collision(&mut gpos, &mut gidx);
+    }
     let mut collision_tris = Vec::with_capacity(gidx.len() / 3);
     for t in gidx.as_chunks::<3>().0 {
         if let (Some(&a), Some(&b), Some(&c)) = (
@@ -546,20 +550,27 @@ fn parse_wmo_group(
     }
     let mut cam_pos = Vec::new();
     let mut cam_idx = Vec::new();
-    accumulate_wmo_group_camera_collision(gbytes, &mut cam_pos, &mut cam_idx);
+    if let Some(f) = &file {
+        f.accumulate_camera_collision(&mut cam_pos, &mut cam_idx);
+    }
     let mut pick_pos = Vec::new();
     let mut pick_idx = Vec::new();
     let mut blend_pos = Vec::new();
     let mut blend_idx = Vec::new();
-    accumulate_wmo_group_pick_collision(
-        gbytes,
-        material_blended,
-        (&mut pick_pos, &mut pick_idx),
-        (&mut blend_pos, &mut blend_idx),
-    );
-    let (link_interior, link_ground) = WmoLinkFaces::group_faces(gbytes);
+    if let Some(f) = &file {
+        f.accumulate_pick_collision(
+            material_blended,
+            (&mut pick_pos, &mut pick_idx),
+            (&mut blend_pos, &mut blend_idx),
+        );
+    }
+    let (link_interior, link_ground) = file
+        .as_ref()
+        .map_or_else(Default::default, WmoLinkFaces::file_faces);
     let (mut dpos, mut didx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
-    accumulate_wmo_group_detail_faces(gbytes, &mut dpos, &mut didx);
+    if let Some(f) = &file {
+        f.accumulate_detail_faces(&mut dpos, &mut didx);
+    }
     let mut detail_tris = Vec::with_capacity(didx.len() / 3);
     for t in didx.as_chunks::<3>().0 {
         if let (Some(&a), Some(&b), Some(&c)) = (
@@ -570,11 +581,17 @@ fn parse_wmo_group(
             detail_tris.push([a, b, c]);
         }
     }
-    let subs = wmo_group_submeshes_in(gbytes, root, gi).map_err(to_io)?;
+    let subs = match &file {
+        Some(f) => f.submeshes_in(root, gi).map_err(to_io)?,
+        None => Vec::new(),
+    };
     let doodad_refs = wmo_group_doodad_refs(gbytes);
-    let footprints = wmo_group_footprint_tris(gbytes, root);
-    let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
-    let movement = crate::movement::wmo_group(gbytes, u32::from(root.flags())).map(Arc::new);
+    let footprints = file.as_ref().and_then(|f| f.footprint_tris(root));
+    let liquid = file.as_ref().and_then(|f| f.liquid_mesh(liquid_rule));
+    let occluder_segments = group_occluders(gbytes, file.as_ref(), root);
+    let movement = file
+        .map(|f| crate::movement::wmo_group_of(f, u32::from(root.flags())))
+        .map(Arc::new);
     Ok(ParsedWmoGroup {
         nav,
         gpos,
@@ -594,18 +611,21 @@ fn parse_wmo_group(
         footprints,
         liquid,
         movement,
-        occluder_segments: group_occluders(gbytes, root),
+        occluder_segments,
     })
 }
 
 /// A group's occluder segments when its MOGP header names it `antiportal` (`0x7d8448`), else none.
-fn group_occluders(gbytes: &[u8], root: &benilla_formats::WmoRoot) -> Vec<([f32; 3], [f32; 3])> {
+fn group_occluders(
+    gbytes: &[u8],
+    file: Option<&WmoGroupFile<'_>>,
+    root: &benilla_formats::WmoRoot,
+) -> Vec<([f32; 3], [f32; 3])> {
     let is_antiportal =
         wmo_group_header(gbytes).and_then(|h| root.group_name(h.name_offset)) == Some("antiportal");
-    if is_antiportal {
-        wmo_group_antiportal_segments(gbytes)
-    } else {
-        Vec::new()
+    match file {
+        Some(f) if is_antiportal => f.antiportal_segments(),
+        _ => Vec::new(),
     }
 }
 
@@ -1204,5 +1224,211 @@ mod antiportal_tests {
             .expect("the room group parses")
             .occluder_segments;
         assert!(plain.is_empty(), "a group named room yields no occluders");
+    }
+
+    /// The loader parses a group file once for all its readers (the face lists, the meshes, the
+    /// render batches, the footprint, the liquid, the movement group and the antiportal
+    /// occluders), as 12340's group load reads the file once and keeps pointers into it
+    /// (`0x7d82e0`).
+    #[test]
+    fn a_group_is_parsed_once_for_every_reader() {
+        let mut root_bytes = Vec::new();
+        root_bytes.extend(chunk(b"DHOM", &[0u8; 64]));
+        root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
+        let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
+        let rule = benilla_formats::WmoLiquidRule::for_root(&root);
+        for (offset, name) in [(0, "room"), (5, "antiportal")] {
+            let bytes = group_named(offset);
+            let before = benilla_wmo::parses_on_this_thread();
+            let group = parse_wmo_group(&bytes, 0, &root, &[], rule).expect("the group parses");
+            assert_eq!(
+                benilla_wmo::parses_on_this_thread() - before,
+                1,
+                "the {name} group is parsed once"
+            );
+            assert_eq!(
+                group.collision_tris.len(),
+                1,
+                "the {name} group's faces were read"
+            );
+            assert!(
+                group.movement.is_some(),
+                "the {name} group's movement was built"
+            );
+            assert_eq!(group.occluder_segments.is_empty(), name == "room");
+        }
+    }
+}
+
+#[cfg(test)]
+mod broken_group_tests {
+    use super::*;
+
+    fn chunk(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(magic);
+        v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    /// A group named `antiportal` (name offset 5) with two faces, a batch and a liquid grid.
+    fn group() -> Vec<u8> {
+        let mut header = vec![0u8; 68];
+        header[0..4].copy_from_slice(&5u32.to_le_bytes());
+        // MOGP flags: MLIQ (0x1000).
+        header[8..12].copy_from_slice(&0x1000u32.to_le_bytes());
+        let mut payload = header;
+        payload.extend(chunk(b"YPOM", &[0, 0, 0x04, 0]));
+        payload.extend(chunk(b"IVOM", &[0, 0, 1, 0, 2, 0, 0, 0, 2, 0, 3, 0]));
+        let mut movt = Vec::new();
+        for p in [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 10.0],
+            [2.0, 0.0, 8.0],
+            [0.0, 3.0, 9.0],
+        ] {
+            for c in p {
+                movt.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        payload.extend(chunk(b"TVOM", &movt));
+        payload.extend(chunk(b"RNOM", &[0u8; 48]));
+        payload.extend(chunk(b"VTOM", &[0u8; 32]));
+        let mut moba = vec![0u8; 24];
+        moba[16..18].copy_from_slice(&6u16.to_le_bytes());
+        moba[20..22].copy_from_slice(&3u16.to_le_bytes());
+        payload.extend(chunk(b"ABOM", &moba));
+        let mut mliq = Vec::new();
+        for n in [2u32, 2, 1, 1] {
+            mliq.extend_from_slice(&n.to_le_bytes());
+        }
+        mliq.extend_from_slice(&[0u8; 14]);
+        mliq.extend_from_slice(&[0u8; 32]);
+        mliq.push(0);
+        payload.extend(chunk(b"QILM", &mliq));
+        let mut file = chunk(b"REVM", &17u32.to_le_bytes());
+        file.extend(chunk(b"PGOM", &payload));
+        file
+    }
+
+    /// The broken forms of `good`: cut at every length, the MOGP size and each sub-chunk's size
+    /// set past the end, one short, one long and to nothing, and a root file's bytes.
+    fn broken(good: &[u8], root_bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = (0..good.len()).map(|n| good[..n].to_vec()).collect();
+        let mut sizes = vec![16];
+        let mut at = 20 + 68;
+        while at + 8 <= good.len() {
+            sizes.push(at + 4);
+            at += 8 + u32::from_le_bytes(good[at + 4..at + 8].try_into().unwrap()) as usize;
+        }
+        for &s in &sizes {
+            let size = u32::from_le_bytes(good[s..s + 4].try_into().unwrap());
+            for bad in [u32::MAX, size.wrapping_sub(1), size + 1, 0] {
+                let mut b = good.to_vec();
+                b[s..s + 4].copy_from_slice(&bad.to_le_bytes());
+                out.push(b);
+            }
+        }
+        out.push(root_bytes.to_vec());
+        out
+    }
+
+    fn footprint_text(f: &Option<FootprintTris>) -> String {
+        f.as_ref().map_or_else(
+            || "None".into(),
+            |t| {
+                format!(
+                    "{:?} {:?} {:?} {:?} {:?}",
+                    t.positions, t.indices, t.mocv, t.mopy_flags, t.sample_ambient
+                )
+            },
+        )
+    }
+
+    /// The two outputs print alike: their whole `Debug` text, so a NaN equals itself.
+    fn same(loaded: &impl std::fmt::Debug, alone: &impl std::fmt::Debug, form: usize, what: &str) {
+        assert_eq!(
+            format!("{loaded:?}"),
+            format!("{alone:?}"),
+            "form {form}: {what}"
+        );
+    }
+
+    /// A broken or cut group file gives each of the loader's readers what that reader gives the
+    /// same bytes alone: the faces, meshes, batches, footprint, liquid, movement group and
+    /// occluders of what parses, or nothing where it doesn't, and the same error.
+    #[test]
+    fn a_broken_group_gives_each_reader_what_its_bytes_give() {
+        let mut root_bytes = chunk(b"DHOM", &[0u8; 64]);
+        root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
+        let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
+        let rule = benilla_formats::WmoLiquidRule::for_root(&root);
+        let blended = [true];
+        let (mut groups, mut not_groups) = (0, 0);
+        for (i, g) in broken(&group(), &root_bytes).iter().enumerate() {
+            let alone = benilla_formats::wmo_group_submeshes_in(g, &root, 0);
+            let p = match (parse_wmo_group(g, 0, &root, &blended, rule), alone) {
+                (Ok(p), Ok(subs)) => {
+                    same(&p.subs, &subs, i, "subs");
+                    p
+                }
+                (Err(a), Err(b)) => {
+                    assert_eq!(a.to_string(), format!("{b:#}"), "form {i}: the error");
+                    continue;
+                }
+                (a, b) => panic!("form {i}: loaded {:?}, alone {:?}", a.is_ok(), b.is_ok()),
+            };
+            let movement = crate::movement::wmo_group(g, u32::from(root.flags()));
+            if movement.is_some() {
+                groups += 1;
+            } else {
+                not_groups += 1;
+            }
+            same(&p.movement.as_deref(), &movement.as_ref(), i, "movement");
+            let (mut pos, mut idx) = (Vec::new(), Vec::new());
+            benilla_formats::accumulate_wmo_group_collision(g, &mut pos, &mut idx);
+            same(&(&p.gpos, &p.gidx), &(&pos, &idx), i, "collision");
+            let tris: Vec<_> = indexed_tris(&pos, &idx).collect();
+            same(&p.collision_tris, &tris, i, "collision faces");
+            let (mut pos, mut idx) = (Vec::new(), Vec::new());
+            benilla_formats::accumulate_wmo_group_camera_collision(g, &mut pos, &mut idx);
+            same(&(&p.cam_pos, &p.cam_idx), &(&pos, &idx), i, "camera");
+            let (mut a, mut b, mut c, mut d) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            benilla_formats::accumulate_wmo_group_pick_collision(
+                g,
+                &blended,
+                (&mut a, &mut b),
+                (&mut c, &mut d),
+            );
+            let pick = (&p.pick_pos, &p.pick_idx, &p.blend_pos, &p.blend_idx);
+            same(&pick, &(&a, &b, &c, &d), i, "pick");
+            let links = (&p.link_interior, &p.link_ground);
+            same(&links, &WmoLinkFaces::group_faces(g), i, "links");
+            let (mut pos, mut idx) = (Vec::new(), Vec::new());
+            benilla_formats::accumulate_wmo_group_detail_faces(g, &mut pos, &mut idx);
+            let tris: Vec<_> = indexed_tris(&pos, &idx).collect();
+            same(&p.detail_tris, &tris, i, "detail faces");
+            assert_eq!(
+                footprint_text(&p.footprints),
+                footprint_text(&benilla_formats::wmo_group_footprint_tris(g, &root)),
+                "form {i}: footprint"
+            );
+            let liquid = benilla_formats::wmo_group_liquid_mesh(g, rule);
+            same(&p.liquid, &liquid, i, "liquid");
+            let named = benilla_formats::wmo_group_header(g)
+                .and_then(|h| root.group_name(h.name_offset))
+                == Some("antiportal");
+            let segments = if named {
+                benilla_formats::wmo_group_antiportal_segments(g)
+            } else {
+                Vec::new()
+            };
+            same(&p.occluder_segments, &segments, i, "occluders");
+        }
+        assert!(
+            groups > 0 && not_groups > 0,
+            "{groups} groups, {not_groups} not"
+        );
     }
 }

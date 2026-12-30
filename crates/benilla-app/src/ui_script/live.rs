@@ -58,6 +58,8 @@ pub(crate) struct LiveView<'w, 's> {
     items: Option<Res<'w, crate::items::Items>>,
     /// `ItemLimitCategory.dbc`, the carried-count check's category rows (`0x754e49`).
     limits: Option<Res<'w, crate::ui_trade::ItemLimitCategories>>,
+    /// `TotemCategory.dbc`, the usable walk's tool leg (`0x80923a`).
+    totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
@@ -2449,6 +2451,51 @@ impl LiveState for LiveView<'_, '_> {
         )
     }
 
+    fn inventory_item_cooldown(
+        &self,
+        guid: u64,
+        slot0: u8,
+        anchor: std::time::Instant,
+        ui_now: f64,
+    ) -> Option<benilla_ui::script::InventoryItemCooldown> {
+        use benilla_ui::script::InventoryItemCooldown as Answer;
+        let unit = self.unit(guid)?;
+        // Our own inventory's bank bands resolve only while a banker is set (`0x75439c`-`0x7543ba`).
+        let bank = (0x27..=0x49).contains(&slot0);
+        if bank && self.active_player() == Some(guid) && self.banker().is_none() {
+            return Some(Answer::Off);
+        }
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        let Some(item) = unit
+            .player_slot(slot0)
+            .filter(|&g| g != 0)
+            .and_then(|g| objects.object(g))
+        else {
+            return Some(Answer::Off);
+        };
+        let entry = item.object_entry().unwrap_or(0);
+        // Read with no callback (`0x707c91`): an uncached template asks nothing.
+        let template = items.template_cached(entry);
+        let enchants = self.enchants.as_deref();
+        let spell = crate::items::object_use_spell(item, template, enchants);
+        if spell == 0 {
+            return Some(Answer::Off);
+        }
+        // A charged item with no charge left (`0x5e7edc`-`0x5e7ef0`).
+        if crate::items::object_base_charges(item, template, enchants) != 0
+            && crate::items::object_charges_left(item, template, enchants) == 0
+        {
+            return Some(Answer::Off);
+        }
+        let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell));
+        Some(Answer::History(
+            self.cooldowns
+                .as_deref()?
+                .info(spell, entry, d, std::time::Instant::now())
+                .ui_triple(anchor, ui_now),
+        ))
+    }
+
     fn item_dbc_icon(&self, item_id: u32) -> Option<Option<String>> {
         Some(self.containers.as_ref()?.icons()?.dbc_icon(item_id))
     }
@@ -4400,8 +4447,8 @@ impl UiEvents {
     pub(crate) fn take_refusals(&mut self) -> Vec<crate::ui_action::CastFail> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
-            UiEvent::CastEdge(crate::ui_cast::CastBarEdge::Refused(f)) => {
-                out.push(*f);
+            UiEvent::CastEdge(crate::ui_cast::CastBarEdge::Refused { fail, .. }) => {
+                out.push(*fail);
                 false
             }
             _ => true,

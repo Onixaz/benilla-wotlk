@@ -207,7 +207,14 @@ pub const GPU_ROTATES: u32 = 4;
 pub const GPU_RANDOM_SPIN_SIGN: u32 = 8;
 pub const GPU_TAIL_CLAMPS: u32 = 16;
 
-/// One draw's fog colour policy, one canonical row of the shader's params uniform.
+/// One draw's fog: its colour policy and its curve, one canonical row of the shader's params
+/// uniform ([`Self::params_row`]).
+///
+/// The policies of an M2 material (particles, ribbons, ground effects, a missile's) take its
+/// model's curve, the scene rate included: the reference sets their fog with the model's light in
+/// the M2 material state (`0x81fb10` → `0x873210`, rate `[light+0xb4]` into c30.z), and the
+/// `Particle` effects' programs (`CDiffuse_T1`, `Color_T1`) raise the factor to it, as every model
+/// batch's do.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum EffectFog {
     /// No fog (params.x = 0): file flag 0x8, the decals and foam.
@@ -222,6 +229,9 @@ pub enum EffectFog {
     Grey,
     /// Rain's forced grey fog (params.y = 1, zw 70..75), its Mod2x distance fade.
     Rain,
+    /// The scene fog without the rate (params.x = 1, z = 0): the underwater drift cloud, which the
+    /// reference draws with no effect bound (`0x79ca70`), so no program raises its factor.
+    FixedScene,
 }
 
 impl EffectFog {
@@ -256,6 +266,38 @@ impl EffectFog {
             EffectFog::White => 3,
             EffectFog::Grey => 4,
             EffectFog::Rain => 5,
+            EffectFog::FixedScene => 6,
+        }
+    }
+
+    /// Every policy, in [`Self::slot`] order.
+    pub(crate) const ALL: [EffectFog; 7] = [
+        EffectFog::Off,
+        EffectFog::Scene,
+        EffectFog::Black,
+        EffectFog::White,
+        EffectFog::Grey,
+        EffectFog::Rain,
+        EffectFog::FixedScene,
+    ];
+
+    /// The shader's params row: `x` the colour policy (0 off, 1 scene, 2 black, 3 white, 4 grey);
+    /// `y` rain's forced fog with `zw` its start and end; otherwise `z` 1 for the M2 effect's curve,
+    /// `factor^rate` with the scene rate (shared-light row 20), and 0 for the linear factor.
+    pub(crate) fn params_row(self) -> Vec4 {
+        match self {
+            EffectFog::Off => Vec4::ZERO,
+            EffectFog::Scene => Vec4::new(1.0, 0.0, 1.0, 0.0),
+            EffectFog::Black => Vec4::new(2.0, 0.0, 1.0, 0.0),
+            EffectFog::White => Vec4::new(3.0, 0.0, 1.0, 0.0),
+            EffectFog::Grey => Vec4::new(4.0, 0.0, 1.0, 0.0),
+            EffectFog::Rain => Vec4::new(
+                0.0,
+                1.0,
+                crate::weather::RAIN_FOG_START,
+                crate::weather::RAIN_FOG_END,
+            ),
+            EffectFog::FixedScene => Vec4::new(1.0, 0.0, 0.0, 0.0),
         }
     }
 }

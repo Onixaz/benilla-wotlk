@@ -625,4 +625,76 @@ mod tests {
             .insert(crate::scene_list::SceneAnimLinked(true));
         assert_eq!(drawn(&mut app), [true, false], "linked again");
     }
+
+    /// The effect lane takes its fog rate from the scene's light, as 12340's M2 material state
+    /// hands the fog setter the rate of the model's light (`[light+0xb4]`, `0x81fd15` →
+    /// `0x873210`): the packer puts the scene rate in row 20 `.z`, and `wow_effect.wgsl`'s
+    /// `effect_fog` reads it there. The packed bytes are read at the offset naga lays the shipped
+    /// struct's field at, by the lane `effect_fog` names, so a shifted prefix, another row or the
+    /// interior rate beside it fails.
+    #[test]
+    fn the_effect_lane_reads_the_scene_fog_rate_where_the_packer_puts_it() {
+        let mut app = App::new();
+        app.init_resource::<WowLighting>()
+            .init_resource::<crate::dev_state::DebugState>()
+            .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<WowLightData>()
+            .init_resource::<Time>()
+            .add_systems(Update, build_light_data);
+        {
+            let mut l = app.world_mut().resource_mut::<WowLighting>();
+            l.fog_start = 100.0;
+            l.fog_end = 300.0;
+            l.fog_rate = 2.5;
+            l.wmo_fog_start = 20.0;
+            l.wmo_fog_end = 60.0;
+            l.wmo_fog_rate = 7.0;
+        }
+        app.update();
+        let data = app.world().resource::<WowLightData>().0;
+        let bytes: &[u8] = bytemuck::bytes_of(&data);
+
+        let src = include_str!("../shaders/wow_effect.wgsl").replace('\r', "");
+        // The lane `effect_fog` reads the rate from.
+        let body = &src[src.find("fn effect_fog(").expect("effect_fog")..];
+        let body = &body[..body.find("\n}").expect("its end")];
+        let read = "wow_light.point_count.";
+        let at = body
+            .find(read)
+            .expect("effect_fog reads the rate from point_count")
+            + read.len();
+        let lane = match &body[at..at + 1] {
+            "x" => 0,
+            "y" => 1,
+            "z" => 2,
+            "w" => 3,
+            other => panic!("not a lane: {other}"),
+        };
+        // Where naga lays `point_count` in the shipped struct.
+        let decl = &src[src.find("struct WowLight {").expect("the struct")..];
+        let decl = &decl[..decl.find("};").expect("its end") + 2];
+        let module = wgpu::naga::front::wgsl::parse_str(&format!(
+            "{decl}\n@group(0) @binding(0) var<storage, read> wow_light: WowLight;\n"
+        ))
+        .expect("the struct parses");
+        let offset = module
+            .types
+            .iter()
+            .find_map(|(_, ty)| match &ty.inner {
+                wgpu::naga::TypeInner::Struct { members, .. }
+                    if ty.name.as_deref() == Some("WowLight") =>
+                {
+                    members
+                        .iter()
+                        .find(|m| m.name.as_deref() == Some("point_count"))
+                        .map(|m| m.offset as usize)
+                }
+                _ => None,
+            })
+            .expect("WowLight.point_count");
+        assert_eq!(offset, 20 * 16, "point_count is row 20");
+        let at = offset + 4 * lane;
+        let rate = f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!(rate, 2.5, "the effect lane reads the scene fog's rate");
+    }
 }

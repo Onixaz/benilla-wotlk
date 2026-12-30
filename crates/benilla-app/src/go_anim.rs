@@ -1258,6 +1258,7 @@ mod tests {
                         frequency,
                         replay: (0, 0),
                         poses_bones: true,
+                        outgoing_clamps: false,
                     },
                 )
                 .collect(),

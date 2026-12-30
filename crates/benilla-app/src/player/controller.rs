@@ -804,13 +804,14 @@ fn control_body(
         let feet = player.pos;
         // The flight status check at the last update's end, beside the swim decision and ahead of
         // it (`0x73a890` from `0x73ab20`): its edge queues the flight start or end at that update's
-        // time (`0x6ef230`), the start stamping the flight status time.
+        // time (`0x6ef230`), the start stamping the flight status time. Its rising test reads the
+        // block as that update left it (`0x986ea0` at `0x73aad0`).
         let at = player.driven.last_ms.unwrap_or(idle_ms);
         let edge = flight::status(
             player.modes.can_fly,
             player.flying,
             player.airborne_since.is_some(),
-            player.airborne_since.is_some() && player.vel_y > 0.0,
+            benilla_movement::fall::rising(&player.driven.block),
             player.flight_since,
             at as f32 / 1000.0,
             || flight::height_above_ground(&collide, feet),
@@ -840,7 +841,6 @@ fn control_body(
         let swimming = swim::decide(
             &mut player,
             surface_y,
-            now,
             unit_flags,
             was_swimming,
             &mut commands,
@@ -874,14 +874,22 @@ fn control_body(
             can_fly: player.modes.can_fly,
             moving: block_moving,
             turning: block_turning,
-            deep: surface_y.is_some_and(|s| s - player.pos.y > player.collision_height.0 * 0.5),
+            deep: crate::creature_anim::net::deep_in_liquid(
+                surface_y,
+                player.pos.y,
+                player.collision_height.0,
+            ),
         });
         let ascending = player.driven.block.flags & benilla_movement::flags::ASCENDING != 0;
         let hop = was_swimming
             && press == vertical::JumpPress::Jump
             && !player.modes.rooted
             && surface_y.is_some_and(|s| {
-                vertical::surface_hop(ascending, s - player.pos.y, player.collision_height.0)
+                vertical::surface_hop(
+                    ascending,
+                    swim::depth_over_feet(s, player.pos.y),
+                    player.collision_height.0,
+                )
             });
         // The last knockback queued, an event the executor launches and acks (`0x6f027e`); its
         // receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
@@ -1116,7 +1124,6 @@ fn control_after(
     let falling = bf & benilla_movement::flags::FALLING != 0;
     p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
     p.fall = crate::creature_anim::FallStart::of(d.run.asked.fall, &b);
-    p.jump_zspeed = -b.fall_velocity;
     p.vel_y = if falling {
         -(benilla_movement::fall::fall_speed(&b) as f32)
     } else {
@@ -1633,6 +1640,143 @@ mod tests {
         let (first, _) = frames(&mut app, 1);
         let held = 2.3 - 5.0 / 6.0 + 1.0 / 9.0;
         assert!((first - held).abs() < 2e-3, "held down: {first}");
+    }
+
+    /// A map with no terrain tiles, so the mover's gather (`0x75ff90`) finds the world empty and
+    /// the fall step (`0x7618b0`) runs its clock. The default map has every tile and none loaded:
+    /// the active mover inside a tile not loaded meets the pending wall round its own chunk
+    /// (`0x7a5a60`), the gather fails and the frame gives up its time (`0x762e00`), so the fall
+    /// clock stands still, as 12340's does on terrain not streamed in.
+    fn no_tiles(app: &mut App) {
+        let map = benilla_world::terrain_stream::FacetMap::new(false, |_, _| false);
+        app.world_mut().insert_resource(map);
+    }
+
+    /// A jump launched at `speed`, with the player as the launch frame's `control_after` leaves it:
+    /// the block falling from 0 ms, airborne since now, and rising at the launch speed.
+    fn launch(app: &mut App, speed: f32) {
+        let now = app.world().resource::<Time>().elapsed_secs();
+        let mut player = app.world_mut().resource_mut::<Player>();
+        let p = &mut *player;
+        let (pos, yaw) = (p.pos, p.face_yaw);
+        p.driven.relocate(pos, yaw, 0, &[]);
+        p.driven.wrote = Some((pos, yaw));
+        assert!(p.driven.block.start_falling(speed), "the launch");
+        p.airborne_since = Some(now);
+        p.vel_y = -(benilla_movement::fall::fall_speed(&p.driven.block) as f32);
+        assert!(p.vel_y > 0.0, "rising");
+    }
+
+    /// A jump into deep water starts to swim on the first decision whose block, as the last
+    /// update left it, has fallen past the apex (`0x986ea0` at `0x730dd5`, the decision after the
+    /// update at `0x6f0bba`): the fall's own ms count against `v·−1/g`, never a clock a frame on.
+    #[test]
+    fn a_jump_into_deep_water_swims_once_its_fall_time_passes_the_apex() {
+        // The jump's launch speed, `−7.9555473` (`0xaa33dc`): it tops out at 412.39 ms, risen
+        // 1.64 yd, still 3.36 yd under the surface.
+        const JUMP: f32 = benilla_movement::block::JUMP_VELOCITY;
+        let (mut app, _rx) = world_with_a_lake(LAKE, 5.0, 0.0);
+        no_tiles(&mut app);
+        launch(&mut app, JUMP);
+        let mut read = Vec::new();
+        for _ in 0..60 {
+            let ms = app.world().resource::<Player>().driven.block.fall_time_ms;
+            frames(&mut app, 1);
+            let player = app.world().resource::<Player>();
+            read.push(ms);
+            if player.swimming {
+                break;
+            }
+            assert_ne!(
+                player.driven.block.flags & benilla_movement::flags::FALLING,
+                0,
+                "still falling at {ms} ms: {read:?}"
+            );
+        }
+        let player = app.world().resource::<Player>();
+        assert!(player.swimming, "it swims: {read:?}");
+        let (&start, before) = read.split_last().unwrap();
+        assert!(start >= 413, "not before the apex: {read:?}");
+        assert!(before.iter().all(|&ms| ms <= 412), "nor after it: {read:?}");
+    }
+
+    /// A flyer's jump over open air takes off by itself on the first status check whose block, as
+    /// the last update left it, has fallen past the apex (`0x986ea0` at `0x73aad0`): the same
+    /// rising test as the swim start's, on the fall's own ms count.
+    #[test]
+    fn a_flyer_s_jump_takes_off_once_its_fall_time_passes_the_apex() {
+        const JUMP: f32 = benilla_movement::block::JUMP_VELOCITY;
+        // Dry, with nothing under it for the clearance probe to find.
+        let (mut app, _rx) = world_with_a_lake(LAND, 0.0, 0.0);
+        no_tiles(&mut app);
+        launch(&mut app, JUMP);
+        {
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.modes.can_fly = true;
+            // The take-off stamps it with the update's time, which is never negative.
+            p.flight_since = -1.0;
+        }
+        let mut read = Vec::new();
+        for _ in 0..60 {
+            let ms = app.world().resource::<Player>().driven.block.fall_time_ms;
+            frames(&mut app, 1);
+            read.push(ms);
+            if app.world().resource::<Player>().flight_since != -1.0 {
+                break;
+            }
+        }
+        assert_ne!(
+            app.world().resource::<Player>().flight_since,
+            -1.0,
+            "it takes off: {read:?}"
+        );
+        let (&start, before) = read.split_last().unwrap();
+        assert!(start >= 413, "not before the apex: {read:?}");
+        assert!(before.iter().all(|&ms| ms <= 412), "nor after it: {read:?}");
+    }
+
+    /// The take-off's rising test is the ms count against `v·−1/g` (`0x986ea0` at `0x73aad0`), not
+    /// the sign of the speed the fall has reached. At `−8.8932` (`0xc10e4a8c`) they part at 461 ms:
+    /// `0.461 < 0.46100003`, still rising, while `v + 0.461·g` is already `+3.1e-8`, no longer
+    /// upward. So the flyer doesn't take off on a decision that reads 461 ms, only on a later one.
+    #[test]
+    fn a_flyer_still_rising_by_its_fall_time_waits_though_its_speed_is_spent() {
+        const SPEED: f32 = f32::from_bits(0xc10e_4a8c);
+        let (mut app, _rx) = world_with_a_lake(LAND, 0.0, 0.0);
+        no_tiles(&mut app);
+        launch(&mut app, SPEED);
+        {
+            // As the update that left the fall at 461 ms leaves the player (`control_after`).
+            let now = app.world().resource::<Time>().elapsed_secs();
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.driven.block.fall_time_ms = 461;
+            p.airborne_since = Some(now - 0.461);
+            p.vel_y = -(benilla_movement::fall::fall_speed(&p.driven.block) as f32);
+            assert!(p.vel_y <= 0.0, "the speed is spent: {}", p.vel_y);
+            assert!(
+                benilla_movement::fall::rising(&p.driven.block),
+                "still rising"
+            );
+            p.modes.can_fly = true;
+            p.flight_since = -1.0;
+        }
+        let mut read = Vec::new();
+        for _ in 0..10 {
+            let ms = app.world().resource::<Player>().driven.block.fall_time_ms;
+            frames(&mut app, 1);
+            read.push(ms);
+            if app.world().resource::<Player>().flight_since != -1.0 {
+                break;
+            }
+        }
+        assert_ne!(
+            app.world().resource::<Player>().flight_since,
+            -1.0,
+            "it takes off: {read:?}"
+        );
+        let (&start, before) = read.split_last().unwrap();
+        assert!(before.contains(&461), "it read 461 ms: {read:?}");
+        assert!(start >= 462, "not on 461 ms: {read:?}");
     }
 
     /// A teleport to another depth turns no camera, down or up, on the whole way from its receipt to

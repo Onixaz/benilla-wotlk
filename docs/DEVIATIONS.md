@@ -605,6 +605,16 @@ means and records the difference here.
   its `Show()`, so no bar shows either way. The pause and stop arms fire the same way.
 - **benilla:** drops the edge, firing nothing.
 
+### Auto-repeat: a refused cast that is the running repeat ends twice
+
+- **12340:** A local refusal (`0x808200`) of the running repeat's own cast cancels the repeat first
+  (`0x8083c6` -> `0x807560`), which cancels every pending cast of that spell (`0x8075e2` ->
+  `0x806440` -> `0x80646e`), the refused one among them: it ends, finishes and is released
+  (`0x806358`, `0x806366` -> `0x8055a2`). The refusal then goes on with the released record
+  (`0x808b4a`) and ends and finishes it again (`0x808b75`, `0x808b7f`), so one cast can signal
+  `UNIT_SPELLCAST_FAILED_QUIET` and then `UNIT_SPELLCAST_FAILED`, and chain its next spell twice.
+- **benilla:** leaves the refused cast out of the repeat's cancel, so it ends and finishes once.
+
 ### Targeting cursor: a stop whose caster is gone
 
 - **12340:** The targeting stop (`0x809a60`) cancels the cursor's cast (`0x806200`), which looks

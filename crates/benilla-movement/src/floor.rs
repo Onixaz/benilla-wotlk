@@ -612,6 +612,34 @@ mod tests {
         }
     }
 
+    /// `0x9830d0` on the door's outline itself: a unit whose ray starts at the height of the
+    /// lintel is in the doorway, one at the height of the sill is not.
+    #[test]
+    fn a_doorway_holds_its_lintel_and_not_its_sill() {
+        let def = wmo(vec![(0, floor(0.0, SOLID, 0))]);
+        let start = matrix::transform(Vec3::new(1.0, 2.0, 1.0 + LIFT), &def.inverse);
+        let door = |low: f32, high: f32| {
+            let corners = [(-5.0, low), (5.0, low), (5.0, high), (-5.0, high)];
+            room_with(
+                0,
+                SOLID,
+                [1.0, 0.0, 0.0, -start.x],
+                corners.map(|(y, z)| [start.x, y, z]).to_vec(),
+            )
+        };
+        let (z, ground) = (start.z, Some(0.2));
+        assert_eq!(
+            at(vec![door(z - 4.0, z)], 1.0, ground),
+            Floor::Wmo(Some(7)),
+            "the lintel"
+        );
+        assert_eq!(
+            at(vec![door(z, z + 4.0)], 1.0, ground),
+            Floor::Ground,
+            "the sill"
+        );
+    }
+
     #[test]
     fn a_detail_face_under_a_unit_keeps_the_ray_from_turning_up() {
         let two = wmo(vec![

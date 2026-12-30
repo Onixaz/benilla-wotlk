@@ -1511,7 +1511,8 @@ pub(super) fn attach_spell_fx(
         return;
     };
     let now = time.elapsed_secs();
-    let spawn_now = update_clock(&time, anim_clock.as_deref()).now_ms as f32 / 1000.0;
+    let spawn_ms = update_clock(&time, anim_clock.as_deref()).now_ms;
+    let spawn_now = spawn_ms as f32 / 1000.0;
     for (unit, mut att, bones, mut pose, unit_gt, body_built, net, store) in &mut units {
         // A model flagged to hide them drops the hand-attachment models (`0x6f8d6e`).
         let hides_hands = net
@@ -1713,7 +1714,7 @@ pub(super) fn attach_spell_fx(
                     detached: planted,
                     missile: false,
                     shadowless: false,
-                    arm_clock_ms: None,
+                    arm_clock_ms: Some(spawn_ms),
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),
@@ -2066,6 +2067,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         let (mut app, unit, _) = standing(&[]);
         app.add_message::<AnimSoundEvent>()
@@ -3730,6 +3732,7 @@ mod tests {
                     frequency: 0,
                     replay: (0, 0),
                     poses_bones: true,
+                    outgoing_clamps: false,
                 }],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),

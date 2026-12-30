@@ -83,6 +83,7 @@ fn clip(anim_id: u16, seq_index: usize, duration: f32) -> AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 

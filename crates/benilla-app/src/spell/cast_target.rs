@@ -89,6 +89,8 @@ pub(crate) enum CastWireTarget {
     SelfImplicit,
     /// Mask `TARGET_FLAG_UNIT` (0x2) and this guid, possibly the player's own.
     Unit(u64),
+    /// The target bind's corpse arm (`0x80c1e5`-`0x80c27f`): a corpse bit and its guid.
+    Corpse(u64, benilla_protocol::messages::CorpseTarget),
     /// Mask `TARGET_FLAG_ITEM` (0x10) and this item guid, sent on the press: only the main-hand
     /// imbue binds an item from the cast itself; every other item target comes from a click.
     Item(u64),
@@ -768,16 +770,29 @@ pub(crate) fn resolve_cast_target(
         }
         return CastWireTarget::Refused(ERR_INVALID_TARGET);
     }
+    // The target bind's corpse arm (`0x80c1e5`-`0x80c27f`): a corpse candidate binds its corpse bit
+    // and guid from the corpse's facts, never the unit arm's health and reaction reads.
+    let corpse_candidate = rel.target_store.is_some_and(|s| s.0.is_corpse());
+    if let (Some(guid), Some(store)) =
+        (cand.selection, rel.target_store.filter(|s| s.0.is_corpse()))
+    {
+        let facts = crate::spell::targeting::CorpseFacts::of(store, rel.factions, rel.self_store);
+        if let Some(bit) = crate::spell::targeting::bind_arm(word, facts) {
+            if word & !bit.target_flag() == 0 {
+                return CastWireTarget::Corpse(guid, bit);
+            }
+        }
+    }
     // The selection. A unit the gates or the relation checks refuse binds nothing, so the fallback
-    // below gets its turn.
-    if let Some(guid) = cand.selection {
+    // below gets its turn. A corpse candidate never takes the unit arm or its autoSelfCast fallback.
+    if let Some(guid) = cand.selection.filter(|_| !corpse_candidate) {
         let is_self = cand.caster == Some(guid);
         if unit_binds(Some(def), word, is_self, rel) {
             return CastWireTarget::Unit(guid);
         }
     }
     // The fallback: the active player, behind autoSelfCast, through the same gates.
-    if auto_self_cast {
+    if auto_self_cast && !corpse_candidate {
         if let Some(guid) = cand.caster {
             let self_rel = TargetRelations {
                 target_store: rel.self_store,

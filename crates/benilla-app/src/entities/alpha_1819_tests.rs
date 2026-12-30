@@ -120,6 +120,7 @@ fn a_bwr_armed_prop_shows_its_batch_alpha_and_visibility_the_same_update() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let prop_anims = ModelAnimations {
         clips: vec![clip(0, 0), clip(161, 1)],
@@ -218,6 +219,7 @@ fn a_unit_batchs_alpha_follows_its_sequence_on_the_pose_update() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     };
     let mut player = AnimPlayer::default();
     player.arm_bone(0, 0, &clip, ArmParams::default(), &AnimClock::in_walk(0, 0));

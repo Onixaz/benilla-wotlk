@@ -61,15 +61,6 @@ impl FxAnimLife {
             FxStage::OneShot | FxStage::Relive => Self::Settled(clip_idx),
         }
     }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    #[cfg(test)]
-    pub(super) fn armed(&self) -> u16 {
-        match self {
-            Self::Birth(n) | Self::Settled(n) => *n,
-        }
-    }
 }
 
 /// A Relive-stage effect (stages 3/4 or kit flag `0x20`) or a `Hold` leg: its completion re-arms
@@ -351,6 +342,7 @@ pub(crate) mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }
     }
 

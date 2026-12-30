@@ -305,7 +305,7 @@ pub(super) fn pose_one(
             .clip
             .filter(|_| remaining > 0)
             .and_then(|out_idx| {
-                let out_ms = state.outgoing.sample_time_ms(now_ms);
+                let out_ms = state.outgoing.sample_outgoing_ms(now_ms);
                 let cur_ms = state.current.sample_time_ms(now_ms);
                 if out_idx == cur_idx && out_ms == cur_ms {
                     return None;
@@ -521,6 +521,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }
     }
 
@@ -669,7 +670,7 @@ mod tests {
         p.ride_vehicle_key_bone(a, 4, 1, 0, &anims.clips[0], &clock);
         assert_eq!(p.bone_clip(1), Some(0));
         // Another passenger's enter one-shot cuts it.
-        p.play_vehicle_key_bone(4, 1, 1, &anims.clips[1], &AnimClock::at(200));
+        p.play_vehicle_key_bone(1, 1, &anims.clips[1], &AnimClock::at(200));
         assert_eq!(p.bone_clip(1), Some(1));
         // Once finished at 800 ms, the ride loop comes back.
         p.resume_vehicle_rides(&anims, &AnimClock::at(800));

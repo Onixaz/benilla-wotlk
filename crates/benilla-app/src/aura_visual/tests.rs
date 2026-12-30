@@ -880,6 +880,7 @@ fn freeze_clip(anim_id: u16, blend_time: f32) -> benilla_assets::AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 

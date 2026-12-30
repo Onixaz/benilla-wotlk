@@ -87,6 +87,9 @@ struct TerrainVsOut {
     @location(6) primary: vec3<f32>,
     // A reflection base layer's cube lookup, generated per vertex as the reference's texgen is.
     @location(7) env_dir: vec3<f32>,
+    // The scene fog's factor ([`vertex_fog`]), per vertex as `Terrain.bls` writes
+    // `result.fogcoord`, then interpolated.
+    @location(1) fog: f32,
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
@@ -214,6 +217,7 @@ fn vertex(in: TerrainVertex) -> TerrainVsOut {
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     // Pack planar eye-Z in world_position.w so the fragment skips two mat4x4 multiplies.
     out.world_position.w = -(view.view_from_world * vec4<f32>(out.world_position.xyz, 1.0)).z;
+    out.fog = vertex_fog(out.world_position.w);
     let world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
     out.uv = in.uv;
     out.uv_b = in.uv_b;
@@ -246,13 +250,21 @@ fn vertex(in: TerrainVertex) -> TerrainVsOut {
     return out;
 }
 
-// The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
-// `(end - z) / (end - start)` clamped to [0, 1], raised to the rate (row 20; 0 reads as 1). The
-// reference raises per vertex and interpolates; per pixel here, which agrees exactly only at rate 1.
+// The reference's fog curve, as every world vertex program computes it from its fog constants
+// (`Terrain.bls` c12; the models' c30, which the fog setter builds from start, end and rate at
+// `0x873210` and uploads at `0x8733cb`): the linear factor `(end - z) / (end - start)` clamped to
+// [0, 1], raised to the rate (row 20; 0 reads as 1). The reference computes it per vertex and its
+// pixel programs take it interpolated, so a triangle crossing the fog's start or end, or under a
+// rate other than 1, fogs by its corners' factors, not by the curve of the interpolated depth.
 fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
     let linear = clamp((span.y - eye_z) / max(span.y - span.x, 0.001), 0.0, 1.0);
     let r = select(1.0, rate, rate > 0.0);
     return select(pow(linear, r), linear, r == 1.0);
+}
+
+// One vertex's fog factor at planar eye depth `eye_z`: the scene fog by its rate.
+fn vertex_fog(eye_z: f32) -> f32 {
+    return fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
 }
 
 // A layer's flags in `color`, above its array index (`ChunkShading::color`).
@@ -414,9 +426,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
     // Gamma-space fog on planar eye-Z, as the reference computes `fogcoord`, not radial distance,
-    // through its curve ([`fog_curve`]).
+    // through its curve ([`fog_curve`]) per vertex, interpolated.
     if (wow_light.fog_color.w > 0.5) {
-        let factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
+        let factor = in.fog;
         tuned = mix(wow_light.fog_color.xyz, tuned, factor);
     }
 

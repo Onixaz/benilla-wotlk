@@ -789,7 +789,7 @@ fn drive_ship_props(
                         if let Some(c) = b.outgoing.clip.filter(|_| w_out > 0.0) {
                             v.push(format!(
                                 "{c}:w{w_out:.2}:t{:.2}",
-                                b.outgoing.sample_time_secs(now_ms)
+                                b.outgoing.sample_outgoing_ms(now_ms) as f32 / 1000.0
                             ));
                         }
                         v

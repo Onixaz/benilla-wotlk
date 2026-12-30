@@ -1627,6 +1627,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         };
         let anims = ModelAnimations {
             clips: vec![clip(0, 0, 32.6), clip(148, 1, 32.6), clip(149, 2, 0.0)],
@@ -1909,6 +1910,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         let anims = ModelAnimations {
             clips: vec![sequence],
@@ -3092,6 +3094,7 @@ mod tests {
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
+                outgoing_clamps: false,
             }],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),

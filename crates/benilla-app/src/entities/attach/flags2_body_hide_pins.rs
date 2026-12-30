@@ -112,6 +112,7 @@ fn body_batch(app: &mut App, root: Entity) -> Entity {
     };
     let skin: CharSkinMaterials = (None, None, None, (None, None));
     let dress = PartDress {
+        scene: crate::entities::frame_scene::SceneOf::World,
         rooms: None,
         unit: root,
         mounted_by: None,

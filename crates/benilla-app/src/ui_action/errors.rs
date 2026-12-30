@@ -439,16 +439,19 @@ pub(crate) struct ToolCheck<'a> {
 
 /// The reference's pre-send token check (`0x8091d0`), run on every cast path before any packet: the
 /// first missing totem item (a presence test), then the first `TotemCategory` no carried tool
-/// covers, then the first short reagent (a count), refuses locally as `0x78`, `0x9c` (naming the
-/// category) or `0x5c` and returns `true`. On 12340 the gathering tools are categories, so the tool
-/// leg is the source of "Requires Mining Pick". Without `tools` the category leg is skipped; a
-/// missing self store skips the check, as the reference's active-player gate does.
+/// covers, then the no-reagent-cost waiver (`0x800d60`) and the first short reagent (a count),
+/// refusing locally as `0x78`, `0x9c` (naming the category) or `0x5c` and returning `true`. On
+/// 12340 the gathering tools are categories, so the tool leg is the source of "Requires Mining
+/// Pick". Without `tools` the category leg is skipped; a missing self store skips the check, as
+/// the reference's active-player gate does.
 pub(crate) fn reagent_totem_refusal(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
     self_store: Option<&ObjectStore>,
     objects: &crate::net::Objects,
+    items: &crate::items::Items,
     tools: Option<ToolCheck>,
+    spell_mods: &crate::spell::SpellModifiers,
     errors: &mut impl super::CastRefusals,
 ) -> bool {
     let (Some(d), Some(store)) = (def, self_store) else {
@@ -464,7 +467,10 @@ pub(crate) fn reagent_totem_refusal(
         errors.push_local_arg(spell_id, 0x9c, category);
         return true;
     }
-    if first_short_reagent(d, store, objects).is_some() {
+    if crate::spell::usable::has_no_reagent_cost(d, store, spell_mods) {
+        return false;
+    }
+    if first_short_reagent(spell_id, d, store, objects, items).is_some() {
         debug!("cast {spell_id} refused locally — short reagent (0x5c)");
         errors.push_local(spell_id, 0x5c);
         return true;
@@ -509,17 +515,22 @@ pub(super) fn first_missing_totem(
         .find(|&t| count_of(&store.0, objects, t, InventoryScope::CARRIED) == 0)
 }
 
-/// The first reagent we hold too few of: the slot the token check fails on.
+/// The first reagent we hold too few of (`0x8091d0`), its count raised by `0x8092b4`-`0x80931a` for the item's charged spell blocks naming this spell.
 pub(super) fn first_short_reagent(
+    spell_id: u32,
     d: &benilla_formats::SpellDisplay,
     store: &ObjectStore,
     objects: &crate::net::Objects,
+    items: &crate::items::Items,
 ) -> Option<u32> {
     d.reagents
         .iter()
         .copied()
         .filter(|&(id, _)| id != 0)
-        .find(|&(id, n)| count_of(&store.0, objects, id, InventoryScope::CARRIED) < n)
+        .find(|&(id, n)| {
+            count_of(&store.0, objects, id, InventoryScope::CARRIED)
+                < crate::spell::usable::reagent_required(spell_id, n, id, items)
+        })
         .map(|(id, _)| id)
 }
 
@@ -993,7 +1004,9 @@ mod totem_reagent_tests {
             Some(&mining),
             Some(&st),
             &objs.get(),
+            &items,
             Some(tools),
+            &Default::default(),
             &mut errors
         ));
         assert_eq!(
@@ -1007,10 +1020,95 @@ mod totem_reagent_tests {
             Some(&mining),
             Some(&st),
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert_eq!(errors.as_slice(), &[CastFail::local(2575, 0x5c)]);
+    }
+
+    /// `0x800d60`: the waiver sits after the totem and tool legs, so a waived reagent passes while
+    /// a missing totem still refuses `0x78`.
+    #[test]
+    fn the_waiver_skips_reagents_but_never_totems() {
+        let mut objs = objects();
+        let items = crate::items::Items::default();
+        let store_with = |pairs: &[(u16, u32)]| ObjectStore(ObjectFields::from_pairs(pairs));
+        let mut reagents = [(0, 0); 8];
+        reagents[0] = (17056, 1);
+        let mut errors: Vec<CastFail> = Vec::new();
+        // Preparation: UNIT_FIELD_FLAGS bit 0x20 and AttributesEx5 bit 0x2.
+        let prepared = store_with(&[(benilla_protocol::field::FIELD_UNIT_FLAGS, 0x20)]);
+        let prep_spell = SpellDisplay {
+            attributes_ex5: 0x2,
+            reagents,
+            ..Default::default()
+        };
+        assert!(!reagent_totem_refusal(
+            130,
+            Some(&prep_spell),
+            Some(&prepared),
+            &objs.get(),
+            &items,
+            None,
+            &Default::default(),
+            &mut errors
+        ));
+        // The same spell without the attribute still refuses its reagent.
+        let plain = SpellDisplay {
+            reagents,
+            ..Default::default()
+        };
+        assert!(reagent_totem_refusal(
+            130,
+            Some(&plain),
+            Some(&prepared),
+            &objs.get(),
+            &items,
+            None,
+            &Default::default(),
+            &mut errors
+        ));
+        // A missing totem refuses even while the class mask waives the reagents.
+        let masked = store_with(&[(
+            benilla_protocol::field::FIELD_PLAYER_NO_REAGENT_COST_2,
+            1 << 3,
+        )]);
+        let mut mods = crate::spell::SpellModifiers::default();
+        mods.set_class_family(3);
+        let spell_with_totem = SpellDisplay {
+            spell_family: 3,
+            spell_family_flags: 1u128 << (32 + 3),
+            totems: [2901, 0],
+            reagents,
+            ..Default::default()
+        };
+        assert!(reagent_totem_refusal(
+            130,
+            Some(&spell_with_totem),
+            Some(&masked),
+            &objs.get(),
+            &items,
+            None,
+            &mods,
+            &mut errors
+        ));
+        assert!(errors.iter().any(|e| e.reason == 0x78), "{errors:?}");
+        let spell = SpellDisplay {
+            totems: [0, 0],
+            ..spell_with_totem
+        };
+        assert!(!reagent_totem_refusal(
+            130,
+            Some(&spell),
+            Some(&masked),
+            &objs.get(),
+            &items,
+            None,
+            &mods,
+            &mut errors
+        ));
     }
 
     /// Against empty bags: a totem spell refuses `0x78`, a reagent spell `0x5c`, totems first; a
@@ -1018,6 +1116,7 @@ mod totem_reagent_tests {
     #[test]
     fn missing_materials_refuse_with_the_refs_reasons() {
         let mut objs = objects();
+        let items = crate::items::Items::default();
         let st = store();
         let mining = spell([2901, 0], [(0, 0); 8]);
         let mut errors: Vec<CastFail> = Vec::new();
@@ -1026,7 +1125,9 @@ mod totem_reagent_tests {
             Some(&mining),
             Some(&st),
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert_eq!(errors.as_slice(), &[CastFail::local(2575, 0x78)]);
@@ -1040,7 +1141,9 @@ mod totem_reagent_tests {
             Some(&slow_fall),
             Some(&st),
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert_eq!(errors.as_slice(), &[CastFail::local(130, 0x5c)]);
@@ -1052,7 +1155,9 @@ mod totem_reagent_tests {
             Some(&both),
             Some(&st),
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert_eq!(errors.as_slice(), &[CastFail::local(1, 0x78)]);
@@ -1064,7 +1169,9 @@ mod totem_reagent_tests {
             Some(&plain),
             Some(&st),
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert!(!reagent_totem_refusal(
@@ -1072,7 +1179,9 @@ mod totem_reagent_tests {
             None,
             Some(&st),
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert!(!reagent_totem_refusal(
@@ -1080,25 +1189,71 @@ mod totem_reagent_tests {
             Some(&mining),
             None,
             &objs.get(),
+            &items,
             None,
+            &Default::default(),
             &mut errors
         ));
         assert!(errors.is_empty());
+    }
+
+    /// `0x8092b4`-`0x80931a`: every reagent-item spell block naming the cast spell with nonzero charges raises the count the slot needs by one.
+    #[test]
+    fn a_reagent_items_own_cast_charges_raise_its_count() {
+        use benilla_protocol::messages::ItemSpellEntry;
+        let block = |index, spell_id, charges| ItemSpellEntry {
+            index,
+            spell_id,
+            trigger: 0,
+            charges,
+            cooldown_ms: 0,
+            category: 0,
+            category_cooldown_ms: 0,
+        };
+        let mut items = crate::items::Items::default();
+        let mut template = crate::items::test_template("Charged reagent");
+        template.spells = vec![
+            block(0, 900, 1),
+            block(1, 900, 0),
+            block(2, 900, -1),
+            block(3, 901, 2),
+        ];
+        items.insert_template(17056, Some(template));
+        assert_eq!(
+            crate::spell::usable::reagent_required(900, 1, 17056, &items),
+            3,
+            "two charged blocks of this spell add one each; charges 0 does not"
+        );
+        assert_eq!(
+            crate::spell::usable::reagent_required(901, 1, 17056, &items),
+            2
+        );
+        assert_eq!(
+            crate::spell::usable::reagent_required(902, 1, 17056, &items),
+            1
+        );
     }
 
     /// Against empty bags, the first nonzero totem and reagent.
     #[test]
     fn first_failing_slot_is_named() {
         let mut objs = objects();
+        let items = crate::items::Items::default();
         let st = store();
         let mut reagents = [(0, 0); 8];
         reagents[1] = (17056, 1);
         let d = spell([0, 7005], reagents);
         assert_eq!(first_missing_totem(&d, &st, &objs.get()), Some(7005));
-        assert_eq!(first_short_reagent(&d, &st, &objs.get()), Some(17056));
+        assert_eq!(
+            first_short_reagent(1, &d, &st, &objs.get(), &items),
+            Some(17056)
+        );
         let none = spell([0, 0], [(0, 0); 8]);
         assert_eq!(first_missing_totem(&none, &st, &objs.get()), None);
-        assert_eq!(first_short_reagent(&none, &st, &objs.get()), None);
+        assert_eq!(
+            first_short_reagent(1, &none, &st, &objs.get(), &items),
+            None
+        );
     }
 }
 

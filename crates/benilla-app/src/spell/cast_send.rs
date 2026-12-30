@@ -26,7 +26,7 @@ use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
 use crate::unit_auras::UnitAuras;
 
 use super::{cast_target, rank_pick, validator, AutoRepeatActive};
-use crate::ui_action::{reagent_totem_refusal, CastRefusals, Spells};
+use crate::ui_action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
 
 /// What the commit sends: the cast send branches on whether the pending-cast guid (the item's when
 /// the cast attempt got one, else the caster's) is the caster's; the item arm sends
@@ -81,15 +81,34 @@ fn bound_target(bound: TargetedBind) -> UseItemTarget {
     }
 }
 
-/// `0x8054f0`'s caster gate (`0x805501`-`0x805518`, `0x7fe8d0`) behind the count gate
-/// (`0x8055ab`): the active player or our controlled unit cast it.
+/// `0x8054f0`'s caster gate (`0x805501`-`0x805518`, `0x7fe8d0`): the active player or our
+/// controlled unit cast it, which gates the next-spell chain whatever the record's count.
+pub(crate) fn finishes_for(
+    active: Option<u64>,
+    controlled: Option<u64>,
+    caster: Option<u64>,
+) -> bool {
+    caster.is_some_and(|caster| active == Some(caster) || controlled == Some(caster))
+}
+
+/// A corpse target's range inputs (`0x801692`): the spell's own kind and the caster's reach,
+/// since the lookup has no unit to read the target reach from.
+fn corpse_range(mut range: cast_target::RangeInputs, helpful: bool) -> cast_target::RangeInputs {
+    range.target = Some(benilla_formats::RangeUnit {
+        assist: helpful,
+        ..benilla_formats::RangeUnit::still(range.caster.reach)
+    });
+    range
+}
+
+/// [`finishes_for`] behind the count gate (`0x8055ab`): only a nonzero count updates the selection.
 pub(crate) fn selects_unit(
     active: Option<u64>,
     controlled: Option<u64>,
     caster: Option<u64>,
     count: u8,
 ) -> bool {
-    count != 0 && caster.is_some_and(|caster| active == Some(caster) || controlled == Some(caster))
+    count != 0 && finishes_for(active, controlled, caster)
 }
 
 /// `0x80cd3e`: `AttributesEx6 & 0x40000` casts as the pet's owner, the player.
@@ -106,35 +125,6 @@ pub(crate) fn casts_as_pet(
     match commit {
         CastCommit::Pet { caster } if !owner_casts(def) => Some(caster),
         _ => None,
-    }
-}
-
-/// The record a targeting cursor's click files (`0x80cda8`): the item's guid for an item use, the
-/// pet for a pet's cast, else the click's casterless record.
-fn targeted_record(
-    spell_id: u32,
-    commit: CastCommit,
-    count: u8,
-    target: Option<u64>,
-) -> crate::spell::PendingRecord {
-    let target = target.unwrap_or(0);
-    match commit {
-        CastCommit::Item {
-            entry, item_guid, ..
-        } => crate::spell::PendingRecord {
-            target,
-            item: Some(entry),
-            ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
-        },
-        CastCommit::Pet { caster } => crate::spell::PendingRecord {
-            target,
-            pet: true,
-            ..crate::spell::PendingRecord::player(spell_id, count, caster)
-        },
-        _ => crate::spell::PendingRecord {
-            target,
-            ..crate::spell::PendingRecord::player(spell_id, count, 0)
-        },
     }
 }
 
@@ -247,6 +237,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) unit_auras: Query<'w, 's, &'static UnitAuras>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
+    /// The looted object, the loot-target refusal of disenchant and enchanting casts (`0x71b700`).
+    pub(crate) loot_latch: Option<ResMut<'w, crate::ui_loot::LootLatch>>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
     pub(crate) modal: crate::auto_combat::ModalNextSpell<'w>,
     /// Combat-mode bits (`[player+0x1858]`), read by the attempt tail (`0x80d921`, `0x80d96a`).
@@ -408,7 +400,18 @@ impl CastLadder<'_, '_> {
         }
     }
 
-    /// `0x8054c0`-`0x8054e5` and `0x8055a7`-`0x8055b5`: the selection update for the active player or our controlled unit (`0x7fe8d0`) with a non-zero count.
+    /// `0x8054f0`'s caster gate (`0x805501`-`0x805518`, `0x7fe8d0`) for the active player or our controlled unit.
+    fn finishes(&self, caster: Option<u64>) -> bool {
+        let active = self.self_guid.as_deref().and_then(|g| g.0);
+        let controlled = self
+            .own
+            .single()
+            .ok()
+            .and_then(|(store, _)| store.0.unit_pet_guid());
+        finishes_for(active, controlled, caster)
+    }
+
+    /// [`Self::finishes`] behind the nonzero count gate (`0x8055ab`).
     fn selects(&self, caster: Option<u64>, count: u8) -> bool {
         let active = self.self_guid.as_deref().and_then(|g| g.0);
         let controlled = self
@@ -472,23 +475,12 @@ impl CastLadder<'_, '_> {
         };
         if let Some(reason) = self.target_refusal(spell_id, commit, target) {
             debug!("spell: {spell_id} refused at the send — the target aura legs ({reason:#x})");
-            self.ground.clear();
-            self.press.push_local(spell_id, reason);
-            // `0x8054f0`: the chain and the selection update behind the caster gate, the record released after it.
-            let unit = casts_as_pet(
+            self.refuse_targeted_at(
+                spell_id,
                 commit,
-                self.spells.as_deref().and_then(|s| s.catalog.get(spell_id)),
-            );
-            let caster = unit.or(self.self_guid.as_deref().and_then(|g| g.0));
-            let gate = self.selects(caster, count);
-            let record = targeted_record(spell_id, commit, count, target);
-            queue_refusal_finish(
-                &mut self.press,
-                self.pending.as_mut(),
-                &mut self.ecs,
-                record,
-                gate,
-                unit,
+                count,
+                target,
+                CastFail::local(spell_id, reason),
             );
             return;
         }
@@ -505,24 +497,17 @@ impl CastLadder<'_, '_> {
         }
         // The send reads the stand (`0x80aea6`), the mount (`0x80aee7`) and the form (`0x80af6c`) itself.
         let (prelude, refusal) = self.send_prelude(spell_id);
-        // The send clears the cursor's pending cast before it goes out (`0x80b4a2`).
-        self.ground.clear();
         let stands = prelude.stand && self.press.raises_at_step();
         let cancel_auras = prelude.send(&self.commands, &mut self.ecs, &mut self.press);
         // A refusal ends the cursor's cast, runs the finish (`0x7fee74`, `0x8054f0`) and updates the selection (`0x8055b5`).
         if let Some(reason) = refusal {
             debug!("spell: {spell_id} refused at the send ({reason:#x})");
-            self.press.push_local(spell_id, reason);
-            let caster = self.self_guid.as_deref().and_then(|g| g.0);
-            let gate = self.selects(caster, count);
-            let record = targeted_record(spell_id, commit, count, target);
-            queue_refusal_finish(
-                &mut self.press,
-                self.pending.as_mut(),
-                &mut self.ecs,
-                record,
-                gate,
-                None,
+            self.refuse_targeted_at(
+                spell_id,
+                commit,
+                count,
+                target,
+                CastFail::local(spell_id, reason),
             );
             return;
         }
@@ -533,18 +518,7 @@ impl CastLadder<'_, '_> {
             // The item send joins the shared tail that raises `SENT` for the active player (`0x80b2dc` -> `0x80b348`, `0x80b514`).
             sent: Some(target),
             // The cursor's record goes on the list with the send (`0x80cda4`).
-            record: crate::spell::PendingRecord {
-                target: target.unwrap_or(0),
-                ..match commit {
-                    CastCommit::Item {
-                        entry, item_guid, ..
-                    } => crate::spell::PendingRecord {
-                        item: Some(entry),
-                        ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
-                    },
-                    _ => crate::spell::PendingRecord::player(spell_id, count, 0),
-                }
-            },
+            record: attempt_record(commit, spell_id, count, None, target.unwrap_or(0)),
             on_next_swing: false,
             tail: SendTail {
                 spell_id,
@@ -569,6 +543,7 @@ impl CastLadder<'_, '_> {
             self.pending.as_mut(),
             self.queued_melee.as_mut(),
             &mut self.press,
+            self.ground.as_mut(),
         );
         if let Some(tail) = tail {
             self.finish_send(tail);
@@ -657,7 +632,24 @@ impl CastLadder<'_, '_> {
         // The attempt files its record with the next count (`0x80cda8`).
         let count = rest.unwrap_or_else(|| self.pending.take_count());
         let rest = rest.is_some();
-        if !rest && caster_dead_refusal(spell_id, Some(d), ctx.rel.self_store, &mut self.press) {
+        let commit = CastCommit::Pet { caster: pet };
+        let gate = self.finishes(ctx.self_guid);
+        let attempt = Attempt {
+            def: Some(d),
+            commit,
+            spell_id,
+            count,
+            caster: ctx.self_guid,
+            gate,
+        };
+        if !rest
+            && caster_dead_refusal(
+                spell_id,
+                Some(d),
+                ctx.rel.self_store,
+                &mut attempt.sink(&mut self.press, self.pending.as_mut(), 0),
+            )
+        {
             return;
         }
         // The same spell pending for this caster bails on cooldown or `0x404` (`0x80d34b`, `0x80d36d`): the pet's history for the pet.
@@ -705,7 +697,12 @@ impl CastLadder<'_, '_> {
                 debug!(
                     "ui_pet: pet cast {spell_id} refused locally — no combo points ({reason:#x})"
                 );
-                self.press.push_local(spell_id, reason);
+                attempt.refuse(
+                    &mut self.press,
+                    self.pending.as_mut(),
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
         }
@@ -716,6 +713,7 @@ impl CastLadder<'_, '_> {
         };
         let mut pending_word = None;
         let mut deferred_refusal = None;
+        let mut corpse_target = None;
         let target = match cast_target::resolve_cast_target(
             Some(d),
             &candidates,
@@ -726,12 +724,21 @@ impl CastLadder<'_, '_> {
                 None
             }
             cast_target::CastWireTarget::Unit(guid) => Some(guid),
+            cast_target::CastWireTarget::Corpse(guid, bit) => {
+                corpse_target = Some(bit);
+                Some(guid)
+            }
             cast_target::CastWireTarget::Targeting(word) => {
                 pending_word = Some(word);
                 None
             }
             cast_target::CastWireTarget::Refused(reason) => {
-                self.press.push_local(spell_id, reason);
+                attempt.refuse(
+                    &mut self.press,
+                    self.pending.as_mut(),
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
             cast_target::CastWireTarget::RefusedAtArm(reason) => {
@@ -744,16 +751,30 @@ impl CastLadder<'_, '_> {
                 .spells
                 .as_ref()
                 .and_then(|s| s.ranges.get(d.range_index));
-            if let Some(reason) = ctx.range.refusal(d, row, &self.spell_mods) {
+            let range = match corpse_target {
+                Some(_) => corpse_range(ctx.range, d.is_helpful()),
+                None => ctx.range,
+            };
+            if let Some(reason) = range.refusal(d, row, &self.spell_mods) {
                 debug!("ui_pet: pet cast {spell_id} refused locally — range ({reason:#x})");
-                self.press.push_local(spell_id, reason);
+                attempt.refuse(
+                    &mut self.press,
+                    self.pending.as_mut(),
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
         }
         // The arena legs, the inhibit check's first (`0x739650`).
         if let Some(reason) = validator::cast_arena_refusal(d, self.arena.in_arena()) {
             debug!("ui_pet: pet cast {spell_id} refused locally — the arena legs ({reason:#x})");
-            self.press.push_local(spell_id, reason);
+            attempt.refuse(
+                &mut self.press,
+                self.pending.as_mut(),
+                CastFail::local(spell_id, reason),
+                0,
+            );
             return;
         }
         // The not-ready leg, ahead of the power leg (`0x739650`): a cast as another unit reads that
@@ -764,8 +785,12 @@ impl CastLadder<'_, '_> {
             .is_some_and(|bar| bar.cooldowns.not_ready(spell_id, 0, Some(d), now))
         {
             debug!("ui_pet: pet cast {spell_id} refused locally — not ready");
-            self.press
-                .push_local(spell_id, CastCommit::Pet { caster: pet }.not_ready_reason());
+            attempt.refuse(
+                &mut self.press,
+                self.pending.as_mut(),
+                CastFail::local(spell_id, commit.not_ready_reason()),
+                0,
+            );
             return;
         }
         if let Some(store) = ctx.rel.self_store {
@@ -775,7 +800,12 @@ impl CastLadder<'_, '_> {
                 &self.spell_mods,
                 super::usable::Predicted::read(self.cvars.as_deref()),
             ) {
-                self.press.push_local(spell_id, 0x4d);
+                attempt.refuse(
+                    &mut self.press,
+                    self.pending.as_mut(),
+                    CastFail::local(spell_id, 0x4d),
+                    0,
+                );
                 return;
             }
         }
@@ -804,10 +834,14 @@ impl CastLadder<'_, '_> {
                     .unwrap_or_default()
             },
         ) {
-            match mechanic {
-                Some(m) => self.press.push_local_arg(spell_id, reason, m),
-                None => self.press.push_local(spell_id, reason),
-            }
+            let fail = match mechanic {
+                Some(m) => CastFail {
+                    arg: Some(m),
+                    ..CastFail::local(spell_id, reason)
+                },
+                None => CastFail::local(spell_id, reason),
+            };
+            attempt.refuse(&mut self.press, self.pending.as_mut(), fail, 0);
             return;
         }
         // The legs after crowd control, on the pet, which no auto-stand, -dismount or -unshift
@@ -820,14 +854,23 @@ impl CastLadder<'_, '_> {
             &self.spell_mods,
             &self.area_gate,
         ) {
-            match arg {
-                Some(arg) => self.press.push_local_arg(spell_id, reason, arg),
-                None => self.press.push_local(spell_id, reason),
-            }
+            let fail = match arg {
+                Some(arg) => CastFail {
+                    arg: Some(arg),
+                    ..CastFail::local(spell_id, reason)
+                },
+                None => CastFail::local(spell_id, reason),
+            };
+            attempt.refuse(&mut self.press, self.pending.as_mut(), fail, 0);
             return;
         }
         if let Some(reason) = deferred_refusal {
-            self.press.push_local(spell_id, reason);
+            attempt.refuse(
+                &mut self.press,
+                self.pending.as_mut(),
+                CastFail::local(spell_id, reason),
+                0,
+            );
             return;
         }
         if let Some(word) = pending_word {
@@ -875,33 +918,23 @@ impl CastLadder<'_, '_> {
             .spells
             .as_deref()
             .and_then(|sp| sp.catalog.get(spell_id));
+        let send_attempt = attempt.with(send_def, spell_id);
         if let Some(reason) = send_target_refusal(send_def, self.spells.as_deref(), ctx, target) {
             debug!(
                 "ui_pet: pet cast {spell_id} refused locally — the target aura legs ({reason:#x})"
             );
-            self.press.push_local(spell_id, reason);
-            // `0x8054f0`: the chain and the selection update behind the caster gate, the record released after it.
-            let gate = self.selects(ctx.self_guid, count);
-            let unit = ctx.self_guid.filter(|&g| g == pet);
-            let record = crate::spell::PendingRecord {
-                pet: true,
-                target: target.unwrap_or(0),
-                ..crate::spell::PendingRecord::player(spell_id, count, pet)
-            };
-            queue_refusal_finish(
+            send_attempt.refuse(
                 &mut self.press,
                 self.pending.as_mut(),
-                &mut self.ecs,
-                record,
-                gate,
-                unit,
+                CastFail::local(spell_id, reason),
+                target.unwrap_or(0),
             );
             // The refused send still returns true (`0x80c8ad`), so the attempt tail runs (`0x80d8ef`).
             self.pending.mark_went(count);
             let tail = SendTail {
                 spell_id,
                 // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
-                caster: unit,
+                caster: ctx.self_guid.filter(|&g| g == pet),
                 visuals: false,
                 attack_at: target,
                 now,
@@ -916,7 +949,11 @@ impl CastLadder<'_, '_> {
             return;
         }
         let attack_at = target;
-        let target = target.map_or(UseItemTarget::SelfImplicit, UseItemTarget::Unit);
+        let target = match (target, corpse_target) {
+            (Some(unit), Some(bit)) => UseItemTarget::Corpse(bit, unit),
+            (Some(unit), None) => UseItemTarget::Unit(unit),
+            (None, _) => UseItemTarget::SelfImplicit,
+        };
         // The sent cast runs the attempt tail after its GCD start (`0x80c8ad` -> `0x80d8ef`).
         let tail = SendTail {
             spell_id,
@@ -1000,6 +1037,49 @@ impl CastLadder<'_, '_> {
         }
     }
 
+    /// A refusal of the armed targeting cursor's cast (`0x808200`): the cursor's record (`0x80cda8`)
+    /// keeps its count, its caster, the chain caster and the selection gate, with `target` the
+    /// bound guid (`0x805587`) or 0.
+    pub(crate) fn refuse_targeted(
+        &mut self,
+        spell_id: u32,
+        commit: CastCommit,
+        target: Option<u64>,
+        fail: crate::ui_action::CastFail,
+    ) {
+        let count = self.ground.count();
+        self.refuse_targeted_at(spell_id, commit, count, target, fail);
+    }
+
+    /// [`Self::refuse_targeted`] with the cursor record's count already taken, for a click that clears the cursor first.
+    fn refuse_targeted_at(
+        &mut self,
+        spell_id: u32,
+        commit: CastCommit,
+        count: u8,
+        target: Option<u64>,
+        fail: crate::ui_action::CastFail,
+    ) {
+        let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
+        let caster =
+            casts_as_pet(commit, def).or_else(|| self.self_guid.as_deref().and_then(|g| g.0));
+        let gate = self.finishes(caster);
+        let attempt = Attempt {
+            def,
+            commit,
+            spell_id,
+            count,
+            caster,
+            gate,
+        };
+        attempt.refuse(
+            &mut self.press,
+            self.pending.as_mut(),
+            fail,
+            target.unwrap_or(0),
+        );
+    }
+
     /// The cast attempt's dead rung alone, for the Attack button, whose short-circuit leaves the
     /// ladder right after it.
     pub(crate) fn dead_refusal(
@@ -1008,7 +1088,27 @@ impl CastLadder<'_, '_> {
         self_store: Option<&crate::net::ObjectStore>,
     ) -> bool {
         let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
-        caster_dead_refusal(spell_id, def, self_store, &mut self.press)
+        if !dead_refusal_condition(def, self_store) {
+            return false;
+        }
+        let count = self.pending.take_count();
+        let caster = self.self_guid.as_deref().and_then(|g| g.0);
+        let gate = self.finishes(caster);
+        let attempt = Attempt {
+            def,
+            commit: CastCommit::Spell,
+            spell_id,
+            count,
+            caster,
+            gate,
+        };
+        attempt.refuse(
+            &mut self.press,
+            self.pending.as_mut(),
+            CastFail::local(spell_id, 0x13),
+            0,
+        );
+        true
     }
 
     /// Run the ladder for `spell_id` and commit as `commit` says, with no attack pick: no 1.12 item
@@ -1019,7 +1119,18 @@ impl CastLadder<'_, '_> {
         ctx: &cast_target::CastContext,
         commit: CastCommit,
     ) {
-        self.send_bound(spell_id, ctx, commit, None, None, None);
+        self.send_bound(spell_id, ctx, commit, None, None, None, false);
+    }
+
+    /// A chained cast from the finish (`0x805587`): the cast entry `0x80cce0` alone, without the
+    /// action button's auto-repeat re-press toggle, which sits ahead of it in the press.
+    pub(crate) fn send_chained(
+        &mut self,
+        spell_id: u32,
+        ctx: &cast_target::CastContext,
+        commit: CastCommit,
+    ) {
+        self.send_bound(spell_id, ctx, commit, None, None, None, true);
     }
 
     /// A player's spell press (`UseAction`, `CastSpell`, `CastSpellByName`): the ladder with the cast attempt's attack pick, a step of its own ([`attack_pick_step`]).
@@ -1035,7 +1146,15 @@ impl CastLadder<'_, '_> {
             passed,
             count: 0,
         };
-        self.send_bound(spell_id, ctx, CastCommit::Spell, None, Some(held), None);
+        self.send_bound(
+            spell_id,
+            ctx,
+            CastCommit::Spell,
+            None,
+            Some(held),
+            None,
+            false,
+        );
     }
 
     /// The press held at the attack pick, if one is.
@@ -1046,7 +1165,15 @@ impl CastLadder<'_, '_> {
     /// A held press after its pick, at the unit the pick left selected: the rungs below the pick, with the attempt's own count (`0x80d661`, `0x80d6ad`).
     pub(crate) fn resume_after_pick(&mut self, held: HeldCast, ctx: &cast_target::CastContext) {
         let from = Some((Rung::AttackPick, held.count));
-        self.send_bound(held.spell_id, ctx, CastCommit::Spell, None, None, from);
+        self.send_bound(
+            held.spell_id,
+            ctx,
+            CastCommit::Spell,
+            None,
+            None,
+            from,
+            false,
+        );
     }
 
     /// The ladder for a cast the caller already bound to a GameObject (a lock opener): the cast
@@ -1057,7 +1184,15 @@ impl CastLadder<'_, '_> {
         ctx: &cast_target::CastContext,
         go_guid: u64,
     ) {
-        self.send_bound(spell_id, ctx, CastCommit::Spell, Some(go_guid), None, None);
+        self.send_bound(
+            spell_id,
+            ctx,
+            CastCommit::Spell,
+            Some(go_guid),
+            None,
+            None,
+            false,
+        );
     }
 
     fn send_bound(
@@ -1068,10 +1203,22 @@ impl CastLadder<'_, '_> {
         on_object: Option<u64>,
         hold: Option<HeldCast>,
         rest: Option<(Rung, u8)>,
+        chained: bool,
     ) {
+        // `0x80cd18`: a spell with `Attributes 0x40` ends nothing and takes no count.
+        if rest.is_none()
+            && self
+                .spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(spell_id))
+                .is_some_and(|d| d.attributes & 0x40 != 0)
+        {
+            return;
+        }
         // The attempt files its record with the next count (`0x80cda8`); its rest keeps it.
         let (from, count) = rest.unwrap_or_else(|| (Rung::Top, self.pending.take_count()));
-        let refusal_selects = self.selects(ctx.self_guid, count);
+        let refusal_selects = self.finishes(ctx.self_guid);
+        let looting = self.loot_latch.as_deref().is_some_and(|l| l.0.is_some());
         let played = self.trade_window.0.as_deref().map_or(0, |c| c.now());
         let enchants = self.trade_window.1.as_deref();
         let objects = &self.objects;
@@ -1123,26 +1270,57 @@ impl CastLadder<'_, '_> {
             self.auto_repeat.as_mut(),
             self.ground.as_mut(),
             &mut self.held_for_pick,
-            (&self.area_gate, self.arena.in_arena()),
+            (&self.area_gate, self.arena.in_arena(), looting),
             super::usable::Predicted::read(self.cvars.as_deref()),
             &mut self.press,
             refusal_selects,
+            chained,
         );
     }
+}
+
+/// `0x80d154`: a possessed player refuses a melee or restricted spell, a fleeing one a non-melee spell, with `CANT_DO_THAT_RIGHT_NOW` (`0xad`).
+fn possessed_or_fleeing_refusal(
+    spell_id: u32,
+    def: Option<&benilla_formats::SpellDisplay>,
+    store: Option<&crate::net::ObjectStore>,
+) -> Option<u8> {
+    let (d, store) = (def?, store?);
+    if store.0.object_type() != Some(benilla_protocol::messages::ObjectType::Player) {
+        return None;
+    }
+    let melee = d.is_melee_auto_attack() || d.attributes & 0x2 != 0 || d.attributes_ex2 & 0x20 != 0;
+    let flags = store.0.unit_flags();
+    let refused = if flags & 0x0100_0000 != 0 {
+        melee || d.initiates_combat()
+    } else {
+        !melee && flags & 0x0080_0000 != 0
+    };
+    if !refused {
+        return None;
+    }
+    debug!("ui_action: cast {spell_id} refused locally — possessed or fleeing (0xad)");
+    Some(benilla_protocol::messages::wotlk_cast_fail_shared(0xad))
 }
 
 /// The cast attempt's dead rung, after the profession intercept and ahead of the Attack
 /// short-circuit: a dead or ghost caster is refused with 0x13, "You are dead", unless the spell is
 /// castable while dead (`Attributes & 0x800000`).
+fn dead_refusal_condition(
+    def: Option<&benilla_formats::SpellDisplay>,
+    self_store: Option<&crate::net::ObjectStore>,
+) -> bool {
+    self_store.is_some_and(|s| s.0.is_dead_or_ghost())
+        && !def.is_some_and(|d| d.attributes & benilla_formats::ATTR_CASTABLE_WHILE_DEAD != 0)
+}
+
 fn caster_dead_refusal(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
     self_store: Option<&crate::net::ObjectStore>,
     cast_errors: &mut impl CastRefusals,
 ) -> bool {
-    if !self_store.is_some_and(|s| s.0.is_dead_or_ghost())
-        || def.is_some_and(|d| d.attributes & benilla_formats::ATTR_CASTABLE_WHILE_DEAD != 0)
-    {
+    if !dead_refusal_condition(def, self_store) {
         return false;
     }
     debug!("ui_action: cast {spell_id} refused locally — dead or a ghost (0x13)");
@@ -1196,26 +1374,48 @@ fn send_spell_cast(
     auto_repeat: &mut AutoRepeatActive,
     ground: &mut super::targeting::SpellTargeting,
     held_for_pick: &mut HeldForPick,
-    // The area gate and whether the current map is an arena.
-    (area_gate, in_arena): (&crate::area::CastAreaGate, bool),
+    // The area gate, whether the current map is an arena, and whether an object is being looted.
+    (area_gate, in_arena, looting): (&crate::area::CastAreaGate, bool, bool),
     predicted: super::usable::Predicted,
     press: &mut crate::ui_cast::PressSignals,
     // `0x8054f0`'s end gate: the record's caster is the active player or our controlled unit.
     refusal_selects: bool,
+    // A chained cast (`0x805587`), which skips the action button's auto-repeat re-press toggle.
+    chained: bool,
 ) {
     let now = Instant::now();
     let def = spells.and_then(|s| s.catalog.get(spell_id));
+    let attempt = Attempt {
+        def,
+        commit,
+        spell_id,
+        count,
+        caster: ctx.self_guid,
+        gate: refusal_selects,
+    };
     let top = from == Rung::Top;
     // The cast attempt's first branch (ahead of every gate): an `Effect[0] == TRADE_SKILL` cast
     // never reaches the wire; the crafting window opens instead.
     if top && def.is_some_and(|d| d.effects[0] == benilla_formats::SPELL_EFFECT_TRADE_SKILL) {
         debug!("ui_action: cast {spell_id} is a profession opener — the crafting book opens, no packet");
         press.trade_skill_open(spell_id);
+        // `0x80d0be` -> `0x8055c0`: the pending record ends with 0xbb (`0x7fecc0`) and finishes.
+        if let Some(caster) = ctx.self_guid {
+            press.succeeded(caster, spell_id, count);
+            press.finish_refused(RefusalFinish {
+                spell_id,
+                cast_count: count,
+                caster,
+                unit: None,
+                gate: attempt.gate,
+                target: 0,
+            });
+        }
         return;
     }
     // The re-press toggle: pressing the running auto-repeat spell cancels it. The reference does
     // this in the action-button handler, before the cast attempt is called.
-    if top && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
+    if top && !chained && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
         debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
         let self_e = self_player.single().ok().map(|(e, ..)| e);
         crate::creature_anim::cancel_auto_repeat_local(
@@ -1227,7 +1427,51 @@ fn send_spell_cast(
         );
         return;
     }
-    if top && caster_dead_refusal(spell_id, def, ctx.rel.self_store, &mut *press) {
+    if top {
+        if let Some(reason) = possessed_or_fleeing_refusal(spell_id, def, ctx.rel.self_store) {
+            attempt.refuse(
+                &mut *press,
+                &mut *pending,
+                CastFail::local(spell_id, reason),
+                0,
+            );
+            return;
+        }
+    }
+    if top
+        && caster_dead_refusal(
+            spell_id,
+            def,
+            ctx.rel.self_store,
+            &mut attempt.sink(&mut *press, &mut *pending, 0),
+        )
+    {
+        return;
+    }
+    // `0x80d264`: disenchant, prospecting and milling fail while a loot target stands.
+    if top && looting && def.is_some_and(|d| matches!(d.effects[0], 99 | 127 | 158)) {
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(
+                spell_id,
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x4a),
+            ),
+            0,
+        );
+        return;
+    }
+    // `0x80d2b2`: the item-enchanting spells fail while a loot target stands.
+    if top && looting && def.is_some_and(|d| matches!(d.effects[0], 53 | 54 | 92 | 156)) {
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(
+                spell_id,
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x69),
+            ),
+            0,
+        );
         return;
     }
     // The pending bail above the cursor's stop (`0x80d34b`, `0x80d3ce`): this caster's same spell pending ends the press silently while it cools or is on-next-swing.
@@ -1270,21 +1514,50 @@ fn send_spell_cast(
     let above_pick = from < Rung::AttackPick;
     // An on-next-swing spell (`Attributes & 0x404`) also queues on the melee slot ([`crate::spell::QueuedMeleeSpell`]).
     let on_next_swing = def.is_some_and(|d| d.on_next_swing());
+    // `0x80d3e1`: `AttributesEx7` bit 0x8 needs `UNIT_FIELD_FLAGS_2` bit 0x40000.
+    if above_pick
+        && def.is_some_and(|d| d.attributes_ex7 & 0x8 != 0)
+        && ctx
+            .rel
+            .self_store
+            .is_some_and(|s| s.0.unit_flags2() & 0x40000 == 0)
+    {
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(
+                spell_id,
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x6b),
+            ),
+            0,
+        );
+        return;
+    }
     // The reagent check (`0x8091d0`), before the validator: a missing totem, tool category or
-    // reagent refuses with 0x78, 0x9c or 0x5c.
+    // reagent refuses with 0x78, 0x9c or 0x5c; a cast from an item whose template flags hold
+    // 0x10000000 skips the check whole (`0x80d42a`-`0x80d445`).
+    let item_waives_tokens = match commit {
+        CastCommit::Item { entry, .. } => items
+            .template_cached(entry)
+            .is_some_and(|t| t.flags & 0x1000_0000 != 0),
+        _ => false,
+    };
     let tools = totem_categories.map(|categories| crate::ui_action::ToolCheck {
         categories,
         items,
         commands,
     });
     if above_pick
+        && !item_waives_tokens
         && reagent_totem_refusal(
             spell_id,
             def,
             ctx.rel.self_store,
             objects,
+            items,
             tools,
-            &mut *press,
+            spell_mods,
+            &mut attempt.sink(&mut *press, &mut *pending, 0),
         )
     {
         return;
@@ -1297,7 +1570,12 @@ fn send_spell_cast(
             if !super::usable::equipped_item_fits_cached(d, store, objects, items) {
                 let reason = super::usable::equipped_item_reason(d);
                 debug!("ui_action: cast {spell_id} refused locally — equipped item ({reason:#x})");
-                press.push_local(spell_id, reason);
+                attempt.refuse(
+                    &mut *press,
+                    &mut *pending,
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
         }
@@ -1320,7 +1598,12 @@ fn send_spell_cast(
                 debug!(
                     "ui_action: cast {spell_id} refused locally — no combo points ({reason:#x})"
                 );
-                press.push_local(spell_id, reason);
+                attempt.refuse(
+                    &mut *press,
+                    &mut *pending,
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
         }
@@ -1357,6 +1640,7 @@ fn send_spell_cast(
     // a passed guid pair.
     let mut pending_word = None;
     let mut item_target = None;
+    let mut corpse_target = None;
     let mut deferred_refusal = None;
     let explicit_object = match commit {
         CastCommit::Item { on_object, .. } => on_object,
@@ -1377,6 +1661,10 @@ fn send_spell_cast(
             match cast_target::resolve_cast_target(def, &candidates, ctx.auto_self_cast, &ctx.rel) {
                 cast_target::CastWireTarget::SelfImplicit => None,
                 cast_target::CastWireTarget::Unit(guid) => Some(guid),
+                cast_target::CastWireTarget::Corpse(guid, bit) => {
+                    corpse_target = Some(bit);
+                    Some(guid)
+                }
                 // The main-hand auto-pick: already bound, it commits in the item shape. Not a unit,
                 // so the range gate skips it (the reference tests `SPELLCAST+0x14 & 0x8202`).
                 cast_target::CastWireTarget::Item(guid) => {
@@ -1394,7 +1682,12 @@ fn send_spell_cast(
                     debug!(
                     "ui_action: cast {spell_id} refused locally — unbindable target ({reason:#x})"
                 );
-                    press.push_local(spell_id, reason);
+                    attempt.refuse(
+                        &mut *press,
+                        &mut *pending,
+                        CastFail::local(spell_id, reason),
+                        0,
+                    );
                     return;
                 }
                 // The cast attempt's tail after the target resolve returns false runs below the
@@ -1427,9 +1720,18 @@ fn send_spell_cast(
     if let Some(d) = def {
         if target.is_some() && target == ctx.selection_guid && target != ctx.self_guid {
             let row = spells.and_then(|s| s.ranges.get(d.range_index));
-            if let Some(reason) = ctx.range.refusal(d, row, spell_mods) {
+            let range = match corpse_target {
+                Some(_) => corpse_range(ctx.range, d.is_helpful()),
+                None => ctx.range,
+            };
+            if let Some(reason) = range.refusal(d, row, spell_mods) {
                 debug!("ui_action: cast {spell_id} refused locally — range ({reason:#x})");
-                press.push_local(spell_id, reason);
+                attempt.refuse(
+                    &mut *press,
+                    &mut *pending,
+                    CastFail::local(spell_id, reason),
+                    0,
+                );
                 return;
             }
         }
@@ -1442,7 +1744,12 @@ fn send_spell_cast(
     // The arena legs, the inhibit check's first (`0x739650`).
     if let Some(reason) = def.and_then(|d| validator::cast_arena_refusal(d, in_arena)) {
         debug!("ui_action: cast {spell_id} refused locally — the arena legs ({reason:#x})");
-        press.push_local(spell_id, reason);
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(spell_id, reason),
+            0,
+        );
         return;
     }
     let queried_item = match commit {
@@ -1451,32 +1758,12 @@ fn send_spell_cast(
     };
     if cooldowns.not_ready(spell_id, queried_item, def, now) {
         debug!("ui_action: cast {spell_id} refused locally — not ready (the validator's rung 1)");
-        // The one packet a local refusal sends (spell leg only): a running repeat with
-        // AttributesEx3 0x400000 (wand Shoot) gets `CMSG_CANCEL_CAST`, then the local cancel.
-        if !commit.is_item() {
-            if let Some(cached) = auto_repeat.0 {
-                if spells
-                    .and_then(|s| s.catalog.get(cached))
-                    .is_some_and(|d| d.casting_cancels_autorepeat())
-                {
-                    debug!("ui_action: the not-ready refusal cancels the wand repeat {cached}");
-                    // The refusal's cancel writes count 0 (`0x8082ad`, `0x8082b1`).
-                    let _ = commands.0.send(ClientCommand::CancelCast {
-                        spell_id: cached,
-                        count: 0,
-                    });
-                    let self_e = self_player.single().ok().map(|(e, ..)| e);
-                    crate::creature_anim::cancel_auto_repeat_local(
-                        self_e,
-                        auto_repeat,
-                        ecs,
-                        commands,
-                        &mut *press,
-                    );
-                }
-            }
-        }
-        press.push_local(spell_id, commit.not_ready_reason());
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(spell_id, commit.not_ready_reason()),
+            0,
+        );
         return;
     }
     // The power gate (spells only: the item fork jumps past it): the power check `0x8017e0`
@@ -1486,7 +1773,12 @@ fn send_spell_cast(
         if let (Some(d), Some(store)) = (def, ctx.rel.self_store) {
             if !super::usable::can_afford(d, store, spell_mods, predicted) {
                 debug!("ui_action: cast {spell_id} refused locally — not enough power (0x4d)");
-                press.push_local(spell_id, 0x4d);
+                attempt.refuse(
+                    &mut *press,
+                    &mut *pending,
+                    CastFail::local(spell_id, 0x4d),
+                    0,
+                );
                 return;
             }
         }
@@ -1531,32 +1823,50 @@ fn send_spell_cast(
             "ui_action: cast {spell_id} refused locally — crowd control ({reason:#x}, \
              mechanic {mechanic:?})"
         );
-        match mechanic {
-            Some(m) => press.push_local_arg(spell_id, reason, m),
-            None => press.push_local(spell_id, reason),
-        }
+        let fail = match mechanic {
+            Some(m) => CastFail {
+                arg: Some(m),
+                ..CastFail::local(spell_id, reason)
+            },
+            None => CastFail::local(spell_id, reason),
+        };
+        attempt.refuse(&mut *press, &mut *pending, fail, 0);
         return;
     }
     let prelude = match inhibit_legs(spell_id, def, ctx, spells, spell_mods, area_gate) {
         Ok(prelude) => prelude,
         Err((reason, arg)) => {
-            match arg {
-                Some(arg) => press.push_local_arg(spell_id, reason, arg),
-                None => press.push_local(spell_id, reason),
-            }
+            let fail = match arg {
+                Some(arg) => CastFail {
+                    arg: Some(arg),
+                    ..CastFail::local(spell_id, reason)
+                },
+                None => CastFail::local(spell_id, reason),
+            };
+            attempt.refuse(&mut *press, &mut *pending, fail, 0);
             return;
         }
     };
     // The place legs (`0x739650`), after the area leg.
     if let Some(reason) = def.and_then(|d| area_gate.place_refusal(d)) {
         debug!("ui_action: cast {spell_id} refused locally — the place leg ({reason:#x})");
-        press.push_local(spell_id, reason);
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(spell_id, reason),
+            0,
+        );
         return;
     }
     // The deferred no-bind refusal: every rung passed and nothing bound.
     if let Some(reason) = deferred_refusal {
         debug!("ui_action: cast {spell_id} refused locally — the cast-arm tail ({reason:#x})");
-        press.push_local(spell_id, reason);
+        attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(spell_id, reason),
+            0,
+        );
         return;
     }
     // The deferred cursor entry: every rung passed, the cursor waits for its click.
@@ -1626,36 +1936,21 @@ fn send_spell_cast(
     // The send's bound-target check (`0x803500`, `0x80ae35`), ahead of the visuals' sheath snap (`0x7fa301`) and stand; it appends the target guid whatever its type (`0x80adc0`-`0x80ae1b`).
     let object_target = explicit_object.or(target);
     let send_def = spells.and_then(|s| s.catalog.get(spell_id));
+    let send_attempt = attempt.with(send_def, spell_id);
     if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
         debug!("ui_action: cast {spell_id} refused locally — the target aura legs ({reason:#x})");
-        press.push_local(spell_id, reason);
-        // `0x8054f0`: the chain and the selection update behind the caster gate, the record released after it.
-        let unit = casts_as_pet(commit, send_def);
-        let record = crate::spell::PendingRecord {
-            target: object_target.unwrap_or(0),
-            ..match commit {
-                CastCommit::Item {
-                    entry, item_guid, ..
-                } => crate::spell::PendingRecord {
-                    item: Some(entry),
-                    ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
-                },
-                CastCommit::Pet { caster } => crate::spell::PendingRecord {
-                    pet: true,
-                    ..crate::spell::PendingRecord::player(spell_id, count, caster)
-                },
-                _ => {
-                    crate::spell::PendingRecord::player(spell_id, count, ctx.self_guid.unwrap_or(0))
-                }
-            }
-        };
-        queue_refusal_finish(press, pending, ecs, record, refusal_selects, unit);
+        send_attempt.refuse(
+            &mut *press,
+            &mut *pending,
+            CastFail::local(spell_id, reason),
+            object_target.unwrap_or(0),
+        );
         // `0x80c8a3` ignores the send's refusal and returns true (`0x80c8ad`), so `0x80d72f` runs the attempt tail (`0x80d8ef`-`0x80d9fa`).
         pending.mark_went(count);
         let tail = SendTail {
             spell_id,
             // `0x80cd3e`: an owner-cast pet spell runs the tail as the owner.
-            caster: unit,
+            caster: casts_as_pet(commit, send_def),
             visuals: false,
             attack_at: target,
             now,
@@ -1717,6 +2012,7 @@ fn send_spell_cast(
             explicit_object,
             item_target,
             target,
+            corpse: corpse_target,
         },
         sent: player_commit.then_some(object_target),
         record,
@@ -1737,7 +2033,7 @@ fn send_spell_cast(
         press.send_commit(send);
         return;
     }
-    if let Some(tail) = commit_send(send, ecs, commands, pending, queued_melee, press) {
+    if let Some(tail) = commit_send(send, ecs, commands, pending, queued_melee, press, ground) {
         finish_send(
             tail,
             spells,
@@ -1759,12 +2055,13 @@ fn send_spell_cast(
 /// The pending send's packet, built from what the ladder or the cursor's click bound.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SendPacket {
-    /// The attempt's own send: a caller-bound GameObject, the main-hand item, or the unit.
+    /// The attempt's own send: a caller-bound GameObject, the main-hand item, a corpse, or the unit.
     Attempt {
         commit: CastCommit,
         explicit_object: Option<u64>,
         item_target: Option<u64>,
         target: Option<u64>,
+        corpse: Option<benilla_protocol::messages::CorpseTarget>,
     },
     /// The targeting cursor's commit, at what its click bound.
     Cursor {
@@ -1782,21 +2079,29 @@ impl SendPacket {
                 explicit_object,
                 item_target,
                 target,
+                corpse,
             } => match commit {
-                CastCommit::Spell => match (explicit_object, item_target) {
+                CastCommit::Spell => match (explicit_object, item_target, corpse) {
                     // A lock opener bound by its click; the target bind's GameObject arm fills it.
-                    (Some(go_guid), _) => ClientCommand::CastSpellGameObject {
+                    (Some(go_guid), _, _) => ClientCommand::CastSpellGameObject {
                         count,
                         spell_id,
                         go_guid,
                     },
                     // The item leg, bound by the main-hand auto-pick.
-                    (None, Some(item_guid)) => ClientCommand::CastSpellItem {
+                    (None, Some(item_guid), _) => ClientCommand::CastSpellItem {
                         count,
                         spell_id,
                         item_guid,
                     },
-                    (None, None) => ClientCommand::CastSpell {
+                    // The target bind's corpse arm: the corpse bit and its guid.
+                    (None, None, Some(bit)) => ClientCommand::CastSpellCorpse {
+                        count,
+                        spell_id,
+                        target: bit,
+                        corpse_guid: target.unwrap_or(0),
+                    },
+                    (None, None, None) => ClientCommand::CastSpell {
                         count,
                         spell_id,
                         target,
@@ -1814,11 +2119,12 @@ impl SendPacket {
                     slot,
                     spell_id,
                     item_guid,
-                    target: match (on_object, item_target, target) {
-                        (Some(go), _, _) => UseItemTarget::Object(go),
-                        (None, Some(item), _) => UseItemTarget::Item(item),
-                        (None, None, Some(unit)) => UseItemTarget::Unit(unit),
-                        (None, None, None) => UseItemTarget::SelfImplicit,
+                    target: match (on_object, item_target, target, corpse) {
+                        (Some(go), _, _, _) => UseItemTarget::Object(go),
+                        (None, Some(item), _, _) => UseItemTarget::Item(item),
+                        (None, None, Some(unit), Some(bit)) => UseItemTarget::Corpse(bit, unit),
+                        (None, None, Some(unit), None) => UseItemTarget::Unit(unit),
+                        (None, None, None, _) => UseItemTarget::SelfImplicit,
                     },
                 },
                 // The pet's casts take `CastLadder::send_pet`, never this ladder.
@@ -1921,6 +2227,7 @@ fn commit_send(
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     press: &mut crate::ui_cast::PressSignals,
+    ground: &mut super::targeting::SpellTargeting,
 ) -> Option<SendTail> {
     for &spell_id in &send.cancel_auras {
         let _ = commands.0.send(ClientCommand::CancelAura { spell_id });
@@ -1936,6 +2243,10 @@ fn commit_send(
         press.sent(spell_id, target);
     }
     let _ = commands.0.send(send.packet.command(spell_id, count));
+    // The cursor's own send clears its pending cast once the packet goes out (`0x80b4f6`), after a deferred stand or form drop's listeners.
+    if matches!(send.packet, SendPacket::Cursor { .. }) {
+        ground.clear();
+    }
     pending.file(send.record);
     if send.on_next_swing {
         queued_melee.arm(spell_id, count);
@@ -1961,6 +2272,7 @@ pub(crate) fn run_send_commit(
         ladder.pending.as_mut(),
         ladder.queued_melee.as_mut(),
         &mut ladder.press,
+        ladder.ground.as_mut(),
     );
     if let Some(tail) = tail {
         ladder.finish_send(tail);
@@ -2014,41 +2326,134 @@ pub(crate) struct LadderRest {
 /// A refused cast's finish (`0x8054f0`): the `modalNextSpell` chain (`0x80551e`-`0x80559a`)
 /// at the held record's target (`0x805587`-`0x805595`, 0 = the selection) behind the caster gate
 /// with `unit` casting it (`0x80558d`), the record's release (`0x8055a2`), then the selection
-/// update (`0x8055b5`), at the press's step ahead of the attempt tail.
+/// update (`0x8055b5`) when the count is nonzero, at the press's step ahead of the attempt tail.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RefusalFinish {
     pub(crate) spell_id: u32,
     pub(crate) cast_count: u8,
+    /// The record's caster unit guid (`[record+0x10]`): `0x808b5e` resolves it to end and finish.
+    pub(crate) caster: u64,
     pub(crate) unit: Option<u64>,
+    /// The caster gate (`0x805501`-`0x805518`): the chain needs it, the selection update also the count (`0x8055ab`).
     pub(crate) gate: bool,
     /// The record's bound target guid (`[record+0x30]`), 0 for the selection.
     pub(crate) target: u64,
 }
 
-/// A refused cast's record (`0x80cda8`) and the finish (`0x8054f0`) that releases it: the record
-/// stays held through the chain (`0x80559a`), as the reference's pending record does (`0x8055a2`).
-pub(crate) fn queue_refusal_finish(
-    press: &mut crate::ui_cast::PressSignals,
-    pending: &mut crate::spell::PendingCast,
-    ecs: &mut Commands,
-    record: crate::spell::PendingRecord,
+/// The pending record a cast attempt files at its top (`0x80cda8`), by commit kind.
+pub(crate) fn attempt_record(
+    commit: CastCommit,
+    spell_id: u32,
+    count: u8,
+    caster: Option<u64>,
+    target: u64,
+) -> crate::spell::PendingRecord {
+    match commit {
+        CastCommit::Item {
+            entry, item_guid, ..
+        } => crate::spell::PendingRecord {
+            target,
+            item: Some(entry),
+            ..crate::spell::PendingRecord::player(spell_id, count, item_guid)
+        },
+        CastCommit::Pet { caster: pet } => crate::spell::PendingRecord {
+            target,
+            pet: true,
+            ..crate::spell::PendingRecord::player(spell_id, count, pet)
+        },
+        CastCommit::Spell => crate::spell::PendingRecord {
+            target,
+            ..crate::spell::PendingRecord::player(spell_id, count, caster.unwrap_or(0))
+        },
+    }
+}
+
+/// One cast attempt's refusal site: the record `0x80cda8` files, the `0x808200` tail (`0x808b5e`,
+/// `0x7fecc0`) and the finish behind it (`0x8054f0`).
+#[derive(Clone, Copy)]
+struct Attempt<'a> {
+    def: Option<&'a benilla_formats::SpellDisplay>,
+    commit: CastCommit,
+    spell_id: u32,
+    count: u8,
+    caster: Option<u64>,
     gate: bool,
-    unit: Option<u64>,
-) {
-    let finish = RefusalFinish {
-        spell_id: record.spell_id,
-        cast_count: record.count,
-        unit,
-        gate,
-        target: record.target,
-    };
-    pending.file(record);
-    if press.raises_at_step() {
-        press.finish_refused(finish);
-    } else {
-        // A harness without the press's step queue runs the finish in place once commands apply.
-        ecs.queue(move |world: &mut World| {
-            crate::spell::net::finish_refused(world, finish);
+}
+
+impl<'a> Attempt<'a> {
+    /// The same attempt once the send's rank pick names the ranked spell.
+    fn with(self, def: Option<&'a benilla_formats::SpellDisplay>, spell_id: u32) -> Self {
+        Self {
+            def,
+            spell_id,
+            ..self
+        }
+    }
+
+    fn tail(&self, target: u64) -> crate::ui_cast::RefusalTail {
+        crate::ui_cast::RefusalTail {
+            caster: self.caster.unwrap_or(0),
+            count: self.count,
+            unit: casts_as_pet(self.commit, self.def),
+            gate: self.gate,
+            target,
+        }
+    }
+
+    fn sink<'r, 'w>(
+        &self,
+        press: &'r mut crate::ui_cast::PressSignals<'w>,
+        pending: &'r mut crate::spell::PendingCast,
+        target: u64,
+    ) -> RefusalAt<'r, 'w> {
+        RefusalAt {
+            press,
+            pending,
+            record: attempt_record(self.commit, self.spell_id, self.count, self.caster, target),
+            tail: self.tail(target),
+        }
+    }
+
+    /// Refuse `fail` at this attempt's record (`0x808200`): the record filed, the line and end,
+    /// then the finish.
+    fn refuse(
+        &self,
+        press: &mut crate::ui_cast::PressSignals,
+        pending: &mut crate::spell::PendingCast,
+        fail: crate::ui_action::CastFail,
+        target: u64,
+    ) {
+        crate::ui_action::CastRefusals::refuse(&mut self.sink(press, pending, target), fail);
+    }
+}
+
+/// A [`CastRefusals`] sink that files the attempt's record and queues its finish with each refusal.
+struct RefusalAt<'a, 'w> {
+    press: &'a mut crate::ui_cast::PressSignals<'w>,
+    pending: &'a mut crate::spell::PendingCast,
+    record: crate::spell::PendingRecord,
+    tail: crate::ui_cast::RefusalTail,
+}
+
+impl crate::ui_action::CastRefusals for RefusalAt<'_, '_> {
+    fn refuse(&mut self, fail: crate::ui_action::CastFail) {
+        if self.tail.caster == 0 {
+            self.press.refuse(fail);
+            return;
+        }
+        let finished = crate::spell::PendingRecord {
+            spell_id: fail.spell_id,
+            ..self.record
+        };
+        self.pending.file(finished);
+        self.press.refuse_cast(fail, self.tail);
+        self.press.finish_refused(RefusalFinish {
+            spell_id: fail.spell_id,
+            cast_count: self.tail.count,
+            caster: self.tail.caster,
+            unit: self.tail.unit,
+            gate: self.tail.gate,
+            target: self.tail.target,
         });
     }
 }
@@ -2074,6 +2479,7 @@ pub(crate) fn run_ladder_rest(
                 rest.bound_object,
                 rest.hold,
                 Some((rest.from, rest.count)),
+                false,
             );
         }
     }
@@ -2276,10 +2682,18 @@ fn attempt_tail(
         if caster.is_none() {
             if let Ok((e, engaged, sent)) = self_player.single() {
                 ecs.entity(e).insert(crate::creature_anim::AutoRepeatArmed);
-                auto_repeat.set(spell_id, &mut *press);
-                // The melee leave's gate: the attack-target test or the swing-sent flag (`0x6d5f8c`-`0x6d5f9c`).
-                let gate = engaged || sent || swing.sent;
-                crate::creature_anim::stop_attack_local(gate, None, ecs, queued_melee, commands);
+                let changed = auto_repeat.set(spell_id, &mut *press);
+                if changed {
+                    // The melee leave's gate: the attack-target test or the swing-sent flag (`0x6d5f8c`-`0x6d5f9c`).
+                    let gate = engaged || sent || swing.sent;
+                    crate::creature_anim::stop_attack_local(
+                        gate,
+                        None,
+                        ecs,
+                        queued_melee,
+                        commands,
+                    );
+                }
             }
         }
         return;
@@ -2789,6 +3203,21 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
+    }
+
+    /// Apply the waiting refusal edges as the press does (`0x808200`), so a refused cast's end runs.
+    fn apply_refusals(world: &mut World) {
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::ui_script::UiClock>();
+        let refused = world
+            .resource_mut::<crate::ui_cast::PressEdges>()
+            .take_refused_edges();
+        for edge in refused {
+            crate::ui_cast::apply_edge(world, edge);
+        }
+        crate::ui_script::live::fire_handler_events(world);
     }
 
     fn send(world: &mut World, spell_id: u32, commit: CastCommit) {
@@ -4527,7 +4956,7 @@ mod tests {
                 matches!(
                     waiting,
                     [
-                        crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::Refused { .. },
                         crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
                     ] if finish.gate && finish.unit.is_none()
@@ -4713,7 +5142,7 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
-                    crate::ui_cast::CastBarEdge::Refused(_),
+                    crate::ui_cast::CastBarEdge::Refused { .. },
                     crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                     crate::ui_cast::CastBarEdge::SendTail(_)
                 ] if finish.gate && finish.unit.is_none()
@@ -4742,7 +5171,7 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
-                    crate::ui_cast::CastBarEdge::Refused(_),
+                    crate::ui_cast::CastBarEdge::Refused { .. },
                     crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                     crate::ui_cast::CastBarEdge::SendTail(_)
                 ] if !finish.gate && finish.unit == Some(PET)
@@ -4835,7 +5264,7 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
-                        crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::Refused { .. },
                         crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
                     ] if finish.gate && finish.unit == Some(PET)
@@ -4851,7 +5280,7 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
-                        crate::ui_cast::CastBarEdge::Refused(_),
+                        crate::ui_cast::CastBarEdge::Refused { .. },
                         crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
                     ] if !finish.gate
@@ -5615,6 +6044,7 @@ mod tests {
         );
         world.insert_resource(spells);
         let healthy = [
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
         ];
@@ -5674,6 +6104,7 @@ mod tests {
             })
             .expect("one-shot");
         crate::ui_cast::PressEdges::run_tails(&mut world);
+        apply_refusals(&mut world);
         assert!(
             !world.resource::<crate::spell::SpellTargeting>().active(),
             "sent or refused, the click ends the cursor"
@@ -6046,6 +6477,98 @@ mod tests {
                 })
             ),
             "ourselves at our own level: {sent:?}"
+        );
+    }
+
+    /// `0x80d42a`-`0x80d445`: a cast from an item whose template flags hold `0x10000000` skips the token check whole, while the same item without the flag refuses its reagent `0x5c`.
+    #[test]
+    fn an_items_no_reagent_cost_flag_skips_the_token_check_on_the_cast() {
+        use crate::net::ObjectStore;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::ObjectFields;
+        const ITEM_SPELL: u32 = 9371;
+        const ITEM_ENTRY: u32 = 4000;
+        let (mut world, rx) = world();
+        let store = Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            100,
+        )]))));
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                ITEM_SPELL,
+                SpellDisplay {
+                    name: "Item Spell".into(),
+                    reagents: [
+                        (17056, 1),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                        (0, 0),
+                    ],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        let template = |flags| {
+            let mut t = crate::items::test_template("Waiver item");
+            t.flags = flags;
+            t
+        };
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ITEM_ENTRY, Some(template(0x1000_0000)));
+        let cast = |world: &mut World| {
+            let base = ctx();
+            let with_store = cast_target::CastContext {
+                rel: cast_target::TargetRelations {
+                    self_store: Some(store),
+                    ..base.rel
+                },
+                ..base
+            };
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.send(
+                        ITEM_SPELL,
+                        &with_store,
+                        CastCommit::Item {
+                            bag_index: 0,
+                            slot: 0,
+                            entry: ITEM_ENTRY,
+                            item_guid: 1,
+                            on_object: None,
+                        },
+                    );
+                })
+                .expect("one-shot");
+        };
+        cast(&mut world);
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(ClientCommand::UseItem {
+                    spell_id: ITEM_SPELL,
+                    ..
+                })
+            ),
+            "the flagged item's cast goes out"
+        );
+        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ITEM_ENTRY, Some(template(0)));
+        cast(&mut world);
+        assert!(rx.try_recv().is_err(), "the unflagged cast sends nothing");
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![CastFail::local(ITEM_SPELL, 0x5c)]
         );
     }
 }

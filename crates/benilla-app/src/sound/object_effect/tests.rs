@@ -493,6 +493,7 @@ fn anim_clip(anim_id: u16, seq_index: usize) -> benilla_assets::AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 

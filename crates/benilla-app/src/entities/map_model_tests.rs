@@ -84,6 +84,7 @@ pub(super) fn keyed_anims(keys: &[[u8; 4]]) -> ModelAnimations {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),

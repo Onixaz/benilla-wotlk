@@ -1155,7 +1155,7 @@ impl VehicleWaits<'_, '_> {
                     {
                         let clip_data = anims.clips[clip].clone();
                         super::ride::key_bones(commands, vehicle, move |p, clock| {
-                            p.play_vehicle_key_bone(kb, bone, clip as u16, &clip_data, clock);
+                            p.play_vehicle_key_bone(bone, clip as u16, &clip_data, clock);
                         });
                     }
                 }

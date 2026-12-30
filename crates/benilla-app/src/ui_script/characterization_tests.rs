@@ -13672,6 +13672,16 @@ fn the_trade_skill_list_rebuilds_on_the_reagents_items_and_a_removed_recipe() {
         vec!["TRADE_SKILL_SHOW | tsnum=3 ts2=Heavy Linen Bandage:optimal:0 tsr2=nil:0"],
         "the reagent's record is asked at the call"
     );
+    // The opener's cast ends as succeeded and finishes (`0x80d0be` -> `0x8055c0`).
+    let ended: Vec<_> = opened.iter().rev().take(3).rev().collect();
+    assert_eq!(
+        ended.iter().map(|s| s.event.as_str()).collect::<Vec<_>>(),
+        [
+            "UNIT_SPELLCAST_SUCCEEDED",
+            "ACTIONBAR_UPDATE_STATE",
+            "CURRENT_SPELL_CAST_CHANGED"
+        ]
+    );
     let mut cloth = crate::items::test_template("Linen Cloth");
     cloth.class = 7;
     cloth.stackable = 20;
@@ -13683,12 +13693,12 @@ fn the_trade_skill_list_rebuilds_on_the_reagents_items_and_a_removed_recipe() {
         2,
     );
     // One callback per call that asked, as the ask is not unique (`0x5de4ea`): the observer's
-    // verb asked at each of the open's six events.
+    // verb asked nine times over the open.
     assert_eq!(
         pin(&landed, EVENTS, VERBS),
         vec![
             "TRADE_SKILL_UPDATE | tsnum=3 ts2=Heavy Linen Bandage:optimal:0 tsr2=Linen Cloth:0";
-            6
+            9
         ]
     );
     let slot = |i: u16, guid: u64| {
@@ -18370,6 +18380,78 @@ fn the_inebriation_line_adds_in_its_handler_or_its_records_callback() {
             "CHAT_MSG_SYSTEM landed".to_string(),
         ],
         "the record's callback adds the line at the answer's step"
+    );
+}
+
+/// The inebriation line names its player with `follow` on (`0x6d00d2` -> `0x72a000`): a player
+/// holding an applied aura 279 (`SPELL_AURA_INITIALIZE_IMAGES`) is named by its caster.
+#[test]
+fn the_inebriation_line_names_an_image_holder_by_its_caster() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const HOLDER: u64 = 0x0000_0000_0000_0B0D;
+    const MAGE: u64 = 0x0000_0000_0000_0B0E;
+    const IMAGE_SPELL: u32 = 58836;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.packets(
+        vec![
+            player_create(HOLDER),
+            name_answer(HOLDER, "Charzother"),
+            name_answer(MAGE, "Jaina"),
+        ],
+        2,
+    );
+    {
+        let world = rig.app.world_mut();
+        let holder = world.resource::<crate::net::GuidIndex>().0[&HOLDER];
+        world
+            .entity_mut(holder)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        let mut spells = world
+            .get_resource::<crate::ui_action::Spells>()
+            .cloned()
+            .unwrap_or_else(crate::ui_action::Spells::empty_for_tests);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+    }
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let added = rig.packets(
+        vec![
+            SessionEvent::InebriationThreshold(InebriationThreshold {
+                player: HOLDER,
+                threshold: 0,
+                item: 0,
+            }),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&added),
+        vec![
+            format!(
+                "CHAT_MSG_SYSTEM {}",
+                benilla_ui::strings::fill(&other1, &[benilla_ui::strings::Arg::S("Jaina")])
+            ),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ],
+        "the holder reads as its aura's caster"
     );
 }
 

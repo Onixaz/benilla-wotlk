@@ -174,6 +174,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         let clock = *app.world().resource::<AnimClock>();
         let mut player = AnimPlayer::default();

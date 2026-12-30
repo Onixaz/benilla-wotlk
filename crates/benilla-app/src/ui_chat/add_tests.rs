@@ -1650,3 +1650,159 @@ fn chatlist_drops_a_reply_for_a_channel_we_are_not_in() {
     name(&mut world, ANN, "Ann");
     assert!(seen(&world).is_empty());
 }
+
+/// A Mirror Image spell whose first effect applies aura 279 (`SPELL_AURA_INITIALIZE_IMAGES`).
+const IMAGE_SPELL: u32 = 58836;
+/// The mage who cast the images, named in the name cache.
+const MAGE: u64 = 0x44;
+/// An image: a creature in view, unnamed itself, holding the mage's aura 279.
+const IMAGE: u64 = 0xF130_0000_0000_0088;
+
+/// Puts `guid` in view with `object_type` and, when `aura` holds, the mage's applied aura 279;
+/// names the mage and loads the image spell's row.
+fn hold_image(world: &mut World, guid: u64, object_type: u32, aura: bool) {
+    use benilla_protocol::field::FIELD_OBJECT_TYPE;
+    let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        FIELD_OBJECT_TYPE,
+        object_type,
+    )]));
+    let mut entity = world.spawn(store);
+    if aura {
+        entity.insert(crate::unit_auras::UnitAuras::of(
+            MAGE,
+            &[(0, IMAGE_SPELL, 0x1)],
+        ));
+    }
+    let entity = entity.id();
+    world
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(guid, entity);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(MAGE, "Jaina".into(), None);
+    world.insert_resource(crate::ui_action::Spells {
+        catalog: benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+}
+
+/// The XP and honor lines name their victim with `follow` on (`0x50b20a`, `0x50b7c0` ->
+/// `0x72a000`): an image-aura holder reads its caster's name, a player's as a creature's.
+#[test]
+fn the_xp_and_honor_lines_name_an_image_by_its_caster() {
+    const PLAYER_IMAGE: u64 = 0x55;
+    let (mut world, _sent) = world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(
+            r#"
+            COMBATLOG_XPGAIN_FIRSTPERSON = "%s dies, you gain %d experience."
+            COMBATLOG_HONORGAIN_NO_RANK = "%s dies, honorable kill (%d Honor Points)"
+            UNKNOWNOBJECT = "Unknown"
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("CHAT_MSG_COMBAT_XP_GAIN")
+            f:RegisterEvent("CHAT_MSG_COMBAT_HONOR_GAIN")
+            f:SetScript("OnEvent", function(_, e, a1) Seen[#Seen + 1] = e .. ":" .. a1 end)
+        "#,
+        )
+        .unwrap();
+    hold_image(&mut world, IMAGE, 0x9, true);
+    hold_image(&mut world, PLAYER_IMAGE, 0x19, true);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(PLAYER_IMAGE, "Thrall".into(), None);
+    enter_world(&mut world);
+    add(
+        &mut world,
+        ChatLine::XpGain {
+            line: super::XpLine::Plain {
+                victim: IMAGE,
+                total: 35,
+                group_rate: 1.0,
+            },
+        },
+    );
+    add(
+        &mut world,
+        ChatLine::HonorGain {
+            victim: PLAYER_IMAGE,
+            honor: 12,
+            rank: -1,
+            combat_text: false,
+        },
+    );
+    assert_eq!(
+        seen(&world),
+        [
+            "CHAT_MSG_COMBAT_XP_GAIN:Jaina dies, you gain 35 experience.",
+            "CHAT_MSG_COMBAT_HONOR_GAIN:Jaina dies, honorable kill (12 Honor Points)",
+        ]
+    );
+}
+
+/// The "at you" test reads our own unit's name with `follow` on (`0x503753` -> `0x72a000`): under
+/// an image aura we are the caster, so an emote at the caster's name is at us.
+#[test]
+fn a_text_emote_at_our_images_caster_is_at_us() {
+    let mut world = emote_world();
+    hold_image(&mut world, ME, 0x19, true);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(ME, "Me".into(), None);
+    enter_world(&mut world);
+    add(&mut world, wave("Jaina"));
+    assert_eq!(
+        lines(&world),
+        ["CHAT_MSG_TEXT_EMOTE|Ann waves at you.|Ann|Universal|0|0x0000000000000011"]
+    );
+}
+
+/// The combat lines name their units by guid (`0x50bce3`, `0x50be09` -> `0x74d750`): a creature in
+/// view walks its image aura (`0x74d8b1` -> `0x72a000` with `follow`), a player reads its name
+/// cache and keeps its own name (`0x74d78a`).
+#[test]
+fn a_combat_line_names_a_creature_image_by_its_caster_and_a_player_by_its_own_name() {
+    const PLAYER_IMAGE: u64 = 0x55;
+    let (mut world, _sent) = combat_world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(
+            r#"
+            SPELLDISMISSPETOTHER = "%s's %s is dismissed."
+            UNKNOWNOBJECT = "Unknown"
+        "#,
+        )
+        .unwrap();
+    hold_image(&mut world, IMAGE, 0x9, true);
+    hold_image(&mut world, PLAYER_IMAGE, 0x19, true);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(PLAYER_IMAGE, "Thrall".into(), None);
+    world
+        .resource_mut::<crate::items::Items>()
+        .insert_template(7_005, Some(crate::items::test_template("Elixir")));
+    add_combat(&mut world, |ui| {
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), IMAGE, 7_005);
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), PLAYER_IMAGE, 7_005);
+        crate::combat_log::chat::dismiss_pet(ui, Some(ANN), PLAYER_IMAGE, IMAGE);
+    });
+    assert_eq!(
+        seen(&world),
+        [
+            "CHAT_MSG_TRADESKILLS:Jaina creates Elixir.",
+            "CHAT_MSG_TRADESKILLS:Thrall creates Elixir.",
+            "CHAT_MSG_PET_INFO:Thrall's Jaina is dismissed.",
+        ]
+    );
+}

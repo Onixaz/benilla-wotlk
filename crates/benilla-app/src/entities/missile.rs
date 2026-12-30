@@ -5434,6 +5434,7 @@ speedAbs = 48"
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
+                outgoing_clamps: false,
             }],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),

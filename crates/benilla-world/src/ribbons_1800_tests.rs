@@ -190,6 +190,7 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(0, 0), clip(1, 1)],
@@ -279,6 +280,7 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(4, 0), clip(5, 1)],
@@ -367,6 +369,7 @@ fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(0, 0), clip(1, 1)],
@@ -457,6 +460,7 @@ fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(0), clip(1)],

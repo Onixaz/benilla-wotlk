@@ -211,7 +211,7 @@ pub use item_sounds::{load_item_group_sounds, ItemGesture, ItemGroupSoundsCatalo
 mod item_visuals;
 pub use item_visuals::{
     load_enchant_catalog, load_item_visual_catalog, EnchantCatalog, EnchantCondition,
-    EnchantConditionTest, EnchantRequirement, ItemVisualCatalog, ITEM_VISUAL_SLOTS,
+    EnchantConditionTest, EnchantEffect, EnchantRequirement, ItemVisualCatalog, ITEM_VISUAL_SLOTS,
 };
 mod item_random_properties;
 pub use item_random_properties::{
@@ -364,11 +364,11 @@ pub use models::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
     accumulate_wmo_group_pick_collision, anim_paths, authored_half_height, batch_footprint,
-    glue_art_extent, hand_grip_finger_poses, load_m2_animation_summary, load_m2_bounds,
-    load_m2_collision_hull, load_m2_lift_decal_faces, load_m2_mesh, load_m2_mesh_skinned,
-    load_object_model, load_sky_model, load_wmo, load_wmo_collision_tris, m2_owner_reach,
-    m2_ribbon_emitter_count, m2_sequence_visible_textures, m2_texture_transform_count,
-    md20_version, non_separable_billboard_bones, owner_last_rung, owner_last_rung_bucket, parse_m2,
+    glue_art_extent, load_m2_animation_summary, load_m2_bounds, load_m2_collision_hull,
+    load_m2_lift_decal_faces, load_m2_mesh, load_m2_mesh_skinned, load_object_model,
+    load_sky_model, load_wmo, load_wmo_collision_tris, m2_owner_reach, m2_ribbon_emitter_count,
+    m2_sequence_visible_textures, m2_texture_transform_count, md20_version,
+    non_separable_billboard_bones, owner_last_rung, owner_last_rung_bucket, parse_m2,
     parse_m2_animation_lookup, parse_m2_animation_summary, parse_m2_animations,
     parse_m2_attachment_visibility, parse_m2_attachments, parse_m2_bounds, parse_m2_camera,
     parse_m2_cch_marker, parse_m2_collision_hull, parse_m2_event_markers,
@@ -388,10 +388,10 @@ pub use models::{
     M2CameraPick, M2CameraTracks, M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation,
     ModelBlend, ParentArm, ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops,
     ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim,
-    UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader,
-    WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals,
-    WmoRoot, ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
-    SHIPPED_GLUE_SCENES, VERSION_264,
+    UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupFile,
+    WmoGroupHeader, WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo,
+    WmoPortalRef, WmoPortals, WmoRoot, ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID,
+    OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES, VERSION_264,
 };
 pub use models::{batch_draws, MIN_BATCH_ALPHA};
 mod terrain;

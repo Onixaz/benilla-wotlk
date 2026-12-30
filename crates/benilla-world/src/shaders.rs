@@ -21,6 +21,9 @@ pub(crate) fn plugin(app: &mut App) {
 }
 
 #[cfg(test)]
+mod fog_tests;
+
+#[cfg(test)]
 mod tests {
     use bevy::asset::io::AssetSourceId;
     use bevy::prelude::*;

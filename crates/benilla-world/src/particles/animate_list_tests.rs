@@ -813,6 +813,7 @@ fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(0), clip(1)],
@@ -889,6 +890,7 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(0), clip(1)],
@@ -1004,6 +1006,7 @@ fn an_emitter_on_a_bone_outside_the_overlay_keeps_the_gaits_sequence() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(4), clip(7)],
@@ -1102,6 +1105,7 @@ fn an_emitters_float_params_blend_the_secondary_sequence() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip(0), clip(1)],

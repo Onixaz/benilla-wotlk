@@ -78,6 +78,7 @@ fn spawn_animated_child(app: &mut App, parent: Entity, slot: u16) -> Entity {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     };
     let clock = *app.world().resource::<AnimClock>();
     let mut player = AnimPlayer::default();
@@ -356,6 +357,7 @@ fn clip_anims() -> benilla_assets::ModelAnimations {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         }],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),

@@ -381,14 +381,11 @@ fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u3
     crate::ui_chat::add_chat_line_now(world, 0, text);
 }
 
-/// A player's unit name (`0x72a000`): its name record, asked on a miss (`0x72a115`), else
+/// The player's unit name with `follow` on (`0x6d00d2` -> `0x72a000`): an image-aura holder is
+/// named by its caster, else its name record, asked on a miss (`0x72a115`); else
 /// `UNKNOWNOBJECT` (`0x72a256`), the static text when that is empty (`0x72a267`).
 fn unit_name(world: &World, guid: u64, get: &dyn Fn(&str) -> Option<String>) -> String {
-    let names = world.resource::<NameCache>();
-    let net = world.resource::<NetCommands>();
-    names
-        .resolve(guid, net)
-        .map(str::to_string)
+    crate::nameplates::world_unit_name(world, guid, true)
         .or_else(|| get("UNKNOWNOBJECT").filter(|t| !t.is_empty()))
         .unwrap_or_else(|| "Unknown Being".into())
 }

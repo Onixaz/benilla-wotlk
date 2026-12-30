@@ -69,6 +69,8 @@ pub struct EnchantCatalog {
     requirements: HashMap<u32, EnchantRequirement>,
     /// The three effects by enchant id, for the rows that have one.
     effects: HashMap<u32, [EnchantEffect; 3]>,
+    /// `Charges`, for the rows whose count is nonzero.
+    charges: HashMap<u32, u32>,
 }
 
 /// One `SpellItemEnchantment` effect: its type, its points and its argument.
@@ -179,6 +181,34 @@ impl EnchantCatalog {
         self.effects.get(&enchant_id).copied().unwrap_or_default()
     }
 
+    /// The row's `Charges` (`+0x04`), 0 for none or no row.
+    pub fn charges(&self, enchant_id: u32) -> u32 {
+        self.charges.get(&enchant_id).copied().unwrap_or(0)
+    }
+
+    /// Add row `id` with `charges` and `effects`, read as the loader reads a row: for tests.
+    pub fn with_row(mut self, id: u32, charges: u32, effects: [EnchantEffect; 3]) -> Self {
+        self.flags.entry(id).or_insert(0);
+        self.insert_effects(id, charges, effects);
+        self
+    }
+
+    /// One row's effects and charges into the maps that read them.
+    fn insert_effects(&mut self, id: u32, charges: u32, row: [EnchantEffect; 3]) {
+        if row.iter().any(|e| e.kind != 0) {
+            self.effects.insert(id, row);
+        }
+        if let Some(e) = row.iter().find(|e| e.kind == ENCHANT_PRISMATIC_SOCKET) {
+            self.prismatic.insert(id, e.points_min as u32);
+        }
+        if let Some(e) = row.iter().find(|e| e.kind == ENCHANT_USE_SPELL) {
+            self.use_spells.insert(id, e.arg);
+        }
+        if charges != 0 {
+            self.charges.insert(id, charges);
+        }
+    }
+
     /// Every row's id, in no order.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.flags.keys().copied()
@@ -200,6 +230,7 @@ impl EnchantCatalog {
             conditions: HashMap::new(),
             requirements: HashMap::new(),
             effects: HashMap::new(),
+            charges: HashMap::new(),
         }
     }
 
@@ -271,7 +302,9 @@ pub(crate) fn spell_item_enchantment_schema() -> Schema {
     s
 }
 
-/// `SpellItemEnchantment` columns benilla reads: the enUS name, the visual, `Flags` and the gem.
+/// `SpellItemEnchantment` columns benilla reads: the charges, the enUS name, the visual, `Flags`
+/// and the gem.
+const ENCHANT_CHARGES: usize = 1;
 const ENCHANT_NAME: usize = 14;
 const ENCHANT_VISUAL: usize = 31;
 const ENCHANT_FLAGS: usize = 32;
@@ -379,17 +412,13 @@ pub fn load_enchant_catalog(chain: &mut Chain) -> Result<EnchantCatalog> {
         spell_item_enchantment_schema(),
         "SpellItemEnchantment",
     )?;
-    let mut visuals = HashMap::new();
-    let mut names = HashMap::new();
-    let mut flags = HashMap::with_capacity(rs.records().len());
     let condition_rows = load_conditions(chain);
     let skill_names = crate::skill_lines::load_skill_names(chain);
-    let mut requirements = HashMap::new();
-    let mut gem_items = HashMap::new();
-    let mut prismatic = HashMap::new();
-    let mut use_spells = HashMap::new();
-    let mut conditions = HashMap::new();
-    let mut effects = HashMap::new();
+    let mut cat = EnchantCatalog::from_rows(
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::with_capacity(rs.records().len()),
+    );
     for r in rs.records() {
         let Some(id) = u32_at(r, 0) else { continue };
         // Effects at columns 2..5, their points at 5..8 and 8..11, their args at 11..14.
@@ -399,23 +428,14 @@ pub fn load_enchant_catalog(chain: &mut Chain) -> Result<EnchantCatalog> {
             points_max: u32_at(r, 8 + i).unwrap_or(0) as i32,
             arg: u32_at(r, 11 + i).unwrap_or(0),
         });
-        if row.iter().any(|e| e.kind != 0) {
-            effects.insert(id, row);
-        }
-        // Effects at columns 2..5, their minimum points at 5..8.
-        if let Some(i) = (0..3).find(|&i| u32_at(r, 2 + i) == Some(ENCHANT_PRISMATIC_SOCKET)) {
-            prismatic.insert(id, u32_at(r, 5 + i).unwrap_or(0));
-        }
-        // Their args at 11..14.
-        if let Some(i) = (0..3).find(|&i| u32_at(r, 2 + i) == Some(ENCHANT_USE_SPELL)) {
-            use_spells.insert(id, u32_at(r, 11 + i).unwrap_or(0));
-        }
+        // `Charges` at column 1.
+        cat.insert_effects(id, u32_at(r, ENCHANT_CHARGES).unwrap_or(0), row);
         // Every row, `Flags == 0` included: the keys are the row set.
-        flags.insert(id, u32_at(r, ENCHANT_FLAGS).unwrap_or(0));
+        cat.flags.insert(id, u32_at(r, ENCHANT_FLAGS).unwrap_or(0));
         let skill = u32_at(r, ENCHANT_REQUIRED_SKILL).unwrap_or(0);
         let min_level = u32_at(r, ENCHANT_MIN_LEVEL).unwrap_or(0);
         if skill != 0 || min_level != 0 {
-            requirements.insert(
+            cat.requirements.insert(
                 id,
                 EnchantRequirement {
                     skill,
@@ -427,33 +447,23 @@ pub fn load_enchant_catalog(chain: &mut Chain) -> Result<EnchantCatalog> {
         }
         let gem = u32_at(r, ENCHANT_SRC_ITEM).unwrap_or(0);
         if gem != 0 {
-            gem_items.insert(id, gem);
+            cat.gem_items.insert(id, gem);
             // Only a gem's enchant carries a condition (`0x61c0b0`).
             let row = u32_at(r, ENCHANT_CONDITION).unwrap_or(0);
             if let Some(c) = condition_rows.get(&row).filter(|_| row != 0) {
-                conditions.insert(id, *c);
+                cat.conditions.insert(id, *c);
             }
         }
         let visual = u32_at(r, ENCHANT_VISUAL).unwrap_or(0) as i32;
         if visual != 0 {
-            visuals.insert(id, visual);
+            cat.visuals.insert(id, visual);
         }
         // `str_at` drops an empty name.
         if let Some(name) = str_at(&rs, r, ENCHANT_NAME) {
-            names.insert(id, name);
+            cat.names.insert(id, name);
         }
     }
-    Ok(EnchantCatalog {
-        visuals,
-        names,
-        flags,
-        gem_items,
-        prismatic,
-        use_spells,
-        conditions,
-        requirements,
-        effects,
-    })
+    Ok(cat)
 }
 
 #[cfg(test)]
@@ -608,6 +618,24 @@ mod tests {
         // A plain +stat enchant carries none (241 "+2 Weapon Damage", 929 "+7 Stamina").
         assert_eq!(enchants.visual(241), None);
         assert_eq!(enchants.visual(929), None);
+    }
+
+    /// `Charges` is column 1 (row `+0x04`, `0x706f99`): of the shipped table's 2656 rows only two
+    /// carry a count, and the use-effect rows the item verbs read have their own.
+    #[test]
+    fn real_enchant_charges_read_column_1() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let enchants = load_enchant_catalog(&mut chain).expect("load SpellItemEnchantment");
+        assert_eq!(enchants.charges.len(), 2, "rows with charges");
+        // 3291 "Test On Use Charges": a use effect with 2; 1003 "Venomhide Poison": 15.
+        assert_eq!(enchants.charges(3291), 2);
+        assert_eq!(enchants.use_spell(3291), 47_181);
+        assert_eq!(enchants.charges(1003), 15);
+        // 3604 "Hyperspeed Accelerators": a use effect, no charges.
+        assert_eq!(enchants.charges(3604), 0);
+        assert_eq!(enchants.use_spell(3604), 54_758);
+        assert_eq!(enchants.charges(9999), 0, "no row");
     }
 
     /// Names are stored in the table's own word order (`"+15 Agility"`), glowing or not.

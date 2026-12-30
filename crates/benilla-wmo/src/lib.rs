@@ -215,8 +215,21 @@ impl std::error::Error for Error {}
 
 type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(feature = "parse-count")]
+thread_local! {
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`parse_wmo`] has run on this thread, for tests that a reader parses a file once.
+#[cfg(feature = "parse-count")]
+pub fn parses_on_this_thread() -> usize {
+    PARSES.with(std::cell::Cell::get)
+}
+
 /// Parse a WMO root or group from a cursor over the whole file (position ignored).
 pub fn parse_wmo(cursor: &mut Cursor<&[u8]>) -> Result<ParsedWmo> {
+    #[cfg(feature = "parse-count")]
+    PARSES.with(|n| n.set(n.get() + 1));
     let b: &[u8] = cursor.get_ref();
     // A group file carries a MOGP super-chunk; a root carries MOHD.
     for (magic, payload) in chunks(b) {

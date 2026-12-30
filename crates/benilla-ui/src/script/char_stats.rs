@@ -1224,13 +1224,55 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetInventoryItemCooldown(unit, slot) → (start, duration, enable). Not fed: with no
-    // equipped-item cooldown source it answers `(0, 0, 1)`, no cooldown, as the container verb
-    // does; stock calls it on every slot update (`PaperDollFrame.lua:691`).
+    // GetInventoryItemCooldown(unit, slot) (`0x5e7e60`) → start, duration, enable. The usage line
+    // when arg 1 is neither number nor string (`0x5e7d1b`), nothing for a slot the reader refuses,
+    // and `0, 0, 0` for the ammo slot (`0x5e7e8e`) or a unit that is neither our player nor the
+    // inspect target (`0x5e7a00`); the rest is the slot's item read at the call
+    // ([`LiveState::inventory_item_cooldown`]). Stock calls it on every slot update
+    // (`PaperDollFrame.lua:691`).
+    const USAGE_GET_INVENTORY_ITEM_COOLDOWN: &str = "Usage: GetInventoryItemCooldown(unit, slot)";
     g.set(
         "GetInventoryItemCooldown",
-        lua.create_function(|_, (_token, _slot): (Option<String>, Value)| {
-            Ok((0.0f64, 0.0f64, 1i64))
+        lua.create_function(|lua, (unit, slot): (Value, Value)| {
+            let token =
+                super::binding_abi::string_arg(lua, unit, USAGE_GET_INVENTORY_ITEM_COOLDOWN)?;
+            let Some(slot0) = inventory_slot_arg(lua, &slot)? else {
+                return Ok(mlua::MultiValue::new());
+            };
+            let model = crate::script::model_mut_of(lua);
+            let off = (0.0f64, 0.0f64, 0i64);
+            let Ok(slot0) = u8::try_from(slot0) else {
+                return off.into_lua_multi(lua);
+            };
+            let guid = model.resolve_token(&token).ok().flatten().unwrap_or(0);
+            let (anchor, ui_now) = (model.clock_wall.get(), model.now);
+            drop(model);
+            let answer = super::read_live(|l| {
+                let ours = guid != 0
+                    && (l.active_player() == Some(guid) || l.inspect_target() == Some(guid));
+                if ours {
+                    l.inventory_item_cooldown(guid, slot0, anchor, ui_now)
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            match answer {
+                Some(super::InventoryItemCooldown::History(Some((
+                    start_ms,
+                    duration_ms,
+                    enabled,
+                )))) => (
+                    start_ms as f64 / 1000.0,
+                    f64::from(duration_ms) / 1000.0,
+                    i64::from(enabled),
+                )
+                    .into_lua_multi(lua),
+                Some(super::InventoryItemCooldown::History(None)) => {
+                    (0.0f64, 0.0f64, 1i64).into_lua_multi(lua)
+                }
+                Some(super::InventoryItemCooldown::Off) | None => off.into_lua_multi(lua),
+            }
         })?,
     )?;
 

@@ -566,7 +566,7 @@ impl GlobalSeqChannel<Vec3> {
 impl GlobalSeqChannel<Quat> {
     pub fn sample(&self, t: f32) -> Quat {
         let (a, b, f) = self.bracket(t);
-        a.slerp(b, f)
+        pose::mix_rotation_keys(a, b, f)
     }
 }
 
@@ -803,6 +803,7 @@ mod tests {
             min_replay: 0,
             max_replay: 0,
             ground_tilt: 0,
+            outgoing_clamps: false,
             bones,
             events: Vec::new(),
         }

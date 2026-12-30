@@ -409,6 +409,7 @@ fn an_attached_effects_keys_fire_only_while_its_parent_is_linked_and_shown() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip.clone()],
@@ -691,6 +692,7 @@ fn a_parked_effects_hold_handover_waits_for_its_parent_to_reach_it() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let birth = fx_clip(0, 0, false);
     let hold = fx_clip(super::lifecycle::ANIM_HOLD, 1, true);
@@ -808,6 +810,7 @@ fn a_parked_looping_birth_waits_for_a_loop_end_after_it_returns() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let birth = fx_clip(0, 0, true);
     let hold = fx_clip(super::lifecycle::ANIM_HOLD, 1, true);
@@ -949,6 +952,7 @@ fn a_zero_length_state_birth_stays_on_its_birth_and_never_arms_hold() {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         };
     let birth = fx_clip(0, 0, false, 0.0);
     let hold = fx_clip(super::lifecycle::ANIM_HOLD, 1, true, 1.0);
@@ -1032,6 +1036,7 @@ fn a_speed_scaled_zero_duration_birth_stays_on_its_birth() {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         };
     let birth = fx_clip(0, 0, true, 0.001);
     let hold = fx_clip(super::lifecycle::ANIM_HOLD, 1, true, 1.0);
@@ -1119,6 +1124,7 @@ fn a_speed_scaled_sub_millisecond_birth_rounds_to_one_ms_and_hands_over() {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         };
     let birth = fx_clip(0, 0, true, 0.001);
     let hold = fx_clip(super::lifecycle::ANIM_HOLD, 1, true, 1.0);
@@ -1205,6 +1211,7 @@ fn a_zero_length_birth_fires_no_event_keys() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip.clone()],
@@ -1312,6 +1319,7 @@ fn a_sub_millisecond_speed_scaled_birth_still_fires_its_event_keys() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip.clone()],
@@ -1418,6 +1426,7 @@ fn a_looping_birth_hands_over_on_its_rounded_ms_period() {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         };
     let birth = fx_clip(0, 0, true, 0.1);
     let hold = fx_clip(super::lifecycle::ANIM_HOLD, 1, true, 1.0);
@@ -1515,6 +1524,7 @@ fn a_looping_effects_keys_follow_the_rounded_ms_period() {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
         clips: vec![clip.clone()],
@@ -1641,6 +1651,7 @@ fn period_fx_app(
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
+                outgoing_clamps: false,
             }
         };
     let events = keys
@@ -1879,6 +1890,7 @@ fn armed_walk_app(
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         })
         .collect();
     let anims = ModelAnimations {

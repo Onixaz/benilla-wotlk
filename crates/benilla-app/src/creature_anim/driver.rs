@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::AnimDataCatalog;
@@ -577,6 +577,121 @@ type HostData = (
     Option<&'static MoveEventCue>,
 );
 
+/// The units a driver picks for. A fading model plays on with its object gone (`0x7823e6`): none
+/// picks for it, past the death its destroy played (`0x4d7682`).
+type Driven = Or<(
+    Without<benilla_world::model_fade::DespawnFade>,
+    With<crate::death::DestroyedDying>,
+)>;
+
+/// What [`drive_unit`] reads besides its unit and the frame's requests.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct DriveWorld<'w, 's> {
+    /// A mount child's movement view is its host's, fetched through `MountBody.host`.
+    mount_hosts: Query<'w, 's, HostData>,
+    anim_data: Option<Res<'w, AnimData>>,
+    net: Res<'w, NetCommands>,
+    /// Its `Emotes.dbc` → `AnimID` column resolves the `UNIT_NPC_EMOTESTATE` idle.
+    emote_sounds: Option<Res<'w, EmoteSounds>>,
+    /// Whether the latched loot target is one the self unit kneels at; false while cold.
+    loot_kneel: Option<Res<'w, crate::ui_loot::LootKneel>>,
+    /// Scene animation clock (falls back to `Time` in isolated harnesses without `WorldPlugin`).
+    time: Res<'w, Time>,
+    anim_clock: Option<Res<'w, AnimClock>>,
+    /// Read for `DO_NOT_PLAY_WOUND_ANIM`; a missing cache reads as an unreceived template.
+    names: Option<Res<'w, crate::names::NameCache>>,
+    /// The interact target, whose state emote is passed over when the row's `EmoteFlags` carry
+    /// `0x2000`, and the base re-picks its set and clear call (`0x51fdaf`, `0x518db0`).
+    interact: Option<Res<'w, crate::ui_session::InteractTarget>>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    /// The displays' model rows, for the whole-body flag.
+    creatures: Option<Res<'w, crate::entities::Creatures>>,
+    /// A vehicle's record, for its flag `0x10000`.
+    vehicle_tables: Option<Res<'w, crate::vehicle::VehicleTables>>,
+    /// The models whose clock is stopped.
+    stopped: Query<'w, 's, (), With<AnimRateFreeze>>,
+    /// The player classes' sheath flag.
+    classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    /// The session seed each unit's own variation stream is cut from.
+    session_rng: Res<'w, benilla_assets::AnimRng>,
+}
+
+impl DriveWorld<'_, '_> {
+    fn clock(&self) -> AnimClock {
+        self.anim_clock
+            .as_deref()
+            .map_or_else(|| AnimClock::from_time(&self.time), |c| *c)
+    }
+
+    /// `None` until `AnimationData.dbc` loads; every lookup then resolves to itself.
+    fn catalog(&self) -> Option<&AnimDataCatalog> {
+        self.anim_data.as_deref().map(|d| &d.0)
+    }
+
+    fn entity_of(&self, guid: u64) -> Option<Entity> {
+        self.index.as_deref().and_then(|i| i.0.get(&guid).copied())
+    }
+
+    /// The shared inputs of a pass over `asks` on `clock`.
+    fn cx<'a>(&'a self, asks: &'a FrameAsks, clock: AnimClock, cost: &'a DriveCost) -> UnitCx<'a> {
+        UnitCx {
+            mount_hosts: &self.mount_hosts,
+            asks,
+            creatures: self.creatures.as_deref(),
+            vehicle_tables: self.vehicle_tables.as_deref(),
+            stopped: &self.stopped,
+            classes: self.classes.as_deref(),
+            catalog: self.catalog(),
+            net: &self.net,
+            emote_sounds: self.emote_sounds.as_deref(),
+            loot_kneel: self.loot_kneel.as_deref(),
+            names: self.names.as_deref(),
+            interact: self
+                .interact
+                .as_deref()
+                .and_then(|t| t.0)
+                .and_then(|guid| self.entity_of(guid)),
+            session_rng: &self.session_rng,
+            clock,
+            cost,
+        }
+    }
+}
+
+/// The frame's requests by unit, empty for a pass no message drives.
+#[derive(Default)]
+struct FrameAsks {
+    /// One-shot plays, replayed in the reference's call order (`PlaySeq` stamps): a later call
+    /// overwrites an earlier, and the combat fast path keys on what is playing when each call runs.
+    pending: EntityHashMap<Vec<(OneShotReq, u64)>>,
+    /// Wound flinches by victim, melee (`HitInfo & 0x2`) or spell; the last wins, as a re-trigger
+    /// re-seeds the same secondary slot. A hit's own flinch is ahead of its kit's or behind it.
+    pending_wound: EntityHashMap<(WoundTurn, WoundEdge)>,
+    /// Defense reactions (`$CPP`) by victim, last wins; resolved per unit, as the parry keys the
+    /// victim's own mainhand.
+    pending_defense: EntityHashMap<u32>,
+    /// Whiff slow-downs: the attacker's in-flight swing drops to half speed.
+    pending_slow: EntityHashSet,
+    /// Stage-2 base recomputes, last wins: of two in a frame the second's verdict stands.
+    pending_recompute: EntityHashMap<(u16, AnimPlayFlags)>,
+    /// The units a kit's play reached without a base play of its own: a state kit's, whose effect
+    /// every one adds, a channel's Stand and a precast's hold cast (`0x73b39d`, `0x73b406`).
+    kits_done: EntityHashSet,
+    /// Sheath requests; the last sheath-state set wins.
+    pending_sheath: EntityHashMap<SheathRequest>,
+    /// The units whose base the interact target's set or clear re-picked this frame.
+    repicks: EntityHashSet,
+}
+
+/// `WOW_ANIM_COST=1` counts the frame's resting rows, the ones an input memo could skip; no skip
+/// is taken, as a parked rig's wake pose still needs the right clip armed.
+#[derive(Default)]
+struct DriveCost {
+    on: bool,
+    rows: AtomicU32,
+    resting: AtomicU32,
+}
+
 /// The per-unit animation state machine: death overrides; otherwise Specials as bracketed loops,
 /// one-shots over or instead of the base, and cross-faded gaits. A unit reads and writes only
 /// itself and draws its own stream, so the units run on the compute pool, as 12340 splits its M2
@@ -584,17 +699,8 @@ type HostData = (
 #[allow(clippy::type_complexity)]
 pub(super) fn drive_animations(
     par_commands: ParallelCommands,
-    // A fading model plays on with its object gone (`0x7823e6`): no driver picks for it, past the
-    // death its destroy played (`0x4d7682`).
-    mut units: Query<
-        UnitData,
-        Or<(
-            Without<benilla_world::model_fade::DespawnFade>,
-            With<crate::death::DestroyedDying>,
-        )>,
-    >,
-    // A mount child's movement view is its host's, fetched through `MountBody.host`.
-    mount_hosts: Query<HostData>,
+    mut units: Query<UnitData, Driven>,
+    world: DriveWorld,
     mut swings: MessageReader<SwingMessage>,
     mut impacts: MessageReader<SwingImpact>,
     mut defenses: MessageReader<DefenseAnim>,
@@ -603,81 +709,40 @@ pub(super) fn drive_animations(
     mut spell_wounds: MessageReader<WoundAnim>,
     mut sheath_requests: MessageReader<SheathRequest>,
     mut sheath_swaps: MessageWriter<SheathSwapMessage>,
-    anim_data: Option<Res<AnimData>>,
-    net: Res<NetCommands>,
-    // One tuple: this system is at Bevy's 16-SystemParam ceiling.
-    aux: (
-        // Its `Emotes.dbc` → `AnimID` column resolves the `UNIT_NPC_EMOTESTATE` idle.
-        Option<Res<EmoteSounds>>,
-        // Whether the latched loot target is one the self unit kneels at; false while cold.
-        Option<Res<crate::ui_loot::LootKneel>>,
-        // Scene animation clock (falls back to `Time` in isolated harnesses without `WorldPlugin`).
-        (Res<Time>, Option<Res<AnimClock>>),
-        // Read for `DO_NOT_PLAY_WOUND_ANIM`; a missing cache reads as an unreceived template.
-        Option<Res<crate::names::NameCache>>,
+    // One tuple: Bevy takes 16 parameters.
+    (mut recomputes, mut cues, mut precasts, mut effect_adds): (
         MessageReader<BaseAnimRecompute>,
-        // A rider's mount child, where a full-set request goes.
-        Query<(&ObjectStore, &crate::entities::mount::MountChild)>,
-        // The interact target, whose state emote is passed over when the row's `EmoteFlags` carry
-        // `0x2000`, and the base re-picks its set and clear call (`0x51fdaf`, `0x518db0`).
-        (
-            Option<Res<crate::ui_session::InteractTarget>>,
-            Option<Res<crate::net::GuidIndex>>,
-            MessageReader<crate::ui_session::InteractCue>,
-        ),
-        // The units' sheath-swap messages, written after the parallel pass.
-        Local<bevy::utils::Parallel<Vec<SheathSwapMessage>>>,
-        // The displays' model rows, for the whole-body flag.
-        Option<Res<crate::entities::Creatures>>,
-        (
-            MessageReader<PrecastAnim>,
-            MessageReader<super::AnimKitEffectAdd>,
-        ),
-        // A vehicle's record, for its flag `0x10000`.
-        Option<Res<crate::vehicle::VehicleTables>>,
-        // The models whose clock is stopped.
-        Query<(), With<AnimRateFreeze>>,
-        // The units whose model still loads.
-        Query<
-            (
-                &crate::net::NetEntity,
-                Option<&Wielded>,
-                Option<&crate::vehicle::VehicleSeatLoop>,
-            ),
-            Without<AnimDriver>,
-        >,
-        // The player classes' sheath flag.
-        Option<Res<crate::chr_classes::ChrClassTable>>,
+        MessageReader<crate::ui_session::InteractCue>,
+        MessageReader<PrecastAnim>,
+        MessageReader<super::AnimKitEffectAdd>,
     ),
-    // The session seed each unit's own variation stream is cut from.
-    session_rng: Res<benilla_assets::AnimRng>,
-    // The last anim trace line per traced unit; the trace writes only on change.
-    anim_trace_last: Local<Mutex<HashMap<Entity, String>>>,
+    // A rider's mount child, where a full-set request goes.
+    riders: Query<(&ObjectStore, &crate::entities::mount::MountChild)>,
+    // The units' sheath-swap messages, written after the parallel pass.
+    mut swaps: Local<bevy::utils::Parallel<Vec<SheathSwapMessage>>>,
+    // The units whose model still loads.
+    loading: Query<
+        (
+            &crate::net::NetEntity,
+            Option<&Wielded>,
+            Option<&crate::vehicle::VehicleSeatLoop>,
+        ),
+        Without<AnimDriver>,
+    >,
 ) {
-    let (
-        emote_sounds,
-        loot_kneel,
-        (time, anim_clock),
-        names,
-        mut recomputes,
-        riders,
-        interact,
-        mut swaps,
-        creatures,
-        (mut precasts, mut effect_adds),
-        vehicle_tables,
-        stopped,
-        loading,
-        classes,
-    ) = aux;
-    let clock = anim_clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
-    // This frame's one-shot plays per unit, replayed in the reference's call order (`PlaySeq`
-    // stamps): a later call overwrites an earlier, and the combat fast path keys on what is playing
-    // when each call runs.
-    let mut pending: bevy::ecs::entity::EntityHashMap<Vec<(OneShotReq, u64)>> = default();
-    // Wound flinches by victim, melee (`HitInfo & 0x2`) or spell; the last wins, as a re-trigger
-    // re-seeds the same secondary slot. A hit's own flinch is ahead of its kit's or behind it.
-    let mut pending_wound: bevy::ecs::entity::EntityHashMap<(WoundTurn, WoundEdge)> = default();
+    let clock = world.clock();
+    let catalog = world.catalog();
+    let mut asks = FrameAsks::default();
+    let FrameAsks {
+        pending,
+        pending_wound,
+        pending_defense,
+        pending_slow,
+        pending_recompute,
+        kits_done,
+        pending_sheath,
+        repicks,
+    } = &mut asks;
     let mut lay = |unit: Entity, turn: WoundTurn, edge: WoundEdge| {
         let last = pending_wound.entry(unit).or_insert((turn, edge));
         if last.0 <= turn {
@@ -710,14 +775,9 @@ pub(super) fn drive_animations(
         let turn = (w.seq, if w.after_kit { 2 } else { 0 });
         lay(w.entity, turn, WoundEdge::Spell { crit: false });
     }
-    // Defense reactions (`$CPP`) by victim, last wins; resolved per unit, as the parry keys the
-    // victim's own mainhand.
-    let mut pending_defense: bevy::ecs::entity::EntityHashMap<u32> = default();
     for d in defenses.read() {
         pending_defense.insert(d.victim, d.victim_state);
     }
-    // Whiff slow-downs: the attacker's in-flight swing drops to half speed.
-    let mut pending_slow: bevy::ecs::entity::EntityHashSet = default();
     for s in slows.read() {
         pending_slow.insert(s.0);
     }
@@ -728,8 +788,6 @@ pub(super) fn drive_animations(
         };
         pending.entry(p.entity).or_default().push((req, p.seq));
     }
-    // `None` until `AnimationData.dbc` loads; every lookup then resolves to itself.
-    let catalog = anim_data.as_deref().map(|d| &d.0);
     for e in emotes.read() {
         let reqs = pending.entry(e.entity).or_default();
         // A kit's wound id lays the flinch and plays nothing on the base (`0x73b36e`-`0x73b37b`).
@@ -747,7 +805,7 @@ pub(super) fn drive_animations(
         }
     }
     // A play on a unit whose model still loads is kept, the last one, for its first pick (`0x738637`).
-    for (&unit, reqs) in &pending {
+    for (&unit, reqs) in &*pending {
         let Ok((net, wielded, rides)) = loading.get(unit) else {
             continue;
         };
@@ -817,93 +875,125 @@ pub(super) fn drive_animations(
     for (child, req) in to_mount {
         pending.entry(child).or_default().push(req);
     }
-    let (interact, index, mut cues) = interact;
-    let entity_of = |guid: u64| index.as_deref().and_then(|i| i.0.get(&guid).copied());
-    let interact = interact.as_deref().and_then(|t| t.0).and_then(entity_of);
-    let repicks: bevy::ecs::entity::EntityHashSet = cues
-        .read()
-        .filter_map(|c| match *c {
-            crate::ui_session::InteractCue::RePick(guid) => entity_of(guid),
-            _ => None,
-        })
-        .collect();
+    repicks.extend(cues.read().filter_map(|c| match *c {
+        crate::ui_session::InteractCue::RePick(guid) => world.entity_of(guid),
+        _ => None,
+    }));
     // In `PlaySeq` order.
     for reqs in pending.values_mut() {
         reqs.sort_by_key(|&(_, seq)| seq);
     }
-    // Stage-2 base recomputes by unit, last wins: of two in a frame the second's verdict stands.
-    let mut pending_recompute: bevy::ecs::entity::EntityHashMap<(u16, AnimPlayFlags)> = default();
     for r in recomputes.read() {
         pending_recompute.insert(r.entity, (r.anim_id, r.play));
     }
-    // The units a kit's play reached without a base play of its own: a state kit's, whose effect every
-    // one adds, a channel's Stand and a precast's hold cast (`0x73b39d`, `0x73b406`).
-    let mut kits_done: bevy::ecs::entity::EntityHashSet =
-        pending_recompute.keys().copied().collect();
+    kits_done.extend(pending_recompute.keys().copied());
     kits_done.extend(effect_adds.read().map(|a| a.entity));
-    // Sheath requests by unit; the last sheath-state set wins.
-    let mut pending_sheath: bevy::ecs::entity::EntityHashMap<SheathRequest> = default();
     for r in sheath_requests.read() {
         pending_sheath.insert(r.entity, *r);
     }
-    // `WOW_ANIM_COST=1` counts the frame's resting rows, the ones an input memo could skip; no skip
-    // is taken, as a parked rig's wake pose still needs the right clip armed.
-    let anim_cost = anim_cost_enabled();
-    let (cost_rows, cost_resting) = (AtomicU32::new(0), AtomicU32::new(0));
-    let cx = UnitCx {
-        mount_hosts: &mount_hosts,
-        pending: &pending,
-        pending_wound: &pending_wound,
-        pending_defense: &pending_defense,
-        pending_slow: &pending_slow,
-        pending_recompute: &pending_recompute,
-        kits_done: &kits_done,
-        pending_sheath: &pending_sheath,
-        creatures: creatures.as_deref(),
-        vehicle_tables: vehicle_tables.as_deref(),
-        stopped: &stopped,
-        classes: classes.as_deref(),
-        catalog,
-        net: &net,
-        emote_sounds: emote_sounds.as_deref(),
-        loot_kneel: loot_kneel.as_deref(),
-        names: names.as_deref(),
-        interact,
-        repicks: &repicks,
-        session_rng: &session_rng,
-        clock,
-        anim_cost,
-        cost_rows: &cost_rows,
-        cost_resting: &cost_resting,
-        anim_trace_last: &anim_trace_last,
+    let cost = DriveCost {
+        on: anim_cost_enabled(),
+        ..default()
     };
+    let cx = world.cx(&asks, clock, &cost);
     units.par_iter_mut().for_each(|item| {
         par_commands.command_scope(|mut commands| {
             drive_unit(&cx, &mut commands, &mut swaps.borrow_local_mut(), item);
         });
     });
     sheath_swaps.write_batch(swaps.drain());
-    let (cost_rows, cost_resting) = (cost_rows.into_inner(), cost_resting.into_inner());
-    if anim_cost && cost_rows > 0 {
+    let (rows, resting) = (cost.rows.into_inner(), cost.resting.into_inner());
+    if cost.on && rows > 0 {
         static FRAME: AtomicU32 = AtomicU32::new(0);
         // About once a second at 60 fps.
         if FRAME.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
-            eprintln!("[anim-cost] rows={cost_rows} resting={cost_resting}");
+            eprintln!("[anim-cost] rows={rows} resting={resting}");
         }
     }
 }
 
+/// The re-pick a sequence's completion makes inside the key walk (`0x73b510`, called from the drain
+/// at `0x832415`): each unit [`crate::scene_keys::EndedUnits`] lists is driven again on the walk's
+/// clock, so its next sequence starts on this frame's time and not a millisecond past it
+/// (`0x826bc2`). Then the walk resumes from the end it stopped at (`0x83241f`-`0x832424`): the keys
+/// at the new sequence's start fire this frame, unless the end fell on the frame's own time.
+pub(crate) fn drive_ended_units(
+    mut commands: Commands,
+    mut ended: ResMut<crate::scene_keys::EndedUnits>,
+    mut units: Query<UnitData, Driven>,
+    world: DriveWorld,
+    frames: Query<(&GlobalTransform, Option<&benilla_world::rig_anim::RigPose>)>,
+    placed: benilla_world::rig_anim::KeyPlace,
+    mut keys: MessageWriter<super::AnimSoundEvent>,
+    mut sheath_swaps: MessageWriter<SheathSwapMessage>,
+    mut swaps: Local<Vec<SheathSwapMessage>>,
+) {
+    let clock = world.clock();
+    let clock = AnimClock::in_walk(clock.now_ms, clock.prev_ms);
+    let (asks, cost) = (FrameAsks::default(), DriveCost::default());
+    let cx = world.cx(&asks, clock, &cost);
+    for end in ended.0.drain(..) {
+        let slots = |p: &AnimPlayer| -> Vec<(u16, Option<u16>, i64)> {
+            p.armed_bones()
+                .iter()
+                .map(|(bone, s)| (*bone, s.current.clip, s.current.start_ms))
+                .collect()
+        };
+        let Ok(mut item) = units.get_mut(end.unit) else {
+            continue;
+        };
+        // The walk's hold comes off: 12340 marks no loop ended (`0x832046`-`0x83204f`).
+        if end.held_ms.is_some() {
+            if let Some(root) = item.2.bone_mut(0) {
+                root.current.ended = false;
+            }
+        }
+        let was = slots(&item.2);
+        drive_unit(&cx, &mut commands, &mut swaps, item);
+        // A finished one-shot's pass only puts its mode down and leaves the base's pick to the
+        // next; the callback makes that pick itself (`0x73ba72`).
+        if let Ok(item) = units.get_mut(end.unit) {
+            if item.3.mode == Mode::Gait && item.3.gait.is_none() {
+                drive_unit(&cx, &mut commands, &mut swaps, item);
+            }
+        }
+        let (Ok(mut item), Ok((at, pose))) = (units.get_mut(end.unit), frames.get(end.unit)) else {
+            continue;
+        };
+        // A passenger's loop on a key bone comes back at the end of what cut it (`0x757280`).
+        item.2.resume_vehicle_rides(item.1, &clock);
+        let (anims, player) = (item.1, &*item.2);
+        let at = placed.of(end.unit).unwrap_or(*at);
+        let root = pose.and_then(|p| placed.frame(p));
+        let frame = super::EventFrame {
+            world: &at,
+            rig: pose.zip(root.as_ref()),
+        };
+        for slot in slots(player) {
+            // A sequence just armed starts now; a loop that plays on takes up its next pass.
+            let from_ms = if !was.contains(&slot) {
+                Some(end.from_ms)
+            } else {
+                end.held_ms.filter(|_| slot.0 == 0)
+            };
+            if let Some(from_ms) = from_ms {
+                player.resume_keys(slot.0, anims, from_ms, clock.now_ms, |clip, ev| {
+                    super::events::fire_clip_event(clip, end.unit, ev, &frame, &mut keys);
+                });
+            }
+        }
+    }
+    sheath_swaps.write_batch(swaps.drain(..));
+}
+
+/// The last anim trace line per traced unit; the trace writes only on change.
+static ANIM_TRACE_LAST: LazyLock<Mutex<HashMap<Entity, String>>> = LazyLock::new(Default::default);
+
 /// The frame's shared inputs to [`drive_unit`], read-only across the parallel pass.
-struct UnitCx<'a, 'w, 's> {
-    stopped: &'a Query<'w, 's, (), With<AnimRateFreeze>>,
-    mount_hosts: &'a Query<'w, 's, HostData>,
-    pending: &'a EntityHashMap<Vec<(OneShotReq, u64)>>,
-    pending_wound: &'a EntityHashMap<(WoundTurn, WoundEdge)>,
-    pending_defense: &'a EntityHashMap<u32>,
-    pending_slow: &'a EntityHashSet,
-    pending_recompute: &'a EntityHashMap<(u16, AnimPlayFlags)>,
-    kits_done: &'a EntityHashSet,
-    pending_sheath: &'a EntityHashMap<SheathRequest>,
+struct UnitCx<'a> {
+    stopped: &'a Query<'a, 'a, (), With<AnimRateFreeze>>,
+    mount_hosts: &'a Query<'a, 'a, HostData>,
+    asks: &'a FrameAsks,
     creatures: Option<&'a crate::entities::Creatures>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
     classes: Option<&'a crate::chr_classes::ChrClassTable>,
@@ -914,14 +1004,9 @@ struct UnitCx<'a, 'w, 's> {
     names: Option<&'a crate::names::NameCache>,
     /// The interact target's unit.
     interact: Option<Entity>,
-    /// The units whose base the interact target's set or clear re-picked this frame.
-    repicks: &'a bevy::ecs::entity::EntityHashSet,
     session_rng: &'a benilla_assets::AnimRng,
     clock: AnimClock,
-    anim_cost: bool,
-    cost_rows: &'a AtomicU32,
-    cost_resting: &'a AtomicU32,
-    anim_trace_last: &'a Mutex<HashMap<Entity, String>>,
+    cost: &'a DriveCost,
 }
 
 /// The `fct` trace's line for a CREATE_OBJECT2 creature's first pass.
@@ -940,13 +1025,17 @@ fn drive_unit(
 ) {
     let UnitCx {
         mount_hosts,
-        pending,
-        pending_wound,
-        pending_defense,
-        pending_slow,
-        pending_recompute,
-        kits_done,
-        pending_sheath,
+        asks:
+            FrameAsks {
+                pending,
+                pending_wound,
+                pending_defense,
+                pending_slow,
+                pending_recompute,
+                kits_done,
+                pending_sheath,
+                repicks,
+            },
         creatures,
         vehicle_tables,
         stopped,
@@ -957,13 +1046,9 @@ fn drive_unit(
         loot_kneel,
         names,
         interact,
-        repicks,
         session_rng,
         clock,
-        anim_cost,
-        cost_rows,
-        cost_resting,
-        anim_trace_last,
+        cost,
     } = *cx;
     let (
         entity,
@@ -1390,8 +1475,8 @@ fn drive_unit(
     let falling = mv.flags.intersects(move_flags::FALLING);
     let last_fall = std::mem::replace(&mut drv.fall, mv.fall);
     // Resting: Gait mode, nothing in flight or pending, grounded and still.
-    if anim_cost {
-        cost_rows.fetch_add(1, Ordering::Relaxed);
+    if cost.on {
+        cost.rows.fetch_add(1, Ordering::Relaxed);
         if drv.mode == Mode::Gait
             && drv.overlay.is_none()
             && drv.sheath_swap.is_none()
@@ -1411,7 +1496,7 @@ fn drive_unit(
             && !pending_slow.contains(&entity)
             && !pending_sheath.contains_key(&entity)
         {
-            cost_resting.fetch_add(1, Ordering::Relaxed);
+            cost.resting.fetch_add(1, Ordering::Relaxed);
         }
     }
     // The jump event or a knockback's, a second one inside the frame too (`0x73ed7b`, `0x73eda7`);
@@ -3510,7 +3595,7 @@ fn drive_unit(
             drv.overlay.map(|ov| ov.id),
             if upper_fading { "+fade" } else { "" },
         );
-        let mut last = anim_trace_last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = ANIM_TRACE_LAST.lock().unwrap_or_else(|e| e.into_inner());
         if last.get(&entity) != Some(&state) {
             benilla_assets::trace::line("anim", &state);
             last.insert(entity, state);

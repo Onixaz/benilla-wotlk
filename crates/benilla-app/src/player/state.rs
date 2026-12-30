@@ -423,9 +423,6 @@ pub(crate) struct Player {
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
-    /// The arc's take-off vertical speed (yd/s, WoW +Z up), the client's fall-start argument
-    /// (`+0xb8`) and the jump tail's `zspeed`: the jump speed for a jump, exactly 0 for a step-off.
-    pub(super) jump_zspeed: f32,
     /// The facing (Bevy yaw, radians): the aim sent as orientation and the basis WASD move in.
     /// Right-drag and movement sync it to the camera, left-drag does not; the body is `model_yaw`.
     pub(super) face_yaw: f32,
@@ -442,7 +439,8 @@ pub(crate) struct Player {
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
     pub(crate) collision_height: crate::entities::CollisionHeight,
-    /// The liquid surface over our feet as the last movement tick stored it (Bevy Y). The camera
+    /// The level of the liquid over our feet as the last movement tick read it (Bevy Y, the
+    /// query's own value: no depth folded in). The camera
     /// asks for its own once the body has moved ([`super::view_subject`]).
     pub(crate) liquid_surface: Option<f32>,
     /// The mover pitch (radians, +up), the movement block's `+0x20`, live in every mode: mouse-look

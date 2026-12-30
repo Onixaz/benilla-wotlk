@@ -44,7 +44,8 @@ mod weapon_icon;
 pub(crate) struct ActionRanks;
 
 pub(crate) use cast_refusal::{
-    note_dont_report, refuse_then_end, show_refusal, CastRefusals, LastFailure,
+    cancel_repeat_on_refusal, note_dont_report, play_refusal_fizzle, refusal_unit_present,
+    refuse_then_end, show_refusal, show_refusal_edge, CastRefusals, LastFailure, RepeatState,
 };
 #[cfg(test)]
 pub(crate) use cast_refusal::{take_refusals, RefusalsSeen};
@@ -238,15 +239,26 @@ impl Spells {
             })
     }
 
-    /// [`Self::cast_time_unclamped_ms`] for argument 0, the cast validator's: a result at or below
-    /// zero reads 0.
+    /// [`Self::cast_time_unclamped_ms`] for argument 0, the cast validator's (`0x73a0bb` calls
+    /// `0x7ff180`): a missing row is 0, a ranged spell (`Attributes & 0x2`, `0x7ff29b`) adds
+    /// 500 ms (`0x7ff2a5`), and a result at or below zero reads 0; the cast-speed and ranged
+    /// weapon scales are not applied.
     pub(crate) fn cast_time_ms(
         &self,
         def: &benilla_formats::SpellDisplay,
         caster_level: u32,
         mods: &crate::spell::SpellModifiers,
     ) -> u32 {
-        self.cast_time_unclamped_ms(def, caster_level, mods).max(0) as u32
+        if self.cast_times.get(def.casting_time_index).is_none() {
+            return 0;
+        }
+        let time = self.cast_time_unclamped_ms(def, caster_level, mods);
+        let time = if def.attributes & 0x2 != 0 {
+            time.saturating_add(500)
+        } else {
+            time
+        };
+        time.max(0) as u32
     }
 
     /// Whether a caster's own cast-time getter gives more than 0: a unit's (`0x71ad20`), for which a

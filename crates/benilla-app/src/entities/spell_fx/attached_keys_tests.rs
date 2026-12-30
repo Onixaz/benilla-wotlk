@@ -35,6 +35,7 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         }],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),

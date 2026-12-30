@@ -1046,31 +1046,6 @@ pub(super) fn wound_stands(state: &MovementState, mounted: bool) -> bool {
         && !matches!(state.stand_state, 1 | 4..=6)
 }
 
-/// The wound overlay's amplitude λ₀, `+0x108 = 0.75` on op4's `linkFlag = 0` path: the flinch peaks
-/// at 75%, never fully replacing the pose.
-#[cfg(test)]
-pub(super) const WOUND_AMPLITUDE: f32 = 0.75;
-
-/// The wound overlay's graph weight: the client blends by `λ = (3 − 2t)·t² · λ₀`, `t` the fraction
-/// of the window left, and Bevy's normalized blend lands on λ at `w = others · λ/(1 − λ)`, `others`
-/// the weight of the rest of the subtree (so `w ≤ 3·others`).
-#[cfg(test)]
-pub(super) fn wound_weight(remaining_frac: f32, others: f32) -> f32 {
-    let t = remaining_frac.clamp(0.0, 1.0);
-    let lambda = (3.0 - 2.0 * t) * t * t * WOUND_AMPLITUDE;
-    others * lambda / (1.0 - lambda)
-}
-
-/// The client's per-bone blend weight at amplitude 1, `t` the fraction left: the 150 ms
-/// fade-to-rest and the blended re-arm.
-#[cfg(test)]
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) fn blend_lambda(remaining_frac: f32) -> f32 {
-    let t = remaining_frac.clamp(0.0, 1.0);
-    (3.0 - 2.0 * t) * t * t
-}
-
 /// The engaged idle (`0x714dd0`) by the mainhand weapon, else the offhand one: fist, dagger and
 /// fishing pole ready as 1H, and so does a two-hander beside anything in the off hand (`0x714e20`).
 pub(super) fn ready_anim(main: Option<(u8, u8)>, off: Option<(u8, u8)>) -> u16 {

@@ -20,6 +20,19 @@ use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 
+/// The pending record a local refusal ends and finishes (`0x808200`): its caster unit guid
+/// (`[record+0x10]`, `0x808b5e`), cast count (`[record+0x24]`), the chained cast's unit
+/// (`0x80558d`, the pet or the player), the finish's selection gate (`0x805501`) and the
+/// record's bound target (`[record+0x30]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RefusalTail {
+    pub(crate) caster: u64,
+    pub(crate) count: u8,
+    pub(crate) unit: Option<u64>,
+    pub(crate) gate: bool,
+    pub(crate) target: u64,
+}
+
 /// One edge of a unit's cast, queued by the spell's packet handlers, the cast send and the
 /// local cancel.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,8 +67,19 @@ pub(crate) enum CastBarEdge {
         cast_count: u8,
         reason: u8,
     },
-    /// Our cancel (`0x806200`) by its reason (`0x7fedd0`): quiet for Esc's `0x1b` (`0x809aa8`), interrupted for a move's `0x28` (`0x8066ce`).
-    Cancelled { caster: u64, reason: u8 },
+    /// A cast attempt ended with result `0xbb` before any send (`0x8055c0`): the profession opener (`0x80d0be`) signals `UNIT_SPELLCAST_SUCCEEDED` through `0x7fecc0` and finishes (`0x8054f0`).
+    Succeeded {
+        caster: u64,
+        spell_id: u32,
+        cast_count: u8,
+    },
+    /// Our cancel (`0x806200`) of a record by its reason (`0x7fedd0`): quiet for Esc's `0x1b` (`0x809aa8`), interrupted for a move's `0x28` (`0x8066ce`).
+    Cancelled {
+        caster: u64,
+        spell_id: u32,
+        cast_count: u8,
+        reason: u8,
+    },
     /// The targeting cursor's cast cancelled (`0x809a60` -> `0x806200`, reason `0x1b`), its caster `None` for the active player: the end and the finish when the caster resolves (`0x806345`), then the repeat stop (`0x806375`).
     CursorStop {
         caster: Option<u64>,
@@ -101,8 +125,12 @@ pub(crate) enum CastBarEdge {
     LootRepick,
     /// A cancelled cast's item, which the trade's enchanting item is released against, ahead of the cancel's send and end (`0x806258`).
     CastItemCancelled(u64),
-    /// A refusal's line, shown where it is raised (`0x808200`).
-    Refused(crate::ui_action::CastFail),
+    /// A refusal's line, shown where it is raised (`0x808200`), and with a record its cast's end
+    /// (`0x808b75`).
+    Refused {
+        fail: crate::ui_action::CastFail,
+        tail: Option<RefusalTail>,
+    },
     /// A line the press raised through the message display (`0x5216f0`), such as an attack
     /// refusal.
     Line(crate::ui_action::UiError),
@@ -195,7 +223,7 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
 impl crate::ui_action::CastRefusals for PressSignals<'_> {
     fn refuse(&mut self, fail: crate::ui_action::CastFail) {
         if let Some(edges) = self.edges.as_mut() {
-            edges.0.push(CastBarEdge::Refused(fail));
+            edges.0.push(CastBarEdge::Refused { fail, tail: None });
         }
     }
 }
@@ -257,13 +285,27 @@ impl PressEdges {
         steps
     }
 
+    /// The refusal edges waiting, taken whole so a test can apply them.
+    #[cfg(test)]
+    pub(crate) fn take_refused_edges(&mut self) -> Vec<CastBarEdge> {
+        let mut out = Vec::new();
+        self.0.retain(|e| match e {
+            CastBarEdge::Refused { .. } => {
+                out.push(e.clone());
+                false
+            }
+            _ => true,
+        });
+        out
+    }
+
     /// The refusals waiting, taken.
     #[cfg(test)]
     pub(crate) fn take_refusals(&mut self) -> Vec<crate::ui_action::CastFail> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
-            CastBarEdge::Refused(f) => {
-                out.push(*f);
+            CastBarEdge::Refused { fail, .. } => {
+                out.push(*fail);
                 false
             }
             _ => true,
@@ -318,6 +360,28 @@ impl PressSignals<'_> {
         }
     }
 
+    /// A local refusal with its record's tail (`0x808200`): the line, then the cast's end, and the
+    /// finish the caller queues behind it (`0x8054f0`).
+    pub(crate) fn refuse_cast(&mut self, fail: crate::ui_action::CastFail, tail: RefusalTail) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::Refused {
+                fail,
+                tail: Some(tail),
+            });
+        }
+    }
+
+    /// A cast attempt ended with result `0xbb` before any send (`0x8055c0`): its `SUCCEEDED` signal.
+    pub(crate) fn succeeded(&mut self, caster: u64, spell_id: u32, cast_count: u8) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::Succeeded {
+                caster,
+                spell_id,
+                cast_count,
+            });
+        }
+    }
+
     /// A cast is being cancelled (`0x806200`): the item that cast it, when one did (`0x80624d`).
     pub(crate) fn cast_item_cancelled(&mut self, item: Option<u64>) {
         if let (Some(edges), Some(item)) = (self.edges.as_mut(), item.filter(|&g| g != 0)) {
@@ -332,11 +396,27 @@ impl PressSignals<'_> {
         }
     }
 
-    /// Our running cast cancelled (`0x806200`) by its caller's `reason`: its end, then the selection update (`0x806366`, `0x8054f0`), then the repeat stop when the caller asks it (`0x806375`).
-    pub(crate) fn cancelled(&mut self, caster: u64, reason: u8, stop_recast: bool) {
+    /// Our cancelled record (`0x806200`) by its caller's `reason`: its end, then the shared finish (`0x806366` -> `0x8054f0`) or the selection update alone without a record, then the repeat stop when the caller asks it (`0x806375`).
+    pub(crate) fn cancelled(
+        &mut self,
+        caster: u64,
+        spell_id: u32,
+        cast_count: u8,
+        reason: u8,
+        stop_recast: bool,
+        finish: Option<crate::spell::RefusalFinish>,
+    ) {
         if let Some(edges) = self.edges.as_mut() {
-            edges.0.push(CastBarEdge::Cancelled { caster, reason });
-            edges.0.push(CastBarEdge::Selection);
+            edges.0.push(CastBarEdge::Cancelled {
+                caster,
+                spell_id,
+                cast_count,
+                reason,
+            });
+            match finish {
+                Some(finish) => edges.0.push(CastBarEdge::RefusalFinish(finish)),
+                None => edges.0.push(CastBarEdge::Selection),
+            }
             if stop_recast {
                 edges.0.push(CastBarEdge::RecastStop);
             }
@@ -881,8 +961,8 @@ impl SentTarget<'_, '_> {
 /// `World` lent between the events around it.
 pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     match edge {
-        CastBarEdge::Refused(fail) => {
-            crate::ui_action::show_refusal(world, fail);
+        CastBarEdge::Refused { fail, tail } => {
+            crate::ui_action::show_refusal_edge(world, fail, tail);
             return;
         }
         CastBarEdge::Line(line) => {
@@ -1122,6 +1202,7 @@ fn edge_system(
     clock: Res<crate::ui_script::UiClock>,
     mut ui: ResMut<UiEvents>,
     last_failure: Option<ResMut<crate::ui_action::LastFailure>>,
+    targeting: Option<ResMut<crate::spell::SpellTargeting>>,
 ) {
     if *crate::net::CAST_TRACE {
         info!("cast-trace: UNIT_SPELLCAST edge {edge:?}");
@@ -1135,7 +1216,7 @@ fn edge_system(
     match edge {
         // Run by `apply_edge` before this system.
         CastBarEdge::CooldownStart { .. }
-        | CastBarEdge::Refused(_)
+        | CastBarEdge::Refused { .. }
         | CastBarEdge::Line(_)
         | CastBarEdge::CastItemCancelled(_)
         | CastBarEdge::SendTail(_)
@@ -1228,33 +1309,88 @@ fn edge_system(
                 cast_count,
                 "UNIT_SPELLCAST_SUCCEEDED",
             );
+            end_cursor_record(
+                &mut ui,
+                targeting.as_deref(),
+                self_guid.0,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
+            );
         }
         CastBarEdge::Failed {
             caster,
             spell_id,
             cast_count,
             reason,
-        } => end_cast(
-            &mut ui,
-            units,
-            spells,
-            caster,
-            spell_id,
-            cast_count,
-            end_event(reason),
-        ),
-        CastBarEdge::Cancelled { caster, reason } => {
-            let Some(run) = units.casts.get(&caster).copied() else {
-                return;
-            };
+        } => {
             end_cast(
                 &mut ui,
                 units,
                 spells,
                 caster,
-                run.spell_id,
-                run.cast_count,
+                spell_id,
+                cast_count,
+                end_event(reason),
+            );
+            end_cursor_record(
+                &mut ui,
+                targeting.as_deref(),
+                self_guid.0,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
+            );
+        }
+        CastBarEdge::Succeeded {
+            caster,
+            spell_id,
+            cast_count,
+        } => {
+            end_cast(
+                &mut ui,
+                units,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
+                "UNIT_SPELLCAST_SUCCEEDED",
+            );
+            end_cursor_record(
+                &mut ui,
+                targeting.as_deref(),
+                self_guid.0,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
+            );
+        }
+        CastBarEdge::Cancelled {
+            caster,
+            spell_id,
+            cast_count,
+            reason,
+        } => {
+            end_cast(
+                &mut ui,
+                units,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
                 cancel_event(reason),
+            );
+            end_cursor_record(
+                &mut ui,
+                targeting.as_deref(),
+                self_guid.0,
+                spells,
+                caster,
+                spell_id,
+                cast_count,
             );
         }
         CastBarEdge::Delayed { caster, delay_ms } => {
@@ -1560,6 +1696,38 @@ impl ShieldInputs<'_, '_> {
     }
 }
 
+/// `0x7fee74`-`0x7fee85`: when the ended record is the cursor's, its word and mode clear in a step
+/// behind the end's listeners, which still read the word (`0x7fee2c` before `0x7fee85`), and still
+/// matching the cursor's record then.
+fn end_cursor_record(
+    ui: &mut UiEvents,
+    targeting: Option<&crate::spell::SpellTargeting>,
+    active: Option<u64>,
+    spells: Option<&Spells>,
+    caster: u64,
+    spell_id: u32,
+    cast_count: u8,
+) {
+    if !targeting.is_some_and(|t| t.is_cursor_record(caster, spell_id, cast_count, spells, active))
+    {
+        return;
+    }
+    ui.world(move |world| {
+        let active = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+        let matched = {
+            let spells = world.get_resource::<Spells>();
+            world
+                .get_resource::<crate::spell::SpellTargeting>()
+                .is_some_and(|t| t.is_cursor_record(caster, spell_id, cast_count, spells, active))
+        };
+        if matched {
+            if let Some(mut t) = world.get_resource_mut::<crate::spell::SpellTargeting>() {
+                t.clear();
+            }
+        }
+    });
+}
+
 /// `0x7fecc0`: the ending event for any cast, then, when it was the unit's running one, the unit's
 /// cast cleared and `STOP` (`0x7fee38`-`0x7fee6c`): the ending event's handlers still read it.
 fn end_cast(
@@ -1620,13 +1788,13 @@ impl Plugin for UiCastPlugin {
 
 #[cfg(test)]
 impl UnitCasts {
-    /// A cast of `spell_id` running on `caster` with no end, for a test.
-    pub(crate) fn run_for_test(&mut self, caster: u64, spell_id: u32) {
+    /// A cast of `spell_id` at `cast_count` running on `caster` with no end, for a test.
+    pub(crate) fn run_for_test(&mut self, caster: u64, spell_id: u32, cast_count: u8) {
         self.casts.insert(
             caster,
             Running {
                 spell_id,
-                cast_count: 0,
+                cast_count,
                 start_ms: 0.0,
                 end_ms: f64::MAX,
                 target_guid: None,
@@ -1797,15 +1965,20 @@ mod tests {
              INTERRUPTED:player:Lesser Heal:8 STOP:player:Lesser Heal:8"
         );
         // The movement cancel's `0x28` ends it interrupted (`0x8066ce`, `0x7fedf0`).
-        let cancelled = |reason| CastBarEdge::Cancelled { caster: ME, reason };
+        let cancelled = |cast_count, reason| CastBarEdge::Cancelled {
+            caster: ME,
+            spell_id: HEAL,
+            cast_count,
+            reason,
+        };
         assert_eq!(
-            run(&mut app, vec![start(10), cancelled(0x28)]),
+            run(&mut app, vec![start(10), cancelled(10, 0x28)]),
             "START:player:Lesser Heal:10 INTERRUPTED:player:Lesser Heal:10 \
              STOP:player:Lesser Heal:10"
         );
         // Esc's `0x1b` ends it quiet (`0x809aa8`, `0x7fee0f`).
         assert_eq!(
-            run(&mut app, vec![start(12), cancelled(0x1b)]),
+            run(&mut app, vec![start(12), cancelled(12, 0x1b)]),
             "START:player:Lesser Heal:12 FAILED_QUIET:player:Lesser Heal:12 \
              STOP:player:Lesser Heal:12"
         );
@@ -2435,12 +2608,14 @@ mod tests {
             .unwrap();
         app.world_mut()
             .run_system_once(|mut press: PressSignals, mut ui: ResMut<UiEvents>| {
-                press.cancelled(ME, 0x1b, false);
+                press.cancelled(ME, HEAL, 3, 0x1b, false, None);
                 assert_eq!(
                     press.pending(),
                     [
                         CastBarEdge::Cancelled {
                             caster: ME,
+                            spell_id: HEAL,
+                            cast_count: 3,
                             reason: 0x1b
                         },
                         CastBarEdge::Selection

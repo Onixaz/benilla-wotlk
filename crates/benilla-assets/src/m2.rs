@@ -539,6 +539,7 @@ impl AssetLoader for M2ModelLoader {
                     frequency: anim.frequency,
                     replay: (anim.min_replay, anim.max_replay),
                     poses_bones,
+                    outgoing_clamps: anim.outgoing_clamps,
                 });
             }
             // Global-sequence channels alone earn `ModelAnimations` (the `GlobalSeqOnly` tier).

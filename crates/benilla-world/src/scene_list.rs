@@ -170,6 +170,12 @@ impl DoodadOrder {
     }
 }
 
+/// An entity of a model frame's scene (12340's frame scene, `[frame+0x29c]`): the world scene's
+/// walk (its culls, keys, visibility authority, card facing and parking) passes over it, as 12340's
+/// world walk (`0x821a20` at `0x79ac13`) never reaches a frame's scene.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct FrameSceneMember;
+
 /// A unit's or GameObject's place in the scene animate list this frame: the culls set it
 /// (`0x823f10` with 1), stop it (`0x823f10` with 0) or leave it out (`0x821c09`-`0x821c28`
 /// drains the list at the frame's end), and its emitters and ribbons read it.

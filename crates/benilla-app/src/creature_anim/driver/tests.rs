@@ -64,6 +64,7 @@ fn clip(anim_id: u16, _slot: u32, looping: bool) -> AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 
@@ -956,7 +957,7 @@ fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
         let player = app.world().get::<AnimPlayer>(e).unwrap();
         player.armed_bones().iter().find_map(|(_, s)| {
             (s.amplitude < 1.0 && s.outgoing.clip.is_some())
-                .then(|| s.outgoing.sample_time_ms(now) as f32 / 1000.0)
+                .then(|| s.outgoing.sample_outgoing_ms(now) as f32 / 1000.0)
         })
     };
     assert_eq!(at(&app, free), Some(0.0), "laid this frame, at its start");
@@ -2726,6 +2727,8 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
     let mut cast = clip(54, 0, false);
     cast.duration = CAST;
     cast.blend_time = 0.05;
+    // As the player models' clamped sequences are flagged: held as it fades out too (`0x82f592`).
+    cast.outgoing_clamps = true;
     let unit = app
         .world_mut()
         .spawn((
@@ -2808,7 +2811,7 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
             "…and retired into the fade slot rather than being dropped"
         );
         assert_eq!(
-            upper.outgoing.sample_time_ms(now),
+            upper.outgoing.sample_outgoing_ms(now),
             (CAST * 1000.0) as u32,
             "held on the final frame, not replaying"
         );
@@ -7344,7 +7347,7 @@ fn speed_and_time(app: &App, unit: Entity, clip_idx: u16) -> Option<(f32, f32)> 
         if s.outgoing.clip == Some(clip_idx) {
             return Some((
                 s.outgoing.rate,
-                s.outgoing.sample_time_ms(now) as f32 / 1000.0,
+                s.outgoing.sample_outgoing_ms(now) as f32 / 1000.0,
             ));
         }
     }
@@ -11919,6 +11922,10 @@ fn walk_keys(app: &mut App) {
         .init_resource::<benilla_world::view::ViewDistance>()
         .add_message::<crate::creature_anim::AnimSoundEvent>();
     crate::scene_keys::plugin(app);
+    // A harness of the walk alone has no driver to answer it.
+    if app.world().contains_resource::<NetCommands>() {
+        crate::creature_anim::answer_sequence_ends(app);
+    }
     app.configure_sets(
         PostUpdate,
         crate::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
@@ -11970,6 +11977,78 @@ fn keyed_unit(app: &mut App) -> (Entity, Vec<u16>) {
         ))
         .id();
     (unit, vec![0, 1])
+}
+
+/// A one-shot's end re-picks inside the key walk (`0x73b510` at `0x832415`): the Stand it falls back
+/// to starts on that frame's own time, and its key at 0 fires on that frame (`0x83241f`).
+#[test]
+fn a_one_shots_end_arms_the_next_sequence_and_fires_its_first_key_in_the_same_frame() {
+    let mut app = app();
+    walk_keys(&mut app);
+    let (unit, _) = keyed_unit(&mut app);
+    advance(&mut app, 16);
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 54,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    let base = |app: &App| {
+        let root = app.world().get::<AnimPlayer>(unit).unwrap().root();
+        let slot = root.unwrap().current;
+        (slot.clip, slot.start_ms, slot.end_ms)
+    };
+    advance(&mut app, 16);
+    let (clip, _, end) = base(&app);
+    assert_eq!(clip, Some(1), "the cast plays");
+    keys_fired(&mut app);
+    let mut before = Vec::new();
+    while clock_now(&app) + 16 < end {
+        advance(&mut app, 16);
+        before.extend(keys_fired(&mut app));
+    }
+    assert_eq!(before, [*b"$CAH"], "the cast's own keys");
+    advance(&mut app, 16);
+    let now = clock_now(&app);
+    assert!(now > end, "the end falls inside the frame");
+    assert_eq!(
+        base(&app).0,
+        Some(0),
+        "Stand is armed in the frame of the end"
+    );
+    assert_eq!(base(&app).1, now, "on the walk's own time (`0x826bc2`)");
+    assert_eq!(keys_fired(&mut app), [*b"$CSS"], "and its key at 0 fires");
+    advance(&mut app, 16);
+    assert_eq!(base(&app).1, now, "the next display pass leaves it");
+    assert_eq!(keys_fired(&mut app), [] as [[u8; 4]; 0], "fired once");
+}
+
+/// An end that falls on the frame's own time leaves the walk nothing to resume over (`0x83229c`):
+/// the next sequence's key at 0 never fires.
+#[test]
+fn an_end_on_the_frames_own_time_drops_the_next_sequences_first_key() {
+    let mut app = app();
+    walk_keys(&mut app);
+    let (unit, _) = keyed_unit(&mut app);
+    advance(&mut app, 16);
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 54,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    advance(&mut app, 16);
+    let root = |app: &App| *app.world().get::<AnimPlayer>(unit).unwrap().root().unwrap();
+    let end = root(&app).current.end_ms;
+    let left = u64::try_from(end - clock_now(&app)).unwrap();
+    advance(&mut app, left);
+    assert_eq!(clock_now(&app), end);
+    assert_eq!(root(&app).current.clip, Some(0));
+    keys_fired(&mut app);
+    advance(&mut app, 16);
+    assert_eq!(keys_fired(&mut app), [] as [[u8; 4]; 0]);
 }
 
 /// A loop re-picked to the variation it was playing fires each key clear of the end once a pass (`0x826bf4`).

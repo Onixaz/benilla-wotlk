@@ -130,6 +130,12 @@ type CullUnit = (Entity, &'static GlobalTransform, PlacedGo);
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 /// The keyed objects whose keys still find an object; a transport's go to the map's callback.
 type HeardGo = (KeyedGo, Or<(Without<DespawnFade>, With<Transport>)>);
+/// The units whose keys still find an object, of the world's scene alone: a model frame's units
+/// are on its own scene's list, never the world's.
+type HeardUnit = (
+    Without<DespawnFade>,
+    Without<benilla_world::scene_list::FrameSceneMember>,
+);
 /// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
 /// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (
@@ -305,7 +311,16 @@ pub(crate) fn cull_scene_anim_list(
     rooms: SceneRooms,
     mut doodads: Query<CullDoodad>,
     gos: Query<CullGo, (With<ModelAnimations>, With<AnimPlayer>, KeyedGo)>,
-    units: Query<CullUnit, (With<ModelAnimations>, With<AnimPlayer>, With<AnimDriver>)>,
+    // A model frame's units are on its own scene's list, never the world's.
+    units: Query<
+        CullUnit,
+        (
+            With<ModelAnimations>,
+            With<AnimPlayer>,
+            With<AnimDriver>,
+            Without<benilla_world::scene_list::FrameSceneMember>,
+        ),
+    >,
     unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
     (mut links, mut kept_marks, movers, stalkers): CullMarks<'_, '_>,
     map_orders: Query<&'static MapLinkOrder>,
@@ -614,7 +629,7 @@ pub(crate) fn fire_scene_anim_keys(
     mut queries: ParamSet<(
         Query<ScannedDoodad>,
         Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
-        Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+        Query<(ScannedUnit, Option<&MountBody>), HeardUnit>,
         Query<ScannedGo, KeyedMapModel>,
     )>,
     gone: Query<(), With<DespawnFade>>,
@@ -625,7 +640,11 @@ pub(crate) fn fire_scene_anim_keys(
     mut go_dispatch: Option<MessageWriter<GoStateDispatch>>,
     mut rng: Option<ResMut<benilla_assets::AnimRng>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    mut ended: Option<ResMut<EndedUnits>>,
 ) {
+    let mut unheard = EndedUnits::default();
+    let ended = ended.as_deref_mut().unwrap_or(&mut unheard);
+    ended.0.clear();
     let catalog = anim_data.as_deref().map(|d| &d.0);
     let clock = anim_clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
     let (now_ms, dt_ms) = (clock.now_ms, clock.dt_ms);
@@ -654,6 +673,7 @@ pub(crate) fn fire_scene_anim_keys(
                 dt_ms,
                 &frame,
                 &mut out,
+                ended,
             );
         }
         return;
@@ -697,7 +717,7 @@ pub(crate) fn fire_scene_anim_keys(
                                 }
                             },
                             |p, comp, cb_clock| {
-                                p.default_variation_rearm(comp, anims, rng, cb_clock, false);
+                                p.default_variation_rearm(comp, anims, rng, cb_clock);
                             },
                         );
                     } else {
@@ -738,7 +758,7 @@ pub(crate) fn fire_scene_anim_keys(
                                     entity, comp, go, p, anims, rng, catalog, cb_clock, dispatch,
                                 );
                             } else {
-                                p.default_variation_rearm(comp, anims, rng, cb_clock, false);
+                                p.default_variation_rearm(comp, anims, rng, cb_clock);
                             }
                         },
                     );
@@ -825,6 +845,7 @@ pub(crate) fn fire_scene_anim_keys(
                         dt_ms,
                         &frame,
                         fired,
+                        ended,
                     );
                 }
             }
@@ -844,9 +865,25 @@ pub(crate) fn fire_scene_anim_keys(
     }
 }
 
-/// Walks a unit's callbacks over `(now_ms - dt_ms, now_ms]`. When bone 0's loop window ends on a
-/// clip armed before this frame, marks the slot ended so the walk stops before pass `N+1`'s head
-/// key — the driver re-arms the next window on the following `Update` (`0x73b510`, `0x826bde`).
+/// A unit whose sequence came to an end in the frame's key walk.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EndedUnit {
+    pub(crate) unit: Entity,
+    /// The scene time of its first such end.
+    pub(crate) from_ms: i64,
+    /// The scene time bone 0's loop ran out its passes, which holds the walk there until its
+    /// driver answers.
+    pub(crate) held_ms: Option<i64>,
+}
+
+/// The units whose sequence ended in this frame's key walk, for the re-pick their completion
+/// callback makes (`0x73b510`): [`crate::creature_anim::drive_ended_units`], next in the frame.
+#[derive(Resource, Default)]
+pub(crate) struct EndedUnits(pub(crate) Vec<EndedUnit>);
+
+/// Walks a unit's callbacks over `(now_ms - dt_ms, now_ms]` and lists it in `ended` if one was a
+/// completion. The driver answers that after the walk, not inside it, so a loop that ran out its
+/// passes stops here ahead of the next pass's keys, which the driver's pass fires.
 #[allow(clippy::too_many_arguments)]
 fn walk_unit_events(
     entity: Entity,
@@ -857,8 +894,10 @@ fn walk_unit_events(
     dt_ms: i64,
     frame: &EventFrame<'_>,
     out: &mut impl KeyOut,
+    ended: &mut EndedUnits,
 ) {
     let prev_ms = now_ms - dt_ms;
+    let mut end: Option<EndedUnit> = None;
     player.walk_callbacks(
         anims,
         now_ms,
@@ -872,21 +911,26 @@ fn walk_unit_events(
             }
         },
         |p, comp, _| {
-            if comp.bone_state == 0 && comp.start_ms <= prev_ms {
-                if let Some((win_clip, target)) = drv.loop_window {
-                    if win_clip == comp.clip_idx {
-                        let pass_end = now_ms - comp.overshoot_ms;
-                        if let Some(root) = p.bone_mut(0) {
-                            if root.current.looping && root.current.completions(pass_end) >= target
-                            {
-                                root.current.ended = true;
-                            }
-                        }
-                    }
+            let pass_end = now_ms - comp.overshoot_ms;
+            let end = end.get_or_insert(EndedUnit {
+                unit: entity,
+                from_ms: pass_end,
+                held_ms: None,
+            });
+            let runs_out = drv.loop_window.is_some_and(|(c, _)| c == comp.clip_idx);
+            if comp.bone_state != 0 || comp.start_ms > prev_ms || !runs_out {
+                return;
+            }
+            let passes = drv.loop_window.map_or(0, |(_, passes)| passes);
+            if let Some(root) = p.bone_mut(0) {
+                if root.current.looping && root.current.completions(pass_end) >= passes {
+                    root.current.ended = true;
+                    end.held_ms = Some(pass_end);
                 }
             }
         },
     );
+    ended.0.extend(end);
 }
 
 /// Walks `player`'s callbacks over `(now_ms - dt_ms, now_ms]`, emitting event keys into `out`.
@@ -1098,6 +1142,7 @@ fn slot_shown(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
+    app.init_resource::<EndedUnits>();
     app.init_resource::<scene_list::AnimateSteps>();
     app.init_resource::<benilla_world::rig_anim::MovedModels>();
     app.init_resource::<scene_list::GroupCulls>();
@@ -1550,6 +1595,7 @@ mod tests {
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
+                outgoing_clamps: false,
             }],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
@@ -1767,7 +1813,7 @@ mod tests {
                         fire_clip_event(c, entity, &c.events[key.event_idx], &frame, out);
                     },
                     |p, comp, cb_clock| {
-                        p.default_variation_rearm(comp, &anims, &mut rng, cb_clock, false);
+                        p.default_variation_rearm(comp, &anims, &mut rng, cb_clock);
                     },
                 );
             };
@@ -2384,6 +2430,45 @@ mod tests {
                 assert_eq!(keys_at(&mut app, model, 0.6), fires, "{case}, unit={unit}");
             }
         }
+    }
+
+    /// A model frame's unit is on its own scene's list, never the world's (the world walks its
+    /// scene alone, `0x821a20` at `0x79ac13`): the world's culls never link it, beside a world
+    /// unit they link and whose key fires.
+    #[test]
+    fn the_worlds_culls_never_link_a_frame_scenes_unit() {
+        let mut app = key_app();
+        let world = spawn_walker(&mut app, true);
+        let frame = spawn_walker(&mut app, true);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        assert_eq!(fire_frame(&mut app, &[world, frame]), [world]);
+        assert_eq!(
+            app.world().resource::<AnimateList>().walked(),
+            [world],
+            "the frame's unit is not on the world's list"
+        );
+    }
+
+    /// With no world camera the key walk fires every unit its park lets animate, but never a model
+    /// frame's: its keys are its own scene's.
+    #[test]
+    fn the_cameraless_key_walk_never_fires_a_frame_scenes_unit() {
+        let mut app = key_app();
+        let mut cameras = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldCamera>>();
+        let camera = cameras.single(app.world()).expect("one world camera");
+        app.world_mut().despawn(camera);
+        let world = spawn_walker(&mut app, true);
+        let frame = spawn_walker(&mut app, true);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        assert_eq!(fire_frame(&mut app, &[world, frame]), [world]);
     }
 
     /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked

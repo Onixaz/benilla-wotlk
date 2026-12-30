@@ -668,10 +668,12 @@ fn mount_special(
 }
 
 /// The deep-in-liquid test (`0x718a20`): the liquid surface over the unit's feet stands higher
-/// than half its collision height (`0x718a65`-`0x718a6c`); no liquid is a depth of 0.
+/// than half its collision height (`0x718a65`-`0x718a6c`); no liquid is a depth of 0. The depth is
+/// never rounded to an f32 (`0x718a5a`-`0x718a5d`, on the 53-bit x87), and NaN is not deep. Read by
+/// `SMSG_MOUNTSPECIAL_ANIM` for other riders (`0x71cb67`) and by our jump key (`0x72ec79`).
 pub(crate) fn deep_in_liquid(surface_z: Option<f32>, feet_z: f32, collision_height: f32) -> bool {
-    let depth = surface_z.map_or(0.0, |s| s - feet_z);
-    collision_height * 0.5 < depth
+    let depth = surface_z.map_or(0.0, |s| f64::from(s) - f64::from(feet_z));
+    f64::from(collision_height) * 0.5 < depth
 }
 
 /// `SMSG_ACHIEVEMENT_EARNED`'s earn effect on the earning player, any player in view (`0x5b3020`).
@@ -742,6 +744,19 @@ mod tests {
             !deep_in_liquid(Some(9.0), 10.0, 2.0),
             "a surface below the feet"
         );
+    }
+
+    /// `0x718a20` never rounds the depth to an f32 (`0x718a5a`-`0x718a6c`, on the 53-bit x87): a
+    /// depth of 1.01549997926 is over half of 2.031 (1.01549994946), though as an f32 it is that
+    /// half exactly; and NaN is not deep.
+    #[test]
+    fn the_deep_test_takes_its_depth_unrounded() {
+        let (level, feet) = (f32::from_bits(0x3fa9_4251), f32::from_bits(0x3e9d_19a7));
+        assert_eq!(level - feet, 2.031_f32 * 0.5, "as an f32, exactly half");
+        assert!(deep_in_liquid(Some(level), feet, 2.031));
+        assert!(!deep_in_liquid(Some(level), feet.next_up(), 2.031));
+        assert!(!deep_in_liquid(Some(f32::NAN), 0.0, 2.0), "NaN");
+        assert!(!deep_in_liquid(Some(5.0), f32::NAN, 2.0), "NaN feet");
     }
 
     /// `0x71cb67`: a rider deep in liquid does not rear; one on land does; our own echo never.

@@ -85,6 +85,7 @@ pub(super) fn posed_model(app: &mut App, parent: Entity) -> Entity {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     };
     let clock = *app.world().resource::<AnimClock>();
     let mut player = AnimPlayer::default();
@@ -378,6 +379,7 @@ fn plain_clip(seq_index: usize) -> benilla_assets::AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     }
 }
 
@@ -501,7 +503,7 @@ fn the_attachment_byte_samples_a_key_bone_plays_sequence() {
     let clock = AnimClock::at(0);
     let mut player = AnimPlayer::default();
     player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
-    player.play_vehicle_key_bone(0, 1, 1, &anims.clips[1], &clock);
+    player.play_vehicle_key_bone(1, 1, &anims.clips[1], &clock);
     let skeleton = benilla_assets::ModelSkeleton {
         joints: vec![
             benilla_assets::ModelJoint {

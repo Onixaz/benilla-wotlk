@@ -232,6 +232,97 @@ pub(crate) fn use_enchant_skill(
     (r.skill != 0).then_some((r.skill, r.skill_rank))
 }
 
+/// `SpellItemEnchantment`'s use effect (`ITEM_ENCHANTMENT_TYPE_USE_SPELL`).
+const ENCHANT_USE_SPELL: u32 = 7;
+
+/// The enchant ids of an item's twelve slots that name a row, in slot order: an id must be positive
+/// (the signed range test `jl`) and its row present (`0x706ee1`-`0x706efa`, `0x707d33`-`0x707d52`).
+fn slot_enchant_rows<'a>(
+    fields: &'a ObjectFields,
+    cat: &'a benilla_formats::EnchantCatalog,
+) -> impl Iterator<Item = u32> + 'a {
+    (0..ENCHANT_SLOTS as u8)
+        .filter_map(|slot| u32::try_from(fields.item_enchant(slot)?).ok())
+        .filter(|&id| cat.has_row(id))
+}
+
+/// An item object's use enchant (`0x706ec0`): the first slot's row with a use effect whose spell
+/// is nonzero, and that effect's index (0..3).
+pub(crate) fn use_enchant(fields: &ObjectFields, cat: Option<&Enchants>) -> Option<(u32, usize)> {
+    let cat = &cat?.0;
+    slot_enchant_rows(fields, cat).find_map(|id| {
+        let effect = cat
+            .effects(id)
+            .iter()
+            .position(|e| e.kind == ENCHANT_USE_SPELL && e.arg != 0)?;
+        Some((id, effect))
+    })
+}
+
+/// An item object's use spell (`0x707c60` with 0): the template's first on-use spell, else the
+/// spell of the first slot whose row's first use effect names one; 0 with neither, and 0 with no
+/// template cached, which is read with no callback.
+pub(crate) fn object_use_spell(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> u32 {
+    let Some(t) = template else {
+        return 0;
+    };
+    if let Some(u) = t.use_spell {
+        return u.spell_id;
+    }
+    cat.map_or(0, |c| {
+        slot_enchant_rows(fields, &c.0)
+            .map(|id| c.0.use_spell(id))
+            .find(|&spell| spell != 0)
+            .unwrap_or(0)
+    })
+}
+
+/// The template's first on-use block: its ordinal and charges (`0x706e60`, `0x706bf0`).
+fn first_use_block(
+    template: Option<&ItemInfo>,
+) -> Option<&benilla_protocol::messages::ItemSpellEntry> {
+    template?.spells.iter().find(|s| s.trigger == 0)
+}
+
+/// An item object's base charges (`0x706f40`): its use enchant's row `Charges`, else the
+/// template's first on-use block's charges, 0 with neither.
+pub(crate) fn object_base_charges(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> i32 {
+    match (use_enchant(fields, cat), cat) {
+        (Some((id, _)), Some(c)) => c.0.charges(id) as i32,
+        _ => first_use_block(template).map_or(0, |b| b.charges),
+    }
+}
+
+/// An item object's charges left (`0x707dc0`). With a use enchant: 0 when the template's flags
+/// carry `0x2000` (`0x707e41`), else the signed low half of the charges of the enchant slot whose
+/// index is the use effect's index, not the slot the enchant sits in (`0x707e4d`). Without one:
+/// `ITEM_FIELD_SPELL_CHARGES` at the template's first on-use block's ordinal, 0 with none.
+pub(crate) fn object_charges_left(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> i32 {
+    /// The template flag the use-enchant leg tests (`0x707e41`, `0x707390` reads `+0x18`).
+    const NO_ENCHANT_CHARGES: u32 = 0x2000;
+    if let Some((_, effect)) = use_enchant(fields, cat) {
+        if template.is_some_and(|t| t.flags & NO_ENCHANT_CHARGES != 0) {
+            return 0;
+        }
+        return i32::from(fields.item_enchant_charges(effect as u8) as u16 as i16);
+    }
+    first_use_block(template)
+        .and_then(|b| fields.item_spell_charges(b.index))
+        .unwrap_or(0)
+}
+
 /// A gem enchant's condition row as the VM's tooltip reads it.
 pub(crate) fn condition_view(
     c: &benilla_formats::EnchantCondition,

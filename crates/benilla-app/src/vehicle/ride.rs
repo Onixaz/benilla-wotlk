@@ -1269,6 +1269,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         // A passenger no longer held keeps no claim (`0x7572f2`).
         player.ride_vehicle_key_bone(gone, 4, 1, 0, &ride_clip, &AnimClock::at(0));

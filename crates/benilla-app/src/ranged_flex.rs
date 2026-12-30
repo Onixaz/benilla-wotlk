@@ -108,6 +108,7 @@ pub(crate) fn torso_playing(id: u16) -> impl Bundle {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     };
     let mut player = AnimPlayer::default();
     player.arm_bone(
@@ -173,10 +174,9 @@ pub(crate) fn flex_ranged_props(
     clock: Option<Res<AnimClock>>,
     time: Res<Time>,
 ) {
-    let clock = clock
-        .as_deref()
-        .copied()
-        .unwrap_or_else(|| AnimClock::from_time(&time));
+    // Inside the callback walk that fired the keys, whose arms start at the scene's now (`0x826bc2`).
+    let clock = clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
+    let clock = AnimClock::in_walk(clock.now_ms, clock.prev_ms);
     for ev in events.read() {
         let want = match &ev.ident {
             b"$BWP" => Some(BOW_PULL),
@@ -231,7 +231,7 @@ pub(crate) fn flex_ranged_props(
         // pick. Both keep the head and the snap below, and hold the roll once they are played.
         let roll = match roll {
             Some(mut roll) if want == STAND && roll.anim_id == STAND => {
-                roll.rearm(time.elapsed_secs());
+                roll.rearm(clock);
                 continue;
             }
             roll => roll,
@@ -312,10 +312,9 @@ pub(crate) fn reset_ranged_props_on_unnock(
     clock: Option<Res<AnimClock>>,
     time: Res<Time>,
 ) {
-    let clock = clock
-        .as_deref()
-        .copied()
-        .unwrap_or_else(|| AnimClock::from_time(&time));
+    // Inside the callback walk that fired the keys, whose arms start at the scene's now (`0x826bc2`).
+    let clock = clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
+    let clock = AnimClock::in_walk(clock.now_ms, clock.prev_ms);
     for owner in unnocked.read() {
         let Some((prop, _)) = props.iter().find(|(_, p)| p.owner == owner) else {
             continue;
@@ -346,7 +345,7 @@ pub(crate) fn reset_ranged_props_on_unnock(
         // The reset passes variation −1 and blend on (`0x72b051`, `0x72b043`): a Stand with several
         // variations is rolled and faded into this frame.
         if let Some(mut roll) = roll.filter(|r| r.anim_id == STAND) {
-            roll.rearm(time.elapsed_secs());
+            roll.rearm(clock);
             continue;
         }
         player.arm_bone(
@@ -400,6 +399,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }
     }
 
@@ -931,7 +931,7 @@ mod tests {
             shooter(),
             None,
             105,
-            ItemIdleRoll::new(STAND, 0.0),
+            ItemIdleRoll::new(STAND, AnimClock::at(0)),
         );
         let e = app.world().entity(prop);
         let armed = e
@@ -940,13 +940,17 @@ mod tests {
             .root()
             .and_then(|s| s.current.clip);
         assert_eq!(armed, Some(1), "BowPull plays alone");
-        let roll = e.get::<ItemIdleRoll>().unwrap();
         assert!(
-            roll.armed.is_none(),
-            "…and holds the roll: it rolls no Stand over BowPull"
+            !e.get::<AnimPlayer>()
+                .unwrap()
+                .root()
+                .unwrap()
+                .current
+                .auto_vary,
+            "…and clears the roll's mark: it rolls no Stand over BowPull"
         );
 
-        let mut held = ItemIdleRoll::new(STAND, 0.0);
+        let mut held = ItemIdleRoll::new(STAND, AnimClock::at(0));
         held.hold();
         let (app, prop) = key_app(
             bow_two_stands(),
@@ -972,10 +976,14 @@ mod tests {
             Some(expect),
             "the bow arm of `$BWR` plays the rolled Stand"
         );
-        let roll = e.get::<ItemIdleRoll>().unwrap();
         assert!(
-            roll.armed.is_some_and(|a| a.clip == expect),
-            "…re-armed and rolled the same frame"
+            e.get::<AnimPlayer>()
+                .unwrap()
+                .root()
+                .unwrap()
+                .current
+                .auto_vary,
+            "…marked to roll again at its loop ends"
         );
     }
 
@@ -993,7 +1001,7 @@ mod tests {
             shooter(),
             None,
             105,
-            ItemIdleRoll::new(STAND, 0.0),
+            ItemIdleRoll::new(STAND, AnimClock::at(0)),
         );
         let e = app.world().entity(prop);
         let expect = bow_two_stands()
@@ -1006,10 +1014,12 @@ mod tests {
             .and_then(|s| s.current.clip);
         assert_eq!(armed, Some(expect), "no BowPull: the rolled Stand plays");
         assert!(
-            e.get::<ItemIdleRoll>()
+            e.get::<AnimPlayer>()
                 .unwrap()
-                .armed
-                .is_some_and(|a| a.clip == expect),
+                .root()
+                .unwrap()
+                .current
+                .auto_vary,
             "…since the roll was not held"
         );
     }
@@ -1046,7 +1056,7 @@ mod tests {
             },
             &AnimClock::at(0),
         );
-        let mut held = ItemIdleRoll::new(STAND, 0.0);
+        let mut held = ItemIdleRoll::new(STAND, AnimClock::at(0));
         held.hold();
         let prop = app
             .world_mut()
@@ -1072,10 +1082,12 @@ mod tests {
             "the cancel plays the rolled Stand alone"
         );
         assert!(
-            e.get::<ItemIdleRoll>()
+            e.get::<AnimPlayer>()
                 .unwrap()
-                .armed
-                .is_some_and(|a| a.clip == expect),
+                .root()
+                .unwrap()
+                .current
+                .auto_vary,
             "…re-armed and rolled the same frame, so it rolls again at its loop ends"
         );
     }

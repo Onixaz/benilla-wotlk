@@ -66,6 +66,10 @@ pub struct AnimClip {
     pub replay: (u32, u32),
     /// Whether a bone track made a curve; a clip that poses none is only a clock and gets no rig.
     pub poses_bones: bool,
+    /// Whether the sequence holds its end pose while a bone blends out of it: its flag `0x80`
+    /// (`0x82f592`), apart from the `0x1` that ends it as the current one (`0x82f476`). Without it
+    /// the outgoing time wraps.
+    pub outgoing_clamps: bool,
 }
 
 impl AnimClip {
@@ -437,6 +441,7 @@ mod tests {
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }
     }
 

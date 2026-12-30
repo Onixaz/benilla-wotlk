@@ -613,28 +613,6 @@ pub(crate) fn stand_stage(
     hung
 }
 
-/// A still's global-sequence bones at t = 0, written into the bind-pose `locals`, so untouched
-/// properties keep the rest transform.
-fn freeze_global_bones(
-    pose: &mut benilla_world::rig_anim::RigPose,
-    anims: &benilla_assets::ModelAnimations,
-) {
-    for gb in &anims.global_bones {
-        let Some(tf) = pose.locals.get_mut(gb.bone as usize) else {
-            continue;
-        };
-        if let Some(c) = &gb.translation {
-            tf.translation = c.sample(0.0);
-        }
-        if let Some(c) = &gb.rotation {
-            tf.rotation = c.sample(0.0);
-        }
-        if let Some(c) = &gb.scale {
-            tf.scale = c.sample(0.0);
-        }
-    }
-}
-
 /// Spawns a posed item's root at `offset` under its seat's `anchor`: a rig of its own, as a model
 /// frame's attachment pass animates each child on its own sequence and the frame's scene clock
 /// (`0x82e550`, `0x82f0f0`), never the wearer's. It loops its idle (`Loop`) or holds its t = 0
@@ -676,7 +654,7 @@ fn spawn_booth_item(
     match motion {
         BoothMotion::Frozen => {
             player.arm_held(0, idle_idx, idle, 0, &clock);
-            freeze_global_bones(&mut pose, anims);
+            crate::entities::frame_scene::freeze_global_bones(&mut pose, anims);
         }
         BoothMotion::Loop => {
             player.arm_bone(
@@ -738,18 +716,18 @@ fn spawn_booth_item(
         commands
             .entity(root)
             .queue(move |mut item: EntityWorldMut| {
-                let now = item
+                let clock = item
                     .world()
                     .get_resource::<Time>()
-                    .map_or(0.0, Time::elapsed_secs);
-                let mut roll = crate::entities::ItemIdleRoll::new(anim_id, now);
+                    .map_or_else(AnimClock::default, AnimClock::from_time);
+                let mut roll = crate::entities::ItemIdleRoll::new(anim_id, clock);
                 let id = item.id();
                 item.world_scope(|world| {
                     world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
                         let mut q =
                             world.query::<(&benilla_assets::ModelAnimations, &mut AnimPlayer)>();
                         if let Ok((anims, mut player)) = q.get_mut(world, id) {
-                            roll.roll(now, &mut rng, anims, &mut player);
+                            roll.arm_due(&mut rng, anims, &mut player);
                         }
                     });
                 });
@@ -864,7 +842,9 @@ pub(super) fn spawn_booth_model(
                     commands.entity(root).insert(drive);
                 }
             }
-            BoothMotion::Frozen => freeze_global_bones(&mut pose, anims),
+            BoothMotion::Frozen => {
+                crate::entities::frame_scene::freeze_global_bones(&mut pose, anims)
+            }
         }
     }
     for p in parts {
@@ -2414,6 +2394,7 @@ mod tests {
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: true,
+                outgoing_clamps: false,
             }],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
@@ -2588,6 +2569,7 @@ mod tests {
             frequency,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         benilla_assets::ModelAnimations {
             clips: vec![

@@ -37,6 +37,7 @@ fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 
@@ -1204,19 +1205,6 @@ fn wound_route_full_body_on_ready_stance_or_stationary_standwound() {
     }
     // Mounted masks StandWound (`0x73673f`): a flinch never replaces the seat.
     assert!(!stands(MoveFlags::empty(), 0, true));
-}
-
-#[test]
-fn wound_weight_decays_smoothstep_to_zero() {
-    // Fresh: λ = 0.75, so w = 0.75/0.25 = 3 against a lone base (others = 1).
-    assert!((wound_weight(1.0, 1.0) - 3.0).abs() < 1e-5);
-    assert_eq!(wound_weight(0.0, 1.0), 0.0);
-    // Monotone smoothstep decay in between.
-    let mid = wound_weight(0.6, 1.0);
-    let late = wound_weight(0.3, 1.0);
-    assert!(wound_weight(1.0, 1.0) > mid && mid > late && late > 0.0);
-    // The same λ against a heavier subtree (base 1 and a one-shot overlay 8) scales the weight.
-    assert!((wound_weight(1.0, 9.0) - 27.0).abs() < 1e-4);
 }
 
 #[test]
