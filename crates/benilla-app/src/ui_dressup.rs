@@ -1224,6 +1224,23 @@ mod tests {
         );
         let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(look.display_id, 49, "the native body, not the morph");
+        assert_eq!(
+            (look.race, look.sex),
+            (7, 0),
+            "the player's own sex, not the morph's"
+        );
+        // A female player under the same morph: the byte itself, not a constant.
+        let female = player_with(
+            &[(4, 56)],
+            &[
+                (FIELD_UNIT_BYTES_0, 7 | 8 << 8 | 2 << 16),
+                (FIELD_UNIT_DISPLAYID, 31049),
+                (FIELD_PLAYER_BYTES_3, 1),
+                (FIELD_PLAYER_BYTES, 0),
+            ],
+        );
+        let her = player_look(&female, &room, &items, &WornGlow::default()).expect("a look");
+        assert_eq!(her.sex, 1, "a female player's room body stays female");
 
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
@@ -1277,11 +1294,6 @@ mod tests {
         assert!(
             read.iter().any(|p| p.contains("texturecomponents")),
             "the worn robe's textures are read: {read:?}"
-        );
-        assert_eq!(
-            (look.race, look.sex),
-            (7, 0),
-            "the player's own sex, not the morph's"
         );
     }
 
