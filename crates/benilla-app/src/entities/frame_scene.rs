@@ -16,6 +16,8 @@
 //! world's views never draw it.
 
 use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::schedule::ScheduleConfigs;
+use bevy::ecs::system::ScheduleSystem;
 use bevy::prelude::*;
 
 use benilla_world::scene_list::FrameSceneMember;
@@ -62,6 +64,13 @@ pub(crate) struct FrameArmed;
 /// sheath family and the other worn points.
 pub(crate) fn stripped_from_copy(attach: u16) -> bool {
     matches!(attach, 0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26)
+}
+
+/// The dressing pass, then the frame's arm, so a frame unit is armed on the frame its model is
+/// built: the frame's set-unit call sets the copy's model (`[vtable+0xe4]` at `0x597650`) and arms
+/// it (`0x59768f`) in one call, with no frame between.
+pub(super) fn build_then_arm() -> ScheduleConfigs<ScheduleSystem> {
+    (super::attach::attach_entity_visuals, arm_frame_units).chain()
 }
 
 /// Arms each built frame unit's first sequence, as the frame arms its copy: Stand on the whole
@@ -288,6 +297,147 @@ mod tests {
         assert!(
             player(world).animation(stand).is_none(),
             "a world unit's sequence is its driver's"
+        );
+    }
+
+    /// The portrait's still runs no clock (`0x61982c` arms at rate 0; `0x6196bb`-`0x619d42` steps
+    /// nothing), so its global-sequence bones stand at their first key, and its global-sequence
+    /// drive goes. A pane's scene clock runs (`0x960313`): it keeps its drive, which samples the
+    /// bones, and the arm leaves their rest pose alone.
+    #[test]
+    fn a_stills_global_bones_stand_at_their_first_key_and_a_pane_keeps_its_drive() {
+        use benilla_assets::{GlobalBone, GlobalSeqChannel, ModelJoint, ModelSkeleton};
+        use benilla_world::rig_anim::{GlobalSeqDrive, RigPose};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_systems(Update, arm_frame_units);
+        let rest = Vec3::new(0.0, 0.0, 2.0);
+        let first_key = Vec3::new(0.0, 0.0, 0.5);
+        let mut anims = standing();
+        anims.global_bones = vec![GlobalBone {
+            bone: 1,
+            translation: Some(GlobalSeqChannel {
+                period: 1.0,
+                keys: vec![(0.0, first_key), (0.5, Vec3::Z)],
+            }),
+            rotation: None,
+            scale: None,
+        }];
+        let joint = |parent, local_translation| ModelJoint {
+            parent,
+            local_translation,
+            billboard: None,
+            parent_arm: None,
+        };
+        let skeleton = ModelSkeleton {
+            joints: vec![joint(-1, Vec3::ZERO), joint(0, rest)],
+            ..Default::default()
+        };
+        let mut frame = |clock| {
+            let e = app.world_mut().spawn_empty().id();
+            app.world_mut().entity_mut(e).insert((
+                FrameBody {
+                    net: NetEntity {
+                        kind: EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    layer: RenderLayers::layer(9),
+                    source: None,
+                },
+                clock,
+                anims.clone(),
+                AnimationPlayer::default(),
+                RigPose::new(e, &skeleton),
+                GlobalSeqDrive::new_rig(&anims.global_bones, 2).expect("bone 1 is driven"),
+            ));
+            e
+        };
+        let still = frame(FrameClock::Still);
+        let live = frame(FrameClock::Live);
+        app.update();
+
+        let world = app.world();
+        let bone = |e| world.get::<RigPose>(e).unwrap().locals[1].translation;
+        assert_eq!(
+            bone(still),
+            first_key,
+            "a still's bone stands at its t = 0 key"
+        );
+        assert!(
+            !world.entity(still).contains::<GlobalSeqDrive>(),
+            "a still's global sequences run no clock"
+        );
+        assert_eq!(
+            bone(live),
+            rest,
+            "the arm leaves a pane's bones to its drive"
+        );
+        assert!(world.entity(live).contains::<GlobalSeqDrive>());
+    }
+
+    /// A frame unit is armed on the frame its model is built, through the build's own schedule: the
+    /// frame's set-unit call sets the copy's model and arms it in one call (`0x597650`, `0x59768f`).
+    /// A still stands held, a pane looped, both before any frame of theirs is drawn.
+    #[test]
+    fn a_frame_unit_is_armed_on_the_frame_its_model_is_built() {
+        const DISPLAY: u32 = 7;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<benilla_assets::materials::WowModelMaterial>();
+        super::super::attach::tests::init_build(app.world_mut());
+        app.world_mut().insert_resource(super::super::Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                super::super::display_mirror_tests::model_whose_idle(true),
+            )]),
+        });
+        app.add_systems(Update, build_then_arm());
+        let mut frame = |clock| {
+            app.world_mut()
+                .spawn((
+                    FrameBody {
+                        net: NetEntity {
+                            kind: EntityKind::Unit,
+                            display_id: Some(DISPLAY),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                    clock,
+                    Transform::default(),
+                    Visibility::default(),
+                ))
+                .id()
+        };
+        let still = frame(FrameClock::Still);
+        let live = frame(FrameClock::Live);
+        app.update();
+
+        let stand = AnimationNodeIndex::new(1);
+        let world = app.world();
+        for (e, clock) in [(still, "still"), (live, "pane")] {
+            assert!(
+                world.entity(e).contains::<super::super::VisualAttached>(),
+                "the {clock}'s model is built"
+            );
+            assert!(
+                world.entity(e).contains::<FrameArmed>(),
+                "the {clock} is armed on the same frame"
+            );
+        }
+        let player = |e| world.get::<AnimationPlayer>(e).unwrap();
+        let held = player(still).animation(stand).expect("the still stands");
+        assert!(held.is_paused());
+        let looped = player(live).animation(stand).expect("the pane stands");
+        assert_eq!(
+            looped.repeat_mode(),
+            bevy::animation::RepeatAnimation::Forever
         );
     }
 }
