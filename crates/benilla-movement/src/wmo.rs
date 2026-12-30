@@ -97,7 +97,8 @@ pub struct Group {
 /// A group's key in the BSP node cache (`0x79b1f0`, CVar `bspcache`): a number of its own, taken at
 /// the group's first lookup and never given to another group. A copy takes a new one, so that a
 /// copy changed afterwards never reads the original's digests; two groups with the same fields are
-/// equal whatever their keys.
+/// equal whatever their keys. A group must not change after its first lookup: the cache would
+/// keep the digests of its old faces.
 #[derive(Debug, Default)]
 pub struct Digests(OnceLock<u64>);
 
@@ -129,9 +130,10 @@ const CACHE_SETS: usize = 128;
 const CACHE_WAYS: usize = 8;
 
 /// The BSP node cache (`0x79b1f0`): 128 sets of 8 slots, each slot one node's digest. A node's set
-/// comes from its key; a lookup takes the slot that holds the node, else builds the digest
-/// (`0x79ae80`) into the last empty slot of the set it scanned, else into the slot a round-robin
-/// count names (`0xcdf7bc`, `+1 & 7`). A slot also keeps a leaf too big for a digest, which then
+/// comes from its key; a lookup scans the set's slots in turn and takes the one that holds the
+/// node, or builds the digest (`0x79ae80`) into the first empty one, where the scan stops
+/// (`0x79b21f`-`0x79b225`); in a full set, into the slot one round-robin count for all sets names
+/// (`0xcdf7bc`, `+1 & 7`). A slot also keeps a leaf too big for a digest, which then
 /// gives none. A digest depends only on the group's fixed fields, so which slot a node takes, or
 /// whether it is built again after it was put out, changes only the time. One cache a thread.
 #[derive(Default)]
@@ -176,7 +178,10 @@ impl NodeCache {
         for way in 0..CACHE_WAYS {
             match self.keys[set * CACHE_WAYS + way] {
                 Some(k) if k == key => return set * CACHE_WAYS + way,
-                None => empty = Some(way),
+                None => {
+                    empty = Some(way);
+                    break;
+                }
                 Some(_) => {}
             }
         }
@@ -1172,7 +1177,7 @@ mod tests {
 
     /// The node cache (`0x79ae80`): a leaf takes a digest with at most 300 faces (`0x79aed4`) and
     /// 450 distinct vertices (`0x79af5d`), its vertices in the order its faces first name them and
-    /// each face's corners as places in that list; a split node and a bigger leaf take none.
+    /// each face's corners as places in that list; a bigger leaf takes none.
     #[test]
     fn a_leaf_takes_a_digest_up_to_300_faces_and_450_vertices() {
         // Faces 0..=300 share 150 vertices in a strip; faces 301..451 each have three of their
@@ -1245,10 +1250,10 @@ mod tests {
         );
     }
 
-    /// The node cache's slots (`0x79b1f0`): a node's set holds 8; a new node takes the last empty
-    /// slot the scan of its set met (`0x79b223`), so an empty set fills from its eighth slot down,
-    /// and a full set gives the slot a round-robin count names (`0xcdf7bc`, `+1 & 7`, `0x79b24f`).
-    /// A node already held keeps its slot.
+    /// The node cache's slots (`0x79b1f0`): a node's set holds 8; a new node takes the first empty
+    /// slot of its set, where the scan stops (`0x79b21f`-`0x79b225`), so an empty set fills from
+    /// its first slot up, and a full set gives the slot a round-robin count names (`0xcdf7bc`,
+    /// `+1 & 7`, `0x79b24f`), one count for all sets. A node already held keeps its slot.
     #[test]
     fn the_node_cache_holds_8_nodes_a_set_and_puts_one_out_in_turn() {
         // Nodes n, n + 128, n + 256 ... share a set: the set mixes the key with the node's number
@@ -1259,25 +1264,22 @@ mod tests {
         let set = NodeCache::set(g.digests.key(), 0);
         let slots: Vec<usize> = (0..9).map(|k| cache.lookup(&g, 128 * k)).collect();
         let base = set * CACHE_WAYS;
-        assert_eq!(
-            slots,
-            vec![
-                base + 7,
-                base + 6,
-                base + 5,
-                base + 4,
-                base + 3,
-                base + 2,
-                base + 1,
-                base,
-                base + 1
-            ]
-        );
-        // The ninth put out the seventh (node 768, slot 1); node 0 is still held, and the next
-        // new node takes slot 2.
-        assert_eq!(cache.lookup(&g, 0), base + 7);
+        let mut want: Vec<usize> = (base..base + 8).collect();
+        want.push(base + 1);
+        assert_eq!(slots, want);
+        // The ninth put out the second (node 128, slot 1); node 0 is still held, the next new
+        // node takes slot 2, and node 768 is still in slot 6.
+        assert_eq!(cache.lookup(&g, 0), base);
         assert_eq!(cache.lookup(&g, 128 * 9), base + 2);
-        assert_eq!(cache.lookup(&g, 128 * 6), base + 3);
+        assert_eq!(cache.lookup(&g, 128 * 6), base + 6);
+        // Another set's first put-out goes on with the same count: slot 3, not slot 1.
+        let other = NodeCache::set(g.digests.key(), 1);
+        assert_ne!(other, set);
+        let slots: Vec<usize> = (0..9).map(|k| cache.lookup(&g, 1 + 128 * k)).collect();
+        let base = other * CACHE_WAYS;
+        let mut want: Vec<usize> = (base..base + 8).collect();
+        want.push(base + 3);
+        assert_eq!(slots, want);
         assert_eq!(cache.keys.len(), CACHE_SETS * CACHE_WAYS);
     }
 
