@@ -132,6 +132,7 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
     };
     let empty: CharSkinMaterials = (None, None, None, (None, None));
     let dress = PartDress {
+        scene: crate::entities::frame_scene::SceneOf::World,
         rooms: None,
         unit,
         mounted_by: None,

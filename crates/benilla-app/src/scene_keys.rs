@@ -124,6 +124,12 @@ type CullGo = (ScannedGo, PlacedGo, (Has<ObjectHidden>, Has<MovedObject>));
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 /// The keyed objects whose keys still find an object; a transport's go to the map's callback.
 type HeardGo = (KeyedGo, Or<(Without<DespawnFade>, With<Transport>)>);
+/// The units whose keys still find an object, of the world's scene alone: a model frame's units
+/// are on its own scene's list, never the world's.
+type HeardUnit = (
+    Without<DespawnFade>,
+    Without<benilla_world::scene_list::FrameSceneMember>,
+);
 /// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
 /// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (
@@ -298,7 +304,8 @@ pub(crate) fn cull_scene_anim_list(
     rooms: SceneRooms,
     mut doodads: Query<CullDoodad>,
     gos: Query<CullGo, KeyedGo>,
-    units: Query<ScannedUnit>,
+    // A model frame's units are on its own scene's list, never the world's.
+    units: Query<ScannedUnit, Without<benilla_world::scene_list::FrameSceneMember>>,
     unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
     (mut links, mut kept_marks, movers, stalkers): CullMarks<'_, '_>,
     map_orders: Query<&'static MapLinkOrder>,
@@ -645,7 +652,7 @@ pub(crate) fn fire_scene_anim_keys(
     doodads: Query<ScannedDoodad>,
     // A key's callback drops the key of an object that is gone, its model still fading (`0x734a58`, `0x70cad7`).
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
-    units: Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+    units: Query<(ScannedUnit, Option<&MountBody>), HeardUnit>,
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
@@ -2307,6 +2314,45 @@ mod tests {
                 assert_eq!(keys_at(&mut app, model, 0.7), fires, "{case}, unit={unit}");
             }
         }
+    }
+
+    /// A model frame's unit is on its own scene's list, never the world's (the world walks its
+    /// scene alone, `0x821a20` at `0x79ac13`): the world's culls never link it, beside a world
+    /// unit they link and whose key fires.
+    #[test]
+    fn the_worlds_culls_never_link_a_frame_scenes_unit() {
+        let mut app = key_app();
+        let world = spawn_walker(&mut app, true);
+        let frame = spawn_walker(&mut app, true);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        assert_eq!(fire_frame(&mut app, &[world, frame]), [world]);
+        assert_eq!(
+            app.world().resource::<AnimateList>().walked(),
+            [world],
+            "the frame's unit is not on the world's list"
+        );
+    }
+
+    /// With no world camera the key walk fires every unit its park lets animate, but never a model
+    /// frame's: its keys are its own scene's.
+    #[test]
+    fn the_cameraless_key_walk_never_fires_a_frame_scenes_unit() {
+        let mut app = key_app();
+        let mut cameras = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldCamera>>();
+        let camera = cameras.single(app.world()).expect("one world camera");
+        app.world_mut().despawn(camera);
+        let world = spawn_walker(&mut app, true);
+        let frame = spawn_walker(&mut app, true);
+        app.world_mut()
+            .entity_mut(frame)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        assert_eq!(fire_frame(&mut app, &[world, frame]), [world]);
     }
 
     /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked
