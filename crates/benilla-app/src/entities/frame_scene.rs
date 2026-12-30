@@ -57,6 +57,11 @@ pub(crate) enum FrameClock {
 #[derive(Component)]
 pub(crate) struct FrameArmed;
 
+/// The frame set this unit while its model data was still loading, so its arm waits in the
+/// copy's queue and is replayed at the load's end with blend off ([`arm_frame_units`]).
+#[derive(Component)]
+pub(crate) struct FrameArmQueued;
+
 /// Whether a frame's copy of a unit takes off what hangs at this attachment id. The copy's strip
 /// (`0x4eaf70`), run on the copy by the pane (`0x59763d`) and the portrait (`0x619810`), detaches
 /// and frees the models at ids 15, 16, 17, 18, 29, 19, 20, 38, 21, 22, 23, 24, 25, 34, 35 and 12,
@@ -85,10 +90,14 @@ pub(super) fn build_then_arm() -> ScheduleConfigs<ScheduleSystem> {
 /// taken here and its loop-end rolls `roll_item_idle`'s. The portrait arms it at rate 0 with blend
 /// flag 0 and variation 0 (`0x832ab0(-1, 0, 0, 0, 0.0, 0, 1)` at `0x61982c`), which rolls nothing:
 /// its still holds Stand's first variation at its first frame, its global-sequence bones at zero
-/// too. Ahead of either, the copy arms a rolled Stand of its own as it enters its scene
-/// (`0x834540` at `0x8345f5`), one draw from the stream: the pane's arm fades out of it over the
-/// armed variation's blend time, the portrait's drops it. A frame unit has no unit driver:
-/// nothing of the world's unit state reaches its copy.
+/// too. Ahead of either, the copy's load arms a rolled Stand of its own (`0x832ab0(-1, 0, -1, 0,
+/// 1.0, 0, 1)` at `0x8342f0`, reached through `0x8359c0` at `0x8348c0` when the copy is made over
+/// loaded model data, else at the deferred load's end), one draw from the stream: the pane's arm
+/// fades out of it over the armed variation's blend time, the portrait's drops it. A copy whose
+/// model data was still loading when the frame set it has the frame's arm queued (`0x832ae2`) and
+/// replayed by that load end with blend forced off (`0x800` set at `0x834279`, `0x832b55`-
+/// `0x832b5c`): such a pane snaps to its roll. A frame unit has no unit driver: nothing of the
+/// world's unit state reaches its copy.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn arm_frame_units(
     mut commands: Commands,
@@ -102,13 +111,42 @@ pub(crate) fn arm_frame_units(
         ),
         (With<FrameBody>, Without<FrameArmed>),
     >,
+    // Units the frame set since this system last ran that the dressing pass has not built.
+    unbuilt: Query<
+        (Entity, &FrameBody),
+        (Added<FrameBody>, Without<benilla_assets::ModelAnimations>),
+    >,
+    creatures: Option<Res<super::Creatures>>,
+    gameobjects: Option<Res<super::GameObjects>>,
+    queued: Query<(), With<FrameArmQueued>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     time: Res<Time>,
     // The client's single `_rand` stream, which the pane's variation roll draws from.
     mut rng: ResMut<benilla_assets::AnimRng>,
 ) {
     let now = time.elapsed_secs();
+    // The copy tests its model data as the frame makes it (`0x8359d1`-`0x8359d7`): still loading,
+    // the frame's arm is queued. A wait on anything else (the skin composite, settled equipment)
+    // is the reference's render gate, after an arm that ran at once.
+    for (entity, frame) in &unbuilt {
+        let models = match frame.net.kind {
+            benilla_protocol::EntityKind::Unit | benilla_protocol::EntityKind::Player => {
+                creatures.as_deref().map(|c| &c.models)
+            }
+            benilla_protocol::EntityKind::GameObject => gameobjects.as_deref().map(|g| &g.models),
+            _ => None,
+        };
+        let loading = frame
+            .net
+            .display_id
+            .and_then(|d| models?.get(&d))
+            .is_some_and(|m| m.parts.is_none());
+        if loading {
+            commands.entity(entity).insert(FrameArmQueued);
+        }
+    }
     for (entity, anims, mut player, clock, pose) in &mut units {
+        let replayed = queued.contains(entity);
         let stand = anim_data.as_deref().map_or(
             benilla_assets::ResolvedAnim {
                 id: 0,
@@ -116,10 +154,10 @@ pub(crate) fn arm_frame_units(
             },
             |a| anims.resolve(0, &a.0),
         );
-        // The copy's own arm as it enters its scene, ahead of the frame's: Stand with variation
-        // -1 and blend off (`0x834540`, `0x832ab0(-1, 0, -1, 0, 1.0, 0, 1)` at `0x8345f5`; a copy
-        // still loading takes it at its load's end, `0x8342f0`). One draw and a rolled Stand,
-        // which the pane's blended arm fades out of; a still's arm, blend off, drops it.
+        // The copy's own arm at its load's end, ahead of the frame's: Stand with variation -1
+        // and blend off (`0x832ab0(-1, 0, -1, 0, 1.0, 0, 1)` at `0x8342f0`, through `0x8359c0` at
+        // `0x8348c0`). One draw and a rolled Stand, which the pane's blended arm fades out of; a
+        // still's arm, blend off, drops it.
         if let Some(entry) = anims
             .find(stand.id)
             .and_then(|_| anims.pick_variation(stand.id, rng.draw()))
@@ -130,8 +168,11 @@ pub(crate) fn arm_frame_units(
             // A Stand of several variations rolls at the arm and at each loop's end.
             FrameClock::Live if stand.dir_flags == 0 && variations(anims, stand.id) > 1 => {
                 let mut roll = crate::entities::ItemIdleRoll::new(stand.id, now);
-                // The pane's arm blends (flag 1); with nothing playing yet it fades out of nothing.
-                roll.rearm(now);
+                // The pane's arm blends (flag 1), out of the entry's Stand; replayed from the
+                // load's queue it is forced to blend off (`0x832b5c`) and drops it.
+                if !replayed {
+                    roll.rearm(now);
+                }
                 roll.roll(now, &mut rng, anims, &mut player);
                 commands.entity(entity).insert(roll);
             }
@@ -172,7 +213,10 @@ pub(crate) fn arm_frame_units(
                 }
             }
         }
-        commands.entity(entity).insert(FrameArmed);
+        commands
+            .entity(entity)
+            .insert(FrameArmed)
+            .remove::<FrameArmQueued>();
     }
 }
 
@@ -522,7 +566,7 @@ mod tests {
     /// A pane's arm passes variation -1 (`0x59768f`), which rolls Stand's variation by frequency
     /// (`0x826e60` at `0x832cdf`) and rolls again at each end of its loop (`0x831fc0`:
     /// `0x8320a2`-`0x8320f6`), the new one starting at that end; the rolls are the client's stream's
-    /// draws, in order, after the copy's scene-entry roll (`0x834540`). The portrait's variation 0
+    /// draws, in order, after the copy's load-end roll (`0x8342f0`). The portrait's variation 0
     /// (`0x61982c`) rolls nothing: it holds the first variation, and the stream has given only
     /// the entry's draw.
     #[test]
@@ -598,8 +642,8 @@ mod tests {
         );
     }
 
-    /// The copy enters its scene on a rolled Stand of its own, blend off (`0x834540` at
-    /// `0x8345f5`), and the pane's arm blends out of it (blend flag 1 at `0x59768f`, `0x826c40`):
+    /// The copy's load arms a rolled Stand of its own, blend off (`0x8342f0`, through `0x8359c0`
+    /// at `0x8348c0`), and the pane's arm blends out of it (blend flag 1 at `0x59768f`, `0x826c40`):
     /// over the armed variation's blend time both play, the entry's fading, then the armed one
     /// alone. A pane whose Stand has one variation draws twice, the entry's and its arm's
     /// (`0x826e60` draws before it walks, `0x826e72`), and plays that one clip.
@@ -675,5 +719,92 @@ mod tests {
             expect.draw(),
             "one variation: the entry's draw and the arm's"
         );
+    }
+
+    /// A copy the frame set while its model data was still loading has the pane's arm queued
+    /// (`0x832ae2`) and replayed by the load's end, after the load's own arm, with blend forced
+    /// off (`0x800` set at `0x834279`, `0x832b55`-`0x832b5c`): the pane snaps to its roll, the
+    /// stream drawn twice as before. A copy set over loaded model data whose build waits on
+    /// something else, its skin composite say, was armed at once: it fades.
+    #[test]
+    fn a_pane_set_while_its_model_loads_snaps_to_its_roll() {
+        const LOADING: u32 = 7;
+        const LOADED: u32 = 8;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<benilla_assets::AnimRng>();
+        app.world_mut().insert_resource(super::super::Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([
+                (LOADING, super::super::display::empty_shell()),
+                (
+                    LOADED,
+                    super::super::display_mirror_tests::model_whose_idle(true),
+                ),
+            ]),
+        });
+        app.add_systems(Update, arm_frame_units);
+        let mut pane = |display| {
+            app.world_mut()
+                .spawn((
+                    FrameBody {
+                        net: NetEntity {
+                            kind: EntityKind::Player,
+                            display_id: Some(display),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                    FrameClock::Live,
+                ))
+                .id()
+        };
+        let loading = pane(LOADING);
+        let waiting = pane(LOADED);
+        app.update();
+        assert!(app.world().entity(loading).contains::<FrameArmQueued>());
+        assert!(!app.world().entity(waiting).contains::<FrameArmQueued>());
+
+        // Each built on a later pass of its own, the loading one first, once its data landed.
+        let mut anims = two_stands();
+        for c in &mut anims.clips {
+            c.blend_time = 0.2;
+        }
+        let mut expect = benilla_assets::AnimRng::default();
+        let rolls: Vec<_> = (0..4)
+            .map(|_| anims.pick_variation(0, expect.draw()).unwrap().node)
+            .collect();
+        assert_ne!(
+            rolls[0], rolls[1],
+            "the stream's first two rolls differ here"
+        );
+        assert_ne!(rolls[2], rolls[3], "and its next two");
+        for e in [loading, waiting] {
+            app.world_mut()
+                .entity_mut(e)
+                .insert((anims.clone(), AnimationPlayer::default()));
+            app.update();
+        }
+        let world = app.world();
+        let nodes = |e: Entity| {
+            let mut n: Vec<_> = world
+                .get::<AnimationPlayer>(e)
+                .unwrap()
+                .playing_animations()
+                .map(|(n, _)| *n)
+                .collect();
+            n.sort();
+            n
+        };
+        assert_eq!(
+            nodes(loading),
+            vec![rolls[1]],
+            "replayed blend off: it snaps"
+        );
+        assert!(!world.entity(loading).contains::<FrameArmQueued>());
+        let mut both = vec![rolls[2], rolls[3]];
+        both.sort();
+        assert_eq!(nodes(waiting), both, "armed at once, it fades");
     }
 }
