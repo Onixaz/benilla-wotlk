@@ -3,6 +3,7 @@
 //! (0 the backpack, 1-4 the worn bags, -1 the bank's own slots, 5-11 the bank bags, -2 the
 //! keyring); slots are 1-based.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, Table, Value};
 
 use super::cursor::{self, CursorItem, CursorPayload};
@@ -211,6 +212,24 @@ pub(crate) fn live_slot(model: &super::Model, bag: i64, slot: u32) -> Option<Con
             .and_then(|c| c.slots.get(&slot))
             .cloned(),
     }
+}
+
+/// The `(bag, slot)` pair of the container bindings, read by 12340's shared helper (`0x5d73a0`)
+/// after each binding's own `is-number` tests, which raise its usage error: both `_ftol2`
+/// (`0x5d73ca`, `0x5d73e2`). The bag is compared signed; the slot's 32 bits go on as they are, so a
+/// negative slot or one past the i32 range (`0x8000_0000`) names no slot.
+pub(crate) fn bag_slot_args(
+    lua: &Lua,
+    bag: impl crate::script::binding_abi::NumberArg,
+    slot: impl crate::script::binding_abi::NumberArg,
+    usage: &'static str,
+) -> mlua::Result<(i64, u32)> {
+    let bag = super::binding_abi::number_value(lua, bag, usage)?;
+    let slot = super::binding_abi::number_value(lua, slot, usage)?;
+    Ok((
+        i64::from(super::binding_abi::ftol(bag)),
+        super::binding_abi::ftol(slot) as u32,
+    ))
 }
 
 /// Container `bag` as a Lua bag index names it, read at the call (`0x5d7380` -> `0x5d6f20`): bags 1..11 through the watched-bag array, the bank's only with a banker set.
@@ -758,7 +777,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "GetContainerNumSlots",
-        lua.create_function(|lua, bag: i64| {
+        lua.create_function(|lua, bag: NumArg| {
+            // `is-number` or the usage error, then the `_ftol2` (`0x5d74fa`), compared signed.
+            let bag = i64::from(super::binding_abi::ftol_arg(
+                lua,
+                bag,
+                "Usage: GetContainerNumSlots(index)",
+            )?);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -846,7 +871,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "GetBagName",
-        lua.create_function(|lua, bag: i64| {
+        lua.create_function(|lua, bag: NumArg| {
+            // `is-number` or the usage error (`0x5d8c89`), then `_ftol2` (`0x5d8ccc`).
+            let bag = super::binding_abi::ftol_arg(lua, bag, "Usage: GetBagName(index)")?;
+            let bag = i64::from(bag);
             let name = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -865,7 +893,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // cannot replay the finish flash.
     lua.globals().set(
         "GetContainerItemCooldown",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemCooldown(index, slot)",
+            )?;
             let now = crate::script::clock::now(lua);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
@@ -881,7 +915,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "GetContainerItemLink",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) =
+                bag_slot_args(lua, bag, slot, "Usage: GetContainerItemLink(index, slot)")?;
             let link = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -901,7 +937,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // template's `0x4`. The refund confirm reads the link (`ContainerFrame.lua:684`).
     lua.globals().set(
         "GetContainerItemInfo",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) =
+                bag_slot_args(lua, bag, slot, "Usage: GetContainerItemInfo(index, slot)")?;
             let (info, held_here, lootable, quality) = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -956,16 +994,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetContainerItemID",
         lua.create_function(|lua, (bag, slot): (Value, Value)| {
-            let (Some(bag), Some(slot)) = (lua.coerce_number(bag)?, lua.coerce_number(slot)?)
-            else {
-                return Err(mlua::Error::runtime(
-                    "Usage: GetContainerItemID(index, slot)",
-                ));
-            };
+            let (bag, slot) =
+                bag_slot_args(lua, bag, slot, "Usage: GetContainerItemID(index, slot)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let entry = index_slot(&model, bag as i64, slot as u32).map_or(0, |s| s.item_id);
+            let entry = index_slot(&model, bag, slot).map_or(0, |s| s.item_id);
             Ok(if entry == 0 {
                 mlua::MultiValue::new()
             } else {
@@ -976,62 +1010,72 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "UseContainerItem",
-        lua.create_function(|lua, (bag, slot, _rest): (i64, u32, mlua::MultiValue)| {
-            // `0x5d8a7f`: refuses without player control (`0xbcfb8c`) off a taxi flight.
-            if !crate::script::live::has_item_control() {
-                return Ok(());
-            }
-            let mut model = crate::script::model_mut_of(lua);
-            // Every right-click clears the cursor before it reads the slot: a held payload goes
-            // back, never placed, and an armed gift wrap is cancelled.
-            cursor::clear_cursor(&mut model);
-            if super::merchant::repair_mode(&model) {
-                // Then the item in the slot is repaired, sent inside the call (`0x5d87c0`).
-                let occupied = index_slot(&model, bag, slot).is_some_and(|s| s.item_id != 0);
-                if occupied {
-                    model.call(super::ScriptCall::Bag(super::BagRequest::Repair {
-                        bag,
-                        slot,
-                    }));
+        lua.create_function(
+            |lua, (bag, slot, _rest): (NumArg, NumArg, mlua::MultiValue)| {
+                let (bag, slot) = bag_slot_args(
+                    lua,
+                    bag,
+                    slot,
+                    "Usage: UseContainerItem(index, slot[, target])",
+                )?;
+                // `0x5d8a7f`: refuses without player control (`0xbcfb8c`) off a taxi flight.
+                if !crate::script::live::has_item_control() {
+                    return Ok(());
                 }
-            } else {
-                // Past repair, the Send tab attaches the item (`0x5d88cf`), then the Auctions tab
-                // takes it for the sell slot (`0x5d88e0`), then an open guild bank stores it. A
-                // refusing arm shows its line at once and ends the click.
-                let arm = match super::mail::use_container_item(&mut model, bag, slot) {
-                    Arm::Pass => super::auction::use_container_item(&mut model, bag, slot),
-                    took => took,
-                };
-                // Then an open trade takes it (`0x5d896d`), ahead of the guild bank.
-                let arm = match arm {
-                    Arm::Pass => super::trade::use_container_item(&mut model, bag, slot),
-                    took => took,
-                };
-                match arm {
-                    Arm::Refused(key) => {
-                        drop(model);
-                        crate::script::ui_errors::show_now(lua, key);
+                let mut model = crate::script::model_mut_of(lua);
+                // Every right-click clears the cursor before it reads the slot: a held payload goes
+                // back, never placed, and an armed gift wrap is cancelled.
+                cursor::clear_cursor(&mut model);
+                if super::merchant::repair_mode(&model) {
+                    // Then the item in the slot is repaired, sent inside the call (`0x5d87c0`).
+                    let occupied = index_slot(&model, bag, slot).is_some_and(|s| s.item_id != 0);
+                    if occupied {
+                        model.call(super::ScriptCall::Bag(super::BagRequest::Repair {
+                            bag,
+                            slot,
+                        }));
                     }
-                    Arm::Took => {}
-                    Arm::Pass => {
-                        if !super::guild_bank::use_container_item(&mut model, bag, slot) {
+                } else {
+                    // Past repair, the Send tab attaches the item (`0x5d88cf`), then the Auctions tab
+                    // takes it for the sell slot (`0x5d88e0`), then an open guild bank stores it. A
+                    // refusing arm shows its line at once and ends the click.
+                    let arm = match super::mail::use_container_item(&mut model, bag, slot) {
+                        Arm::Pass => super::auction::use_container_item(&mut model, bag, slot),
+                        took => took,
+                    };
+                    // Then an open trade takes it (`0x5d896d`), ahead of the guild bank.
+                    let arm = match arm {
+                        Arm::Pass => super::trade::use_container_item(&mut model, bag, slot),
+                        took => took,
+                    };
+                    match arm {
+                        Arm::Refused(key) => {
                             drop(model);
-                            super::calls::make(
-                                lua,
-                                super::ScriptCall::UseContainerItem { bag, slot },
-                            );
+                            crate::script::ui_errors::show_now(lua, key);
+                        }
+                        Arm::Took => {}
+                        Arm::Pass => {
+                            if !super::guild_bank::use_container_item(&mut model, bag, slot) {
+                                drop(model);
+                                super::calls::make(
+                                    lua,
+                                    super::ScriptCall::UseContainerItem { bag, slot },
+                                );
+                            }
                         }
                     }
                 }
-            }
-            Ok(())
-        })?,
+                Ok(())
+            },
+        )?,
     )?;
 
     // PickupContainerItem(bag, slot): pick up, or place and swap; no return value on any path.
     lua.globals().set(
         "PickupContainerItem",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) =
+                bag_slot_args(lua, bag, slot, "Usage: PickupContainerItem(index, slot)")?;
             // `0x5d8046`: refuses without player control (`0xbcfb8c`) off a taxi flight.
             if !crate::script::live::has_item_control() {
                 return Ok(());
@@ -1041,19 +1085,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // ShowContainerSellCursor(bag, slot): Buy (3) over an occupied slot, with no price check, so
-    // selling never greys; an empty slot leaves the cursor alone.
+    // ShowContainerSellCursor(bag, slot) (`0x5d8bd0`): Buy (3) over an occupied slot, with no
+    // price check, so selling never greys; an empty slot leaves the cursor alone.
     lua.globals().set(
         "ShowContainerSellCursor",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
-            let mut model = crate::script::model_mut_of(lua);
-            let occupied = index_slot(&model, bag, slot).is_some();
-            // An armed spell or repair cursor suppresses it first; each is sticky, so a Buy here
-            // would stamp out the active base cursor.
-            if occupied
-                && !super::spellbook::targeting().active
-                && !super::merchant::repair_mode(&model)
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            // An armed spell or repair cursor suppresses it first, before the arguments are
+            // read, so a bad one is silent then (`0x5d8bd6`, `0x5d8bdf`); each is sticky, so a Buy
+            // here would stamp out the active base cursor.
+            if super::spellbook::targeting().active
+                || super::merchant::repair_mode(&crate::script::model_mut_of(lua))
             {
+                return Ok(());
+            }
+            let (bag, slot) = bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: ShowContainerSellCursor(index, slot)",
+            )?;
+            let mut model = crate::script::model_mut_of(lua);
+            if index_slot(&model, bag, slot).is_some() {
                 write_cursor(&mut model, Some(UiCursorMode::Buy));
             }
             Ok(())

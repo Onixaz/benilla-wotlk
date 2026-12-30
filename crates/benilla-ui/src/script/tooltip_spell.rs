@@ -13,8 +13,10 @@
 //! as an `enchant:` link's, always meets it. A talent or tracking miss shows its view on the next
 //! hover.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Table, Value};
 
+use super::binding_abi::IntCast;
 use super::object::frame_handle_of;
 use super::tooltip::{append_line, clear_content, fire_cleared, tip_mut};
 use super::{Model, TrainerTooltip};
@@ -82,6 +84,28 @@ impl super::UiScript {
     /// renders (`SetPetAction`, `SetSpell` on the pet book, a pet-learn trainer service).
     pub fn set_pet_spell_tooltip(&mut self, spell_id: u32, view: SpellTooltipView) {
         self.model_mut().pet_spell_tooltips.insert(spell_id, view);
+    }
+}
+
+/// A tooltip method's slot: `is-number`, else `Usage: <name>:<method>(slot)`, then the method's cast,
+/// its 32 bits as they are (the 1-based slot's `sub 1` wraps; past the i32 range `_ftol2` gives
+/// `0x8000_0000`, no slot).
+fn tooltip_slot_arg(
+    lua: &Lua,
+    this: &Table,
+    v: impl crate::script::binding_abi::NumberArg,
+    method: &str,
+    cast: IntCast,
+) -> mlua::Result<u32> {
+    match super::binding_abi::number_of(lua, v)? {
+        Some(n) => Ok(cast.apply(n) as u32),
+        None => {
+            let h = frame_handle_of(lua, this)?;
+            Err(mlua::Error::runtime(format!(
+                "Usage: {}:{method}(slot)",
+                super::tooltip::display_name(lua, h)
+            )))
+        }
     }
 }
 
@@ -573,15 +597,33 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(out))
         })?,
     )?;
-    // GameTooltip:SetSpell(bookId, bookType): the spellbook hover. `SetSpell` bounds the 1-based
-    // slot to `[0, 0x400)` and reads the pet book when `bookType` is "pet", else the player's; the
-    // pet flag also picks the cooldown bank it passes.
+    // GameTooltip:SetSpell(bookId, bookType) (`0x6259e0`): the spellbook hover. A `bookId` that
+    // fails `is-number`, a `bookType` that fails `is-string` (a number passes), or a slot outside
+    // `[0, 0x400)` raises `Invalid spell slot in <name>:SetSpell`. The slot is `_ftol2` of the
+    // double less 1 (`0x625a3f`, `0x625a48`), so 0.5 is slot 0 and NaN or a number past the i32
+    // range is `0x8000_0000`, below 0. The pet book is read when `bookType` is "pet", else the
+    // player's; the pet flag also picks the cooldown bank it passes.
     m.set(
         "SetSpell",
-        lua.create_function(|lua, (this, book_id, book_type): (Table, u32, Value)| {
-            // A non-string `bookType` bails rather than meaning the player's book.
-            let Some(book_type) = book_type.as_string().and_then(|s| s.to_str().ok()) else {
-                return Ok(());
+        lua.create_function(|lua, (this, book_id, book_type): (Table, NumArg, Value)| {
+            let slot = match (
+                super::binding_abi::number_of(lua, book_id)?,
+                super::binding_abi::optional_string(lua, &book_type),
+            ) {
+                (Some(n), Some(t)) => Some((super::binding_abi::ftol(n - 1.0), t)),
+                _ => None,
+            };
+            let Some((book_id, book_type)) = slot.and_then(|(s, t)| {
+                u32::try_from(s)
+                    .ok()
+                    .filter(|s| *s < 0x400)
+                    .map(|s| (s + 1, t))
+            }) else {
+                let h = frame_handle_of(lua, &this)?;
+                return Err(mlua::Error::runtime(format!(
+                    "Invalid spell slot in {}:SetSpell",
+                    super::tooltip::display_name(lua, h)
+                )));
             };
             let (spell_id, name) = {
                 let model = crate::script::model_mut_of(lua);
@@ -657,9 +699,12 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // GameTooltip:SetShapeshift(index): the stance-bar hover, the form's spell tooltip.
     m.set(
         "SetShapeshift",
-        lua.create_function(|lua, (this, index): (Table, usize)| {
+        lua.create_function(|lua, (this, index): (Table, NumArg)| {
+            // `0x625630`: `is-number` or the usage error, the inline cast (`0x62568e`), 1 taken off
+            // and tested unsigned against the form count, so 0 names no form.
+            let index = tooltip_slot_arg(lua, &this, index, "SetShapeshift", IntCast::Chop)?;
             let forms = super::shapeshift::forms(lua);
-            let (spell_id, name) = match forms.get(index.saturating_sub(1)) {
+            let (spell_id, name) = match forms.get(index.wrapping_sub(1) as usize) {
                 Some(f) => (f.view.spell_id, Some(f.view.name.clone())),
                 None => return Ok(()),
             };
@@ -675,11 +720,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // (`PetActionBarFrame.lua:290`). A slot with no spell is a no-op.
     m.set(
         "SetPetAction",
-        lua.create_function(|lua, (this, index): (Table, usize)| {
-            let slot = u32::try_from(index)
-                .ok()
-                .and_then(|i| super::pet::live_slot(lua, i))
-                .filter(|s| !s.is_token);
+        lua.create_function(|lua, (this, index): (Table, NumArg)| {
+            // `0x625470`: `is-number` or the usage error, `_ftol2` (`0x6254bb`), 1 taken off and
+            // tested unsigned against the 10 slots.
+            let index = tooltip_slot_arg(lua, &this, index, "SetPetAction", IntCast::Ftol)?;
+            let slot = super::pet::live_slot(lua, index).filter(|s| !s.is_token);
             let (spell_id, name) = match slot {
                 Some(s) => match s.spell_id {
                     Some(id) => (id, s.name),
@@ -885,7 +930,9 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // button refreshes the tooltip on, else nil. Not built: a pet slot's cooldown line and its 1.
     m.set(
         "SetAction",
-        lua.create_function(|lua, (this, slot): (Table, u32)| {
+        lua.create_function(|lua, (this, slot): (Table, NumArg)| {
+            // `is-number` or the usage error, `_ftol2` (`0x63104d`), its 32 bits handed on.
+            let slot = tooltip_slot_arg(lua, &this, slot, "SetAction", IntCast::Ftol)?;
             let action = {
                 let model = crate::script::model_mut_of(lua);
                 crate::script::action_slots::word(&model, slot)

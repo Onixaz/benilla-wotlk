@@ -8,6 +8,7 @@
 //! The raid roster is one array, the player included, because the reference's count bounds the
 //! very array `GetRaidRosterInfo` indexes: the wire's members, then ours (`0x6d900a`).
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{bool_or_default, chop_arg, ftol_arg, optional_string};
@@ -782,7 +783,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetPartyMember(id) → 1 for a filled 1-based slot, else nil.
     g.set(
         "GetPartyMember",
-        lua.create_function(|lua, id: i64| {
+        lua.create_function(|lua, id: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // against 4 (`0x52c206`): past it the same usage error (`0x52c215`).
+            const USAGE: &str = "Usage: GetPartyMember(1-4)";
+            let id = super::binding_abi::chop_arg(lua, id, USAGE)? as u32;
+            if id.wrapping_sub(1) >= 4 {
+                return Err(mlua::Error::runtime(USAGE));
+            }
+            let id = i64::from(id);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -1605,7 +1614,18 @@ mod tests {
         assert_eq!(s.eval::<i64>("return GetPartyMember(1)").unwrap(), 1);
         assert_eq!(s.eval::<i64>("return GetPartyMember(2)").unwrap(), 1);
         assert!(s.eval::<bool>("return GetPartyMember(3) == nil").unwrap());
-        assert!(s.eval::<bool>("return GetPartyMember(0) == nil").unwrap());
+        assert!(s.eval::<bool>("return GetPartyMember(4) == nil").unwrap());
+        // The inline cast keeps the low dword: 2^32 + 1 is member 1, where `_ftol2` would give
+        // 0x80000000 and raise.
+        assert_eq!(s.eval::<i64>("return GetPartyMember(2^32 + 1)").unwrap(), 1);
+        // Past 1..4 the usage error, as a non-number (`0x52c215` -> `0x52c255`).
+        for bad in ["0", "-1", "5", "0/0", "2^31", "'x'"] {
+            let e = s
+                .eval::<mlua::Value>(&format!("return GetPartyMember({bad})"))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("Usage: GetPartyMember(1-4)"), "{bad}: {e}");
+        }
         assert_eq!(s.eval::<i64>("return GetPartyLeaderIndex()").unwrap(), 1);
         assert!(s.eval::<bool>("return IsPartyLeader() == nil").unwrap());
         let (method, master) = s
