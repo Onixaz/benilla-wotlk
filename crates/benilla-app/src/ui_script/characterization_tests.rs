@@ -13672,6 +13672,16 @@ fn the_trade_skill_list_rebuilds_on_the_reagents_items_and_a_removed_recipe() {
         vec!["TRADE_SKILL_SHOW | tsnum=3 ts2=Heavy Linen Bandage:optimal:0 tsr2=nil:0"],
         "the reagent's record is asked at the call"
     );
+    // The opener's cast ends as succeeded and finishes (`0x80d0be` -> `0x8055c0`).
+    let ended: Vec<_> = opened.iter().rev().take(3).rev().collect();
+    assert_eq!(
+        ended.iter().map(|s| s.event.as_str()).collect::<Vec<_>>(),
+        [
+            "UNIT_SPELLCAST_SUCCEEDED",
+            "ACTIONBAR_UPDATE_STATE",
+            "CURRENT_SPELL_CAST_CHANGED"
+        ]
+    );
     let mut cloth = crate::items::test_template("Linen Cloth");
     cloth.class = 7;
     cloth.stackable = 20;
@@ -13683,12 +13693,12 @@ fn the_trade_skill_list_rebuilds_on_the_reagents_items_and_a_removed_recipe() {
         2,
     );
     // One callback per call that asked, as the ask is not unique (`0x5de4ea`): the observer's
-    // verb asked at each of the open's six events.
+    // verb asked nine times over the open.
     assert_eq!(
         pin(&landed, EVENTS, VERBS),
         vec![
             "TRADE_SKILL_UPDATE | tsnum=3 ts2=Heavy Linen Bandage:optimal:0 tsr2=Linen Cloth:0";
-            6
+            9
         ]
     );
     let slot = |i: u16, guid: u64| {
