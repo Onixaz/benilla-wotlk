@@ -249,7 +249,9 @@ fn trim_g(s: &str) -> &str {
 ///
 /// - absent (`None`, `LUA_TNONE`) takes `default`, but nil is false; a binding whose default is
 ///   true takes a `MultiValue`, since mlua turns a missing argument into nil
-/// - a boolean is itself; a number truncates toward zero, then `!= 0`
+/// - a boolean is itself; a number goes through [`ftol`] (`0x81553f`) and its i32 is tested
+///   against 0 (`neg; sbb; neg`), so only one strictly between -1 and 1 is false: NaN, an
+///   infinity and anything outside the i32 range give `0x8000_0000`, which is true
 /// - a string goes by its first byte, through the remap table: `'0' 'F' 'N' 'f' 'n'` false,
 ///   `'1'..='9' 'T' 'Y' 't' 'y'` true; any other is compared whole, case-insensitively:
 ///   `"off"`/`"disabled"` false, `"on"`/`"enabled"` true, anything else `default`
@@ -265,9 +267,10 @@ pub(crate) fn bool_or_default(v: Option<&Value>, default: bool) -> bool {
         Value::Nil => false,
         Value::Boolean(b) => *b,
         Value::LightUserData(_) => default,
-        // Truncated like a number argument's cast, testing only the low dword.
-        Value::Integer(i) => (*i as i32) != 0,
-        Value::Number(n) => (*n as i64 as i32) != 0,
+        // `lua_tonumber`, then `_ftol2`'s i32 against 0 (`0x815537`..`0x81554b`). mlua hands a
+        // whole number as an integer, which goes through the same cast.
+        Value::Integer(i) => ftol(*i as f64) != 0,
+        Value::Number(n) => ftol(*n) != 0,
         Value::String(s) => str_bool_or_default(&s.as_bytes(), default),
         _ => default,
     }
@@ -378,6 +381,54 @@ mod tests {
         let tbl = Value::Table(lua.create_table().unwrap());
         assert!(bool_or_default(Some(&tbl), true));
         assert!(!bool_or_default(Some(&tbl), false));
+    }
+
+    /// The number arm is `_ftol2`'s i32 against 0 (`0x81553f`): `0x8000_0000` for NaN, an infinity
+    /// and anything outside the i32 range is true, where the low dword of a 64-bit truncation is 0
+    /// for every multiple of 2^32 (and for NaN and anything past ±2^63).
+    #[test]
+    fn bool_or_default_numbers_are_ftol_against_zero() {
+        const TWO_31: f64 = 2_147_483_648.0;
+        const TWO_32: f64 = 4_294_967_296.0;
+        const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+        let n = |v: f64| bool_or_default(Some(&Value::Number(v)), false);
+        let i = |v: i64| bool_or_default(Some(&Value::Integer(v)), false);
+        for v in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            TWO_32,
+            -TWO_32,
+            3.0 * TWO_32,
+            TWO_63,
+            -TWO_63,
+            1e300,
+            -1e300,
+            TWO_31,
+            -TWO_31 - 1.0,
+            TWO_32 + 0.5,
+        ] {
+            assert!(n(v), "{v} is true");
+        }
+        for v in [0.0, -0.0, 0.999_999, -0.999_999, f64::MIN_POSITIVE] {
+            assert!(!n(v), "{v} is false");
+        }
+        // Whole numbers arrive as integers: every nonzero one is true.
+        for v in [
+            1i64 << 32,
+            -(1i64 << 32),
+            5 << 32,
+            i64::MIN,
+            i64::MAX,
+            1,
+            -1,
+        ] {
+            assert!(i(v), "{v} is true");
+        }
+        assert!(!i(0));
+        // The default is not consulted for a number.
+        assert!(!bool_or_default(Some(&Value::Number(0.5)), true));
+        assert!(bool_or_default(Some(&Value::Number(f64::NAN)), false));
     }
 
     const NAN: f64 = f64::NAN;
