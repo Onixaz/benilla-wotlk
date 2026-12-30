@@ -902,7 +902,7 @@ pub(crate) mod schedule_tests {
             // GameObject arm and the portrait booth draw from it in frame order, as the
             // reference's lanes draw from one TLS cell; declaring an order would invent a
             // determinism the reference lacks. It removes no pair today: those lanes already
-            // conflict on `Query<&mut AnimationPlayer>`.
+            // conflict on `Query<&mut AnimPlayer>`.
             ("AnimRng", TypeId::of::<benilla_assets::AnimRng>),
         ];
 

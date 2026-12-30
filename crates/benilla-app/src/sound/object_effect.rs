@@ -20,7 +20,6 @@
 //! of the exit also starts a loop, where the reference leaves it silent until the next exit, a bug.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use bevy::animation::graph::AnimationNodeIndex;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -29,7 +28,7 @@ use benilla_formats::{ObjectEffect, ObjectEffectCatalog};
 use benilla_protocol::EntityKind;
 
 use crate::creature_anim::select::{unify, DEFAULT_WALK_SPEED};
-use crate::creature_anim::{move_flags, AnimDriver, AnimSoundEvent, MovementState};
+use crate::creature_anim::{move_flags, AnimSoundEvent, MovementState};
 use crate::entities::mount::{MountBody, MountChild};
 use crate::entities::{BoneAttach, VisualAttached};
 use crate::go_templates::GameObjectTemplates;
@@ -40,7 +39,7 @@ use crate::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AssetSet, LockRecover, ModelAnimations, WorldAssets};
 use benilla_world::model_fade::DespawnFade;
-use benilla_world::rig_anim::RigPose;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, RigPose};
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_map::CurrentMap;
 
@@ -623,49 +622,48 @@ fn package_of(cat: &ObjectEffectCatalog, display: Option<u32>) -> u32 {
         .unwrap_or(0)
 }
 
-/// A unit's or mount's model: its sequences, its player and its base slot.
-type ModelView<'a> = (
-    &'a ModelAnimations,
-    &'a AnimationPlayer,
-    Option<&'a AnimationTransitions>,
-);
+/// A unit's or mount's model: its sequences and its two-slot player.
+type ModelView<'a> = (&'a ModelAnimations, &'a AnimPlayer);
 
-/// The played sequence on `node`: its id and its variation, the variations being the sequences
-/// sharing the id in file order, as [`ModelAnimations::pick_variation`] walks them. A masked
-/// upper-body arm is the clip's own sequence.
-fn played(anims: &ModelAnimations, node: AnimationNodeIndex) -> Option<Played> {
-    let i = anims
-        .clips
-        .iter()
-        .position(|c| c.node == node || c.upper_node == Some(node))?;
-    let id = anims.clips[i].anim_id;
+/// The played sequence on `clip_idx`: its id and its variation, the variations being the sequences
+/// sharing the id in file order, as [`ModelAnimations::pick_variation`] walks them.
+fn played(anims: &ModelAnimations, clip_idx: u16) -> Option<Played> {
+    let i = usize::from(clip_idx);
+    let id = anims.clips.get(i)?.anim_id;
     let variation = anims.clips[..i].iter().filter(|c| c.anim_id == id).count();
     Some((id, variation as u16))
 }
 
 /// The three slots the animation feed reads (`0x7173f0`, kept finished, then `0x71e5b0`'s load
 /// tests): the mount model's base sequence, -1 with no mount or a finished one; the unit's base
-/// sequence; and the key bone's (SpineLow, else Head; `[unit+0xb84]`), the overlay over the base
-/// where it plays one, or Stand at variation 0 on a model with neither bone. `None` while the unit's
-/// or its mount's model is not loaded: the feed returns.
+/// sequence; and the key bone's (SpineLow, else Head; `[unit+0xb84]`), the upper-body slot over
+/// the base where it plays one, or Stand at variation 0 on a model with neither bone. `None` while
+/// the unit's or its mount's model is not loaded: the feed returns.
 fn played_slots(
     unit: Option<ModelView<'_>>,
     mount: Option<Option<ModelView<'_>>>,
-    overlay: Option<AnimationNodeIndex>,
+    now_ms: i64,
 ) -> Option<[Option<Played>; 3]> {
     let mount = match mount {
         None => None,
         Some(None) => return None,
-        Some(Some((anims, player, transitions))) => transitions
-            .and_then(|t| t.get_main_animation())
-            .filter(|&n| player.animation(n).is_some_and(|a| !a.is_finished()))
-            .and_then(|n| played(anims, n)),
+        Some(Some((anims, player))) => {
+            let eff_ms = player.effective_now_ms(now_ms);
+            player
+                .root()
+                .filter(|s| !s.current.is_finished(eff_ms))
+                .and_then(|s| s.current.clip)
+                .and_then(|c| played(anims, c))
+        }
     };
-    let (anims, _, transitions) = unit?;
-    let base = played(anims, transitions?.get_main_animation()?)?;
-    let key_bone = anims.clips.iter().any(|c| c.upper_node.is_some());
-    let torso = if key_bone {
-        overlay.and_then(|n| played(anims, n)).unwrap_or(base)
+    let (anims, player) = unit?;
+    let base = played(anims, player.root()?.current.clip?)?;
+    let torso = if let Some(upper) = anims.pose.upper_bone {
+        player
+            .bone(upper)
+            .and_then(|s| s.current.clip)
+            .and_then(|c| played(anims, c))
+            .unwrap_or(base)
     } else {
         (0, 0)
     };
@@ -752,7 +750,6 @@ fn run_object_effects(
             Entity,
             &NetEntity,
             Option<&MountChild>,
-            Option<&AnimDriver>,
             Option<ModelView>,
             (
                 Option<&MovementState>,
@@ -780,7 +777,7 @@ fn run_object_effects(
     mut keys: MessageReader<AnimSoundEvent>,
     templates: Option<Res<GameObjectTemplates>>,
     current_map: Option<Res<CurrentMap>>,
-    time: Res<Time>,
+    (time, anim_clock): (Res<Time>, Option<Res<AnimClock>>),
     frames: EffectFrames,
     mut managers: Local<EntityHashMap<EffectManager>>,
     mut go_packages: Local<GoPackages>,
@@ -843,14 +840,9 @@ fn run_object_effects(
     let cat = &effects.0;
     let (seen, cues) = &mut *scratch;
     seen.clear();
-    for (
-        entity,
-        net,
-        mount_child,
-        driver,
-        model,
-        (movement, remote, spline, swim, modes, speeds),
-    ) in units.iter_many(due.iter())
+    let now_ms = anim_clock.map_or_else(|| time.elapsed().as_millis() as i64, |c| c.now_ms);
+    for (entity, net, mount_child, model, (movement, remote, spline, swim, modes, speeds)) in
+        units.iter_many(due.iter())
     {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
@@ -883,8 +875,7 @@ fn run_object_effects(
                 m.fed_motion = motion;
                 m.movement(cat, motion.0, motion.1, cues);
             }
-            let overlay = driver.and_then(AnimDriver::overlay_node);
-            let slots = played_slots(model, mount.map(|(_, view)| view), overlay);
+            let slots = played_slots(model, mount.map(|(_, view)| view), now_ms);
             if let Some(slots) = slots.filter(|s| m.fed_slots.as_ref() != Some(s)) {
                 m.fed_slots = Some(slots);
                 m.animation(cat, slots, cues);

@@ -347,7 +347,6 @@ mod tests {
                 active: false,
                 drawn: false,
                 parked_at: 0.0,
-                fade_out: None,
             };
             let prop = ObjectProp {
                 center: Vec3::ZERO,

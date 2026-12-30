@@ -442,7 +442,7 @@ type ModelBoundsQuery<'w, 's> = Query<
     (
         Option<&'static ModelAnimations>,
         Option<&'static AnimDriver>,
-        Option<&'static AnimationTransitions>,
+        Option<&'static benilla_world::rig_anim::AnimPlayer>,
         Option<&'static crate::entities::IdleSeqBounds>,
     ),
 >;
@@ -903,14 +903,14 @@ fn sphere_on_segment(centre: Vec3, radius: f32, origin: Vec3, dir: Vec3, len: f3
     (centre - origin - dir * along).length_squared() <= radius * radius
 }
 
-/// The sequence a model's clock is playing: a state GameObject's main transition, else the
-/// loader-idle seed, which is all a stateless one ever plays.
+/// The sequence a model's clock is playing: bone 0's current clip, else the loader-idle seed,
+/// which is all a stateless one ever plays.
 fn playing_clip<'a>(
     anims: &'a ModelAnimations,
-    transitions: Option<&AnimationTransitions>,
+    player: Option<&benilla_world::rig_anim::AnimPlayer>,
 ) -> Option<&'a benilla_assets::AnimClip> {
-    match transitions.and_then(AnimationTransitions::get_main_animation) {
-        Some(node) => anims.clips.iter().find(|c| c.node == node),
+    match player.and_then(|p| p.root()).and_then(|s| s.current.clip) {
+        Some(clip) => anims.clip(clip),
         None => anims.idle_clip(),
     }
 }
@@ -987,7 +987,7 @@ type GoClocks<'w, 's> = Query<
     's,
     (
         Option<&'static ModelAnimations>,
-        Option<&'static AnimationTransitions>,
+        Option<&'static benilla_world::rig_anim::AnimPlayer>,
         Option<&'static crate::entities::IdleSeqBounds>,
         &'static GlobalTransform,
     ),
@@ -1605,18 +1605,16 @@ mod tests {
         assert_eq!(hover.point, Some(Vec3::new(1.0, 0.0, 2.0)));
     }
 
-    /// The pick's sphere gate reads the sequence the clock plays: a state GameObject's main
-    /// transition (the mirror settled on its unbounded Opened), else the loader-idle seed.
+    /// The pick's sphere gate reads the sequence the clock plays: a state GameObject's armed bone-0
+    /// clip (the mirror settled on its unbounded Opened), else the loader-idle seed.
     #[test]
     fn the_playing_clip_is_the_main_transition_else_the_idle() {
         use benilla_assets::AnimClip;
-        use bevy::animation::graph::AnimationNodeIndex;
-        use std::time::Duration;
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
-        let clip = |anim_id: u16, node: u32, bounds_radius: f32| AnimClip {
+        let clip = |anim_id: u16, seq_index: usize, bounds_radius: f32| AnimClip {
             anim_id,
-            seq_index: 0,
-            node: AnimationNodeIndex::new(node as usize),
+            seq_index,
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -1626,16 +1624,12 @@ mod tests {
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
         };
         let anims = ModelAnimations {
-            graph: Handle::default(),
-            clips: vec![clip(0, 1, 32.6), clip(148, 2, 32.6), clip(149, 3, 0.0)],
-            hand_close: [None, None],
+            clips: vec![clip(0, 0, 32.6), clip(148, 1, 32.6), clip(149, 2, 0.0)],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -1644,18 +1638,29 @@ mod tests {
         };
         assert_eq!(playing_clip(&anims, None).map(|c| c.anim_id), Some(0));
 
-        let mut player = AnimationPlayer::default();
-        let mut tr = AnimationTransitions::new();
-        tr.play(&mut player, AnimationNodeIndex::new(3), Duration::ZERO);
-        let opened = playing_clip(&anims, Some(&tr)).expect("a playing clip");
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            2,
+            &anims.clips[2],
+            ArmParams::default(),
+            &AnimClock::at(0),
+        );
+        let opened = playing_clip(&anims, Some(&player)).expect("a playing clip");
         assert_eq!(opened.anim_id, 149);
         assert!(
             opened.bounds_radius.abs() < UNBOUNDED_RADIUS,
             "Opened leaves the pick"
         );
 
-        tr.play(&mut player, AnimationNodeIndex::new(2), Duration::ZERO);
-        let opening = playing_clip(&anims, Some(&tr)).expect("a playing clip");
+        player.arm_bone(
+            0,
+            1,
+            &anims.clips[1],
+            ArmParams::default(),
+            &AnimClock::at(0),
+        );
+        let opening = playing_clip(&anims, Some(&player)).expect("a playing clip");
         assert_eq!(opening.anim_id, 148);
         assert!(
             opening.bounds_radius >= UNBOUNDED_RADIUS,
@@ -1892,7 +1897,6 @@ mod tests {
         let sequence = AnimClip {
             anim_id: 0,
             seq_index: 0,
-            node: Default::default(),
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -1902,16 +1906,12 @@ mod tests {
             bounds_min: Vec3::splat(-1.0),
             bounds_max: Vec3::splat(1.0),
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
         };
         let anims = ModelAnimations {
-            graph: Handle::default(),
             clips: vec![sequence],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -3077,11 +3077,9 @@ mod tests {
     /// about the model's origin.
     fn sphere_of(radius: f32) -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node: bevy::animation::graph::AnimationNodeIndex::new(1),
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -3091,13 +3089,10 @@ mod tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),

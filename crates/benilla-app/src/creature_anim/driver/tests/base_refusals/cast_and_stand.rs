@@ -177,11 +177,16 @@ impl Rig {
         });
     }
 
-    /// The anim of the flinch over the body, whole or on the torso's node.
+    /// The anim of the flinch over the body, whole or on the torso's bone.
     fn flinch(&self) -> Option<u16> {
-        let at = self.drv().wound?.node.index();
-        let id = |n: &AnimationNodeIndex| n.index() == at || n.index() + 60 == at;
-        self.nodes.iter().find(|n| id(n.1)).map(|n| *n.0)
+        let player = self.app.world().get::<AnimPlayer>(self.unit)?;
+        let anims = self.app.world().get::<ModelAnimations>(self.unit)?;
+        player
+            .armed_bones()
+            .iter()
+            .find_map(|(_, s)| (s.amplitude < 1.0).then_some(s.outgoing.clip).flatten())
+            .and_then(|idx| anims.clip(idx))
+            .map(|c| c.anim_id)
     }
 
     fn kit_effects(&self) -> Vec<AnimKitEffect> {
@@ -317,7 +322,7 @@ fn a_wound_precast_flinches_only_under_a_cast_time() {
     for (spell, flinches) in [(TIMED_WOUND, true), (INSTANT_WOUND, false)] {
         let mut rig = caster(&[]);
         rig.edge(spell, START);
-        assert_eq!(rig.drv().wound.is_some(), flinches, "{spell}");
+        assert_eq!(rig.flinch().is_some(), flinches, "{spell}");
         assert_eq!(rig.base(), Some(STAND));
     }
 }

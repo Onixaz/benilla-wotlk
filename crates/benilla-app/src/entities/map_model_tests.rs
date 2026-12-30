@@ -4,9 +4,9 @@
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{AnimClip, ClipEvent, ModelAnimations, ModelJoint, ModelSkeleton};
+use benilla_world::rig_anim::{advance_anim_clock, AnimClock, AnimPlayer};
 use benilla_world::scene_list::{MapLinkOrder, SceneAnimLinked, SceneKept};
 use benilla_world::view::WorldCamera;
-use bevy::animation::graph::AnimationNodeIndex;
 
 use super::dest_fx::{attach_ground_fx_models, spawn_ground_bursts, GroundBurst};
 use super::*;
@@ -23,6 +23,7 @@ pub(super) fn add_scene(app: &mut App) {
         .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
         .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
+        .init_resource::<AnimClock>()
         .init_resource::<MapLinks>()
         .add_message::<AnimSoundEvent>()
         .add_observer(queue_map_link_order)
@@ -30,6 +31,7 @@ pub(super) fn add_scene(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                advance_anim_clock,
                 crate::scene_keys::cull_scene_anim_list,
                 crate::scene_keys::fire_scene_anim_keys,
             )
@@ -53,15 +55,12 @@ pub(super) fn add_scene(app: &mut App) {
     ));
 }
 
-/// One looping 1 s clip with `keys` at 0.5 s on graph node 0, each key's data its place in `keys`
-/// from 1.
+/// One looping 1 s clip with `keys` at 0.5 s, each key's data its place in `keys` from 1.
 pub(super) fn keyed_anims(keys: &[[u8; 4]]) -> ModelAnimations {
     ModelAnimations {
-        graph: Handle::default(),
         clips: vec![AnimClip {
             anim_id: 0,
             seq_index: 0,
-            node: AnimationNodeIndex::new(0),
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -82,13 +81,10 @@ pub(super) fn keyed_anims(keys: &[[u8; 4]]) -> ModelAnimations {
                     point: Vec3::ZERO,
                 })
                 .collect(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
         }],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -121,17 +117,14 @@ pub(super) fn keyed_model(keys: &[[u8; 4]]) -> DisplayModel {
     }
 }
 
-/// Seeks `model`'s one clip, held there.
+/// Seeks `model`'s one clip to `to` seconds at the current scene time.
 pub(super) fn seek(app: &mut App, model: Entity, to: f32) {
+    let now_ms = app.world().resource::<AnimClock>().now_ms;
     let mut player = app
         .world_mut()
-        .get_mut::<AnimationPlayer>(model)
+        .get_mut::<AnimPlayer>(model)
         .expect("the model plays");
-    player
-        .animation_mut(AnimationNodeIndex::new(0))
-        .expect("its clip")
-        .pause()
-        .seek_to(to);
+    player.seek_bone_ms(0, (to * 1000.0).round() as i32, now_ms);
 }
 
 /// The keys fired since the last call: the entity, the tag and its data.
@@ -143,14 +136,18 @@ pub(super) fn fired(app: &mut App) -> Vec<(Entity, [u8; 4], u32)> {
         .collect()
 }
 
-/// Runs a frame before each of `models`' keys, then one past them.
+/// Runs a frame from before each of `models`' keys (0.4 s) across them (0.6 s).
 pub(super) fn cross_keys(app: &mut App, models: &[Entity]) -> Vec<(Entity, [u8; 4], u32)> {
-    for to in [0.2, 0.7] {
-        for &model in models {
-            seek(app, model, to);
-        }
-        app.update();
+    for &model in models {
+        seek(app, model, 0.4);
     }
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(200),
+    ));
+    app.update();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::ZERO,
+    ));
     fired(app)
 }
 

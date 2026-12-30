@@ -1,12 +1,11 @@
 //! Headless tests of [`super::drive_animations`] on synthetic units, across frames.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use bevy::animation::graph::AnimationNodeIndex;
-use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
 
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 mod base_refusals;
 mod move_events;
@@ -28,11 +27,31 @@ fn holding_a_non_weapon() -> Wielded {
     }
 }
 
-fn clip(anim_id: u16, node: u32, looping: bool) -> AnimClip {
+/// A two-bone skeleton (`0` = root, `1` = upper body key bone 27) for split upper-body tests.
+fn upper_pose() -> std::sync::Arc<benilla_assets::PoseSource> {
+    std::sync::Arc::new(benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0],
+        bone_key_ids: vec![-1, 27],
+        upper_bone: Some(1),
+        ..Default::default()
+    })
+}
+
+/// A four-bone skeleton (`0` = root, `1` = upper body, `2`/`3` = right/left arm) for sheath tests.
+fn arms_pose() -> std::sync::Arc<benilla_assets::PoseSource> {
+    std::sync::Arc::new(benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0, 1, 1],
+        bone_key_ids: vec![-1, 27, 29, 30],
+        upper_bone: Some(1),
+        arm_bones: Some((2, 3)),
+        ..Default::default()
+    })
+}
+
+fn clip(anim_id: u16, _slot: u32, looping: bool) -> AnimClip {
     AnimClip {
         anim_id,
         seq_index: 0,
-        node: AnimationNodeIndex::new(node as usize),
         looping,
         duration: 1.0,
         move_speed: 0.0,
@@ -42,8 +61,6 @@ fn clip(anim_id: u16, node: u32, looping: bool) -> AnimClip {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
@@ -59,24 +76,20 @@ fn flinch(entity: Entity) -> WoundAnim {
     }
 }
 
-/// A staff caster: Stand, Run, the staff Ready idle and the precast hold, with a masked variant.
+/// A staff caster: Stand, Run, the staff Ready idle and the precast hold, with an upper-body bone.
 fn caster_model() -> ModelAnimations {
-    let mut hold = clip(51, 3, true); // ReadySpellDirected, the precast hold
-    hold.upper_node = Some(AnimationNodeIndex::new(5));
     ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),  // Stand
             clip(28, 2, true), // Ready2HL, the staff Ready idle
-            hold,
-            clip(5, 4, true), // Run
+            clip(51, 3, true), // ReadySpellDirected, the precast hold
+            clip(5, 4, true),  // Run
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
-        pose: Default::default(),
+        pose: upper_pose(),
     }
 }
 
@@ -168,20 +181,41 @@ fn advance(app: &mut App, ms: u64) {
     app.update();
 }
 
+/// Steps each player's blend expiry and frozen clock shift in headless tests without `RigPose`.
+fn step_player_clocks(clock: Res<AnimClock>, mut players: Query<&mut AnimPlayer>) {
+    for mut p in &mut players {
+        p.step_clocks(clock.now_ms);
+    }
+}
+
+/// Current scene clock in ms.
+fn clock_now(app: &App) -> i64 {
+    app.world().resource::<AnimClock>().now_ms
+}
+
 fn app() -> App {
     let mut app = App::new();
     // The client's one `rand()` stream: the variation and replay rolls.
     app.init_resource::<benilla_assets::AnimRng>();
-    // Completions tick only for units with a real graph asset. `TimePlugin` is off and the clock
-    // is `step_clock`: a real-time delta lets a stalled frame run a whole fade out.
+    // `TimePlugin` is off and the clock is `step_clock`: a real-time delta lets a stalled frame
+    // run a whole fade out.
     app.add_plugins((
         MinimalPlugins.build().disable::<bevy::time::TimePlugin>(),
         AssetPlugin::default(),
-        bevy::animation::AnimationPlugin,
     ));
     app.init_resource::<Time>();
+    app.init_resource::<AnimClock>();
     app.init_resource::<NextStep>();
     app.add_systems(bevy::app::First, step_clock);
+    app.add_systems(
+        PostUpdate,
+        (
+            benilla_world::rig_anim::advance_anim_clock,
+            step_player_clocks,
+        )
+            .chain()
+            .in_set(bevy::app::AnimationSystems),
+    );
     app.add_message::<crate::ui_session::InteractCue>();
     app.add_message::<SwingMessage>()
         .add_message::<crate::creature_anim::SwingImpact>()
@@ -291,8 +325,7 @@ fn stationary_cast_hold_stows_an_engaged_casters_weapon() {
         .world_mut()
         .spawn((
             caster_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Engaged(0),
             Wielded {
@@ -347,8 +380,7 @@ fn a_drained_emote_queue_restores_the_sheath_at_the_body_clips_end() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             MovementState::default(),
@@ -387,8 +419,7 @@ fn moving_cast_hold_keeps_its_stow_between_plays() {
         .world_mut()
         .spawn((
             caster_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Engaged(0),
             Wielded {
@@ -446,31 +477,12 @@ fn moving_cast_hold_keeps_its_stow_between_plays() {
     assert_eq!(sheath(&app), Some(1), "the stop's Ready play re-draws");
 }
 
-/// A fidgeter on real clip assets: Stand's zero-frequency head and max-frequency look-around (the
-/// LCG's first roll, 38, lands on it) and a short ShuffleLeft. Nodes: head, look, shuffle.
-fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+/// A fidgeter: Stand's zero-frequency head and max-frequency look-around (the LCG's first roll,
+/// 38, lands on it) and a short ShuffleLeft. Clip indices: head (0), look (1), shuffle (2).
+fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<u16>) {
     const STAND_SPAN: f32 = 4.0;
     const SHUFFLE_SPAN: f32 = 0.1;
-    let handles: Vec<_> = [STAND_SPAN, STAND_SPAN, SHUFFLE_SPAN]
-        .iter()
-        .map(|d| {
-            let mut c = AnimationClip::default();
-            c.set_duration(*d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let seq = |id: u16, node, duration: f32, frequency: u16| AnimClip {
-        node,
+    let seq = |id: u16, duration: f32, frequency: u16| AnimClip {
         duration,
         blend_time: 0.0,
         frequency,
@@ -478,13 +490,11 @@ fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
         ..clip(id, 0, true)
     };
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips: vec![
-            seq(0, nodes[0], STAND_SPAN, 0),     // Stand, the head
-            seq(0, nodes[1], STAND_SPAN, 32767), // Stand, the rare look-around
-            seq(11, nodes[2], SHUFFLE_SPAN, 0),  // ShuffleLeft
+            seq(0, STAND_SPAN, 0),     // Stand, the head
+            seq(0, STAND_SPAN, 32767), // Stand, the rare look-around
+            seq(11, SHUFFLE_SPAN, 0),  // ShuffleLeft
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -493,15 +503,9 @@ fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     };
     let unit = app
         .world_mut()
-        .spawn((
-            anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
-            AnimDriver::default(),
-        ))
+        .spawn((anims, AnimPlayer::default(), AnimDriver::default()))
         .id();
-    (unit, nodes)
+    (unit, vec![0, 1, 2])
 }
 
 /// A relaxed arm rolls its variation (`variationIdx = −1`), and the shuffle, released at its own
@@ -510,14 +514,7 @@ fn spawn_fidgeter(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
 fn relaxed_base_arms_roll_variations_and_the_shuffle_drives_them() {
     let mut app = app();
     let (unit, nodes) = spawn_fidgeter(&mut app);
-    let active = |app: &App, node: AnimationNodeIndex| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(node)
-            .is_some()
-    };
+    let active = |app: &App, idx: u16| plays_node(app, unit, idx);
     let gait = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().gait;
 
     app.update();
@@ -558,13 +555,9 @@ fn engaged_base_arms_keep_the_head_variation() {
     let (unit, nodes) = spawn_fidgeter(&mut app);
     app.world_mut().entity_mut(unit).insert(Engaged(0));
     app.update();
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
     // No weapon: the Ready pick resolves down to Stand.
-    assert!(player.animation(nodes[0]).is_some(), "the head variation");
-    assert!(
-        player.animation(nodes[1]).is_none(),
-        "no roll while engaged"
-    );
+    assert!(plays_node(&app, unit, nodes[0]), "the head variation");
+    assert!(!plays_node(&app, unit, nodes[1]), "no roll while engaged");
 }
 
 /// The sheath reconcile tests the requested id, so a model that plays Stand for the hold stows.
@@ -581,9 +574,7 @@ fn cast_hold_stows_even_when_the_model_lacks_the_spell_anims() {
     ];
     lookup[26].resolved_id = 26;
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![clip(0, 1, true), clip(26, 2, true)],
-        hand_close: [None, None],
         playable_animation_lookup: lookup,
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -594,8 +585,7 @@ fn cast_hold_stows_even_when_the_model_lacks_the_spell_anims() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Engaged(0),
             Wielded {
@@ -648,12 +638,10 @@ fn cast_hold_stows_even_when_the_model_lacks_the_spell_anims() {
 fn spell_impact_wound_rides_the_secondary_slot() {
     let mut app = app();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),  // Stand
             clip(8, 2, false), // StandWound, the unengaged severity-0 pick
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -662,25 +650,30 @@ fn spell_impact_wound_rides_the_secondary_slot() {
     };
     let unit = app
         .world_mut()
-        .spawn((
-            model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-        ))
+        .spawn((model, AnimPlayer::default(), AnimDriver::default()))
         .id();
 
     app.update(); // settle: Stand holds the gait slot
     fn drv(app: &App, unit: Entity) -> &AnimDriver {
         app.world().entity(unit).get::<AnimDriver>().unwrap()
     }
-    assert!(drv(&app, unit).wound.is_none());
+    let wound_clip = |app: &App, unit: Entity| {
+        app.world()
+            .entity(unit)
+            .get::<AnimPlayer>()
+            .unwrap()
+            .armed_bones()
+            .iter()
+            .find_map(|(_, s)| (s.amplitude < 1.0).then_some(s.outgoing.clip).flatten())
+    };
+    assert!(wound_clip(&app, unit).is_none());
     let gait_before = drv(&app, unit).gait;
 
     app.world_mut().write_message(flinch(unit));
     app.update();
-    assert!(
-        drv(&app, unit).wound.is_some(),
+    assert_eq!(
+        wound_clip(&app, unit),
+        Some(1),
         "the spell flinch armed the secondary slot"
     );
     assert_eq!(
@@ -695,14 +688,12 @@ fn spell_impact_wound_rides_the_secondary_slot() {
 fn spell_flinch_picks_the_wound_by_engagement() {
     fn model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
                 clip(0, 1, true),   // Stand
                 clip(8, 2, false),  // StandWound
                 clip(9, 3, false),  // CombatWound
                 clip(10, 4, false), // CombatCritical, never a spell flinch
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -715,45 +706,39 @@ fn spell_flinch_picks_the_wound_by_engagement() {
         .world_mut()
         .spawn((
             model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Engaged(0),
         ))
         .id();
     let idle = app
         .world_mut()
-        .spawn((
-            model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-        ))
+        .spawn((model(), AnimPlayer::default(), AnimDriver::default()))
         .id();
     app.update(); // settle both bases
     app.world_mut().write_message(flinch(engaged));
     app.world_mut().write_message(flinch(idle));
     app.update();
-    let node = |e: Entity| {
+    let wound_idx = |e: Entity| {
         app.world()
             .entity(e)
-            .get::<AnimDriver>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .wound
-            .map(|w| w.node.index())
+            .armed_bones()
+            .iter()
+            .find_map(|(_, s)| (s.amplitude < 1.0).then_some(s.outgoing.clip).flatten())
     };
-    assert_eq!(node(engaged), Some(3), "engaged: CombatWound(9)");
-    assert_eq!(node(idle), Some(2), "unengaged: StandWound(8)");
+    assert_eq!(wound_idx(engaged), Some(2), "engaged: CombatWound(9)");
+    assert_eq!(wound_idx(idle), Some(1), "unengaged: StandWound(8)");
 }
 
 /// A wound flinch is a secondary blend on its bone (`0x82b280` reads the bone state's primary
-/// sequence word at `+0x44`), so the driver's `SecondaryAnimNodes` write leaves the attachment
-/// record byte sampling the base sequence, not the wound's masked node.
+/// sequence word at `+0x44`), so arming the wound in the outgoing slot leaves the attachment
+/// record byte sampling the base sequence, not the wound's secondary sequence.
 #[test]
 fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
-    use benilla_world::rig_anim::{AnimParked, SecondaryAnimNodes};
+    use benilla_world::rig_anim::AnimParked;
     use benilla_world::scene_list::{AttachedSlot, AttachmentVisibility, SceneAnimLinked};
-    use bevy::animation::graph::AnimationNodeIndex;
 
     let mut app = app();
     app.init_asset::<benilla_assets::WmoModel>();
@@ -761,23 +746,17 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
     app.add_message::<crate::creature_anim::AnimSoundEvent>();
     crate::scene_keys::plugin(&mut app);
 
-    let base_node = AnimationNodeIndex::new(1);
-    let wound_node = AnimationNodeIndex::new(2);
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![0, 0],
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0],
+        bone_key_ids: vec![-1, -1],
         ..Default::default()
     };
-    pose.set_node(base_node, 0, 0);
-    pose.set_node(wound_node, 1, 1 << 2);
-    pose.set_node_seq(base_node, 0);
     let mut stand = clip(0, 1, true);
     stand.seq_index = 0;
     let mut wound = clip(8, 2, false);
     wound.seq_index = 1;
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![stand, wound],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -800,10 +779,8 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
-            SecondaryAnimNodes::default(),
             SceneAnimLinked(true),
             track,
         ))
@@ -816,7 +793,7 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
             Visibility::default(),
             benilla_world::model_fade::ParentModel(unit),
             AttachedSlot(0),
-            AnimationPlayer::default(),
+            AnimPlayer::default(),
         ))
         .id();
     let parked = |app: &App| app.world().entity(child).contains::<AnimParked>();
@@ -828,15 +805,18 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
     app.update();
     assert_eq!(
         app.world()
-            .get::<SecondaryAnimNodes>(unit)
-            .expect("the driver writes the secondaries")
-            .nodes[0],
-        Some(wound_node),
-        "the real driver write armed the wound node as the bone's secondary"
+            .get::<AnimPlayer>(unit)
+            .unwrap()
+            .bone(0)
+            .unwrap()
+            .outgoing
+            .clip,
+        Some(1),
+        "the driver armed the wound clip as bone 0's outgoing secondary"
     );
     assert!(
         !parked(&app) && !hidden(&app),
-        "the record byte samples the base sequence, not the wound's masked secondary"
+        "the record byte samples the base sequence, not the wound's secondary"
     );
 }
 
@@ -846,9 +826,7 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
 fn a_rate_override_node_refuses_the_wound() {
     fn model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![clip(0, 1, true), clip(8, 2, false)],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -858,12 +836,9 @@ fn a_rate_override_node_refuses_the_wound() {
     }
     let mut app = app();
     let spawn = |app: &mut App, nodes: Option<crate::aura_visual::AuraNodes>| {
-        let mut e = app.world_mut().spawn((
-            model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-        ));
+        let mut e = app
+            .world_mut()
+            .spawn((model(), AnimPlayer::default(), AnimDriver::default()));
         if let Some(n) = nodes {
             e.insert(n);
         }
@@ -890,10 +865,11 @@ fn a_rate_override_node_refuses_the_wound() {
     let wounded = |e: Entity| {
         app.world()
             .entity(e)
-            .get::<AnimDriver>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .wound
-            .is_some()
+            .armed_bones()
+            .iter()
+            .any(|(_, s)| s.outgoing.clip.is_some() && s.amplitude < 1.0)
     };
     assert!(
         !wounded(frozen),
@@ -912,8 +888,6 @@ fn a_rate_override_node_refuses_the_wound() {
 #[test]
 fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
     use super::wound::{play_key_wounds, KeyWound};
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
 
     const ENTRY: u16 = 3;
     const STOIC: u32 = 1783;
@@ -932,46 +906,23 @@ fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
                 ..Default::default()
             }),
         );
-    let handles: Vec<_> = (0..4)
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(1.0);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let spawn = |app: &mut App, entry: u32, health: u32| {
         let clips = [(0, true), (1, false), (6, true), (8, false)]
             .iter()
-            .zip(&nodes)
-            .map(|(&(id, looping), &node)| AnimClip {
-                node,
-                ..clip(id, 0, looping)
-            })
+            .map(|&(id, looping)| clip(id, 0, looping))
             .collect();
         app.world_mut()
             .spawn((
                 ModelAnimations {
-                    graph: graph.clone(),
                     clips,
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
                     first_seq: None,
                     pose: Default::default(),
                 },
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-                AnimationGraphHandle(graph.clone()),
+                AnimPlayer::default(),
                 AnimDriver::default(),
-                benilla_world::rig_anim::SecondaryAnimNodes::default(),
                 crate::net::ObjectStore(ObjectFields::from_pairs(&[
                     (ENTRY, entry),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
@@ -1001,17 +952,24 @@ fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
     );
     advance(&mut app, 16);
     let at = |app: &App, e: Entity| {
-        let node = app.world().get::<AnimDriver>(e).unwrap().wound?.node;
-        let player = app.world().get::<AnimationPlayer>(e).unwrap();
-        Some(player.animation(node).unwrap().seek_time())
+        let now = clock_now(app);
+        let player = app.world().get::<AnimPlayer>(e).unwrap();
+        player.armed_bones().iter().find_map(|(_, s)| {
+            (s.amplitude < 1.0 && s.outgoing.clip.is_some())
+                .then(|| s.outgoing.sample_time_ms(now) as f32 / 1000.0)
+        })
     };
     assert_eq!(at(&app, free), Some(0.0), "laid this frame, at its start");
-    let secondary = app
-        .world()
-        .get::<benilla_world::rig_anim::SecondaryAnimNodes>(free);
     assert!(
-        secondary.unwrap().nodes[0].is_some(),
-        "noted a secondary blend before the pose is read"
+        app.world()
+            .get::<AnimPlayer>(free)
+            .unwrap()
+            .bone(0)
+            .unwrap()
+            .outgoing
+            .clip
+            .is_some(),
+        "armed in the bone's outgoing slot before the pose is read"
     );
     assert_eq!([dead, stoic, iced].map(|e| at(&app, e)), [None; 3]);
     advance(&mut app, 16);
@@ -1023,13 +981,11 @@ fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
 fn whiff_slowdown_spares_a_non_swing_oneshot() {
     let mut app = app();
     let model = || ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),   // Stand
             clip(57, 2, false), // Special1H, Eviscerate's kit anim
             clip(16, 3, false), // AttackUnarmed
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1040,8 +996,7 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
         .world_mut()
         .spawn((
             model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             holding_a_non_weapon(),
         ))
@@ -1050,8 +1005,7 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
         .world_mut()
         .spawn((
             model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             holding_a_non_weapon(),
         ))
@@ -1082,22 +1036,18 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
         .write_message(crate::creature_anim::SwingSlowdown(swinger));
     app.update();
 
-    let speed = |app: &App, unit: Entity, node: u32| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+    let speed = |app: &App, unit: Entity, clip_idx: u16| {
+        speed_and_time(app, unit, clip_idx)
             .expect("one-shot in flight")
-            .speed()
+            .0
     };
     assert_eq!(
-        speed(&app, spinner, 2),
+        speed(&app, spinner, 1),
         1.0,
         "the special is not a swing — the whiff must not drag it"
     );
     assert_eq!(
-        speed(&app, swinger, 3),
+        speed(&app, swinger, 2),
         0.5,
         "the real swing keeps the verified half-speed follow-through"
     );
@@ -1108,13 +1058,11 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
 fn same_frame_collision_fast_paths_the_second_combat_clip() {
     let mut app = app();
     let model = || ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),   // Stand
             clip(57, 2, false), // Special1H, Eviscerate's kit anim
             clip(16, 3, false), // the bare-hands swing
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1125,8 +1073,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         app.world_mut()
             .spawn((
                 model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 holding_a_non_weapon(),
             ))
@@ -1177,14 +1124,10 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
     fn drv(app: &App, unit: Entity) -> &AnimDriver {
         app.world().entity(unit).get::<AnimDriver>().unwrap()
     }
-    let speed = |app: &App, unit: Entity, node: u32| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
+    let speed = |app: &App, unit: Entity, clip_idx: u16| {
+        speed_and_time(app, unit, clip_idx)
             .expect("armed clip in flight")
-            .speed()
+            .0
     };
     assert_eq!(
         drv(&app, spin_last).mode,
@@ -1195,7 +1138,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         "the first arrival holds the body"
     );
     assert_eq!(drv(&app, spin_last).deferred, Some(57), "the spin parks");
-    assert_eq!(speed(&app, spin_last, 3), 2.0, "the armed swing doubles");
+    assert_eq!(speed(&app, spin_last, 2), 2.0, "the armed swing doubles");
     assert_eq!(
         drv(&app, swing_last).mode,
         super::super::select::Mode::Swing {
@@ -1205,7 +1148,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         "the spin holds the body through the later swing"
     );
     assert_eq!(drv(&app, swing_last).deferred, Some(16), "the swing parks");
-    assert_eq!(speed(&app, swing_last, 2), 2.0, "the spin doubles");
+    assert_eq!(speed(&app, swing_last, 1), 2.0, "the spin doubles");
 }
 
 /// The base recompute's `+0xb88` read plays a parked clip, at normal rate, once no one-shot is
@@ -1214,12 +1157,10 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
 fn deferred_combat_clip_plays_once_the_body_frees() {
     let mut app = app();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),   // Stand
             clip(16, 3, false), // the bare-hands swing
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1228,12 +1169,7 @@ fn deferred_combat_clip_plays_once_the_body_frees() {
     };
     let unit = app
         .world_mut()
-        .spawn((
-            model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-        ))
+        .spawn((model, AnimPlayer::default(), AnimDriver::default()))
         .id();
     app.update(); // settle: Stand holds the gait slot
     app.world_mut()
@@ -1252,14 +1188,7 @@ fn deferred_combat_clip_plays_once_the_body_frees() {
         "the parked swing armed"
     );
     assert_eq!(drv.deferred, None, "the cache is consumed");
-    let speed = app
-        .world()
-        .entity(unit)
-        .get::<AnimationPlayer>()
-        .unwrap()
-        .animation(AnimationNodeIndex::new(3))
-        .expect("swing in flight")
-        .speed();
+    let speed = speed_and_time(&app, unit, 1).expect("swing in flight").0;
     assert_eq!(speed, 1.0, "a consumed clip plays at normal rate");
 }
 
@@ -1268,13 +1197,11 @@ fn deferred_combat_clip_plays_once_the_body_frees() {
 fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
     let mut app = app();
     let model = || ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),   // Stand
             clip(5, 2, true),   // Run
             clip(16, 3, false), // the bare-hands swing, 1.0 s
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1285,8 +1212,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
         .world_mut()
         .spawn((
             model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
         ))
@@ -1357,8 +1283,7 @@ fn turning_in_place_never_unpins_the_stationary_cast_hold() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
             CastHold {
@@ -1416,7 +1341,6 @@ fn turning_in_place_never_unpins_the_stationary_cast_hold() {
 fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     let mut app = app();
     let model = || ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),   // Stand
             clip(41, 2, true),  // SwimIdle
@@ -1425,7 +1349,6 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
             clip(38, 5, true),  // Jump hang
             clip(39, 6, false), // JumpEnd
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1436,8 +1359,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
         .world_mut()
         .spawn((
             model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
         ))
@@ -1472,16 +1394,13 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
         super::super::select::Mode::Entering(super::super::select::Special::Jump),
         "the re-latch holds the kick — the swim gait waits for its end"
     );
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    let kick = player
-        .animation(AnimationNodeIndex::new(4))
-        .expect("the held JumpStart is still the armed clip");
-    assert_eq!(
-        kick.speed(),
-        1.0,
-        "held, not frozen — the kick keeps playing"
-    );
+    let (kick_speed, _) =
+        speed_and_time(&app, unit, 3).expect("the held JumpStart is still the armed clip");
+    assert_eq!(kick_speed, 1.0, "held, not frozen — the kick keeps playing");
 
+    // Advance past JumpStart's 150 ms blend-in so Stand has retired from the outgoing slot before
+    // landing cuts JumpStart into outgoing (`0x826c95`).
+    advance(&mut app, 200);
     // Landing on a bank instead.
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: MoveFlags::empty(),
@@ -1496,13 +1415,10 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
         },
         "a stopped ground landing picks JumpEnd"
     );
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    let kick = player
-        .animation(AnimationNodeIndex::new(4))
-        .expect("the cut JumpStart still fades under the transition");
+    let (kick_speed, _) =
+        speed_and_time(&app, unit, 3).expect("the cut JumpStart still fades under the transition");
     assert_eq!(
-        kick.speed(),
-        0.0,
+        kick_speed, 0.0,
         "the ground cut is FROZEN mid-pose: its speed is 0"
     );
 }
@@ -1514,9 +1430,7 @@ fn unit_flag_looting_kneels_stationary_units_only() {
 
     let mut app = app();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![clip(0, 1, true), clip(50, 2, false), clip(5, 3, true)],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1527,8 +1441,7 @@ fn unit_flag_looting_kneels_stationary_units_only() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
@@ -1568,9 +1481,7 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
     let mut app = app();
     app.init_resource::<crate::ui_loot::LootKneel>();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![clip(0, 1, true), clip(50, 2, false), clip(5, 3, true)],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1582,8 +1493,7 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(
@@ -1630,14 +1540,12 @@ fn the_creep_vis_flag_prowls_the_body() {
     const CREEP: u32 = 0x0002_0000;
     let mut app = app();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),   // Stand
             clip(5, 2, true),   // Run
             clip(119, 3, true), // StealthWalk
             clip(120, 4, true), // StealthStand
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1648,8 +1556,7 @@ fn the_creep_vis_flag_prowls_the_body() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(
@@ -1692,29 +1599,11 @@ fn the_creep_vis_flag_prowls_the_body() {
 /// The watchdog re-arms a loop at each window's end through the variation walk.
 #[test]
 fn a_looping_arm_advances_through_its_variations_at_window_end() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     let mut app = app();
     const DUR: f32 = 0.1;
-    let clip_handles: Vec<_> = (0..2)
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(DUR);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(clip_handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     // Two Stand variations, equal weight, replay (1,1): every window is exactly one pass.
-    let variation = |node| {
+    let variation = || {
         let mut c = clip(0, 0, true);
-        c.node = node;
         c.duration = DUR;
         c.blend_time = 0.0;
         c.frequency = 0x4000;
@@ -1722,9 +1611,7 @@ fn a_looping_arm_advances_through_its_variations_at_window_end() {
         c
     };
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
-        clips: vec![variation(nodes[0]), variation(nodes[1])],
-        hand_close: [None, None],
+        clips: vec![variation(), variation()],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -1733,57 +1620,48 @@ fn a_looping_arm_advances_through_its_variations_at_window_end() {
     };
     let unit = app
         .world_mut()
-        .spawn((
-            anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
-            AnimDriver::default(),
-        ))
+        .spawn((anims, AnimPlayer::default(), AnimDriver::default()))
         .id();
 
     let mut seen = std::collections::HashSet::new();
     for _ in 0..60 {
         advance(&mut app, 25);
-        let tr = app
+        if let Some(n) = app
             .world()
             .entity(unit)
-            .get::<AnimationTransitions>()
-            .unwrap();
-        if let Some(n) = tr.get_main_animation() {
+            .get::<AnimPlayer>()
+            .unwrap()
+            .root_clip()
+        {
             seen.insert(n);
         }
     }
     assert!(
-        seen.contains(&nodes[0]) && seen.contains(&nodes[1]),
+        seen.contains(&0) && seen.contains(&1),
         "over ~15 one-pass windows the memoryless weighted walk must visit BOTH variations \
          (saw {seen:?}) — an arm-once-wrap-forever driver never leaves the first"
     );
 }
 
-/// A jumper: the airborne clips, Stand and Run, a kit cast with a masked variant, a combat pair.
+/// A jumper: the airborne clips, Stand and Run, a kit cast with an upper-body bone, a combat pair.
 fn jumper_model() -> ModelAnimations {
-    let mut cast = clip(54, 7, false); // SpellCastOmni, a kit's release anim
-    cast.upper_node = Some(AnimationNodeIndex::new(8));
     ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
-            clip(0, 1, true),   // Stand
-            clip(5, 2, true),   // Run
-            clip(37, 3, false), // JumpStart
-            clip(38, 4, true),  // Jump hang
-            clip(39, 5, false), // JumpEnd
-            clip(40, 6, true),  // Fall
-            cast,
+            clip(0, 1, true),    // Stand
+            clip(5, 2, true),    // Run
+            clip(37, 3, false),  // JumpStart
+            clip(38, 4, true),   // Jump hang
+            clip(39, 5, false),  // JumpEnd
+            clip(40, 6, true),   // Fall
+            clip(54, 7, false),  // SpellCastOmni, a kit's release anim
             clip(57, 9, false),  // Special1H, a kit's combat one-shot
             clip(16, 10, false), // AttackUnarmed
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
-        pose: Default::default(),
+        pose: upper_pose(),
     }
 }
 
@@ -1791,8 +1669,7 @@ fn jumper(app: &mut App) -> Entity {
     app.world_mut()
         .spawn((
             jumper_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
             holding_a_non_weapon(),
@@ -1876,13 +1753,13 @@ fn a_new_jump_between_two_frames_plays_a_new_jump_start() {
         ..Default::default()
     };
     let clip = |app: &mut App| {
-        let transitions = app.world().entity(unit).get::<AnimationTransitions>();
-        let node = transitions.unwrap().get_main_animation().unwrap();
+        let now = clock_now(app);
         let mut e = app.world_mut().entity_mut(unit);
-        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
-        let active = player.animation_mut(node).unwrap();
-        let was = active.seek_time();
-        active.seek_to(0.1);
+        let mut player = e.get_mut::<AnimPlayer>().unwrap();
+        let root = player.bone_mut(0).unwrap();
+        let was = root.current.sample_time_ms(now) as f32 / 1000.0;
+        root.current.offset_ms = 100;
+        root.current.start_ms = now;
         was
     };
     app.world_mut().entity_mut(unit).insert(jump(1));
@@ -1890,7 +1767,7 @@ fn a_new_jump_between_two_frames_plays_a_new_jump_start() {
     clip(&mut app);
     app.world_mut().entity_mut(unit).insert(jump(1));
     app.update();
-    assert_eq!(clip(&mut app), 0.1, "the same jump plays on");
+    assert!(clip(&mut app) >= 0.1, "the same jump plays on");
     app.world_mut().entity_mut(unit).insert(jump(2));
     app.update();
     assert_eq!(clip(&mut app), 0.0, "the new jump starts it again");
@@ -2475,13 +2352,7 @@ fn the_local_players_achieved_speed_drop_does_not_cut_emerge() {
 fn a_flag_neutral_monster_move_cuts_an_unheld_emerge() {
     let mut app = app();
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
-    let playing = |app: &App, id: u16| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(nodes[&id])
-    };
+    let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
     app.update();
     set_stand_state(&mut app, unit, 9);
     app.update();
@@ -2765,8 +2636,8 @@ fn a_jump_over_a_live_cast_transplants_it_to_the_torso() {
     app.update();
     let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
     assert_eq!(
-        drv.overlay.map(|ov| (ov.id, ov.node)),
-        Some((54, AnimationNodeIndex::new(8))),
+        drv.overlay.map(|ov| (ov.id, ov.clip, ov.bone)),
+        Some((54, 6, 1)),
         "the cast transplants onto the SpineLow overlay instead of being replaced"
     );
     assert_eq!(
@@ -2774,8 +2645,16 @@ fn a_jump_over_a_live_cast_transplants_it_to_the_torso() {
         super::super::select::Mode::Entering(super::super::select::Special::Jump),
         "…and the legs get the jump"
     );
+    let now = clock_now(&app);
+    let upper = app
+        .world()
+        .entity(unit)
+        .get::<AnimPlayer>()
+        .unwrap()
+        .bone(1)
+        .unwrap();
     assert!(
-        drv.overlay_fade.is_none(),
+        upper.blend_end_ms <= now && upper.outgoing.clip.is_none(),
         "a transplant carries blendFlag = 0: it resumes mid-clip, it does not cross-fade"
     );
 }
@@ -2789,8 +2668,7 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
         .world_mut()
         .spawn((
             caster_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState {
                 flags: move_flags::FORWARD,
@@ -2842,54 +2720,24 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
 /// secondary slot and fades it to the base over 150 ms.
 #[test]
 fn a_finished_masked_cast_fades_out_instead_of_snapping() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     let mut app = app();
     const CAST: f32 = 0.3;
-    let run_handle = {
-        let mut c = AnimationClip::default();
-        c.set_duration(1.0);
-        app.world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(c)
-    };
-    let cast_handle = {
-        let mut c = AnimationClip::default();
-        c.set_duration(CAST);
-        app.world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(c)
-    };
-    // Three nodes: the run base, the cast's full-body node, and the cast's masked twin.
-    let (graph, nodes) = AnimationGraph::from_clips([run_handle, cast_handle.clone(), cast_handle]);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let mut run = clip(5, 0, true);
-    run.node = nodes[0];
+    let run = clip(5, 0, true);
     let mut cast = clip(54, 0, false);
-    cast.node = nodes[1];
     cast.duration = CAST;
     cast.blend_time = 0.05;
-    cast.upper_node = Some(nodes[2]);
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph_handle.clone(),
                 clips: vec![run, cast],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
-                pose: Default::default(),
+                pose: upper_pose(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState {
                 flags: move_flags::FORWARD,
@@ -2908,19 +2756,24 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
     });
     app.update();
     {
+        let now = clock_now(&app);
         let e = app.world().entity(unit);
         let drv = e.get::<AnimDriver>().unwrap();
         assert!(
-            drv.overlay.is_some_and(|ov| ov.node == nodes[2]),
+            drv.overlay.is_some_and(|ov| ov.clip == 1 && ov.bone == 1),
             "moving: the cast masks onto the torso"
         );
+        let upper = e
+            .get::<AnimPlayer>()
+            .unwrap()
+            .bone(1)
+            .expect("torso bone armed");
         assert!(
-            drv.overlay_fade.is_some_and(|f| f.out.is_none()),
+            upper.outgoing.clip.is_none() && upper.blend_end_ms > now,
             "the arm is blended: it rises over its own blendTime, from the base pose"
         );
-        let w = e.get::<AnimationPlayer>().unwrap().animation(nodes[2]);
         assert!(
-            w.is_some_and(|a| a.weight() < super::ONESHOT_OVERLAY_WEIGHT),
+            1.0 - upper.raw_blend_weight(now) < 1.0,
             "…so it starts below full weight, not snapped on"
         );
     }
@@ -2939,90 +2792,64 @@ fn a_finished_masked_cast_fades_out_instead_of_snapping() {
         }
     }
     {
+        let now = clock_now(&app);
         let e = app.world().entity(unit);
         let drv = e.get::<AnimDriver>().unwrap();
         assert!(drv.overlay.is_none(), "the cast finished");
+        let upper = e
+            .get::<AnimPlayer>()
+            .unwrap()
+            .bone(1)
+            .expect("the finished clip is still driving the torso, holding its last frame");
+        assert_eq!(upper.current.clip, None, "primary cleared");
         assert_eq!(
-            drv.overlay_fade.and_then(|f| f.out),
-            Some(nodes[2]),
+            upper.outgoing.clip,
+            Some(1),
             "…and retired into the fade slot rather than being dropped"
         );
-        let active = e
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(nodes[2])
-            .expect("the finished clip is still driving the torso, holding its last frame");
         assert_eq!(
-            active.speed(),
-            0.0,
+            upper.outgoing.sample_time_ms(now),
+            (CAST * 1000.0) as u32,
             "held on the final frame, not replaying"
         );
-        assert!(active.weight() > 0.0, "still blended in as λ decays");
+        assert!(
+            upper.blend_end_ms > now && upper.raw_blend_weight(now) > 0.0,
+            "still blended in as λ decays"
+        );
     }
     // Past 150 ms the slot self-releases, the kernel's `+0xd0 = -1`.
     advance(&mut app, 200);
     let e = app.world().entity(unit);
     assert!(
-        e.get::<AnimDriver>().unwrap().overlay_fade.is_none(),
-        "the fade window expired"
-    );
-    assert!(
-        e.get::<AnimationPlayer>()
-            .unwrap()
-            .animation(nodes[2])
-            .is_none(),
-        "…and the node is released"
+        e.get::<AnimPlayer>().unwrap().bone(1).is_none(),
+        "the fade window expired and the bone is released"
     );
 }
 
-/// A moving unit with a masked cast on its torso: the run base, the cast's full-body node, its
-/// masked twin and Death, in that node order. The unit is alive until its health is cleared.
-fn masked_cast_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+/// A moving unit with a masked cast on its torso: Run (0), Cast (1), Death (2).
+/// The unit is alive until its health is cleared.
+fn masked_cast_unit(app: &mut App) -> (Entity, Vec<u16>) {
     // DeathStart, which this model lacks, plays as Death.
     app.insert_resource(death_catalog());
 
-    let mut handle = |secs: f32| {
-        let mut c = AnimationClip::default();
-        c.set_duration(secs);
-        app.world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(c)
-    };
-    let (run_h, cast_h, death_h) = (handle(1.0), handle(0.3), handle(2.7));
-    let (graph, nodes) = AnimationGraph::from_clips([run_h, cast_h.clone(), cast_h, death_h]);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let mut run = clip(5, 0, true);
-    run.node = nodes[0];
+    let run = clip(5, 0, true);
     let mut cast = clip(54, 0, false);
-    cast.node = nodes[1];
     cast.duration = 0.3;
     cast.blend_time = 0.05;
-    cast.upper_node = Some(nodes[2]);
     let mut death = clip(1, 0, false);
-    death.node = nodes[3];
     death.duration = 2.7;
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph_handle.clone(),
                 clips: vec![run, cast, death],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
-                pose: Default::default(),
+                pose: upper_pose(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState {
                 flags: move_flags::FORWARD,
@@ -3046,10 +2873,10 @@ fn masked_cast_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     app.update();
     let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
     assert!(
-        drv.overlay.is_some_and(|ov| ov.node == nodes[2]),
+        drv.overlay.is_some_and(|ov| ov.clip == 1 && ov.bone == 1),
         "moving: the cast masks onto the torso"
     );
-    (unit, nodes)
+    (unit, vec![0, 1, 1, 2])
 }
 
 /// Clears the unit's health: the next pass reads it dead and arms Death.
@@ -3085,9 +2912,9 @@ fn death_unsets_the_torso_overlay_and_its_fade() {
                     break;
                 }
             }
-            let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
+            let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
             assert_eq!(
-                drv.overlay_fade.and_then(|f| f.out),
+                player.bone(1).and_then(|s| s.outgoing.clip),
                 Some(nodes[2]),
                 "the cast retired into the fade slot"
             );
@@ -3098,23 +2925,20 @@ fn death_unsets_the_torso_overlay_and_its_fade() {
         let drv = e.get::<AnimDriver>().unwrap();
         assert_eq!(drv.gait, Some(466), "fading {fading}: DeathStart is armed");
         assert!(drv.overlay.is_none(), "fading {fading}: no torso primary");
+        let player = e.get::<AnimPlayer>().unwrap();
         assert!(
-            drv.overlay_fade.is_none(),
-            "fading {fading}: no torso secondary"
-        );
-        let player = e.get::<AnimationPlayer>().unwrap();
-        assert!(
-            player.animation(nodes[2]).is_none(),
+            player.bone(1).is_none(),
             "fading {fading}: the masked cast no longer drives the corpse"
         );
         // Long past Death's end, still nothing on the torso.
         for _ in 0..10 {
             advance(&mut app, 500);
         }
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-        assert!(player.animation(nodes[2]).is_none(), "fading {fading}");
-        assert!(
-            player.animation(nodes[3]).is_some(),
+        let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+        assert!(player.bone(1).is_none(), "fading {fading}");
+        assert_eq!(
+            player.root_clip(),
+            Some(nodes[3]),
             "fading {fading}: Death holds"
         );
     }
@@ -3130,8 +2954,7 @@ fn a_step_off_re_picks_as_on_the_ground_until_its_fall_is_far() {
         .world_mut()
         .spawn((
             caster_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
         ))
@@ -3279,9 +3102,7 @@ fn a_midair_park_is_not_consumed_before_landing() {
 fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
     let mut app = app();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![clip(0, 1, true), clip(17, 2, false)], // Stand + Attack1H
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -3292,8 +3113,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -3346,46 +3166,24 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
 /// for the bow.
 #[test]
 fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     let mut app = app();
     const DUR: f32 = 0.1;
-    let handles: Vec<_> = (0..5)
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(DUR);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    // Per-arm masked pairs; with no `$SHL`/`$SHR` a weapon moves at the halfway fallback.
-    let family = |id: u16, right: usize, left: usize| {
+    // Per-arm bone states; with no `$SHL`/`$SHR` a weapon moves at the halfway fallback.
+    let family = |id: u16| {
         let mut c = clip(id, 0, false);
-        c.node = nodes[right];
         c.duration = DUR;
         c.blend_time = 0.0;
-        c.arm_nodes = Some((nodes[right], nodes[left]));
         c
     };
     let mut stand = clip(0, 0, true);
-    stand.node = nodes[0];
     stand.duration = DUR;
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
-        clips: vec![stand, family(90, 1, 2), family(89, 3, 4)],
-        hand_close: [None, None],
+        clips: vec![stand, family(90), family(89)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
-        pose: Default::default(),
+        pose: arms_pose(),
     };
     // Hip sword (3: HipSheath 90), back shield (4: Sheath 89), back bow (1: 89, and
     // INVTYPE_RANGED puts it on the left arm).
@@ -3393,9 +3191,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             // The Z toggle is the local player's alone.
             crate::net::SelfPlayer,
@@ -3569,9 +3365,7 @@ fn walker_model() -> ModelAnimations {
     let mut walk = clip(4, 2, true);
     walk.move_speed = 2.5;
     ModelAnimations {
-        graph: Handle::default(),
         clips: vec![clip(0, 1, true), walk],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -3598,7 +3392,6 @@ fn mount_model() -> ModelAnimations {
     table[143].resolved_id = 5;
     table[187].resolved_id = 5;
     ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),
             run,
@@ -3606,7 +3399,6 @@ fn mount_model() -> ModelAnimations {
             clip(38, 4, true),  // Jump hang
             clip(39, 5, false), // JumpEnd
         ],
-        hand_close: [None, None],
         playable_animation_lookup: table,
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -3616,13 +3408,9 @@ fn mount_model() -> ModelAnimations {
 }
 
 fn walk_rate(app: &App, unit: Entity) -> f32 {
-    app.world()
-        .entity(unit)
-        .get::<AnimationPlayer>()
-        .unwrap()
-        .animation(AnimationNodeIndex::new(2))
-        .expect("the walk node is playing")
-        .speed()
+    speed_and_time(app, unit, 1)
+        .expect("the walk clip is playing")
+        .0
 }
 
 /// `0x7823e6`: a torn-down walker's detached model keeps animating its sequence, driven by no one.
@@ -3639,8 +3427,7 @@ fn a_fading_walker_keeps_its_walk() {
         app.world_mut()
             .spawn((
                 walker_model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 Transform::IDENTITY,
                 walking,
@@ -3678,8 +3465,7 @@ fn a_scaled_creatures_walk_cycles_slower_than_an_unscaled_ones() {
         .world_mut()
         .spawn((
             walker_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Transform::from_scale(Vec3::splat(2.2)),
             walking,
@@ -3689,8 +3475,7 @@ fn a_scaled_creatures_walk_cycles_slower_than_an_unscaled_ones() {
         .world_mut()
         .spawn((
             walker_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Transform::from_scale(Vec3::splat(1.0)),
             walking,
@@ -3729,8 +3514,7 @@ fn a_mounts_gait_rate_composes_the_riders_scale_with_the_mounts() {
         .world_mut()
         .spawn((
             walker_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Transform::from_scale(Vec3::splat(1.5)),
             crate::entities::mount::MountBody { host: rider },
@@ -3754,8 +3538,7 @@ fn a_mounted_landing_runs_at_the_gaits_rate_not_at_one_times() {
         .world_mut()
         .spawn((
             mount_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Transform::from_scale(Vec3::splat(1.0)),
             MovementState::default(),
@@ -3769,14 +3552,7 @@ fn a_mounted_landing_runs_at_the_gaits_rate_not_at_one_times() {
     };
     app.world_mut().entity_mut(unit).insert(running);
     app.update();
-    let rate = |app: &App| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(AnimationNodeIndex::new(2)) // the Run node
-            .map(|a| a.speed())
-    };
+    let rate = |app: &App| speed_and_time(app, unit, 1).map(|(r, _)| r);
     let expected = 14.0 / 9.028;
     assert!(
         rate(&app).is_some_and(|r| (r - expected).abs() < 1e-4),
@@ -3835,13 +3611,11 @@ fn the_mount_transition_takes_bone_0_back_from_a_full_body_one_shot() {
 
     let mut app = app();
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),                // Stand
             clip(MOUNT, 2, true),            // Mount, the seat pose
             clip(SPELL_CAST_OMNI, 3, false), // the cast release, full body
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -3852,8 +3626,7 @@ fn the_mount_transition_takes_bone_0_back_from_a_full_body_one_shot() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, 0)])),
             MovementState::default(),
@@ -3911,8 +3684,8 @@ fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
 
     const FIELD_MOUNTDISPLAYID: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
     const MOUNT: u16 = 91;
-    let stand_node = AnimationNodeIndex::new(1);
-    let mount_node = AnimationNodeIndex::new(2);
+    let stand_node = 0u16;
+    let mount_node = 1u16;
 
     let mut app = app();
     // A long blend, so a fade cannot pass for a cut.
@@ -3921,9 +3694,7 @@ fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
     stand.blend_time = 2.0;
     mount.blend_time = 2.0;
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![stand, mount],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -3934,8 +3705,7 @@ fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, 0)])),
             MovementState::default(),
@@ -3949,13 +3719,15 @@ fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
                 v,
             )])));
     };
-    let weight = |app: &App, node| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(node)
-            .map_or(0.0, |a| a.weight())
+    let weight = |app: &App, clip_idx: u16| {
+        let now = clock_now(app);
+        let root = app.world().entity(unit).get::<AnimPlayer>().unwrap().root();
+        let Some(root) = root else { return 0.0 };
+        if root.outgoing.clip == Some(clip_idx) && root.blend_end_ms > now {
+            root.raw_blend_weight(now)
+        } else {
+            0.0
+        }
     };
 
     app.update();
@@ -3982,14 +3754,12 @@ fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
 /// A shooter's model: Stand, Run, and the bow Load/Hold pair.
 fn archer_model() -> ModelAnimations {
     ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),    // Stand
             clip(5, 2, true),    // Run
             clip(105, 3, false), // LoadBow, the pull
             clip(109, 4, true),  // HoldBow, the drawn hold
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -4007,8 +3777,7 @@ fn a_running_shooter_drops_the_nocked_arrow_and_keeps_its_ammo_cache() {
         .world_mut()
         .spawn((
             archer_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -4058,8 +3827,7 @@ fn the_weapon_visual_hold_alone_never_puts_a_shooter_in_the_drawn_idle() {
     let spawn = |app: &mut App, auto_repeat: bool| {
         let mut e = app.world_mut().spawn((
             archer_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -4103,62 +3871,33 @@ fn the_weapon_visual_hold_alone_never_puts_a_shooter_in_the_drawn_idle() {
 /// re-pull, whose `$BWP` re-nocks, and a finished Load arms the Hold (slots 11/12/15).
 #[test]
 fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     // Stand-in spans; only the order of completions matters.
     const PULL: f32 = 0.7;
     const FIRE: f32 = 0.5;
 
     let mut app = app();
-    let asset = |app: &mut App, secs: f32| {
-        let mut c = AnimationClip::default();
-        c.set_duration(secs);
-        app.world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(c)
-    };
-    let (stand, pull, fire, hold) = (
-        asset(&mut app, 1.0),
-        asset(&mut app, PULL),
-        asset(&mut app, FIRE),
-        asset(&mut app, 1.0),
-    );
-    let (graph, nodes) = AnimationGraph::from_clips([stand, pull, fire, hold]);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
 
     // HumanMale authors all four; only 109 is a loop.
-    let mut stand_clip = clip(0, 0, true);
-    stand_clip.node = nodes[0];
+    let stand_clip = clip(0, 0, true);
     let mut pull_clip = clip(105, 0, false);
-    pull_clip.node = nodes[1];
     pull_clip.duration = PULL;
     let mut fire_clip = clip(46, 0, false);
-    fire_clip.node = nodes[2];
     fire_clip.duration = FIRE;
     let mut hold_clip = clip(109, 0, true);
-    hold_clip.node = nodes[3];
     hold_clip.duration = 1.0;
 
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph_handle.clone(),
                 clips: vec![stand_clip, pull_clip, fire_clip, hold_clip],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
                 pose: Default::default(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -4251,58 +3990,31 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
 /// parks it, and the same-id dedup finds it finished.
 #[test]
 fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     /// Stand-in spans; a fire clip only has to be far shorter than a bow's ~3 s between shots.
     const PULL: f32 = 0.7;
     const FIRE: f32 = 0.5;
 
     let mut app = app();
-    let asset = |app: &mut App, secs: f32| {
-        let mut c = AnimationClip::default();
-        c.set_duration(secs);
-        app.world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(c)
-    };
-    let (stand, pull, fire) = (
-        asset(&mut app, 1.0),
-        asset(&mut app, PULL),
-        asset(&mut app, FIRE),
-    );
-    let (graph, nodes) = AnimationGraph::from_clips([stand, pull, fire]);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
 
     // Unlike `archer_model`, this authors 46, as HumanMale.m2 does.
-    let mut stand_clip = clip(0, 0, true);
-    stand_clip.node = nodes[0];
+    let stand_clip = clip(0, 0, true);
     let mut pull_clip = clip(105, 0, false);
-    pull_clip.node = nodes[1];
     pull_clip.duration = PULL;
     let mut fire_clip = clip(46, 0, false);
-    fire_clip.node = nodes[2];
     fire_clip.duration = FIRE;
 
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph_handle.clone(),
                 clips: vec![stand_clip, pull_clip, fire_clip],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
                 pose: Default::default(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::SelfPlayer,
             Wielded {
@@ -4330,12 +4042,14 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
             .deferred
     };
     let fire_running = |app: &App| {
+        let now = clock_now(app);
         app.world()
             .entity(unit)
-            .get::<AnimationPlayer>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .animation(nodes[2])
-            .map(|a| !a.is_finished())
+            .root()
+            .filter(|s| s.current.clip == Some(2))
+            .map(|s| !s.current.is_finished(now))
     };
     assert_eq!(gait(&app), Some(105), "the volley opens with the pull");
 
@@ -4401,44 +4115,20 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
     );
 }
 
-/// A vendor on real clip assets with HumanMale's timings: Stand 2.667 s (blend 0.5 s), the shuffles
-/// 0.5 s (blend 0.25 s) with `replay = (0,0)`, as all 1130 shipped shuffle records carry, so a
-/// window is one span. Nodes: Stand, ShuffleLeft, ShuffleRight.
-fn spawn_vendor(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
+/// A vendor with HumanMale's timings: Stand 2.667 s (blend 0.5 s), the shuffles 0.5 s
+/// (blend 0.25 s) with `replay = (0,0)`, as all 1130 shipped shuffle records carry, so a window is
+/// one span. Clip indices: Stand (0), ShuffleLeft (1), ShuffleRight (2).
+fn spawn_vendor(app: &mut App) -> (Entity, Vec<u16>) {
     use benilla_protocol::EntityKind;
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
 
-    let handles: Vec<_> = [2.667f32, 0.5, 0.5]
-        .iter()
-        .map(|d| {
-            let mut c = AnimationClip::default();
-            c.set_duration(*d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let seq = |id: u16, node, duration: f32, blend_time: f32| AnimClip {
-        node,
+    let seq = |id: u16, duration: f32, blend_time: f32| AnimClip {
         duration,
         blend_time,
         replay: (0, 0),
         ..clip(id, 0, true)
     };
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
-        clips: vec![
-            seq(0, nodes[0], 2.667, 0.5),
-            seq(11, nodes[1], 0.5, 0.25),
-            seq(12, nodes[2], 0.5, 0.25),
-        ],
-        hand_close: [None, None],
+        clips: vec![seq(0, 2.667, 0.5), seq(11, 0.5, 0.25), seq(12, 0.5, 0.25)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -4450,9 +4140,7 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::NetEntity {
                 kind: EntityKind::Unit,
@@ -4467,7 +4155,7 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
             },
         ))
         .id();
-    (npc, nodes)
+    (npc, vec![0, 1, 2])
 }
 
 /// The facing producer and this driver together: the latch holds while the yaw the pump applies
@@ -4493,11 +4181,20 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
     let gait = |app: &App| app.world().entity(npc).get::<AnimDriver>().unwrap().gait;
     let turning = |app: &App| app.world().entity(npc).contains::<crate::net::FacingStep>();
     let shuffle_weight = |app: &App| {
-        let p = app.world().entity(npc).get::<AnimationPlayer>().unwrap();
-        nodes[1..]
-            .iter()
-            .filter_map(|n| p.animation(*n).map(|a| a.weight()))
-            .fold(0.0f32, f32::max)
+        let now = clock_now(app);
+        let p = app.world().entity(npc).get::<AnimPlayer>().unwrap();
+        let Some(root) = p.root() else { return 0.0 };
+        let cur: f32 = root
+            .current
+            .clip
+            .filter(|c| nodes[1..].contains(c))
+            .map_or(0.0, |_| 1.0 - root.raw_blend_weight(now));
+        let out: f32 = root
+            .outgoing
+            .clip
+            .filter(|c| nodes[1..].contains(c) && root.blend_end_ms > now)
+            .map_or(0.0, |_| root.raw_blend_weight(now));
+        cur.max(out)
     };
     // `ms` of 16 ms frames: the peak shuffle weight, and whether `want` held the gait slot.
     let run = |app: &mut App, ms: u64, want: u16| {
@@ -4566,7 +4263,6 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
 fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
     fn model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
                 clip(0, 1, true),    // Stand
                 clip(17, 2, false),  // Attack1H, the sword swing
@@ -4576,7 +4272,6 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
                 clip(88, 6, false),  // AttackOffPierce, the off-hand dagger
                 clip(117, 7, false), // AttackUnarmedOff, the off-hand fist
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -4590,8 +4285,7 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
         app.world_mut()
             .spawn((
                 model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 Engaged(0),
                 Wielded {
@@ -4606,14 +4300,7 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
             .id()
     }
     let gait = |app: &App, unit: Entity| app.world().entity(unit).get::<AnimDriver>().unwrap().gait;
-    let playing = |app: &App, unit: Entity, node: u32| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
-            .is_some()
-    };
+    let playing = |app: &App, unit: Entity, idx: u16| plays_node(app, unit, idx);
 
     let mut stand = app();
     let armed = fighter(&mut stand, false, DAGGER);
@@ -4648,7 +4335,7 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
         }
         app.update();
         let nodes = |unit| {
-            (1..8u32)
+            (0..7u16)
                 .filter(|n| playing(&app, unit, *n))
                 .collect::<Vec<_>>()
         };
@@ -4658,11 +4345,11 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
     // The main-hand swing, HitInfo bit 0x4 clear.
     let (armed_nodes, disarmed_nodes) = swings(0);
     assert!(
-        armed_nodes.contains(&2),
+        armed_nodes.contains(&1),
         "the armed control swings Attack1H: {armed_nodes:?}"
     );
     assert!(
-        disarmed_nodes.contains(&3) && !disarmed_nodes.contains(&2),
+        disarmed_nodes.contains(&2) && !disarmed_nodes.contains(&1),
         "the disarmed attacker swings AttackUnarmed(16), never the sword's clip: {disarmed_nodes:?}"
     );
 
@@ -4670,11 +4357,11 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
     // cancels it, so a disarmed dual-wielder keeps its dagger.
     let (armed_nodes, disarmed_nodes) = swings(0x4);
     assert!(
-        armed_nodes.contains(&6),
+        armed_nodes.contains(&5),
         "the armed control stabs AttackOffPierce: {armed_nodes:?}"
     );
     assert!(
-        disarmed_nodes.contains(&6) && !disarmed_nodes.contains(&7),
+        disarmed_nodes.contains(&5) && !disarmed_nodes.contains(&6),
         "the disarmed off hand KEEPS its dagger — 88, not 117: {disarmed_nodes:?}"
     );
 }
@@ -4687,22 +4374,19 @@ fn an_off_hand_only_fighter_is_the_case_that_punches_off_hand() {
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: Handle::default(),
                 clips: vec![
                     clip(0, 1, true),
                     clip(16, 3, false),  // AttackUnarmed
                     clip(88, 6, false),  // AttackOffPierce
                     clip(117, 7, false), // AttackUnarmedOff
                 ],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
                 pose: Default::default(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             Wielded {
                 main: None,          // nothing here to take the disarm
@@ -4724,29 +4408,19 @@ fn an_off_hand_only_fighter_is_the_case_that_punches_off_hand() {
         seq: 1,
     });
     app.update();
-    let playing = |node: u32| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
-            .is_some()
-    };
-    assert!(playing(7), "AttackUnarmedOff(117)");
-    assert!(!playing(6), "not the dagger's own clip");
+    assert!(plays_node(&app, unit, 3), "AttackUnarmedOff(117)");
+    assert!(!plays_node(&app, unit, 2), "not the dagger's own clip");
 }
 
 /// At play time Special1H(57) turns SpecialUnarmed(118) only with both hands empty.
 #[test]
 fn a_special_goes_unarmed_only_when_both_hands_are_empty() {
     let model = || ModelAnimations {
-        graph: Handle::default(),
         clips: vec![
             clip(0, 1, true),
             clip(57, 2, false),  // Special1H, the kit's weapon spin
             clip(118, 3, false), // SpecialUnarmed
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -4757,13 +4431,7 @@ fn a_special_goes_unarmed_only_when_both_hands_are_empty() {
     let spin = |app: &mut App, w: Wielded| {
         let unit = app
             .world_mut()
-            .spawn((
-                model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-                AnimDriver::default(),
-                w,
-            ))
+            .spawn((model(), AnimPlayer::default(), AnimDriver::default(), w))
             .id();
         app.update();
         app.world_mut().write_message(EmoteAnim {
@@ -4800,21 +4468,13 @@ fn a_special_goes_unarmed_only_when_both_hands_are_empty() {
         },
     );
     app.update();
-    let playing = |app: &App, unit: Entity, node: u32| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(AnimationNodeIndex::new(node as usize))
-            .is_some()
-    };
-    assert!(playing(&app, armed, 2), "control: the weapon spin");
+    assert!(plays_node(&app, armed, 1), "control: the weapon spin");
     assert!(
-        playing(&app, dual, 2),
+        plays_node(&app, dual, 1),
         "a disarmed dual-wielder still has a hand full — the weapon spin"
     );
     assert!(
-        playing(&app, alone, 3) && !playing(&app, alone, 2),
+        plays_node(&app, alone, 2) && !plays_node(&app, alone, 1),
         "both hands empty to the gate — SpecialUnarmed(118)"
     );
 }
@@ -4825,12 +4485,10 @@ fn a_special_goes_unarmed_only_when_both_hands_are_empty() {
 fn a_no_wound_creature_takes_no_flinch() {
     fn model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
                 clip(0, 1, true),  // Stand
                 clip(8, 2, false), // StandWound
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -4869,8 +4527,7 @@ fn a_no_wound_creature_takes_no_flinch() {
         app.world_mut()
             .spawn((
                 model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 streamed(entry),
             ))
@@ -4890,10 +4547,11 @@ fn a_no_wound_creature_takes_no_flinch() {
     let wound = |e: Entity| {
         app.world()
             .entity(e)
-            .get::<AnimDriver>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .wound
-            .is_some()
+            .armed_bones()
+            .iter()
+            .any(|(_, s)| s.outgoing.clip.is_some() && s.amplitude < 1.0)
     };
     assert!(
         !wound(skeleton),
@@ -4915,13 +4573,11 @@ fn a_no_wound_creature_takes_no_flinch() {
 fn the_no_wound_flag_takes_the_parry_but_not_the_dodge() {
     fn model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
                 clip(0, 1, true),   // Stand
                 clip(21, 2, false), // Parry1H, a 1H sword's parry
                 clip(30, 3, false), // Dodge
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -4956,8 +4612,7 @@ fn the_no_wound_flag_takes_the_parry_but_not_the_dodge() {
         app.world_mut()
             .spawn((
                 model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 // A 1H sword: `defense_anim` sends class 2 subclass 7 to Parry1H(21).
                 Wielded {
@@ -4985,20 +4640,19 @@ fn the_no_wound_flag_takes_the_parry_but_not_the_dodge() {
     let base = |e: Entity| {
         app.world()
             .entity(e)
-            .get::<AnimationTransitions>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .get_main_animation()
-            .map(|n| n.index())
+            .root_clip()
     };
     assert_eq!(
         base(flagged),
-        Some(1),
+        Some(0),
         "flagged: no parry — the base holds Stand"
     );
-    assert_eq!(base(plain), Some(2), "unflagged: Parry1H(21) plays");
+    assert_eq!(base(plain), Some(1), "unflagged: Parry1H(21) plays");
     assert_eq!(
         base(dodger),
-        Some(3),
+        Some(2),
         "the flag does not reach DODGE — it enters only on victimState 3"
     );
 }
@@ -5057,19 +4711,17 @@ mod base_anim_lock {
     use crate::creature_anim::driver::play::{BaseArm, Bone};
     use crate::creature_anim::{BaseAnimRecompute, Mode};
 
-    /// Nodes of Stand and the locking Knockdown; SpecialUnarmed, which takes no lock, is node 3.
-    const STAND_NODE: u32 = 1;
-    const KNOCKDOWN_NODE: u32 = 2;
+    /// Clip indices of Stand and the locking Knockdown; SpecialUnarmed, which takes no lock, is 2.
+    const STAND_NODE: u16 = 0;
+    const KNOCKDOWN_NODE: u16 = 1;
 
     fn model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
-                clip(0, STAND_NODE, true),        // Stand
-                clip(121, KNOCKDOWN_NODE, false), // Knockdown, takes the lock
-                clip(118, 3, false),              // SpecialUnarmed, takes none
+                clip(0, 1, true),    // Stand
+                clip(121, 2, false), // Knockdown, takes the lock
+                clip(118, 3, false), // SpecialUnarmed, takes none
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -5080,21 +4732,12 @@ mod base_anim_lock {
 
     fn victim(app: &mut App) -> Entity {
         app.world_mut()
-            .spawn((
-                model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-                AnimDriver::default(),
-            ))
+            .spawn((model(), AnimPlayer::default(), AnimDriver::default()))
             .id()
     }
 
-    pub(super) fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
-        app.world()
-            .entity(unit)
-            .get::<AnimationTransitions>()
-            .unwrap()
-            .get_main_animation()
+    pub(super) fn main_node(app: &App, unit: Entity) -> Option<u16> {
+        app.world().entity(unit).get::<AnimPlayer>()?.root_clip()
     }
 
     fn oneshot(app: &mut App, unit: Entity, anim_id: u16) {
@@ -5125,7 +4768,7 @@ mod base_anim_lock {
         oneshot(&mut app, unit, 121);
         assert_eq!(
             main_node(&app, unit),
-            Some(AnimationNodeIndex::new(KNOCKDOWN_NODE as usize)),
+            Some(KNOCKDOWN_NODE),
             "the impact kit's Knockdown holds the base"
         );
 
@@ -5133,7 +4776,7 @@ mod base_anim_lock {
 
         assert_eq!(
             main_node(&app, unit),
-            Some(AnimationNodeIndex::new(KNOCKDOWN_NODE as usize)),
+            Some(KNOCKDOWN_NODE),
             "the recompute fires, resolves Stand, and the lock refuses it — the clip stays"
         );
         assert_eq!(
@@ -5162,7 +4805,7 @@ mod base_anim_lock {
 
         assert_eq!(
             main_node(&app, unit),
-            Some(AnimationNodeIndex::new(STAND_NODE as usize)),
+            Some(STAND_NODE),
             "nothing refused the Stand, so it took the slot"
         );
     }
@@ -5186,16 +4829,14 @@ mod base_anim_lock {
     /// The locking Knockdown and the airborne clips.
     fn airborne_model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
-                clip(0, STAND_NODE, true),        // Stand
-                clip(121, KNOCKDOWN_NODE, false), // Knockdown, takes the lock
-                clip(37, 3, false),               // JumpStart
-                clip(38, 4, true),                // Jump hang
-                clip(39, 5, false),               // JumpEnd
-                clip(40, 6, true),                // Fall
+                clip(0, 1, true),    // Stand
+                clip(121, 2, false), // Knockdown, takes the lock
+                clip(37, 3, false),  // JumpStart
+                clip(38, 4, true),   // Jump hang
+                clip(39, 5, false),  // JumpEnd
+                clip(40, 6, true),   // Fall
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -5208,8 +4849,7 @@ mod base_anim_lock {
         app.world_mut()
             .spawn((
                 airborne_model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 MovementState::default(),
             ))
@@ -5224,7 +4864,7 @@ mod base_anim_lock {
         let unit = knocked_jumper(&mut app);
         app.update(); // settle: Stand
         oneshot(&mut app, unit, 121);
-        let knockdown = AnimationNodeIndex::new(KNOCKDOWN_NODE as usize);
+        let knockdown = KNOCKDOWN_NODE;
         assert_eq!(
             main_node(&app, unit),
             Some(knockdown),
@@ -5258,12 +4898,7 @@ mod base_anim_lock {
              arc did not arm"
         );
         assert_eq!(
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .animation(knockdown)
-                .map(bevy::animation::ActiveAnimation::speed),
+            speed_and_time(&app, unit, knockdown).map(|(s, _)| s),
             Some(1.0),
             "…so the Knockdown runs on, finishes, and releases the lock"
         );
@@ -5275,29 +4910,26 @@ mod base_anim_lock {
     #[test]
     fn to_fly_and_fly_to_ground_hold_the_base_across_movement_flag_edges() {
         let mut app = app();
-        let run_node = AnimationNodeIndex::new(3);
-        let to_fly_node = AnimationNodeIndex::new(4);
-        let fly_to_ground_node = AnimationNodeIndex::new(5);
+        let run_node = 1u16;
+        let to_fly_node = 2u16;
+        let fly_to_ground_node = 3u16;
         let unit = app
             .world_mut()
             .spawn((
                 ModelAnimations {
-                    graph: Handle::default(),
                     clips: vec![
-                        clip(0, STAND_NODE, true), // Stand
-                        clip(5, 3, true),          // Run
-                        clip(458, 4, false),       // ToFly
-                        clip(463, 5, false),       // FlyToGround
+                        clip(0, 1, true),    // Stand
+                        clip(5, 3, true),    // Run
+                        clip(458, 4, false), // ToFly
+                        clip(463, 5, false), // FlyToGround
                     ],
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
                     first_seq: None,
                     pose: Default::default(),
                 },
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 MovementState::default(),
             ))
@@ -5325,12 +4957,14 @@ mod base_anim_lock {
         // for the default pick (`0x73ba51`); the moving gait takes over at the next move event.
         app.world_mut()
             .entity_mut(unit)
-            .get_mut::<AnimationPlayer>()
+            .get_mut::<AnimPlayer>()
             .unwrap()
-            .stop(to_fly_node);
+            .bone_mut(0)
+            .unwrap()
+            .current
+            .ended = true;
         app.update();
-        let stand_node = AnimationNodeIndex::new(STAND_NODE as usize);
-        assert_eq!(main_node(&app, unit), Some(stand_node));
+        assert_eq!(main_node(&app, unit), Some(STAND_NODE));
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags: move_flags::FORWARD | move_flags::LEFT,
             speed: 7.0,
@@ -5356,14 +4990,14 @@ mod base_anim_lock {
         // Once `FlyToGround` finishes, the lock releases and Stand takes over.
         app.world_mut()
             .entity_mut(unit)
-            .get_mut::<AnimationPlayer>()
+            .get_mut::<AnimPlayer>()
             .unwrap()
-            .stop(fly_to_ground_node);
+            .bone_mut(0)
+            .unwrap()
+            .current
+            .ended = true;
         app.update();
-        assert_eq!(
-            main_node(&app, unit),
-            Some(AnimationNodeIndex::new(STAND_NODE as usize))
-        );
+        assert_eq!(main_node(&app, unit), Some(STAND_NODE));
     }
 
     /// The refusals of `0x7385c0`: death and birth anims pass `0xc0000` (`0x7386a1`-`0x7386c1`) and
@@ -5532,16 +5166,19 @@ mod base_anim_lock {
         });
         app.update();
         app.update();
-        let knockdown = AnimationNodeIndex::new(KNOCKDOWN_NODE as usize);
+        let knockdown = KNOCKDOWN_NODE;
         assert_eq!(main_node(&app, unit), Some(knockdown));
         app.world_mut()
             .entity_mut(unit)
-            .get_mut::<AnimationPlayer>()
+            .get_mut::<AnimPlayer>()
             .unwrap()
-            .stop(knockdown);
+            .bone_mut(0)
+            .unwrap()
+            .current
+            .ended = true;
         app.update();
         app.update();
-        assert_eq!(main_node(&app, unit), Some(AnimationNodeIndex::new(6)));
+        assert_eq!(main_node(&app, unit), Some(5));
     }
 
     /// A death cuts a Knockdown at once (`0x7386b4`) and clears its lock; under a tier transition it
@@ -5573,9 +5210,7 @@ mod base_anim_lock {
             let mut app = app();
             let (unit, nodes) = spawn_timed(&mut app, &ROWS);
             let mut e = app.world_mut().entity_mut(unit);
-            for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
-                c.upper_node = Some(AnimationNodeIndex::new(c.node.index() + 20));
-            }
+            e.get_mut::<ModelAnimations>().unwrap().pose = upper_pose();
             let mut d = e.get_mut::<AnimDriver>().unwrap();
             d.arm.set_display(Some(1), |_| whole);
             e.insert(MovementState {
@@ -5666,9 +5301,7 @@ mod base_anim_lock {
         app.update();
         assert!(drv(&app, unit).arm.locked());
         assert_eq!(drv(&app, unit).special_idle(), Some(121));
-        app.world_mut()
-            .entity_mut(unit)
-            .insert(AnimRateFreeze::default());
+        app.world_mut().entity_mut(unit).insert(AnimRateFreeze);
         crate::entities::rebuild_visual(&mut app.world_mut().commands(), unit);
         app.world_mut().flush();
         assert!(app.world().entity(unit).get::<AnimDriver>().is_none());
@@ -5688,17 +5321,13 @@ mod routing {
     const SHUFFLE: u16 = 12; // the full set, not the upper
     const EAT: u16 = 61;
 
-    fn masked(anim_id: u16, node: u32, upper: u32) -> AnimClip {
-        let mut c = clip(anim_id, node, false);
-        c.upper_node = Some(AnimationNodeIndex::new(upper as usize));
-        c
+    fn masked(anim_id: u16, node: u32, _upper: u32) -> AnimClip {
+        clip(anim_id, node, false)
     }
 
     fn model(clips: Vec<AnimClip>) -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips,
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -5707,8 +5336,15 @@ mod routing {
         }
     }
 
+    fn model_upper(clips: Vec<AnimClip>) -> ModelAnimations {
+        ModelAnimations {
+            pose: upper_pose(),
+            ..model(clips)
+        }
+    }
+
     fn rider_model() -> ModelAnimations {
-        model(vec![
+        model_upper(vec![
             clip(0, 1, true),
             clip(MOUNT, 2, true),
             masked(PRAY, 3, 13),
@@ -5721,8 +5357,7 @@ mod routing {
         app.world_mut()
             .spawn((
                 model,
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 crate::net::ObjectStore(ObjectFields::from_pairs(&[(
                     FIELD_MOUNTDISPLAYID,
@@ -5777,8 +5412,7 @@ mod routing {
             .world_mut()
             .spawn((
                 model(vec![clip(0, 1, true), masked(SHUFFLE, 2, 12)]),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 crate::entities::mount::MountBody { host: rider },
             ))
@@ -5806,7 +5440,7 @@ mod routing {
         let mut app = app();
         let unit = spawn(
             &mut app,
-            model(vec![clip(0, 1, true), masked(EAT, 2, 12)]),
+            model_upper(vec![clip(0, 1, true), masked(EAT, 2, 12)]),
             0,
         );
         app.update();
@@ -5848,9 +5482,9 @@ mod routing {
             let e = app.world().entity(unit);
             super::super::armed_id(
                 e.get::<AnimDriver>().unwrap(),
-                e.get::<AnimationPlayer>().unwrap(),
-                e.get::<AnimationTransitions>().unwrap(),
+                e.get::<AnimPlayer>().unwrap(),
                 e.get::<ModelAnimations>().unwrap(),
+                clock_now(app),
             )
         };
         assert_eq!(armed(&app), Some(0), "Stand requested, Stand playing");
@@ -5874,8 +5508,7 @@ mod routing {
             .world_mut()
             .spawn((
                 model(vec![clip(0, 1, true), clip(SHUFFLE, 2, false)]),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
             ))
             .id();
@@ -5923,7 +5556,7 @@ mod routing {
         let mut app = app();
         let unit = spawn(
             &mut app,
-            model(vec![clip(0, 1, true), masked(CHEER, 2, 12)]),
+            model_upper(vec![clip(0, 1, true), masked(CHEER, 2, 12)]),
             0,
         );
         app.world_mut().entity_mut(unit).insert(MovementState {
@@ -5941,25 +5574,23 @@ mod routing {
             });
             app.update();
         };
-        let node = AnimationNodeIndex::new(12);
         let speed = |app: &App| {
             app.world()
                 .entity(unit)
-                .get::<AnimationPlayer>()
+                .get::<AnimPlayer>()
                 .unwrap()
-                .animation(node)
-                .map(bevy::animation::ActiveAnimation::speed)
+                .bone(1)
+                .map(|s| s.current.rate)
         };
         send(&mut app, false);
         assert_eq!(speed(&app), Some(1.0), "the local play armed the key bone");
         // A fresh arm resets the rate to 1.0, so a marker rate shows a restart.
+        let now = clock_now(&app);
         app.world_mut()
             .entity_mut(unit)
-            .get_mut::<AnimationPlayer>()
+            .get_mut::<AnimPlayer>()
             .unwrap()
-            .animation_mut(node)
-            .unwrap()
-            .set_speed(0.25);
+            .set_bone_speed(1, 0.25, now);
         send(&mut app, true);
         assert_eq!(speed(&app), Some(0.25), "the echo did not re-arm the clip");
     }
@@ -5983,16 +5614,8 @@ mod emote_state {
     const STAND_STATE: u32 = 26;
     const FIELD_NPC_EMOTESTATE: u16 = benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE;
 
-    /// Real graph nodes, so loop windows complete: every clip lasts 0.1 s, and the loops are one
-    /// pass per window.
-    fn model(
-        app: &mut App,
-    ) -> (
-        ModelAnimations,
-        bevy::animation::graph::AnimationGraphHandle,
-    ) {
-        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-        use bevy::animation::AnimationClip;
+    /// Every clip lasts 0.1 s, and the loops are one pass per window.
+    fn model(_app: &mut App) -> ModelAnimations {
         let ids: [(u16, bool); 6] = [
             (0, true),    // Stand
             (234, true),  // the yielding state's loop
@@ -6001,27 +5624,10 @@ mod emote_state {
             (41, true),   // SwimIdle
             (42, true),   // Swim
         ];
-        let handles: Vec<_> = ids
-            .iter()
-            .map(|_| {
-                let mut c = AnimationClip::default();
-                c.set_duration(0.1);
-                app.world_mut()
-                    .resource_mut::<Assets<AnimationClip>>()
-                    .add(c)
-            })
-            .collect();
-        let (graph, nodes) = AnimationGraph::from_clips(handles);
-        let graph = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
         let clips = ids
             .iter()
-            .zip(nodes)
-            .map(|(&(id, looping), node)| {
+            .map(|&(id, looping)| {
                 let mut c = clip(id, 0, looping);
-                c.node = node;
                 c.duration = 0.1;
                 c.blend_time = 0.0;
                 c.frequency = 0x4000;
@@ -6029,19 +5635,14 @@ mod emote_state {
                 c
             })
             .collect();
-        (
-            ModelAnimations {
-                graph: graph.clone(),
-                clips,
-                hand_close: [None, None],
-                playable_animation_lookup: Vec::new(),
-                animation_lookup: Vec::new(),
-                global_bones: Vec::new(),
-                first_seq: None,
-                pose: Default::default(),
-            },
-            AnimationGraphHandle(graph),
-        )
+        ModelAnimations {
+            clips,
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
     }
 
     fn app_with_rows() -> App {
@@ -6059,13 +5660,11 @@ mod emote_state {
     }
 
     fn unit(app: &mut App, state: u32) -> Entity {
-        let (model, graph) = model(app);
+        let model = model(app);
         app.world_mut()
             .spawn((
                 model,
-                graph,
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 ObjectStore(ObjectFields::from_pairs(&[(FIELD_NPC_EMOTESTATE, state)])),
             ))
@@ -6275,44 +5874,23 @@ mod emote_state {
 /// arms nothing either (`0x738000`).
 #[test]
 fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     let mut app = app();
-    let mut asset = |secs: f32| {
-        let mut c = AnimationClip::default();
-        c.set_duration(secs);
-        app.world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(c)
-    };
-    let (stand, dance, wave) = (asset(10.0), asset(10.0), asset(10.0));
-    let (graph, nodes) = AnimationGraph::from_clips([stand, dance, wave]);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut clips = vec![clip(0, 0, true), clip(69, 0, true), clip(67, 0, false)];
-    for (c, n) in clips.iter_mut().zip(nodes.iter().copied()) {
-        c.node = n;
+    for c in &mut clips {
         c.duration = 10.0;
     }
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph_handle.clone(),
                 clips,
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
                 pose: Default::default(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
         ))
         .id();
@@ -6331,14 +5909,7 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
         super::super::select::Mode::Swing { id, .. } => Some(id),
         _ => None,
     };
-    let time = |app: &App, node| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(node)
-            .map(|a| a.seek_time())
-    };
+    let time = |app: &App, idx: u16| speed_and_time(app, unit, idx).map(|(_, t)| t);
 
     // The gait's own id over itself: nothing arms.
     play(&mut app, 0, true);
@@ -6348,11 +5919,11 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
     // A different id arms and runs.
     play(&mut app, 69, true);
     assert_eq!(swing(&app), Some(69), "a different id plays");
-    let t = time(&app, nodes[1]).expect("armed");
+    let t = time(&app, 1).expect("armed");
     assert!(t > 0.4, "the dance has run since its arm: {t}");
     // The same id over itself does not restart: its clip time keeps advancing.
     play(&mut app, 69, true);
-    let t2 = time(&app, nodes[1]).expect("armed");
+    let t2 = time(&app, 1).expect("armed");
     assert!(t2 > t, "the dance kept advancing, {t} then {t2}");
     // A different id replaces it.
     play(&mut app, 67, true);
@@ -6364,48 +5935,25 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
 /// (`0x738000`). The re-pick and the cast kit's anim share the go's stamp.
 #[test]
 fn a_cast_end_rearm_restarts_the_running_cast_anim() {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     /// SpellCastOmni, a one-shot cast kit anim.
     const CAST: u16 = 125;
 
     for rearm in [true, false] {
         let mut app = app();
-        let mut asset = |secs: f32| {
-            let mut c = AnimationClip::default();
-            c.set_duration(secs);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        };
-        let (stand, cast) = (asset(10.0), asset(1.0));
-        let (graph, nodes) = AnimationGraph::from_clips([stand, cast]);
-        let graph_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
         let mut clips = vec![clip(0, 0, true), clip(CAST, 0, false)];
-        for (c, n) in clips.iter_mut().zip(nodes.iter().copied()) {
-            c.node = n;
-        }
         clips[0].duration = 10.0;
         let unit = app
             .world_mut()
             .spawn((
                 ModelAnimations {
-                    graph: graph_handle.clone(),
                     clips,
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
                     first_seq: None,
                     pose: Default::default(),
                 },
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-                AnimationGraphHandle(graph_handle),
+                AnimPlayer::default(),
                 AnimDriver::default(),
             ))
             .id();
@@ -6423,12 +5971,8 @@ fn a_cast_end_rearm_restarts_the_running_cast_anim() {
             });
         };
         let time = |app: &App| {
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .animation(nodes[1])
-                .map(|a| a.seek_time())
+            speed_and_time(app, unit, 1)
+                .map(|(_, t)| t)
                 .expect("the cast anim is armed")
         };
         let swing = |app: &App| match app.world().entity(unit).get::<AnimDriver>().unwrap().mode {
@@ -6488,9 +6032,7 @@ fn a_units_variation_rolls_are_independent_of_the_unit_order() {
             clips.push(c);
         }
         ModelAnimations {
-            graph: Handle::default(),
             clips,
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -6509,12 +6051,7 @@ fn a_units_variation_rolls_are_independent_of_the_unit_order() {
         );
         let unit = |app: &mut App| {
             app.world_mut()
-                .spawn((
-                    model(),
-                    AnimationPlayer::default(),
-                    AnimationTransitions::new(),
-                    AnimDriver::default(),
-                ))
+                .spawn((model(), AnimPlayer::default(), AnimDriver::default()))
                 .id()
         };
         let x = unit(&mut app);
@@ -6539,8 +6076,8 @@ fn a_units_variation_rolls_are_independent_of_the_unit_order() {
         let main = |app: &App, e: Entity| {
             app.world()
                 .entity(e)
-                .get::<AnimationTransitions>()
-                .and_then(|t| t.get_main_animation())
+                .get::<AnimPlayer>()
+                .and_then(|p| p.root_clip())
         };
         let (mut xs, mut ys) = (Vec::new(), Vec::new());
         for frame in 0..24u64 {
@@ -6564,9 +6101,7 @@ fn a_units_variation_rolls_are_independent_of_the_unit_order() {
     let (x_swapped, y_swapped) = run(World::Swapped);
     let (x_alone, _) = run(World::Alone);
     assert!(
-        [2, 3]
-            .iter()
-            .all(|&n| x_both.contains(&Some(AnimationNodeIndex::new(n)))),
+        [1u16, 2].iter().all(|&n| x_both.contains(&Some(n))),
         "both EmoteTalk variations were rolled: {x_both:?}"
     );
     assert_eq!(x_both, x_swapped, "the first unit's rolls ignore the order");
@@ -6583,27 +6118,18 @@ fn a_units_variation_rolls_are_independent_of_the_unit_order() {
 /// An eater: Stand, the EmoteEat loop (61) and a one-shot EmoteTalk (60), both with a torso
 /// variant, as a standing unit plays them masked.
 fn eater(app: &mut App) -> Entity {
-    let mut eat = clip(61, 2, true);
-    eat.upper_node = Some(AnimationNodeIndex::new(12));
-    let mut talk = clip(60, 3, false);
-    talk.upper_node = Some(AnimationNodeIndex::new(13));
+    let eat = clip(61, 2, true);
+    let talk = clip(60, 3, false);
     let model = ModelAnimations {
-        graph: Handle::default(),
         clips: vec![clip(0, 1, true), eat, talk],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
-        pose: Default::default(),
+        pose: upper_pose(),
     };
     app.world_mut()
-        .spawn((
-            model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-        ))
+        .spawn((model, AnimPlayer::default(), AnimDriver::default()))
         .id()
 }
 
@@ -6652,9 +6178,12 @@ fn a_stage_0_kit_latches_its_anim_until_the_body_plays_another() {
         Some(61),
         "the torso still eats"
     );
-    let eats = drv_of(&app, unit).overlay.unwrap().node;
+    let eats = drv_of(&app, unit).overlay.unwrap().bone;
+    let clock = *app.world().resource::<AnimClock>();
     let mut e = app.world_mut().entity_mut(unit);
-    e.get_mut::<AnimationPlayer>().unwrap().stop(eats);
+    e.get_mut::<AnimPlayer>()
+        .unwrap()
+        .clear_bone(eats, false, true, &clock);
     for _ in 0..3 {
         app.update();
     }
@@ -6725,9 +6254,7 @@ fn spawner_model(birth: bool) -> ModelAnimations {
         animation_lookup[127] = 4;
     }
     ModelAnimations {
-        graph: Handle::default(),
         clips,
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup,
         global_bones: Vec::new(),
@@ -6739,8 +6266,7 @@ fn spawner_model(birth: bool) -> ModelAnimations {
 fn spawner(app: &mut App, birth: bool, stand_state: u32, fresh: bool) -> Entity {
     let mut e = app.world_mut().spawn((
         spawner_model(birth),
-        AnimationPlayer::default(),
-        AnimationTransitions::new(),
+        AnimPlayer::default(),
         AnimDriver::default(),
         crate::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -6791,34 +6317,12 @@ fn a_create2_sitter_starts_on_its_loop_where_a_create_sits_down() {
     assert_eq!(mode(&app, plain), Mode::Entering(Special::Pose(1)));
 }
 
-/// A stationary caster on real clip assets holding precast 51 (`HOLD_SPAN` long) in two
-/// variations, a zero-frequency head and a max-frequency other, under a hold with play flags
-/// `play`. Nodes: Stand, the hold's head, the hold's other.
-fn spawn_kit_holder(
-    app: &mut App,
-    play: super::super::AnimPlayFlags,
-) -> (Entity, Vec<AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+/// A stationary caster holding precast 51 (`HOLD_SPAN` long) in two variations, a zero-frequency
+/// head and a max-frequency other, under a hold with play flags `play`. Clip indices: Stand (0),
+/// the hold's head (1), the hold's other (2).
+fn spawn_kit_holder(app: &mut App, play: super::super::AnimPlayFlags) -> (Entity, Vec<u16>) {
     const HOLD_SPAN: f32 = 0.1;
-    let handles: Vec<_> = [4.0, HOLD_SPAN, HOLD_SPAN]
-        .iter()
-        .map(|d| {
-            let mut c = AnimationClip::default();
-            c.set_duration(*d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let seq = |id: u16, node, duration: f32, frequency: u16| AnimClip {
-        node,
+    let seq = |id: u16, duration: f32, frequency: u16| AnimClip {
         duration,
         blend_time: 0.0,
         frequency,
@@ -6826,13 +6330,11 @@ fn spawn_kit_holder(
         ..clip(id, 0, true)
     };
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips: vec![
-            seq(0, nodes[0], 4.0, 0),
-            seq(51, nodes[1], HOLD_SPAN, 0),
-            seq(51, nodes[2], HOLD_SPAN, 32767),
+            seq(0, 4.0, 0),
+            seq(51, HOLD_SPAN, 0),
+            seq(51, HOLD_SPAN, 32767),
         ],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -6843,9 +6345,7 @@ fn spawn_kit_holder(
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             CastHold {
                 ranged: false,
@@ -6857,7 +6357,7 @@ fn spawn_kit_holder(
             },
         ))
         .id();
-    (unit, nodes)
+    (unit, vec![0, 1, 2])
 }
 
 /// Kit flag `0x40`: at the held kit anim's clip end the hold is picked and played again from its
@@ -6876,12 +6376,14 @@ fn a_held_kit_anim_is_played_again_at_its_end_only_under_kit_flag_0x40() {
         });
         let (unit, nodes) = spawn_kit_holder(&mut app, flags);
         let completions = |app: &App| {
+            let now = clock_now(app);
             app.world()
                 .entity(unit)
-                .get::<AnimationPlayer>()
+                .get::<AnimPlayer>()
                 .unwrap()
-                .animation(nodes[2])
-                .map(|a| a.completions())
+                .root()
+                .filter(|s| s.current.clip == Some(nodes[2]))
+                .map(|s| s.current.completions(now))
         };
         app.update();
         assert_eq!(
@@ -6889,15 +6391,7 @@ fn a_held_kit_anim_is_played_again_at_its_end_only_under_kit_flag_0x40() {
             Some(51)
         );
         assert_eq!(completions(&app), Some(0), "the rolled variation armed");
-        assert!(
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .animation(nodes[1])
-                .is_none(),
-            "not the head"
-        );
+        assert!(!plays_node(&app, unit, nodes[1]), "not the head");
         // Past the 100 ms clip's end, then two more frames.
         for _ in 0..6 {
             advance(&mut app, 25);
@@ -6957,12 +6451,14 @@ fn a_tiered_hold_resolves_unless_kit_flag_0x8_and_runs_on_at_its_end() {
         );
         let node = if raw { nodes[1] } else { tier_node };
         let completions = |app: &App| {
+            let now = clock_now(app);
             app.world()
                 .entity(unit)
-                .get::<AnimationPlayer>()
+                .get::<AnimPlayer>()
                 .unwrap()
-                .animation(node)
-                .map(|a| a.completions())
+                .root()
+                .filter(|s| s.current.clip == Some(node))
+                .map(|s| s.current.completions(now))
         };
         assert_eq!(completions(&app), Some(0));
         for _ in 0..6 {
@@ -7007,16 +6503,13 @@ fn death_catalog() -> AnimData {
     ]))
 }
 
-/// A unit on real clip assets with Stand, Death (1 s), Dead, Fall, Drowned and FlyDeath, alive
-/// (health 100) unless `dead`, on anim tier `tier`. Returns the unit and each clip's node by id.
+/// A unit with Stand, Death (1 s), Dead, Fall, Drowned and FlyDeath, alive (health 100) unless
+/// `dead`, on anim tier `tier`. Returns the unit and each clip's index by id.
 fn spawn_mortal(
     app: &mut App,
     dead: bool,
     tier: u32,
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     app.insert_resource(death_catalog());
     let rows = [
         (0u16, 4.0, true),
@@ -7030,30 +6523,13 @@ fn spawn_mortal(
         (14, 4.0, true),
         (193, 4.0, true),
     ];
-    let handles: Vec<_> = rows
-        .iter()
-        .map(|&(_, d, _)| {
-            let mut c = AnimationClip::default();
-            c.set_duration(d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut animation_lookup = vec![0xffff; 512];
     let clips = rows
         .iter()
-        .zip(&nodes)
         .enumerate()
-        .map(|(i, (&(id, duration, looping), &node))| {
+        .map(|(i, &(id, duration, looping))| {
             animation_lookup[id as usize] = i as u16;
             AnimClip {
-                node,
                 duration,
                 blend_time: 0.0,
                 ..clip(id, 0, looping)
@@ -7061,9 +6537,7 @@ fn spawn_mortal(
         })
         .collect();
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips,
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup,
         global_bones: Vec::new(),
@@ -7075,9 +6549,7 @@ fn spawn_mortal(
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
@@ -7086,7 +6558,11 @@ fn spawn_mortal(
             ])),
         ))
         .id();
-    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    let by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.0, i as u16))
+        .collect();
     (unit, by_id)
 }
 
@@ -7136,8 +6612,7 @@ fn a_unit_that_dies_swimming_plays_drown() {
         kill(&mut app, unit);
         app.update();
         let want = nodes[if swimming { &131 } else { &1 }];
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-        assert!(player.is_playing_animation(want), "swimming {swimming}");
+        assert!(plays_node(&app, unit, want), "swimming {swimming}");
     }
 }
 
@@ -7152,20 +6627,12 @@ fn a_flyer_bound_under_liquid_plays_drown() {
         .insert(crate::creature_anim::SplineDrowns);
     kill(&mut app, unit);
     app.update();
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    assert!(player.is_playing_animation(nodes[&131]));
+    assert!(plays_node(&app, unit, nodes[&131]));
 }
 
 /// A unit on anim tier `tier` whose model authors `clips` (id, looping), 1 s each, under the
 /// 12340 `AnimationData.dbc` death rows, alive and standing.
-fn spawn_dier(
-    app: &mut App,
-    clips: &[(u16, bool)],
-    tier: u32,
-) -> (Entity, Vec<(u16, AnimationNodeIndex)>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+fn spawn_dier(app: &mut App, clips: &[(u16, bool)], tier: u32) -> (Entity, Vec<(u16, u16)>) {
     // id, behavior, tier, fallback, flags.
     let rows = [
         (0, 0, 0, 0, 0),
@@ -7195,30 +6662,13 @@ fn spawn_dier(
             (id, entry)
         },
     ))));
-    let handles: Vec<_> = clips
-        .iter()
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(1.0);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut animation_lookup = vec![0xffff; 512];
     for (i, &(id, _)) in clips.iter().enumerate() {
         animation_lookup[id as usize] = i as u16;
     }
     let authored = clips
         .iter()
-        .zip(&nodes)
-        .map(|(&(id, looping), &node)| AnimClip {
-            node,
+        .map(|&(id, looping)| AnimClip {
             blend_time: 0.0,
             ..clip(id, 0, looping)
         })
@@ -7227,18 +6677,14 @@ fn spawn_dier(
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph_handle.clone(),
                 clips: authored,
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup,
                 global_bones: Vec::new(),
                 first_seq: None,
                 pose: Default::default(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
@@ -7249,7 +6695,11 @@ fn spawn_dier(
         ))
         .id();
     app.update();
-    let ids = clips.iter().map(|c| c.0).zip(nodes).collect();
+    let ids = clips
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.0, i as u16))
+        .collect();
     (unit, ids)
 }
 
@@ -7281,20 +6731,12 @@ fn set_flags(app: &mut App, unit: Entity, flags: MoveFlags) {
 }
 
 /// Steps 2.5 s, adding each new (requested id, played clip) pair bone 0 takes to `seen`.
-fn watch_death(
-    app: &mut App,
-    unit: Entity,
-    ids: &[(u16, AnimationNodeIndex)],
-    seen: &mut Vec<(u16, u16)>,
-) {
+fn watch_death(app: &mut App, unit: Entity, ids: &[(u16, u16)], seen: &mut Vec<(u16, u16)>) {
     for _ in 0..25 {
         advance(app, 100);
         let e = app.world().entity(unit);
         let gait = e.get::<AnimDriver>().unwrap().gait.unwrap();
-        let main = e
-            .get::<AnimationTransitions>()
-            .unwrap()
-            .get_main_animation();
+        let main = e.get::<AnimPlayer>().unwrap().root_clip();
         let played = ids.iter().find(|c| Some(c.1) == main).unwrap().0;
         if seen.last() != Some(&(gait, played)) {
             seen.push((gait, played));
@@ -7361,8 +6803,13 @@ fn a_flyer_without_death_anims_replays_death_while_it_falls() {
     watch_death(&mut app, unit, &ids, &mut seen);
     assert_eq!(seen, [(466, 1), (467, 1)]);
     let death = ids[1].1;
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    let elapsed = player.animation(death).unwrap().elapsed();
+    let now = clock_now(&app);
+    let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+    let root = player
+        .root()
+        .filter(|s| s.current.clip == Some(death))
+        .unwrap();
+    let elapsed = (now - root.current.start_ms).max(0) as f32 / 1000.0;
     assert!(elapsed < 1.1, "armed again at each end: {elapsed}");
     set_flags(&mut app, unit, MoveFlags::empty());
     watch_death(&mut app, unit, &ids, &mut seen);
@@ -7379,9 +6826,14 @@ fn a_model_with_death_alone_is_not_replayed_into_its_end() {
     let mut seen = Vec::new();
     watch_death(&mut app, unit, &ids, &mut seen);
     assert_eq!(seen, [(466, 1), (468, 1), (472, 1)]);
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    let death = player.animation(ids[1].1).unwrap();
-    assert!(death.is_finished() && death.seek_time() >= 1.0);
+    let now = clock_now(&app);
+    let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+    let death = &player
+        .root()
+        .filter(|s| s.current.clip == Some(ids[1].1))
+        .unwrap()
+        .current;
+    assert!(death.is_finished(now) && death.sample_time_ms(now) >= 1000);
 }
 
 /// Puts a unit on the server's corpse drop, still high up or landed.
@@ -7445,9 +6897,17 @@ fn a_fall_path_leaves_a_plain_death_alone() {
         advance(&mut app, 100);
         advance(&mut app, 100);
         let death = |app: &App| {
-            let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-            let a = player.animation(ids[1].1).unwrap();
-            (a.is_finished(), a.elapsed())
+            let now = clock_now(app);
+            let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+            let a = &player
+                .root()
+                .filter(|s| s.current.clip == Some(ids[1].1))
+                .unwrap()
+                .current;
+            (
+                a.is_finished(now),
+                (now - a.start_ms).max(0) as f32 / 1000.0,
+            )
         };
         let (done, at) = death(&app);
         assert!(!done && at < 0.6, "lands {lands}: still dying at {at}");
@@ -7473,11 +6933,12 @@ fn a_lying_pose_keeps_the_variation_of_its_death() {
         die(&mut app, unit, 0);
         advance(&mut app, 100);
         let main = |app: &App| {
-            let e = app.world().entity(unit);
-            let node = e
-                .get::<AnimationTransitions>()
+            let node = app
+                .world()
+                .entity(unit)
+                .get::<AnimPlayer>()
                 .unwrap()
-                .get_main_animation();
+                .root_clip();
             ids.iter().position(|c| Some(c.1) == node).unwrap()
         };
         let death = main(&app);
@@ -7500,10 +6961,10 @@ fn a_swap_after_the_death_does_not_replay_it() {
     watch_death(&mut app, unit, &ids, &mut Vec::new());
     let e = app.world().entity(unit);
     let replay = e.get::<AnimDriver>().unwrap().swap_replay(
-        e.get::<AnimationPlayer>().unwrap(),
-        e.get::<AnimationTransitions>().unwrap(),
+        e.get::<AnimPlayer>().unwrap(),
         e.get::<ModelAnimations>().unwrap(),
         Some(&app.world().resource::<AnimData>().0),
+        clock_now(&app),
     );
     assert_eq!(replay.restart, None);
 }
@@ -7652,11 +7113,7 @@ fn a_state_kits_dying_anim_plays_with_its_flags_when_it_arms() {
             });
         app.update();
         assert_eq!(gait_of(&app, unit), Some(1), "Death, a dying anim, is kept");
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-        assert!(
-            player.animation(nodes[&node_id]).is_some(),
-            "play {play:#x}"
-        );
+        assert!(plays_node(&app, unit, nodes[&node_id]), "play {play:#x}");
     }
 }
 
@@ -7684,9 +7141,8 @@ fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
         }
         app.update();
         assert_eq!(gait_of(&app, unit), Some(6));
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
         assert!(
-            player.animation(nodes[&node_id]).is_some(),
+            plays_node(&app, unit, nodes[&node_id]),
             "swap {swap}, play {play:#x}"
         );
         assert!(
@@ -7711,12 +7167,11 @@ fn a_swap_mid_death_restarts_the_death_anim() {
             });
         }
         app.update();
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-        let death = player.animation(nodes[&1]).map(|a| a.seek_time());
+        let death = speed_and_time(&app, unit, nodes[&1]).map(|(_, t)| t);
         if restart {
             assert!(death.unwrap() < 0.5, "replayed from its start: {death:?}");
         } else {
-            assert!(death.is_none() && player.is_playing_animation(nodes[&6]));
+            assert!(death.is_none() && plays_node(&app, unit, nodes[&6]));
         }
     }
 }
@@ -7740,10 +7195,10 @@ fn a_swap_carries_a_death_under_half_played() {
         let e = app.world().entity(unit);
         let catalog = app.world().resource::<AnimData>();
         e.get::<AnimDriver>().unwrap().swap_replay(
-            e.get::<AnimationPlayer>().unwrap(),
-            e.get::<AnimationTransitions>().unwrap(),
+            e.get::<AnimPlayer>().unwrap(),
             e.get::<ModelAnimations>().unwrap(),
             Some(&catalog.0),
+            clock_now(app),
         )
     };
     for _ in 0..3 {
@@ -7775,13 +7230,13 @@ fn a_swap_carries_the_anim_asked_for_not_its_fallback() {
     });
     advance(&mut app, 50);
     let e = app.world().entity(unit);
-    let tr = e.get::<AnimationTransitions>().unwrap();
-    assert_eq!(tr.get_main_animation(), Some(nodes[&0]), "no jump clip");
+    let player = e.get::<AnimPlayer>().unwrap();
+    assert_eq!(player.root_clip(), Some(nodes[&0]), "no jump clip");
     let replay = e.get::<AnimDriver>().unwrap().swap_replay(
-        e.get::<AnimationPlayer>().unwrap(),
-        tr,
+        player,
         e.get::<ModelAnimations>().unwrap(),
         Some(&app.world().resource::<AnimData>().0),
+        clock_now(&app),
     );
     assert_eq!(replay.torso, Some(37));
 }
@@ -7831,44 +7286,22 @@ fn fallback_catalog(rows: &[(u16, u16, u32)]) -> AnimData {
     )))
 }
 
-/// A living unit on real 1 s clips `(id, looping)`, with `catalog`; returns each clip's node by id.
+/// A living unit on 1 s clips `(id, looping)`, with `catalog`; returns each clip's index by id.
 fn spawn_on_clips(
     app: &mut App,
     catalog: AnimData,
     rows: &[(u16, bool)],
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     app.insert_resource(catalog);
-    let handles: Vec<_> = rows
-        .iter()
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(1.0);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let clips = rows
         .iter()
-        .zip(&nodes)
-        .map(|(&(id, looping), &node)| AnimClip {
-            node,
+        .map(|&(id, looping)| AnimClip {
             blend_time: 0.0,
             ..clip(id, 0, looping)
         })
         .collect();
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips,
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -7879,9 +7312,7 @@ fn spawn_on_clips(
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -7889,18 +7320,35 @@ fn spawn_on_clips(
             ])),
         ))
         .id();
-    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    let by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.0, i as u16))
+        .collect();
     (unit, by_id)
 }
 
-/// The armed speed and clock of `node`, if it plays.
-fn speed_and_time(app: &App, unit: Entity, node: AnimationNodeIndex) -> Option<(f32, f32)> {
-    app.world()
-        .entity(unit)
-        .get::<AnimationPlayer>()
-        .unwrap()
-        .animation(node)
-        .map(|a| (a.speed(), a.seek_time()))
+/// The armed speed and clock of `clip_idx`, if it plays (current slot first, then outgoing).
+fn speed_and_time(app: &App, unit: Entity, clip_idx: u16) -> Option<(f32, f32)> {
+    let now = clock_now(app);
+    let player = app.world().entity(unit).get::<AnimPlayer>()?;
+    for (_, s) in player.armed_bones() {
+        if s.current.clip == Some(clip_idx) {
+            return Some((
+                s.current.rate,
+                s.current.sample_time_ms(now) as f32 / 1000.0,
+            ));
+        }
+    }
+    for (_, s) in player.armed_bones() {
+        if s.outgoing.clip == Some(clip_idx) {
+            return Some((
+                s.outgoing.rate,
+                s.outgoing.sample_time_ms(now) as f32 / 1000.0,
+            ));
+        }
+    }
+    None
 }
 
 /// A raw kit id the model lacks still plays its `AnimationData.dbc` fallback: play flags `0x2` and
@@ -8068,17 +7516,14 @@ fn a_mount_resolves_on_its_riders_anim_tier() {
             .world_mut()
             .spawn((
                 ModelAnimations {
-                    graph: Handle::default(),
                     clips: vec![clip(0, 1, true), clip(229, 2, true)],
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
                     first_seq: None,
                     pose: Default::default(),
                 },
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 Transform::IDENTITY,
                 crate::entities::mount::MountBody { host: rider },
@@ -8140,22 +7585,19 @@ fn a_fly_tier_riders_drake_strokes_in_flyswim_not_the_ground_walk() {
             .world_mut()
             .spawn((
                 ModelAnimations {
-                    graph: Handle::default(),
                     clips: vec![
                         clip(0, 1, true),
                         clip(4, 2, true),
                         clip(229, 3, true),
                         clip(271, 4, true),
                     ],
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
                     first_seq: None,
                     pose: Default::default(),
                 },
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 Transform::IDENTITY,
                 crate::entities::mount::MountBody { host: rider },
@@ -8163,28 +7605,22 @@ fn a_fly_tier_riders_drake_strokes_in_flyswim_not_the_ground_walk() {
             .id();
         app.update();
         assert_eq!(gait_of(&app, mount), Some(want), "rider tier {tier}");
-        let playing = |node: u32| {
-            app.world()
-                .entity(mount)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .is_playing_animation(AnimationNodeIndex::new(node as usize))
-        };
-        // Tier 3 plays the FlySwim node (4); the ground resolve plays Walk's (2).
-        assert!(playing(if tier == 3 { 4 } else { 2 }), "rider tier {tier}");
+        // Tier 3 plays the FlySwim clip (index 3); the ground resolve plays Walk's (index 1).
+        assert!(
+            plays_node(&app, mount, if tier == 3 { 3 } else { 1 }),
+            "rider tier {tier}"
+        );
     }
 }
 
 /// A model with the seat clips: Stand, a ride loop (121), an upper ride loop (140) on the torso,
 /// and the JumpEnd (39) and JumpLandRun (187) one-shots.
 fn seated_model() -> ModelAnimations {
-    let mut upper = clip(140, 3, true);
-    upper.upper_node = Some(AnimationNodeIndex::new(6));
     ModelAnimations {
         clips: vec![
             clip(0, 1, true),
             clip(121, 2, true),
-            upper,
+            clip(140, 3, true),
             clip(39, 4, false),
             clip(187, 7, false),
         ],
@@ -8196,8 +7632,7 @@ fn seated(app: &mut App, pose: crate::vehicle::SeatPose) -> Entity {
     app.world_mut()
         .spawn((
             seated_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
             pose,
@@ -8224,12 +7659,15 @@ fn a_seat_start_plays_its_resolved_clip_once_then_hands_the_base_to_its_loop() {
         "the fallback plays until it finishes"
     );
     assert_eq!(drv.gait, Some(120));
-    // Complete the resolved Stand (node 1) cycle.
+    // Complete the resolved Stand cycle.
     app.world_mut()
         .entity_mut(unit)
-        .get_mut::<AnimationPlayer>()
+        .get_mut::<AnimPlayer>()
         .unwrap()
-        .stop(AnimationNodeIndex::new(1));
+        .bone_mut(0)
+        .unwrap()
+        .current
+        .ended = true;
     app.update();
     let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
     assert!(
@@ -8316,15 +7754,12 @@ fn an_exit_leaving_its_anims_plays_its_end() {
 fn a_looping_seat_upper_start_plays_once_then_hands_the_torso_to_its_loop() {
     let mut app = app();
     let mut model = seated_model();
-    let mut looping_start = clip(139, 8, true);
-    looping_start.upper_node = Some(AnimationNodeIndex::new(9));
-    model.clips.push(looping_start);
+    model.clips.push(clip(139, 8, true));
     let unit = app
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
             crate::vehicle::SeatPose {
@@ -8343,12 +7778,13 @@ fn a_looping_seat_upper_start_plays_once_then_hands_the_torso_to_its_loop() {
         "start arms once on the torso: {:?}",
         drv.overlay.map(|o| (o.id, o.looping))
     );
-    // Complete the start clip's single cycle on the torso node.
+    // Complete the start clip's single cycle on the torso bone.
+    let clock = *app.world().resource::<AnimClock>();
     app.world_mut()
         .entity_mut(unit)
-        .get_mut::<AnimationPlayer>()
+        .get_mut::<AnimPlayer>()
         .unwrap()
-        .stop(AnimationNodeIndex::new(9));
+        .clear_bone(1, false, true, &clock);
     app.update();
     let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
     assert!(drv.seat_upper_spent, "spent once its cycle finishes");
@@ -8463,42 +7899,17 @@ const PRECAST: u16 = 112; // its precast kit's
 /// A Glaive-Thrower-like unit (no clip has a torso variant) on `Vehicle` row 447 with `flags`,
 /// on a real graph so one-shots finish.
 fn thrower(app: &mut App, flags: u32) -> Entity {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
     let clips = [
         (0, true),       // Stand
         (5, true),       // Run
         (THROW, false),  // the throw
         (PRECAST, true), // the wind-up hold
     ];
-    let handles: Vec<_> = clips
-        .iter()
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(1.0);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let model = ModelAnimations {
-        graph: graph.clone(),
         clips: clips
             .iter()
-            .zip(nodes)
-            .map(|(&(id, looping), node)| {
-                let mut c = clip(id, 0, looping);
-                c.node = node;
-                c
-            })
+            .map(|&(id, looping)| clip(id, 0, looping))
             .collect(),
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -8521,9 +7932,7 @@ fn thrower(app: &mut App, flags: u32) -> Entity {
         .world_mut()
         .spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
             crate::vehicle::Vehicle {
@@ -8872,9 +8281,8 @@ fn a_state_kit_effect_plays_raw_under_0x1000000_and_resolves_otherwise() {
             raw,
             "kit flags {kit_flags:#x}"
         );
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
         assert!(
-            player.is_playing_animation(nodes[&want]),
+            plays_node(&app, unit, nodes[&want]),
             "kit flags {kit_flags:#x}"
         );
     }
@@ -8960,10 +8368,7 @@ fn spawn_submerge_unit(
     has_birth: bool,
     has_emerge: bool,
     stand_state: u32,
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     app.insert_resource(death_catalog());
     let mut rows: Vec<(u16, f32)> = vec![(0, 4.0), (201, 2.0), (202, 2.0)];
     if has_birth {
@@ -8972,39 +8377,20 @@ fn spawn_submerge_unit(
     if has_emerge {
         rows.push((224, 2.0));
     }
-    let handles: Vec<_> = rows
-        .iter()
-        .map(|&(_, d)| {
-            let mut c = AnimationClip::default();
-            c.set_duration(d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut animation_lookup = vec![0xffff; 512];
     for (slot, &(id, _)) in rows.iter().enumerate() {
         animation_lookup[id as usize] = slot as u16;
     }
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips: rows
             .iter()
-            .enumerate()
-            .map(|(i, &(id, d))| AnimClip {
+            .map(|&(id, d)| AnimClip {
                 anim_id: id,
-                node: nodes[i],
                 duration: d,
                 frequency: 0,
                 ..clip(id, 0, false)
             })
             .collect(),
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup,
         global_bones: Vec::new(),
@@ -9015,9 +8401,7 @@ fn spawn_submerge_unit(
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -9025,7 +8409,11 @@ fn spawn_submerge_unit(
             ])),
         ))
         .id();
-    let by_id = rows.iter().map(|&(id, _)| id).zip(nodes).collect();
+    let by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, _))| (id, i as u16))
+        .collect();
     (unit, by_id)
 }
 
@@ -9048,13 +8436,7 @@ fn the_submerge_stage_enters_holds_and_leaves_stand_state_9() {
     {
         let mut app = app();
         let (unit, nodes) = spawn_submerge_unit(&mut app, has_birth, has_emerge, 9);
-        let playing = |app: &App, id: u16| {
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .is_playing_animation(nodes[&id])
-        };
+        let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(201), "entered: Submerge");
         assert!(playing(&app, 201));
@@ -9083,13 +8465,7 @@ fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
     let mut app = app();
     // No Birth row: leaving 9 plays Emerge (224) directly (`0x73f17a`-`0x73f199`).
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
-    let playing = |app: &App, id: u16| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(nodes[&id])
-    };
+    let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
     app.update();
     set_stand_state(&mut app, unit, 9);
     app.update();
@@ -9509,8 +8885,7 @@ fn state_kit_anims_hold_while_their_auras_live_newest_first() {
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(40), "the newer aura's Fall wins");
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    assert!(player.is_playing_animation(nodes[&40]));
+    assert!(plays_node(&app, unit, nodes[&40]));
     for _ in 0..3 {
         app.update();
     }
@@ -9605,9 +8980,8 @@ fn a_raw_flagged_state_kit_keeps_its_id_and_another_resolves_through_the_tier() 
         app.update();
         app.update();
         assert_eq!(gait_of(&app, unit), Some(want), "kit flags {kit_flags:#x}");
-        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
         assert!(
-            player.is_playing_animation(nodes[&want]),
+            plays_node(&app, unit, nodes[&want]),
             "kit flags {kit_flags:#x}"
         );
     }
@@ -9697,13 +9071,13 @@ fn a_state_play_re_picks_the_base_only_when_the_torso_differs() {
     assert_eq!(recomputes(&mut app), vec![40], "the torso plays 14, not 40");
 }
 
-/// CryptLord's submerge rows on real clip assets: Stand and Submerged (202) loop, Submerge (201),
+/// CryptLord's submerge rows: Stand and Submerged (202) loop, Submerge (201),
 /// optionally Birth (127) and Emerge (224) play once; standing (stand state 0).
 fn spawn_submerger(
     app: &mut App,
     has_birth: bool,
     has_emerge: bool,
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     let mut rows: Vec<(u16, f32, bool)> =
         vec![(0, 4.0, true), (201, 2.367, false), (202, 2.0, true)];
     if has_birth {
@@ -9715,39 +9089,19 @@ fn spawn_submerger(
     spawn_timed(app, &rows)
 }
 
-/// A living unit with these `(anim, seconds, looping)` clips on a real graph, so they play out.
+/// A living unit with these `(anim, seconds, looping)` clips.
 fn spawn_timed(
     app: &mut App,
     rows: &[(u16, f32, bool)],
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     app.insert_resource(death_catalog());
-    let handles: Vec<_> = rows
-        .iter()
-        .map(|&(_, d, _)| {
-            let mut c = AnimationClip::default();
-            c.set_duration(d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut animation_lookup = vec![0xffff; 512];
     let clips = rows
         .iter()
-        .zip(&nodes)
         .enumerate()
-        .map(|(i, (&(id, duration, looping), &node))| {
+        .map(|(i, &(id, duration, looping))| {
             animation_lookup[id as usize] = i as u16;
             AnimClip {
-                node,
                 duration,
                 blend_time: 0.0,
                 ..clip(id, 0, looping)
@@ -9755,9 +9109,7 @@ fn spawn_timed(
         })
         .collect();
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips,
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup,
         global_bones: Vec::new(),
@@ -9768,9 +9120,7 @@ fn spawn_timed(
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -9778,7 +9128,11 @@ fn spawn_timed(
             ])),
         ))
         .id();
-    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    let by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.0, i as u16))
+        .collect();
     (unit, by_id)
 }
 
@@ -9792,13 +9146,7 @@ fn the_submerge_stage_follows_stand_state_9_in_and_out() {
     {
         let mut app = app();
         let (unit, nodes) = spawn_submerger(&mut app, has_birth, has_emerge);
-        let playing = |app: &App, id: u16| {
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .is_playing_animation(nodes[&id])
-        };
+        let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(0), "standing");
         set_stand_state(&mut app, unit, 9);
@@ -9834,13 +9182,7 @@ fn leaving_stand_state_9_for_another_pose_picks_emerge_then_birth() {
     for (has_emerge, want) in [(true, 224u16), (false, 127)] {
         let mut app = app();
         let (unit, nodes) = spawn_submerge_unit(&mut app, true, has_emerge, 9);
-        let playing = |app: &App, id: u16| {
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .is_playing_animation(nodes[&id])
-        };
+        let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(201), "submerge");
         advance(&mut app, 2500);
@@ -9876,13 +9218,7 @@ fn a_held_birth_survives_a_re_pick_event_until_its_end_re_picks() {
     app.world_mut()
         .entity_mut(unit)
         .insert(crate::net::FreshSpawn);
-    let playing = |app: &App, id: u16| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(nodes[&id])
-    };
+    let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
     assert!(playing(&app, 127));
@@ -9910,13 +9246,7 @@ fn a_held_birth_survives_a_re_pick_event_until_its_end_re_picks() {
 fn a_held_submerge_survives_a_re_pick_event_and_its_end_plays_submerged() {
     let mut app = app();
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
-    let playing = |app: &App, id: u16| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(nodes[&id])
-    };
+    let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
     app.update();
     set_stand_state(&mut app, unit, 9);
     app.update();
@@ -9965,13 +9295,7 @@ fn a_held_submerge_survives_a_re_pick_event_and_its_end_plays_submerged() {
 fn an_emerge_plays_on_between_events_and_the_next_event_re_picks_over_it() {
     let mut app = app();
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
-    let playing = |app: &App, id: u16| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(nodes[&id])
-    };
+    let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
     app.update();
     set_stand_state(&mut app, unit, 9);
     app.update();
@@ -10312,8 +9636,7 @@ fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
             .world_mut()
             .spawn((
                 caster_model(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 AnimDriver::default(),
                 Engaged(0),
                 Wielded {
@@ -10376,15 +9699,7 @@ fn a_missing_kit_anim_runs_its_fallback_on_through_every_base_play() {
         app.update();
         assert_eq!(gait_of(&app, unit), Some(126));
         advance(&mut app, 500);
-        let seek = |app: &App| {
-            app.world()
-                .entity(unit)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .animation(nodes[&0])
-                .unwrap()
-                .seek_time()
-        };
+        let seek = |app: &App| speed_and_time(app, unit, nodes[&0]).unwrap().1;
         let before = seek(&app);
         assert!(before > 0.2, "{event}: the fallback played ({before})");
         match event {
@@ -10418,16 +9733,13 @@ fn a_missing_kit_anim_runs_its_fallback_on_through_every_base_play() {
     }
 }
 
-/// A creature for the override and stand-state edges: Stand, Stun (14, SpineLow node 20),
-/// AttackUnarmed (16), Fall (40), EmoteEat (61, SpineLow node 21), Submerge (201), Submerged
-/// (202), Birth (127) and Emerge (224), with the authored-id table `owns` reads.
+/// A creature for the override and stand-state edges: Stand, Stun (14), AttackUnarmed (16),
+/// Fall (40), EmoteEat (61), Submerge (201), Submerged (202), Birth (127) and Emerge (224),
+/// with an upper-body bone and the authored-id table `owns` reads.
 fn spawn_anim_probe(
     app: &mut App,
     stand_state: u32,
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     app.insert_resource(death_catalog());
     let rows: Vec<(u16, f32, bool)> = vec![
         (0, 4.0, true),
@@ -10440,59 +9752,32 @@ fn spawn_anim_probe(
         (202, 2.0, true),
         (224, 2.0, false),
     ];
-    let handles: Vec<_> = rows
-        .iter()
-        .map(|&(_, d, _)| {
-            let mut c = AnimationClip::default();
-            c.set_duration(d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut animation_lookup = vec![0xffff; 512];
     let clips = rows
         .iter()
-        .zip(&nodes)
         .enumerate()
-        .map(|(i, (&(id, duration, looping), &node))| {
+        .map(|(i, &(id, duration, looping))| {
             animation_lookup[id as usize] = i as u16;
-            let mut c = AnimClip {
-                node,
+            AnimClip {
                 duration,
                 blend_time: 0.0,
                 ..clip(id, 0, looping)
-            };
-            match id {
-                14 => c.upper_node = Some(AnimationNodeIndex::new(20)),
-                61 => c.upper_node = Some(AnimationNodeIndex::new(21)),
-                _ => {}
             }
-            c
         })
         .collect();
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips,
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup,
         global_bones: Vec::new(),
         first_seq: None,
-        pose: Default::default(),
+        pose: upper_pose(),
     };
     let unit = app
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -10500,7 +9785,11 @@ fn spawn_anim_probe(
             ])),
         ))
         .id();
-    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    let by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.0, i as u16))
+        .collect();
     (unit, by_id)
 }
 
@@ -10524,13 +9813,7 @@ fn probe_swing(app: &mut App, unit: Entity, seq: u64) {
 /// (`0x73ac62`), so 202 holds.
 #[test]
 fn a_live_state_kit_replaces_the_submerge_pick() {
-    let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(node)
-    };
+    let playing = |app: &App, unit: Entity, node: u16| plays_node(app, unit, node);
     // Entering 9 with the effect present from the first frame: the picked 201 becomes 14.
     {
         let mut app = app();
@@ -10595,9 +9878,8 @@ fn stand_state_9_mid_swing_plays_submerge_201() {
     set_stand_state(&mut app, unit, 9);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(201), "entering 9 mid-swing");
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    assert!(player.is_playing_animation(nodes[&201]));
-    assert!(!player.is_playing_animation(nodes[&16]));
+    assert!(plays_node(&app, unit, nodes[&201]));
+    assert!(!plays_node(&app, unit, nodes[&16]));
     advance(&mut app, 2100);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(202), "then holds Submerged");
@@ -10609,31 +9891,17 @@ fn stand_state_9_mid_swing_plays_submerge_201() {
 /// its own sequence flag.
 #[test]
 fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
-    let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+    let playing = |app: &App, unit: Entity, node: u16| plays_node(app, unit, node);
+    let seek = |app: &App, unit: Entity, node: u16| speed_and_time(app, unit, node).unwrap().1;
+    let repeating = |app: &App, unit: Entity, node: u16| {
         app.world()
             .entity(unit)
-            .get::<AnimationPlayer>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .is_playing_animation(node)
-    };
-    let seek = |app: &App, unit: Entity, node: AnimationNodeIndex| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
+            .armed_bones()
+            .iter()
+            .find_map(|(_, s)| (s.current.clip == Some(node)).then_some(s.current.looping))
             .unwrap()
-            .animation(node)
-            .unwrap()
-            .seek_time()
-    };
-    let repeating = |app: &App, unit: Entity, node: AnimationNodeIndex| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .animation(node)
-            .unwrap()
-            .repeat_mode()
-            == bevy::animation::RepeatAnimation::Forever
     };
     let mut app = app();
     let (unit, nodes) = spawn_anim_probe(&mut app, 0);
@@ -10746,26 +10014,23 @@ fn a_swing_that_first_arms_a_looping_override_loops_it() {
             under: None,
         }
     );
-    let active = app
+    let root = app
         .world()
         .entity(unit)
-        .get::<AnimationPlayer>()
+        .get::<AnimPlayer>()
         .unwrap()
-        .animation(nodes[&14])
+        .root()
+        .filter(|s| s.current.clip == Some(nodes[&14]))
         .expect("the override plays");
-    assert_eq!(
-        active.repeat_mode(),
-        bevy::animation::RepeatAnimation::Forever,
-        "the kit anim is a loop"
-    );
+    assert!(root.current.looping, "the kit anim is a loop");
 }
 
 /// A masked one-shot has a free torso (`0x71e52c`) and the override's anim takes a live one
-/// (`0x71e528`-`0x71e58c`): EmoteEat's request, then the next one's Stun (14) on its SpineLow node.
+/// (`0x71e528`-`0x71e58c`): EmoteEat's request, then the next one's Stun (14) on its SpineLow bone.
 #[test]
 fn a_live_override_takes_a_live_torso() {
     let mut app = app();
-    let (unit, _) = spawn_anim_probe(&mut app, 0);
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
     app.world_mut()
         .entity_mut(unit)
         .insert((state_kit(14, 0), crate::net::FacingStep(0.3)));
@@ -10790,12 +10055,14 @@ fn a_live_override_takes_a_live_torso() {
         .overlay
         .expect("a masked key-bone play");
     assert_eq!(
-        overlay.node,
-        AnimationNodeIndex::new(20),
-        "Stun's SpineLow node, not EmoteEat's"
+        overlay.clip, nodes[&14],
+        "Stun's clip on SpineLow, not EmoteEat's"
     );
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    assert!(player.is_playing_animation(overlay.node));
+    let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+    assert_eq!(
+        player.bone(overlay.bone).and_then(|s| s.current.clip),
+        Some(overlay.clip)
+    );
 }
 
 /// A mount aura's state-kit `AnimID` becomes the mounted rider's animation: 91 by default
@@ -10817,9 +10084,7 @@ mod mount_anim {
             clips.push(clip(anim, 3, true));
         }
         ModelAnimations {
-            graph: Handle::default(),
             clips,
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -10846,8 +10111,7 @@ mod mount_anim {
     ) -> Entity {
         let mut e = app.world_mut().spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(
                 FIELD_MOUNTDISPLAYID,
@@ -10879,11 +10143,11 @@ mod mount_anim {
     }
 
     fn playing(app: &App, unit: Entity, node: u32) -> bool {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(AnimationNodeIndex::new(node as usize))
+        let player = app.world().entity(unit).get::<AnimPlayer>().unwrap();
+        if node == 20 {
+            return player.bone(1).and_then(|s| s.current.clip).is_some();
+        }
+        plays_node(app, unit, (node - 1) as u16)
     }
 
     /// The aura lands while on foot; mounting then seats the rider on the kit's anim (`0x73d5d0`).
@@ -11018,10 +10282,13 @@ mod mount_anim {
     fn a_mounted_torso_holding_the_mount_anim_releases_the_key_bone() {
         const ANIM: u16 = 14; // the upper set (14..=36), never the full set
         let mut app = pin_state_kit_app(&[mount_pin(Some(ANIM))]);
-        let mut upper = clip(ANIM, 3, true);
-        upper.upper_node = Some(AnimationNodeIndex::new(20));
         let model = ModelAnimations {
-            clips: vec![clip(0, 1, true), clip(MOUNT_ANIM, 2, true), upper],
+            clips: vec![
+                clip(0, 1, true),
+                clip(MOUNT_ANIM, 2, true),
+                clip(ANIM, 3, true),
+            ],
+            pose: upper_pose(),
             ..rider_model(None)
         };
         let unit = spawn_rider(&mut app, 2404, false, model);
@@ -11082,9 +10349,7 @@ mod mount_anim_pins {
             clips.push(clip(id, 10 + i as u32, true));
         }
         ModelAnimations {
-            graph: Handle::default(),
             clips,
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -11096,8 +10361,7 @@ mod mount_anim_pins {
     fn spawn(app: &mut App, model: ModelAnimations, ours: bool) -> Entity {
         let mut e = app.world_mut().spawn((
             model,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, DISPLAY)])),
             MovementState::default(),
@@ -11153,11 +10417,15 @@ mod mount_anim_pins {
     }
 
     fn plays(app: &App, unit: Entity, node: u32) -> bool {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(AnimationNodeIndex::new(node as usize))
+        let idx = match node {
+            1 => 0,
+            2 => 1,
+            10 => 2,
+            11 => 3,
+            20 => 3,
+            other => other as u16,
+        };
+        plays_node(app, unit, idx)
     }
 
     /// `0x724a69`-`0x724acf`: a mount aura's state kit AnimID becomes the unit's mount animation,
@@ -11374,10 +10642,10 @@ mod mount_anim_pins {
         assert_eq!(
             app.world()
                 .entity(unit)
-                .get::<AnimationTransitions>()
+                .get::<AnimPlayer>()
                 .unwrap()
-                .get_main_animation(),
-            Some(AnimationNodeIndex::new(10)),
+                .root_clip(),
+            Some(2),
             "the carpet seat takes the base from the locked Knockdown"
         );
     }
@@ -11499,13 +10767,15 @@ fn hold_bits(app: &App, unit: Entity) -> u32 {
         .bits()
 }
 
-/// Whether `unit` plays `node`.
-fn plays_node(app: &App, unit: Entity, node: AnimationNodeIndex) -> bool {
+/// Whether `unit` plays `clip_idx` in any armed bone's current or outgoing slot.
+fn plays_node(app: &App, unit: Entity, clip_idx: u16) -> bool {
     app.world()
         .entity(unit)
-        .get::<AnimationPlayer>()
+        .get::<AnimPlayer>()
         .unwrap()
-        .is_playing_animation(node)
+        .armed_bones()
+        .iter()
+        .any(|(_, s)| s.current.clip == Some(clip_idx) || s.outgoing.clip == Some(clip_idx))
 }
 
 /// A base one-shot that sets no hold bit, Emerge (224) played on leaving stand state 9
@@ -12163,44 +11433,22 @@ fn spawn_lookup_unit(
     app: &mut App,
     rows: &[(u16, f32, bool)],
     stand_state: u32,
-) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
+) -> (Entity, std::collections::HashMap<u16, u16>) {
     app.insert_resource(death_catalog());
-    let handles: Vec<_> = rows
-        .iter()
-        .map(|&(_, d, _)| {
-            let mut c = AnimationClip::default();
-            c.set_duration(d);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
     let mut animation_lookup = vec![0xffff; 512];
     for (slot, &(id, _, _)) in rows.iter().enumerate() {
         animation_lookup[id as usize] = slot as u16;
     }
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
         clips: rows
             .iter()
-            .enumerate()
-            .map(|(i, &(id, d, looping))| AnimClip {
+            .map(|&(id, d, looping)| AnimClip {
                 anim_id: id,
-                node: nodes[i],
                 duration: d,
                 blend_time: 0.0,
                 ..clip(id, 0, looping)
             })
             .collect(),
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup,
         global_bones: Vec::new(),
@@ -12211,9 +11459,7 @@ fn spawn_lookup_unit(
         .world_mut()
         .spawn((
             anims,
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph_handle),
+            AnimPlayer::default(),
             AnimDriver::default(),
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -12221,7 +11467,11 @@ fn spawn_lookup_unit(
             ])),
         ))
         .id();
-    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    let by_id = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.0, i as u16))
+        .collect();
     (unit, by_id)
 }
 
@@ -12374,47 +11624,21 @@ fn a_cast_clear_kit_with_no_casting_hold_re_picks_over_the_one_shot() {
     assert!(!plays_node(&app, unit, nodes[&224]), "Emerge cut");
 }
 
-/// Stand, Run, a cast with its torso twin and a looping dance, each 1 s, on a real graph.
+/// Stand, Run, a cast and a looping dance, each 1 s, with an upper-body bone.
 fn stand_kit_unit(app: &mut App) -> Entity {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
-    let clips = [(0, true), (5, true), (54, false), (69, true), (54, false)];
-    let handles: Vec<_> = clips
+    let clips = [(0, true), (5, true), (54, false), (69, true)];
+    let own: Vec<_> = clips
         .iter()
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(1.0);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
+        .map(|&(id, looping)| clip(id, 0, looping))
         .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let mut own: Vec<_> = clips[..4]
-        .iter()
-        .zip(&nodes)
-        .map(|(&(id, looping), &node)| AnimClip {
-            node,
-            ..clip(id, 0, looping)
-        })
-        .collect();
-    own[2].upper_node = Some(nodes[4]);
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph.clone(),
                 clips: own,
                 ..caster_model()
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph),
+            AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
         ))
@@ -12436,16 +11660,14 @@ fn kit_anim(app: &mut App, unit: Entity, anim_id: u16, play: u8) {
 
 /// The clip on bone 0 and its elapsed time.
 fn base_clip(app: &App, unit: Entity) -> (u16, f32) {
+    let now = clock_now(app);
     let e = app.world().entity(unit);
-    let node = e
-        .get::<AnimationTransitions>()
-        .unwrap()
-        .get_main_animation()
-        .unwrap();
+    let root = e.get::<AnimPlayer>().unwrap().root().unwrap();
+    let idx = root.current.clip.unwrap();
     let anims = e.get::<ModelAnimations>().unwrap();
-    let id = anims.clips.iter().find(|c| c.node == node).unwrap().anim_id;
-    let player = e.get::<AnimationPlayer>().unwrap();
-    (id, player.animation(node).unwrap().elapsed())
+    let id = anims.clips[usize::from(idx)].anim_id;
+    let elapsed = (now - root.current.start_ms).max(0) as f32 / 1000.0;
+    (id, elapsed)
 }
 
 /// A play of the id already on bone 0 arms nothing (`0x738000`), so an idle unit's Stand runs on,
@@ -12504,13 +11726,15 @@ fn a_kits_stand_moves_a_torso_cast_down_to_the_base() {
     advance(&mut app, 400);
     kit_anim(&mut app, unit, 0, 0);
     let (id, _) = base_clip(&app, unit);
-    let e = app.world().entity(unit);
-    let node = e
-        .get::<AnimationTransitions>()
+    let now = clock_now(&app);
+    let root = app
+        .world()
+        .entity(unit)
+        .get::<AnimPlayer>()
         .unwrap()
-        .get_main_animation();
-    let player = e.get::<AnimationPlayer>().unwrap();
-    let at = player.animation(node.unwrap()).unwrap().seek_time();
+        .root()
+        .unwrap();
+    let at = root.current.sample_time_ms(now) as f32 / 1000.0;
     assert!(id == 54 && at > 0.4, "the cast at {at}");
     // The torso plays on beside it (`0x73908f`, `0x73804b`).
     assert!(driver(&app, unit).overlay.is_some_and(|ov| ov.id == 54));
@@ -12521,10 +11745,6 @@ fn a_kits_stand_moves_a_torso_cast_down_to_the_base() {
 fn a_kits_stand_leaves_a_seated_passenger_seated() {
     let mut app = app();
     let unit = stand_kit_unit(&mut app);
-    // Stand with a torso twin too, as the characters have.
-    let mut body = app.world_mut().entity_mut(unit);
-    let mut anims = body.get_mut::<ModelAnimations>().unwrap();
-    anims.clips[0].upper_node = anims.clips[2].upper_node;
     app.world_mut()
         .entity_mut(unit)
         .insert(crate::vehicle::SeatPose {
@@ -12701,8 +11921,7 @@ fn walk_keys(app: &mut App) {
     crate::scene_keys::plugin(app);
     app.configure_sets(
         PostUpdate,
-        crate::go_anim::AnimKeyFire
-            .after(bevy::animation::transition::expire_completed_transitions),
+        crate::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
     );
 }
 
@@ -12727,54 +11946,30 @@ fn key(time: f32, ident: &[u8; 4]) -> benilla_assets::ClipEvent {
     }
 }
 
-/// A unit whose looping Stand (0) and one-shot cast (54), with its masked twin, are a second long with keys at 0 and 0.5.
-fn keyed_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
-    let handles: Vec<_> = (0..3)
-        .map(|_| {
-            let mut c = AnimationClip::default();
-            c.set_duration(1.0);
-            app.world_mut()
-                .resource_mut::<Assets<AnimationClip>>()
-                .add(c)
-        })
-        .collect();
-    let (graph, nodes) = AnimationGraph::from_clips(handles);
-    let graph = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
+/// A unit whose looping Stand (0) and one-shot cast (54) are a second long with keys at 0 and 0.5.
+fn keyed_unit(app: &mut App) -> (Entity, Vec<u16>) {
     let mut stand = clip(0, 0, true);
-    stand.node = nodes[0];
     stand.replay = (1, 1);
     stand.events = vec![key(0.0, b"$CSS"), key(0.5, b"$CAH")].into();
     let mut cast = clip(54, 0, false);
-    cast.node = nodes[1];
-    cast.upper_node = Some(nodes[2]);
     cast.events = vec![key(0.0, b"$CSS"), key(0.5, b"$CAH")].into();
     let unit = app
         .world_mut()
         .spawn((
             ModelAnimations {
-                graph: graph.clone(),
                 clips: vec![stand, cast],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
                 first_seq: None,
-                pose: Default::default(),
+                pose: upper_pose(),
             },
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimationGraphHandle(graph),
+            AnimPlayer::default(),
             AnimDriver::default(),
             GlobalTransform::default(),
         ))
         .id();
-    (unit, nodes)
+    (unit, vec![0, 1])
 }
 
 /// A loop re-picked to the variation it was playing fires each key clear of the end once a pass (`0x826bf4`).
@@ -12784,15 +11979,21 @@ fn a_loop_repicked_to_the_same_variation_fires_each_key_once_a_pass() {
     for steps in [&[16u64][..], &[33, 7, 21, 5]] {
         let mut app = app();
         walk_keys(&mut app);
-        let (unit, nodes) = keyed_unit(&mut app);
-        let (mut fired, mut arms, mut last) = (Vec::new(), 0, f32::MAX);
+        let (unit, _nodes) = keyed_unit(&mut app);
+        let (mut fired, mut arms, mut last_start) = (Vec::new(), 0, i64::MIN);
         for step in steps.iter().cycle().take(6000 / steps.len()) {
             advance(&mut app, *step);
             fired.extend(keys_fired(&mut app));
-            let player = app.world().get::<AnimationPlayer>(unit).unwrap();
-            let elapsed = player.animation(nodes[0]).unwrap().elapsed();
-            arms += u32::from(elapsed < last);
-            last = elapsed;
+            let start = app
+                .world()
+                .get::<AnimPlayer>(unit)
+                .unwrap()
+                .root()
+                .unwrap()
+                .current
+                .start_ms;
+            arms += u32::from(start != last_start);
+            last_start = start;
         }
         assert!(arms > 10, "the node is armed again each window: {arms}");
         let count = |ident: &[u8; 4]| fired.iter().filter(|k| *k == ident).count();
@@ -12840,18 +12041,24 @@ fn a_repicked_loop_fires_its_head_key_in_its_arms_frame() {
     for (step, short) in [(100, false), (1200, true)] {
         let mut app = app();
         walk_keys(&mut app);
-        let (unit, nodes) = keyed_unit(&mut app);
+        let (unit, _nodes) = keyed_unit(&mut app);
         rekey(&mut app, unit, &[0.0]);
         app.update();
         app.update();
         keys_fired(&mut app);
-        let (mut arms, mut last) = (0, f32::MAX);
+        let (mut arms, mut last_start) = (0, i64::MIN);
         for frame in 0..30 {
             advance(&mut app, step);
-            let player = app.world().get::<AnimationPlayer>(unit).unwrap();
-            let elapsed = player.animation(nodes[0]).unwrap().elapsed();
-            let armed = short || elapsed < last;
-            last = elapsed;
+            let start = app
+                .world()
+                .get::<AnimPlayer>(unit)
+                .unwrap()
+                .root()
+                .unwrap()
+                .current
+                .start_ms;
+            let armed = short || start != last_start;
+            last_start = start;
             let heads = keys_fired(&mut app).len();
             if frame > 0 {
                 assert_eq!(heads, usize::from(armed), "frame {frame} of {step} ms");
@@ -12908,36 +12115,64 @@ fn play_out(app: &mut App) -> Vec<[u8; 4]> {
 fn a_clip_moved_onto_a_used_key_bone_fires_only_the_keys_ahead() {
     // Where the moved clip stands, and the `$CAH` keys (at 0.5 s) still to come.
     for (at, ahead) in [(0.71, 0), (0.1, 1), (0.499, 1)] {
-        let mut app = app();
+        let mut app = App::new();
+        app.init_resource::<benilla_assets::AnimRng>();
+        app.add_plugins((
+            MinimalPlugins.build().disable::<bevy::time::TimePlugin>(),
+            AssetPlugin::default(),
+        ));
+        app.init_resource::<Time>();
+        app.init_resource::<AnimClock>();
+        app.init_resource::<NextStep>();
+        app.add_systems(bevy::app::First, step_clock);
+        app.add_systems(
+            PostUpdate,
+            (
+                benilla_world::rig_anim::advance_anim_clock,
+                step_player_clocks,
+            )
+                .chain()
+                .in_set(bevy::app::AnimationSystems),
+        );
         walk_keys(&mut app);
         let (unit, nodes) = keyed_unit(&mut app);
-        app.world_mut()
-            .entity_mut(unit)
-            .remove::<AnimationTransitions>();
+        rekey(&mut app, unit, &[]);
         // The key bone's earlier play, scanned most of its way.
         let arm = |app: &mut App, from_base: Option<f32>| {
+            let clock = *app.world().resource::<AnimClock>();
             let mut e = app.world_mut().entity_mut(unit);
             let anims = e.get::<ModelAnimations>().unwrap().clone();
             let mut drv = e.take::<AnimDriver>().unwrap();
-            let mut player = e.take::<AnimationPlayer>().unwrap();
+            let mut player = e.take::<AnimPlayer>().unwrap();
             drv.overlay = None;
-            let mut tr = AnimationTransitions::new();
-            let base = tr.play(&mut player, nodes[1], std::time::Duration::ZERO);
-            base.seek_to(from_base.unwrap_or(0.0));
+            let start_ms = from_base.map_or(0, |s| (s * 1000.0).round() as i32);
+            player.arm_bone(
+                0,
+                nodes[1],
+                &anims.clips[usize::from(nodes[1])],
+                ArmParams {
+                    time_ms: start_ms,
+                    blend: false,
+                    ..Default::default()
+                },
+                &clock,
+            );
             let split = super::select::SplitState::default();
             let moved = super::transplant_up(
                 &mut drv,
                 &mut player,
-                &tr,
                 &anims,
                 None,
                 unit,
                 54,
                 5,
                 &split,
+                &clock,
             );
             assert!(moved, "the cast moves up");
-            player.stop(nodes[1]);
+            if let Some(root) = player.bone_mut(0) {
+                root.current.ended = true;
+            }
             e.insert((drv, player));
         };
         arm(&mut app, None);
@@ -12953,16 +12188,27 @@ fn a_clip_restarted_in_mid_play_fires_no_key_it_never_reached() {
     let mut app = app();
     walk_keys(&mut app);
     let (unit, nodes) = keyed_unit(&mut app);
-    let mut e = app.world_mut().entity_mut(unit);
-    let mut tr = e.take::<AnimationTransitions>().unwrap();
-    e.insert(AnimDriver::playing_gait(54));
-    let restart = |app: &mut App, tr: &mut AnimationTransitions| {
-        let mut player = app.world_mut().get_mut::<AnimationPlayer>(unit).unwrap();
-        tr.play(&mut player, nodes[1], std::time::Duration::ZERO);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimDriver::playing_gait(54));
+    let restart = |app: &mut App| {
+        let clock = *app.world().resource::<AnimClock>();
+        let mut e = app.world_mut().entity_mut(unit);
+        let clip = e.get::<ModelAnimations>().unwrap().clips[usize::from(nodes[1])].clone();
+        e.get_mut::<AnimPlayer>().unwrap().arm_bone(
+            0,
+            nodes[1],
+            &clip,
+            ArmParams {
+                blend: false,
+                ..Default::default()
+            },
+            &clock,
+        );
     };
     let mut fired = Vec::new();
     for _ in 0..4 {
-        restart(&mut app, &mut tr);
+        restart(&mut app);
         for _ in 0..20 {
             advance(&mut app, 16);
             fired.extend(keys_fired(&mut app));
@@ -12970,7 +12216,7 @@ fn a_clip_restarted_in_mid_play_fires_no_key_it_never_reached() {
     }
     assert_eq!(fired, [*b"$CSS"; 4], "cut at 0.32 s, short of the hit key");
     fired.clear();
-    restart(&mut app, &mut tr);
+    restart(&mut app);
     fired.extend(play_out(&mut app));
     assert_eq!(fired, [*b"$CSS", *b"$CAH"]);
 }

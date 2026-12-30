@@ -3132,7 +3132,6 @@ mod tests {
             active: true,
             drawn: true,
             parked_at: 0.0,
-            fade_out: None,
         }
     }
 

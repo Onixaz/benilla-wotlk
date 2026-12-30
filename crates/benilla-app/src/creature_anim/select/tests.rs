@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::creature_anim::move_flags::MoveFlags;
-use bevy::animation::graph::AnimationNodeIndex;
 
 fn moving_forward(speed: f32) -> MovementState {
     MovementState {
@@ -26,7 +25,6 @@ fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
     AnimClip {
         anim_id,
         seq_index: 0,
-        node: AnimationNodeIndex::new(0),
         looping: true,
         duration: 1.0,
         move_speed,
@@ -36,8 +34,6 @@ fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,

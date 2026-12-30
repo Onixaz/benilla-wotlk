@@ -8,21 +8,20 @@
 //!
 //! The load arm passes blend off (`0x8342e1`), so its pick starts at once. The loop-end roll passes
 //! blend on (`0x832154`), so the reference crossfades from the variation that ended into the new
-//! one over the new sequence's blend time ([`SequenceFade`], `0x826cf8`-`0x826d45`).
+//! one over the new sequence's blend time (`0x826cf8`-`0x826d45`).
 //!
 //! The ranged weapon's Stand is armed the same way, with variation −1 and blend on, at the
 //! un-nock reset and the bow arm of `$BWR` (`0x72b051`, `0x732eb9`), and its BowPull with
 //! variation 0 (`0x756165`), which clears the mark: [`ItemIdleRoll::rearm`] and
 //! [`ItemIdleRoll::hold`].
 
-use bevy::animation::graph::AnimationNodeIndex;
 use bevy::prelude::*;
 
 use benilla_assets::{AnimRng, ModelAnimations};
-use benilla_world::doodad_anim::SequenceFade;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 /// The idle arm of a posed item whose idle id has more than one variation; on the item root, beside
-/// its `AnimationPlayer` and `ModelAnimations`.
+/// its [`AnimPlayer`] and [`ModelAnimations`].
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct ItemIdleRoll {
     /// The id the arm rolls variations of ([`ModelAnimations::idle_clip`]'s).
@@ -37,8 +36,6 @@ pub(crate) struct ItemIdleRoll {
     held: bool,
     /// The variation playing, `None` until the next roll.
     pub(crate) armed: Option<ArmedVariation>,
-    /// The clip a blended roll is fading out of.
-    fade: Option<SequenceFade>,
 }
 
 impl ItemIdleRoll {
@@ -49,7 +46,6 @@ impl ItemIdleRoll {
             blend_in: false,
             held: false,
             armed: None,
-            fade: None,
         }
     }
 
@@ -67,15 +63,14 @@ impl ItemIdleRoll {
     pub(crate) fn hold(&mut self) {
         self.held = true;
         self.armed = None;
-        self.fade = None;
     }
 }
 
-/// One rolled variation: its graph node, where it started on the shared clock, its length and
-/// whether it loops.
+/// One rolled variation: its clip index into [`ModelAnimations::clips`], where it started on the
+/// shared clock, its length and whether it loops.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ArmedVariation {
-    pub(crate) node: AnimationNodeIndex,
+    pub(crate) clip: u16,
     pub(crate) start: f32,
     pub(crate) duration: f32,
     pub(crate) looping: bool,
@@ -88,55 +83,14 @@ impl ArmedVariation {
     }
 }
 
-/// One arm of a variation at `now` through `0x826c40`: with blend off the old clip is dropped
-/// (`0x826c7a`); with blend on a fade still over half weight is kept with its end (`0x826ceb`),
-/// else the clip playing becomes the outgoing one, fading over the new sequence's blend time
-/// (`0x826cf8`-`0x826d45`). A zero blend time ends that fade at once. The player cannot play one
-/// node twice, so a variation armed over itself, or over the clip fading out, plays alone.
-fn arm_fade(
-    fade: Option<SequenceFade>,
-    playing: Option<AnimationNodeIndex>,
-    next: AnimationNodeIndex,
-    blend_on: bool,
-    blend_time: f32,
-    now: f32,
-) -> Option<SequenceFade> {
-    if !blend_on {
-        return None;
-    }
-    let fade = match fade.filter(|f| f.weight(now) > 0.5) {
-        Some(kept) => Some(kept),
-        None => playing
-            .filter(|_| blend_time > 0.0)
-            .map(|out| SequenceFade::new(out, now, blend_time)),
-    };
-    fade.filter(|f| f.node() != next)
-}
-
-/// Weigh the fading clip against the playing variation, and drop it once its weight reaches 0.
-fn weigh_fade(roll: &mut ItemIdleRoll, player: &mut AnimationPlayer, now: f32) {
-    let Some(fade) = roll.fade else { return };
-    let w = fade.weight(now);
-    if w <= 0.0 {
-        player.stop(fade.node());
-        roll.fade = None;
-    } else if let Some(out) = player.animation_mut(fade.node()) {
-        out.set_weight(w);
-    }
-    let incoming = 1.0 - w.max(0.0);
-    if let Some(a) = roll.armed.and_then(|a| player.animation_mut(a.node)) {
-        a.set_weight(incoming);
-    }
-}
-
 /// Roll the first variation of each newly armed item, and a new one wherever the playing one has
-/// reached its end, then seek the player to the time since the variation started and weigh the
-/// fade out of the one before. Runs in the scene's time advance, after the players advance, the
+/// reached its end, through [`AnimPlayer::arm_bone`] (`0x826c40`), which owns the outgoing blend
+/// slot, smoothstep weight, and `> 0.5` refusal. Runs in the scene's time advance, after the
 /// ranged weapon's arms and before the poses are evaluated.
 pub(crate) fn roll_item_idle(
     time: Res<Time>,
     mut rng: ResMut<AnimRng>,
-    mut items: Query<(&mut ItemIdleRoll, &ModelAnimations, &mut AnimationPlayer)>,
+    mut items: Query<(&mut ItemIdleRoll, &ModelAnimations, &mut AnimPlayer)>,
 ) {
     let now = time.elapsed_secs();
     for (mut roll, anims, mut player) in &mut items {
@@ -152,7 +106,7 @@ impl ItemIdleRoll {
         now: f32,
         rng: &mut AnimRng,
         anims: &ModelAnimations,
-        player: &mut AnimationPlayer,
+        player: &mut AnimPlayer,
     ) {
         if self.held {
             return;
@@ -160,37 +114,43 @@ impl ItemIdleRoll {
         let (mut start, blend_on) = match self.armed {
             None => (self.armed_at, self.blend_in),
             Some(a) if a.ended(now) => (a.start + a.duration, true),
-            Some(_) => {
-                weigh_fade(self, player, now);
-                return;
-            }
+            Some(_) => return,
         };
-        // The clip that plays before this arm: the rolled variation, or for a re-arm what another
-        // arm left on the player, the heaviest that is not fading out.
-        let mut playing = self.armed.map(|a| a.node).or_else(|| {
-            let fading = self.fade.map(|f| f.node());
-            player
-                .playing_animations()
-                .filter(|(n, _)| Some(**n) != fading)
-                .max_by(|a, b| a.1.weight().total_cmp(&b.1.weight()))
-                .map(|(n, _)| *n)
-        });
-        let mut fade = self.fade;
+        let now_ms = (f64::from(now) * 1000.0).round() as i64;
+        // Loop-end variation re-arms run inside the callback walk (`0x831fc0`), so no +1 ms shift.
+        let clock = AnimClock::in_walk(now_ms, now_ms);
         let mut armed = None;
         // A frame longer than a variation passes several ends, each with its own roll and its own
         // pass through the blend. Bounded, so a long stall costs a few rolls, not one per loop.
         for _ in 0..64 {
-            let Some(clip) = anims.pick_variation(self.anim_id, rng.draw()) else {
+            let Some(clip_idx) = anims.pick_variation_index(self.anim_id, rng.draw()) else {
                 break;
             };
+            let clip = &anims.clips[clip_idx as usize];
             let next = ArmedVariation {
-                node: clip.node,
+                clip: clip_idx,
                 start,
                 duration: clip.duration,
                 looping: clip.looping,
             };
-            fade = arm_fade(fade, playing, next.node, blend_on, clip.blend_time, now);
-            playing = Some(next.node);
+            let overshoot_ms = if next.ended(now) {
+                0
+            } else {
+                ((f64::from(now - start)) * 1000.0).round().max(0.0) as i32
+            };
+            player.arm_bone(
+                0,
+                clip_idx,
+                clip,
+                ArmParams {
+                    requested_id: Some(self.anim_id),
+                    time_ms: overshoot_ms,
+                    blend: blend_on,
+                    auto_vary: true,
+                    ..ArmParams::default()
+                },
+                &clock,
+            );
             armed = Some(next);
             if !next.ended(now) {
                 break;
@@ -201,7 +161,7 @@ impl ItemIdleRoll {
             // No clip for the id (never at spawn, which counts its variations): the player keeps
             // what it plays, and a still entry asks no more.
             self.armed = Some(ArmedVariation {
-                node: AnimationNodeIndex::new(0),
+                clip: 0,
                 start: now,
                 duration: 0.0,
                 looping: false,
@@ -211,32 +171,25 @@ impl ItemIdleRoll {
         if next.ended(now) {
             // The bound ran out: carry on from the last end before `now`.
             next.start = now - (now - next.start).rem_euclid(next.duration);
+            if let Some(clip) = anims.clip(next.clip) {
+                let overshoot_ms = ((f64::from(now - next.start)) * 1000.0).round().max(0.0) as i32;
+                player.arm_bone(
+                    0,
+                    next.clip,
+                    clip,
+                    ArmParams {
+                        requested_id: Some(self.anim_id),
+                        time_ms: overshoot_ms,
+                        blend: blend_on,
+                        auto_vary: true,
+                        ..ArmParams::default()
+                    },
+                    &clock,
+                );
+            }
         }
         self.armed = Some(next);
         self.blend_in = false;
-        // Everything but the fading clip stops; the fading one keeps its own clock, as the
-        // reference's secondary sequence goes on advancing (`0x82f60c`-`0x82f62b`).
-        let keep = fade.map(|f| f.node());
-        let stop: Vec<_> = player
-            .playing_animations()
-            .map(|(&n, _)| n)
-            .filter(|&n| Some(n) != keep)
-            .collect();
-        for n in stop {
-            player.stop(n);
-        }
-        let active = player.play(next.node);
-        if next.looping {
-            active.repeat();
-        }
-        active.seek_to(now - next.start);
-        self.fade = fade;
-        if self.fade.is_none() {
-            if let Some(a) = player.animation_mut(next.node) {
-                a.set_weight(1.0);
-            }
-        }
-        weigh_fade(self, player, now);
     }
 }
 
@@ -244,15 +197,15 @@ impl ItemIdleRoll {
 mod tests {
     use std::time::Duration;
 
-    use bevy::animation::graph::AnimationNodeIndex;
     use bevy::ecs::system::RunSystemOnce;
     use bevy::prelude::*;
 
     use benilla_assets::{AnimClip, AnimRng, ModelAnimations};
+    use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
     use super::{roll_item_idle, ItemIdleRoll};
 
-    /// Two Stand variations of equal frequency, 1 s and 0.5 s long, on nodes 1 and 2, looping or
+    /// Two Stand variations of equal frequency, 1 s and 0.5 s long, at clips 0 and 1, looping or
     /// not.
     fn two_stands(looping: bool) -> ModelAnimations {
         two_stands_blending(looping, 0.0)
@@ -263,7 +216,6 @@ mod tests {
         let clip = |i: usize, duration: f32| AnimClip {
             anim_id: 0,
             seq_index: i,
-            node: AnimationNodeIndex::new(1 + i),
             looping,
             duration,
             move_speed: 0.0,
@@ -273,16 +225,12 @@ mod tests {
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0x4000,
             replay: (0, 0),
             poses_bones: true,
         };
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![clip(0, 1.0), clip(1, 0.5)],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: vec![0],
             global_bones: Vec::new(),
@@ -291,13 +239,19 @@ mod tests {
         }
     }
 
-    /// The node the player plays and its seek time.
-    fn playing(world: &mut World, item: Entity) -> (AnimationNodeIndex, f32) {
-        let player = world.get::<AnimationPlayer>(item).unwrap();
-        let mut it = player.playing_animations();
-        let (node, active) = it.next().expect("the item plays a clip");
-        assert!(it.next().is_none(), "one clip at a time: a roll snaps");
-        (*node, active.seek_time())
+    /// The clip index the player plays on bone 0 and its seek time.
+    fn playing(world: &mut World, item: Entity) -> (u16, f32) {
+        let now_ms = (world.resource::<Time>().elapsed_secs_f64() * 1000.0).round() as i64;
+        let player = world.get::<AnimPlayer>(item).unwrap();
+        let b = player.bone(0).expect("the item plays a clip");
+        assert!(
+            b.outgoing.clip.is_none() || b.raw_blend_weight(now_ms) == 0.0,
+            "one clip at a time: a roll snaps"
+        );
+        (
+            b.current.clip.expect("current clip"),
+            b.current.sample_time_secs(now_ms),
+        )
     }
 
     fn run_at(world: &mut World, secs: f32) {
@@ -322,42 +276,51 @@ mod tests {
             .spawn((
                 ItemIdleRoll::new(0, 0.25),
                 anims.clone(),
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
             ))
             .id();
 
         run_at(&mut world, 0.4);
-        let first = anims.pick_variation(0, expect.draw()).unwrap();
-        let (node, seek) = playing(&mut world, item);
-        assert_eq!(node, first.node, "the arm plays the rolled variation");
+        let first_idx = anims.pick_variation_index(0, expect.draw()).unwrap();
+        let first = &anims.clips[first_idx as usize];
+        let (clip_idx, seek) = playing(&mut world, item);
+        assert_eq!(clip_idx, first_idx, "the arm plays the rolled variation");
         assert!(
-            (seek - 0.15).abs() < 1e-5,
+            (seek - 0.15).abs() < 1e-3,
             "…from the spawn, its arm: {seek}"
         );
 
         // Before its end, nothing is rolled.
         run_at(&mut world, 0.25 + first.duration - 0.01);
-        assert_eq!(playing(&mut world, item).0, first.node);
+        assert_eq!(playing(&mut world, item).0, first_idx);
 
         // Past its end: one roll, starting at the end.
         let end = 0.25 + first.duration;
         run_at(&mut world, end + 0.1);
-        let second = anims.pick_variation(0, expect.draw()).unwrap();
-        let (node, seek) = playing(&mut world, item);
-        assert_eq!(node, second.node, "the loop's end rolls again");
-        assert!((seek - 0.1).abs() < 1e-5, "…from that end: {seek}");
+        let second_idx = anims.pick_variation_index(0, expect.draw()).unwrap();
+        let (clip_idx, seek) = playing(&mut world, item);
+        assert_eq!(clip_idx, second_idx, "the loop's end rolls again");
+        assert!((seek - 0.1).abs() < 1e-3, "…from that end: {seek}");
         let armed = world.get::<ItemIdleRoll>(item).unwrap().armed.unwrap();
         assert!((armed.start - end).abs() < 1e-5);
     }
 
-    /// The weights the player gives each playing node.
-    fn weights(world: &mut World, item: Entity) -> Vec<(AnimationNodeIndex, f32)> {
-        let player = world.get::<AnimationPlayer>(item).unwrap();
-        let mut w: Vec<_> = player
-            .playing_animations()
-            .map(|(n, a)| (*n, a.weight()))
-            .collect();
-        w.sort_by_key(|(n, _)| n.index());
+    /// The weights the player gives each playing clip on bone 0.
+    fn weights(world: &mut World, item: Entity) -> Vec<(u16, f32)> {
+        let now_ms = (world.resource::<Time>().elapsed_secs_f64() * 1000.0).round() as i64;
+        let player = world.get::<AnimPlayer>(item).unwrap();
+        let Some(b) = player.bone(0) else {
+            return Vec::new();
+        };
+        let w_out = b.raw_blend_weight(now_ms);
+        let mut w = Vec::new();
+        if let Some(cur) = b.current.clip {
+            w.push((cur, 1.0 - w_out));
+        }
+        if let Some(out) = b.outgoing.clip.filter(|_| w_out > 0.0) {
+            w.push((out, w_out));
+        }
+        w.sort_by_key(|(c, _)| *c);
         w
     }
 
@@ -369,12 +332,12 @@ mod tests {
     #[test]
     fn a_loop_end_roll_fades_into_the_new_variation_over_its_blend_time() {
         let anims = two_stands_blending(true, 0.15);
-        let (first, second) = (anims.clips[0].node, anims.clips[1].node);
+        let (first, second) = (0u16, 1u16);
         let mut world = World::new();
         world.init_resource::<Time>();
         world.init_resource::<AnimRng>();
         let item = world
-            .spawn((ItemIdleRoll::new(0, 0.0), anims, AnimationPlayer::default()))
+            .spawn((ItemIdleRoll::new(0, 0.0), anims, AnimPlayer::default()))
             .id();
 
         run_at(&mut world, 0.1);
@@ -384,13 +347,14 @@ mod tests {
         let w = weights(&mut world, item);
         assert_eq!(w, [(first, 1.0), (second, 0.0)], "the roll starts the fade");
         let seek = world
-            .get::<AnimationPlayer>(item)
+            .get::<AnimPlayer>(item)
             .unwrap()
-            .animation(second)
+            .bone(0)
             .unwrap()
-            .seek_time();
+            .current
+            .sample_time_secs(1050);
         assert!(
-            (seek - 0.05).abs() < 1e-5,
+            (seek - 0.05).abs() < 1e-3,
             "…the new one from the loop's end: {seek}"
         );
 
@@ -413,12 +377,12 @@ mod tests {
     #[test]
     fn a_roll_with_no_blend_time_snaps() {
         let anims = two_stands(true);
-        let second = anims.clips[1].node;
+        let second = 1u16;
         let mut world = World::new();
         world.init_resource::<Time>();
         world.init_resource::<AnimRng>();
         let item = world
-            .spawn((ItemIdleRoll::new(0, 0.0), anims, AnimationPlayer::default()))
+            .spawn((ItemIdleRoll::new(0, 0.0), anims, AnimPlayer::default()))
             .id();
         run_at(&mut world, 0.1);
         run_at(&mut world, 1.05);
@@ -429,16 +393,39 @@ mod tests {
     /// frame with blend on, fading out of what the other arm left playing.
     #[test]
     fn a_held_roll_waits_and_a_rearm_fades_out_of_the_other_clip() {
-        let anims = two_stands_blending(true, 0.15);
-        let first = anims.clips[0].node;
-        let pull = AnimationNodeIndex::new(9);
+        let mut anims = two_stands_blending(true, 0.15);
+        let pull_clip = AnimClip {
+            anim_id: 160,
+            seq_index: 2,
+            looping: false,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: true,
+        };
+        anims.clips.push(pull_clip.clone());
+        let first = 0u16;
+        let pull = 2u16;
         let mut world = World::new();
         world.init_resource::<Time>();
         world.init_resource::<AnimRng>();
         let mut roll = ItemIdleRoll::new(0, 0.0);
         roll.hold();
-        let mut player = AnimationPlayer::default();
-        player.play(pull);
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            pull,
+            &pull_clip,
+            ArmParams::default(),
+            &AnimClock::default(),
+        );
         let item = world.spawn((roll, anims, player)).id();
 
         run_at(&mut world, 3.0);
@@ -463,7 +450,7 @@ mod tests {
         world.init_resource::<Time>();
         world.init_resource::<AnimRng>();
         let item = world
-            .spawn((ItemIdleRoll::new(0, 0.0), anims, AnimationPlayer::default()))
+            .spawn((ItemIdleRoll::new(0, 0.0), anims, AnimPlayer::default()))
             .id();
         run_at(&mut world, 0.1);
         let armed = world.get::<ItemIdleRoll>(item).unwrap().armed;

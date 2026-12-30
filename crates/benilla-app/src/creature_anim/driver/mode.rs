@@ -1,9 +1,9 @@
 //! The mode machine: what the base track (bone 0) plays this frame. It reads only [`Frame`], none
-//! of the pass's frame-local flags, and writes the driver, the player and the transitions.
+//! of the pass's frame-local flags, and writes the driver and the player.
 
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
-use bevy::animation::transition::AnimationTransitions;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer};
 use bevy::prelude::*;
 
 use crate::net::{NetCommands, ObjectStore};
@@ -15,10 +15,9 @@ use super::super::{
     MovementState, Repick, SheathGate, Wielded,
 };
 use super::play::{
-    apply_direction, base_asked, base_id, base_play_id, enter_special, kit_on_base,
-    kit_override_id, kit_override_raw, leave_special, oneshot_finished, override_applies,
-    override_loops, play, play_clip, play_requested, repick_loop, roll_loop, seek_base,
-    torso_asked, HoldEnd, KitBase,
+    base_asked, base_id, base_play_id, enter_special, kit_on_base, kit_override_id,
+    kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
+    play_clip, play_requested, repick_loop, roll_loop, seek_base, torso_asked, HoldEnd, KitBase,
 };
 use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
 
@@ -174,11 +173,11 @@ impl PickKey {
     }
 
     /// The key of this frame's inputs; `base_done` reads whether the Gait one-shot has ended.
-    fn of(f: &Frame<'_>, drv: &AnimDriver, player: &AnimationPlayer) -> Self {
+    fn of(f: &Frame<'_>, drv: &AnimDriver, player: &AnimPlayer, now_ms: i64) -> Self {
         let base_done = drv.mode == Mode::Gait
             && drv
                 .gait
-                .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
+                .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog, now_ms));
         Self {
             moves: drv.moves.count,
             flying: f.mv.flying,
@@ -430,9 +429,9 @@ impl SeatedPlay<'_> {
 pub(super) fn run(
     f: Frame<'_>,
     drv: &mut AnimDriver,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     rng: &mut benilla_assets::AnimRng,
+    clock: &AnimClock,
 ) {
     let Frame {
         entity,
@@ -506,10 +505,9 @@ pub(super) fn run(
     let base = |id: u16| base_play_id(id, override_id, catalog);
     // A held one-shot's end (`0x73b510`): Submerge clears `0x400000` and plays Submerged (202)
     // (`0x73b934`); Birth clears `0x8` and re-picks (`0x73b971`).
-    match drv.arm.hold_ended(player, anims, catalog) {
+    match drv.arm.hold_ended(player, anims, catalog, clock.now_ms) {
         Some(HoldEnd::Submerge) => play_direct_base(
             drv,
-            tr,
             player,
             anims,
             catalog,
@@ -518,6 +516,7 @@ pub(super) fn run(
             override_id,
             override_raw,
             anim_tier,
+            clock,
         ),
         Some(HoldEnd::Birth)
             if matches!(drv.mode, Mode::Gait | Mode::Swing { under: None, .. }) =>
@@ -528,7 +527,7 @@ pub(super) fn run(
         _ => {}
     }
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
-    let key = PickKey::of(&f, drv, player);
+    let key = PickKey::of(&f, drv, player, clock.now_ms);
     // An end is the event, not the play after it.
     let precast_on = f.precast && f.cast_hold.is_some();
     let prev_key = drv.pick_key.or(lies_on.then_some(key)).map(|p| PickKey {
@@ -618,7 +617,6 @@ pub(super) fn run(
                 if plays {
                     play_direct_base(
                         drv,
-                        tr,
                         player,
                         anims,
                         catalog,
@@ -627,6 +625,7 @@ pub(super) fn run(
                         override_id,
                         override_raw,
                         anim_tier,
+                        clock,
                     );
                     drv.anim_stand_state = new;
                     return;
@@ -642,7 +641,6 @@ pub(super) fn run(
                     };
                     play_direct_base(
                         drv,
-                        tr,
                         player,
                         anims,
                         catalog,
@@ -651,6 +649,7 @@ pub(super) fn run(
                         override_id,
                         override_raw,
                         anim_tier,
+                        clock,
                     );
                     drv.anim_stand_state = new;
                     return;
@@ -674,7 +673,7 @@ pub(super) fn run(
     // The base re-pick of a latched vehicle picks nothing (`0x724500`), so a playing anim, or the
     // gait under a cast that had no bone to take, stays until the latch goes.
     if latched
-        && !matches!(drv.mode, Mode::Swing { id, .. } if oneshot_finished(player, anims, id, catalog))
+        && !matches!(drv.mode, Mode::Swing { id, .. } if oneshot_finished(player, anims, id, catalog, clock.now_ms))
     {
         drv.anim_stand_state = mv.stand_state;
         return;
@@ -686,7 +685,6 @@ pub(super) fn run(
         if !drv.arm.refuses(id, catalog) {
             play_requested(
                 drv,
-                tr,
                 player,
                 anims,
                 id,
@@ -697,6 +695,7 @@ pub(super) fn run(
                 rng,
                 override_id,
                 override_raw,
+                clock,
             );
             drv.deferred = None;
             (drv.mode, drv.gait) = if id == select::FALL {
@@ -725,7 +724,7 @@ pub(super) fn run(
         && seat_pose.is_none()
         && matches!(drv.mode, Mode::Entering(sp) | Mode::Looping(sp) if sp.is_arc())
         && !drv.arm.refuses(select::FALL, catalog)
-        && base_id(drv, tr, anims)
+        && base_id(drv, player, anims)
             .is_some_and(|id| !select::is_airborne(select::behavior_of(id, catalog)))
     {
         drv.mode = Mode::Gait;
@@ -735,14 +734,15 @@ pub(super) fn run(
     // the next re-pick (`0x73ba72`), as does a pose's way down under an effect added with none (`0x73b328`);
     // an arc's (`0x724250`) and JumpEnd (`0x71e36a`) play to their end.
     let down = matches!(drv.mode, Mode::Entering(select::Special::Pose(_)));
-    let over = |drv: &AnimDriver, tr: &AnimationTransitions, player: &AnimationPlayer, id: u16| {
-        match kit_gone.filter(|&k| base_id(drv, tr, anims) == Some(k)) {
-            Some(k) => event || oneshot_finished(player, anims, k, catalog),
-            None if base(id) != id && base_id(drv, tr, anims) == Some(id) => {
-                event && down || oneshot_finished(player, anims, id, catalog)
-            }
-            None => oneshot_finished(player, anims, base(id), catalog),
+    let now_ms = clock.now_ms;
+    let over = |drv: &AnimDriver, player: &AnimPlayer, id: u16| match kit_gone
+        .filter(|&k| base_id(drv, player, anims) == Some(k))
+    {
+        Some(k) => event || oneshot_finished(player, anims, k, catalog, now_ms),
+        None if base(id) != id && base_id(drv, player, anims) == Some(id) => {
+            event && down || oneshot_finished(player, anims, id, catalog, now_ms)
         }
+        None => oneshot_finished(player, anims, base(id), catalog, now_ms),
     };
     match drv.mode {
         Mode::Entering(select::Special::Jump) | Mode::Looping(select::Special::Jump)
@@ -761,7 +761,7 @@ pub(super) fn run(
             let swim_relatch_hold = sp == select::Special::Jump
                 && special.is_none()
                 && mv.flags.intersects(move_flags::SWIMMING)
-                && !over(drv, tr, player, sp.enter());
+                && !over(drv, player, sp.enter());
             if swim_relatch_hold {
                 // Hold: the kick keeps playing; the gait recompute waits at its end.
             } else if special != Some(sp) {
@@ -773,7 +773,6 @@ pub(super) fn run(
                     relaxed,
                     &landing,
                     walk,
-                    tr,
                     player,
                     anims,
                     catalog,
@@ -781,11 +780,11 @@ pub(super) fn run(
                     override_id,
                     override_raw,
                     past_landing,
+                    clock,
                 );
-            } else if over(drv, tr, player, sp.enter()) {
+            } else if over(drv, player, sp.enter()) {
                 play_requested(
                     drv,
-                    tr,
                     player,
                     anims,
                     sp.loop_id(),
@@ -796,6 +795,7 @@ pub(super) fn run(
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
                 drv.mode = Mode::Looping(sp);
             }
@@ -819,7 +819,7 @@ pub(super) fn run(
             // landing leaves the anim to the next event (`0x73d345`).
             let stays = lands_silent && !event;
             drv.mode = Mode::Gait;
-            drv.gait = base_id(drv, tr, anims).filter(|_| stays);
+            drv.gait = base_id(drv, player, anims).filter(|_| stays);
         }
         Mode::Looping(sp) => {
             if special != Some(sp) {
@@ -831,7 +831,6 @@ pub(super) fn run(
                     relaxed,
                     &landing,
                     walk,
-                    tr,
                     player,
                     anims,
                     catalog,
@@ -839,12 +838,12 @@ pub(super) fn run(
                     override_id,
                     override_raw,
                     past_landing,
+                    clock,
                 );
             } else if event && matches!(sp, select::Special::Pose(_)) {
                 // The pose's loop again (`0x71e23f`, `0x71e24d`, `0x71e28f`), or the kit's anim (`0x738db0`).
                 repick_loop(
                     drv,
-                    tr,
                     player,
                     anims,
                     sp.loop_id(),
@@ -853,6 +852,7 @@ pub(super) fn run(
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
             }
         }
@@ -863,13 +863,13 @@ pub(super) fn run(
                     drv,
                     sp,
                     relaxed,
-                    tr,
                     player,
                     anims,
                     catalog,
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
             } else if id == 187 && event {
                 // JumpLandRun sets no hold bit (`0x737ef0`), so any re-pick (`0x73ac30`) cuts it.
@@ -880,7 +880,7 @@ pub(super) fn run(
                 // direction or gravity-off flag change re-picks, other changes keep the clip.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
-            } else if over(drv, tr, player, id) {
+            } else if over(drv, player, id) {
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             }
@@ -912,7 +912,9 @@ pub(super) fn run(
                         Some(next) => next.enter(),
                         None => select::jump_land_pick(&landing, walk).unwrap_or(select::RUN),
                     };
-                    transplant_up(drv, player, tr, anims, catalog, entity, id, request, &split);
+                    transplant_up(
+                        drv, player, anims, catalog, entity, id, request, &split, clock,
+                    );
                 }
                 drv.mode = if let Some(sp) = under {
                     leave_special(
@@ -923,7 +925,6 @@ pub(super) fn run(
                         relaxed,
                         &landing,
                         walk,
-                        tr,
                         player,
                         anims,
                         catalog,
@@ -931,29 +932,29 @@ pub(super) fn run(
                         override_id,
                         override_raw,
                         past_landing,
+                        clock,
                     )
                 } else if let Some(sp) = special {
                     enter_special(
                         drv,
                         sp,
                         relaxed,
-                        tr,
                         player,
                         anims,
                         catalog,
                         rng,
                         override_id,
                         override_raw,
+                        clock,
                     )
                 } else {
                     Mode::Gait // unreachable: special != under with under None ⇒ special Some
                 };
             } else if let Some(sp @ select::Special::Pose(_)) = under {
                 // A pose under the one-shot: on finish, straight back to its loop, never the enter.
-                if oneshot_finished(player, anims, id, catalog) {
+                if oneshot_finished(player, anims, id, catalog, clock.now_ms) {
                     play_requested(
                         drv,
-                        tr,
                         player,
                         anims,
                         sp.loop_id(),
@@ -964,11 +965,12 @@ pub(super) fn run(
                         rng,
                         override_id,
                         override_raw,
+                        clock,
                     );
                     drv.mode = Mode::Looping(sp);
                 }
             } else if {
-                let over = oneshot_finished(player, anims, id, catalog);
+                let over = oneshot_finished(player, anims, id, catalog, clock.now_ms);
                 drv.base_ended |= over;
                 over
             } || moved && !(parked && drv.deferred.is_some())
@@ -993,13 +995,13 @@ pub(super) fn run(
                         transplant_up(
                             drv,
                             player,
-                            tr,
                             anims,
                             catalog,
                             entity,
                             id,
                             select::RUN,
                             &split,
+                            clock,
                         );
                     }
                 }
@@ -1019,7 +1021,7 @@ pub(super) fn run(
                     .overlay
                     .is_some_and(|ov| resolved(anims, ov.id, catalog).id == mount_anim)
             {
-                unset_key_bone(drv, player);
+                unset_key_bone(drv, player, clock);
             }
             // 12340 re-picks only on its events (`0x73ac30`'s callers); between them the pick
             // holds, a one-shot included, until its end re-picks (`0x73ba72`).
@@ -1037,7 +1039,6 @@ pub(super) fn run(
                     relaxed,
                     &landing,
                     walk,
-                    tr,
                     player,
                     anims,
                     catalog,
@@ -1045,6 +1046,7 @@ pub(super) fn run(
                     override_id,
                     override_raw,
                     past_landing,
+                    clock,
                 );
                 drv.gait = None;
                 drv.anim_stand_state = mv.stand_state;
@@ -1065,7 +1067,7 @@ pub(super) fn run(
                                 ..p
                             }
                 });
-            let torso = drv.torso_anim(tr, anims);
+            let torso = drv.torso_anim(player, anims);
             // The move events play JumpStart (37) and Fall (40) directly through `0x7385c0`
             // (`0x73ed7f`, `0x73edab`, `0x73eedd`), not the chooser: they cut a held Birth or
             // Submerge and clear its bit (`0x73be5d`, `0x73be6d`), ahead of the `0x71dffc` claim.
@@ -1076,13 +1078,13 @@ pub(super) fn run(
                     drv,
                     sp,
                     relaxed,
-                    tr,
                     player,
                     anims,
                     catalog,
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
                 drv.gait = None;
                 drv.anim_stand_state = mv.stand_state;
@@ -1115,7 +1117,7 @@ pub(super) fn run(
             // The fall stage (`0x7245a5`), ahead of every gait and pin: an airborne anim on the base
             // stays (`0x724250`), over any other it picks Fall 40 (`0x724266`).
             if falls && !claimed && !mounted && seat_pose.is_none() {
-                if let Some(id) = base_id(drv, tr, anims)
+                if let Some(id) = base_id(drv, player, anims)
                     .filter(|&id| select::is_airborne(select::behavior_of(id, catalog)))
                 {
                     drv.gait = Some(id);
@@ -1124,13 +1126,13 @@ pub(super) fn run(
                         drv,
                         select::Special::Fall,
                         relaxed,
-                        tr,
                         player,
                         anims,
                         catalog,
                         rng,
                         override_id,
                         override_raw,
+                        clock,
                     );
                     drv.fall_picked = true;
                     drv.gait = None;
@@ -1139,20 +1141,17 @@ pub(super) fn run(
                 return;
             }
             // A parked swing (`0x71e124`): an event parks it again (`0x7387d1`), the base's end plays it (`0x738c92`).
-            let swinging = combat_anim(drv, player, tr, anims, catalog);
+            let swinging = combat_anim(drv, player, anims, catalog, clock.now_ms);
             let parked_swing = drv
                 .deferred
                 .filter(|_| parked && !claimed && !mounted && seat_pose.is_none());
-            if let Some((swing, (_, node))) = parked_swing.zip(swinging) {
+            if let Some((swing, (_, bone))) = parked_swing.zip(swinging) {
                 if drv.gait.is_some() && asked {
-                    if let Some(active) = player.animation_mut(node) {
-                        active.set_speed(2.0);
-                    }
+                    player.set_bone_speed(bone, 2.0, clock.now_ms);
                 } else if !drv.arm.refuses(swing, catalog) {
                     drv.deferred = None;
                     play(
                         &mut drv.arm,
-                        tr,
                         player,
                         anims,
                         swing,
@@ -1163,6 +1162,7 @@ pub(super) fn run(
                         catalog,
                         rng,
                         &mut drv.loop_window,
+                        clock,
                     );
                     drv.mode = Mode::Swing {
                         id: base(swing),
@@ -1191,7 +1191,6 @@ pub(super) fn run(
             if let Some(sp) = held_pose {
                 play_requested(
                     drv,
-                    tr,
                     player,
                     anims,
                     sp.loop_id(),
@@ -1202,6 +1201,7 @@ pub(super) fn run(
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
                 drv.mode = Mode::Looping(sp);
                 drv.gait = None;
@@ -1210,13 +1210,13 @@ pub(super) fn run(
                     drv,
                     sp,
                     relaxed,
-                    tr,
                     player,
                     anims,
                     catalog,
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
                 drv.gait = None;
             } else {
@@ -1242,7 +1242,7 @@ pub(super) fn run(
                         // candidate, not a latch, it re-selects itself until the volley ends.
                         let holding = drv.gait == Some(hold)
                             || (drv.gait == Some(load)
-                                && oneshot_finished(player, anims, load, catalog));
+                                && oneshot_finished(player, anims, load, catalog, clock.now_ms));
                         if holding {
                             hold
                         } else {
@@ -1406,14 +1406,15 @@ pub(super) fn run(
                     && !drv.arm.refuses(raw, catalog)
                     && select::route_oneshot(target, select::behavior_of(target, catalog), &split)
                         == select::OneShotRoute::FullBody;
-                if unsplit && transplant_down(drv, player, tr, anims, catalog, target, f.special) {
+                if unsplit && transplant_down(drv, player, anims, catalog, target, f.special, clock)
+                {
                     drv.deferred = None; // `0x738817`
                     return;
                 }
                 // So does the torso's own hold, a loop, for the same hold (`0x739049`).
                 let hold_down = drv
                     .overlay
-                    .filter(|_| torso_asked(drv, player).is_some())
+                    .filter(|_| torso_asked(drv, player, clock.now_ms).is_some())
                     .filter(|ov| {
                         unsplit
                             && ov.looping
@@ -1421,38 +1422,48 @@ pub(super) fn run(
                             && select::goes_down(ov.id, target, catalog)
                     })
                     .and_then(|ov| {
-                        let c = anims.clips.iter().find(|c| c.upper_node == Some(ov.node))?;
-                        Some((c, player.animation(ov.node)?.seek_time()))
+                        let c = anims.clip(ov.clip)?;
+                        let at = player.bone(ov.bone)?.current.sample_time_secs(clock.now_ms);
+                        Some((ov.clip, c, at))
                     });
                 // Each candidate in priority order, through the model's baked fallback first.
                 let clip = cands.iter().find_map(|&id| {
                     let dir = resolved(anims, id, catalog);
-                    anims.find(dir.id).map(|c| (c, dir))
+                    anims.find_index(dir.id).map(|idx| (idx, dir))
                 });
                 // An override anim already on the base runs on (`0x738000`), so re-entering Gait over
                 // it does not re-arm it.
-                let kit_base = kit_pick
-                    .then(|| kit_on_base(drv, tr, player, anims, target, override_raw, catalog));
+                let kit_base = kit_pick.then(|| {
+                    kit_on_base(
+                        drv,
+                        player,
+                        anims,
+                        target,
+                        override_raw,
+                        catalog,
+                        clock.now_ms,
+                    )
+                });
                 let kit_kept = kit_base == Some(KitBase::Runs);
                 // So does the pick's own loop, but past its first pass it reads as none (`0x7174b0`).
-                let loops = drv.loop_window.map(|(n, _)| n);
+                let loops = drv.loop_window.map(|(idx, _)| idx);
                 let again = loops.is_some()
-                    && loops == tr.get_main_animation()
-                    && base_asked(drv, tr, player, anims).is_none();
+                    && loops == player.root_clip()
+                    && base_asked(drv, player, anims, clock.now_ms).is_none();
                 if drv.gait == Some(target) && !again || kit_kept {
                     // Already armed; the per-frame rate write keeps its rate.
                     if kit_kept {
                         drv.gait = Some(target);
                     }
-                } else if let Some((c, dir)) = clip {
+                } else if let Some((head_idx, dir)) = clip {
                     // The mount attach arms past the lock (`0x73d7d5`). Locked: no roll. The
                     // reference re-picks on events, so a per-frame retry would drain the shared
                     // random stream; it picks on release.
                     if mount_attach && target == mount_anim || !drv.arm.refuses(raw, catalog) {
                         // Variation (when relaxed) and budget, the watchdog window.
-                        let (c, budget) = match hold_down {
-                            Some((c, _)) => (c, rng.replay_count(c.replay)),
-                            None => roll_loop(anims, c, relaxed, catalog, rng),
+                        let (clip_idx, c, budget) = match hold_down {
+                            Some((idx, c, _)) => (idx, c, rng.replay_count(c.replay)),
+                            None => roll_loop(anims, head_idx, relaxed, catalog, rng),
                         };
                         if traced && benilla_assets::trace::enabled() {
                             // Every fresh gait play, same-clip replays included.
@@ -1469,7 +1480,7 @@ pub(super) fn run(
                         // The ranged Load and Loot 50 are authored clamp: played once, they hold
                         // their last frame (full draw, the rummage pose), where a loop would wrap.
                         // The precast start anim plays once, as its end is what clears it.
-                        let repeat = if select::is_ranged_load(target)
+                        let clamped = select::is_ranged_load(target)
                             || target == select::LOOT
                             || Some(target) == cast_start
                             || Some(target) == seat_once
@@ -1477,30 +1488,42 @@ pub(super) fn run(
                             || state_anim.is_none()
                                 && seat_upper.is_some_and(|(id, once)| once && id == raw)
                             || Some(raw) == load_pick && kit.is_none() && seat_pose.is_none()
-                            || select::is_submerge_oneshot(target)
-                        {
+                            || select::is_submerge_oneshot(target);
+                        let (looping, replay, auto_vary) = if clamped {
                             // No watchdog window either, so nothing re-arms them.
                             drv.loop_window = None;
-                            bevy::animation::RepeatAnimation::Never
+                            (false, 1, false)
                         } else {
-                            drv.loop_window = Some((c.node, budget));
-                            bevy::animation::RepeatAnimation::Forever
+                            drv.loop_window = Some((clip_idx, budget));
+                            let vary = !select::takes_head(relaxed, c.anim_id, catalog);
+                            (true, budget, vary)
                         };
                         let rate = match kit_base {
                             Some(KitBase::From { rate, .. }) => rate,
                             _ => playback_rate(c, mv.rated_speed(), model_scale),
                         };
                         drv.gait_rate = rate;
-                        play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog);
-                        apply_direction(player, c, dir, rate);
-                        if let Some((active, at)) = player
-                            .animation_mut(c.node)
-                            .zip(hold_down.map(|(_, at)| at))
-                        {
-                            active.seek_to(at);
+                        play_clip(
+                            &mut drv.arm,
+                            player,
+                            clip_idx,
+                            c,
+                            target,
+                            dir.dir_flags,
+                            looping,
+                            replay,
+                            auto_vary,
+                            rate,
+                            catalog,
+                            clock,
+                        );
+                        if let Some((_, _, at)) = hold_down {
+                            if at > 0.0 {
+                                player.seek_bone_ms(0, (at * 1000.0).round() as i32, clock.now_ms);
+                            }
                         }
                         if let Some(KitBase::From { at, .. }) = kit_base {
-                            seek_base(tr, player, anims, at);
+                            seek_base(player, at, clock.now_ms);
                         }
                         drv.gait = Some(target);
                     }
@@ -1543,8 +1566,7 @@ pub(super) fn stow_for_stand(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_direct_base(
     drv: &mut AnimDriver,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
@@ -1552,6 +1574,7 @@ pub(super) fn play_direct_base(
     override_id: Option<u16>,
     override_raw: Option<u16>,
     anim_tier: u8,
+    clock: &AnimClock,
 ) {
     let id = base_play_id(requested, override_id, catalog);
     let target = if Some(id) == override_id {
@@ -1569,14 +1592,21 @@ pub(super) fn play_direct_base(
     // sequence's own loop flag.
     let overridden = override_applies(requested, override_id, catalog);
     let on_base = match overridden {
-        true => kit_on_base(drv, tr, player, anims, target, override_raw, catalog),
+        true => kit_on_base(
+            drv,
+            player,
+            anims,
+            target,
+            override_raw,
+            catalog,
+            clock.now_ms,
+        ),
         false => KitBase::FRESH,
     };
     if let KitBase::From { at, rate } = on_base {
         let looping = overridden && override_loops(anims, target, catalog, false);
         play(
             &mut drv.arm,
-            tr,
             player,
             anims,
             requested,
@@ -1587,8 +1617,9 @@ pub(super) fn play_direct_base(
             catalog,
             rng,
             &mut drv.loop_window,
+            clock,
         );
-        seek_base(tr, player, anims, at);
+        seek_base(player, at, clock.now_ms);
     }
     drv.mode = Mode::Gait;
     drv.gait = Some(target);

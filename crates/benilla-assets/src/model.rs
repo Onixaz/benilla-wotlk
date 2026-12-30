@@ -5,9 +5,6 @@ use benilla_formats::{
     BillboardKind, BoneScaleAnim, CharSkinSlot, M2Attachment, ModelAnimation, ModelBlend,
     RenderSubmesh, Skeleton,
 };
-use bevy::animation::animatable::Animatable;
-use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
-use bevy::animation::{animated_field, AnimationClip, AnimationTargetId};
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Mat3;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
@@ -18,7 +15,7 @@ use crate::coords::wow_to_bevy;
 mod anims;
 mod pose;
 pub use anims::{AnimClip, ClipEvent, ModelAnimations, ResolvedAnim};
-pub use pose::{PoseBone, PoseClip, PoseNode, PoseSource, PoseTrack};
+pub use pose::{PoseBone, PoseClip, PoseLerp, PoseSource, PoseTrack};
 
 /// A billboarded batch's card in Bevy space; its mesh is centred on `pivot` (model-local).
 #[derive(Clone)]
@@ -363,8 +360,8 @@ pub struct ModelAttachment {
 pub(crate) fn arm_subtree_roots(
     skel: &Skeleton,
     attachments: &[ModelAttachment],
-) -> Option<(usize, usize)> {
-    let shoulder_of = |hand_attach_id: u16| -> Option<usize> {
+) -> Option<(u16, u16)> {
+    let shoulder_of = |hand_attach_id: u16| -> Option<u16> {
         let mut bone = attachments
             .iter()
             .find(|a| a.id == hand_attach_id)
@@ -372,7 +369,7 @@ pub(crate) fn arm_subtree_roots(
         loop {
             let b = skel.bones.get(bone)?;
             if matches!(b.key_bone, 2 | 3) {
-                return Some(bone);
+                return u16::try_from(bone).ok();
             }
             bone = usize::try_from(b.parent).ok()?;
         }
@@ -380,45 +377,30 @@ pub(crate) fn arm_subtree_roots(
     Some((shoulder_of(1)?, shoulder_of(2)?))
 }
 
-/// The upper-body subtree root, the reference's unit `+0xd5c` from the probe: key-bone 4
-/// (SpineLow), else 6 (Head). SpineLow's subtree leaves out the legs, which hang off the pelvis.
-/// `None` means no split, and a one-shot plays full-body.
-pub(crate) fn upper_subtree_root(skel: &Skeleton) -> Option<usize> {
-    let bone_with = |k: i16| skel.bones.iter().position(|b| b.key_bone == k);
+/// The upper-body subtree root: key-bone 4 (SpineLow), else 6 (Head). SpineLow's subtree leaves
+/// out the legs, which hang off the pelvis. `None` means no split, and a one-shot plays full-body.
+pub(crate) fn upper_subtree_root(skel: &Skeleton) -> Option<u16> {
+    let bone_with = |k: i16| {
+        skel.bones
+            .iter()
+            .position(|b| b.key_bone == k)
+            .and_then(|i| u16::try_from(i).ok())
+    };
     bone_with(4).or_else(|| bone_with(6))
 }
 
-/// The finger key-bones per hand `(right, left)`, 8-12 and 13-17: the reference's hand-close
-/// targets, posed with `HandsClosed` (AnimationData 15) while that hand holds a weapon. Empty for a
-/// model without them.
-pub(crate) fn finger_subtree_roots(skel: &Skeleton) -> [Vec<usize>; 2] {
-    let roots = |lo: i16, hi: i16| -> Vec<usize> {
+/// The finger key-bones per hand `(right, left)`, 8-12 and 13-17 (`0x4e7700`): posed with
+/// `HandsClosed` (AnimationData 15) while that hand holds a weapon. Empty for a model without them.
+pub(crate) fn finger_subtree_roots(skel: &Skeleton) -> [Vec<u16>; 2] {
+    let roots = |lo: i16, hi: i16| -> Vec<u16> {
         skel.bones
             .iter()
             .enumerate()
             .filter(|(_, b)| (lo..=hi).contains(&b.key_bone))
-            .map(|(i, _)| i)
+            .filter_map(|(i, _)| u16::try_from(i).ok())
             .collect()
     };
     [roots(8, 12), roots(13, 17)]
-}
-
-/// Whether bone `i` is `root` or one of its descendants.
-pub(crate) fn in_subtree(skel: &Skeleton, i: usize, root: usize) -> bool {
-    let mut cur = i;
-    loop {
-        if cur == root {
-            return true;
-        }
-        match skel
-            .bones
-            .get(cur)
-            .and_then(|b| usize::try_from(b.parent).ok())
-        {
-            Some(p) => cur = p,
-            None => return false,
-        }
-    }
 }
 
 /// Bake the [`M2Attachment`] table to bone-local offsets, dropping a record with a bad bone.
@@ -467,11 +449,6 @@ pub(crate) fn build_markers(
         .collect()
 }
 
-/// A bone's stable [`AnimationTargetId`], named by the clips' curves.
-pub fn bone_target_id(bone: u16) -> AnimationTargetId {
-    AnimationTargetId::from_name(&Name::new(format!("benilla_bone_{bone}")))
-}
-
 /// The WoW-to-Bevy basis change as a quaternion `r`; a rotation key converts as `r·q·r⁻¹`.
 fn wow_to_bevy_quat() -> Quat {
     Quat::from_mat3(&Mat3::from_cols(
@@ -481,36 +458,14 @@ fn wow_to_bevy_quat() -> Quat {
     ))
 }
 
-/// A keyframe curve; one key becomes a flat curve over `[0, duration]`, as Bevy needs two.
-fn keyframe_curve<T: Animatable + Clone>(
-    duration: f32,
-    keys: Vec<(f32, T)>,
-) -> Option<AnimatableKeyframeCurve<T>> {
-    match keys.len() {
-        0 => None,
-        1 => AnimatableKeyframeCurve::new([
-            (0.0, keys[0].1.clone()),
-            (duration.max(1e-3), keys[0].1.clone()),
-        ])
-        .ok(),
-        _ => AnimatableKeyframeCurve::new(keys).ok(),
-    }
-}
-
-/// Build one sequence's [`AnimationClip`] and its [`PoseClip`] in one walk. The M2 translation
-/// track is a delta on the rest offset, a rotation converts as `r·q·r⁻¹`, and scale permutes axes.
-/// A sequence that poses no bone still gets a clip of its own duration, since the clip is the
-/// instance's sequence clock; the flag says whether any channel made a curve for a rig to pose.
-pub(crate) fn build_animation_clip(
-    anim: &ModelAnimation,
-    skeleton: &ModelSkeleton,
-) -> (AnimationClip, PoseClip, bool) {
+/// Build one sequence's [`PoseClip`]. The M2 translation track is a delta on the rest offset, a
+/// rotation converts as `r·q·r⁻¹`, and scale permutes axes. Returns `(pose_clip, poses_bones)`,
+/// where `poses_bones` says whether any bone channel produced keys for a rig to pose.
+pub(crate) fn build_pose_clip(anim: &ModelAnimation, skeleton: &ModelSkeleton) -> (PoseClip, bool) {
     let r = wow_to_bevy_quat();
-    let mut clip = AnimationClip::default();
     let mut pose = PoseClip::default();
     let mut any = false;
     for bk in &anim.bones {
-        let target = bone_target_id(bk.bone);
         let rest = skeleton
             .joints
             .get(bk.bone as usize)
@@ -521,13 +476,6 @@ pub(crate) fn build_animation_clip(
             .map(|(t, v)| (*t, rest + wow_to_bevy(*v)))
             .collect();
         let pose_trans = PoseTrack::new(&trans);
-        if let Some(c) = keyframe_curve(anim.duration, trans) {
-            clip.add_curve_to_target(
-                target,
-                AnimatableCurve::new(animated_field!(Transform::translation), c),
-            );
-            any = true;
-        }
         let rot: Vec<_> = bk
             .rotation
             .iter()
@@ -539,61 +487,23 @@ pub(crate) fn build_animation_clip(
             })
             .collect();
         let pose_rot = PoseTrack::new(&rot);
-        if let Some(c) = keyframe_curve(anim.duration, rot) {
-            clip.add_curve_to_target(
-                target,
-                AnimatableCurve::new(animated_field!(Transform::rotation), c),
-            );
-            any = true;
-        }
         let scale: Vec<_> = bk
             .scale
             .iter()
             .map(|(t, s)| (*t, Vec3::new(s[1], s[2], s[0])))
             .collect();
         let pose_scale = PoseTrack::new(&scale);
-        if let Some(c) = keyframe_curve(anim.duration, scale) {
-            clip.add_curve_to_target(
-                target,
-                AnimatableCurve::new(animated_field!(Transform::scale), c),
-            );
+        if !pose_trans.is_empty() || !pose_rot.is_empty() || !pose_scale.is_empty() {
             any = true;
-        }
-        pose.push(PoseBone {
-            bone: bk.bone,
-            translation: pose_trans,
-            rotation: pose_rot,
-            scale: pose_scale,
-        });
-    }
-    if !any {
-        // Bevy takes a clip's duration from its curves; with none, the clock would never leave 0.
-        clip.set_duration(anim.duration.max(1e-3));
-    }
-    (clip, pose, any)
-}
-
-/// The weapon-grip overlay: one constant rotation per finger bone, played masked to one hand.
-pub(crate) fn build_grip_clip(poses: &[(u16, [f32; 4])]) -> (AnimationClip, PoseClip) {
-    let r = wow_to_bevy_quat();
-    let mut clip = AnimationClip::default();
-    let mut pose = PoseClip::default();
-    for &(bone, q) in poses {
-        let rot = r * Quat::from_xyzw(q[0], q[1], q[2], q[3]) * r.inverse();
-        if let Some(c) = keyframe_curve(0.033, vec![(0.0, rot)]) {
-            clip.add_curve_to_target(
-                bone_target_id(bone),
-                AnimatableCurve::new(animated_field!(Transform::rotation), c),
-            );
             pose.push(PoseBone {
-                bone,
-                translation: PoseTrack::default(),
-                rotation: PoseTrack::new(&[(0.0, rot)]),
-                scale: PoseTrack::default(),
+                bone: bk.bone,
+                translation: pose_trans,
+                rotation: pose_rot,
+                scale: pose_scale,
             });
         }
     }
-    (clip, pose)
+    (pose, any)
 }
 
 /// The [`BillboardInfo`] of a submesh that rides a billboard bone, in Bevy space.
@@ -898,7 +808,8 @@ mod tests {
         }
     }
 
-    /// A clip with no curves still carries its sequence's duration, or its clock never advances.
+    /// A boneless sequence produces an empty `PoseClip` with `poses_bones = false`; a keyed track
+    /// sets `poses_bones = true`.
     #[test]
     fn a_boneless_sequence_still_yields_a_clock_clip() {
         let skeleton = ModelSkeleton {
@@ -907,14 +818,9 @@ mod tests {
             head_bone: None,
             wheel_bones: [None; 8],
         };
-        let (clip, _pose, poses_bones) =
-            build_animation_clip(&sequence(1.333, Vec::new()), &skeleton);
+        let (pose, poses_bones) = build_pose_clip(&sequence(1.333, Vec::new()), &skeleton);
         assert!(!poses_bones, "no bone track ⇒ nothing to skin to");
-        assert!(
-            (clip.duration() - 1.333).abs() < 1e-4,
-            "the clock's period is the sequence's own band, not 0: {}",
-            clip.duration()
-        );
+        assert!(pose.bones.is_empty());
         // The flag gates the rig: a clock-only clip must never spawn one.
         let moving = benilla_formats::BoneKeys {
             bone: 0,
@@ -922,7 +828,7 @@ mod tests {
             rotation: Vec::new(),
             scale: Vec::new(),
         };
-        let (_, _, poses_bones) = build_animation_clip(&sequence(1.0, vec![moving]), &skeleton);
+        let (_, poses_bones) = build_pose_clip(&sequence(1.0, vec![moving]), &skeleton);
         assert!(poses_bones, "a keyed track ⇒ a real pose");
     }
 

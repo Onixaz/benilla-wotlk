@@ -21,7 +21,7 @@ use crate::lighting::{LightDrawn, LightOwner, WorldPointLight};
 #[component(storage = "SparseSet")]
 pub struct LightAnimClock {
     anim: Arc<LightAnim>,
-    /// The entity whose `AnimationPlayer` names the sequence and whose render alpha the light
+    /// The entity whose `AnimPlayer` names the sequence and whose render alpha the light
     /// takes, re-resolved each frame: a GameObject's lamp, a unit's carried torch. `None` pins the
     /// light to slot 0 on its spawn clock.
     host: Option<Entity>,

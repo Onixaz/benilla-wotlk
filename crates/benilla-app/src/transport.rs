@@ -724,7 +724,7 @@ fn drive_ship_props(
     mut hosts: Query<(
         &benilla_assets::ModelAnimations,
         Option<&mut benilla_world::doodad_anim::HostSequence>,
-        Option<&AnimationPlayer>,
+        Option<&benilla_world::rig_anim::AnimPlayer>,
         Option<&benilla_world::doodad_anim::DoodadAnimHost>,
     )>,
     time: Res<Time>,
@@ -773,13 +773,26 @@ fn drive_ship_props(
             }
             if sampling {
                 let at = benilla_assets::coords::bevy_to_wow(boat_tf.translation);
+                let now_ms = (time.elapsed_secs_f64() * 1000.0).round() as i64;
                 let clips: Vec<String> = player
-                    .map(|p| {
-                        p.playing_animations()
-                            .map(|(n, a)| {
-                                format!("{}:w{:.2}:t{:.2}", n.index(), a.weight(), a.seek_time())
-                            })
-                            .collect()
+                    .and_then(|p| p.bone(0))
+                    .map(|b| {
+                        let w_out = b.raw_blend_weight(now_ms);
+                        let mut v = Vec::new();
+                        if let Some(c) = b.current.clip {
+                            v.push(format!(
+                                "{c}:w{:.2}:t{:.2}",
+                                1.0 - w_out,
+                                b.current.sample_time_secs(now_ms)
+                            ));
+                        }
+                        if let Some(c) = b.outgoing.clip.filter(|_| w_out > 0.0) {
+                            v.push(format!(
+                                "{c}:w{w_out:.2}:t{:.2}",
+                                b.outgoing.sample_time_secs(now_ms)
+                            ));
+                        }
+                        v
                     })
                     .unwrap_or_default();
                 benilla_assets::trace::line(

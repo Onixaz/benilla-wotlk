@@ -97,7 +97,6 @@ pub(super) fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity
                 active: false,
                 drawn: false,
                 parked_at: 0.0,
-                fade_out: None,
             },
             GlobalTransform::from_translation(center),
         ))

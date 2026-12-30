@@ -1138,10 +1138,9 @@ pub(crate) fn map_post_sets(app: &mut App) {
                 crate::creature_anim::UnitPreAnimate
                     .after(benilla_world::schedule::SceneModels)
                     .before(bevy::app::AnimationSystems),
-                crate::go_anim::AnimKeyFire
-                    .after(bevy::animation::transition::expire_completed_transitions),
+                crate::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
                 crate::creature_anim::UnitKeyHandlers
-                    .before(benilla_world::rig_anim::evaluate_rig_poses),
+                    .before(benilla_world::rig_anim::step_anim_players),
             )
                 .chain()
                 .in_set(WorldWork::Scene),
@@ -1152,7 +1151,7 @@ pub(crate) fn map_post_sets(app: &mut App) {
             crate::go_anim::GoCompletion
                 .after(crate::go_anim::AnimKeyFire)
                 .after(crate::creature_anim::route_swing_impacts)
-                .before(benilla_world::rig_anim::evaluate_rig_poses)
+                .before(benilla_world::rig_anim::step_anim_players)
                 .in_set(WorldWork::Scene),
             // The world render's readers of the keys, the sounds and shakes the scene's keys play,
             // then its draws (`0x823cb0` at `0x4f911d`).

@@ -613,7 +613,7 @@ pub(super) fn tick_shard_emitters(
 type PointModel = (
     Entity,
     &'static mut GroundFx,
-    Option<&'static mut AnimationPlayer>,
+    Option<&'static mut benilla_world::rig_anim::AnimPlayer>,
     (Has<Shard>, Has<AreaModel>),
     Option<&'static ChildOf>,
 );
@@ -698,6 +698,9 @@ pub(super) fn attach_ground_fx_models(
                 // Chained to nothing: its trail goes with it and its pool finishes in place.
                 super::spell_fx::EffectHost {
                     shadowless: shard,
+                    arm_clock_ms: Some(
+                        time.elapsed().saturating_sub(time.delta()).as_millis() as i64
+                    ),
                     ..default()
                 },
                 // Not a kit effect on a unit: its own span clock, the plain single-clip arm.
@@ -735,13 +738,13 @@ pub(super) fn attach_ground_fx_models(
                 let span = dm.first_seq_span.unwrap_or(super::spell_fx::FALLBACK_SPAN);
                 inst.expires = Some(now + span);
             }
-            continue; // the AnimationPlayer lands next frame
+            continue; // the AnimPlayer lands next frame
         }
         // A held model that is no DynamicObject's repeats its first clip.
         if inst.looping && !inst.loop_armed {
             if let Some(player) = player_at_end.as_deref_mut() {
-                for (_, anim) in player.playing_animations_mut() {
-                    anim.repeat();
+                if let Some(state) = player.bone_mut(0) {
+                    state.current.looping = true;
                 }
                 inst.loop_armed = true;
             }
@@ -749,10 +752,17 @@ pub(super) fn attach_ground_fx_models(
         if let Some(expires) = inst.expires {
             if now >= expires {
                 // The pass's completion (`0x744870`): the model's `Decay`, once, then the end.
+                let clock = benilla_world::rig_anim::AnimClock::at(
+                    (f64::from(now) * 1000.0).round() as i64,
+                );
                 let decay = std::mem::take(&mut inst.decays)
                     .then(|| {
                         let dm = fx.models.get(&inst.path)?;
-                        burst_decay(dm.animations.as_ref()?, player_at_end.as_deref_mut()?)
+                        burst_decay(
+                            dm.animations.as_ref()?,
+                            player_at_end.as_deref_mut()?,
+                            &clock,
+                        )
                     })
                     .flatten();
                 match decay {
@@ -1148,7 +1158,7 @@ mod tests {
         app.update();
         app.world_mut()
             .entity_mut(root)
-            .insert(AnimationPlayer::default());
+            .insert(benilla_world::rig_anim::AnimPlayer::default());
         let clear = |app: &mut App, spell_id| {
             app.world_mut().write_message(SpellKitFx::Reap {
                 entity: caster,
@@ -1248,7 +1258,7 @@ mod tests {
             .expect("the burst");
         app.world_mut()
             .entity_mut(root)
-            .insert(AnimationPlayer::default());
+            .insert(benilla_world::rig_anim::AnimPlayer::default());
         let (mut steps, mut decayed) = (0, false);
         loop {
             match ends {
@@ -1268,8 +1278,8 @@ mod tests {
                 return (steps, decayed);
             };
             decayed |= e
-                .get::<AnimationPlayer>()
-                .is_some_and(|p| p.playing_animations().next().is_some());
+                .get::<benilla_world::rig_anim::AnimPlayer>()
+                .is_some_and(|p| p.root().is_some_and(|s| s.current.clip.is_some()));
         }
     }
 
@@ -1550,6 +1560,10 @@ mod tests {
             std::time::Duration::ZERO,
         ));
         app.update();
+        let _ = rig::fired(app);
+        app.world_mut()
+            .resource_mut::<crate::scene_keys::AnimateList>()
+            .reset_shard_keys();
         shards
     }
 
@@ -1598,7 +1612,11 @@ mod tests {
             .last()
             .unwrap();
         let mut waited = 0;
-        while app.world().get::<AnimationPlayer>(shard).is_none() {
+        while app
+            .world()
+            .get::<benilla_world::rig_anim::AnimPlayer>(shard)
+            .is_none()
+        {
             assert_eq!(rig::fired(&mut app), [], "no model yet");
             app.update();
             waited += 1;
@@ -1731,15 +1749,22 @@ mod tests {
             .world_mut()
             .spawn((net(EntityKind::DynamicObject), place))
             .id();
-        let mut player = AnimationPlayer::default();
-        player.play(bevy::animation::graph::AnimationNodeIndex::new(0));
+        let keyed = rig::keyed_anims(&[*b"$SND"]);
+        let mut player = benilla_world::rig_anim::AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &keyed.clips[0],
+            benilla_world::rig_anim::ArmParams::default(),
+            &benilla_world::rig_anim::AnimClock::at(0),
+        );
         let chest = app
             .world_mut()
             .spawn((
                 net(EntityKind::GameObject),
                 place,
                 crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                rig::keyed_anims(&[*b"$SND"]),
+                keyed,
                 player,
             ))
             .id();
@@ -2016,23 +2041,20 @@ mod tests {
             .id();
         app.world_mut().entity_mut(object).add_child(model);
         let (mut plays, mut starts) = (Vec::new(), Vec::new());
+        let mut last_start: Option<(u16, i64)> = None;
         for step in 0..30 {
             app.update();
             let world = app.world_mut();
-            let mut player = world.get_mut::<AnimationPlayer>(model).expect("a rig");
-            let playing: Vec<u16> = clips
-                .iter()
-                .filter(|c| player.animation(c.node).is_some())
-                .map(|c| c.anim_id)
-                .collect();
-            assert_eq!(playing.len(), 1, "one sequence at a time: {playing:?}");
-            plays.push(playing[0]);
-            // Nothing advances the player here, so only a start puts it back to 0.
-            for (_, anim) in player.playing_animations_mut() {
-                if anim.seek_time() == 0.0 {
-                    starts.push(step);
-                }
-                anim.seek_to(0.5);
+            let player = world
+                .get::<benilla_world::rig_anim::AnimPlayer>(model)
+                .expect("a rig");
+            let root = player.root().expect("one sequence playing");
+            let clip_idx = root.current.clip.expect("one sequence playing");
+            plays.push(clips[usize::from(clip_idx)].anim_id);
+            let key = (clip_idx, root.current.start_ms);
+            if last_start != Some(key) {
+                starts.push(step);
+                last_start = Some(key);
             }
         }
         (plays, starts)

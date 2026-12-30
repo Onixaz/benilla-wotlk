@@ -406,7 +406,7 @@ pub(super) fn spawn_part(
     if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit) {
         child.insert(lit);
     }
-    // Animated material alpha, authored per sequence: it samples the unit's own `AnimationPlayer`,
+    // Animated material alpha, authored per sequence: it samples the unit's own `AnimPlayer`,
     // in phase with the pose.
     if let Some(anim) = &part.alpha_anim {
         child.insert(benilla_world::doodad_anim::MatAnim::following(

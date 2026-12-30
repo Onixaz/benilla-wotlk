@@ -910,7 +910,6 @@ pub fn spawn_model_entities(
             active: false,
             drawn: false,
             parked_at: now,
-            fade_out: None,
         });
         // A prop its GameObject's groups list is visited by their culls, on a sphere placed through
         // the root. On any other mover `fade` is host-relative (`transform` is the prop's local
@@ -963,7 +962,6 @@ pub fn spawn_model_entities(
             active: false,
             drawn: false,
             parked_at: 0.0,
-            fade_out: None,
         });
         Some(PlacementHost {
             anchors: Vec::new(),

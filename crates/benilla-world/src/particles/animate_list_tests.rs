@@ -67,7 +67,6 @@ fn spawn_host(app: &mut App, at: [f32; 3], linked: bool) -> Entity {
         active: false,
         drawn: false,
         parked_at: 0.0,
-        fade_out: None,
     };
     app.world_mut()
         .spawn((host, GlobalTransform::from_translation(center)))
@@ -792,23 +791,16 @@ fn a_just_shown_child_root_is_visible_this_frame() {
 /// `0x82b280`), so an upper-body overlay's node on bone 1 wins over a heavier base on bone 0.
 #[test]
 fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
     use bevy::ecs::system::RunSystemOnce;
 
-    let base = AnimationNodeIndex::new(0);
-    let upper = AnimationNodeIndex::new(1);
-    // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![1 << 2, 0],
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0],
         ..Default::default()
     };
-    pose.set_node(base, 0, 0);
-    pose.set_node(upper, 1, 1 << 2);
-    pose.set_node_seq(base, 0);
-    let clip = |node, seq_index| benilla_assets::AnimClip {
+    let clip = |seq_index| benilla_assets::AnimClip {
         anim_id: 0,
         seq_index,
-        node,
         looping: true,
         duration: 4.0,
         move_speed: 0.0,
@@ -818,25 +810,22 @@ fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(base, 0), clip(upper, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0), clip(1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(base).set_weight(8.0);
-    player.play(upper).set_weight(1.0);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 0, &anims.clips[0], 0, &clock);
+    player.arm_held(1, 1, &anims.clips[1], 0, &clock);
     let track = |base_shown: bool, overlay_shown: bool| {
         let constant = |v: bool| benilla_formats::KeyAnim {
             period: 0.0,
@@ -879,23 +868,15 @@ fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
 /// so an upper-body overlay's node on bone 1 wins over a heavier base on bone 0.
 #[test]
 fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
 
-    let base = AnimationNodeIndex::new(0);
-    let upper = AnimationNodeIndex::new(1);
-    // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![1 << 2, 0],
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0],
         ..Default::default()
     };
-    pose.set_node(base, 0, 0);
-    pose.set_node(upper, 1, 1 << 2);
-    pose.set_node_seq(base, 0);
-    pose.set_node_seq(upper, 1);
-    let clip = |node, seq_index| benilla_assets::AnimClip {
+    let clip = |seq_index| benilla_assets::AnimClip {
         anim_id: seq_index as u16,
         seq_index,
-        node,
         looping: true,
         duration: 4.0,
         move_speed: 0.0,
@@ -905,27 +886,22 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(base, 0), clip(upper, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0), clip(1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(base).set_weight(8.0);
-    player.animation_mut(base).unwrap().seek_to(0.5);
-    player.play(upper).set_weight(1.0);
-    player.animation_mut(upper).unwrap().seek_to(0.1);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 0, &anims.clips[0], 500, &clock);
+    player.arm_held(1, 1, &anims.clips[1], 100, &clock);
 
     let mut app = sim_app();
     let host = app.world_mut().spawn((player, anims)).id();
@@ -1006,23 +982,16 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
 /// times stride `0xac` into the array at model `+0x94`) holds the base, and `0x82b280` reads it.
 #[test]
 fn an_emitter_on_a_bone_outside_the_overlay_keeps_the_gaits_sequence() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
 
-    let gait = AnimationNodeIndex::new(0);
-    let overlay = AnimationNodeIndex::new(1);
-    // Bone 0 is the hip, in the overlay's subtree (mask group 3); bone 1 is a foot outside it.
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![0, 1 << 3],
+    // Bone 0 is the root (gait), bone 1 is a foot (inherits bone 0), bone 2 is the upper body.
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0, 0],
         ..Default::default()
     };
-    pose.set_node(gait, 0, 0);
-    pose.set_node(overlay, 1, 1 << 3);
-    pose.set_node_seq(gait, 4);
-    pose.set_node_seq(overlay, 7);
-    let clip = |node, seq_index| benilla_assets::AnimClip {
+    let clip = |seq_index| benilla_assets::AnimClip {
         anim_id: seq_index as u16,
         seq_index,
-        node,
         looping: true,
         duration: 2.0,
         move_speed: 0.0,
@@ -1032,25 +1001,22 @@ fn an_emitter_on_a_bone_outside_the_overlay_keeps_the_gaits_sequence() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(gait, 4), clip(overlay, 7)],
-        hand_close: [None, None],
+        clips: vec![clip(4), clip(7)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(gait).set_weight(1.0);
-    player.play(overlay).set_weight(5.0);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 0, &anims.clips[0], 0, &clock);
+    player.arm_held(2, 1, &anims.clips[1], 0, &clock);
 
     let mut app = sim_app();
     let host = app.world_mut().spawn((player, anims)).id();
@@ -1115,55 +1081,57 @@ fn scalar_linear(v: f32) -> benilla_formats::ScalarAnim {
 /// cross-fade from slot 0 to slot 1 reads a gravity between the two slots' values.
 #[test]
 fn an_emitters_float_params_blend_the_secondary_sequence() {
-    use bevy::animation::graph::AnimationNodeIndex;
-    use bevy::animation::transition::AnimationTransitions;
-    use std::time::Duration;
+    use crate::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
-    let old = AnimationNodeIndex::new(0);
-    let new = AnimationNodeIndex::new(1);
-    let mut pose = benilla_assets::PoseSource::default();
-    pose.set_node(old, 0, 0);
-    pose.set_node(new, 1, 0);
-    pose.set_node_seq(old, 0);
-    pose.set_node_seq(new, 1);
-    let clip = |node, seq_index| benilla_assets::AnimClip {
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1],
+        ..Default::default()
+    };
+    let clip = |seq_index| benilla_assets::AnimClip {
         anim_id: seq_index as u16,
         seq_index,
-        node,
         looping: true,
         duration: 4.0,
         move_speed: 0.0,
-        blend_time: 0.0,
+        blend_time: 1.0,
         bounds_center: Vec3::ZERO,
         bounds_radius: 0.0,
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(old, 0), clip(new, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0), clip(1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    let mut transitions = AnimationTransitions::new();
-    transitions.play(&mut player, old, Duration::from_secs(1));
-    transitions.play(&mut player, new, Duration::from_secs(1));
-    player.animation_mut(old).unwrap().set_weight(0.25);
-    player.animation_mut(new).unwrap().set_weight(0.75);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
+    player.arm_bone(
+        0,
+        1,
+        &anims.clips[1],
+        ArmParams {
+            blend: true,
+            ..ArmParams::default()
+        },
+        &clock,
+    );
+    // Hold the outgoing blend weight at 0.25 across the 0.3 s test window.
+    let state = player.bone_mut(0).unwrap();
+    state.blend_end_ms = 1_000_000;
+    state.inv_blend_ms = 1.0 / 1_000_000.0;
+    state.amplitude = 0.25;
 
     let mut app = sim_app();
-    let host = app.world_mut().spawn((player, anims, transitions)).id();
+    let host = app.world_mut().spawn((player, anims)).id();
     let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
     let texture = app
         .world_mut()

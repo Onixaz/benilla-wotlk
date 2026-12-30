@@ -1,12 +1,8 @@
 //! Base-track playback: arming clips, the base-animation lock, entering and leaving Specials.
 
-use std::time::Duration;
-
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::AnimDataCatalog;
-use bevy::animation::transition::AnimationTransitions;
-use bevy::animation::RepeatAnimation;
-use bevy::prelude::*;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, AnimSlot, ArmParams};
 
 use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect};
 use super::select::{self, jump_land_pick, Mode, Special};
@@ -297,11 +293,12 @@ impl BaseArm {
     /// base sequence completes): clears its bit and says what follows.
     pub(super) fn hold_ended(
         &mut self,
-        player: &AnimationPlayer,
+        player: &AnimPlayer,
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
+        now_ms: i64,
     ) -> Option<HoldEnd> {
-        if !oneshot_finished(player, anims, self.held()?, catalog) {
+        if !oneshot_finished(player, anims, self.held()?, catalog, now_ms) {
             return None;
         }
         let submerge = self.bits & SUBMERGE_HOLD != 0;
@@ -315,16 +312,11 @@ impl BaseArm {
 }
 
 /// Whether the base's loop has run the passes its arm rolled.
-pub(super) fn loop_ran_out(
-    drv: &AnimDriver,
-    tr: &AnimationTransitions,
-    player: &AnimationPlayer,
-) -> bool {
-    drv.loop_window.is_some_and(|(node, budget)| {
-        tr.get_main_animation() == Some(node)
-            && player
-                .animation(node)
-                .is_some_and(|a| a.completions() >= budget)
+pub(super) fn loop_ran_out(drv: &AnimDriver, player: &AnimPlayer, now_ms: i64) -> bool {
+    drv.loop_window.is_some_and(|(clip_idx, budget)| {
+        player.root().is_some_and(|s| {
+            s.current.clip == Some(clip_idx) && s.current.completions(now_ms) >= budget
+        })
     })
 }
 
@@ -332,10 +324,10 @@ pub(super) fn loop_ran_out(
 /// [`BaseArm::hold_ended`]'s. The lock the base let go, whose end re-picks (`0x73b510`).
 pub(super) fn end_finished(
     drv: &mut AnimDriver,
-    tr: &AnimationTransitions,
-    player: &AnimationPlayer,
+    player: &AnimPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
+    now_ms: i64,
 ) -> Option<LockEnd> {
     // Nothing waits on an end, or the model's clock is stopped.
     if drv.arm.frozen || !drv.arm.locked() && drv.arm.latch.is_none() {
@@ -343,15 +335,20 @@ pub(super) fn end_finished(
     }
     if drv.overlay.is_some_and(|ov| {
         player
-            .animation(ov.node)
-            .is_none_or(|a| a.is_finished() || ov.looping && a.completions() >= ov.passes)
+            .bone(ov.bone)
+            .filter(|s| s.current.clip == Some(ov.clip))
+            .is_none_or(|s| {
+                s.current.is_finished(now_ms)
+                    || ov.looping && s.current.completions(now_ms) >= ov.passes
+            })
     }) {
         drv.arm.end(Bone::Key);
     }
     let (id, bit) = drv.arm.held[Bone::Base as usize].filter(|_| !drv.arm.holds())?;
     // A seat's ride loop replays at its end and holds on (`0x747980`).
     if drv.arm.seat == Some(SeatHold::Ride)
-        || !oneshot_finished(player, anims, id, catalog) && !loop_ran_out(drv, tr, player)
+        || !oneshot_finished(player, anims, id, catalog, now_ms)
+            && !loop_ran_out(drv, player, now_ms)
     {
         return None;
     }
@@ -370,13 +367,13 @@ pub(super) fn end_finished(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_rides(
     drv: &mut AnimDriver,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     rides: Option<&crate::vehicle::VehicleSeatLoop>,
     relaxed: bool,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
+    clock: &AnimClock,
 ) {
     let seated = rides.map_or(&[][..], |r| &r.0);
     let new = seated.iter().rfind(|r| !drv.rides.0.contains(r));
@@ -393,7 +390,7 @@ pub(super) fn play_rides(
         return;
     };
     let hold = SeatHold::Ride;
-    if play_seat(drv, tr, player, anims, id, hold, relaxed, catalog, rng) {
+    if play_seat(drv, player, anims, id, hold, relaxed, catalog, rng, clock) {
         drv.mode = Mode::Gait;
         drv.gait = Some(id);
         drv.deferred = None;
@@ -404,195 +401,218 @@ pub(super) fn play_rides(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_seat(
     drv: &mut AnimDriver,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     id: u16,
     hold: SeatHold,
     relaxed: bool,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
+    clock: &AnimClock,
 ) -> bool {
     let dir = resolved(anims, id, catalog);
-    let Some(head) = anims.find(dir.id) else {
+    let Some(head_idx) = anims.find_index(dir.id) else {
         return false;
     };
-    let (c, repeat, window) = match hold {
+    let (clip_idx, c, looping, replay, window) = match hold {
         SeatHold::Ride => {
-            let (c, passes) = roll_loop(anims, head, relaxed, catalog, rng);
-            (c, RepeatAnimation::Forever, Some((c.node, passes)))
+            let (idx, c, passes) = roll_loop(anims, head_idx, relaxed, catalog, rng);
+            (idx, c, true, passes, Some((idx, passes)))
         }
         SeatHold::Transit => {
-            let (c, repeat) = roll_oneshot(anims, head, rng);
-            (c, repeat, None)
+            let (idx, c, replay) = roll_oneshot(anims, head_idx, rng);
+            (idx, c, false, replay, None)
         }
     };
     drv.loop_window = window;
-    play_clip(&mut drv.arm, tr, player, c, id, repeat, 1.0, catalog);
-    apply_direction(player, c, dir, 1.0);
+    play_clip(
+        &mut drv.arm,
+        player,
+        clip_idx,
+        c,
+        id,
+        dir.dir_flags,
+        looping,
+        replay,
+        looping,
+        1.0,
+        catalog,
+        clock,
+    );
     drv.arm.hold_seat(hold);
     true
 }
 
 /// Cross-fades into an already-resolved clip, past the lock: the caller asks [`BaseArm::refuses`]
-/// first, but for the arms the reference makes past `0x7385c0`. `repeat` is always set, so a reused
-/// node keeps no stale count. `requested` is the anim the play arms, before the model's fallback.
+/// first, but for the arms the reference makes past `0x7385c0`. `requested` is the anim the play
+/// arms, before the model's fallback.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_clip(
     lock: &mut BaseArm,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
+    clip_idx: u16,
     c: &AnimClip,
     requested: u16,
-    repeat: RepeatAnimation,
+    dir_flags: u16,
+    looping: bool,
+    replay: u32,
+    auto_vary: bool,
     rate: f32,
     catalog: Option<&AnimDataCatalog>,
+    clock: &AnimClock,
 ) {
     arm(
-        tr,
-        player,
-        c,
-        repeat,
-        rate,
-        Duration::from_secs_f32(c.blend_time.max(0.0)),
+        player, clip_idx, c, requested, dir_flags, looping, replay, auto_vary, rate, true, clock,
     );
     lock.arm(Bone::Base, requested, catalog);
 }
 
-/// Arms a looping clip with no cross-fade, as the dismount teardown calls op4 with `crossFadeFlag =
-/// 0`: op4 then skips the blend block and its primary-to-secondary copy, so the clip is the pose at
-/// once and a full-body secondary overlay survives, while `[bone+0xf8] = animId` still runs.
+/// Arms a looping clip with no cross-fade, as the dismount teardown calls `0x826c40` with
+/// `blend = false`: skips the blend block and its primary-to-outgoing copy, so the clip is the
+/// pose at once.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn cut_loop(
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     id: u16,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    window: &mut Option<(u16, u32)>,
+    clock: &AnimClock,
 ) {
     let dir = resolved(anims, id, catalog);
-    let Some(head) = anims.find(dir.id) else {
+    let Some(head_idx) = anims.find_index(dir.id) else {
         return;
     };
-    // op4's arg3 is a literal `-1` here: the variation always rolls.
-    let (c, r) = roll_loop(anims, head, true, catalog, rng);
-    *window = Some((c.node, r));
-    arm(tr, player, c, RepeatAnimation::Forever, 1.0, Duration::ZERO);
-    apply_direction(player, c, dir, 1.0);
+    let (clip_idx, c, r) = roll_loop(anims, head_idx, true, catalog, rng);
+    *window = Some((clip_idx, r));
+    arm(
+        player,
+        clip_idx,
+        c,
+        id,
+        dir.dir_flags,
+        true,
+        r,
+        true,
+        1.0,
+        false,
+        clock,
+    );
 }
 
-/// Applies a fallback's direction mode to the clip just armed (`0x826b00`): reversed from its end,
-/// or held on its first or last frame.
-pub(super) fn apply_direction(
-    player: &mut AnimationPlayer,
-    c: &AnimClip,
-    dir: benilla_assets::ResolvedAnim,
-    rate: f32,
-) {
-    if dir.dir_flags != 0 {
-        if let Some(active) = player.animation_mut(c.node) {
-            dir.apply(active, rate, c.duration);
-        }
-    }
-}
-
-/// Cross-fades into `c` over `blend`, touching no bit.
+/// Arms `clip_idx` on bone 0, touching no driver lock bit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn arm(
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
+    clip_idx: u16,
     c: &AnimClip,
-    repeat: RepeatAnimation,
+    requested: u16,
+    dir_flags: u16,
+    looping: bool,
+    replay: u32,
+    auto_vary: bool,
     rate: f32,
-    blend: Duration,
+    blend: bool,
+    clock: &AnimClock,
 ) {
-    let active = tr.play(player, c.node, blend);
-    active.set_repeat(repeat);
-    active.set_speed(rate);
+    player.arm_bone(
+        0,
+        clip_idx,
+        c,
+        ArmParams {
+            requested_id: Some(requested),
+            dir_flags,
+            time_ms: 0,
+            rate,
+            blend,
+            auto_vary,
+            replay,
+            looping: Some(looping),
+        },
+        clock,
+    );
 }
 
-/// A one-shot arm's rolls in op4's order: the variation, then the picked clip's replay budget `R`,
-/// which multiplies the play window and plays here as `Count(R)`.
+/// A one-shot arm's rolls in `0x826c40`'s order: the variation, then the picked clip's replay
+/// budget `R`.
 pub(super) fn roll_oneshot<'a>(
     anims: &'a ModelAnimations,
-    head: &'a AnimClip,
+    head_idx: u16,
     rng: &mut benilla_assets::AnimRng,
-) -> (&'a AnimClip, RepeatAnimation) {
-    let c = anims
-        .pick_variation(head.anim_id, rng.draw())
-        .unwrap_or(head);
-    let repeat = match rng.replay_count(c.replay) {
-        r if r > 1 => RepeatAnimation::Count(r),
-        _ => RepeatAnimation::Never,
-    };
-    (c, repeat)
+) -> (u16, &'a AnimClip, u32) {
+    let head = &anims.clips[head_idx as usize];
+    let idx = anims
+        .pick_variation_index(head.anim_id, rng.draw())
+        .unwrap_or(head_idx);
+    let c = &anims.clips[idx as usize];
+    let r = rng.replay_count(c.replay);
+    (idx, c, r)
 }
 
-/// A looping arm's variation (`variationIdx = −1`): the weighted walk (the idle fidget), but the
-/// head for a Stand or ready id under combat or cast ([`select::takes_head`]). Only the watchdog's
-/// re-arm re-rolls, never the kernel.
+/// A looping arm's variation (`variationIdx = -1`): the weighted walk (the idle fidget), but the
+/// head for a Stand or ready id under combat or cast ([`select::takes_head`]).
 pub(super) fn pick_loop_variation<'a>(
     anims: &'a ModelAnimations,
-    head: &'a AnimClip,
+    head_idx: u16,
     relaxed: bool,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-) -> &'a AnimClip {
-    if select::takes_head(relaxed, head.anim_id, catalog) {
-        head
+) -> (u16, &'a AnimClip) {
+    let head = &anims.clips[head_idx as usize];
+    let idx = if select::takes_head(relaxed, head.anim_id, catalog) {
+        head_idx
     } else {
         anims
-            .pick_variation(head.anim_id, rng.draw())
-            .unwrap_or(head)
-    }
+            .pick_variation_index(head.anim_id, rng.draw())
+            .unwrap_or(head_idx)
+    };
+    (idx, &anims.clips[idx as usize])
 }
 
-/// A looping arm's rolls in op4's order; the budget `R ∈ [min, max−1]`, floored to 1, sets the
-/// watchdog window `windowHi = arm + span·R`.
+/// A looping arm's rolls in `0x826c40`'s order; the budget `R ∈ [min, max−1]`, floored to 1, sets
+/// the watchdog window `windowHi = arm + span·R`.
 pub(super) fn roll_loop<'a>(
     anims: &'a ModelAnimations,
-    head: &'a AnimClip,
+    head_idx: u16,
     relaxed: bool,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-) -> (&'a AnimClip, u32) {
-    let c = pick_loop_variation(anims, head, relaxed, catalog, rng);
+) -> (u16, &'a AnimClip, u32) {
+    let (idx, c) = pick_loop_variation(anims, head_idx, relaxed, catalog, rng);
     let r = rng.replay_count(c.replay);
-    (c, r)
+    (idx, c, r)
 }
 
 /// The model's own end of a loop no pick replayed (`0x831fc0`): a rolled arm of an id with
 /// variations picks one again by frequency, else the armed clip loops on; with a fresh budget.
 pub(super) fn model_loop_end<'a>(
     anims: &'a ModelAnimations,
-    armed: &'a AnimClip,
+    armed_idx: u16,
     relaxed: bool,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-) -> (&'a AnimClip, u32) {
-    let variants = anims
-        .clips
-        .iter()
-        .filter(|c| c.anim_id == armed.anim_id)
-        .count();
-    let c = if variants > 1 && !select::takes_head(relaxed, armed.anim_id, catalog) {
+) -> (u16, &'a AnimClip, u32) {
+    let armed = &anims.clips[armed_idx as usize];
+    let variants = anims.variation_count(armed.anim_id);
+    let idx = if variants > 1 && !select::takes_head(relaxed, armed.anim_id, catalog) {
         anims
-            .pick_variation(armed.anim_id, rng.draw())
-            .unwrap_or(armed)
+            .pick_variation_index(armed.anim_id, rng.draw())
+            .unwrap_or(armed_idx)
     } else {
-        armed
+        armed_idx
     };
-    (c, rng.replay_count(c.replay))
+    let c = &anims.clips[idx as usize];
+    (idx, c, rng.replay_count(c.replay))
 }
 
 /// Resolves `id` through the model's baked fallback and cross-fades into it with its rolls; a loop
-/// publishes its `(node, R)` to `window` for the watchdog, a one-shot clears it. The lock tests
-/// `raw`, the id asked for before the override made it `id`.
+/// publishes its `(clip_idx, R)` to `window` for the watchdog, a one-shot clears it. The lock
+/// tests `raw`, the id asked for before the override made it `id`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play(
     lock: &mut BaseArm,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     raw: u16,
     id: u16,
@@ -601,7 +621,8 @@ pub(super) fn play(
     rate: f32,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
-    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    window: &mut Option<(u16, u32)>,
+    clock: &AnimClock,
 ) {
     // The guard returns before the arm helper rolls, so a refused play draws nothing from the one
     // shared random stream.
@@ -609,66 +630,70 @@ pub(super) fn play(
         return;
     }
     let dir = resolved(anims, id, catalog);
-    if let Some(c) = anims.find(dir.id) {
-        let (c, repeat) = if looping {
-            let (c, r) = roll_loop(anims, c, relaxed, catalog, rng);
-            *window = Some((c.node, r));
-            (c, RepeatAnimation::Forever)
+    if let Some(head_idx) = anims.find_index(dir.id) {
+        let (clip_idx, c, replay, auto_vary) = if looping {
+            let (idx, c, r) = roll_loop(anims, head_idx, relaxed, catalog, rng);
+            *window = Some((idx, r));
+            let vary = !select::takes_head(relaxed, c.anim_id, catalog);
+            (idx, c, r, vary)
         } else {
             *window = None;
-            roll_oneshot(anims, c, rng)
+            let (idx, c, r) = roll_oneshot(anims, head_idx, rng);
+            (idx, c, r, false)
         };
-        play_clip(lock, tr, player, c, id, repeat, rate, catalog);
-        apply_direction(player, c, dir, rate);
+        play_clip(
+            lock,
+            player,
+            clip_idx,
+            c,
+            id,
+            dir.dir_flags,
+            looping,
+            replay,
+            auto_vary,
+            rate,
+            catalog,
+            clock,
+        );
     }
 }
 
 /// Writes the rate of whatever bone 0 holds, once a frame in every mode: the client's per-frame
 /// write over the armed clip sits outside the selector, and a creature's JumpLandRun (187) resolves
 /// to its Run (5) through the model's lookup, a gait cycle that needs the rate. Only a clip the
-/// scaler covers is written, so the fast path's 2× and the whiff's 0.5× survive; the frozen node is
+/// scaler covers is written, so the fast path's 2× and the whiff's 0.5× survive; the frozen clip is
 /// skipped even so. The rate keeps the direction mode the requested id's fallback gave the clip
 /// (`0x826b00`), so a reversed Walk stays reversed at its gait rate. [`AnimDriver::gait_rate`] gets
-/// the rate read back off the node.
+/// the rate read back off bone 0.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_base_rate(
     drv: &mut AnimDriver,
-    tr: &AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     speed: f32,
     model_scale: f32,
+    now_ms: i64,
 ) {
-    let Some(node) = tr.get_main_animation() else {
+    let Some(clip_idx) = player.root_clip() else {
         return;
     };
-    if drv.frozen != Some(node) {
+    if drv.frozen != Some(clip_idx) {
         drv.frozen = None;
-        let index = match drv
-            .rate_clip
-            .filter(|&(n, i)| n == node && anims.clips.get(i).is_some_and(|c| c.node == node))
-        {
-            Some((_, i)) => Some(i),
-            None => {
-                let i = anims.clips.iter().position(|c| c.node == node);
-                drv.rate_clip = i.map(|i| (node, i));
-                i
-            }
-        };
-        if let Some((clip, rate)) = index
-            .map(|i| &anims.clips[i])
+        if let Some((clip, rate)) = anims
+            .clip(clip_idx)
             .and_then(|c| select::scaled_rate(c, speed, model_scale).map(|r| (c, r)))
         {
             let requested = drv.playing().0;
             let dir = match drv.base_dir {
-                Some((n, req, dir)) if n == node && Some(req) == requested => dir,
+                Some((idx, req, dir)) if idx == clip_idx && Some(req) == requested => dir,
                 _ => {
                     // Re-resolved only when the clip or the request changes.
                     let dir = requested
                         .map(|req| resolved(anims, req, catalog))
                         .filter(|r| r.id == clip.anim_id)
                         .map_or(0, |r| r.dir_flags);
-                    drv.base_dir = requested.map(|req| (node, req, dir));
+                    drv.base_dir = requested.map(|req| (clip_idx, req, dir));
                     dir
                 }
             };
@@ -677,30 +702,37 @@ pub(super) fn sync_base_rate(
                 dir_flags: dir,
             }
             .rate(rate);
-            if let Some(active) = player.animation_mut(node) {
-                active.set_speed(rate);
-            }
+            player.set_bone_speed(0, rate, now_ms);
         }
     }
-    drv.gait_rate = player.animation(node).map_or(1.0, |a| a.speed());
+    drv.gait_rate = player.root().map_or(1.0, |s| s.current.rate);
 }
 
-/// Whether one-shot `id`, resolved as [`play`] resolved it, has finished in every variation (the
-/// play rolled one); a model with no clip for it counts as finished.
+/// Whether one-shot `id`, resolved as [`play`] resolved it, has finished on bone 0; a model with
+/// no clip for it (or bone 0 playing another id) counts as finished.
 pub(super) fn oneshot_finished(
-    player: &AnimationPlayer,
+    player: &AnimPlayer,
     anims: &ModelAnimations,
     id: u16,
     catalog: Option<&AnimDataCatalog>,
+    now_ms: i64,
 ) -> bool {
-    match find_resolved(anims, id, catalog) {
-        Some(head) => anims
-            .clips
-            .iter()
-            .filter(|c| c.anim_id == head.anim_id)
-            .all(|c| player.animation(c.node).is_none_or(|a| a.is_finished())),
-        None => true,
+    let Some(head) = find_resolved(anims, id, catalog) else {
+        return true;
+    };
+    let Some(state) = player.root() else {
+        return true;
+    };
+    let Some(clip_idx) = state.current.clip else {
+        return true;
+    };
+    let Some(clip) = anims.clip(clip_idx) else {
+        return true;
+    };
+    if clip.anim_id != head.anim_id {
+        return true;
     }
+    state.current.is_finished(now_ms)
 }
 
 /// Whether bone 0 holds `sp`'s own enter or loop clip, compared on the resolved id so a rolled
@@ -710,9 +742,9 @@ pub(super) fn holds_own_clip(
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     sp: Special,
-    node: bevy::animation::graph::AnimationNodeIndex,
+    clip_idx: u16,
 ) -> bool {
-    let Some(cur) = anims.clips.iter().find(|c| c.node == node) else {
+    let Some(cur) = anims.clip(clip_idx) else {
         return false;
     };
     [sp.enter(), sp.loop_id()]
@@ -778,7 +810,8 @@ pub(super) fn override_applies(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Playing {
     pub(super) id: u16,
-    pub(super) node: bevy::animation::graph::AnimationNodeIndex,
+    pub(super) clip: u16,
+    pub(super) bone: u16,
     /// Its time (`0x82677e`) and its rate (`0x826781`).
     pub(super) at: f32,
     pub(super) rate: f32,
@@ -788,61 +821,60 @@ pub(super) struct Playing {
 /// (`0x8267b0`-`0x8267bc`, `0x717495`-`0x7174b0`), however many passes were rolled (`0x826b56`). So one
 /// of several passes is over after its first, `rearmed` passes in, and a reversed one, which starts at
 /// all `passes`' end (`0x826b7a`), until its last. One held on a frame ends as it is armed (`0x826c26`).
-pub(super) fn past_one_pass(
-    active: &bevy::animation::ActiveAnimation,
-    rearmed: u32,
-    passes: u32,
-) -> bool {
-    let passes = match active.repeat_mode() {
-        RepeatAnimation::Count(n) => n,
-        RepeatAnimation::Never => 1,
-        RepeatAnimation::Forever => passes,
-    };
-    let run = active.completions().saturating_sub(rearmed);
-    active.is_finished()
-        || if active.speed() > 0.0 {
+pub(super) fn past_one_pass(slot: &AnimSlot, rearmed: u32, passes: u32, now_ms: i64) -> bool {
+    let passes = if !slot.looping { slot.replay } else { passes };
+    let run = slot.completions(now_ms).saturating_sub(rearmed);
+    slot.is_finished(now_ms)
+        || if slot.rate > 0.0 {
             run >= 1
         } else {
-            active.speed() == 0.0 || run + 1 < passes
+            slot.rate == 0.0 || run + 1 < passes
         }
 }
 
 /// The base's anim as a base play reads it, `None` past its first pass ([`past_one_pass`]).
 pub(super) fn base_asked(
     drv: &AnimDriver,
-    tr: &AnimationTransitions,
-    player: &AnimationPlayer,
+    player: &AnimPlayer,
     anims: &ModelAnimations,
+    now_ms: i64,
 ) -> Option<Playing> {
-    let node = tr.get_main_animation()?;
-    let active = player.animation(node)?;
-    let passes = drv.loop_window.filter(|&(n, _)| n == node);
+    let state = player.root()?;
+    let clip_idx = state.current.clip?;
+    let passes = drv.loop_window.filter(|&(c, _)| c == clip_idx);
     let rearmed = drv.arm.rearmed;
     let passes = passes.map_or(1, |(_, to)| to.saturating_sub(rearmed));
     // An arc's clip a landing stilled still counts as running, at its own rate.
-    let stilled = drv.frozen == Some(node);
-    if !stilled && past_one_pass(active, rearmed, passes) {
+    let stilled = drv.frozen == Some(clip_idx);
+    if !stilled && past_one_pass(&state.current, rearmed, passes, now_ms) {
         return None;
     }
-    let clip = || anims.clips.iter().find(|c| c.node == node);
-    let id = drv.arm.asked_base().or_else(|| Some(clip()?.anim_id))?;
+    let id = drv
+        .arm
+        .asked_base()
+        .or_else(|| Some(anims.clip(clip_idx)?.anim_id))?;
     Some(Playing {
         id,
-        node,
-        at: active.seek_time(),
-        rate: if stilled { 1.0 } else { active.speed() },
+        clip: clip_idx,
+        bone: 0,
+        at: state.current.sample_time_secs(now_ms),
+        rate: if stilled { 1.0 } else { state.current.rate },
     })
 }
 
 /// The torso's anim as a base play reads it, `None` past its first pass (`0x717504`-`0x717525`).
-pub(super) fn torso_asked(drv: &AnimDriver, player: &AnimationPlayer) -> Option<Playing> {
+pub(super) fn torso_asked(drv: &AnimDriver, player: &AnimPlayer, now_ms: i64) -> Option<Playing> {
     let ov = drv.overlay?;
-    let active = player.animation(ov.node)?;
-    (!past_one_pass(active, 0, ov.passes)).then(|| Playing {
+    let state = player.bone(ov.bone)?;
+    if state.current.clip != Some(ov.clip) {
+        return None;
+    }
+    (!past_one_pass(&state.current, 0, ov.passes, now_ms)).then(|| Playing {
         id: ov.id,
-        node: ov.node,
-        at: active.seek_time(),
-        rate: active.speed(),
+        clip: ov.clip,
+        bone: ov.bone,
+        at: state.current.sample_time_secs(now_ms),
+        rate: state.current.rate,
     })
 }
 
@@ -894,39 +926,39 @@ pub(super) fn kit_start(
 /// See [`KitBase`].
 pub(super) fn kit_on_base(
     drv: &AnimDriver,
-    tr: &AnimationTransitions,
-    player: &AnimationPlayer,
+    player: &AnimPlayer,
     anims: &ModelAnimations,
     id: u16,
     raw: Option<u16>,
     catalog: Option<&AnimDataCatalog>,
+    now_ms: i64,
 ) -> KitBase {
-    kit_over(base_asked(drv, tr, player, anims), id, raw, catalog)
+    kit_over(base_asked(drv, player, anims, now_ms), id, raw, catalog)
 }
 
-/// Moves an anim just armed, `duration` seconds long, to the time `at` it takes over: a reversed one's
-/// counts from its end (`0x826b7a`, `0x826bd5`), one held on a frame stays there.
-pub(super) fn take_over_at(active: &mut bevy::animation::ActiveAnimation, duration: f32, at: f32) {
-    let speed = active.speed();
+/// Moves the anim just armed on `bone` to the time `at` it takes over: a reversed one counts from
+/// its end (`0x826b7a`, `0x826bd5`), one held on a frame stays there.
+pub(super) fn seek_bone(player: &mut AnimPlayer, bone: u16, at: f32, now_ms: i64) {
+    if at <= 0.0 {
+        return;
+    }
+    let Some(state) = player.bone(bone) else {
+        return;
+    };
+    let speed = state.current.rate;
+    let dur = state.current.duration_ms as f32 / 1000.0;
     if speed < 0.0 {
-        active.seek_to((duration - at).max(0.0));
-    } else if speed > 0.0 && active.seek_time() != at {
-        active.seek_to(at);
+        let target = ((dur - at).max(0.0) * 1000.0).round() as i32;
+        player.seek_bone_ms(bone, target, now_ms);
+    } else if speed > 0.0 {
+        let target = (at * 1000.0).round() as i32;
+        player.seek_bone_ms(bone, target, now_ms);
     }
 }
 
-/// [`take_over_at`] for the anim just armed on the base.
-pub(super) fn seek_base(
-    tr: &AnimationTransitions,
-    player: &mut AnimationPlayer,
-    anims: &ModelAnimations,
-    at: f32,
-) {
-    let node = tr.get_main_animation();
-    let clip = node.and_then(|n| anims.clips.iter().find(|c| c.node == n));
-    if let Some((c, active)) = clip.and_then(|c| Some((c, player.animation_mut(c.node)?))) {
-        take_over_at(active, c.duration, at);
-    }
+/// [`seek_bone`] for bone 0.
+pub(super) fn seek_base(player: &mut AnimPlayer, at: f32, now_ms: i64) {
+    seek_bone(player, 0, at, now_ms);
 }
 
 /// The loop flag of the sequence an override play arms: `0x71e400` writes the kit's anim onto
@@ -945,13 +977,12 @@ pub(super) fn override_loops(
 /// The base's id as the fall stage reads it (`0x724239`), its last asked for however long it ran.
 pub(super) fn base_id(
     drv: &AnimDriver,
-    tr: &AnimationTransitions,
+    player: &AnimPlayer,
     anims: &ModelAnimations,
 ) -> Option<u16> {
     drv.arm.asked_base().or_else(|| {
-        let node = tr.get_main_animation()?;
-        let clip = anims.clips.iter().find(|c| c.node == node);
-        clip.map(|c| c.anim_id)
+        let clip_idx = player.root_clip()?;
+        anims.clip(clip_idx).map(|c| c.anim_id)
     })
 }
 
@@ -959,8 +990,7 @@ pub(super) fn base_id(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn repick_loop(
     drv: &mut AnimDriver,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     requested: u16,
     relaxed: bool,
@@ -968,14 +998,14 @@ pub(super) fn repick_loop(
     rng: &mut benilla_assets::AnimRng,
     override_id: Option<u16>,
     override_raw: Option<u16>,
+    clock: &AnimClock,
 ) {
     let id = base_play_id(requested, override_id, catalog);
-    if base_asked(drv, tr, player, anims).is_some_and(|p| p.id == id) {
+    if base_asked(drv, player, anims, clock.now_ms).is_some_and(|p| p.id == id) {
         return;
     }
     play_requested(
         drv,
-        tr,
         player,
         anims,
         requested,
@@ -986,6 +1016,7 @@ pub(super) fn repick_loop(
         rng,
         override_id,
         override_raw,
+        clock,
     );
 }
 
@@ -995,8 +1026,7 @@ pub(super) fn repick_loop(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_requested(
     drv: &mut AnimDriver,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     requested: u16,
     looping: bool,
@@ -1006,10 +1036,11 @@ pub(super) fn play_requested(
     rng: &mut benilla_assets::AnimRng,
     override_id: Option<u16>,
     override_raw: Option<u16>,
+    clock: &AnimClock,
 ) {
     let id = base_play_id(requested, override_id, catalog);
     let (looping, at, rate) = if override_applies(requested, override_id, catalog) {
-        let on_base = kit_on_base(drv, tr, player, anims, id, override_raw, catalog);
+        let on_base = kit_on_base(drv, player, anims, id, override_raw, catalog, clock.now_ms);
         let KitBase::From { at, rate } = on_base else {
             return;
         };
@@ -1022,7 +1053,6 @@ pub(super) fn play_requested(
     }
     play(
         &mut drv.arm,
-        tr,
         player,
         anims,
         requested,
@@ -1033,28 +1063,29 @@ pub(super) fn play_requested(
         catalog,
         rng,
         &mut drv.loop_window,
+        clock,
     );
-    seek_base(tr, player, anims, at);
+    seek_base(player, at, clock.now_ms);
 }
 
 /// Enters Special `sp`, returning the mode to adopt. Fall has no enter: the client loops Fall(40)
 /// from the tick FALLING_FAR latches.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn enter_special(
     drv: &mut AnimDriver,
     sp: Special,
     relaxed: bool,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
     override_id: Option<u16>,
     override_raw: Option<u16>,
+    clock: &AnimClock,
 ) -> Mode {
     if sp == Special::Fall {
         play_requested(
             drv,
-            tr,
             player,
             anims,
             sp.loop_id(),
@@ -1065,12 +1096,12 @@ pub(super) fn enter_special(
             rng,
             override_id,
             override_raw,
+            clock,
         );
         Mode::Looping(sp)
     } else {
         play_requested(
             drv,
-            tr,
             player,
             anims,
             sp.enter(),
@@ -1081,14 +1112,16 @@ pub(super) fn enter_special(
             rng,
             override_id,
             override_raw,
+            clock,
         );
         Mode::Entering(sp)
     }
 }
 
 /// Leaves Special `sp`, returning the mode to adopt: a new Special's entry, the land pick after an
-/// airborne state, else the gait's pick. `mv` is the unit
-/// as it landed, `moving` as it is, `past_landing` a re-pick that came after the landing.
+/// airborne state, else the gait's pick. `mv` is the unit as it landed, `moving` as it is,
+/// `past_landing` a re-pick that came after the landing.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn leave_special(
     drv: &mut AnimDriver,
     sp: Special,
@@ -1097,33 +1130,27 @@ pub(super) fn leave_special(
     relaxed: bool,
     mv: &select::MovementState,
     walk: f32,
-    tr: &mut AnimationTransitions,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
     override_id: Option<u16>,
     override_raw: Option<u16>,
     past_landing: bool,
+    clock: &AnimClock,
 ) -> Mode {
     // Stills the cut airborne clip, so the gait fades in over a held kick as the reference shows.
     // How the reference holds it is untraced, and it is no pose snapshot (its blend source keeps
     // its own clock), so this must not spread to other cross-fades. Only the arc's own clip is
     // stilled; `frozen` names it for the rate write.
     if matches!(sp, Special::Jump | Special::Fall) {
-        if let Some(node) = tr.get_main_animation() {
-            if holds_own_clip(anims, catalog, sp, node) {
-                if let Some(active) = player.animation_mut(node) {
-                    active.set_speed(0.0);
-                    drv.frozen = Some(node);
-                }
+        if let Some(clip_idx) = player.root_clip() {
+            if holds_own_clip(anims, catalog, sp, clip_idx) {
+                player.set_bone_speed(0, 0.0, clock.now_ms);
+                drv.frozen = Some(clip_idx);
             } else if benilla_assets::trace::enabled() {
                 // Traced, since a declined freeze is otherwise invisible.
-                let held = anims
-                    .clips
-                    .iter()
-                    .find(|c| c.node == node)
-                    .map(|c| c.anim_id);
+                let held = anims.clip(clip_idx).map(|c| c.anim_id);
                 benilla_assets::trace::line(
                     "anim",
                     &format!(
@@ -1139,13 +1166,13 @@ pub(super) fn leave_special(
             drv,
             next,
             relaxed,
-            tr,
             player,
             anims,
             catalog,
             rng,
             override_id,
             override_raw,
+            clock,
         )
     } else if matches!(sp, Special::Jump | Special::Fall) {
         // The land pick at touchdown. A backpedal, a walk or a walking pace picks none and the gait
@@ -1156,7 +1183,6 @@ pub(super) fn leave_special(
             Some(id) => {
                 play_requested(
                     drv,
-                    tr,
                     player,
                     anims,
                     id,
@@ -1167,6 +1193,7 @@ pub(super) fn leave_special(
                     rng,
                     override_id,
                     override_raw,
+                    clock,
                 );
                 Mode::Land {
                     id,

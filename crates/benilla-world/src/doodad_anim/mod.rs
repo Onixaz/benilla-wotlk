@@ -7,7 +7,6 @@
 //! (`0x823f10`) in the animate list and the walk advances only the linked models; sampling is
 //! clock-indexed (`cursor = clock − startOffset`), so pausing drifts nothing.
 
-use bevy::animation::graph::AnimationNodeIndex;
 use bevy::app::AnimationSystems;
 use bevy::ecs::schedule::common_conditions::any_match_filter;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -15,7 +14,7 @@ use bevy::prelude::*;
 
 use benilla_assets::{AnimClip, M2Model, ModelAnimations, ModelSkeleton};
 
-use crate::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
+use crate::rig_anim::{AnimClock, AnimParked, AnimPlayer, ArmParams, GlobalSeqDrive, RigPose};
 use crate::vis_chain::VisChainOnly;
 
 mod lazy;
@@ -36,7 +35,7 @@ pub enum DoodadAnimTier<'a> {
     Static,
     /// Only global-sequence channels (a candelabra's glow): a [`GlobalSeqDrive`], no player.
     GlobalSeqOnly,
-    /// The loader-idle seed moves bones (flags, windmills, torch flames): an `AnimationPlayer`
+    /// The loader-idle seed moves bones (flags, windmills, torch flames): an [`AnimPlayer`]
     /// looping this clip. The seed is animation id 0 resolved through the model's
     /// `playableAnimationLookup`, not the file-order first sequence the name suggests.
     FirstSeq(&'a AnimClip),
@@ -126,8 +125,9 @@ pub struct AnimHostSpawn {
     /// The pose buffer, inserted on `root` by [`Self::finish`] once every anchor is minted.
     pose: RigPose,
     pub inverse_bindposes: Handle<SkinnedMeshInverseBindposes>,
-    /// The armed clip's node and duration, `None` on the gseq-only tier.
-    pub(crate) clip: Option<(AnimationNodeIndex, f32)>,
+    /// The armed clip index into [`ModelAnimations::clips`] and duration (secs); `None` on the
+    /// gseq-only tier.
+    pub(crate) clip: Option<(u16, f32)>,
     /// The file sequence slot the load arm seeded ([`AnimClip::seq_index`]); the first re-roll
     /// replaces it, as the holder's arm does, so the current slot is read off the host's player
     /// ([`crate::particles::EmitClock::Host`]). `None` on the gseq-only tier.
@@ -192,7 +192,7 @@ pub(crate) fn wants_host(m: &M2Model) -> bool {
 }
 
 /// Spawn the animation host for one placed M2 that animates: a root at the placement transform with
-/// the collapsed [`RigPose`] and, per tier, an `AnimationPlayer` looping the loader-idle seed (the
+/// the collapsed [`RigPose`] and, per tier, an [`AnimPlayer`] looping the loader-idle seed (the
 /// reference's load arm, `(bone 0, animation id 0, linkFlag=1)`) and/or a [`GlobalSeqDrive`].
 /// `None` keeps the static path.
 pub fn spawn_anim_host(
@@ -206,7 +206,7 @@ pub fn spawn_anim_host(
     }
     let tier = classify(&m.skeleton, m.animations.as_ref());
     // The sound arm, orthogonal to the tier: a bind-posed model still runs its event track, as in
-    // the reference, so it gets a host with the arm bookkeeping but no `AnimationPlayer`.
+    // the reference, so it gets a host with the arm bookkeeping but no `AnimPlayer`.
     let sound_arm = m.animations.as_ref().is_some_and(arms_for_sound);
     let anims = m
         .animations
@@ -225,29 +225,41 @@ pub fn spawn_anim_host(
     // A bind-posed model still arms when a batch or emitter reads the sequence: the animate samples
     // colours, transparency and emitters on bone 0's armed sequence (`0x82f0f0`), bones or not.
     let armed = match tier {
-        DoodadAnimTier::FirstSeq(head) => Some(head),
-        _ if arms_for_clock(m) => anims.idle_clip(),
+        DoodadAnimTier::FirstSeq(_) => anims.first_seq.map(|i| (i as u16, &anims.clips[i])),
+        _ if arms_for_clock(m) => anims
+            .idle_clip_index()
+            .map(|i| (i, &anims.clips[i as usize])),
         _ => None,
     };
-    if let Some(head) = armed {
+    if let Some((clip_idx, head)) = armed {
         // The loader's var-0 seed only. The effective arm is the holder's `variationIdx = -1` op4,
         // here `reroll_doodad_variation`'s first pass, the same frame, since the host is born with
         // an expired window.
-        let mut player = AnimationPlayer::default();
-        player.play(head.node).repeat();
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            clip_idx,
+            head,
+            ArmParams {
+                blend: false,
+                auto_vary: true,
+                ..ArmParams::default()
+            },
+            &AnimClock::default(),
+        );
         commands.entity(root).insert((
             player,
-            AnimationGraphHandle(anims.graph.clone()),
             // For the re-roll and the per-sequence consumers resolving off this host.
             anims.clone(),
         ));
-        clip_info = Some((head.node, head.duration));
+        clip_info = Some((clip_idx, head.duration));
         armed_seq = Some(head.seq_index);
         arm_id = Some(head.anim_id);
     } else if sound_arm {
         // The clock-only arm: the re-roll's query needs `ModelAnimations`; nothing here poses.
-        let head = anims.idle_clip().expect("sound arm ⇒ an idle clip");
-        clip_info = Some((head.node, head.duration));
+        let clip_idx = anims.idle_clip_index().expect("sound arm ⇒ an idle clip");
+        let head = &anims.clips[clip_idx as usize];
+        clip_info = Some((clip_idx, head.duration));
         arm_id = Some(head.anim_id);
         commands.entity(root).insert(anims.clone());
         // `armed_seq` stays `None`: it alone moves the placement's emitters onto `EmitClock::Host`,
@@ -278,8 +290,9 @@ pub struct DoodadAnimHost {
     /// What the culls test: the placement's sphere and fade, with the prop's building (instance and
     /// room). The same [`crate::particles::EmitterFade`] its emitters were built with.
     pub(crate) fade: crate::particles::EmitterFade,
-    /// The armed clip's graph node and duration (secs); `None` on the gseq-only tier.
-    pub(crate) clip: Option<(AnimationNodeIndex, f32)>,
+    /// The armed clip index into [`ModelAnimations::clips`] and duration (secs); `None` on the
+    /// gseq-only tier.
+    pub(crate) clip: Option<(u16, f32)>,
     /// `Time::elapsed_secs` at the current arm, the player's clock origin: a resume seeks to
     /// `(now − armed_at) mod duration`. The [`GlobalSeqDrive`] keeps its own attach anchor instead.
     pub(crate) armed_at: f32,
@@ -303,42 +316,6 @@ pub struct DoodadAnimHost {
     /// `Time::elapsed_secs` when `active` last went false or the host left the draw set: the
     /// reaper demotes the longest-undrawn.
     pub(crate) parked_at: f32,
-    /// The clip a [`HostSequence`] change is blending out of; `None` outside a blend.
-    pub(crate) fade_out: Option<SequenceFade>,
-}
-
-/// The outgoing clip of a blended re-arm, the reference's secondary sequence (`0x826c40`, blend
-/// on): its weight falls as `smoothstep((end − now) / duration)` over the new sequence's
-/// `blendTime` (`0x826cae`-`0x826ce5`, `0x82f71e`-`0x82f76b`, the 3 at `0x9ebbc4`), the incoming
-/// clip taking the rest. A re-arm while the outgoing weight is still over half (the 0.5 at
-/// `0x9e2ec4`) keeps it and its end.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SequenceFade {
-    node: AnimationNodeIndex,
-    end: f32,
-    duration: f32,
-}
-
-impl SequenceFade {
-    /// `node` fading out from `now` over `duration` seconds, the new sequence's `blendTime`.
-    pub fn new(node: AnimationNodeIndex, now: f32, duration: f32) -> Self {
-        Self {
-            node,
-            end: now + duration,
-            duration,
-        }
-    }
-
-    /// The outgoing clip's node.
-    pub fn node(&self) -> AnimationNodeIndex {
-        self.node
-    }
-
-    /// The outgoing weight at `now`, 1 at the blend's start and 0 at its end.
-    pub fn weight(&self, now: f32) -> f32 {
-        let t = ((self.end - now) / self.duration).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
 }
 
 /// A request on an anim host root to play this animation id in place of its loader-idle arm: a
@@ -481,7 +458,7 @@ impl DoodadAnimHost {
         center: Vec3,
         instance: Entity,
         groups: &[u16],
-        clip: Option<(AnimationNodeIndex, f32)>,
+        clip: Option<(u16, f32)>,
         armed_at: f32,
         active: bool,
     ) -> Self {
@@ -503,7 +480,6 @@ impl DoodadAnimHost {
             active,
             drawn: active,
             parked_at: 0.0,
-            fade_out: None,
         }
     }
 
@@ -541,7 +517,7 @@ impl DoodadAnimHost {
     pub fn staged_map(
         radius: f32,
         center: Vec3,
-        clip: Option<(AnimationNodeIndex, f32)>,
+        clip: Option<(u16, f32)>,
         armed_at: f32,
         active: bool,
     ) -> Self {
@@ -557,7 +533,6 @@ impl DoodadAnimHost {
             active,
             drawn: active,
             parked_at: 0.0,
-            fade_out: None,
         }
     }
 
@@ -568,18 +543,18 @@ impl DoodadAnimHost {
         self.anim_id.map(|id| (id, self.window_hi))
     }
 
-    /// The armed clip's `(node, seek)` on the shared clock, `(now − armed_at) mod duration`. It
-    /// answers while parked, but the reference fires no events for a doodad culled out of its
+    /// The armed clip's `(clip_index, seek)` on the shared clock, `(now − armed_at) mod duration`.
+    /// It answers while parked, but the reference fires no events for a doodad culled out of its
     /// scene list (scene `[+0x20]`), so a consumer reads [`DoodadAnimHost::active`] beside it.
-    pub fn arm_clock(&self, now: f32) -> Option<(AnimationNodeIndex, f32)> {
-        let (node, duration) = self.clip?;
+    pub fn arm_clock(&self, now: f32) -> Option<(u16, f32)> {
+        let (clip_idx, duration) = self.clip?;
         // A zero-length clip has no phase to compute; it sits at its own t = 0.
         let seek = if duration > 0.0 {
             (now - self.armed_at).rem_euclid(duration)
         } else {
             0.0
         };
-        Some((node, seek))
+        Some((clip_idx, seek))
     }
 
     /// How long the armed clip has played, over its wraps.
@@ -599,97 +574,67 @@ impl DoodadAnimHost {
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn reroll_doodad_variation(
     time: Res<Time>,
+    anim_clock: Option<Res<AnimClock>>,
     mut rng: ResMut<benilla_assets::AnimRng>,
     mut hosts: Query<(
         Entity,
         &mut DoodadAnimHost,
         &ModelAnimations,
-        Option<&mut AnimationPlayer>,
+        Option<&mut AnimPlayer>,
         Option<Ref<HostSequence>>,
     )>,
 ) {
     let now = time.elapsed_secs();
-    for (entity, mut host, anims, mut player, request) in &mut hosts {
-        if let Some(fade) = host.fade_out {
-            advance_fade(&mut host, fade, player.as_deref_mut(), now);
-        }
+    let clock = anim_clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
+    for (entity, mut host, anims, player, request) in &mut hosts {
         let Some(anim_id) = host.anim_id else {
             continue; // gseq-only: never armed
         };
         if now < host.window_hi {
             continue;
         }
-        let Some(clip) = anims.pick_variation(anim_id, rng.draw()) else {
+        let Some(clip_idx) = anims.pick_variation_index(anim_id, rng.draw()) else {
             // No chain for this id: stop asking.
             host.anim_id = None;
             continue;
         };
-        let (node, duration, blend) = (clip.node, clip.duration, clip.blend_time);
+        let clip = &anims.clips[clip_idx as usize];
+        let (duration, blend) = (clip.duration, clip.blend_time);
         let replay = rng.replay_count(clip.replay);
         let outgoing = host.clip.map(|(n, _)| n);
         host.armed_at = now;
         // `span · R`, one loop for `replay = (0, 0)`; a zero-duration clip gets a minimum window.
         host.window_hi = now + (duration * replay as f32).max(f32::EPSILON);
-        host.clip = Some((node, duration));
+        host.clip = Some((clip_idx, duration));
         let Some(mut p) = player.filter(|_| host.active) else {
             continue;
         };
         // A re-arm on a changed request blends (`0x7b4170` sets blend on); the window's own
         // variation re-roll snaps (`blendFlag = 0`).
         let blended = request.is_some_and(|r| r.is_changed()) && blend > 0.0;
-        match outgoing.filter(|&o| blended && o != node) {
-            Some(out) => {
-                // A blend still past half weight keeps its outgoing clip, as the reference keeps
-                // its secondary; the clip it was blending into is dropped.
-                let keep = host
-                    .fade_out
-                    .filter(|f| f.weight(now) > 0.5 && f.node != node);
-                let fade = keep.unwrap_or(SequenceFade::new(out, now, blend));
-                let playing: Vec<_> = p.playing_animations().map(|(&n, _)| n).collect();
-                for n in playing.into_iter().filter(|&n| n != fade.node) {
-                    p.stop(n);
-                }
-                p.play(node).repeat();
-                if benilla_assets::trace::enabled_for("ship") {
-                    let line = format!(
-                        "prop {entity} blends {:?} -> {:?} ({anim_id}) over {:.3} s",
-                        fade.node, node, fade.duration
-                    );
-                    benilla_assets::trace::line("ship", &line);
-                }
-                host.fade_out = Some(fade);
-                advance_fade(&mut host, fade, Some(&mut p), now);
-            }
-            None => {
-                p.stop_all(); // the snap
-                p.play(node).repeat();
-                host.fade_out = None;
-            }
+        if blended
+            && outgoing.is_some_and(|o| o != clip_idx)
+            && benilla_assets::trace::enabled_for("ship")
+        {
+            let line = format!(
+                "prop {entity} blends {:?} -> {clip_idx} ({anim_id}) over {blend:.3} s",
+                outgoing
+            );
+            benilla_assets::trace::line("ship", &line);
         }
-    }
-}
-
-/// Weigh a blend's outgoing clip against the armed one, and drop it once its weight reaches 0.
-fn advance_fade(
-    host: &mut DoodadAnimHost,
-    fade: SequenceFade,
-    player: Option<&mut AnimationPlayer>,
-    now: f32,
-) {
-    let Some(p) = player else {
-        host.fade_out = None;
-        return;
-    };
-    let w = fade.weight(now);
-    let current = host.clip.map(|(n, _)| n);
-    if w <= 0.0 {
-        p.stop(fade.node);
-        host.fade_out = None;
-    } else if let Some(out) = p.animation_mut(fade.node) {
-        out.set_weight(w);
-    }
-    if let Some(a) = current.and_then(|n| p.animation_mut(n)) {
-        a.set_weight(1.0 - w);
+        p.arm_bone(
+            0,
+            clip_idx,
+            clip,
+            ArmParams {
+                requested_id: Some(anim_id),
+                blend: blended,
+                auto_vary: true,
+                replay,
+                ..ArmParams::default()
+            },
+            &clock,
+        );
     }
 }
 
@@ -703,7 +648,8 @@ type GatedHost = (
     Option<&'static lazy::LazyRig>,
     Option<&'static RigPose>,
     Has<crate::rig_palette::RigSkin>,
-    Option<&'static mut AnimationPlayer>,
+    Option<&'static mut AnimPlayer>,
+    Option<&'static ModelAnimations>,
     Option<&'static mut GlobalSeqDrive>,
     Has<AnimParked>,
 );
@@ -783,7 +729,8 @@ fn gate_doodad_anim(
     let placed = doodads.judged().map(|entity| (entity, None));
     let riding = movers.each().map(|(entity, drawn)| (entity, Some(drawn)));
     for (entity, riding) in placed.chain(riding) {
-        let Ok((mut host, lazy, pose, has_rig, player, drive, parked)) = hosts.get_mut(entity)
+        let Ok((mut host, lazy, pose, has_rig, player, anims, drive, parked)) =
+            hosts.get_mut(entity)
         else {
             continue; // despawned since the cull
         };
@@ -821,8 +768,6 @@ fn gate_doodad_anim(
         }
         let was = host.active;
         host.active = animating;
-        // An edge stops or restarts the player on the armed clip alone: a blend in flight ends.
-        host.fade_out = None;
         // `AnimParked` holds the pose evaluation, compose and finalize; these commands apply
         // before `AnimationSystems`, so a resume's re-arm evaluates the frame the marker drops.
         if animating {
@@ -839,18 +784,37 @@ fn gate_doodad_anim(
         }
         if let Some(mut p) = player {
             if animating {
-                if let Some((node, duration)) = host.clip {
+                if let Some((clip_idx, duration)) = host.clip {
                     // One sequence plays (`0x832ab0`): a host's first arm drops the loader's seed.
-                    p.stop_all();
-                    let anim = p.start(node);
-                    anim.repeat();
-                    if duration > 0.0 {
+                    let phase = if duration > 0.0 {
                         // Phase from the current arm, not from spawn: the variation re-arms.
-                        anim.seek_to((now - host.armed_at).rem_euclid(duration));
+                        (now - host.armed_at).rem_euclid(duration)
+                    } else {
+                        0.0
+                    };
+                    let phase_ms = (f64::from(phase) * 1000.0).round() as i64;
+                    let now_ms = (time.elapsed_secs_f64() * 1000.0).round() as i64;
+                    p.stop_all();
+                    if let Some(clip) = anims.and_then(|a| a.clip(clip_idx)) {
+                        let clock = AnimClock::in_walk(now_ms, now_ms);
+                        p.arm_bone(
+                            0,
+                            clip_idx,
+                            clip,
+                            ArmParams {
+                                time_ms: phase_ms.min(i64::from(i32::MAX)) as i32,
+                                blend: false,
+                                auto_vary: true,
+                                ..ArmParams::default()
+                            },
+                            &clock,
+                        );
+                    } else {
+                        let dur_ms = (f64::from(duration) * 1000.0).round().max(0.0) as u32;
+                        p.arm_loop_ms(0, clip_idx, dur_ms, phase_ms, now_ms);
                     }
                 }
             } else {
-                // Stop, not pause: `animate_targets` still applies a paused animation each frame.
                 p.stop_all();
             }
         }
@@ -983,7 +947,6 @@ mod tests {
         AnimClip {
             anim_id,
             seq_index: 0,
-            node: AnimationNodeIndex::new(1),
             looping: true,
             duration: 2.0,
             move_speed: 0.0,
@@ -993,8 +956,6 @@ mod tests {
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
@@ -1003,11 +964,9 @@ mod tests {
 
     fn anims(clips: Vec<AnimClip>, first_seq: Option<usize>, gseq: bool) -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips,
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
-            hand_close: [None, None],
             global_bones: if gseq {
                 vec![GlobalBone {
                     bone: 1,
@@ -1047,10 +1006,9 @@ mod tests {
         )
     }
 
-    fn seq_clip(anim_id: u16, seq_index: usize, node: usize) -> AnimClip {
+    fn seq_clip(anim_id: u16, seq_index: usize) -> AnimClip {
         AnimClip {
             seq_index,
-            node: AnimationNodeIndex::new(node),
             ..clip(anim_id)
         }
     }
@@ -1061,11 +1019,17 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.add_systems(Update, sample_mat_anim);
 
-        // Two clips: graph node 1 is file sequence 0 (which hides the batch), node 2 is slot 1.
-        let anims = anims(vec![seq_clip(0, 0, 1), seq_clip(1, 1, 2)], Some(0), false);
-        let mut player = AnimationPlayer::default();
-        player.play(AnimationNodeIndex::new(1)).repeat();
-        let host = app.world_mut().spawn((player, anims)).id();
+        // Two clips: clip 0 is file sequence 0 (which hides the batch), clip 1 is slot 1.
+        let anims = anims(vec![seq_clip(0, 0), seq_clip(1, 1)], Some(0), false);
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::default(),
+        );
+        let host = app.world_mut().spawn((player, anims.clone())).id();
         let part = app
             .world_mut()
             .spawn(MatAnim::following(two_seq_alpha(), host))
@@ -1081,9 +1045,14 @@ mod tests {
         let world = app.world_mut();
         let mut entity = world.entity_mut(host);
         {
-            let mut p = entity.get_mut::<AnimationPlayer>().unwrap();
-            p.stop_all();
-            p.play(AnimationNodeIndex::new(2)).repeat();
+            let mut p = entity.get_mut::<AnimPlayer>().unwrap();
+            p.arm_bone(
+                0,
+                1,
+                &anims.clips[1],
+                ArmParams::default(),
+                &AnimClock::default(),
+            );
         }
         app.update();
         assert_eq!(
@@ -1150,9 +1119,15 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         app.add_systems(Update, sample_mat_anim);
-        let anims = anims(vec![seq_clip(0, 0, 1), seq_clip(0, 1, 2)], Some(0), false);
-        let mut player = AnimationPlayer::default();
-        player.play(AnimationNodeIndex::new(2)).repeat();
+        let anims = anims(vec![seq_clip(0, 0), seq_clip(0, 1)], Some(0), false);
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            1,
+            &anims.clips[1],
+            ArmParams::default(),
+            &AnimClock::default(),
+        );
         let host = app.world_mut().spawn((player, anims)).id();
         let part = app
             .world_mut()
@@ -1199,7 +1174,7 @@ mod tests {
                 DoodadAnimHost {
                     meshes: Vec::new(),
                     fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
-                    clip: Some((AnimationNodeIndex::new(2), 1.0)),
+                    clip: Some((1, 1.0)),
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
@@ -1208,11 +1183,10 @@ mod tests {
                     active: false,
                     drawn: false,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
-                anims(vec![seq_clip(0, 0, 1), seq_clip(0, 1, 2)], Some(0), false),
+                anims(vec![seq_clip(0, 0), seq_clip(0, 1)], Some(0), false),
                 // Parked: the gate stopped it, so nothing plays.
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
             ))
             .id();
         let part = app
@@ -1327,7 +1301,7 @@ mod tests {
     /// `BlastedLandsLightningbolt01.M2`'s chain: two variations of animation id 0, weights 31129
     /// and 1638, so slot 1, where its emitters key the whole burst, carries 5.0 %.
     fn lightning_anims() -> ModelAnimations {
-        let mut a = anims(vec![seq_clip(0, 0, 1), seq_clip(0, 1, 2)], Some(0), false);
+        let mut a = anims(vec![seq_clip(0, 0), seq_clip(0, 1)], Some(0), false);
         a.clips[0].frequency = 31129;
         a.clips[0].duration = 1.333;
         a.clips[1].frequency = 1638;
@@ -1359,10 +1333,9 @@ mod tests {
                     active: true,
                     drawn: true,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 lightning_anims(),
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
             ))
             .id()
     }
@@ -1378,8 +1351,8 @@ mod tests {
             Update,
             (apply_host_sequence, reroll_doodad_variation).chain(),
         );
-        // The sails' pair: Stand (node 1) and ShipStart (node 2), both 40 s with a 0.5 s blend.
-        let mut a = anims(vec![seq_clip(0, 0, 1), seq_clip(162, 1, 2)], None, true);
+        // The sails' pair: Stand (clip 0) and ShipStart (clip 1), both 40 s with a 0.5 s blend.
+        let mut a = anims(vec![seq_clip(0, 0), seq_clip(162, 1)], None, true);
         for c in &mut a.clips {
             c.duration = 40.0;
             c.blend_time = 0.5;
@@ -1399,22 +1372,25 @@ mod tests {
                     active: true,
                     drawn: true,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 a,
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
                 HostSequence(0),
             ))
             .id();
         app.update();
-        let (stand, start) = (AnimationNodeIndex::new(1), AnimationNodeIndex::new(2));
         let weights = |app: &App| {
-            let p = app.world().entity(host).get::<AnimationPlayer>().unwrap();
-            let w = |n| p.animation(n).map(|a| a.weight());
-            (w(stand), w(start))
+            let now_ms =
+                (app.world().resource::<Time>().elapsed_secs_f64() * 1000.0).round() as i64;
+            let p = app.world().entity(host).get::<AnimPlayer>().unwrap();
+            let b = p.bone(0).unwrap();
+            let w_out = b.raw_blend_weight(now_ms);
+            let out = b.outgoing.clip.filter(|_| w_out > 0.0).map(|c| (c, w_out));
+            let cur = b.current.clip.map(|c| (c, 1.0 - w_out));
+            (out, cur)
         };
         // The first arm has nothing to blend out of.
-        assert_eq!(weights(&app), (Some(1.0), None));
+        assert_eq!(weights(&app), (None, Some((0, 1.0))));
 
         let step = |app: &mut App, ms| {
             app.world_mut()
@@ -1426,7 +1402,7 @@ mod tests {
         app.update();
         assert_eq!(
             weights(&app),
-            (Some(1.0), Some(0.0)),
+            (Some((0, 1.0)), Some((1, 0.0))),
             "the blend starts on Stand"
         );
 
@@ -1434,20 +1410,18 @@ mod tests {
         app.update();
         let (out, inn) = weights(&app);
         assert!(
-            (out.unwrap() - 0.5).abs() < 1e-4,
+            (out.unwrap().1 - 0.5).abs() < 1e-4,
             "smoothstep(0.5): {out:?}"
         );
-        assert!((inn.unwrap() - 0.5).abs() < 1e-4, "{inn:?}");
+        assert!((inn.unwrap().1 - 0.5).abs() < 1e-4, "{inn:?}");
 
         step(&mut app, 300);
         app.update();
         assert_eq!(
             weights(&app),
-            (None, Some(1.0)),
+            (None, Some((1, 1.0))),
             "Stand stopped at the blend's end"
         );
-        let h = app.world().entity(host).get::<DoodadAnimHost>().unwrap();
-        assert!(h.fade_out.is_none());
     }
 
     /// A ship's state change re-arms its prop at once on the requested id, mid-window, and a
@@ -1461,8 +1435,8 @@ mod tests {
             Update,
             (apply_host_sequence, reroll_doodad_variation).chain(),
         );
-        // Stand (slot 0, node 1) and ShipMoving (slot 1, node 2), the paddle wheel's pair.
-        let mut a = anims(vec![seq_clip(0, 0, 1), seq_clip(163, 1, 2)], None, true);
+        // Stand (clip 0) and ShipMoving (clip 1), the paddle wheel's pair.
+        let mut a = anims(vec![seq_clip(0, 0), seq_clip(163, 1)], None, true);
         a.clips[0].duration = 0.333;
         a.clips[1].duration = 13.333;
         let host = app
@@ -1481,10 +1455,9 @@ mod tests {
                     active: true,
                     drawn: true,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 a,
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
                 HostSequence(0),
             ))
             .id();
@@ -1494,26 +1467,18 @@ mod tests {
             (h.anim_id, h.clip.map(|(n, _)| n), h.window_hi)
         };
         assert_eq!(armed(&app).0, Some(0));
-        assert_eq!(
-            armed(&app).1,
-            Some(AnimationNodeIndex::new(1)),
-            "Stand armed"
-        );
+        assert_eq!(armed(&app).1, Some(0), "Stand armed");
 
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(100));
         app.world_mut().entity_mut(host).insert(HostSequence(163));
         app.update();
-        let (id, node, window) = armed(&app);
+        let (id, clip_idx, window) = armed(&app);
         assert_eq!(id, Some(163));
-        assert_eq!(
-            node,
-            Some(AnimationNodeIndex::new(2)),
-            "ShipMoving armed mid-window"
-        );
-        let player = app.world().entity(host).get::<AnimationPlayer>().unwrap();
-        assert!(player.is_playing_animation(AnimationNodeIndex::new(2)));
+        assert_eq!(clip_idx, Some(1), "ShipMoving armed mid-window");
+        let player = app.world().entity(host).get::<AnimPlayer>().unwrap();
+        assert_eq!(player.bone_clip(0), Some(1));
 
         // The same request again, a second later: the 13 s loop keeps its window.
         app.world_mut()
@@ -1551,18 +1516,18 @@ mod tests {
                 .advance_by(std::time::Duration::from_millis(1400));
             app.update();
             let h = app.world().entity(host).get::<DoodadAnimHost>().unwrap();
-            let (node, duration) = h.clip.expect("a window always leaves something armed");
+            let (clip_idx, duration) = h.clip.expect("a window always leaves something armed");
             // R = 1 for `replay = (0, 0)`, so the window is exactly the armed clip's own length.
             assert!(
                 (h.window_hi - h.armed_at - duration).abs() < 1e-3,
                 "window {} != clip duration {duration}",
                 h.window_hi - h.armed_at
             );
-            *seen.entry(node).or_insert(0u32) += 1;
+            *seen.entry(clip_idx).or_insert(0u32) += 1;
         }
 
-        let slot0 = seen.get(&AnimationNodeIndex::new(1)).copied().unwrap_or(0);
-        let slot1 = seen.get(&AnimationNodeIndex::new(2)).copied().unwrap_or(0);
+        let slot0 = seen.get(&0).copied().unwrap_or(0);
+        let slot1 = seen.get(&1).copied().unwrap_or(0);
         assert_eq!(slot0 + slot1, 400, "every window arms one of the two");
         assert!(
             slot1 > 0,
@@ -1596,10 +1561,9 @@ mod tests {
                     active: true,
                     drawn: true,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 anims(Vec::new(), None, true),
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
             ))
             .id();
         for _ in 0..8 {
@@ -1647,14 +1611,12 @@ mod tests {
             h.clip.is_some(),
             "and still has something for the resume to arm"
         );
-        assert_eq!(
+        assert!(
             app.world()
                 .entity(host)
-                .get::<AnimationPlayer>()
+                .get::<AnimPlayer>()
                 .unwrap()
-                .playing_animations()
-                .count(),
-            0,
+                .is_empty(),
             "but its stopped player was left alone"
         );
     }
@@ -1674,9 +1636,8 @@ mod tests {
         add_gate(&mut app);
 
         let mesh = app.world_mut().spawn(Visibility::Hidden).id();
-        let node = AnimationNodeIndex::new(1);
-        let mut player = AnimationPlayer::default();
-        player.play(node).repeat();
+        let mut player = AnimPlayer::default();
+        player.arm_loop_ms(0, 0, 2000, 0, 0);
         let drive = GlobalSeqDrive::new_rig(&anims(Vec::new(), None, true).global_bones, 2)
             .expect("one gseq bone maps");
         let host = app
@@ -1685,7 +1646,7 @@ mod tests {
                 DoodadAnimHost {
                     meshes: vec![mesh],
                     fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
-                    clip: Some((node, 2.0)),
+                    clip: Some((0, 2.0)),
                     armed_at: 0.0,
                     // Far future: no window may expire and change the armed clip mid-test.
                     window_hi: f32::INFINITY,
@@ -1695,7 +1656,6 @@ mod tests {
                     active: false,
                     drawn: false,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 player,
                 drive,
@@ -1704,12 +1664,14 @@ mod tests {
 
         app.update();
         let playing = |app: &App, e: Entity| {
-            app.world()
-                .entity(e)
-                .get::<AnimationPlayer>()
-                .unwrap()
-                .playing_animations()
-                .count()
+            usize::from(
+                app.world()
+                    .entity(e)
+                    .get::<AnimPlayer>()
+                    .unwrap()
+                    .bone_clip(0)
+                    .is_some(),
+            )
         };
         let active = |app: &App, e: Entity| {
             app.world()
@@ -1751,12 +1713,14 @@ mod tests {
             "re-linked ⇒ unparked"
         );
         let world = app.world();
-        let p = world.entity(host).get::<AnimationPlayer>().unwrap();
-        let active = p.animation(node).expect("the first-seq node is active");
+        let now_ms = (world.resource::<Time>().elapsed_secs_f64() * 1000.0).round() as i64;
+        let p = world.entity(host).get::<AnimPlayer>().unwrap();
+        let b = p.bone(0).expect("bone 0 is armed");
+        assert_eq!(b.current.clip, Some(0));
+        let seek = b.current.sample_time_secs(now_ms);
         assert!(
-            active.seek_time() >= 0.0 && active.seek_time() < 2.0,
-            "seek lands inside the loop: {}",
-            active.seek_time()
+            (0.0..2.0).contains(&seek),
+            "seek lands inside the loop: {seek}"
         );
     }
 
@@ -1777,7 +1741,7 @@ mod tests {
                     DoodadAnimHost {
                         meshes: Vec::new(),
                         fade: crate::particles::EmitterFade::sphere(2.0, center),
-                        clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                        clip: Some((0, 2.0)),
                         armed_at: 0.0,
                         window_hi: f32::INFINITY,
                         anim_id: Some(0),
@@ -1786,7 +1750,6 @@ mod tests {
                         active: false,
                         drawn: false,
                         parked_at: 0.0,
-                        fade_out: None,
                     },
                     LazyRig {
                         bones: 1,
@@ -1821,9 +1784,9 @@ mod tests {
         let mut app = gate_app();
         add_gate(&mut app);
         world_camera(&mut app);
-        let (seed, armed) = (AnimationNodeIndex::new(1), AnimationNodeIndex::new(2));
-        let mut player = AnimationPlayer::default();
-        player.play(seed).repeat();
+        let (seed, armed) = (0u16, 1u16);
+        let mut player = AnimPlayer::default();
+        player.arm_loop_ms(0, seed, 2000, 0, 0);
         let host = DoodadAnimHost {
             meshes: Vec::new(),
             fade: crate::particles::EmitterFade::sphere(2.0, Vec3::new(0.0, 0.0, -20.0)),
@@ -1836,13 +1799,12 @@ mod tests {
             active: false,
             drawn: false,
             parked_at: 0.0,
-            fade_out: None,
         };
         let host = app.world_mut().spawn((host, player)).id();
         app.update();
-        let player = app.world().get::<AnimationPlayer>(host).unwrap();
-        let playing: Vec<_> = player.playing_animations().map(|(&n, _)| n).collect();
-        assert_eq!(playing, [armed]);
+        let player = app.world().get::<AnimPlayer>(host).unwrap();
+        assert_eq!(player.bone_clip(0), Some(armed));
+        assert!(player.bone(0).unwrap().outgoing.clip.is_none());
     }
 
     /// The gate's resources, with no system.
@@ -1889,7 +1851,7 @@ mod tests {
                 .spawn(DoodadAnimHost {
                     meshes: vec![mesh],
                     fade: crate::particles::EmitterFade::sphere(2.0, Vec3::new(0.0, 0.0, 30.0)),
-                    clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                    clip: Some((0, 2.0)),
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
@@ -1898,7 +1860,6 @@ mod tests {
                     active,
                     drawn: false,
                     parked_at: 0.0,
-                    fade_out: None,
                 })
                 .id()
         };
@@ -1962,7 +1923,7 @@ mod tests {
                     DoodadAnimHost {
                         meshes: vec![mesh],
                         fade: crate::particles::EmitterFade::sphere(2.0, relative),
-                        clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                        clip: Some((0, 2.0)),
                         armed_at: 0.0,
                         window_hi: f32::INFINITY,
                         anim_id: Some(0),
@@ -1971,7 +1932,6 @@ mod tests {
                         active: true,
                         drawn: true,
                         parked_at: 0.0,
-                        fade_out: None,
                     },
                     MoverGate {
                         center: Vec3::ZERO,
@@ -2036,7 +1996,7 @@ mod tests {
                     DoodadAnimHost {
                         meshes: vec![mesh],
                         fade: crate::particles::EmitterFade::sphere(2.0, Vec3::ZERO),
-                        clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                        clip: Some((0, 2.0)),
                         armed_at: 0.0,
                         window_hi: f32::INFINITY,
                         anim_id: Some(0),
@@ -2045,7 +2005,6 @@ mod tests {
                         active,
                         drawn,
                         parked_at: 0.0,
-                        fade_out: None,
                     },
                     MoverGate {
                         center: Vec3::ZERO,
@@ -2122,7 +2081,7 @@ mod tests {
                 DoodadAnimHost {
                     meshes: Vec::new(),
                     fade: crate::particles::EmitterFade::sphere(2.0, Vec3::ZERO),
-                    clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                    clip: Some((0, 2.0)),
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
@@ -2131,7 +2090,6 @@ mod tests {
                     active: false,
                     drawn: false,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 MoverGate {
                     center: Vec3::ZERO,
@@ -2177,7 +2135,7 @@ mod tests {
         let mut host = DoodadAnimHost {
             meshes: Vec::new(),
             fade: crate::particles::EmitterFade::sphere(0.0, Vec3::ZERO),
-            clip: Some((AnimationNodeIndex::new(1), 3.333)),
+            clip: Some((0, 3.333)),
             armed_at: 10.0,
             window_hi: f32::NEG_INFINITY,
             anim_id: Some(0),
@@ -2187,7 +2145,6 @@ mod tests {
             active: false,
             drawn: false,
             parked_at: 0.0,
-            fade_out: None,
         };
 
         let (_, seek) = host.arm_clock(10.0).expect("armed");
@@ -2199,7 +2156,7 @@ mod tests {
         let (_, seek) = host.arm_clock(14.0).expect("armed");
         assert!((seek - (4.0 - 3.333)).abs() < 1e-4, "wrapped to {seek}");
 
-        host.clip = Some((AnimationNodeIndex::new(1), 0.0));
+        host.clip = Some((0, 0.0));
         let (_, seek) = host.arm_clock(99.0).expect("armed");
         assert!(
             seek.abs() < 1e-6,
@@ -2237,7 +2194,6 @@ mod tests {
         app.world_mut()
             .spawn((crate::view::WorldCamera, view, seat, frustum, projection));
         let mesh = app.world_mut().spawn(Visibility::Inherited).id();
-        let node = AnimationNodeIndex::new(1);
         let host = app
             .world_mut()
             .spawn((
@@ -2245,7 +2201,7 @@ mod tests {
                     meshes: vec![mesh],
                     // 5 yd straight behind the camera.
                     fade: crate::particles::EmitterFade::sphere(1.0, Vec3::new(0.0, 0.0, 5.0)),
-                    clip: Some((node, 2.0)),
+                    clip: Some((0, 2.0)),
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
@@ -2254,9 +2210,8 @@ mod tests {
                     active: false,
                     drawn: false,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
             ))
             .id();
         app.update();
@@ -2266,10 +2221,7 @@ mod tests {
             (
                 e.get::<DoodadAnimHost>().unwrap().active,
                 e.contains::<AnimParked>(),
-                e.get::<AnimationPlayer>()
-                    .unwrap()
-                    .playing_animations()
-                    .count(),
+                usize::from(e.get::<AnimPlayer>().unwrap().bone_clip(0).is_some()),
             )
         };
         assert_eq!(state(&app), (false, true, 0), "unlinked behind: parked");

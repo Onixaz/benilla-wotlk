@@ -1,14 +1,29 @@
-//! The direct M2 pose evaluator's baked data: the `AnimationClip`s' keyframes from the same bake
-//! walk, flattened per clip, graph node and bone. The evaluator (`benilla_world::rig_anim::pose`)
-//! reproduces Bevy's `animate_targets` output exactly, so these must match the clips key for key.
+//! The direct M2 pose evaluator's baked data: per-sequence bone keyframes and skeleton metadata
+//! read by `benilla_world::rig_anim`.
 
-use bevy::animation::animatable::Animatable;
-use bevy::animation::graph::AnimationNodeIndex;
 use bevy::prelude::*;
 
-/// One channel's keyframes, normalized as `UnevenCore::new` does (stable sort by time, the first
-/// sample at a time kept), so [`Self::sample`] matches the clip's curve. Empty: the clip does not
-/// key the channel, and the joint keeps its value.
+/// Linear or spherical interpolation for a [`PoseTrack`] channel.
+pub trait PoseLerp: Clone {
+    fn lerp_pose(&self, other: &Self, s: f32) -> Self;
+}
+
+impl PoseLerp for Vec3 {
+    #[inline]
+    fn lerp_pose(&self, other: &Self, s: f32) -> Self {
+        self.lerp(*other, s)
+    }
+}
+
+impl PoseLerp for Quat {
+    #[inline]
+    fn lerp_pose(&self, other: &Self, s: f32) -> Self {
+        self.slerp(*other, s)
+    }
+}
+
+/// One channel's keyframes, sorted by time with duplicates removed. Empty: the clip does not key
+/// the channel, and the joint keeps its bind value.
 #[derive(Clone)]
 pub struct PoseTrack<T> {
     times: Vec<f32>,
@@ -25,9 +40,9 @@ impl<T> Default for PoseTrack<T> {
     }
 }
 
-impl<T: Animatable + Clone> PoseTrack<T> {
-    /// Mirrors `keyframe_curve`: one key is a constant, and keys that dedup to fewer than two
-    /// times are absent, since Bevy's constructor refuses them.
+impl<T: PoseLerp> PoseTrack<T> {
+    /// Build a track from `(seconds, value)` keys: one key is a constant, and keys that dedup to
+    /// fewer than two times are dropped.
     pub fn new(keys: &[(f32, T)]) -> Self {
         match keys.len() {
             0 => Self::default(),
@@ -48,7 +63,7 @@ impl<T: Animatable + Clone> PoseTrack<T> {
         }
     }
 
-    /// Sample at `t`, clamped into the key span, as Bevy's `uneven_interp` does.
+    /// Sample at `t` seconds, clamped into the key span.
     #[inline]
     pub fn sample(&self, t: f32) -> Option<T> {
         let times = &self.times;
@@ -71,7 +86,13 @@ impl<T: Animatable + Clone> PoseTrack<T> {
             return Some(self.values[i - 1].clone());
         }
         let s = (t - t0) / (times[i] - t0);
-        Some(T::interpolate(&self.values[i - 1], &self.values[i], s))
+        Some(self.values[i - 1].lerp_pose(&self.values[i], s))
+    }
+
+    /// Sample at `ms` milliseconds, clamped into the key span.
+    #[inline]
+    pub fn sample_ms(&self, ms: u32) -> Option<T> {
+        self.sample(ms as f32 / 1000.0)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -104,6 +125,15 @@ impl PoseClip {
         self.bones.insert(at, bone);
     }
 
+    /// Look up `bone`'s tracks in O(log n) over the bone-sorted table.
+    #[inline]
+    pub fn bone(&self, bone: u16) -> Option<&PoseBone> {
+        self.bones
+            .binary_search_by_key(&bone, |b| b.bone)
+            .ok()
+            .map(|i| &self.bones[i])
+    }
+
     /// Whether a key moves a bone off its rest: a translation other than the joint's rest offset, a
     /// rotation with any of `x`, `y`, `z` set (or a zero quaternion), or a scale other than one.
     /// Exact, with no tolerance: a clip whose every key is at rest gives every bone its bind local
@@ -126,81 +156,26 @@ impl PoseClip {
     }
 }
 
-/// One graph node: the [`PoseClip`] it plays and its mask bits, which skip a bone whose mask
-/// groups they intersect. Every node's weight is 1.0, so none is stored.
-#[derive(Clone, Copy)]
-pub struct PoseNode {
-    pub clip: u32,
-    pub mask: u64,
-    /// A masked node's targeted subtree root: the lowest bone index with `mask` clear, 0 for the
-    /// unmasked base. A bone reached by two masked nodes takes the larger root (the nearer key
-    /// bone, whose primary sequence `0x82b270` reads at `0x82b280`).
-    pub mask_root: u16,
-}
-
-/// A model's baked pose source, filled beside the `AnimationGraph` it mirrors.
+/// A model's baked pose source, indexed directly by clip index into `ModelAnimations::clips`.
 #[derive(Clone, Default)]
 pub struct PoseSource {
-    /// The pose twin of each built clip (sequence clips in build order, then the grip clip).
+    /// One pose clip per entry in `ModelAnimations::clips`, at the same index.
     pub clips: Vec<PoseClip>,
-    /// Dense by `AnimationNodeIndex::index()`; `None` for the root/unused slots.
-    pub nodes: Vec<Option<PoseNode>>,
-    /// Dense by `AnimationNodeIndex::index()`; `u32::MAX` for non-base/unused slots. Gives
-    /// `playing_seq` an O(1) lookup from base clip node to M2 `seq_index`.
-    pub node_seq: Vec<u32>,
-    /// Per bone: the mask-group bits it belongs to (the `add_target_to_mask_group` calls).
-    pub bone_masks: Vec<u64>,
     /// Present key bones `(key_bone_id, skeleton_bone)` for `key_bone_id < 35` (`0x756f80`).
     pub key_bones: Vec<(u8, u16)>,
+    /// Upper-body split bone: key-bone 4 (SpineLow), else 6 (Head).
+    pub upper_bone: Option<u16>,
+    /// Right and left arm roots (shoulder key bones 2/3 walked from hand attachments 1/2).
+    pub arm_bones: Option<(u16, u16)>,
+    /// Finger key bones `(right 8..=12, left 13..=17)` (`0x4e7700`).
+    pub finger_bones: [Vec<u16>; 2],
+    /// Parent bone index per skeleton bone (`-1` for root), for bone-subtree event filtering (`0x83104d`).
+    pub bone_parents: Vec<i16>,
+    /// `KeyBoneID` per skeleton bone (`-1` for none), for sequence completion eligibility (`0x82e7bb`).
+    pub bone_key_ids: Vec<i16>,
 }
 
 impl PoseSource {
-    /// Record `node` as playing `clip` under `mask`; call it beside each `graph.add_clip*`.
-    pub fn set_node(&mut self, node: AnimationNodeIndex, clip: u32, mask: u64) {
-        let i = node.index();
-        if self.nodes.len() <= i {
-            self.nodes.resize(i + 1, None);
-        }
-        let mask_root = if mask == 0 {
-            0
-        } else {
-            self.bone_masks
-                .iter()
-                .position(|&m| m & mask == 0)
-                .map_or(u16::MAX, |b| b as u16)
-        };
-        self.nodes[i] = Some(PoseNode {
-            clip,
-            mask,
-            mask_root,
-        });
-    }
-
-    /// Record `node` as the base clip for M2 `seq_index`.
-    pub fn set_node_seq(&mut self, node: AnimationNodeIndex, seq_index: usize) {
-        let i = node.index();
-        if self.node_seq.len() <= i {
-            self.node_seq.resize(i + 1, u32::MAX);
-        }
-        self.node_seq[i] = seq_index as u32;
-    }
-
-    /// O(1) lookup of M2 `seq_index` for a base clip graph node.
-    #[inline]
-    pub fn seq_for_node(&self, node: AnimationNodeIndex) -> Option<usize> {
-        self.node_seq
-            .get(node.index())
-            .copied()
-            .filter(|&s| s != u32::MAX)
-            .map(|s| s as usize)
-    }
-
-    /// The [`PoseNode`] for a graph node, if the evaluator knows it.
-    #[inline]
-    pub fn node(&self, node: AnimationNodeIndex) -> Option<PoseNode> {
-        self.nodes.get(node.index()).copied().flatten()
-    }
-
     /// The skeleton bone index for M2 `KeyBoneID` `key_bone_id` (`0..35`), if the model carries it.
     #[inline]
     pub fn key_bone(&self, key_bone_id: u8) -> Option<u16> {
@@ -208,13 +183,55 @@ impl PoseSource {
             .iter()
             .find_map(|&(k, b)| (k == key_bone_id).then_some(b))
     }
+
+    /// Whether `event_bone` passes 12340's bone filter for `bone_state` (`0x83104d`-`0x83108c`):
+    /// bone 0 skips the filter; for a non-root bone state, an event passes if its bone's parent
+    /// is `-1` (`0xffff`) or walking parent indices from `event_bone` reaches `bone_state`.
+    #[inline]
+    pub fn event_matches_bone(&self, bone_state: u16, event_bone: u16) -> bool {
+        if bone_state == 0 {
+            return true;
+        }
+        let Some(&first_parent) = self.bone_parents.get(usize::from(event_bone)) else {
+            return false;
+        };
+        if first_parent < 0 {
+            return true;
+        }
+        let mut parent = first_parent;
+        for _ in 0..self.bone_parents.len() {
+            if parent as u16 == bone_state {
+                return true;
+            }
+            let Some(&next) = self
+                .bone_parents
+                .get(usize::try_from(parent).ok().unwrap_or(usize::MAX))
+            else {
+                return false;
+            };
+            if next < 0 {
+                return false;
+            }
+            parent = next;
+        }
+        false
+    }
+
+    /// Whether `bone` is eligible to queue a sequence completion callback (`0x82e7bb`-`0x82e7c6`):
+    /// bone 0, or any bone with a `KeyBoneID != -1`.
+    #[inline]
+    pub fn bone_has_completion(&self, bone: u16) -> bool {
+        bone == 0
+            || self
+                .bone_key_ids
+                .get(usize::from(bone))
+                .is_some_and(|&k| k != -1)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::animation::animation_curves::AnimatableKeyframeCurve;
-    use bevy::math::curve::Curve;
 
     /// A clip moves a bone only where a key leaves the bone's rest, by any amount: its rest offset
     /// for a translation (the joint's `local_translation`, which the bake adds to the file's
@@ -290,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn track_matches_the_bevy_keyframe_curve() {
+    fn track_interpolates_and_clamps_vectors_and_quats() {
         let vkeys = [
             (0.1, Vec3::new(1.0, 2.0, 3.0)),
             (0.35, Vec3::new(-2.0, 0.5, 4.0)),
@@ -298,15 +315,11 @@ mod tests {
             (1.2, Vec3::new(5.0, -1.0, 2.0)),
         ];
         let track = PoseTrack::new(&vkeys);
-        let curve = AnimatableKeyframeCurve::new(vkeys).unwrap();
-        for i in 0..=1400 {
-            let t = -0.1 + i as f32 * 0.001;
-            assert_eq!(
-                track.sample(t).unwrap(),
-                curve.sample_clamped(t),
-                "Vec3 diverges at t={t}"
-            );
-        }
+        assert_eq!(track.sample(-0.1), Some(vkeys[0].1));
+        assert_eq!(track.sample(0.1), Some(vkeys[0].1));
+        assert_eq!(track.sample(1.5), Some(vkeys[3].1));
+        let mid = track.sample(0.225).unwrap();
+        assert!(mid.abs_diff_eq(vkeys[0].1.lerp(vkeys[1].1, 0.5), 1e-6));
 
         let qkeys = [
             (0.0, Quat::from_rotation_y(0.3)),
@@ -315,19 +328,14 @@ mod tests {
             (0.6, Quat::from_axis_angle(Vec3::new(0.6, 0.8, 0.0), 2.9)),
         ];
         let track = PoseTrack::new(&qkeys);
-        let curve = AnimatableKeyframeCurve::new(qkeys).unwrap();
-        for i in 0..=800 {
-            let t = -0.05 + i as f32 * 0.001;
-            assert_eq!(
-                track.sample(t).unwrap(),
-                curve.sample_clamped(t),
-                "Quat diverges at t={t}"
-            );
-        }
+        assert_eq!(track.sample(-0.05), Some(qkeys[0].1));
+        assert_eq!(track.sample(0.8), Some(qkeys[2].1));
+        let qmid = track.sample(0.425).unwrap();
+        assert!(qmid.dot(qkeys[1].1.slerp(qkeys[2].1, 0.5)).abs() > 0.99999);
     }
 
     #[test]
-    fn presence_and_dedup_mirror_the_curve_constructor() {
+    fn presence_and_dedup_handle_single_and_duplicate_keys() {
         assert!(PoseTrack::<Vec3>::new(&[]).sample(0.5).is_none());
 
         let single = PoseTrack::new(&[(0.7, Vec3::X)]);
@@ -341,19 +349,14 @@ mod tests {
             (0.5, Vec3::Z),
             (1.0, Vec3::X),
         ]);
-        let curve = AnimatableKeyframeCurve::new([
-            (0.0, Vec3::X),
-            (0.5, Vec3::Y),
-            (0.5, Vec3::Z),
-            (1.0, Vec3::X),
-        ])
-        .unwrap();
-        for i in 0..=1000 {
-            let t = i as f32 * 0.001;
-            assert_eq!(dup.sample(t).unwrap(), curve.sample_clamped(t), "t={t}");
-        }
+        // First key at 0.5 wins after dedup.
+        assert_eq!(dup.sample(0.5), Some(Vec3::Y));
+        assert!(dup
+            .sample(0.25)
+            .unwrap()
+            .abs_diff_eq(Vec3::X.lerp(Vec3::Y, 0.5), 1e-6));
 
-        // Two keys at one time: Bevy's constructor fails, so the channel is absent.
+        // Two keys at one time dedup to one and drop.
         assert!(PoseTrack::new(&[(0.5, Vec3::X), (0.5, Vec3::Y)])
             .sample(0.5)
             .is_none());

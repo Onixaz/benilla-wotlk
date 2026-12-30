@@ -57,9 +57,8 @@
 //! whether or not the model is linked, with no persisted cursor: markers crossed while unlinked are
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped, and on its first walk back any model scans this frame's step alone
-//! ([`crate::creature_anim::events::scan_clip`]).
+//! ([`benilla_world::rig_anim::AnimPlayer::walk_callbacks`]).
 
-use bevy::animation::transition::AnimationTransitions;
 use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
@@ -68,7 +67,7 @@ use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate, Objec
 use benilla_world::ext_shadow::EntityCasts;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::{DespawnFade, ParentModel};
-use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNodes};
+use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, ArmParams, RigPose};
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
     self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
@@ -80,26 +79,26 @@ use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
 use benilla_world::world_unit::{MovedObject, ObjectHidden};
 
-use crate::creature_anim::events::{
-    fire_unit_keys, scan_doodad, DoodadArm, KeyOut, ScanStep, ScannedUnit, UnitTracks,
-};
-use crate::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame, TrackMemory};
+use crate::creature_anim::events::{fire_clip_event, KeyOut, ScannedUnit};
+use crate::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame};
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
 use crate::entities::mount::MountBody;
 use crate::entities::spell_fx::FxAttached;
 use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
-use crate::go_anim::{GoAnim, ScannedGo};
+use crate::go_anim::{GoAnim, GoStateDispatch, ScannedGo};
 use crate::net::GuidIndex;
 use crate::quest_markers::QuestMarkerRoot;
 use crate::transport::Transport;
 use crate::vehicle::SeatRide;
 use benilla_assets::ModelAnimations;
 
-/// Per doodad host: its clock, the frame its fired keys resolve in and its placement id.
+/// Per doodad host: its clock, optional player, the frame its fired keys resolve in and its
+/// placement id.
 type ScannedDoodad = (
     Entity,
     &'static DoodadAnimHost,
     &'static ModelAnimations,
+    Option<&'static mut AnimPlayer>,
     &'static GlobalTransform,
     Option<&'static RigPose>,
     Option<&'static WorldObject>,
@@ -119,7 +118,14 @@ type CullDoodad = (
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 
 /// What the cull reads of a GameObject: its marks say whether it is hidden, and moved from its spot.
-type CullGo = (ScannedGo, PlacedGo, (Has<ObjectHidden>, Has<MovedObject>));
+type CullGo = (
+    Entity,
+    &'static GlobalTransform,
+    PlacedGo,
+    (Has<ObjectHidden>, Has<MovedObject>),
+);
+/// What the cull reads of a unit.
+type CullUnit = (Entity, &'static GlobalTransform, PlacedGo);
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 /// The keyed objects whose keys still find an object; a transport's go to the map's callback.
@@ -182,10 +188,9 @@ type MapModelKind = (
 /// A shard or a dynamic object's own model, whose keys play.
 type KeyedMapModel = Or<(With<Shard>, With<AreaModel>)>;
 
-/// The map models whose keys play, and what made each.
+/// The map models' emitters and parents for [`fire_scene_anim_keys`].
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct KeyedMapModels<'w, 's> {
-    models: Query<'w, 's, ScannedGo, KeyedMapModel>,
     emitters: Query<'w, 's, &'static Children, With<ShardEmitter>>,
     parents: Query<'w, 's, &'static ChildOf>,
 }
@@ -197,7 +202,7 @@ pub(crate) type UnkeyedFilter = (
     Without<Shard>,
     Or<(
         Without<ModelAnimations>,
-        Without<AnimationPlayer>,
+        Without<AnimPlayer>,
         (Without<GoAnim>, Without<Transport>, Without<AnimDriver>),
     )>,
 );
@@ -226,18 +231,14 @@ enum Model {
 pub(crate) struct AnimateList {
     /// This frame's linked models, each with its set step.
     linked: Vec<(SetStep, Entity, Model)>,
-    /// The doodad and GameObject key scanners' track memory, dropped when a model stops or
-    /// despawns so a waking track re-arms rather than scanning the whole gap.
-    last: TrackMemory,
-    /// The units' two track memories.
-    units: UnitTracks,
     /// The shards' keys so far, of which every fourth may play (`0x7f9d8d`).
     shard_keys: u32,
-    /// The models the last key walk ran over: any other is back in the list, or new to it.
-    walked_last: bevy::ecs::entity::EntityHashSet,
     /// The keys the walk fired this frame, and each firing model's run of them.
     fired: Vec<AnimSoundEvent>,
     runs: Vec<(SetStep, Entity, Model, std::ops::Range<usize>)>,
+    /// The entities walked on the last frame (including individual shards), for tests.
+    #[cfg(test)]
+    walked_last: bevy::ecs::entity::EntityHashSet,
 }
 
 impl AnimateList {
@@ -249,10 +250,16 @@ impl AnimateList {
         linked.into_iter().map(|(_, entity, _)| entity).collect()
     }
 
-    /// Whether `entity`'s event track holds a place, for tests.
+    /// Whether `entity` was walked on the last frame, for tests.
     #[cfg(test)]
     pub(crate) fn remembers(&self, entity: Entity) -> bool {
-        self.last.contains_key(&entity)
+        self.walked_last.contains(&entity)
+    }
+
+    /// Resets the shard event counter after setup frames, for tests.
+    #[cfg(test)]
+    pub(crate) fn reset_shard_keys(&mut self) {
+        self.shard_keys = 0;
     }
 }
 
@@ -289,7 +296,7 @@ type CullState<'w> = (
 /// run before the sorted models (`0x793450` at `0x79ab2f`); this half runs after benilla's
 /// `SceneModels` and stamps every set with its [`SetStep`], ahead of the animation advance, and the
 /// key walk runs over the list it leaves. What it keeps for the draw it leaves as [`SceneKept`].
-#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn cull_scene_anim_list(
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
@@ -297,18 +304,15 @@ pub(crate) fn cull_scene_anim_list(
     sort_portal: Res<benilla_world::wmo_portal::SortPortalView>,
     rooms: SceneRooms,
     mut doodads: Query<CullDoodad>,
-    gos: Query<CullGo, KeyedGo>,
-    units: Query<ScannedUnit>,
+    gos: Query<CullGo, (With<ModelAnimations>, With<AnimPlayer>, KeyedGo)>,
+    units: Query<CullUnit, (With<ModelAnimations>, With<AnimPlayer>, With<AnimDriver>)>,
     unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
     (mut links, mut kept_marks, movers, stalkers): CullMarks<'_, '_>,
     map_orders: Query<&'static MapLinkOrder>,
     placed: benilla_world::rig_anim::AskedPlace,
     mut commands: Commands,
     (mut list, mut groups, mut scene_doodads, casts, mut steps): CullState<'_>,
-    mut gone: KeyedGone,
 ) {
-    // A model that despawned or lost its clips leaves the list with its track memory.
-    gone.forget(&mut list);
     // The animate drained the list at the last frame's end (`0x821c09`-`0x821c28`).
     if let Some(steps) = steps.as_deref_mut() {
         steps.clear();
@@ -417,7 +421,6 @@ pub(crate) fn cull_scene_anim_list(
             list.linked.push((step, entity, Model::Doodad));
             true
         } else {
-            _ = list.last.remove(&entity);
             stopped += 1;
             false
         };
@@ -430,13 +433,12 @@ pub(crate) fn cull_scene_anim_list(
     // What the last cull left linked or kept and this one does not reach: the animate drained its
     // link at the last frame's end (`0x821c09`-`0x821c28`).
     for &entity in scene_doodads.end() {
-        _ = list.last.remove(&entity);
         stopped += 1;
         if let Ok((_, mut host, ..)) = doodads.get_mut(entity) {
             leave_doodad(&mut host, false, false, &mut keep);
         }
     }
-    for ((entity, _, _, _, world, _), (bounds, room), (hidden, moved)) in &gos {
+    for (entity, world, (bounds, room), (hidden, moved)) in &gos {
         let at = Placed::of(bounds, world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         let step = scene_list::object_step(
@@ -455,7 +457,6 @@ pub(crate) fn cull_scene_anim_list(
             list.linked.push((step, entity, Model::Object));
             true
         } else {
-            _ = list.last.remove(&entity);
             stopped += 1;
             false
         };
@@ -468,7 +469,7 @@ pub(crate) fn cull_scene_anim_list(
     }
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
-    for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
+    for (entity, world, (bounds, room)) in &units {
         // A mount hangs under its rider, whose place alone the pre-animate sets (`0x71fed0`).
         let world = placed.of(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
@@ -490,7 +491,6 @@ pub(crate) fn cull_scene_anim_list(
             list.linked.push((step, entity, Model::Unit));
             true
         } else {
-            list.units.forget(entity);
             stopped += 1;
             false
         };
@@ -539,18 +539,14 @@ pub(crate) fn cull_scene_anim_list(
             steps.link(entity, step);
         }
         if area {
-            match step.set() {
-                Some(step) => list.linked.push((step, entity, Model::Area)),
-                None => _ = list.last.remove(&entity),
+            if let Some(step) = step.set() {
+                list.linked.push((step, entity, Model::Area));
             }
         }
         if emits {
             // Its callback sets each shard in turn (`0x7fb375`), at the emitter's step.
             for &shard in shards.into_iter().flatten() {
                 write_link(shard, step.set().is_some());
-                if step.set().is_none() {
-                    list.last.remove(&shard);
-                }
             }
             if let Some(step) = step.set() {
                 list.linked.push((step, entity, Model::Shards));
@@ -606,161 +602,235 @@ fn leave_doodad(
     }
 }
 
-/// The models that left the keyed walks since the last cull: despawned, or stripped of what a walk
-/// reads.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct KeyedGone<'w, 's> {
-    hosts: RemovedComponents<'w, 's, DoodadAnimHost>,
-    clips: RemovedComponents<'w, 's, ModelAnimations>,
-    players: RemovedComponents<'w, 's, AnimationPlayer>,
-    drivers: RemovedComponents<'w, 's, AnimDriver>,
-    objects: RemovedComponents<'w, 's, GoAnim>,
-    transports: RemovedComponents<'w, 's, Transport>,
-}
-
-impl KeyedGone<'_, '_> {
-    fn forget(&mut self, list: &mut AnimateList) {
-        for entity in self
-            .hosts
-            .read()
-            .chain(self.clips.read())
-            .chain(self.players.read())
-            .chain(self.drivers.read())
-            .chain(self.objects.read())
-            .chain(self.transports.read())
-        {
-            list.last.remove(&entity);
-            list.units.forget(entity);
-        }
-    }
-}
-
 /// Fires the keys each linked unit, GameObject and placed doodad crossed this frame, in the
 /// animate list's order, over the list the frame's culls left: each model's keys are gathered as
 /// it is scanned, and only the models that fired any are put in walk order.
-#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
+    anim_clock: Option<Res<AnimClock>>,
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
-    doodads: Query<ScannedDoodad>,
     // A key's callback drops the key of an object that is gone, its model still fading (`0x734a58`, `0x70cad7`).
-    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
-    units: Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+    mut queries: ParamSet<(
+        Query<ScannedDoodad>,
+        Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
+        Query<(ScannedUnit, Option<&MountBody>), Without<DespawnFade>>,
+        Query<ScannedGo, KeyedMapModel>,
+    )>,
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
     mut list: ResMut<AnimateList>,
     mut out: MessageWriter<AnimSoundEvent>,
+    mut go_dispatch: Option<MessageWriter<GoStateDispatch>>,
+    mut rng: Option<ResMut<benilla_assets::AnimRng>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
+    let clock = anim_clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
+    let (now_ms, dt_ms) = (clock.now_ms, clock.dt_ms);
+    let mut fallback_rng = benilla_assets::AnimRng::default();
+    let rng: &mut benilla_assets::AnimRng = rng.as_deref_mut().unwrap_or(&mut fallback_rng);
     let list = &mut *list;
     // No world camera, no world scene render and no animate list: a rig harness's units fire
     // while their park lets them animate.
     if camera.single().is_err() {
-        list.last.clear();
-        list.walked_last.clear();
-        for ((entity, anims, player, drv, parked, world, pose, _), mount) in &units {
+        for ((entity, anims, mut player, drv, parked, world, pose, _), mount) in &mut queries.p2() {
             if parked || mount.is_some_and(|m| gone.contains(m.host)) {
-                list.units.forget(entity);
                 continue;
             }
-            let unit = (entity, anims, player, drv, world, pose);
-            let step = ScanStep {
-                delta: time.delta_secs(),
-                relisted: false,
+            let world = placed.of(entity).unwrap_or(*world);
+            let root = pose.and_then(|p| placed.frame(p));
+            let frame = EventFrame {
+                world: &world,
+                rig: pose.zip(root.as_ref()),
             };
-            fire_unit_keys(unit, &placed, catalog, &mut list.units, step, &mut out);
+            walk_unit_events(
+                entity,
+                anims,
+                &mut player,
+                &drv,
+                now_ms,
+                dt_ms,
+                &frame,
+                &mut out,
+            );
         }
         return;
     }
     let AnimateList {
         linked,
-        last,
-        units: unit_tracks,
         shard_keys,
-        walked_last,
         fired,
         runs,
+        #[cfg(test)]
+        walked_last,
     } = list;
     fired.clear();
     runs.clear();
-    let relisted = |entity| ScanStep {
-        delta: time.delta_secs(),
-        relisted: !walked_last.contains(&entity),
-    };
+    #[cfg(test)]
+    walked_last.clear();
     for &(step, entity, model) in linked.iter() {
         let from = fired.len();
         match model {
             Model::Doodad => {
-                if let Ok((_, host, anims, world, pose, _)) = doodads.get(entity) {
+                #[cfg(test)]
+                walked_last.insert(entity);
+                if let Ok((_, host, anims, player, world, pose, _)) = queries.p0().get_mut(entity) {
                     let world = placed.of(entity).unwrap_or(*world);
                     let root = pose.and_then(|p| placed.frame(p));
                     let frame = EventFrame {
                         world: &world,
                         rig: pose.zip(root.as_ref()),
                     };
-                    let back = relisted(entity);
-                    fire_doodad(host, anims, entity, &time, &frame, last, back, fired);
+                    if let Some(mut player) = player {
+                        player.walk_callbacks(
+                            anims,
+                            now_ms,
+                            dt_ms,
+                            true,
+                            |key| {
+                                if let Some(clip) = anims.clip(key.clip_idx) {
+                                    if let Some(ev) = clip.events.get(key.event_idx) {
+                                        fire_clip_event(clip, entity, ev, &frame, fired);
+                                    }
+                                }
+                            },
+                            |p, comp, cb_clock| {
+                                p.default_variation_rearm(comp, anims, rng, cb_clock, false);
+                            },
+                        );
+                    } else {
+                        fire_clock_doodad(host, anims, entity, now_ms, dt_ms, &frame, fired);
+                    }
                 }
             }
             Model::Object => {
-                if let Ok((go, _, _)) = gos.get(entity) {
-                    fire_object(go, &placed, last, relisted(entity), fired);
+                #[cfg(test)]
+                walked_last.insert(entity);
+                if let Ok(((entity, anims, mut player, go, _, world, pose), _, _)) =
+                    queries.p1().get_mut(entity)
+                {
+                    let world = placed.of(entity).unwrap_or(*world);
+                    let root = pose.and_then(|p| placed.frame(p));
+                    let frame = EventFrame {
+                        world: &world,
+                        rig: pose.zip(root.as_ref()),
+                    };
+                    let mut go = go;
+                    player.walk_callbacks(
+                        anims,
+                        now_ms,
+                        dt_ms,
+                        true,
+                        |key| {
+                            if let Some(clip) = anims.clip(key.clip_idx) {
+                                if let Some(ev) = clip.events.get(key.event_idx) {
+                                    fire_clip_event(clip, entity, ev, &frame, fired);
+                                }
+                            }
+                        },
+                        |p, comp, cb_clock| {
+                            if let (Some(go), Some(dispatch)) =
+                                (go.as_deref_mut(), go_dispatch.as_mut())
+                            {
+                                crate::go_anim::on_go_completion(
+                                    entity, comp, go, p, anims, rng, catalog, cb_clock, dispatch,
+                                );
+                            } else {
+                                p.default_variation_rearm(comp, anims, rng, cb_clock, false);
+                            }
+                        },
+                    );
                 }
             }
             Model::Shards => {
                 // The emitter head-links its shards oldest first, so the newest is walked first.
-                let shards = map_models.emitters.get(entity).into_iter().flatten().rev();
-                for shard in map_models.models.iter_many(shards) {
-                    let back = relisted(shard.0);
-                    fire_object(shard, &placed, last, back, fired);
+                let shards: Vec<Entity> = map_models
+                    .emitters
+                    .get(entity)
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .copied()
+                    .collect();
+                for shard in shards {
+                    if let Ok((s_entity, anims, mut player, _, _, world, pose)) =
+                        queries.p3().get_mut(shard)
+                    {
+                        #[cfg(test)]
+                        walked_last.insert(s_entity);
+                        let world = placed.of(s_entity).unwrap_or(*world);
+                        let root = pose.and_then(|p| placed.frame(p));
+                        let frame = EventFrame {
+                            world: &world,
+                            rig: pose.zip(root.as_ref()),
+                        };
+                        walk_model_events(
+                            s_entity,
+                            anims,
+                            &mut player,
+                            now_ms,
+                            dt_ms,
+                            &frame,
+                            fired,
+                        );
+                    }
                 }
             }
             Model::Area => {
-                if let (Ok(model), Ok(object)) = (
-                    map_models.models.get(entity),
-                    map_models.parents.get(entity),
-                ) {
+                if let (Ok((m_entity, anims, mut player, _, _, world, pose)), Ok(object)) =
+                    (queries.p3().get_mut(entity), map_models.parents.get(entity))
+                {
+                    #[cfg(test)]
+                    walked_last.insert(m_entity);
                     if gone.contains(object.parent()) {
                         continue;
                     }
+                    let world = placed.of(m_entity).unwrap_or(*world);
+                    let root = pose.and_then(|p| placed.frame(p));
+                    let frame = EventFrame {
+                        world: &world,
+                        rig: pose.zip(root.as_ref()),
+                    };
                     let keys = &mut AreaKeys {
                         object: object.parent(),
                         out: fired,
                     };
-                    fire_object(model, &placed, last, relisted(entity), keys);
+                    walk_model_events(m_entity, anims, &mut player, now_ms, dt_ms, &frame, keys);
                 }
             }
             Model::Unit => {
-                if let Ok(((entity, anims, player, drv, _, world, pose, _), mount)) =
-                    units.get(entity)
+                #[cfg(test)]
+                walked_last.insert(entity);
+                if let Ok(((entity, anims, mut player, drv, _, world, pose, _), mount)) =
+                    queries.p2().get_mut(entity)
                 {
                     // A mount's keys are its rider's.
                     if mount.is_some_and(|m| gone.contains(m.host)) {
                         continue;
                     }
-                    let unit = (entity, anims, player, drv, world, pose);
-                    let back = relisted(entity);
-                    fire_unit_keys(unit, &placed, catalog, unit_tracks, back, fired);
+                    let world = placed.of(entity).unwrap_or(*world);
+                    let root = pose.and_then(|p| placed.frame(p));
+                    let frame = EventFrame {
+                        world: &world,
+                        rig: pose.zip(root.as_ref()),
+                    };
+                    walk_unit_events(
+                        entity,
+                        anims,
+                        &mut player,
+                        &drv,
+                        now_ms,
+                        dt_ms,
+                        &frame,
+                        fired,
+                    );
                 }
             }
         }
         if fired.len() > from {
             runs.push((step, entity, model, from..fired.len()));
-        }
-    }
-    walked_last.clear();
-    for &(_, entity, model) in linked.iter() {
-        // A shard or a dynamic object is there before its model is, which is what the walk runs over.
-        let modelled = |entity: &Entity| map_models.models.contains(*entity);
-        match model {
-            Model::Shards => {
-                let shards = map_models.emitters.get(entity).into_iter().flatten();
-                walked_last.extend(shards.copied().filter(modelled));
-            }
-            Model::Area => walked_last.extend(Some(entity).filter(modelled)),
-            Model::Doodad | Model::Object | Model::Unit => _ = walked_last.insert(entity),
         }
     }
     runs.sort_unstable_by_key(|(step, entity, ..)| walk_key(*step, *entity));
@@ -774,21 +844,75 @@ pub(crate) fn fire_scene_anim_keys(
     }
 }
 
-/// Fires the event keys one object's model crossed this frame, where its last animate put them.
-fn fire_object(
-    (entity, anims, player, _, world, pose): bevy::ecs::query::ROQueryItem<'_, '_, ScannedGo>,
-    placed: &benilla_world::rig_anim::KeyPlace,
-    last: &mut TrackMemory,
-    step: ScanStep,
+/// Walks a unit's callbacks over `(now_ms - dt_ms, now_ms]`. When bone 0's loop window ends on a
+/// clip armed before this frame, marks the slot ended so the walk stops before pass `N+1`'s head
+/// key — the driver re-arms the next window on the following `Update` (`0x73b510`, `0x826bde`).
+#[allow(clippy::too_many_arguments)]
+fn walk_unit_events(
+    entity: Entity,
+    anims: &ModelAnimations,
+    player: &mut AnimPlayer,
+    drv: &AnimDriver,
+    now_ms: i64,
+    dt_ms: i64,
+    frame: &EventFrame<'_>,
     out: &mut impl KeyOut,
 ) {
-    let world = placed.of(entity).unwrap_or(*world);
-    let root = pose.and_then(|p| placed.frame(p));
-    let frame = EventFrame {
-        world: &world,
-        rig: pose.zip(root.as_ref()),
-    };
-    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, step, out);
+    let prev_ms = now_ms - dt_ms;
+    player.walk_callbacks(
+        anims,
+        now_ms,
+        dt_ms,
+        true,
+        |key| {
+            if let Some(clip) = anims.clip(key.clip_idx) {
+                if let Some(ev) = clip.events.get(key.event_idx) {
+                    fire_clip_event(clip, entity, ev, frame, out);
+                }
+            }
+        },
+        |p, comp, _| {
+            if comp.bone_state == 0 && comp.start_ms <= prev_ms {
+                if let Some((win_clip, target)) = drv.loop_window {
+                    if win_clip == comp.clip_idx {
+                        let pass_end = now_ms - comp.overshoot_ms;
+                        if let Some(root) = p.bone_mut(0) {
+                            if root.current.looping && root.current.completions(pass_end) >= target
+                            {
+                                root.current.ended = true;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    );
+}
+
+/// Walks `player`'s callbacks over `(now_ms - dt_ms, now_ms]`, emitting event keys into `out`.
+fn walk_model_events(
+    entity: Entity,
+    anims: &ModelAnimations,
+    player: &mut AnimPlayer,
+    now_ms: i64,
+    dt_ms: i64,
+    frame: &EventFrame<'_>,
+    out: &mut impl KeyOut,
+) {
+    player.walk_callbacks(
+        anims,
+        now_ms,
+        dt_ms,
+        true,
+        |key| {
+            if let Some(clip) = anims.clip(key.clip_idx) {
+                if let Some(ev) = clip.events.get(key.event_idx) {
+                    fire_clip_event(clip, entity, ev, frame, out);
+                }
+            }
+        },
+        |_, _, _| {},
+    );
 }
 
 /// The shards' event callback (`0x7f9d80`): one count over every shard's keys, and a key plays only
@@ -816,28 +940,29 @@ impl KeyOut for AreaKeys<'_> {
     }
 }
 
-/// Fires the event keys a doodad host's armed clip crossed this frame.
-#[allow(clippy::too_many_arguments)] // one key walk's scan of one doodad
-fn fire_doodad(
+/// Fires the event keys a clock-only doodad host's armed clip crossed this frame via
+/// [`AnimPlayer::walk_callbacks`].
+#[allow(clippy::too_many_arguments)]
+fn fire_clock_doodad(
     host: &DoodadAnimHost,
     anims: &ModelAnimations,
     entity: Entity,
-    time: &Time,
+    now_ms: i64,
+    dt_ms: i64,
     frame: &EventFrame<'_>,
-    last: &mut TrackMemory,
-    step: ScanStep,
     out: &mut impl KeyOut,
 ) {
-    let Some((node, cur)) = host.arm_clock(time.elapsed_secs()) else {
+    let Some((clip_idx, _)) = host.arm_clock(now_ms as f32 / 1000.0) else {
         return; // a gseq-only host with no sound arm
     };
-    let Some(clip) = anims.clips.iter().find(|c| c.node == node) else {
+    let Some(clip) = anims.clip(clip_idx) else {
         return;
     };
-    // A clock-only host has no rig, so its keys resolve at the placement.
-    let elapsed = host.play_time(time.elapsed_secs());
-    let arm = DoodadArm { clip, cur, elapsed };
-    scan_doodad(last, entity, anims, arm, step, frame, out);
+    let armed_ms = (now_ms as f32 / 1000.0 - host.play_time(now_ms as f32 / 1000.0)) * 1000.0;
+    let arm_clock = AnimClock::at(armed_ms.round() as i64);
+    let mut player = AnimPlayer::default();
+    player.arm_bone(0, clip_idx, clip, ArmParams::default(), &arm_clock);
+    walk_model_events(entity, anims, &mut player, now_ms, dt_ms, frame, out);
 }
 
 /// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
@@ -857,19 +982,20 @@ pub(crate) struct SeatHidden;
 fn gate_attached_children(
     mut commands: Commands,
     time: Res<Time>,
+    anim_clock: Option<Res<AnimClock>>,
     mut children: Query<
         (
             Entity,
             Option<&mut Visibility>,
             // A model with no sequence still has a pose to hold: an item welded to a billboard bone.
-            (Has<AnimationPlayer>, Has<RigPose>),
+            (Has<AnimPlayer>, Has<RigPose>),
             Has<AnimParked>,
             Option<&SeatHidden>,
         ),
         (
             With<ParentModel>,
             Without<DetachedModel>,
-            Or<(With<Visibility>, With<AnimationPlayer>, With<RigPose>)>,
+            Or<(With<Visibility>, With<AnimPlayer>, With<RigPose>)>,
         ),
     >,
     links: Query<&SceneAnimLinked>,
@@ -879,16 +1005,13 @@ fn gate_attached_children(
     detached: Query<&DetachedModel>,
     tracks: Query<(
         &AttachmentVisibility,
-        Option<&AnimationPlayer>,
+        Option<&AnimPlayer>,
         Option<&ModelAnimations>,
         Option<&DoodadAnimHost>,
-        Option<&AnimationTransitions>,
-        Option<&SecondaryAnimNodes>,
-        Option<&KeyBoneAnims>,
-        Option<&RigPose>,
     )>,
 ) {
     let now = time.elapsed_secs_f64();
+    let now_ms = anim_clock.as_deref().map(|c| c.now_ms);
     for (entity, vis, (player, pose), parked, seat) in &mut children {
         // Membership is the first verdict up the parent chain; every edge's slot byte must read
         // nonzero (0x82e608) for the parent's attachment pass to reach the child.
@@ -916,21 +1039,16 @@ fn gate_attached_children(
             } else {
                 None
             };
-            if let Some((slot, (track, p_player, p_anims, p_host, p_trans, p_sec, p_key, p_rig))) =
-                edge
-            {
+            if let Some((slot, (track, p_player, p_anims, p_host))) = edge {
                 shown = slot_shown(
                     track,
                     AttachmentPose {
                         player: p_player,
                         animations: p_anims,
                         host: p_host,
-                        transitions: p_trans,
-                        secondary: p_sec,
-                        key_bones: p_key,
-                        rig: p_rig,
                     },
                     slot.0,
+                    now_ms,
                     now,
                 );
             }
@@ -968,12 +1086,13 @@ fn slot_shown(
     tracks: &AttachmentVisibility,
     pose: AttachmentPose<'_>,
     slot: u16,
+    now_ms: Option<i64>,
     shared_now: f64,
 ) -> bool {
     if tracks.0.is_empty() {
         return true;
     }
-    let clock = pose.bone_play(tracks.0.bone(slot), shared_now);
+    let clock = pose.bone_play_at(tracks.0.bone(slot), now_ms, shared_now);
     tracks.0.shown(slot, clock.seq, clock.time, shared_now)
 }
 
@@ -1358,7 +1477,10 @@ mod tests {
         app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         app.init_resource::<benilla_world::rig_anim::MovedModels>();
+        app.init_resource::<AnimClock>();
+        app.init_resource::<benilla_assets::AnimRng>();
         app.add_message::<AnimSoundEvent>();
+        app.add_message::<GoStateDispatch>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(200),
         ));
@@ -1375,6 +1497,12 @@ mod tests {
             cull_scene_anim_list.before(benilla_world::doodad_anim::DoodadGateSet),
         );
         benilla_world::doodad_anim::add_doodad_gate(&mut app);
+        app.add_systems(
+            PostUpdate,
+            benilla_world::rig_anim::advance_anim_clock
+                .after(benilla_world::doodad_anim::DoodadGateSet)
+                .before(fire_scene_anim_keys),
+        );
         app.add_systems(
             PostUpdate,
             fire_scene_anim_keys.after(benilla_world::doodad_anim::DoodadGateSet),
@@ -1396,15 +1524,12 @@ mod tests {
         app
     }
 
-    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node `node`.
-    fn clip_anims(node: usize, event_time: f32) -> benilla_assets::ModelAnimations {
-        use bevy::animation::graph::AnimationNodeIndex;
+    /// One looping 1 s clip with a `$TST` key at `event_time`.
+    fn clip_anims(_clip_idx: usize, event_time: f32) -> benilla_assets::ModelAnimations {
         benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 7,
                 seq_index: 0,
-                node: AnimationNodeIndex::new(node),
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -1422,13 +1547,10 @@ mod tests {
                     point: Vec3::ZERO,
                 }]
                 .into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -1439,45 +1561,10 @@ mod tests {
 
     /// Two GameObjects in one bucket spawned `a` then `b`, carrying `link_a` and `link_b`; the `$TST` keys the scene walk fires, in order.
     fn bucket_objects_fired(link_a: i64, link_b: i64) -> (Entity, Entity, Vec<Entity>) {
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
-        let go = |app: &mut App, link| {
-            let mut player = AnimationPlayer::default();
-            player.play(node).repeat();
-            app.world_mut()
-                .spawn((
-                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                    clip_anims(0, 0.5),
-                    player,
-                    GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
-                        40.0, 0.0, 0.0,
-                    ])),
-                    MapLinkOrder(link),
-                ))
-                .id()
-        };
-        let a = go(&mut app, link_a);
-        let b = go(&mut app, link_b);
-        let seek = |app: &mut App, e: Entity, t: f32| {
-            let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
-            player.animation_mut(node).unwrap().pause().seek_to(t);
-        };
-        let mut cursor = app
-            .world()
-            .resource::<Messages<AnimSoundEvent>>()
-            .get_cursor_current();
-        for t in [0.1_f32, 0.7] {
-            seek(&mut app, a, t);
-            seek(&mut app, b, t);
-            app.update();
-        }
-        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
-        let fired: Vec<Entity> = cursor
-            .read(messages)
-            .filter(|ev| &ev.ident == b"$TST")
-            .map(|ev| ev.entity)
-            .collect();
+        let a = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], link_a);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], link_b);
+        let fired = fire_frame(&mut app, &[a, b]);
         (a, b, fired)
     }
 
@@ -1491,65 +1578,36 @@ mod tests {
     /// A hidden object (static flag `0x4`, `0x77f2f0`) is skipped by the map's prepare walk (`0x7b5590` at `0x7b55b9`) and the room cull (`0x793270` at `0x7932ce`): its keys do not fire.
     #[test]
     fn a_hidden_objects_keys_do_not_fire() {
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
-        let go = |app: &mut App, hidden: bool| {
-            let mut player = AnimationPlayer::default();
-            player.play(node).repeat();
-            let mut entity = app.world_mut().spawn((
-                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                clip_anims(0, 0.5),
-                player,
-                GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
-                    40.0, 0.0, 0.0,
-                ])),
-                MapLinkOrder(-1),
-            ));
-            let id = entity.id();
-            if hidden {
-                entity.insert(ObjectHidden);
-            }
-            id
-        };
-        let visible = go(&mut app, false);
-        let hidden = go(&mut app, true);
-        let seek = |app: &mut App, e: Entity, t: f32| {
-            let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
-            player.animation_mut(node).unwrap().pause().seek_to(t);
-        };
-        let mut cursor = app
-            .world()
-            .resource::<Messages<AnimSoundEvent>>()
-            .get_cursor_current();
-        for t in [0.1_f32, 0.7] {
-            seek(&mut app, visible, t);
-            seek(&mut app, hidden, t);
-            app.update();
-        }
-        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
-        let fired: Vec<Entity> = cursor
-            .read(messages)
-            .filter(|ev| &ev.ident == b"$TST")
-            .map(|ev| ev.entity)
-            .collect();
+        let visible = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        let hidden = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        app.world_mut().entity_mut(hidden).insert(ObjectHidden);
+        let fired = fire_frame(&mut app, &[visible, hidden]);
         assert_eq!(fired, [visible], "the hidden object fires nothing");
     }
 
     /// A sequence played reversed (`0x826b00` mode 1) fires each key once, as its clock passes it.
     #[test]
     fn an_object_played_reversed_fires_its_key_once() {
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
-        let mut player = AnimationPlayer::default();
-        player.play(node).set_speed(-1.0);
+        let anims = clip_anims(0, 0.5);
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams {
+                dir_flags: 1,
+                ..ArmParams::default()
+            },
+            &AnimClock::at(0),
+        );
         let ahead = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
-        let object = app
+        let _object = app
             .world_mut()
             .spawn((
                 crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                clip_anims(0, 0.5),
+                anims,
                 player,
                 GlobalTransform::from_translation(ahead),
                 MapLinkOrder(-1),
@@ -1560,54 +1618,67 @@ mod tests {
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
         let mut fired = Vec::new();
-        for t in [0.9_f32, 0.8, 0.6, 0.4, 0.3, 0.1] {
-            let mut player = app.world_mut().get_mut::<AnimationPlayer>(object).unwrap();
-            player.animation_mut(node).unwrap().seek_to(t);
+        for _ in 0..6 {
             app.update();
             let messages = app.world().resource::<Messages<AnimSoundEvent>>();
             fired.push(cursor.read(messages).count());
         }
+        // First update has dt=0, then 200 ms steps: t=200, 400, 600 (crosses 501 ms!), 800, 1000.
         assert_eq!(fired, [0, 0, 0, 1, 0, 0]);
     }
 
-    /// An object's ended sequence drops its frame's keys but one on its end (`0x82e7d6`), and the next fires its head in the next advance (`0x826bde`).
+    /// An object's ended sequence drops its frame's earlier keys (`0x82e7d6`), keeps one on the
+    /// exact pass end (`0x82e7d4`), and re-arms the next sequence inside the callback walk so its
+    /// 0 ms head key fires in the same frame (`0x83241f`).
     #[test]
     fn an_objects_ended_sequence_drops_its_last_keys_and_the_next_fires_its_head() {
-        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-        use bevy::animation::{AnimationClip, RepeatAnimation};
-        for (tail, kept) in [(0.95_f32, 0), (0.999, 1)] {
+        for (tail, kept) in [(0.97_f32, 0usize), (1.0, 1)] {
             let mut app = key_app();
             app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::from_millis(100),
+                std::time::Duration::from_millis(120),
             ));
-            app.init_asset::<AnimationClip>()
-                .init_asset::<AnimationGraph>()
-                .add_systems(
-                    PostUpdate,
-                    bevy::animation::advance_animations.before(crate::go_anim::AnimKeyFire),
-                );
-            let mut clip = AnimationClip::default();
-            clip.set_duration(1.0);
-            let clip = app.world_mut().resource_mut::<Assets<_>>().add(clip);
-            let (graph, node) = AnimationGraph::from_clip(clip);
-            let graph = app.world_mut().resource_mut::<Assets<_>>().add(graph);
-            let mut anims = clip_anims(node.index(), 0.0);
-            let next = clip_anims(node.index(), tail).clips.remove(0);
-            anims.clips[0].events = [&anims.clips[0].events[..], &next.events[..]]
-                .concat()
-                .into();
-            let arm = |player: &mut AnimationPlayer| {
-                player.start(node).set_repeat(RepeatAnimation::Never);
+            let mut anims = clip_anims(0, 0.0);
+            anims.clips[0].anim_id = 148; // Close (clamped motion -> completion re-arms Closed 146)
+            anims.clips[0].looping = false;
+            let tail_ev = benilla_assets::ClipEvent {
+                time: tail,
+                ident: *b"$TST",
+                data: 1,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
             };
-            let mut player = AnimationPlayer::default();
-            arm(&mut player);
-            let object = app
+            anims.clips[0].events = vec![anims.clips[0].events[0], tail_ev].into();
+            let mut closed = anims.clips[0].clone();
+            closed.anim_id = 147; // Closed (0x93, READY rest pose with 0 ms head key)
+            closed.looping = true;
+            closed.events = vec![benilla_assets::ClipEvent {
+                time: 0.0,
+                ident: *b"$TST",
+                data: 2,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into();
+            anims.clips.push(closed);
+            anims.animation_lookup = vec![0xffff; 149];
+            anims.animation_lookup[148] = 0;
+            anims.animation_lookup[147] = 1;
+            let mut player = AnimPlayer::default();
+            player.arm_bone(
+                0,
+                0,
+                &anims.clips[0],
+                ArmParams::default(),
+                &AnimClock::at(0),
+            );
+            let _object = app
                 .world_mut()
                 .spawn((
-                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    crate::go_anim::GoAnim::test_closing(0),
                     anims,
                     player,
-                    AnimationGraphHandle(graph),
                     GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
                         40.0, 0.0, 0.0,
                     ])),
@@ -1618,87 +1689,94 @@ mod tests {
                 .world()
                 .resource::<Messages<AnimSoundEvent>>()
                 .get_cursor_current();
-            app.update(); // the clock's first update has no delta
+            app.update(); // first update: dt = 0
             let mut fired = Vec::new();
-            for _ in 0..12 {
+            for _ in 0..10 {
                 app.update();
-                let mut player = app.world_mut().get_mut::<AnimationPlayer>(object).unwrap();
-                if player.animation(node).unwrap().is_finished() {
-                    arm(&mut player);
-                }
                 let messages = app.world().resource::<Messages<AnimSoundEvent>>();
                 fired.push(cursor.read(messages).count());
             }
-            let ended = fired.iter().rposition(|&n| n > 0).unwrap();
+            // Frame 0 (t=120): initial 0 ms head key at t=1 fires.
             assert_eq!(fired[0], 1, "the arm's own frame: {fired:?}");
-            assert_eq!(fired[ended], 1, "the next arm's: {fired:?}");
-            assert_eq!(fired[ended - 1], kept, "a key at {tail}: {fired:?}");
+            // Frame 8 (t=1080): window (960, 1080] crosses pass_end=1001:
+            //   - tail=0.97 (time 971 != 1001) is dropped; Closed 0 ms head fires at 1080 -> 1 key
+            //   - tail=1.0  (time 1001 == 1001) is kept;   Closed 0 ms head fires at 1080 -> 2 keys
+            assert_eq!(
+                fired[8],
+                kept + 1,
+                "same-frame re-walk after completion for tail={tail}: {fired:?}"
+            );
             assert_eq!(fired.iter().sum::<usize>(), 2 + kept, "{fired:?}");
         }
     }
 
-    /// A doodad's pass end drops its frame's keys but one on it (`0x82e7d6`), and a variation picked there never fires its head (`0x8310de`).
+    /// A doodad's pass end drops its frame's earlier keys (`0x82e7d6`), keeps one on the pass end
+    /// (`0x832384`), and a variation picked by `default_variation_rearm` arms at `pass_end` so its
+    /// head is not re-fired in that pass (`0x832119`, `0x8310de`).
     #[test]
     fn a_doodads_pass_end_drops_its_last_keys_and_a_picked_head() {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let anims_of = |tail: f32, node: usize, id: u16| {
+        let anims_of = |tail: f32, multi_var: bool, id: u16| {
             let mut anims = clip_anims(0, tail);
-            let mut next = clip_anims(node, 0.0).clips.remove(0);
+            let mut next = clip_anims(1, 0.0).clips.remove(0);
             next.anim_id = id;
-            if node == 0 {
+            if !multi_var {
                 anims.clips[0].events = [&anims.clips[0].events[..], &next.events[..]]
                     .concat()
                     .into();
             } else {
+                // Force variation 1 to win the weighted roll cleanly.
+                anims.clips[0].frequency = 0;
+                next.frequency = 32767;
                 anims.clips.push(next);
             }
             anims
         };
-        let host = |node, armed_at| {
-            let clip = Some((AnimationNodeIndex::new(node), 1.0));
-            DoodadAnimHost::staged(
-                1.0,
-                Vec3::ZERO,
-                Entity::PLACEHOLDER,
-                &[],
-                clip,
-                armed_at,
-                true,
-            )
+        let entity = Entity::from_raw_u32(1).unwrap();
+        let world = GlobalTransform::IDENTITY;
+        let frame = EventFrame {
+            world: &world,
+            rig: None,
         };
-        // The first clip's key, the next clip's node and id, the last scan's time, the re-roll's, and the keys fired there and a frame on.
-        for (tail, (node, id), seen, now, owed) in [
-            (0.95_f32, (1, 7), 0.9_f32, 1.02_f32, 0),
-            (0.999, (1, 7), 0.9, 1.02, 1),
-            (0.95, (0, 7), 0.9, 1.02, 1),
-            (0.95, (1, 5), 0.5, 0.6, 1),
+        for (tail, multi_var, expected) in [
+            (0.95_f32, true, 0usize), // tail dropped by pass_end=1000; variation 1 starts at 1000 (head not > 1000)
+            (0.999, true, 1),         // tail on pass_end=1000 kept; variation 1 head not fired
+            (0.95, false, 1), // single variation wraps in place: tail dropped, next pass head at 1001 fires!
         ] {
-            let anims = anims_of(tail, node, id);
-            let entity = Entity::from_raw_u32(1).unwrap();
-            let world = GlobalTransform::IDENTITY;
-            let frame = EventFrame {
-                world: &world,
-                rig: None,
+            let anims = anims_of(tail, multi_var, 7);
+            let mut player = AnimPlayer::default();
+            player.arm_bone(
+                0,
+                0,
+                &anims.clips[0],
+                ArmParams {
+                    auto_vary: true,
+                    ..ArmParams::default()
+                },
+                &AnimClock::at(0),
+            );
+            let mut rng = benilla_assets::AnimRng::default();
+            let mut out = Vec::new();
+            let mut step = |now_ms, dt_ms, out: &mut Vec<AnimSoundEvent>| {
+                player.walk_callbacks(
+                    &anims,
+                    now_ms,
+                    dt_ms,
+                    true,
+                    |key| {
+                        let c = &anims.clips[usize::from(key.clip_idx)];
+                        fire_clip_event(c, entity, &c.events[key.event_idx], &frame, out);
+                    },
+                    |p, comp, cb_clock| {
+                        p.default_variation_rearm(comp, &anims, &mut rng, cb_clock, false);
+                    },
+                );
             };
-            let (mut last, mut out) = (TrackMemory::default(), Vec::new());
-            let mut time = Time::default();
-            let mut scan = |host: &DoodadAnimHost, at: f32, out: &mut Vec<AnimSoundEvent>| {
-                let delta = at - time.elapsed_secs();
-                time.advance_by(std::time::Duration::from_secs_f32(delta));
-                let step = ScanStep {
-                    delta,
-                    relisted: false,
-                };
-                fire_doodad(host, &anims, entity, &time, &frame, &mut last, step, out);
-            };
-            let first = host(0, 0.0);
-            scan(&first, 0.3, &mut out);
-            scan(&first, seen, &mut out);
+            step(300, 300, &mut out);
+            step(900, 600, &mut out);
             out.clear();
-            let next = host(node, now);
-            scan(&next, now, &mut out);
-            scan(&next, now + 0.016, &mut out);
-            assert_eq!(out.len(), owed, "{tail} into {node}/{id}, at {now}");
+            step(1020, 120, &mut out);
+            step(1036, 16, &mut out);
+            assert_eq!(out.len(), expected, "tail={tail} multi_var={multi_var}");
         }
     }
 
@@ -1724,9 +1802,8 @@ mod tests {
     ) -> (Entity, Entity, Vec<Entity>) {
         use benilla_assets::{WmoGroupNav, WmoModel};
         use benilla_world::doodad_anim::DoodadAnimHost;
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
+        let node = 0u16;
         // One exterior (`0x8`) group the sort table takes from outdoors, in bucket 2.
         let model = WmoModel {
             group_nav: vec![WmoGroupNav {
@@ -1890,22 +1967,24 @@ mod tests {
         );
     }
 
-    /// Seeks each entity's paused 1 s clip across its `$TST` key (armed at 0.1 s, crossed at
-    /// 0.7 s) over two updates and returns the entities whose keys fired, in order.
+    /// Runs updates until each entity's 1 s clip crosses its `$TST` key at 0.5 s (in the 200 ms
+    /// window ending at 0.6 s) and returns the entities whose keys fired, in order.
     fn fire_frame(app: &mut App, entities: &[Entity]) -> Vec<Entity> {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let node = AnimationNodeIndex::new(0);
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
-        for t in [0.1_f32, 0.7] {
-            for &e in entities {
-                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
-                player.animation_mut(node).unwrap().pause().seek_to(t);
-            }
+        // Ensure Time has advanced at least once (first app.update has dt=0).
+        if app.world().resource::<Time>().elapsed().is_zero() {
             app.update();
         }
+        let next_now = app.world().resource::<AnimClock>().now_ms + 200;
+        for &e in entities {
+            if let Some(mut player) = app.world_mut().get_mut::<AnimPlayer>(e) {
+                player.seek_bone_ms(0, 600, next_now);
+            }
+        }
+        app.update();
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();
         cursor
             .read(messages)
@@ -1916,14 +1995,14 @@ mod tests {
 
     /// An animated GameObject at a WoW point, linked at `link` in the map entity list.
     fn spawn_keyed_go(app: &mut App, at: [f32; 3], link: i64) -> Entity {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let node = AnimationNodeIndex::new(0);
-        let mut player = AnimationPlayer::default();
-        player.play(node).repeat();
+        let anims = clip_anims(0, 0.5);
+        let clock = *app.world().resource::<AnimClock>();
+        let mut player = AnimPlayer::default();
+        player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
         app.world_mut()
             .spawn((
                 crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                clip_anims(0, 0.5),
+                anims,
                 player,
                 GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at)),
                 MapLinkOrder(link),
@@ -2010,8 +2089,6 @@ mod tests {
         radius: f32,
         box_size: f32,
     ) -> Entity {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let node = AnimationNodeIndex::new(0);
         let center = benilla_assets::coords::wow_to_bevy(at);
         app.world_mut()
             .spawn((
@@ -2020,7 +2097,7 @@ mod tests {
                     center,
                     building,
                     &[0],
-                    Some((node, 1.0)),
+                    Some((0u16, 1.0)),
                     0.0,
                     true,
                 )
@@ -2109,12 +2186,12 @@ mod tests {
         );
     }
 
-    /// Seeks `entity`'s playing clip to `t`, runs one 200 ms frame and counts its `$TST` keys.
+    /// Seeks `entity`'s playing clip so the next 200 ms frame ends at `t`, runs one frame and
+    /// counts its `$TST` keys.
     fn keys_at(app: &mut App, entity: Entity, t: f32) -> usize {
-        use bevy::animation::graph::AnimationNodeIndex;
-        if let Some(mut player) = app.world_mut().get_mut::<AnimationPlayer>(entity) {
-            let node = AnimationNodeIndex::new(0);
-            player.animation_mut(node).unwrap().seek_to(t);
+        let next_now = app.world().resource::<AnimClock>().now_ms + 200;
+        if let Some(mut player) = app.world_mut().get_mut::<AnimPlayer>(entity) {
+            player.seek_bone_ms(0, (t * 1000.0).round() as i32, next_now);
         }
         let mut cursor = app
             .world()
@@ -2298,13 +2375,13 @@ mod tests {
                 }
                 app.update();
                 keys_at(&mut app, model, 0.1);
-                assert_eq!(keys_at(&mut app, model, 0.7), 1, "{case}, unit={unit}");
+                assert_eq!(keys_at(&mut app, model, 0.6), 1, "{case}, unit={unit}");
                 keys_at(&mut app, model, 0.1);
                 let object = if case == "mount" { host } else { model };
                 app.world_mut()
                     .entity_mut(object)
                     .insert(DespawnFade::default());
-                assert_eq!(keys_at(&mut app, model, 0.7), fires, "{case}, unit={unit}");
+                assert_eq!(keys_at(&mut app, model, 0.6), fires, "{case}, unit={unit}");
             }
         }
     }
@@ -2332,9 +2409,8 @@ mod tests {
         );
     }
 
-    /// The per-frame list rebuild drops a gone model's track memory: a despawned model's track
-    /// is pruned in place and an unreached model's link and memory are dropped, so neither
-    /// fires this frame (`0x821a20` drains the list at `0x821c09`-`0x821c28`).
+    /// The per-frame list rebuild drops despawned and unreached models from the animate list so
+    /// neither fires (`0x821a20` drains the list at `0x821c09`-`0x821c28`).
     #[test]
     fn a_despawned_or_unreached_models_track_memory_is_pruned() {
         let mut app = key_app();
@@ -2343,25 +2419,10 @@ mod tests {
         let unreached = spawn_keyed_go(&mut app, [80.0, 0.0, 0.0], -3);
         let fired = fire_frame(&mut app, &[kept, gone, unreached]);
         assert_eq!(fired.len(), 3, "all three link and fire in view");
-        {
-            let list = app.world().resource::<AnimateList>();
-            assert!(list.last.contains_key(&kept));
-            assert!(list.last.contains_key(&gone));
-            assert!(list.last.contains_key(&unreached));
-        }
         app.world_mut().despawn(gone);
         place_at(&mut app, unreached, [2500.0, 0.0, 0.0]);
         assert_eq!(fire_frame(&mut app, &[kept]), [kept]);
         let list = app.world().resource::<AnimateList>();
-        assert!(
-            !list.last.contains_key(&gone),
-            "a despawned model's track memory is pruned"
-        );
-        assert!(
-            !list.last.contains_key(&unreached),
-            "an unreached model's track memory is dropped"
-        );
-        assert!(list.last.contains_key(&kept));
         assert_eq!(list.walked(), [kept]);
     }
 
@@ -2405,16 +2466,8 @@ mod tests {
         let centre = benilla_assets::coords::wow_to_bevy(at);
         app.world_mut()
             .spawn((
-                DoodadAnimHost::staged(
-                    0.5,
-                    centre,
-                    building,
-                    &[0],
-                    Some((bevy::animation::graph::AnimationNodeIndex::new(0), 1.0)),
-                    0.0,
-                    true,
-                )
-                .with_box_size(15.0),
+                DoodadAnimHost::staged(0.5, centre, building, &[0], Some((0u16, 1.0)), 0.0, true)
+                    .with_box_size(15.0),
                 clip_anims(0, 0.5),
                 GlobalTransform::from_translation(centre),
                 DoodadOrder::listed(&[0]),
@@ -2569,9 +2622,8 @@ mod tests {
     /// the animate draining the list (`0x821c09`-`0x821c28`), unlinks and fires nothing.
     #[test]
     fn a_doodad_whose_chunk_box_leaves_the_view_unlinks_and_fires_nothing() {
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
+        let node = 0u16;
         let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
         let doodad = app
             .world_mut()
@@ -2694,11 +2746,11 @@ mod tests {
         radius: f32,
         box_size: f32,
     ) -> Entity {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let node = AnimationNodeIndex::new(0);
         let center = benilla_assets::coords::wow_to_bevy(at);
-        let mut player = AnimationPlayer::default();
-        player.play(node).repeat();
+        let anims = clip_anims(0, 0.5);
+        let clock = *app.world().resource::<AnimClock>();
+        let mut player = AnimPlayer::default();
+        player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
         app.world_mut()
             .spawn((
                 benilla_world::doodad_anim::DoodadAnimHost::staged(
@@ -2706,12 +2758,12 @@ mod tests {
                     center,
                     building,
                     &[0],
-                    Some((node, 1.0)),
+                    Some((0u16, 1.0)),
                     0.0,
                     false,
                 )
                 .with_box_size(box_size),
-                clip_anims(0, 0.5),
+                anims,
                 player,
                 GlobalTransform::from_translation(center),
                 DoodadOrder::listed(&[0]),
@@ -2727,10 +2779,10 @@ mod tests {
         let parked = world.entity(host).contains::<AnimParked>();
         let playing = world
             .entity(host)
-            .get::<AnimationPlayer>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .playing_animations()
-            .count();
+            .armed_bones()
+            .len();
         (ticking, parked, playing)
     }
 
@@ -2829,14 +2881,13 @@ mod tests {
             (true, false, 1),
             "the in-view prop past 10 yd is set again and animates"
         );
-        // Hold the player's seek where the test set it: a stop and resume would reseek the arm.
-        {
-            let mut player = app.world_mut().get_mut::<AnimationPlayer>(prop).unwrap();
-            player
-                .animation_mut(bevy::animation::graph::AnimationNodeIndex::new(0))
-                .unwrap()
-                .seek_to(0.75);
-        }
+        // Pin bone 0's start_ms: a stop and resume would re-arm and change start_ms.
+        let pinned_start = {
+            let now_ms = app.world().resource::<AnimClock>().now_ms;
+            let mut player = app.world_mut().get_mut::<AnimPlayer>(prop).unwrap();
+            player.seek_bone_ms(0, 750, now_ms);
+            player.root().unwrap().current.start_ms
+        };
         for _ in 0..4 {
             app.update();
             assert_eq!(
@@ -2844,12 +2895,12 @@ mod tests {
                 (true, false, 1),
                 "set again each frame without a stop"
             );
-            let player = app.world().entity(prop).get::<AnimationPlayer>().unwrap();
-            let seek = player
-                .animation(bevy::animation::graph::AnimationNodeIndex::new(0))
-                .unwrap()
-                .seek_time();
-            assert!((seek - 0.75).abs() < 1e-4, "never reseeked: {seek}");
+            let player = app.world().entity(prop).get::<AnimPlayer>().unwrap();
+            let start = player.root().unwrap().current.start_ms;
+            assert_eq!(
+                start, pinned_start,
+                "never reseeked: {start} vs {pinned_start}"
+            );
         }
     }
 
@@ -2858,18 +2909,18 @@ mod tests {
     /// animating and fires nothing, and one the last cull stopped stays stopped and fires nothing.
     #[test]
     fn a_doodad_no_cull_reaches_stops_and_fires_nothing() {
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
         let spawn = |app: &mut App, at: [f32; 3]| {
             let center = benilla_assets::coords::wow_to_bevy(at);
-            let mut player = AnimationPlayer::default();
-            player.play(node).repeat();
+            let anims = clip_anims(0, 0.5);
+            let clock = *app.world().resource::<AnimClock>();
+            let mut player = AnimPlayer::default();
+            player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
             app.world_mut()
                 .spawn((
-                    DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                    DoodadAnimHost::staged_map(0.5, center, Some((0u16, 1.0)), 0.0, false)
                         .with_box_size(2.0),
-                    clip_anims(0, 0.5),
+                    anims,
                     player,
                     GlobalTransform::from_translation(center),
                 ))
@@ -3047,14 +3098,12 @@ mod tests {
     /// fires in a near chunk and never in one past its level.
     #[test]
     fn a_map_doodad_with_mddf_flag_one_is_its_chunks_class_to_cut() {
-        use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
-        let node = AnimationNodeIndex::new(0);
         let spawn = |app: &mut App, at: f32| {
             let center = benilla_assets::coords::wow_to_bevy([at, 0.0, 0.0]);
             app.world_mut()
                 .spawn((
-                    DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
+                    DoodadAnimHost::staged_map(0.5, center, Some((0u16, 1.0)), 0.0, true)
                         .with_box_size(1.0) // fade level 0: the 25..30 yd band
                         .with_no_fade(),
                     clip_anims(0, 0.5),
@@ -3184,15 +3233,13 @@ mod tests {
     /// A keyed map doodad host at a WoW point carrying the placement id `uid`, a `$TST` key at
     /// 0.5 s on a 1 s clip and a 20 yd placed box (fade level 3, far edge 750 yd).
     fn spawn_map_doodad(app: &mut App, uid: u32, at: [f32; 3]) -> Entity {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let node = AnimationNodeIndex::new(0);
         let center = benilla_assets::coords::wow_to_bevy(at);
         app.world_mut()
             .spawn((
                 benilla_world::doodad_anim::DoodadAnimHost::staged_map(
                     0.5,
                     center,
-                    Some((node, 1.0)),
+                    Some((0u16, 1.0)),
                     0.0,
                     true,
                 )
@@ -3909,35 +3956,36 @@ mod tests {
         );
     }
 
-    /// A map doodad host of the scaffold's chunk grid at a WoW point, its player running node 0
-    /// held at seek 0.75, born parked as at spawn.
+    /// A map doodad host of the scaffold's chunk grid at a WoW point, its player running clip 0
+    /// born parked as at spawn.
     fn spawn_chunk_doodad(app: &mut App, at: [f32; 3]) -> Entity {
-        use bevy::animation::graph::AnimationNodeIndex;
-        let node = AnimationNodeIndex::new(0);
         let center = benilla_assets::coords::wow_to_bevy(at);
-        let mut player = AnimationPlayer::default();
-        player.play(node).repeat().seek_to(0.75);
+        let anims = clip_anims(0, 0.5);
+        let clock = *app.world().resource::<AnimClock>();
+        let mut player = AnimPlayer::default();
+        player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
+        player.seek_bone_ms(0, 750, clock.now_ms);
         app.world_mut()
             .spawn((
-                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                DoodadAnimHost::staged_map(0.5, center, Some((0u16, 1.0)), 0.0, false)
                     .with_box_size(2.0),
-                clip_anims(0, 0.5),
+                anims,
                 player,
                 GlobalTransform::from_translation(center),
             ))
             .id()
     }
 
-    /// A host's gate state (animating, parked, running clips) and its player's seek.
-    fn gate_state(app: &App, host: Entity) -> ((bool, bool, usize), f32) {
-        let seek = app
+    /// A host's gate state (animating, parked, running clips) and its player's root `start_ms`.
+    fn gate_state(app: &App, host: Entity) -> ((bool, bool, usize), Option<i64>) {
+        let start = app
             .world()
             .entity(host)
-            .get::<AnimationPlayer>()
+            .get::<AnimPlayer>()
             .unwrap()
-            .animation(bevy::animation::graph::AnimationNodeIndex::new(0))
-            .map_or(-1.0, |a| a.seek_time());
-        (anim_state(app, host), seek)
+            .root()
+            .map(|s| s.current.start_ms);
+        (anim_state(app, host), start)
     }
 
     /// The `$TST` keys fired since `cursor`, by host.
@@ -3966,14 +4014,22 @@ mod tests {
         app.update();
         assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
         assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        let now_ms = app.world().resource::<AnimClock>().now_ms;
         for e in [near, far] {
             app.world_mut()
-                .get_mut::<AnimationPlayer>(e)
+                .get_mut::<AnimPlayer>(e)
                 .unwrap()
-                .animation_mut(bevy::animation::graph::AnimationNodeIndex::new(0))
-                .unwrap()
-                .seek_to(0.75);
+                .seek_bone_ms(0, 750, now_ms);
         }
+        let near_start = app
+            .world()
+            .entity(near)
+            .get::<AnimPlayer>()
+            .unwrap()
+            .root()
+            .unwrap()
+            .current
+            .start_ms;
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
@@ -3983,7 +4039,7 @@ mod tests {
         app.update();
         assert_eq!(
             gate_state(&app, near),
-            ((true, false, 1), 0.75),
+            ((true, false, 1), Some(near_start)),
             "5 yd behind: the same run, never stopped or reseeked"
         );
         assert_eq!(
@@ -3994,7 +4050,7 @@ mod tests {
         let mut fired = keys_since(&app, &mut cursor);
         for _ in 0..6 {
             app.update();
-            assert_eq!(gate_state(&app, near), ((true, false, 1), 0.75));
+            assert_eq!(gate_state(&app, near), ((true, false, 1), Some(near_start)));
             assert_eq!(anim_state(&app, far), (false, true, 0));
             fired.extend(keys_since(&app, &mut cursor));
         }

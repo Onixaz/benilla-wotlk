@@ -10,20 +10,17 @@
 //! internal index and the debug state names are off by one.
 //!
 //! The loop bit (`flags` bit 0) does not end a motion; the object layer's completion does, so every
-//! arm is one window ([`RepeatAnimation::Never`]) and [`retire_transient_anim`] advances the
-//! machine at its end.
+//! arm is one window and [`retire_transient_anim`] / [`on_go_completion`] advance the machine at
+//! its end.
 //!
 //! Not built: `GAMEOBJECT_ANIMPROGRESS`, which picks the motion at spawn and seeks it to
 //! `duration × progress / 100`, and the reverse blend of an interrupted swing.
 
 use avian3d::prelude::{Collider, ColliderDisabled};
 use benilla_assets::ModelAnimations;
-use bevy::animation::transition::AnimationTransitions;
-use bevy::animation::RepeatAnimation;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams, WalkedCompletion};
 use bevy::prelude::*;
-use std::time::Duration;
 
-use crate::creature_anim::events::{scan_clip, ScanStep};
 use crate::net::{GuidIndex, ObjectStore};
 use benilla_protocol::field::gameobject_state_of;
 use benilla_world::schedule::WorldStage;
@@ -59,9 +56,9 @@ pub(crate) struct GoAnim {
     /// The armed transient substate (a motion, or Custom0..3), the reference's one
     /// `[handler+0x10]` slot; [`retire_transient_anim`] advances it at its window end.
     transient: Option<Transient>,
-    /// The rest pose's armed clip while it is on the re-arm cycle; `None` while a transient owns
-    /// the model, on a frozen leg, and once the already-playing skip has refused a re-arm.
-    rest_window: Option<AnimationNodeIndex>,
+    /// The rest pose's armed clip index while it is on the re-arm cycle; `None` while a transient
+    /// owns the model, on a frozen leg, and once the already-playing skip has refused a re-arm.
+    rest_window: Option<u16>,
     /// The state last dispatched (the dispatch takes `(old, new)`, [`GoStateDispatch`]); the
     /// retire's re-resolve is not a dispatch.
     dispatched: Option<u32>,
@@ -81,6 +78,18 @@ impl GoAnim {
     pub(crate) fn seen_in(state: u32) -> Self {
         Self {
             state: Some(state),
+            ..Default::default()
+        }
+    }
+
+    /// An object mid-Close (148) heading to READY (Closed 146) on completion, for scene_keys tests.
+    #[cfg(test)]
+    pub(crate) fn test_closing(clip: u16) -> Self {
+        Self {
+            state: Some(GO_STATE_READY),
+            shown: Some(GO_STATE_READY),
+            transient: Some(Transient { id: 148, clip }),
+            armed_id: Some(148),
             ..Default::default()
         }
     }
@@ -115,13 +124,13 @@ fn completion_redispatches(id: u16) -> bool {
     matches!(id, 145 | 153..=156)
 }
 
-/// The armed transient clip. The arm rolls a variation, so [`retire_transient_anim`] watches the
-/// node that was armed, not the id's head.
+/// The armed transient clip. The arm rolls a variation, so completion watches the clip index that
+/// was armed, not the id's head.
 #[derive(Clone, Copy)]
 struct Transient {
     /// The `AnimationData.dbc` id, the reference's `[handler+0x10]` substate.
     id: u16,
-    node: AnimationNodeIndex,
+    clip: u16,
 }
 
 /// The stored state (`go+0x27c`) every consumer reads (the animation, `usable`, the lock chain's
@@ -133,35 +142,29 @@ pub(crate) fn go_state(anim: Option<&GoAnim>, store: &ObjectStore) -> u32 {
         .unwrap_or(GO_STATE_ACTIVE)
 }
 
-/// The inspector's readout: the armed id (the newest arm, the smallest seek), whether it is a
-/// transient, and its repeat mode; `None` for a static mesh or before any arm.
+/// The inspector's readout: the armed id, whether it is a transient, and whether it loops; `None`
+/// for a static mesh or before any arm.
 pub(crate) fn armed_anim(
     go: &GoAnim,
-    player: &AnimationPlayer,
+    player: &AnimPlayer,
     anims: &ModelAnimations,
-) -> Option<(u16, bool, RepeatAnimation)> {
-    let (clip, active) = newest_clip(player, anims)?;
+) -> Option<(u16, bool, bool)> {
+    let slot = player.root()?.current;
+    let clip = anims.clip(slot.clip?)?;
     Some((
         clip.anim_id,
         go.transient.is_some_and(|t| t.id == clip.anim_id),
-        active.repeat_mode(),
+        slot.looping,
     ))
 }
 
-/// The sequence the model is playing: of the clips armed on `player`, the newest arm, the one with
-/// the smallest seek.
+/// The sequence the model is playing on bone 0.
 pub(crate) fn newest_clip<'a>(
-    player: &'a AnimationPlayer,
+    player: &'a AnimPlayer,
     anims: &'a ModelAnimations,
-) -> Option<(
-    &'a benilla_assets::AnimClip,
-    &'a bevy::animation::ActiveAnimation,
-)> {
-    anims
-        .clips
-        .iter()
-        .filter_map(|c| player.animation(c.node).map(|a| (c, a)))
-        .min_by(|a, b| a.1.seek_time().total_cmp(&b.1.seek_time()))
+) -> Option<&'a benilla_assets::AnimClip> {
+    let clip = player.root()?.current.clip?;
+    anims.clip(clip)
 }
 
 /// Which types run the state machine: the object's base load switches on the type through the
@@ -635,27 +638,73 @@ fn release_despawn_pin(
     }
 }
 
-/// The substate advance. The completion callback registered at model attach (`[M2+0x70]`) fires
-/// once at the arm's window end, span × replay count, whatever the loop bit, and slot 14 dispatches
-/// on the substate: a motion advances to its rest pose (2 Open → 3 Opened, 4 Close → 1 Closed, 5
-/// Destroy → 6 Destroyed, 7 Rebuild → 1 Closed); Spawn (0) and Custom0..3 (8..11) re-run the
-/// machine at the current state; a rest pose (1/3/6) re-arms itself with a fresh roll (arming past
-/// slot 34's change guard), every window for ever.
-///
-/// Clearing `shown` makes [`drive_go_anim`], next in the chain, re-resolve the state that frame.
-/// Reads never deref-mut, so a quiet object stays out of the `Changed` stream.
+/// Handles a GameObject's sequence completion callback (`0x832415`) inside the scene's callback
+/// walk, retiring the finished transient or rest window and immediately re-arming with `cb_clock`
+/// so the next sequence's 0 ms key fires in the same frame (`0x83241f`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn on_go_completion(
+    entity: Entity,
+    comp: WalkedCompletion,
+    go: &mut GoAnim,
+    player: &mut AnimPlayer,
+    anims: &ModelAnimations,
+    rng: &mut benilla_assets::AnimRng,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    cb_clock: &AnimClock,
+    dispatch: &mut MessageWriter<GoStateDispatch>,
+) {
+    if comp.bone_state != 0 {
+        return;
+    }
+    let retired = if let Some(t) = go.transient {
+        if t.clip == comp.clip_idx {
+            go.transient = None;
+            go.shown = None;
+            if completion_redispatches(t.id) {
+                dispatch.write(GoStateDispatch(entity));
+            }
+            true
+        } else {
+            false
+        }
+    } else if go.rest_window == Some(comp.clip_idx) {
+        go.rest_window = None;
+        go.shown = None;
+        true
+    } else {
+        false
+    };
+    if retired {
+        drive_one_go(entity, go, player, anims, rng, catalog, cb_clock, dispatch);
+    }
+}
+
+/// Fallback substate advance for GameObjects outside the scene's callback walk (or standalone
+/// harnesses): a GO already re-armed inside `scene_keys` has `start_ms == now_ms`, so this is a
+/// no-op for it. Reads never deref-mut, so a quiet object stays out of the `Changed` stream.
 fn retire_transient_anim(
-    mut gos: Query<(Entity, &mut GoAnim, &AnimationPlayer)>,
+    mut gos: Query<(Entity, &mut GoAnim, &AnimPlayer)>,
+    clock: Option<Res<AnimClock>>,
+    time: Res<Time>,
     mut dispatch: MessageWriter<GoStateDispatch>,
 ) {
+    let now_ms = clock.map_or_else(|| time.elapsed().as_millis() as i64, |c| c.now_ms);
     for (entity, mut go, player) in &mut gos {
-        let done = |n| {
-            player
-                .animation(n)
-                .is_none_or(bevy::animation::ActiveAnimation::is_finished)
+        let done = |clip_idx: u16| {
+            let Some(slot) = player.root().map(|s| s.current) else {
+                return true;
+            };
+            if slot.clip != Some(clip_idx) {
+                return true;
+            }
+            if slot.is_finished(now_ms) {
+                return true;
+            }
+            let period = slot.period_ms();
+            slot.looping && period > 0 && now_ms >= slot.start_ms + period - 1
         };
         if let Some(t) = go.transient {
-            if done(t.node) {
+            if done(t.clip) {
                 go.transient = None;
                 // Forget the shown pose: the state arm re-resolves it as a silent rest snap.
                 go.shown = None;
@@ -668,8 +717,8 @@ fn retire_transient_anim(
         }
         // A rest pose re-arms the same way; `rest_window` clears first so a refused re-arm
         // settles instead of spinning.
-        if let Some(node) = go.rest_window {
-            if done(node) {
+        if let Some(clip_idx) = go.rest_window {
+            if done(clip_idx) {
                 go.rest_window = None;
                 go.shown = None;
             }
@@ -704,12 +753,11 @@ fn trace_arm(
     );
 }
 
-/// What the arm writes per object: its state and its model's clocks.
+/// What the arm writes per object: its state and its model's player.
 type ArmedGo = (
     Entity,
     &'static mut GoAnim,
-    &'static mut AnimationPlayer,
-    &'static mut AnimationTransitions,
+    &'static mut AnimPlayer,
     &'static ModelAnimations,
 );
 
@@ -717,43 +765,41 @@ type ArmedGo = (
 /// (`AnimDriver`), whose torso the key handlers read.
 type ArmDue = (Changed<GoAnim>, Without<crate::creature_anim::AnimDriver>);
 
-/// Plays the sequence for a change of [`GoAnim::state`], first sight silent, as
-/// [`crate::sound::gameobject`] does for the audio.
-fn drive_go_anim(
-    mut gos: Query<ArmedGo, ArmDue>,
-    mut dispatch: MessageWriter<GoStateDispatch>,
-    // The client's single `_rand` stream; op4's variation roll draws from it.
-    mut rng: ResMut<benilla_assets::AnimRng>,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+/// Arms a single GameObject's pending state change and/or one-shot on `player` using `clock`.
+#[allow(clippy::too_many_arguments)]
+fn drive_one_go(
+    entity: Entity,
+    go: &mut GoAnim,
+    player: &mut AnimPlayer,
+    anims: &ModelAnimations,
+    rng: &mut benilla_assets::AnimRng,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    clock: &AnimClock,
+    dispatch: &mut MessageWriter<GoStateDispatch>,
 ) {
-    let catalog = anim_data.as_deref().map(|a| &a.0);
-    for (entity, mut go, mut player, mut tr, anims) in &mut gos {
-        // ── The state arm ──────────────────────────────────────────────────────────────────────
-        if let Some(state) = go.state {
-            if go.shown != Some(state) {
-                let prev = go.shown;
-                go.shown = Some(state);
-                // Dispatch before anything below can refuse the arm; a re-resolve from the retire
-                // leaves `dispatched` alone and announces nothing.
-                if go.dispatched != Some(state) {
-                    go.dispatched = Some(state);
-                    dispatch.write(GoStateDispatch(entity));
-                }
-                // A fresh substate replaces the live transient (the reference keeps one,
-                // `[handler+0x10]`), so an old motion's completion never fires over it.
-                go.transient = None;
-                go.rest_window = None;
-                if let Some(play) = resolve(prev, state) {
-                    // Remap an unowned id, so a lidless model holds a real pose, not bind.
-                    let (want, frozen) = remap_missing(anims, play.anim_id());
-                    // The already-playing skip holds only on the remap legs: an owned id and the
-                    // collapse to Stand jump past it. So the remapped fishing bobber settles, and a
-                    // lava trap that owns its id re-rolls every window.
-                    let skip =
-                        want != 0 && !anims.owns(play.anim_id()) && go.armed_id == Some(want);
-                    if skip {
-                        continue;
-                    }
+    // ── The state arm ──────────────────────────────────────────────────────────────────────
+    if let Some(state) = go.state {
+        if go.shown != Some(state) {
+            let prev = go.shown;
+            go.shown = Some(state);
+            // Dispatch before anything below can refuse the arm; a re-resolve from the retire
+            // leaves `dispatched` alone and announces nothing.
+            if go.dispatched != Some(state) {
+                go.dispatched = Some(state);
+                dispatch.write(GoStateDispatch(entity));
+            }
+            // A fresh substate replaces the live transient (the reference keeps one,
+            // `[handler+0x10]`), so an old motion's completion never fires over it.
+            go.transient = None;
+            go.rest_window = None;
+            if let Some(play) = resolve(prev, state) {
+                // Remap an unowned id, so a lidless model holds a real pose, not bind.
+                let (want, frozen) = remap_missing(anims, play.anim_id());
+                // The already-playing skip holds only on the remap legs: an owned id and the
+                // collapse to Stand jump past it. So the remapped fishing bobber settles, and a
+                // lava trap that owns its id re-rolls every window.
+                let skip = want != 0 && !anims.owns(play.anim_id()) && go.armed_id == Some(want);
+                if !skip {
                     // op4 walks the `AnimationData.dbc` fallback (`0x832bb7`): a kept Closed (147)
                     // on a model with only Close (146) holds Close's end.
                     let dir = catalog.map_or(
@@ -765,38 +811,43 @@ fn drive_go_anim(
                     );
                     // The arm rolls a variation; the loader seed takes 0.
                     let roll = rng.draw();
-                    if let Some(clip) = anims.pick_variation(dir.id, roll) {
+                    if let Some(clip_idx) = anims.pick_variation_index(dir.id, roll) {
+                        let clip = &anims.clips[usize::from(clip_idx)];
                         trace_arm(entity, "state", play.anim_id(), dir.id, frozen, roll, clip);
                         go.armed_id = Some(want);
-                        // Snap a rest pose; ease a motion over its authored blend.
-                        let blend = match play {
-                            Play::Rest(_) => 0.0,
-                            Play::Motion(_) => clip.blend_time.max(0.0),
-                        };
-                        let node = clip.node;
-                        let active = arm_node(&mut tr, &mut player, node, blend);
                         if frozen {
                             // The reference arms a stand-in motion at rate 0, holding frame 0.
-                            active.seek_to(0.0);
-                            active.set_speed(0.0);
-                            active.set_repeat(RepeatAnimation::Never);
-                        } else {
-                            // Explicit: `AnimationTransitions::play` keeps a node's speed, so one
-                            // a frozen leg parked at rate 0 would stay stuck.
-                            active.set_speed(1.0);
-                            // One window, rest poses included: the period is the reference's arm
-                            // period, with `R = 1` from a `(0,0)` replay pair. Which per-frame
-                            // advance list a GameObject's model rides is untraced.
-                            active.set_repeat(RepeatAnimation::Never);
-                            // The fallback's direction mode (`0x826b00`): reversed, or held.
-                            if dir.dir_flags != 0 {
-                                dir.apply(active, 1.0, clip.duration);
+                            player.arm_held(0, clip_idx, clip, 0, clock);
+                            if let Some(s) = player.bone_mut(0) {
+                                s.requested_id = Some(want);
                             }
+                        } else {
+                            let replay = rng.replay_count(clip.replay);
+                            player.arm_bone(
+                                0,
+                                clip_idx,
+                                clip,
+                                ArmParams {
+                                    requested_id: Some(want),
+                                    dir_flags: dir.dir_flags,
+                                    time_ms: 0,
+                                    rate: 1.0,
+                                    // Snap a rest pose; ease a motion over its authored blend.
+                                    blend: matches!(play, Play::Motion(_)),
+                                    auto_vary: false,
+                                    replay,
+                                    looping: None,
+                                },
+                                clock,
+                            );
                             match play {
                                 Play::Motion(_) => {
-                                    go.transient = Some(Transient { id: want, node });
+                                    go.transient = Some(Transient {
+                                        id: want,
+                                        clip: clip_idx,
+                                    });
                                 }
-                                Play::Rest(_) => go.rest_window = Some(node),
+                                Play::Rest(_) => go.rest_window = Some(clip_idx),
                             }
                         }
                     }
@@ -804,57 +855,70 @@ fn drive_go_anim(
                 }
             }
         }
-        // ── The one-shot Custom channel ──────────────────────────────────────── After the state
-        // arm, so the bobber's same-frame flip and splash end splash-on-top. Slot 15 needs the
-        // model to own the id (no remap); one window, so one `$GC0` splash. `is_some` first:
-        // `take()` through the `Mut` would mark the component changed every frame.
-        if go.one_shot.is_some() {
-            let id = go.one_shot.take().expect("checked is_some");
-            if anims.owns(id) {
-                // Slot 15 arms through the same, so it rolls a variation too.
-                let roll = rng.draw();
-                if let Some(clip) = anims.pick_variation(id, roll) {
-                    trace_arm(entity, "custom", id, id, false, roll, clip);
-                    go.armed_id = Some(id);
-                    go.rest_window = None;
-                    let node = clip.node;
-                    let active = arm_node(&mut tr, &mut player, node, clip.blend_time.max(0.0));
-                    active.set_speed(1.0);
-                    active.set_repeat(RepeatAnimation::Never);
-                    go.transient = Some(Transient { id, node });
-                }
+    }
+    // ── The one-shot Custom channel ──────────────────────────────────────── After the state
+    // arm, so the bobber's same-frame flip and splash end splash-on-top. Slot 15 needs the
+    // model to own the id (no remap); one window, so one `$GC0` splash.
+    if let Some(id) = go.one_shot.take() {
+        if anims.owns(id) {
+            // Slot 15 arms through the same, so it rolls a variation too.
+            let roll = rng.draw();
+            if let Some(clip_idx) = anims.pick_variation_index(id, roll) {
+                let clip = &anims.clips[usize::from(clip_idx)];
+                trace_arm(entity, "custom", id, id, false, roll, clip);
+                go.armed_id = Some(id);
+                go.rest_window = None;
+                let replay = rng.replay_count(clip.replay);
+                player.arm_bone(
+                    0,
+                    clip_idx,
+                    clip,
+                    ArmParams {
+                        requested_id: Some(id),
+                        dir_flags: 0,
+                        time_ms: 0,
+                        rate: 1.0,
+                        blend: true,
+                        auto_vary: false,
+                        replay,
+                        looping: None,
+                    },
+                    clock,
+                );
+                go.transient = Some(Transient { id, clip: clip_idx });
             }
         }
     }
 }
 
-/// Arms `node` over `blend` with the weights the advance gives at the arm's instant: a zero blend
-/// drops the old main now and the new node takes what the fades leave, so an arm after the frame's
-/// advance (the completion, `0x832415`) poses ahead of the animate (`0x821a20`) as 12340's does.
-fn arm_node<'p>(
-    tr: &mut AnimationTransitions,
-    player: &'p mut AnimationPlayer,
-    node: bevy::animation::graph::AnimationNodeIndex,
-    blend: f32,
-) -> &'p mut bevy::animation::ActiveAnimation {
-    if blend <= 0.0 {
-        if let Some(old) = tr.get_main_animation().filter(|&old| old != node) {
-            if let Some(old) = player.animation_mut(old) {
-                old.set_weight(0.0);
-            }
-        }
+/// Plays the sequence for a change of [`GoAnim::state`], first sight silent, as
+/// [`crate::sound::gameobject`] does for the audio.
+fn drive_go_anim(
+    mut gos: Query<ArmedGo, ArmDue>,
+    mut dispatch: MessageWriter<GoStateDispatch>,
+    // The client's single `_rand` stream; op4's variation roll draws from it.
+    mut rng: ResMut<benilla_assets::AnimRng>,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    clock: Option<Res<AnimClock>>,
+    time: Res<Time>,
+) {
+    let catalog = anim_data.as_deref().map(|a| &a.0);
+    let clock = clock
+        .as_deref()
+        .copied()
+        .unwrap_or_else(|| AnimClock::from_time(&time));
+    for (entity, mut go, mut player, anims) in &mut gos {
+        drive_one_go(
+            entity,
+            &mut go,
+            &mut player,
+            anims,
+            &mut rng,
+            catalog,
+            &clock,
+            &mut dispatch,
+        );
     }
-    tr.play(player, node, Duration::from_secs_f32(blend));
-    let fading: f32 = player
-        .playing_animations()
-        .filter(|&(&n, _)| n != node)
-        .map(|(_, a)| a.weight())
-        .sum();
-    let active = player
-        .animation_mut(node)
-        .expect("the play just started the node");
-    active.set_weight((1.0 - fading).max(0.0));
-    active
 }
 
 /// Gates a door or button's collider on its wire state, the server's passability: solid when
@@ -942,42 +1006,17 @@ fn ghost_passable(kind: benilla_protocol::EntityKind, type_id: i32) -> bool {
     kind == benilla_protocol::EntityKind::GameObject && type_id == GO_TYPE_DOOR
 }
 
-/// What the event scanner reads per object: its clock, its park state, and the frame its fired
-/// keys resolve in ([`crate::creature_anim::EventFrame`]).
+/// What the scene walk reads per animated GameObject: its model, player, state machine, park state
+/// and world frame.
 pub(crate) type ScannedGo = (
     Entity,
     &'static ModelAnimations,
-    &'static AnimationPlayer,
+    &'static mut AnimPlayer,
+    Option<&'static mut GoAnim>,
     Has<benilla_world::rig_anim::AnimParked>,
     &'static GlobalTransform,
     Option<&'static benilla_world::rig_anim::RigPose>,
 );
-
-/// Fires the event keys an animated object's clip crossed this frame, at its place in the scene's
-/// animate list ([`crate::scene_keys`]). The reference registers an event callback per family-A
-/// object (vtable `+0x30`), the [`GoAnim`] population; [`crate::sound::gameobject`] routes
-/// `$GO0..5`/`$GC0..3` to `GameObjectDisplayInfo.Sound[0..9]`. The bobber's Custom0 `$GC0` splash
-/// plays beside the server's object-sound packet, so on vmangos it sounds twice, as in the
-/// reference.
-pub(crate) fn fire_go_keys(
-    entity: Entity,
-    anims: &ModelAnimations,
-    player: &AnimationPlayer,
-    frame: &crate::creature_anim::EventFrame<'_>,
-    last: &mut crate::creature_anim::TrackMemory,
-    step: ScanStep,
-    out: &mut impl crate::creature_anim::events::KeyOut,
-) {
-    let playing = anims
-        .clips
-        .iter()
-        .filter_map(|c| player.animation(c.node).map(|a| (c, a)))
-        .min_by(|a, b| a.1.seek_time().total_cmp(&b.1.seek_time()));
-    if let Some((clip, active)) = playing {
-        let track = (entity, clip.node, clip, active);
-        scan_clip(last, track, step, false, frame, out);
-    }
-}
 
 /// The sequence arm run inside its caller's step: the state path sets the sequence in the same call
 /// that changes the state (`0x70d690` -> `0x70d510` -> `0x70d1e0`), so each caller group arms before
@@ -1052,6 +1091,7 @@ pub(crate) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
     use benilla_world::model_fade::DespawnFade;
+    use std::time::Duration;
 
     /// An absent `GAMEOBJECT_TYPE_ID` reads `0`, DOOR, on every unit, so the kind must be checked.
     #[test]
@@ -1148,8 +1188,7 @@ mod tests {
     /// The crate's guid, a GameObject's.
     const CRATE: u64 = 0xF110_0000_0000_0E66;
 
-    /// One GameObject with a crate's animation set, real `AnimationClip`s and graph, so Bevy's
-    /// `advance_animations` ticks the completions [`retire_transient_anim`] watches.
+    /// One GameObject with a crate's animation set and [`AnimPlayer`].
     fn crate_app(extra_ids: &[(u16, f32, u16)]) -> (App, Entity) {
         crate_app_with(extra_ids, false)
     }
@@ -1158,14 +1197,10 @@ mod tests {
     /// when `in_advance` (between the clocks' advance and the animate, [`GoCompletion`]), else in
     /// `Update` ahead of the next frame's advance.
     fn crate_app_with(extra_ids: &[(u16, f32, u16)], in_advance: bool) -> (App, Entity) {
-        use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-        use bevy::animation::AnimationClip;
-
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins.build().disable::<bevy::time::TimePlugin>(),
             AssetPlugin::default(),
-            bevy::animation::AnimationPlugin,
         ));
         app.init_resource::<Time>();
         app.init_resource::<NextStep>();
@@ -1176,12 +1211,7 @@ mod tests {
         app.init_resource::<GuidIndex>();
         app.add_systems(bevy::app::First, step_clock);
         if in_advance {
-            app.add_systems(
-                PostUpdate,
-                (retire_transient_anim, drive_go_anim)
-                    .chain()
-                    .after(bevy::animation::transition::expire_completed_transitions),
-            );
+            app.add_systems(PostUpdate, (retire_transient_anim, drive_go_anim).chain());
             app.add_systems(Update, (release_despawn_pin, record_dispatches).chain());
         } else {
             app.add_systems(
@@ -1198,21 +1228,6 @@ mod tests {
 
         let authored: Vec<(u16, f32, u16)> =
             CRATE_FAMILY.iter().chain(extra_ids).copied().collect();
-        let handles: Vec<_> = authored
-            .iter()
-            .map(|&(_, dur, _)| {
-                let mut c = AnimationClip::default();
-                c.set_duration(dur);
-                app.world_mut()
-                    .resource_mut::<Assets<AnimationClip>>()
-                    .add(c)
-            })
-            .collect();
-        let (graph, nodes) = AnimationGraph::from_clips(handles);
-        let graph = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
 
         let mut lookup = vec![0xffffu16; 160];
         for (slot, &(id, _, _)) in authored.iter().enumerate() {
@@ -1223,32 +1238,29 @@ mod tests {
             }
         }
         let anims = ModelAnimations {
-            graph: graph.clone(),
             clips: authored
                 .iter()
-                .zip(&nodes)
-                .map(|(&(id, dur, frequency), &node)| benilla_assets::AnimClip {
-                    anim_id: id,
-                    seq_index: 0,
-                    node,
-                    // The crate's clips are bit-0-clear bands: the kernel loops them.
-                    looping: true,
-                    duration: dur,
-                    move_speed: 0.0,
-                    blend_time: 0.0,
-                    bounds_center: Vec3::ZERO,
-                    bounds_radius: 0.0,
-                    bounds_min: Vec3::ZERO,
-                    bounds_max: Vec3::ZERO,
-                    events: Vec::new().into(),
-                    arm_nodes: None,
-                    upper_node: None,
-                    frequency,
-                    replay: (0, 0),
-                    poses_bones: true,
-                })
+                .enumerate()
+                .map(
+                    |(seq_index, &(id, dur, frequency))| benilla_assets::AnimClip {
+                        anim_id: id,
+                        seq_index,
+                        // The crate's clips are bit-0-clear bands: the kernel loops them.
+                        looping: true,
+                        duration: dur,
+                        move_speed: 0.0,
+                        blend_time: 0.0,
+                        bounds_center: Vec3::ZERO,
+                        bounds_radius: 0.0,
+                        bounds_min: Vec3::ZERO,
+                        bounds_max: Vec3::ZERO,
+                        events: Vec::new().into(),
+                        frequency,
+                        replay: (0, 0),
+                        poses_bones: true,
+                    },
+                )
                 .collect(),
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: lookup,
             global_bones: Vec::new(),
@@ -1260,9 +1272,7 @@ mod tests {
             .world_mut()
             .spawn((
                 anims,
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-                AnimationGraphHandle(graph),
+                AnimPlayer::default(),
                 GoAnim {
                     state: Some(GO_STATE_READY),
                     ..Default::default()
@@ -1286,20 +1296,11 @@ mod tests {
         out.0.extend(msgs.read().map(|d| d.0));
     }
 
-    /// What the object is actually playing: the armed `AnimationData` id and its repeat mode.
-    fn armed(app: &App, go: Entity) -> Option<(u16, RepeatAnimation)> {
+    /// What the object is actually playing: the armed `AnimationData` id.
+    fn armed(app: &App, go: Entity) -> Option<u16> {
         let e = app.world().entity(go);
-        let node = e.get::<AnimationTransitions>()?.get_main_animation()?;
-        let id = e
-            .get::<ModelAnimations>()?
-            .clips
-            .iter()
-            .find(|c| c.node == node)?
-            .anim_id;
-        Some((
-            id,
-            e.get::<AnimationPlayer>()?.animation(node)?.repeat_mode(),
-        ))
+        let clip_idx = e.get::<AnimPlayer>()?.root()?.current.clip?;
+        Some(e.get::<ModelAnimations>()?.clip(clip_idx)?.anim_id)
     }
 
     /// The door family is `flags` bit 0 clear, so arming by the loop bit would swing Close for
@@ -1318,14 +1319,14 @@ mod tests {
         // Streamed in closed: the rest pose, snapped, one window that the reference re-arms at its
         // completion, so what must hold across windows is the armed id.
         app.update();
-        assert_eq!(armed(&app, go), Some((0x93, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(0x93));
 
         // The open-lock cast lands: the lid swings open, one window.
         state(&mut app, GO_STATE_ACTIVE);
         app.update();
         assert_eq!(
             armed(&app, go),
-            Some((0x94, RepeatAnimation::Never)),
+            Some(0x94),
             "the Open motion is a transient substate — one window, whatever its loop bit says"
         );
 
@@ -1334,28 +1335,24 @@ mod tests {
         app.update();
         assert_eq!(
             armed(&app, go),
-            Some((0x95, RepeatAnimation::Never)),
+            Some(0x95),
             "the completion advance settles the swing onto the Opened rest pose"
         );
 
         // The loot window closes (`CMSG_LOOT_RELEASE`): the lid swings shut, one window.
         state(&mut app, GO_STATE_READY);
         app.update();
-        assert_eq!(armed(&app, go), Some((0x92, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(0x92));
 
         // 4 Close → 1 Closed, and it stays there through the Closed pose's own re-arms.
         advance(&mut app, 700);
         app.update();
-        assert_eq!(
-            armed(&app, go),
-            Some((0x93, RepeatAnimation::Never)),
-            "the lid must settle on Closed"
-        );
+        assert_eq!(armed(&app, go), Some(0x93), "the lid must settle on Closed");
         for _ in 0..20 {
             advance(&mut app, 100);
             assert_eq!(
                 armed(&app, go),
-                Some((0x93, RepeatAnimation::Never)),
+                Some(0x93),
                 "two seconds on — three Close windows — the crate is still shut"
             );
         }
@@ -1376,11 +1373,11 @@ mod tests {
             .state = Some(GO_STATE_ACTIVE);
         app.update();
         app.update();
-        assert_eq!(armed(&app, go), Some((0x94, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(0x94));
         advance(&mut app, 700);
         assert_eq!(
             armed(&app, go),
-            Some((0x95, RepeatAnimation::Never)),
+            Some(0x95),
             "the frame that ends Open re-arms Opened in its own advance"
         );
     }
@@ -1401,21 +1398,12 @@ mod tests {
         advance(&mut app, 700);
         let e = app.world().entity(go);
         let anims = e.get::<ModelAnimations>().unwrap();
-        let mut posed: Vec<(u16, f32)> = e
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .playing_animations()
-            .filter(|(_, a)| a.weight() != 0.0)
-            .filter_map(|(&n, a)| {
-                let clip = anims.clips.iter().find(|c| c.node == n)?;
-                Some((clip.anim_id, a.weight()))
-            })
-            .collect();
-        posed.sort_by_key(|&(id, _)| id);
-        assert_eq!(
-            posed,
-            vec![(0x95, 1.0)],
-            "the evaluator after the completion sees Opened at full weight and nothing else"
+        let root = e.get::<AnimPlayer>().unwrap().root().expect("bone 0 armed");
+        let cur = anims.clip(root.current.clip.unwrap()).unwrap();
+        assert_eq!(cur.anim_id, 0x95);
+        assert!(
+            root.outgoing.clip.is_none(),
+            "the evaluator after the completion sees Opened alone with no outgoing blend"
         );
     }
 
@@ -1426,33 +1414,27 @@ mod tests {
     fn the_arm_rolls_a_weighted_variation_not_the_head() {
         const N: usize = 400;
         let (mut app, go) = crate_app(&[(0x93, 0.866, 3276)]);
-        let (anims, player, tr, graph) = {
-            let e = app.world().entity(go);
-            (
-                e.get::<ModelAnimations>().unwrap().clone(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-                e.get::<bevy::animation::graph::AnimationGraphHandle>()
-                    .unwrap()
-                    .clone(),
-            )
-        };
+        let anims = app
+            .world()
+            .entity(go)
+            .get::<ModelAnimations>()
+            .unwrap()
+            .clone();
         let second = anims
             .clips
             .iter()
-            .filter(|c| c.anim_id == 0x93)
+            .enumerate()
+            .filter(|(_, c)| c.anim_id == 0x93)
             .nth(1)
             .expect("the chain's second take")
-            .node;
+            .0 as u16;
         let mut gos = vec![go];
         for _ in 1..N {
             gos.push(
                 app.world_mut()
                     .spawn((
                         anims.clone(),
-                        player.clone(),
-                        tr.clone(),
-                        graph.clone(),
+                        AnimPlayer::default(),
                         GoAnim {
                             state: Some(GO_STATE_READY),
                             ..Default::default()
@@ -1467,10 +1449,10 @@ mod tests {
             .filter(|&&e| {
                 app.world()
                     .entity(e)
-                    .get::<AnimationPlayer>()
+                    .get::<AnimPlayer>()
                     .unwrap()
-                    .animation(second)
-                    .is_some()
+                    .root()
+                    .is_some_and(|s| s.current.clip == Some(second))
             })
             .count();
         assert!(
@@ -1488,23 +1470,30 @@ mod tests {
     #[test]
     fn a_rest_pose_re_arms_every_window_and_re_rolls_its_variation() {
         let (mut app, go) = crate_app(&[(0x93, 0.866, 3276)]);
-        let nodes: Vec<_> = {
+        let clips: Vec<u16> = {
             let e = app.world().entity(go);
             e.get::<ModelAnimations>()
                 .unwrap()
                 .clips
                 .iter()
-                .filter(|c| c.anim_id == 0x93)
-                .map(|c| c.node)
+                .enumerate()
+                .filter(|(_, c)| c.anim_id == 0x93)
+                .map(|(i, _)| i as u16)
                 .collect()
         };
-        assert_eq!(nodes.len(), 2, "the chain is two takes");
+        assert_eq!(clips.len(), 2, "the chain is two takes");
         let mut seen = [0u32; 2];
         app.update();
         for _ in 0..300 {
-            let player = app.world().entity(go).get::<AnimationPlayer>().unwrap();
-            for (i, n) in nodes.iter().enumerate() {
-                if player.animation(*n).is_some() {
+            let cur = app
+                .world()
+                .entity(go)
+                .get::<AnimPlayer>()
+                .unwrap()
+                .root()
+                .and_then(|s| s.current.clip);
+            for (i, &c) in clips.iter().enumerate() {
+                if cur == Some(c) {
                     seen[i] += 1;
                 }
             }
@@ -1517,7 +1506,7 @@ mod tests {
              would show exactly one, and Onyxia's floor would spurt once and go quiet"
         );
         // The pose itself never wanders off Closed: re-arming is not the substate advance.
-        assert!(matches!(armed(&app, go), Some((0x93, _))));
+        assert_eq!(armed(&app, go), Some(0x93));
     }
 
     /// A rest pose's re-arm is no dispatch (a brazier's `$GO2` `TorchLoop` hums on); a real
@@ -1533,7 +1522,7 @@ mod tests {
         for _ in 0..50 {
             advance(&mut app, 200);
         }
-        assert!(matches!(armed(&app, go), Some((0x93, _))), "still Closed");
+        assert_eq!(armed(&app, go), Some(0x93), "still Closed");
         assert_eq!(seen(&app), 1, "a rest pose's own re-arm is not a dispatch");
 
         // A real SetGoState: the lid opens.
@@ -1544,8 +1533,7 @@ mod tests {
             .state = Some(GO_STATE_ACTIVE);
         app.update();
         assert_eq!(seen(&app), 2);
-        // The Open motion settling onto Opened is slot 14's row, not the dispatch. Two ticks: one
-        // runs the clip past its window, the next sees the finished flag.
+        // The Open motion settling onto Opened is slot 14's row, not the dispatch.
         advance(&mut app, 700);
         app.update();
         assert_eq!(
@@ -1580,7 +1568,7 @@ mod tests {
     fn a_custom_block_still_runs_one_window_and_hands_back_to_the_state() {
         let (mut app, go) = crate_app(&[(153, 0.667, 0)]); // Custom0, which the crate authors
         app.update();
-        assert_eq!(armed(&app, go), Some((0x93, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(0x93));
 
         app.world_mut()
             .entity_mut(go)
@@ -1588,13 +1576,13 @@ mod tests {
             .unwrap()
             .one_shot = Some(153);
         app.update();
-        assert_eq!(armed(&app, go), Some((153, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(153));
 
         advance(&mut app, 700);
         app.update();
         assert_eq!(
             armed(&app, go),
-            Some((0x93, RepeatAnimation::Never)),
+            Some(0x93),
             "one Custom window, then the state pose — never a churning loop"
         );
     }
@@ -1916,7 +1904,7 @@ mod tests {
     fn an_announced_despawn_plays_its_window_before_the_object_pops() {
         let (mut app, go) = crate_app(&[(157, 2.667, 0)]);
         app.update();
-        assert_eq!(armed(&app, go), Some((0x93, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(0x93));
 
         // The wire pair, in the order vmangos sends it: the announcement plays in its handler, then
         // the destroy finds the object pinned.
@@ -1925,7 +1913,7 @@ mod tests {
         app.update();
         assert_eq!(
             armed(&app, go),
-            Some((157, RepeatAnimation::Never)),
+            Some(157),
             "the announcement arms 157 Despawn for ONE window"
         );
         assert!(
@@ -1974,14 +1962,14 @@ mod tests {
 
         despawn_anim(app.world_mut(), CRATE);
         app.update();
-        assert_eq!(armed(&app, go), Some((157, RepeatAnimation::Never)));
+        assert_eq!(armed(&app, go), Some(157));
 
         advance(&mut app, 2700);
         app.update();
         assert!(app.world().get_entity(go).is_ok(), "no destroy, no despawn");
         assert_eq!(
             armed(&app, go),
-            Some((0x93, RepeatAnimation::Never)),
+            Some(0x93),
             "and the window hands back to the state pose, like any other one-shot"
         );
     }
@@ -1994,9 +1982,7 @@ mod tests {
             lookup[id as usize] = slot as u16;
         }
         ModelAnimations {
-            graph: Handle::default(),
             clips: Vec::new(),
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: lookup,
             global_bones: Vec::new(),

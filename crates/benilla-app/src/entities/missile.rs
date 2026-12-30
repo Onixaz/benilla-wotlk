@@ -63,7 +63,7 @@
 //! the ray-sphere intercept, the same body point in practice; and a ground aim on a moving
 //! transport stays where it was, as the GO's dest is read in world space.
 
-use bevy::animation::transition::AnimationTransitions;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
@@ -1084,16 +1084,35 @@ fn resist_burst(target: Entity, at: Vec3, turn: Quat, out: &mut ArrivalOut) {
 /// Play sequence `anim` on the missile's model, if it has one: applied after the frame's systems.
 fn play_missile_sequence(commands: &mut Commands, entity: Entity, key: String, anim: u16) {
     commands.entity(entity).queue(move |mut e: EntityWorldMut| {
-        let node = e
+        let found = e
             .world()
             .get_resource::<SpellFx>()
             .and_then(|fx| fx.models.get(&key))
             .and_then(|dm| dm.animations.as_ref())
-            .and_then(|a| a.find(anim))
-            .map(|c| c.node);
-        if let (Some(node), Some(mut player)) = (node, e.get_mut::<AnimationPlayer>()) {
-            player.stop_all();
-            player.play(node);
+            .and_then(|a| {
+                a.clips
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.anim_id == anim)
+                    .map(|(i, c)| (i as u16, c.clone()))
+            });
+        let clock = e
+            .world()
+            .get_resource::<AnimClock>()
+            .copied()
+            .or_else(|| e.world().get_resource::<Time>().map(AnimClock::from_time))
+            .unwrap_or_default();
+        if let (Some((clip_idx, clip)), Some(mut player)) = (found, e.get_mut::<AnimPlayer>()) {
+            player.arm_bone(
+                0,
+                clip_idx,
+                &clip,
+                ArmParams {
+                    requested_id: Some(anim),
+                    ..Default::default()
+                },
+                &clock,
+            );
         }
     });
 }
@@ -2165,18 +2184,17 @@ pub(super) fn release_missiles(
     units: AttachPosQuery,
     joints: Query<&GlobalTransform>,
     weapons: HeldWeapons,
-    casters: Query<(
-        &AnimDriver,
-        &AnimationPlayer,
-        &AnimationTransitions,
-        &benilla_assets::ModelAnimations,
-    )>,
+    casters: Query<(&AnimDriver, &AnimPlayer, &benilla_assets::ModelAnimations)>,
     anim_data: Option<Res<AnimData>>,
+    anim_clock: Option<Res<AnimClock>>,
     mut sounds: MessageWriter<MissileSound>,
     mut out: ArrivalOut,
     mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
     frame: Res<bevy::diagnostic::FrameCount>,
 ) {
+    let now_ms = anim_clock
+        .as_deref()
+        .map_or_else(|| time.elapsed().as_millis() as i64, |c| c.now_ms);
     let launcher = Launcher {
         now: time.elapsed_secs(),
         units: &units,
@@ -2223,8 +2241,8 @@ pub(super) fn release_missiles(
             return false; // caster streamed out: its queue dies with it
         }
         let caster_anim = casters.get(caster).ok();
-        let live = caster_anim.is_some_and(|(drv, player, tr, anims)| {
-            oneshot_is_live(drv, player, tr, anims, catalog)
+        let live = caster_anim.is_some_and(|(drv, player, anims)| {
+            oneshot_is_live(drv, player, anims, catalog, now_ms)
         });
         // A latched special idle of a cast or ranged-attack behavior holds the queue for up to
         // 2000 ms (`0x73442f`, `0x734406`).
@@ -3815,12 +3833,9 @@ mod tests {
             let caster = caster(&mut app, hand);
             app.world_mut().entity_mut(caster).insert((
                 AnimDriver::latched(latched),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
+                AnimPlayer::default(),
                 benilla_assets::ModelAnimations {
-                    graph: Handle::default(),
                     clips: Vec::new(),
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
@@ -5401,14 +5416,12 @@ speedAbs = 48"
         let mut app = area_app();
         let caster = caster(&mut app, Vec3::ZERO);
         let path = "Spells\\Bolt.m2".to_string();
-        let stuck_node = AnimationNodeIndex::new(3);
+        let stuck_clip = 0u16;
         let mut model = super::super::empty_shell();
         model.animations = Some(benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: STUCK_ANIM,
                 seq_index: 0,
-                node: stuck_node,
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -5418,13 +5431,10 @@ speedAbs = 48"
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: std::sync::Arc::new([]),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -5459,7 +5469,7 @@ speedAbs = 48"
             .unwrap();
         app.world_mut()
             .entity_mut(flight)
-            .insert(AnimationPlayer::default())
+            .insert(AnimPlayer::default())
             .get_mut::<Missile>()
             .unwrap()
             .parts_spawned = true;
@@ -5497,8 +5507,8 @@ speedAbs = 48"
                 .is_some_and(|m| matches!(m.aim, Aim::Unit { target, .. } if target == b));
             let playing = app
                 .world()
-                .get::<AnimationPlayer>(flight)
-                .is_some_and(|p| p.is_playing_animation(stuck_node));
+                .get::<AnimPlayer>(flight)
+                .is_some_and(|p| p.root().is_some_and(|s| s.current.clip == Some(stuck_clip)));
             stuck_in_flight |= on_b && playing;
         }
         assert_eq!(words, vec![a, b]);

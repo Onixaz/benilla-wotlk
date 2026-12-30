@@ -1048,11 +1048,13 @@ pub(super) fn wound_stands(state: &MovementState, mounted: bool) -> bool {
 
 /// The wound overlay's amplitude λ₀, `+0x108 = 0.75` on op4's `linkFlag = 0` path: the flinch peaks
 /// at 75%, never fully replacing the pose.
+#[cfg(test)]
 pub(super) const WOUND_AMPLITUDE: f32 = 0.75;
 
 /// The wound overlay's graph weight: the client blends by `λ = (3 − 2t)·t² · λ₀`, `t` the fraction
 /// of the window left, and Bevy's normalized blend lands on λ at `w = others · λ/(1 − λ)`, `others`
 /// the weight of the rest of the subtree (so `w ≤ 3·others`).
+#[cfg(test)]
 pub(super) fn wound_weight(remaining_frac: f32, others: f32) -> f32 {
     let t = remaining_frac.clamp(0.0, 1.0);
     let lambda = (3.0 - 2.0 * t) * t * t * WOUND_AMPLITUDE;
@@ -1061,6 +1063,9 @@ pub(super) fn wound_weight(remaining_frac: f32, others: f32) -> f32 {
 
 /// The client's per-bone blend weight at amplitude 1, `t` the fraction left: the 150 ms
 /// fade-to-rest and the blended re-arm.
+#[cfg(test)]
+#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn blend_lambda(remaining_frac: f32) -> f32 {
     let t = remaining_frac.clamp(0.0, 1.0);
     (3.0 - 2.0 * t) * t * t
@@ -1102,7 +1107,7 @@ pub(super) fn current_special(mv: &MovementState) -> Option<Special> {
 /// Where a requested one-shot is routed this play (the route flag `esi`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum OneShotRoute {
-    /// The SpineLow overlay ([`AnimClip::upper_node`]): the torso plays it, the legs keep the base.
+    /// The SpineLow overlay ([`benilla_assets::PoseSource::upper_bone`]): the torso plays it, the legs keep the base.
     Masked,
     /// The base track (bone 0): the clip replaces the base, legs included, as authored.
     FullBody,

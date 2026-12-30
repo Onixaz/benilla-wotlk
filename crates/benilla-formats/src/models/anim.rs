@@ -497,15 +497,29 @@ pub fn parse_m2_animations(model: &M2Model) -> Vec<ModelAnimation> {
         }
         let mut events = Vec::new();
         for r in &model.events {
-            for &ts in &r.times {
-                if ts >= start && ts <= end {
+            if r.gseq != 0xffff {
+                // Global-sequence event records read key set 0 with raw ms, no band cut or
+                // timeline-start subtraction (`0x83102b`-`0x831037`, `0x8310a6`-`0x8310d6`).
+                for &ts in &r.times {
                     events.push(AnimEvent {
-                        time: (ts - start) as f32 / 1000.0,
+                        time: ts as f32 / 1000.0,
                         ident: r.ident,
                         data: r.data,
                         bone: r.bone,
                         position: r.position,
                     });
+                }
+            } else {
+                for &ts in &r.times {
+                    if ts >= start && ts <= end {
+                        events.push(AnimEvent {
+                            time: (ts - start) as f32 / 1000.0,
+                            ident: r.ident,
+                            data: r.data,
+                            bone: r.bone,
+                            position: r.position,
+                        });
+                    }
                 }
             }
         }
@@ -644,28 +658,36 @@ mod tests {
             e.extend(track);
             e
         };
-        // Sequence 1's band starts at 1001 ms: the global-sequence event's set 0 holds the absolute
-        // 1100 ms (its set 1 would read 50 ms if the walked sequence's set were used); the plain
-        // event's set 1 holds the band-relative 200 ms.
+        // Global-sequence event records read set 0 with raw ms (`0x83102b`-`0x831037`,
+        // `0x8310a6`-`0x8310d6`), with no band cut and no subtraction of the sequence's timeline
+        // start, so the 1100 ms key sits at 1.1 s on both sequences. The plain event reads each
+        // sequence's own set relative to its band.
         let gseq = event(b"$GSQ", m.track_base(0, &[&[1100], &[50]]));
         let plain = event(b"$PLN", m.track_base(0xffff, &[&[250], &[200]]));
         m.array(h::EVENTS, 2, &[gseq, plain].concat());
         let model = m.parse(&fixture::empty_skin()).unwrap();
         let clips = parse_m2_animations(&model);
         assert_eq!(clips.len(), 2);
-        let seq1 = &clips[1];
-        let time = |ident: &[u8; 4]| {
-            seq1.events
+        let time = |clip: &ModelAnimation, ident: &[u8; 4]| {
+            clip.events
                 .iter()
                 .find(|e| &e.ident == ident)
                 .map(|e| e.time)
         };
         assert!(
-            (time(b"$GSQ").unwrap() - 0.099).abs() < 1e-6,
-            "the global-sequence event reads set 0"
+            (time(&clips[0], b"$GSQ").unwrap() - 1.1).abs() < 1e-6,
+            "the global-sequence event keeps raw set-0 ms on sequence 0"
         );
         assert!(
-            (time(b"$PLN").unwrap() - 0.2).abs() < 1e-6,
+            (time(&clips[1], b"$GSQ").unwrap() - 1.1).abs() < 1e-6,
+            "the global-sequence event keeps raw set-0 ms on sequence 1"
+        );
+        assert!(
+            (time(&clips[0], b"$PLN").unwrap() - 0.25).abs() < 1e-6,
+            "the plain event reads sequence 0's set"
+        );
+        assert!(
+            (time(&clips[1], b"$PLN").unwrap() - 0.2).abs() < 1e-6,
             "the plain event reads sequence 1's set"
         );
     }
