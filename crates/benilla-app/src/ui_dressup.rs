@@ -26,6 +26,9 @@ use crate::portrait::{DressUpPreview, PaneUnit, PaneUnitKind};
 /// Every rendered equipment slot, the set [`equip_slot`] can map an item into.
 const LOOK_SLOTS: [u8; 14] = [0, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 18];
 
+/// The tabard's equipment slot.
+const TABARD: usize = 18;
+
 /// Main hand, off hand and ranged: three slots for the widget's two held lanes ([`held_lanes`]).
 const HELD_SLOTS: [usize; 3] = [15, 16, 17];
 
@@ -113,6 +116,10 @@ pub(crate) struct DressUpRoom {
     own: Option<FrameLook>,
     /// The model now: [`Self::own`] with the edits since written in, made at each edit's call.
     look: Option<FrameLook>,
+    /// The tabard's crest, read off the unit's guild each time the try-on worker dresses a tabard
+    /// (`0x598402`-`0x5984c9`): at the rebuild, at a `TryOn` and at a landing alike. A rebuild's
+    /// fresh model has none until its tabard is dressed.
+    crest: Option<benilla_formats::GuildEmblem>,
 }
 
 /// What a try-on reads at the call: the item cache, the wire its ask leaves on, and the catalogs
@@ -128,14 +135,14 @@ pub(crate) struct DressUpCatalogs<'a> {
 
 impl DressUpRoom {
     /// One edit of the pane's model, inside its verb's call; a try-on's record miss leaves `pane`'s
-    /// callback on `waits`.
+    /// callback on `waits`. A try-on that dressed a slot returns it.
     pub(crate) fn apply(
         &mut self,
         pane: Pane,
         intent: DressUpIntent,
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
-    ) {
+    ) -> Option<usize> {
         match intent {
             // The rebuild from the unit drops every substitution (`0x5977e0`).
             DressUpIntent::Dress => {
@@ -144,15 +151,17 @@ impl DressUpRoom {
                 self.bare = false;
                 self.worn = Default::default();
                 self.held_order.clear();
+                None
             }
             // Bodyslots `0..0xc` and both hand lanes off, worn and tried-on alike (`0x597bc0`-`0x597c45`).
             DressUpIntent::Undress => {
                 if !self.open {
-                    return;
+                    return None;
                 }
                 self.bare = true;
                 self.worn = Default::default();
                 self.held_order.clear();
+                None
             }
             DressUpIntent::TryOn(item, enchants) => self.try_on(pane, item, enchants, cat, waits),
         }
@@ -168,7 +177,7 @@ impl DressUpRoom {
         enchants: [i32; 4],
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
-    ) {
+    ) -> Option<usize> {
         let display = cat.items.template_cached(item).map(|t| t.display_info_id);
         let glow = WornGlow {
             glows: cat.glows,
@@ -178,7 +187,7 @@ impl DressUpRoom {
         let visual = display.map_or(0, |d| {
             glow.visual(d, enchants.iter().filter_map(|&id| u32::try_from(id).ok()))
         });
-        self.try_on_with_visual(pane, item, visual, cat, waits);
+        self.try_on_with_visual(pane, item, visual, cat, waits)
     }
 
     /// The try-on with its glow (`0x5980d0`): the record asked with the pane's callback, a miss
@@ -191,28 +200,26 @@ impl DressUpRoom {
         visual: u32,
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
-    ) {
+    ) -> Option<usize> {
         let Some(t) = cat.items.ask_template(item, 0, cat.commands) else {
             if let Some(w) = waits {
                 w.wait(item, RecordWait::DressUp(pane), false);
             }
-            return;
+            return None;
         };
         if t.display_info_id == 0 || !self.open {
-            return;
+            return None;
         }
         if t.inventory_type == 0 {
             let product = crate::ui_items::feed::recipe_creates(t, cat.spells);
             if product != 0 {
-                self.try_on(pane, product, [0; 4], cat, waits);
+                return self.try_on(pane, product, [0; 4], cat, waits);
             }
-            return;
+            return None;
         }
         let (display_id, inventory_type) = (t.display_info_id, t.inventory_type as u8);
         // A non-worn item maps to no slot and previews nothing.
-        let Some(slot) = equip_slot(inventory_type) else {
-            return;
-        };
+        let slot = equip_slot(inventory_type)?;
         self.worn[slot] = Some(CharEnumItem {
             display_id,
             inventory_type,
@@ -223,6 +230,7 @@ impl DressUpRoom {
             self.held_order.retain(|&s| s != slot);
             self.held_order.push(slot);
         }
+        Some(slot)
     }
 }
 
@@ -280,8 +288,19 @@ impl DressUpLive<'_, '_> {
             glows: self.glows.as_deref(),
         };
         let room = rooms.0.entry(pane).or_default();
+        let store = self.self_q.single().ok();
+        // The crest as the unit's guild has it now, read with no ask (`0x59846b`, `0x7eada0`).
+        let crest = || {
+            let store = store?;
+            self.guilds
+                .as_deref()?
+                .cached_emblem(store.0.player_guild_id())
+        };
         if intent != DressUpIntent::Dress {
-            room.apply(pane, intent, &cat, waits);
+            // A tabard dressed now reads the crest now (`0x598402`), whatever the rebuild read.
+            if room.apply(pane, intent, &cat, waits) == Some(TABARD) {
+                room.crest = crest();
+            }
             room.look = room.own.as_ref().map(|own| room_look(own, room));
             return;
         }
@@ -289,9 +308,10 @@ impl DressUpLive<'_, '_> {
         // The rebuild dresses the unit as it is now (`0x5989e0`), once: each worn item through
         // the try-on worker (`0x598bd2` → `0x5980d0`), whose record miss asks and leaves the
         // pane's callback (`0x5980fa`), which tries it on when it lands (`0x5980b0`).
-        let Ok(store) = self.self_q.single() else {
+        let Some(store) = store else {
             room.own = None;
             room.look = None;
+            room.crest = None;
             return;
         };
         let glow = WornGlow {
@@ -299,13 +319,13 @@ impl DressUpLive<'_, '_> {
             enchants: cat.enchants,
             displays: cat.icons,
         };
-        room.own = own_look(store, items, &glow).map(|l| FrameLook {
-            emblem: self
-                .guilds
-                .as_deref()
-                .and_then(|g| g.cached_emblem(store.0.player_guild_id())),
-            ..l
-        });
+        room.own = own_look(store, items, &glow);
+        // The fresh model's crest: read only if the rebuild dressed a tabard.
+        room.crest = room
+            .own
+            .as_ref()
+            .filter(|own| own.equipment[TABARD].display_id != 0)
+            .and_then(|_| crest());
         room.look = room.own.as_ref().map(|own| room_look(own, room));
         let mut waits = waits;
         for entry in own_entries(store) {
@@ -446,10 +466,23 @@ fn player_look(
     Some(room_look(&own_look(store, items, glow)?, room))
 }
 
-/// The item entries the player wears in the slots the room draws, which a rebuild dresses.
+/// The slots a rebuild dresses (`0x598b50`-`0x598be3`): the helm and the cloak only when the
+/// player's hide flags leave them shown (`0x598b54`, `0x598b6c`), and never the ranged slot 17
+/// (`0x598bab`). The loop skips them before the try-on worker, so it neither dresses nor asks for
+/// them; a late record can't land one.
+fn rebuild_slots(store: &ObjectStore) -> impl Iterator<Item = u8> + '_ {
+    let s = &store.0;
+    LOOK_SLOTS.into_iter().filter(|&slot| match slot {
+        0 => !s.player_hides_helm(),
+        14 => !s.player_hides_cloak(),
+        17 => false,
+        _ => true,
+    })
+}
+
+/// The item entries the player wears in the slots a rebuild dresses ([`rebuild_slots`]).
 fn own_entries(store: &ObjectStore) -> impl Iterator<Item = u32> + '_ {
-    LOOK_SLOTS
-        .into_iter()
+    rebuild_slots(store)
         .filter_map(|slot| store.0.player_visible_item_entry(slot).filter(|e| *e != 0))
 }
 
@@ -461,13 +494,10 @@ fn own_entries(store: &ObjectStore) -> impl Iterator<Item = u32> + '_ {
 fn own_look(store: &ObjectStore, items: &Items, glow: &WornGlow<'_>) -> Option<FrameLook> {
     let s = &store.0;
     let mut equipment = [CharEnumItem::default(); 19];
-    for slot in LOOK_SLOTS {
+    // Hidden in the world, hidden here, and no ranged weapon ([`rebuild_slots`]). A try-on gates
+    // on nothing.
+    for slot in rebuild_slots(store) {
         let idx = slot as usize;
-        // Hidden in the world, hidden here: the pane's dress skips the helm and the cloak by the
-        // player's hide flags (`0x598b84`-`0x598b9f`). A try-on gates on nothing.
-        if (idx == 0 && s.player_hides_helm()) || (idx == 14 && s.player_hides_cloak()) {
-            continue;
-        }
         let Some(entry) = s.player_visible_item_entry(slot).filter(|e| *e != 0) else {
             continue;
         };
@@ -499,7 +529,7 @@ fn own_look(store: &ObjectStore, items: &Items, glow: &WornGlow<'_>) -> Option<F
         held: FrameLook::drawn_held(&equipment),
         equipment,
         bags_quiver: None,
-        // The rebuild stamps the crest in.
+        // [`room_look`] stamps the crest in ([`DressUpRoom::crest`]).
         emblem: None,
     })
 }
@@ -521,6 +551,7 @@ fn room_look(own: &FrameLook, room: &DressUpRoom) -> FrameLook {
     FrameLook {
         held: FrameLook::drawn_held(&equipment),
         equipment,
+        emblem: room.crest,
         ..*own
     }
 }

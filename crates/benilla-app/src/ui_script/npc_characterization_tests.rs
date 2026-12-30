@@ -2522,6 +2522,187 @@ fn a_dressing_room_keeps_the_gear_its_last_rebuild_read() {
     assert_eq!(chest(&rig), Some(7200), "its landing tries it on");
 }
 
+/// Our player's world model, which the dressing room's copy needs (`0x5975f8`): the display the
+/// wire's create carries, which the rig's create block leaves unset.
+fn give_self_a_world_model(rig: &mut Rig, display: u32) {
+    use bevy::prelude::DetectChangesMut;
+    let world = rig.app.world_mut();
+    let me = world
+        .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .single(world)
+        .expect("our player");
+    world
+        .get_mut::<crate::net::NetEntity>(me)
+        .expect("our player's net entity")
+        .bypass_change_detection()
+        .display_id = Some(display);
+}
+
+/// The look the dressing room hands its booth, if any.
+fn room_look(rig: &Rig) -> Option<crate::entities::frame_scene::FrameLook> {
+    match rig
+        .app
+        .world()
+        .resource::<crate::portrait::DressUpPreview>()
+        .unit
+        .map(|u| u.what)
+    {
+        Some(crate::portrait::PaneUnitKind::Look(look)) => Some(look),
+        _ => None,
+    }
+}
+
+/// The rebuild's loop (`0x598b50`-`0x598be3`) skips the helm under hide-helm (`0x598b54`), the
+/// cloak under hide-cloak (`0x598b6c`) and the ranged slot always (`0x598bab`), before its
+/// try-on worker: it asks for none of them and leaves no callback, so their records landing late
+/// put nothing on the pane, where the worn pieces it does dress land as usual.
+#[test]
+fn a_dressing_room_rebuild_never_waits_on_a_hidden_or_ranged_piece() {
+    use benilla_protocol::field::{
+        player_visible_item_entry_field as slot_field, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_0,
+        FIELD_UNIT_DISPLAYID, FIELD_UNIT_NATIVEDISPLAYID,
+    };
+    let body = [
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8),
+        (FIELD_UNIT_DISPLAYID, 49),
+        (FIELD_UNIT_NATIVEDISPLAYID, 49),
+        // Hide-helm and hide-cloak.
+        (FIELD_PLAYER_FLAGS, 0x400 | 0x800),
+        (slot_field(0), 3000),
+        (slot_field(14), 3014),
+        (slot_field(4), 3004),
+        (slot_field(15), 2010),
+        (slot_field(17), 3017),
+    ];
+    let Some(mut rig) = Rig::login(&body) else {
+        return;
+    };
+    give_self_a_world_model(&mut rig, 49);
+    let worn = |name: &str, display_info_id: u32, inventory_type: u32| {
+        Some(Box::new(benilla_protocol::ItemInfo {
+            display_info_id,
+            inventory_type,
+            ..crate::items::test_template(name)
+        }))
+    };
+    // Only the sword's record is cached at the rebuild.
+    rig.packets(
+        vec![SessionEvent::ItemTemplate {
+            entry: 2010,
+            info: worn("Sword", 7300, 13),
+        }],
+        2,
+    );
+    call(
+        &mut rig,
+        "ShowUIPanel(DressUpFrame) DressUpModel:SetUnit('player')",
+    );
+    // The show and SetUnit may each rebuild: each leaves the same wait.
+    let mut waits: Vec<u32> = rig
+        .app
+        .world()
+        .non_send_resource::<crate::items::RecordWaits>()
+        .waiting()
+        .iter()
+        .filter(|(_, w)| matches!(w, crate::items::RecordWait::DressUp(_)))
+        .map(|(entry, _)| *entry)
+        .collect();
+    waits.dedup();
+    assert_eq!(waits, [3004], "the room waits only on the chest it dresses");
+    rig.run(1);
+    rig.packets(
+        vec![
+            SessionEvent::ItemTemplate {
+                entry: 3000,
+                info: worn("Helm", 7000, 1),
+            },
+            SessionEvent::ItemTemplate {
+                entry: 3014,
+                info: worn("Cloak", 7014, 16),
+            },
+            SessionEvent::ItemTemplate {
+                entry: 3004,
+                info: worn("Chest", 7004, 5),
+            },
+            SessionEvent::ItemTemplate {
+                entry: 3017,
+                info: worn("Bow", 7017, 15),
+            },
+        ],
+        2,
+    );
+    let look = room_look(&rig).expect("the room's look");
+    assert_eq!(look.equipment[4].display_id, 7004, "the chest landed");
+    assert_eq!(look.equipment[0].display_id, 0, "the hidden helm stays off");
+    assert_eq!(
+        look.equipment[14].display_id, 0,
+        "the hidden cloak stays off"
+    );
+    assert_eq!(
+        look.equipment[15].display_id, 7300,
+        "the sword stays in hand"
+    );
+    assert_eq!(
+        look.equipment[17].display_id, 0,
+        "and no bow takes its place"
+    );
+}
+
+/// The try-on worker reads the tabard's crest off the unit's guild each time it dresses a tabard
+/// (`0x598402`-`0x5984c9`), not once per rebuild: a guild record that lands while the room is open
+/// shows on the next tabard tried on.
+#[test]
+fn a_tabard_tried_on_reads_the_crest_at_its_call() {
+    use benilla_protocol::field::{
+        player_visible_item_entry_field as slot_field, FIELD_PLAYER_GUILDID, FIELD_UNIT_BYTES_0,
+        FIELD_UNIT_DISPLAYID, FIELD_UNIT_NATIVEDISPLAYID,
+    };
+    let body = [
+        OBJECT_TYPE_PLAYER,
+        (FIELD_UNIT_BYTES_0, 1 | 1 << 8),
+        (FIELD_UNIT_DISPLAYID, 49),
+        (FIELD_UNIT_NATIVEDISPLAYID, 49),
+        (FIELD_PLAYER_GUILDID, 7),
+        (slot_field(18), 2500),
+    ];
+    let Some(mut rig) = Rig::login(&body) else {
+        return;
+    };
+    give_self_a_world_model(&mut rig, 49);
+    rig.packets(
+        vec![SessionEvent::ItemTemplate {
+            entry: 2500,
+            info: Some(Box::new(benilla_protocol::ItemInfo {
+                display_info_id: 7500,
+                inventory_type: 19,
+                ..crate::items::test_template("Guild Tabard")
+            })),
+        }],
+        2,
+    );
+    call(
+        &mut rig,
+        "ShowUIPanel(DressUpFrame) DressUpModel:SetUnit('player')",
+    );
+    rig.run(1);
+    let look = room_look(&rig).expect("the room's look");
+    assert_eq!(look.equipment[18].display_id, 7500, "the tabard is dressed");
+    assert_eq!(look.emblem, None, "no guild record yet: no crest");
+    rig.packets(vec![guild_record(7, "Probe Guild")], 2);
+    assert_eq!(
+        room_look(&rig).expect("the room's look").emblem,
+        None,
+        "the record's landing alone leaves the pane as it was"
+    );
+    call(&mut rig, "DressUpModel:TryOn(2500)");
+    rig.run(1);
+    assert!(
+        room_look(&rig).expect("the room's look").emblem.is_some(),
+        "the tabard tried on reads the crest at its call"
+    );
+}
+
 /// The stock popup showing `which`, `nil` with none (`StaticPopup.lua`'s own lookup).
 fn popup(rig: &mut Rig, which: &str) -> String {
     eval(rig, &format!("StaticPopup_Visible(\"{which}\")"))
