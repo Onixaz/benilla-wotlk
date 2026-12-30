@@ -4,8 +4,9 @@
 //! the flinch and rides hit-reaction clips. `$CPP` plays the victim's defense clip and clears
 //! `HitInfo & 0x2` in the record, so no flinch or blood, unless an impact key consumed the record
 //! first. A whiff plays the rest of the attacker's swing at half speed (bone 0 at 0.5). A
-//! superseding swing or `SMSG_ATTACKSTOP` flushes the old record as floating text only, a
-//! `text_only` [`SwingImpact`]. A clip with no impact key never fires: there is no timer fallback.
+//! superseding swing or `SMSG_ATTACKSTOP` flushes the old record through the hit feedback alone
+//! (`0x755a60`), a `text_only` [`SwingImpact`]. A clip with no impact key never fires: there is no
+//! timer fallback.
 
 use bevy::prelude::*;
 
@@ -26,7 +27,8 @@ pub(crate) fn lootable_victim(stores: &Query<&ObjectStore>, victim: Option<Entit
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SwingImpact {
     pub(crate) swing: SwingMessage,
-    /// A supersede or attack-stop flush (the `0x14a` overwrite): floating text only.
+    /// A supersede or attack-stop flush (the `0x14a` overwrite): the hit feedback (`0x755a60`)
+    /// alone, its floating text and hit or miss sound.
     pub(crate) text_only: bool,
     /// The `$AH0`-`$AH3` digit, the attacker's `CustomAttack` column (`0x756319`); `None` for any other hit.
     pub(crate) natural: Option<u8>,
