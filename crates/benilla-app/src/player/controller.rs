@@ -154,6 +154,13 @@ pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookM
 /// The sync's pitch set closes our loot inside its call, ahead of its event (`0x72eb53`), whether
 /// or not the pitch changes.
 pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
+    // No loot, nothing to close (`0x72eb44`).
+    if world
+        .get_resource::<crate::ui_loot::LootState>()
+        .is_none_or(|l| l.source().is_none())
+    {
+        return;
+    }
     if world
         .run_system_cached_with(sets_pitch, turned)
         .unwrap_or(false)
