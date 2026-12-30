@@ -61,6 +61,7 @@ fn ribbon_def() -> benilla_formats::RibbonEmitterDef {
         texture: None,
         blend: benilla_formats::ParticleBlend::Add,
         blend_mode: None,
+        fogged: true,
         color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
         alpha: track(1.0),
         height_above: track(1.0),

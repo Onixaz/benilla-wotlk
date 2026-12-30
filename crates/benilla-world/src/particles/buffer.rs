@@ -22,7 +22,7 @@ pub struct EffectVertex {
     pub color: [f32; 4],
 }
 
-/// The lane's blends: [`ParticleBlend`]'s four, the multiplicative pair of decals and rain, and the
+/// The lane's blends: [`ParticleBlend`]'s six, the multiplicative pair of decals and rain, and the
 /// spell beams' two.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum EffectBlend {
@@ -47,6 +47,15 @@ pub enum EffectBlend {
     Shadow,
     /// `2·src·dst` as `(Dst, Src)`: rain's state.
     Mod2x,
+    /// The M2 Mod of particles and ribbons, device blend 4: `src·dst` as `(Dst, Zero)`, which reads
+    /// no alpha, behind an alpha test at 1/255: a particle's from its material's blend
+    /// (`0x81ff88`), a ribbon's from its device blend (`0x873ee0`, table `0xad8b7c`), applied as
+    /// `glAlphaFunc(GL_GEQUAL)` (`0x69cfa4`). So a texel of alpha 0 leaves what is behind it, and
+    /// any other draws at full strength. No depth write.
+    ModKeyed,
+    /// The M2 Mod2x of particles and ribbons, device blend 5: [`EffectBlend::Mod2x`]'s
+    /// `(Dst, Src)` behind [`EffectBlend::ModKeyed`]'s alpha test.
+    Mod2xKeyed,
 }
 
 impl EffectBlend {
@@ -74,6 +83,8 @@ impl From<ParticleBlend> for EffectBlend {
             ParticleBlend::Alpha => EffectBlend::Alpha,
             ParticleBlend::AlphaKey => EffectBlend::AlphaKey,
             ParticleBlend::Opaque => EffectBlend::Opaque,
+            ParticleBlend::Mod => EffectBlend::ModKeyed,
+            ParticleBlend::Mod2x => EffectBlend::Mod2xKeyed,
         }
     }
 }
@@ -223,9 +234,10 @@ pub enum EffectFog {
     Scene,
     /// Toward black (params.x = 2), for Add blends, from M2's per-blend fog table.
     Black,
-    /// Toward white (params.x = 3), the table's Mod policy: ground-fx `ModelBlend::Mod` decals.
+    /// Toward white (params.x = 3), the table's Mod policy: Mod particles, trails and ground decals.
     White,
-    /// Toward grey 0.5 (params.x = 4), the table's Mod2x policy: ground-fx Mod2x decals.
+    /// Toward grey 0.5 (params.x = 4), the table's Mod2x policy: Mod2x particles, trails and ground
+    /// decals.
     Grey,
     /// Rain's forced grey fog (params.y = 1, zw 70..75), its Mod2x distance fade.
     Rain,
@@ -239,10 +251,16 @@ impl EffectFog {
     pub fn for_blend(flags: u32, blend: ParticleBlend) -> Self {
         if flags & 0x8 != 0 {
             EffectFog::Off
-        } else if matches!(blend, ParticleBlend::Add) {
-            EffectFog::Black
         } else {
-            EffectFog::Scene
+            // The batch state's per-blend table (`0xa45390`, read at `0x81fb7b`).
+            match blend {
+                ParticleBlend::Opaque | ParticleBlend::AlphaKey | ParticleBlend::Alpha => {
+                    EffectFog::Scene
+                }
+                ParticleBlend::Add => EffectFog::Black,
+                ParticleBlend::Mod => EffectFog::White,
+                ParticleBlend::Mod2x => EffectFog::Grey,
+            }
         }
     }
 
@@ -627,6 +645,26 @@ mod tests {
         assert_eq!(EffectBlend::from_gx(4), EffectBlend::Multiply);
         assert_eq!(EffectBlend::from_gx(5), EffectBlend::Mod2x);
         assert_eq!(EffectBlend::from_gx(6), EffectBlend::ModAdd);
+    }
+
+    /// The per-blend fog table (`0xa45390`), off under the file's flag 0x8 (`0x833e80`).
+    #[test]
+    fn each_m2_blend_fogs_toward_its_own_colour() {
+        for (blend, want) in [
+            (ParticleBlend::Opaque, EffectFog::Scene),
+            (ParticleBlend::AlphaKey, EffectFog::Scene),
+            (ParticleBlend::Alpha, EffectFog::Scene),
+            (ParticleBlend::Add, EffectFog::Black),
+            (ParticleBlend::Mod, EffectFog::White),
+            (ParticleBlend::Mod2x, EffectFog::Grey),
+        ] {
+            assert_eq!(EffectFog::for_blend(0, blend), want, "{blend:?}");
+            assert_eq!(
+                EffectFog::for_blend(0x8, blend),
+                EffectFog::Off,
+                "{blend:?}"
+            );
+        }
     }
 
     /// Instanced GPU particle draws invoke only the active head/tail vertex span per particle.
