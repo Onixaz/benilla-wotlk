@@ -796,6 +796,185 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
     );
 }
 
+/// Who casts a pet spell on our bar (`0x5a8c30`): a pet-action slot's spell is the player's when
+/// its record's `AttributesExF` holds `0x40000` (`0x5a8cf5`), the pet's otherwise; a macro bound to
+/// a pet-book spell is always the pet's, by the macro's own flag with no record test (`0x5a8a3d`).
+/// The usable walk (`0x5aa123`), the power pass (`0x5a8da7`) and the verbs (`IsConsumableAction`,
+/// `0x5a941a`) all read that caster. `AttributesExB`'s bit `0x40000` decides nothing here.
+#[test]
+fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
+    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use benilla_protocol::messages::{ActionButton, PetActionEntry, ACTION_KIND_MACRO};
+    use benilla_protocol::ObjectFields;
+
+    // A cheap spell flagged for the player in `AttributesExF`, one flagged in `AttributesExB`;
+    // then the same two with a reagent, for the verb.
+    const OWNER: u32 = 9101;
+    const EX2: u32 = 9102;
+    const OWNER_REAGENT: u32 = 9103;
+    const EX2_REAGENT: u32 = 9104;
+    const PET: u64 = 0xF130_0000_0000_0001;
+    let spell_word = |id: u32| PetActionEntry::from(id | (1 << 24));
+    let flagged = |ex2: u32, ex6: u32, reagent: bool| {
+        let mut d = SpellDisplay {
+            mana_cost: 5,
+            attributes_ex2: ex2,
+            attributes_ex6: ex6,
+            ..Default::default()
+        };
+        if reagent {
+            d.reagents[0] = (4470, 1);
+        }
+        d
+    };
+
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut app = App::new();
+    let mut actions = crate::ui_action::ActionSlots::default();
+    // Slots 0, 1, 4, 5: pet-bar words 0-3; slots 2, 3, 6, 7: macros 1-4.
+    for (slot, kind, action) in [
+        (0u8, crate::ui_action::ACTION_KIND_PET, 0u32),
+        (1, crate::ui_action::ACTION_KIND_PET, 1),
+        (2, ACTION_KIND_MACRO, 1),
+        (3, ACTION_KIND_MACRO, 2),
+        (4, crate::ui_action::ACTION_KIND_PET, 2),
+        (5, crate::ui_action::ACTION_KIND_PET, 3),
+        (6, ACTION_KIND_MACRO, 3),
+        (7, ACTION_KIND_MACRO, 4),
+    ] {
+        actions
+            .buttons
+            .insert(slot, ActionButton { slot, action, kind });
+    }
+    let mut bar = crate::ui_pet::PetBar::default();
+    bar.spells.pet_guid = PET;
+    bar.spells.bar[0] = spell_word(OWNER);
+    bar.spells.bar[1] = spell_word(EX2);
+    bar.spells.bar[2] = spell_word(OWNER_REAGENT);
+    bar.spells.bar[3] = spell_word(EX2_REAGENT);
+    let mut bound = MacroBoundSpells::default();
+    bound.0.insert(1, BoundSpell::PetSpell(OWNER));
+    bound.0.insert(2, BoundSpell::PetSpell(EX2));
+    bound.0.insert(3, BoundSpell::PetSpell(OWNER_REAGENT));
+    bound.0.insert(4, BoundSpell::PetSpell(EX2_REAGENT));
+    app.insert_resource(actions)
+        .init_resource::<PlayerActions>()
+        .insert_resource(bar)
+        .insert_resource(bound)
+        .insert_resource(Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [
+                    (OWNER, flagged(0, 0x4_0000, false)),
+                    (EX2, flagged(0x4_0000, 0, false)),
+                    (OWNER_REAGENT, flagged(0, 0x4_0000, true)),
+                    (EX2_REAGENT, flagged(0x4_0000, 0, true)),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            forms: Default::default(),
+            ranges: Default::default(),
+            cast_times: Default::default(),
+            power_displays: Default::default(),
+            difficulties: Default::default(),
+            instance_difficulty: Default::default(),
+            durations: Default::default(),
+            radii: Default::default(),
+        })
+        .init_resource::<Cooldowns>()
+        .init_resource::<crate::spell::SpellModifiers>()
+        .init_resource::<crate::ui_script::UiClock>()
+        .init_resource::<AutoRepeatActive>()
+        .init_resource::<crate::spell::PendingCast>()
+        .init_resource::<crate::spell::QueuedMeleeSpell>()
+        .init_resource::<crate::spell::ActiveChannel>()
+        .init_resource::<crate::spell::SpellTargeting>()
+        .init_resource::<crate::spell::HeldForPick>()
+        .init_resource::<Selection>()
+        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<crate::net::Reputations>()
+        .init_resource::<Items>()
+        .insert_resource(NetCommands(tx));
+    let fields = |mana: u32| {
+        ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, mana),
+        ])
+    };
+    // First the player has no mana and the pet some: only the pet's pool pays.
+    let me = app
+        .world_mut()
+        .spawn((SelfPlayer, Transform::default(), ObjectStore(fields(0))))
+        .id();
+    let pet = app
+        .world_mut()
+        .spawn((Transform::default(), ObjectStore(fields(10))))
+        .id();
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(PET, pet);
+    full_pass(&mut app);
+    let pairs = |app: &mut App| {
+        (1..=4)
+            .map(|a| {
+                live_eval::<(bool, bool)>(
+                    app,
+                    &format!(
+                        "local u, oom = IsUsableAction({a}) return u and true or false, oom and true or false"
+                    ),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    const LIT: (bool, bool) = (true, false);
+    const SHORT: (bool, bool) = (false, true);
+    assert_eq!(
+        pairs(&mut app),
+        [SHORT, LIT, LIT, LIT],
+        "the walk: the ExF pet-bar spell is the player's (short), the ExB one the pet's; both \
+         macros the pet's"
+    );
+
+    // Then the pools swap and only the power pass runs: each slot's power is its caster's.
+    app.world_mut()
+        .entity_mut(me)
+        .insert(ObjectStore(fields(10)));
+    app.world_mut()
+        .entity_mut(pet)
+        .insert(ObjectStore(fields(0)));
+    {
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut()
+            .run_system_once(
+                |mut run: super::usable_cache::UsableRun, mut script: NonSendMut<UiScript>| {
+                    run.fire(&mut script, super::usable_cache::Pass::Power);
+                },
+            )
+            .expect("the pass runs");
+    }
+    assert_eq!(
+        pairs(&mut app),
+        [LIT, SHORT, SHORT, SHORT],
+        "the power pass: the player pays for the ExF pet-bar spell, the pet for the rest"
+    );
+
+    // A verb's own resolve: a reagent spell is consumable only when the player casts it.
+    let consumable = (5..=8)
+        .map(|a| {
+            live_eval::<bool>(
+                &mut app,
+                &format!("return IsConsumableAction({a}) and true or false"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        consumable,
+        [true, false, false, false],
+        "the ExF pet-bar spell is the player's; the ExB one and both macros the pet's"
+    );
+}
+
 /// A spell that takes two muffins per cast, for the reagent legs.
 const MUFFIN_SPELL: u32 = 9001;
 

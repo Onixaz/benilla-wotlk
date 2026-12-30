@@ -134,8 +134,6 @@ const ATTR_EX2_STANCE_BAR_EXCLUDE: u32 = 0x2;
 const ATTR_EX2_STANCE_BAR_FORCE: u32 = 0x10;
 /// `AttributesExD & 0x200`: a reactive spell, whose turn to castable floats its name.
 const ATTR_EX4_REACTIVE: u32 = 0x200;
-/// `AttributesExB & 0x40000`: a pet-bar spell the player casts (`0x5a80e0`).
-const ATTR_EX2_CAST_BY_PLAYER: u32 = 0x0004_0000;
 
 /// The registrar's stance admission (`0x542030`): not excluded, and a `MOD_SHAPESHIFT` effect or
 /// the force bit.
@@ -584,24 +582,10 @@ impl Reads<'_, '_, '_> {
         let (kind, id) = match button.kind {
             ACTION_KIND_MACRO => match self.bound.and_then(|b| b.0.get(&button.action)) {
                 Some(BoundSpell::Spell(s)) => (ACTION_KIND_SPELL, *s),
+                // A pet-book spell's macro is the pet's to cast, whatever its record says: the
+                // macro's own pet flag (`0x5a8a3d`), with no record test.
                 Some(BoundSpell::PetSpell(s)) => {
                     return match self.spells.catalog.get(*s) {
-                        Some(d) if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER != 0 => {
-                            let Some((_, store)) = self.me else {
-                                return Usable::default();
-                            };
-                            let ctx = self.ctx(store);
-                            Usable::of_walk(usable::spell_usable(
-                                *s,
-                                d,
-                                self.spells,
-                                &ctx,
-                                self.objects,
-                                self.items,
-                                self.commands,
-                                0,
-                            ))
-                        }
                         Some(d) => self.pet_spell(*s, d),
                         None => Usable::default(),
                     };
@@ -633,8 +617,9 @@ impl Reads<'_, '_, '_> {
                     no_power: false,
                 };
             }
+            // The player casts a pet-bar spell whose record says so (`0x5a8cf5`).
             match self.spells.catalog.get(entry.action()) {
-                Some(d) if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER != 0 => {
+                Some(d) if crate::spell::owner_casts(Some(d)) => {
                     (ACTION_KIND_SPELL, entry.action())
                 }
                 Some(d) => return self.pet_spell(entry.action(), d),
@@ -757,15 +742,12 @@ impl Reads<'_, '_, '_> {
                 BoundSpell::Spell(s) => *s,
                 BoundSpell::PetSpell(s) => {
                     let d = self.spells.catalog.get(*s)?;
-                    if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER == 0 {
-                        let bar = self.pet_bar?;
-                        let pet = self
-                            .objects
-                            .entity(bar.spells.pet_guid)
-                            .and_then(|e| self.stores.get(e).ok())?;
-                        return Some(usable::can_afford(d, pet, self.mods, self.predicted));
-                    }
-                    *s
+                    let bar = self.pet_bar?;
+                    let pet = self
+                        .objects
+                        .entity(bar.spells.pet_guid)
+                        .and_then(|e| self.stores.get(e).ok())?;
+                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
                 }
                 _ => return None,
             },
@@ -776,7 +758,7 @@ impl Reads<'_, '_, '_> {
                     return None;
                 }
                 let d = self.spells.catalog.get(entry.action())?;
-                if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER == 0 {
+                if !crate::spell::owner_casts(Some(d)) {
                     let pet = self
                         .objects
                         .entity(bar.spells.pet_guid)
