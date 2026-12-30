@@ -85,7 +85,10 @@ pub(super) fn build_then_arm() -> ScheduleConfigs<ScheduleSystem> {
 /// taken here and its loop-end rolls `roll_item_idle`'s. The portrait arms it at rate 0 with blend
 /// flag 0 and variation 0 (`0x832ab0(-1, 0, 0, 0, 0.0, 0, 1)` at `0x61982c`), which rolls nothing:
 /// its still holds Stand's first variation at its first frame, its global-sequence bones at zero
-/// too. A frame unit has no unit driver: nothing of the world's unit state reaches its copy.
+/// too. Ahead of either, the copy arms a rolled Stand of its own as it enters its scene
+/// (`0x834540` at `0x8345f5`), one draw from the stream: the pane's arm fades out of it over the
+/// armed variation's blend time, the portrait's drops it. A frame unit has no unit driver:
+/// nothing of the world's unit state reaches its copy.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn arm_frame_units(
     mut commands: Commands,
@@ -113,6 +116,16 @@ pub(crate) fn arm_frame_units(
             },
             |a| anims.resolve(0, &a.0),
         );
+        // The copy's own arm as it enters its scene, ahead of the frame's: Stand with variation
+        // -1 and blend off (`0x834540`, `0x832ab0(-1, 0, -1, 0, 1.0, 0, 1)` at `0x8345f5`; a copy
+        // still loading takes it at its load's end, `0x8342f0`). One draw and a rolled Stand,
+        // which the pane's blended arm fades out of; a still's arm, blend off, drops it.
+        if let Some(entry) = anims
+            .find(stand.id)
+            .and_then(|_| anims.pick_variation(stand.id, rng.draw()))
+        {
+            player.play(entry.node);
+        }
         match clock {
             // A Stand of several variations rolls at the arm and at each loop's end.
             FrameClock::Live if stand.dir_flags == 0 && variations(anims, stand.id) > 1 => {
@@ -133,6 +146,8 @@ pub(crate) fn arm_frame_units(
                     .find(stand.id)
                     .and_then(|_| anims.pick_variation(stand.id, roll))
                 {
+                    // One variation: the entry's clip is this one, from its first frame.
+                    player.stop_all();
                     let active = player.play(clip.node);
                     if stand.dir_flags != 0 {
                         stand.apply(active, 1.0, clip.duration);
@@ -142,6 +157,7 @@ pub(crate) fn arm_frame_units(
             }
             FrameClock::Still => {
                 if let Some(clip) = anims.find(stand.id) {
+                    player.stop_all();
                     let active = player.play(clip.node);
                     if stand.dir_flags != 0 {
                         stand.apply(active, 1.0, clip.duration);
@@ -506,8 +522,9 @@ mod tests {
     /// A pane's arm passes variation -1 (`0x59768f`), which rolls Stand's variation by frequency
     /// (`0x826e60` at `0x832cdf`) and rolls again at each end of its loop (`0x831fc0`:
     /// `0x8320a2`-`0x8320f6`), the new one starting at that end; the rolls are the client's stream's
-    /// draws, in order. The portrait's variation 0 (`0x61982c`) rolls nothing: it holds the first
-    /// variation and draws nothing from the stream.
+    /// draws, in order, after the copy's scene-entry roll (`0x834540`). The portrait's variation 0
+    /// (`0x61982c`) rolls nothing: it holds the first variation, and the stream has given only
+    /// the entry's draw.
     #[test]
     fn a_panes_stand_rolls_at_its_arm_and_each_loops_end_and_a_still_holds_the_first() {
         use bevy::ecs::system::RunSystemOnce;
@@ -547,14 +564,18 @@ mod tests {
             .animation(AnimationNodeIndex::new(1))
             .unwrap()
             .is_paused());
+        let mut expect = benilla_assets::AnimRng::default();
+        expect.draw();
         assert_eq!(
             still_world.resource_mut::<benilla_assets::AnimRng>().draw(),
-            benilla_assets::AnimRng::default().draw(),
-            "a still's arm draws nothing"
+            expect.draw(),
+            "a still's arm draws nothing: the one draw is its copy's scene entry"
         );
 
         let anims = two_stands();
         let mut expect = benilla_assets::AnimRng::default();
+        // The scene entry's roll, which the pane's arm replaces (no blend time here).
+        expect.draw();
         let (mut world, pane) = world_with(FrameClock::Live);
         let mut seen = Vec::new();
         let mut end = 0.0;
@@ -574,6 +595,85 @@ mod tests {
             seen.contains(&AnimationNodeIndex::new(1))
                 && seen.contains(&AnimationNodeIndex::new(2)),
             "the stream rolls both variations in eight passes: {seen:?}"
+        );
+    }
+
+    /// The copy enters its scene on a rolled Stand of its own, blend off (`0x834540` at
+    /// `0x8345f5`), and the pane's arm blends out of it (blend flag 1 at `0x59768f`, `0x826c40`):
+    /// over the armed variation's blend time both play, the entry's fading, then the armed one
+    /// alone. A pane whose Stand has one variation draws twice, the entry's and its arm's
+    /// (`0x826e60` draws before it walks, `0x826e72`), and plays that one clip.
+    #[test]
+    fn a_pane_fades_from_its_copys_scene_entry_stand_and_one_variation_draws_twice() {
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::Duration;
+        let spawn = |anims: benilla_assets::ModelAnimations| {
+            let mut world = World::new();
+            world.init_resource::<Time>();
+            world.init_resource::<benilla_assets::AnimRng>();
+            let e = world
+                .spawn((
+                    FrameBody {
+                        net: NetEntity {
+                            kind: EntityKind::Player,
+                            display_id: Some(49),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                    FrameClock::Live,
+                    anims,
+                    AnimationPlayer::default(),
+                ))
+                .id();
+            world.run_system_once(arm_frame_units).unwrap();
+            (world, e)
+        };
+        let nodes = |world: &World, e: Entity| {
+            let mut n: Vec<_> = world
+                .get::<AnimationPlayer>(e)
+                .unwrap()
+                .playing_animations()
+                .map(|(n, _)| *n)
+                .collect();
+            n.sort();
+            n
+        };
+
+        let mut anims = two_stands();
+        for c in &mut anims.clips {
+            c.blend_time = 0.2;
+        }
+        let mut expect = benilla_assets::AnimRng::default();
+        let entry = anims.pick_variation(0, expect.draw()).unwrap().node;
+        let armed = anims.pick_variation(0, expect.draw()).unwrap().node;
+        assert_ne!(entry, armed, "the stream's first two rolls differ here");
+        let (mut world, pane) = spawn(anims);
+        let mut both = vec![entry, armed];
+        both.sort();
+        assert_eq!(
+            nodes(&world, pane),
+            both,
+            "the arm fades out of the entry's Stand"
+        );
+        world
+            .resource_mut::<Time>()
+            .advance_to(Duration::from_secs_f32(0.25));
+        world
+            .run_system_once(crate::entities::roll_item_idle)
+            .unwrap();
+        assert_eq!(nodes(&world, pane), vec![armed], "the fade is over");
+
+        let (mut world, pane) = spawn(standing());
+        assert_eq!(nodes(&world, pane), vec![AnimationNodeIndex::new(1)]);
+        let mut expect = benilla_assets::AnimRng::default();
+        expect.draw();
+        expect.draw();
+        assert_eq!(
+            world.resource_mut::<benilla_assets::AnimRng>().draw(),
+            expect.draw(),
+            "one variation: the entry's draw and the arm's"
         );
     }
 }
