@@ -776,10 +776,12 @@ fn trace_ride(guid: u64, spline: &Spline, pos: [f32; 3], was: [f32; 3], now: Ins
 
 /// Whether benilla derives this body's swim state in [`mark_swimming_creatures`]. The reference never asks the kind: it links any unit a
 /// `SMSG_MONSTER_MOVE` names, and the per-frame vertical-zero gate reads only the mover's flags.
-/// So: every `Unit`; a `Player` a server spline has moved, until the relay takes it back
-/// (`derived_before` is [`super::UnitBody`]'s presence); never the body we steer
+/// So: every `Unit`; a `Player` a server spline has moved or whose create or movement block gave
+/// it a body, until the relay takes it back (`derived_before` is [`super::UnitBody`]'s presence);
+/// never the body we steer
 /// ([`crate::net::Embodied`]); nothing else. A relayed player's Z comes grounded by its own client,
-/// and a down-ray would flatten its dead-reckoned jump arc.
+/// and a down-ray would flatten its dead-reckoned jump arc; its swim is decided on its own block
+/// as its frame's update moves it ([`super::move_remote_units`]).
 pub(crate) fn ground_derived(
     kind: EntityKind,
     splined: bool,
@@ -865,11 +867,25 @@ fn creature_swim_state(marked: bool, depth: Option<f32>, h: f32, unit_flags: u32
     }
 }
 
+/// The decision's verdict on a body's own block that it does not leave alone ([`held_swim`]) and
+/// that rides no transport: whether it swims after, from its swim bit, the depth `None` over no
+/// liquid, its height and `UNIT_FIELD_FLAGS`. The start leg waits out a rising take-off
+/// (`0x730dd5`).
+pub(in crate::net) fn block_swims(
+    b: &benilla_movement::block::MoveBlock,
+    depth: Option<f32>,
+    h: f32,
+    unit_flags: u32,
+) -> bool {
+    let was = b.flags & benilla_movement::flags::SWIMMING != 0;
+    creature_swim_state(was, depth, h, unit_flags) && (was || !benilla_movement::fall::rising(b))
+}
+
 /// The swim state of a unit the decision leaves alone, which is its flags word's: one whose second
 /// word has `0x4` (`0x730d1f`), and a swimmer that is flying too (`0x730e83`). `None` for a unit
 /// the depth decides. A take-off clears the swim (`0x989890`) and a swim start the flight
 /// (`0x989660`), so only a word the server sent with both holds a swimmer out of the water.
-fn held_swim(flags: u32, flags2: u16) -> Option<bool> {
+pub(in crate::net) fn held_swim(flags: u32, flags2: u16) -> Option<bool> {
     use benilla_movement::flags::{FLYING, SWIMMING};
     let swims = flags & SWIMMING != 0;
     let held = flags2 & crate::player::SKIPS_SWIM_DECISION != 0 || (swims && flags & FLYING != 0);
@@ -882,11 +898,11 @@ fn held_swim(flags: u32, flags2: u16) -> Option<bool> {
 /// A unit with a movement block ([`super::UnitBody`]) is decided on its block's own swim bit, the
 /// word the reference reads (`0x730d96`), and its verdict moves the block
 /// ([`super::body::swim_decided`]): a stop starts a fall, which the next decisions follow until
-/// the unit is deep enough to swim again, at three quarters of its height. It is decided once as
-/// its movement arrives ([`SwimOwed`]) and then in each frame that moves it (`0x6f0bba`), in view
-/// or not; a still one is left where it is. Since the block moves on it, that verdict waits for
-/// the unit's room, the ground there and its descriptors, which the reference reads before it
-/// applies a create's movement (`0x4d6d3b` before `0x4d6d63`).
+/// the unit is deep enough to swim again, at three quarters of its height. It is decided as its
+/// movement arrives ([`SwimOwed`]; twice for a new player) and then in each frame that moves it
+/// (`0x6f0bba`), in view or not; a still one is left where it is. Since the block moves on it,
+/// that verdict waits for the unit's room, the ground there and its descriptors, which the
+/// reference reads before it applies a create's movement (`0x4d6d3b` before `0x4d6d63`).
 pub(in crate::net) fn mark_swimming_creatures(
     mut commands: Commands,
     mut units: Query<SwimMarkQuery>,
@@ -926,9 +942,14 @@ pub(in crate::net) fn mark_swimming_creatures(
                     b.swim_owed = SwimOwed::Status;
                 }
             } else if b.swim_owed != SwimOwed::None || b.listed {
-                let height = match b.swim_owed {
-                    SwimOwed::Create => CollisionHeight::default(),
-                    _ => collision.copied().unwrap_or_default(),
+                let own = collision.copied().unwrap_or_default();
+                // The heights the decisions owed read, in order; one decision past them.
+                let heights = match b.swim_owed {
+                    SwimOwed::Create => [Some(CollisionHeight::default()), None],
+                    SwimOwed::CreatePlayer { still: true } => {
+                        [Some(CollisionHeight::default()), Some(own)]
+                    }
+                    _ => [Some(own), None],
                 };
                 if held {
                     b.swim_owed = SwimOwed::None;
@@ -941,19 +962,31 @@ pub(in crate::net) fn mark_swimming_creatures(
                         let depth = world
                             .liquid_at_claimed(claim, wow)
                             .map(|hit| hit.surface_z - wow[2]);
-                        let was = b.block.flags & benilla_movement::flags::SWIMMING != 0;
-                        // The start leg waits out a rising take-off (`0x730dd5`).
-                        let swims = creature_swim_state(was, depth, height.0, store.0.unit_flags())
-                            && (was || !benilla_movement::fall::rising(&b.block));
+                        // The walk's verdict is queued (`0x6f0bba`); one as its movement arrives
+                        // runs at once (`0x6eb9a6`), with no event.
+                        let queued = match b.swim_owed {
+                            SwimOwed::None => true,
+                            SwimOwed::Status => {
+                                b.block.flags & benilla_movement::flags::KEEPS_LISTED != 0
+                            }
+                            SwimOwed::Create | SwimOwed::CreatePlayer { .. } => false,
+                        };
                         if b.swim_owed != SwimOwed::None {
                             b.swim_owed = SwimOwed::None;
                         }
-                        if swims != was {
-                            super::body::swim_decided(b, swims);
-                            // One word in the reference: the stop clears the granted swim too.
-                            if let Some(m) = modes.as_mut().filter(|_| !swims) {
-                                if m.0.intersects(crate::creature_anim::move_flags::SWIMMING) {
-                                    m.0.remove(crate::creature_anim::move_flags::SWIMMING);
+                        for height in heights.into_iter().flatten() {
+                            let was = b.block.flags & benilla_movement::flags::SWIMMING != 0;
+                            let swims =
+                                block_swims(&b.block, depth, height.0, store.0.unit_flags());
+                            if swims != was {
+                                super::body::swim_decided(b, swims);
+                                // The queued verb's own move event (`0x6eff05`, `0x6efaaa`).
+                                b.repick.event(queued);
+                                // One word in the reference: the stop clears the granted swim too.
+                                if let Some(m) = modes.as_mut().filter(|_| !swims) {
+                                    if m.0.intersects(crate::creature_anim::move_flags::SWIMMING) {
+                                        m.0.remove(crate::creature_anim::move_flags::SWIMMING);
+                                    }
                                 }
                             }
                         }
@@ -987,7 +1020,7 @@ pub(in crate::net) fn mark_swimming_creatures(
             } else if !derived {
                 // A kind no input can admit (a GameObject) is stamped once, so the gate drops
                 // it; a player can join the set standing still, and stays unstamped. GameObjects
-                // don't swim; a relayed player's flag arrives on the wire.
+                // don't swim; a relayed player's block is decided as it moves.
                 set = !evaluated && !matches!(net.kind, EntityKind::Unit | EntityKind::Player);
             } else if aboard {
                 dropped = true;
@@ -2055,6 +2088,32 @@ mod server_moved_players {
             .listed = true;
         lift(&mut app, unit, 10.0);
         assert!(!swims_after(&mut app, unit, mark), "and out of it");
+    }
+
+    /// The walk's verdict is a queued event that re-picks the base (`0x6eff05`, `0x6efaaa` ->
+    /// `0x73ed10`); one a still unit's movement brings runs at once with none (`0x6eb9a6`).
+    #[test]
+    fn a_walked_creature_s_swim_verdict_re_picks() {
+        let due = |app: &App, unit| {
+            let body = app.world().get::<crate::net::UnitBody>(unit);
+            body.expect("the unit has a body").repick.due()
+        };
+        let (mut app, unit, mark) = submerged(0, 0);
+        assert!(swims_after(&mut app, unit, mark));
+        assert!(!due(&app, unit), "at once");
+        app.world_mut()
+            .get_mut::<crate::net::UnitBody>(unit)
+            .expect("the unit has a body")
+            .listed = true;
+        assert!(swims_after(&mut app, unit, mark));
+        assert!(!due(&app, unit), "unchanged");
+        lift(&mut app, unit, 10.0);
+        assert!(!swims_after(&mut app, unit, mark));
+        assert!(due(&app, unit), "the walk's stop");
+
+        let (mut app, unit, mark) = submerged(benilla_movement::flags::FORWARD, 0);
+        assert!(swims_after(&mut app, unit, mark));
+        assert!(due(&app, unit), "a mover's start");
     }
 
     /// The unit's feet `depth` yd under the test water's surface (3 yd over the rim).
