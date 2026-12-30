@@ -516,8 +516,8 @@ const TARGETS_LOCATION: u32 = 0x60;
 /// - `0x73a042`: a channeled spell (`AttributesEx & 0x44` at `0x739fa5`) with
 ///   `ChannelInterruptFlags & 0x18` (`0x73a04d`), whatever `InterruptFlags` or auto-repeat say;
 /// - `0x73a086`: a spell with `InterruptFlags & 0x1`, not auto-repeat (`AttributesEx2 & 0x20`,
-///   `0x73a09c`), and a nonzero cast time (`0x7ff180` at `0x73a0ba`) or
-///   `AuraInterruptFlags & 0x18` (`0x73a0c7`).
+///   `0x73a09c`), and a nonzero cast time (`0x7ff180` at `0x73a0bb`: a ranged spell's adds
+///   500 ms, `0x7ff29b`, `0x7ff2a5`) or `AuraInterruptFlags & 0x18` (`0x73a0c7`).
 ///
 /// An uncataloged spell passes. It sits after the mounted block and before the shapeshift-form leg.
 pub(super) fn cast_moving_refusal(
@@ -1139,7 +1139,8 @@ mod tests {
             0,
             Some(&other_channel_bit)
         ));
-        // A non-channeled row ignores the channel column.
+        // A non-channeled row ignores the channel column, in arm one (`AttributesEx & 0x44`)
+        // and arm two alike (arm two reads only AuraInterruptFlags, `0x73a0c7`).
         let channel_column_only = SpellDisplay {
             channel_interrupt_flags: 0x3cac,
             ..Default::default()
@@ -1148,6 +1149,16 @@ mod tests {
             mf::FORWARD,
             0,
             Some(&channel_column_only)
+        ));
+        let arm_two_channel_column = SpellDisplay {
+            interrupt_flags: 0x1,
+            channel_interrupt_flags: 0x18,
+            ..Default::default()
+        };
+        assert!(!cast_moving_refusal(
+            mf::FORWARD,
+            0,
+            Some(&arm_two_channel_column)
         ));
         // A channeled row lacking the channel bits still falls through to arm two.
         let channel_timed = SpellDisplay {
@@ -1175,7 +1186,7 @@ mod tests {
         (catalog, cast_times)
     }
 
-    /// The cast time `Spells::cast_time_ms` resolves for a row at `caster_level`.
+    /// The `SpellCastTimes` row resolved at `caster_level`, before mods and the ranged +500.
     fn resolved_cast_time(
         cast_times: &benilla_formats::SpellCastTimeCatalog,
         d: &SpellDisplay,
@@ -1300,6 +1311,64 @@ mod tests {
                 "Arcane Missiles passes while {flags:?}"
             );
         }
+    }
+
+    /// Multi-Shot (2643) and Throw (2764) have a zero cast-time row (row 1) but are ranged
+    /// (`Attributes & 0x2`): `0x7ff180` adds 500 ms (`0x7ff29b`, `0x7ff2a5`), so arm two
+    /// (`0x73a0c0`) refuses them while moving; a ranged row with no cast-time row reads 0
+    /// (`0x7ff1ba`) and passes.
+    #[test]
+    fn ranged_spells_with_a_zero_cast_time_row_refuse_while_moving_on_the_real_rows() {
+        use crate::creature_anim::move_flags as mf;
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let (catalog, cast_times) = real_rows(&data);
+        let mods = crate::spell::SpellModifiers::default();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = catalog.clone();
+        spells.cast_times = cast_times.clone();
+        for (id, name) in [(2643u32, "Multi-Shot"), (2764, "Throw")] {
+            let d = catalog
+                .get(id)
+                .unwrap_or_else(|| panic!("{name} ({id}) missing"));
+            assert_ne!(d.attributes & 0x2, 0, "{name} is ranged");
+            assert_eq!(
+                d.targets & TARGETS_LOCATION,
+                0,
+                "{name} has no location bits"
+            );
+            assert_ne!(
+                d.interrupt_flags & crate::spell::SPELL_INTERRUPT_MOVEMENT,
+                0,
+                "{name} carries InterruptFlags & 0x1"
+            );
+            assert!(!d.auto_repeat(), "{name} is not auto-repeat");
+            assert_eq!(
+                resolved_cast_time(&cast_times, d, 80),
+                0,
+                "{name}'s cast-time row is 0 ms"
+            );
+            // The moving leg's cast-time term: `cast_time_ms` then `cast_moving_refusal`.
+            let cast_time = spells.cast_time_ms(d, 80, &mods);
+            assert_eq!(cast_time, 500, "{name} gets the ranged 500 ms");
+            assert!(
+                cast_moving_refusal(mf::FORWARD, cast_time, Some(d)),
+                "{name} refuses while moving"
+            );
+            assert!(
+                !cast_moving_refusal(MoveFlags::empty(), cast_time, Some(d)),
+                "{name} passes while still"
+            );
+        }
+        // A ranged spell pointing at no cast-time row reads 0 before the +500 (`0x7ff1ba`).
+        let no_row = SpellDisplay {
+            attributes: 0x2,
+            casting_time_index: u32::MAX,
+            interrupt_flags: 0x1,
+            ..Default::default()
+        };
+        assert_eq!(spells.cast_time_ms(&no_row, 80, &mods), 0);
+        assert!(!cast_moving_refusal(mf::FORWARD, 0, Some(&no_row)));
     }
 
     static EMPTY_REPUTATIONS: crate::net::Reputations =
