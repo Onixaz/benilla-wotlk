@@ -42,10 +42,11 @@ pub enum GuildCheckLive {
     RosterName(Option<String>),
 }
 
-/// [`LiveState::inventory_item_cooldown`]'s answer.
+/// [`LiveState::inventory_item_cooldown`]'s and [`LiveState::container_item_cooldown`]'s answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InventoryItemCooldown {
-    /// No item, no use spell, or a charged item with none left: `0, 0, 0` (`0x5e7f63`).
+    /// `0, 0, 0`: for a worn slot no item, no use spell, or a charged item with none left
+    /// (`0x5e7f63`); for a bag slot no item object, or a charged item with none left (`0x5d7ea0`).
     Off,
     /// The history read: `(start ms, duration ms, enabled)` of what runs, `None` with nothing
     /// running, which reads `0, 0, 1`.
@@ -1898,6 +1899,25 @@ pub trait LiveState {
             .map(|c| c.and_then(|mut c| c.slots.remove(&slot)))
     }
 
+    /// `GetContainerItemCooldown`'s read past its arguments (`0x5d7dc0`-`0x5d7e45`) on one slot of
+    /// container `bag` as [`Self::indexed_container_slot`] names it: no item object in the slot
+    /// (`0x5d7ded`) or a charged item with none left (`0x5d7df5`-`0x5d7e21`) is
+    /// [`InventoryItemCooldown::Off`], else the slot's history read (`0x8090c0`), the slot view's
+    /// cooldown. `None` without a view.
+    fn container_item_cooldown(
+        &self,
+        bag: i64,
+        slot: u32,
+        anchor: std::time::Instant,
+        ui_now: f64,
+    ) -> Option<InventoryItemCooldown> {
+        self.indexed_container_slot(bag, slot, anchor, ui_now)
+            .map(|s| match s {
+                Some(s) => InventoryItemCooldown::History(s.cooldown),
+                None => InventoryItemCooldown::Off,
+            })
+    }
+
     /// Whether the keyring holds a key (`0x51ae80`); `None` with no active player.
     fn has_key(&self) -> Option<bool> {
         None
@@ -3007,6 +3027,9 @@ pub(crate) struct TestView {
     pub player_flags: std::collections::HashMap<u64, u32>,
     /// Each logged quest's special item.
     pub special_items: std::collections::HashMap<u32, super::QuestSpecialItemView>,
+    /// The bag slots by `(bag, slot)` once set, and those whose charged item has none left.
+    pub bag_slots: Option<std::collections::HashMap<(i64, u32), super::ContainerSlot>>,
+    pub spent: std::collections::HashSet<(i64, u32)>,
     /// The server's unix seconds now.
     pub server_unix: Option<f64>,
     /// The daily quest reset in server unix seconds.
@@ -4224,6 +4247,32 @@ impl LiveState for TestView {
 
     fn quest_special_item(&self, quest_id: u32) -> Option<super::QuestSpecialItemView> {
         self.special_items.get(&quest_id).cloned()
+    }
+
+    fn indexed_container_slot(
+        &self,
+        bag: i64,
+        slot: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<super::ContainerSlot>> {
+        Some(self.bag_slots.as_ref()?.get(&(bag, slot)).cloned())
+    }
+
+    fn container_item_cooldown(
+        &self,
+        bag: i64,
+        slot: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<InventoryItemCooldown> {
+        let held = self.bag_slots.as_ref()?.get(&(bag, slot));
+        Some(match held {
+            Some(s) if !self.spent.contains(&(bag, slot)) => {
+                InventoryItemCooldown::History(s.cooldown)
+            }
+            _ => InventoryItemCooldown::Off,
+        })
     }
 
     fn server_unix_time(&self) -> Option<f64> {

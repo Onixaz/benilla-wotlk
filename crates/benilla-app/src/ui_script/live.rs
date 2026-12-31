@@ -3188,6 +3188,18 @@ impl LiveState for LiveView<'_, '_> {
         )
     }
 
+    fn container_item_cooldown(
+        &self,
+        bag: i64,
+        slot: u32,
+        anchor: std::time::Instant,
+        ui_now: f64,
+    ) -> Option<benilla_ui::script::InventoryItemCooldown> {
+        self.containers
+            .as_ref()?
+            .slot_cooldown(&self.container_lent(), bag, slot, (anchor, ui_now))
+    }
+
     fn has_key(&self) -> Option<bool> {
         self.containers.as_ref()?.has_key()
     }
