@@ -48,7 +48,7 @@ pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,
 };
 pub(crate) use combo::ComboPoints;
-pub(crate) use cooldowns::Cooldowns;
+pub(crate) use cooldowns::{CooldownList, Cooldowns};
 pub(crate) use inflight::{
     cancel_casts_at, cancel_ranged_casts, cancel_records, cast_interrupted_by_combat, inflight,
     pet_setter_cancel, ranged_cast_pending, ActiveChannel, AutoRepeatActive, PendingCast,
