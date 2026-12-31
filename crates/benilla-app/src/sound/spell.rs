@@ -65,6 +65,7 @@ fn route_spell_kit_sounds(
                 &effects,
                 &points,
                 viewer.our_unit(movers.iter().next()),
+                movers.iter().next(),
                 |spell_id, kit_id| {
                     visuals.as_deref().is_some_and(|v| {
                         kit_sound_can_be_own(spells.as_deref(), &v.0, spell_id, kit_id)
@@ -218,6 +219,7 @@ fn route_kit_events(
     points: &PointVoices,
     // The unit whose kit sounds are our own ([`Viewer::our_unit`]).
     our_unit: Option<Entity>,
+    mover: Option<Entity>,
     // Whether a spell's kit lets its one-shot sound be our own unit's ([`kit_sound_can_be_own`]).
     can_be_own: impl Fn(u32, u32) -> bool,
     // Whether one of a kit's models plays its sound ([`kit_sound_by_model`]).
@@ -278,6 +280,13 @@ fn route_kit_events(
                 let loops =
                     hold.is_some_and(|hold| loops_while_held(hold, kit_looping(kits, kit_sound)));
                 let own = our_unit == Some(entity) && !loops && can_be_own(spell_id, kit_id);
+                let moved = mover == Some(entity);
+                let priority = Priority::of_own(match hold {
+                    Some(LoopHold::Area) => false, // `0x70508a`-`0x7050c3` set none
+                    // Whatever places a model's: a loop's and a placed one's too (`0x6f9be4`).
+                    _ if by_model(kit_id) => moved || our_unit == Some(entity),
+                    _ => moved && !loops, // `0x6f7ebe`, `0x6f7f3a`
+                });
                 // The line a headless probe greps to prove a spell's sound fired.
                 debug!("spell kit sound {kit_sound} on {entity:?} (lasts {lasts})");
                 if let Err(e) = play_kit_ext(
@@ -294,8 +303,7 @@ fn route_kit_events(
                         once: !lasts,
                         force_loop,
                         own,
-                        // Whatever places it: a loop's and a placed one's too (`0x6f9be4`).
-                        priority: Priority::of_own(our_unit == Some(entity)),
+                        priority,
                         spell_loop,
                         waits: true,
                         ..held_play(hold)
@@ -308,6 +316,7 @@ fn route_kit_events(
                 pos,
                 kit_sound,
                 by_model,
+                caster,
                 hold,
             } => {
                 if cinematic_mutes(config, by_model, None) {
@@ -340,6 +349,11 @@ fn route_kit_events(
                 if let Some((_, _, kit_id, LoopHold::Targeting(_))) = hold {
                     extras.force_loop = forced_loop(kits, visuals, kit_sound, kit_id, true);
                 }
+                let moved = mover.is_some() && caster == mover;
+                let loops = matches!(hold, Some((.., LoopHold::Targeting(_))))
+                    && kit_looping(kits, kit_sound);
+                // As for a kit at a unit (`0x6f9bce`, `0x6f7f3a`).
+                extras.priority = Priority::of_own(moved && (by_model || !loops));
                 debug!("spell kit sound {kit_sound} at {pos:?}");
                 if let Err(e) = play_kit_ext(
                     kits,
@@ -864,6 +878,7 @@ mod tests {
             pos: at,
             kit_sound: HUM,
             by_model: false,
+            caster: Some(unit),
             hold: Some((unit, 1, 5, LoopHold::Targeting(0))),
         };
         let held = |unit| play(unit, 1, LoopHold::State);
@@ -899,6 +914,66 @@ mod tests {
         }
     }
 
+    /// Which of the mover's kit sounds rank as our own: a model's always (`0x6f9bce`), with no model
+    /// not one the effect loops (`0x6f7ebe`), and no DynamicObject's (`0x7050c3`).
+    #[test]
+    fn the_movers_kit_sounds_rank_as_our_own() {
+        let at_unit = |unit, hold| SpellKitSound::Play {
+            entity: unit,
+            kit_sound: HUM,
+            spell_id: 1,
+            kit_id: 5,
+            hold,
+        };
+        let at_point = |unit, by_model, hold: Option<LoopHold>| SpellKitSound::PlayAt {
+            pos: Vec3::ZERO,
+            kit_sound: HUM,
+            by_model,
+            caster: Some(unit),
+            hold: hold.map(|hold| (unit, 1, 5, hold)),
+        };
+        let targeting = Some(LoopHold::Targeting(0));
+        for (model, case, own) in [
+            (true, 0, true),
+            (true, 1, true),
+            (true, 2, false),
+            (true, 3, true),
+            (true, 4, true),
+            (false, 0, true),
+            (false, 1, false),
+            (false, 2, false),
+            (false, 4, false),
+        ] {
+            for moved in [true, false] {
+                let looping = benilla_formats::sound_kit_flags::LOOPING;
+                let mut rig = router_rig(0, advanced::USAGE_ONCE, looping);
+                rig.world.insert_resource(visuals(model.then_some(10)));
+                let unit = rig.world.spawn(Transform::default()).id();
+                if moved {
+                    rig.world.entity_mut(unit).insert(ActiveMover);
+                }
+                let msg = match case {
+                    0 => at_unit(unit, None),
+                    1 => at_unit(unit, Some(LoopHold::State)),
+                    2 => at_unit(unit, Some(LoopHold::Area)),
+                    3 => at_point(unit, model, None),
+                    _ => at_point(unit, model, targeting),
+                };
+                rig.world.write_message(msg);
+                let ran = rig.world.run_system_cached(route_spell_kit_sounds);
+                ran.expect("the router");
+                let got: Vec<_> = rig
+                    .out()
+                    .channels
+                    .iter()
+                    .map(|c| c.tag().priority)
+                    .collect();
+                let want = Priority::of_own(own && moved);
+                assert_eq!(got, [want], "{msg:?}, model {model}, moved {moved}");
+            }
+        }
+    }
+
     /// A model-less area kit's advanced sound is its unit's (`0x6f7e60`): the unit's list clear ends it (`0x743b7a`), no spell's does.
     #[test]
     fn a_model_less_area_kits_sound_is_on_its_units_list() {
@@ -910,6 +985,7 @@ mod tests {
                 pos,
                 kit_sound: HUM,
                 by_model: false,
+                caster: Some(unit),
                 hold: Some((unit, 1, 5, LoopHold::OneShot)),
             };
             let end = SpellKitSound::EndSpell {
@@ -935,6 +1011,7 @@ mod tests {
             pos: at,
             kit_sound: HUM,
             by_model: true,
+            caster: None,
             hold: None,
         };
         let voice = BurstVoice { kit_sound: HUM, at };
@@ -1301,6 +1378,7 @@ mod tests {
                 pos: at,
                 kit_sound: HUM,
                 by_model: true,
+                caster: Some(unit),
                 hold: Some((unit, 1, 5, LoopHold::Targeting(0))),
             };
             assert_eq!(route(&mut rig, [ring], 3.0), (1, 1));
@@ -1399,6 +1477,7 @@ mod tests {
                         pos: Vec3::ZERO,
                         kit_sound,
                         by_model: true,
+                        caster: None,
                         hold: None,
                     }
                 } else {
@@ -1432,6 +1511,7 @@ mod tests {
             pos: Vec3::ZERO,
             kit_sound: SPLASH,
             by_model,
+            caster: None,
             hold: None,
         };
         for cinematic in [false, true] {

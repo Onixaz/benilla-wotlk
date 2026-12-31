@@ -152,6 +152,8 @@ pub(crate) enum MissileSound {
         entity: Entity,
         kit_sound: u32,
         pos: Vec3,
+        /// The unit it comes from and the one it flies at.
+        ends: [Option<Entity>; 2],
     },
     /// The projectile arrived or streamed out.
     Stop { entity: Entity },
@@ -251,6 +253,17 @@ pub(super) struct Missile {
     aim_deck: Option<(Entity, Vec3)>,
     /// The flight loop, restarted by each new flight off a landing (`0x702a3f`).
     sound: Option<u32>,
+}
+
+impl Missile {
+    /// The unit it comes from and the one it flies at.
+    fn ends(&self) -> [Option<Entity>; 2] {
+        let target = match self.aim {
+            Aim::Unit { target, .. } => Some(target),
+            Aim::Ground(_) => None,
+        };
+        [Some(self.caster), target]
+    }
 }
 
 /// The targets one missile carries (`0x733600`): it lands on them at its point, or hops them.
@@ -1432,6 +1445,7 @@ fn arm_point_targeting_kit(
             pos: at,
             kit_sound,
             by_model,
+            caster: Some(caster),
             hold: Some((
                 caster,
                 spell_id,
@@ -1751,6 +1765,7 @@ fn launch_go(
                 }
             }
             let scale = Vec3::splat(missile.scale);
+            let ends = missile.ends();
             let mut entity = commands.spawn((
                 missile,
                 Transform::from_translation(launch)
@@ -1775,6 +1790,7 @@ fn launch_go(
                     entity,
                     kit_sound,
                     pos: launch,
+                    ends,
                 });
             }
         }
@@ -2722,6 +2738,7 @@ pub(super) fn move_missiles(
                     entity,
                     kit_sound,
                     pos: missile.pos,
+                    ends: missile.ends(),
                 });
             }
             if !flies_on {

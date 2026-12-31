@@ -6,6 +6,7 @@
 //! [`math::variation_draw`]. A looping channel beyond its cutoff stops here and restarts on its
 //! next trigger; the reference mutes it past the cutoff and restarts it on re-entry itself.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Context, Result};
@@ -435,7 +436,7 @@ const BUS_CAP: [u32; 18] = [
 
 /// How many copies of one kit sound at once: the size of the sound group the reference makes for
 /// each kit (`0x4cbdd2`). Copies of one file that start together add up, so a mass buff would
-/// distort without it. A one-shot past it stops the quietest copy ([`quietest_copy`]), and a loop
+/// distort without it. A one-shot past it stops the copy that ranks last ([`last_ranked`]), and a loop
 /// past it plays on in silence ([`Crowd`]); neither is refused.
 ///
 /// Deviation: the reference has two such groups per kit and moves a file from the first to the
@@ -448,7 +449,7 @@ const SAME_KIT_MAX: usize = 3;
 /// `0x4c6e19`).
 const CROWD_FADE_SECS: f32 = 0.5;
 
-/// A loop's place among the copies of its kit: past the [`SAME_KIT_MAX`] loudest it is silent, and
+/// A loop's place among the copies of its kit: past the first [`SAME_KIT_MAX`] it is silent, and
 /// it comes back when one of those ends or moves away (`0x8d330c`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Crowd {
@@ -481,19 +482,25 @@ impl Crowd {
     }
 }
 
-/// The copy a new one-shot replaces: the quietest, and of equals the oldest (`0x8d6276`, over a
-/// list the engine sorts by loudness at `0x8e067e`). `copies` runs oldest first.
-fn quietest_copy(copies: impl Iterator<Item = (usize, f32)>) -> Option<usize> {
-    copies
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(index, _)| index)
+/// The sound that ranks last: of the worst priority the quietest, and of equals the oldest
+/// (`0x8e0681`). `sounds` runs oldest first.
+fn last_ranked(
+    sounds: impl Iterator<Item = (usize, Priority, f32)>,
+) -> Option<(usize, Priority, f32)> {
+    sounds.min_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)))
 }
 
-/// Whether a loop of loudness `amp` is past the [`SAME_KIT_MAX`] loudest of its kit, given the
-/// loudness of the others, `(amp, newer)`. Of equals the newer one comes first (`0x8dcd30`).
-fn crowded_out(amp: f32, others: impl Iterator<Item = (f32, bool)>) -> bool {
+/// Whether a loop is past the first [`SAME_KIT_MAX`] of its kit, given the others, `(priority, amp,
+/// newer)`. They rank as in [`last_ranked`]: of equals the newer one comes first (`0x8dcd30`).
+fn crowded_out(
+    (priority, amp): (Priority, f32),
+    others: impl Iterator<Item = (Priority, f32, bool)>,
+) -> bool {
     others
-        .filter(|&(other, newer)| other > amp || (other == amp && newer))
+        .filter(|&(p, a, newer)| match p.cmp(&priority) {
+            Ordering::Equal => a > amp || (a == amp && newer),
+            order => order.is_lt(),
+        })
         .nth(SAME_KIT_MAX - 1)
         .is_some()
 }
@@ -503,18 +510,18 @@ fn live_copies(
     channels: &[ActiveChannel],
     kit: u32,
     looping: bool,
-) -> impl Iterator<Item = (usize, f32)> + '_ {
+) -> impl Iterator<Item = (usize, Priority, f32)> + '_ {
     channels
         .iter()
         .enumerate()
         .filter(move |(_, c)| {
             c.kit == kit && c.looping == looping && c.handle.state() != PlaybackState::Stopped
         })
-        .map(|(i, c)| (i, c.amp))
+        .map(|(i, c)| (i, c.priority, c.amp))
 }
 
-/// Make room for a new play of `kit`: a one-shot past [`SAME_KIT_MAX`] stops the quietest copy, a
-/// loop past it opens silent and takes no voice. `None` when no voice is to be had.
+/// Make room for a new play of `kit`: a one-shot past [`SAME_KIT_MAX`] stops the copy that ranks
+/// last (`0x8d6276`), a loop past it opens silent and takes no voice. `None` when no voice is to be had.
 fn make_room(
     out: &mut SoundOutput,
     kit: u32,
@@ -524,7 +531,7 @@ fn make_room(
 ) -> Option<Crowd> {
     let copies = live_copies(&out.channels, kit, looping).count();
     if !looping && copies >= SAME_KIT_MAX {
-        if let Some(i) = quietest_copy(live_copies(&out.channels, kit, looping)) {
+        if let Some((i, ..)) = last_ranked(live_copies(&out.channels, kit, looping)) {
             out.channels.remove(i).handle.stop(mixer::declick());
             out.copies_dropped += 1;
         }
@@ -536,15 +543,15 @@ fn make_room(
 /// Step every loop's [`Crowd`]. It compares each loop with the loops of its own kit only.
 fn silence_crowded_loops(channels: &mut [ActiveChannel], dt: f32) {
     for i in 0..channels.len() {
-        let (kit, amp) = (channels[i].kit, channels[i].amp);
+        let (kit, priority, amp) = (channels[i].kit, channels[i].priority, channels[i].amp);
         if !channels[i].looping {
             continue;
         }
         let silent = crowded_out(
-            amp,
+            (priority, amp),
             live_copies(channels, kit, true)
-                .filter(|&(j, _)| j != i)
-                .map(|(j, other)| (other, j > i)),
+                .filter(|&(j, ..)| j != i)
+                .map(|(j, p, a)| (p, a, j > i)),
         );
         let ch = &mut channels[i];
         if ch.crowd.step(silent, dt) {
@@ -627,12 +634,11 @@ enum VoiceSlot {
 }
 
 /// The voice-cap decision over the stealable channels' `(index, priority, amplitude)`, oldest
-/// first, against `ceiling`, the
-/// software voices the engine runs (`Sound_NumChannels`, [`super::engine::voice_ceiling`]); it
-/// counts every channel, music and ambience included ([`SoundOutput::live_voices`]). The reference
-/// ranks its channels by priority, then by loudness (`0x8e0681`). Strict: at equal priority a
-/// newcomer must be louder than the quietest, so identical copies of a mass buff do not evict each
-/// other.
+/// first, against `ceiling`, the software voices the engine runs (`Sound_NumChannels`,
+/// [`super::engine::voice_ceiling`]); it counts every channel, music and ambience included
+/// ([`SoundOutput::live_voices`]). The one that ranks last goes ([`last_ranked`]). Strict: at equal
+/// priority a newcomer must be louder than the quietest, so identical copies of a mass buff do not
+/// evict each other.
 fn pick_voice_slot(
     stealable: impl Iterator<Item = (usize, Priority, f32)>,
     live_voices: usize,
@@ -642,8 +648,7 @@ fn pick_voice_slot(
     if live_voices < ceiling {
         return VoiceSlot::Free;
     }
-    let worst = stealable.min_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)));
-    match worst {
+    match last_ranked(stealable) {
         Some((i, p, a)) if priority < p || (priority == p && a < amp) => VoiceSlot::Steal(i),
         _ => VoiceSlot::Denied,
     }
@@ -2508,7 +2513,12 @@ mod tests {
 
         /// Open a 2D play of `kit` at loudness `v`, as [`play_kit_ext`] does past its gates.
         fn play(&mut self, kit: u32, looping: bool, v: f32) {
-            let Some(crowd) = make_room(&mut self.out, kit, looping, Priority::default(), v) else {
+            self.play_as(Priority::default(), kit, looping, v);
+        }
+
+        /// [`Self::play`] of `priority`.
+        fn play_as(&mut self, priority: Priority, kit: u32, looping: bool, v: f32) {
+            let Some(crowd) = make_room(&mut self.out, kit, looping, priority, v) else {
                 return;
             };
             let source = Entity::from_raw_u32(1).expect("valid entity id");
@@ -2516,6 +2526,7 @@ mod tests {
             let mut c = silent_loop(&mut self.device, kit, source, 0, fade);
             c.fade = None;
             c.looping = looping;
+            c.priority = priority;
             (c.v, c.amp, c.crowd) = (v, v, crowd);
             self.out.channels.push(c);
         }
@@ -2562,6 +2573,27 @@ mod tests {
         assert_eq!(rig.plays(STEP), [(0.5, 1.0), (0.3, 1.0), (0.4, 1.0)]);
         assert_eq!(rig.plays(560).len(), 1);
         assert_eq!(rig.out.copies_dropped, 2);
+    }
+
+    /// Our own copy keeps its place among louder ones: a new one-shot takes another's (`0x8d6276`),
+    /// and a crowded loop of ours is not the silent one (`0x8dcd30`).
+    #[test]
+    fn our_own_copy_keeps_its_place_among_louder_ones() {
+        const OWN: Priority = Priority::OWN;
+        let mut rig = Rig::new();
+        rig.play_as(OWN, 650, false, 0.1);
+        for v in [0.5, 0.4, 0.6] {
+            rig.play(650, false, v);
+        }
+        assert_eq!(rig.plays(650), [(0.1, 1.0), (0.5, 1.0), (0.6, 1.0)]);
+
+        rig.play_as(OWN, 9, true, 0.1);
+        for v in [0.5, 0.4, 0.6] {
+            rig.play(9, true, v);
+        }
+        rig = rig.frame(500);
+        let loops = [(0.1, 1.0), (0.5, 1.0), (0.4, 0.0), (0.6, 1.0)];
+        assert_eq!(rig.plays(9), loops);
     }
 
     /// Prayer of Fortitude's five copies of `HolyProtection` in one frame leave three.
