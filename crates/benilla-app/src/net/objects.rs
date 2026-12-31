@@ -2326,9 +2326,9 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
 
 /// `SMSG_MONSTER_MOVE` or `SMSG_MONSTER_MOVE_TRANSPORT`: settles transport membership, snaps the
 /// facing, then attaches or clears the spline. With a `transport`, `start`, the path and an
-/// `Angle` facing are deck-local and the unit rides as a [`TransportRider`]; without one, a riding
-/// unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the unit's
-/// movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
+/// `Angle` or `Spot` facing are deck-local and the unit rides as a [`TransportRider`]; without one,
+/// a riding unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the
+/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
 fn monster_move(
     guid: u64,
     transport: Option<u64>,
@@ -2373,8 +2373,8 @@ fn monster_move(
             falling,
         );
         // Transport membership, settled before any pose is read, and above the root gate, which
-        // refuses only the path. An `Angle` facing is deck-local (`MoveSplineInit.cpp:87`); a
-        // `Spot` or `Target` is not converted server-side, so it is rebased by the deck's yaw.
+        // refuses only the path. An `Angle` or a `Spot` facing is deck-local (`0x4f42a0`,
+        // `0x4f4460`); a `Target` is a unit in the world, rebased by the deck's yaw.
         let deck_yaw = |t: u64| {
             index
                 .0
@@ -2399,9 +2399,21 @@ fn monster_move(
         // forced there (`0x6f11e9`), else only from 3 yd off (`0x6e9470`).
         let forced = spline_flags & benilla_movement::spline::SNAPS != 0;
         if let Some(t) = transport {
+            let stood = || match riders.get(e) {
+                Ok(r) if r.transport_guid == t => Some(r.local_pos),
+                _ => {
+                    let deck = transforms.get(*index.0.get(&t)?).ok()?;
+                    let at = transforms.get(e).ok()?.translation - deck.translation;
+                    Some(bevy_to_wow(deck.rotation.inverse() * at))
+                }
+            };
             let local_facing = match facing {
                 MonsterMoveFacing::None => None,
                 MonsterMoveFacing::Angle(a) => Some(a),
+                // Both in the deck's frame.
+                MonsterMoveFacing::Spot(_) => {
+                    stood().and_then(|p| resolve_facing(facing, p, |_| None))
+                }
                 other => {
                     let target_pos = |g: u64| {
                         index
@@ -2410,7 +2422,7 @@ fn monster_move(
                             .and_then(|&te| transforms.get(te).ok())
                             .map(|tf| bevy_to_wow(tf.translation))
                     };
-                    // The world position anchors the bearing; the wire's `start` is deck-local.
+                    // The world position anchors the bearing to the target.
                     let world_pos = transforms.get(e).ok().map(|tf| bevy_to_wow(tf.translation));
                     world_pos
                         .and_then(|p| resolve_facing(other, p, target_pos))
@@ -2422,14 +2434,6 @@ fn monster_move(
             let held = match riders.get(e) {
                 Ok(r) if r.transport_guid == t => r.local_orientation,
                 _ => faces.zip(deck_yaw(t)).map_or(0.0, |(own, deck)| own - deck),
-            };
-            let stood = || match riders.get(e) {
-                Ok(r) if r.transport_guid == t => Some(r.local_pos),
-                _ => {
-                    let deck = transforms.get(*index.0.get(&t)?).ok()?;
-                    let at = transforms.get(e).ok()?.translation - deck.translation;
-                    Some(bevy_to_wow(deck.rotation.inverse() * at))
-                }
             };
             let end = path.last().copied().unwrap_or(start);
             let near = |p: &[f32; 3]| Vec3::from(*p).distance_squared(Vec3::from(end)) < 9.0;
