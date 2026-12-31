@@ -1,6 +1,7 @@
 //! Where an entity stands in the world before the scene's animate reaches it: placed as it is made,
 //! loaded or attached, and a moved root in the pre-animate.
 
+use avian3d::prelude::{Collider, RigidBody};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
@@ -99,6 +100,19 @@ pub(crate) fn place_inserted(
                 stack.push((c, world.mul_transform(*local)));
             }
         }
+    }
+}
+
+/// Has the animate place what hangs under a model as it is made solid: avian writes a new body's
+/// own `GlobalTransform` from its `Transform`, so [`place_movers`] reads one rescaled that frame as
+/// unmoved and its parts would keep the old scale (12340's parts take it, `0x82f30d`-`0x82f318`).
+fn place_under_body(
+    on: On<Add, (RigidBody, Collider)>,
+    children: Query<&Children>,
+    mut moved: ResMut<MovedModels>,
+) {
+    if children.contains(on.entity) {
+        moved.root(on.entity);
     }
 }
 
@@ -228,6 +242,7 @@ pub struct MoversPlaced;
 pub fn plugin(app: &mut App) {
     app.init_resource::<MovedModels>()
         .add_observer(place_inserted)
+        .add_observer(place_under_body)
         .configure_sets(
             PostUpdate,
             MoversPlaced
@@ -238,4 +253,28 @@ pub fn plugin(app: &mut App) {
             PostUpdate,
             place_movers::<With<SceneMover>>.in_set(MoversPlaced),
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A game object is scaled, given its parts and made solid in one step: a Copper Vein at
+    /// `SCALE_X` 0.5 draws its parts at 0.5.
+    #[test]
+    fn parts_take_the_scale_of_a_model_made_solid_as_it_is_scaled() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        crate::rig_anim::scene_plugin(&mut app);
+        let world = app.world_mut();
+        let root = world.spawn((SceneMover, Transform::default())).id();
+        app.update();
+        let world = app.world_mut();
+        world.get_mut::<Transform>(root).unwrap().scale = Vec3::splat(0.5);
+        let part = world.spawn((Transform::default(), ChildOf(root))).id();
+        world.entity_mut(root).insert(RigidBody::Static);
+        app.update();
+        let placed = app.world().get::<GlobalTransform>(part).unwrap();
+        assert_eq!(placed.scale(), Vec3::splat(0.5));
+    }
 }

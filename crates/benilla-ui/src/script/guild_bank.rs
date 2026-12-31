@@ -322,9 +322,9 @@ pub(super) fn use_container_item(
 }
 
 /// A 1-based Lua tab or slot as the reference's byte: the binding's cast, then `- 1`, wrapping.
-/// Every tab and transaction index goes through `_ftol2` (`0x5a43ec`, `0x5a6038`, `0x5a6df5`);
-/// only `GetGuildBankItemInfo` and `GetGuildBankItemLink` cast their slot inline (`0x5a6060`,
-/// `0x5a4d8b`).
+/// Every tab and transaction index answers as [`IntCast::Ftol`], through the call (`0x5a43ec`) or
+/// an inline chop stored to a dword (`0x5a6038`, `0x5a6df5`); only `GetGuildBankItemInfo` and
+/// `GetGuildBankItemLink` store their slot's chop to a qword (`0x5a6060`, `0x5a4d8b`).
 fn index_arg(lua: &Lua, v: Value, usage: &'static str, cast: IntCast) -> mlua::Result<u8> {
     Ok(int_arg(lua, v, usage, cast)?.wrapping_sub(1) as u8)
 }

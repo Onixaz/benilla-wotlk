@@ -598,6 +598,9 @@ impl Rig {
         // Every rig frame ends in the check that every node and view is drawn where this frame's
         // writes put it.
         crate::drawn_frame::frame_check::install(&mut app);
+        // The map's WMO defs the link cast reads, of the placements a test spawns as they stand,
+        // as the streamed tiles would make them.
+        app.add_systems(First, benilla_world::wmo_portal::mirror_link_defs);
         // A stub device, so every main-world system that makes GPU resources (the world store's light
         // buffer, the model and portrait targets) runs, and the world store opens the install's
         // tables; nothing renders. A system whose parameter is still missing panics the frame.
@@ -613,10 +616,9 @@ impl Rig {
             bevy::window::CursorOptions::default(),
             bevy::window::PrimaryWindow,
         ));
-        // What `register_asset_loaders` adds in the real app; nothing loads into them here.
+        // The rest of what `register_asset_loaders` adds in the real app (the headless client has
+        // the WMO and ADT stores already); nothing loads into them here.
         app.init_asset::<benilla_assets::M2Model>()
-            .init_asset::<benilla_assets::WmoModel>()
-            .init_asset::<benilla_assets::AdtTile>()
             .init_asset::<benilla_assets::WdtIndex>();
         // The reference's relative moves, one per window message, on every host: the macOS poll
         // would read this machine's mouse.

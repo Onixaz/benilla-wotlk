@@ -7,7 +7,7 @@ use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::blend::{Status, RELAYED};
 use benilla_movement::block::MoveBlock;
-use benilla_movement::flags as mf;
+use benilla_movement::flags::{self as mf, KEEPS_LISTED};
 use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Matrix, Vec2 as MVec2, Vec3 as MVec3};
@@ -23,6 +23,7 @@ use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
 use super::super::{ActiveMover, UnitSpeeds};
+use super::body::hover_keeps_listed;
 use super::relay::{PendingMove, RelayChain, RelayMove};
 use super::{yaw_of, MoveEventCue, Spline};
 
@@ -149,6 +150,11 @@ pub(crate) struct RemoteBody {
     pub(crate) lists: FacetLists,
     pub(crate) last_ms: Option<u32>,
     pub(crate) wrote: Option<Vec3>,
+    /// On the movers list (`+0x34`): the frame's walk decides only a listed body's swim.
+    pub(crate) listed: bool,
+    /// A decision the world could not answer yet, a still status's (`0x6eb9a6`) or a walk's
+    /// (`0x6f0bba`), owed until it can.
+    pub(crate) swim_owed: bool,
 }
 
 impl RemoteBody {
@@ -163,6 +169,8 @@ impl RemoteBody {
         Self {
             block,
             last_ms: Some(now),
+            // The queue runs the first move (`0x6eb8e0`), which lists the body (`0x6ec950`).
+            listed: true,
             ..Default::default()
         }
     }
@@ -791,11 +799,13 @@ fn frame_of(decks: &[Deck], guid: u64) -> Option<Option<Matrix>> {
 /// nothing in the step reads the transport but the frame (`0x6eac40`); one whose transport is not
 /// streamed only takes its statuses. The moves taken, in order, the drop of a fall that ended, and
 /// the events that re-pick the base.
+#[allow(clippy::too_many_arguments)]
 fn move_body(
     block: &mut MoveBlock,
     lists: &mut FacetLists,
     pending: &mut VecDeque<PendingMove>,
     fall: &mut Option<FallStart>,
+    swim: &mut RelaySwim<'_>,
     last: u32,
     now: u32,
     decks: &[Deck],
@@ -811,6 +821,8 @@ fn move_body(
             head.armed = true;
             let s = status_of(&head.mv, fire);
             block.set_blend(Some(&s), last);
+            // `0x6ec9c1`-`0x6ec9d7`: a status queued lists the body.
+            *swim.listed = true;
             break;
         }
         let p = pending.pop_front().expect("head checked");
@@ -858,10 +870,21 @@ fn move_body(
             }
             .catch_up(fire, last.saturating_sub(fire));
         }
+        // `0x6eb98f`-`0x6eb9a6`: a status taken at once that leaves the body still is decided
+        // there, its verb run at once (`0x6ebf70`, `0x6eb020`).
+        if block.flags & KEEPS_LISTED == 0 {
+            *swim.owed = (swim.decide)(block).is_none();
+        }
+        // `0x6ed907`-`0x6ed922`: then a moving body is listed, and a still one leaves the list
+        // (`0x6eaf50`); the statuses queued behind it came later.
+        *swim.listed = block.flags & KEEPS_LISTED != 0
+            || (*swim.listed && hover_keeps_listed(block, lists, world));
         taken.push((p.mv, false));
     }
+    // The frame's walk moves and decides the bodies listed now (`0x6f147f`).
+    let walked = *swim.listed;
     let mut unit = RelayUnit {
-        pending,
+        pending: &mut *pending,
         taken: &mut taken,
         landed: &mut landed,
         repick: &mut repick,
@@ -872,12 +895,12 @@ fn move_body(
     match frame_of(decks, block.transport) {
         Some(transport) => {
             Resolve {
-                block,
-                lists,
+                block: &mut *block,
+                lists: &mut *lists,
                 gather: Gather {
                     mover: Mover::default(),
                     transport,
-                    world,
+                    world: &mut *world,
                 },
                 unit: &mut unit,
             }
@@ -887,7 +910,87 @@ fn move_body(
             unit.run_commands(block, now);
         }
     }
+    // `0x6ef860` → `0x6f0b78`: the update takes the body off once nothing keeps it listed.
+    if walked
+        && block.flags & KEEPS_LISTED == 0
+        && pending.is_empty()
+        && !hover_keeps_listed(block, lists, world)
+    {
+        *swim.listed = false;
+    }
+    // `0x6f0bba`: a body the walk moved is decided after its update, the verb queued (`0x6ee9f0`,
+    // `0x6eeb20`) for the next update and listing the body till then; it is run here at once. A
+    // still status's decision the world could not answer is made once it can, its verb at once;
+    // so is a walked body's, which then stays owed after the body leaves the list.
+    if walked || *swim.owed {
+        match (swim.decide)(block) {
+            Some(changed) => {
+                *swim.owed = false;
+                if changed {
+                    // The queued verb's own move event (`0x6eff05`, `0x6efaaa` -> `0x73ed10`).
+                    repick.event(true);
+                    *swim.listed = walked || block.flags & KEEPS_LISTED != 0;
+                }
+            }
+            None => *swim.owed = true,
+        }
+    }
     (taken, landed, repick)
+}
+
+/// What the swim decision on a relayed body reads and keeps: its movers-list state, the decision
+/// its last still status owes, and the decision itself ([`decide_swim`]).
+pub(in crate::net) struct RelaySwim<'a> {
+    pub(in crate::net) listed: &'a mut bool,
+    pub(in crate::net) owed: &'a mut bool,
+    /// Whether the decision changed the block; `None` while the world cannot answer.
+    pub(in crate::net) decide: &'a mut dyn FnMut(&mut MoveBlock) -> Option<bool>,
+}
+
+/// The swim decision (`0x730d10`) on another player's block, which the reference runs on every
+/// unit's (`0x73ab20`): skipped by the second word's `0x4` and held by a flyer's swim
+/// ([`super::spline::held_swim`]); else the start and stay lines on the depth over its feet
+/// (`0x730d3d`-`0x730d63`) and its own height, with its `UNIT_FIELD_FLAGS`, and no swim at all
+/// aboard a transport (`0x730d75`). The verdict moves the block ([`super::body::swim_verb`]); a
+/// stop clears the granted swim too, one word in the reference. Whether it changed the block;
+/// `None` until the unit's room, the ground there and its descriptors are known, as for a creature
+/// ([`super::mark_swimming_creatures`]).
+fn decide_swim(
+    b: &mut MoveBlock,
+    e: Entity,
+    unit_flags: Option<u32>,
+    point: &benilla_world::world_point::WorldPoint,
+    facets: &benilla_world::terrain_stream::WorldFacets,
+    modes: Option<&mut Mut<'_, super::UnitMoveModes>>,
+) -> Option<bool> {
+    if super::spline::held_swim(b.flags, b.flags2).is_some() {
+        return Some(false);
+    }
+    let was = b.flags & mf::SWIMMING != 0;
+    let swims = if b.transport != 0 {
+        false
+    } else {
+        let unit_flags = unit_flags?;
+        let claim = point.claim(benilla_world::world_point::Subject::Unit(e));
+        let at = [b.position.x, b.position.y, b.position.z];
+        if claim == benilla_world::liquid::LiquidClaim::Unknown
+            || !facets.map().loaded_at(at[0], at[1])
+        {
+            return None;
+        }
+        let depth = point
+            .liquid_at_claimed(claim, at)
+            .map(|hit| hit.surface_z - at[2]);
+        super::spline::block_swims(b, depth, b.collision_height, unit_flags)
+    };
+    if swims == was {
+        return Some(false);
+    }
+    super::body::swim_verb(b, swims);
+    if let Some(m) = modes.filter(|m| !swims && m.0.intersects(move_flags::SWIMMING)) {
+        m.0.remove(move_flags::SWIMMING);
+    }
+    Some(true)
 }
 
 /// Moves every other player through the frame's update on real time, the clock the fire times
@@ -899,6 +1002,8 @@ pub(in crate::net) fn move_remote_units(
     time: Res<Time<Real>>,
     mut commands: Commands,
     facets: benilla_world::terrain_stream::WorldFacets,
+    // The liquid over a body and its room, for its swim decision.
+    point: benilla_world::world_point::WorldPoint,
     mut landings: MessageWriter<crate::creature_anim::HardLanding>,
     // The runaway watch's last reported silent second per mover.
     mut warned: Local<bevy::platform::collections::HashMap<Entity, u32>>,
@@ -921,6 +1026,7 @@ pub(in crate::net) fn move_remote_units(
             Option<&crate::entities::CollisionRadius>,
             Option<&crate::net::ObjectStore>,
             &mut super::MoveEventCue,
+            Option<Mut<'static, super::UnitMoveModes>>,
         ),
         (
             Without<Spline>,
@@ -951,6 +1057,7 @@ pub(in crate::net) fn move_remote_units(
         radius,
         store,
         mut cue,
+        mut modes,
     ) in &mut q
     {
         let riding = rider.is_some();
@@ -990,12 +1097,26 @@ pub(in crate::net) fn move_remote_units(
         let prev = body.block.position;
         let prev_facing = body.block.facing;
         let (taken, landed, mut repick) = {
-            let RemoteBody { block, lists, .. } = body;
+            let RemoteBody {
+                block,
+                lists,
+                listed,
+                swim_owed,
+                ..
+            } = body;
+            let unit_flags = store.map(|s| s.0.unit_flags());
+            let mut decide =
+                |b: &mut MoveBlock| decide_swim(b, e, unit_flags, &point, &facets, modes.as_mut());
             move_body(
                 block,
                 lists,
                 &mut rm.pending,
                 &mut rm.fall,
+                &mut RelaySwim {
+                    listed,
+                    owed: swim_owed,
+                    decide: &mut decide,
+                },
                 last,
                 now,
                 &decks,
@@ -1214,6 +1335,11 @@ mod tests {
             &mut lists,
             q,
             &mut None,
+            &mut RelaySwim {
+                listed: &mut true,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
             last,
             now,
             &[],
@@ -1235,6 +1361,41 @@ mod tests {
         b.flags |= mf::ROOT;
         let mut q = VecDeque::from([queued(1000.0, mv(move_flags::ROOT, 0.0, RelayVerb::Jump))]);
         assert!(!frame(&mut b, &mut q, 1000, 1100).2.due(), "a refused jump");
+    }
+
+    /// The walk's swim verdict is a queued event, its start 0xca (`0x6efef9`) and its stop 0xcb
+    /// (`0x6eff2e`), which re-picks with no packet (`0x73ed10`); an unchanged swim sends none.
+    #[test]
+    fn a_walked_swim_verdict_re_picks_without_a_packet() {
+        for (changes, was) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut b = runner_block();
+            b.start_move(true, false);
+            if was {
+                b.start_swim();
+            }
+            let (_, _, repick) = move_body(
+                &mut b,
+                &mut FacetLists::default(),
+                &mut VecDeque::new(),
+                &mut None,
+                &mut RelaySwim {
+                    listed: &mut true,
+                    owed: &mut false,
+                    decide: &mut |b: &mut MoveBlock| {
+                        if changes {
+                            super::super::body::swim_verb(b, !was);
+                        }
+                        Some(changes)
+                    },
+                },
+                1000,
+                1100,
+                &[],
+                &mut floor,
+                None,
+            );
+            assert_eq!(repick.due(), changes, "swam {was}");
+        }
     }
 
     /// A queued relay re-picks at its fire time and only if its event does (`0x6ef860` ->
@@ -1455,6 +1616,11 @@ mod tests {
             &mut lists,
             q,
             &mut fall,
+            &mut RelaySwim {
+                listed: &mut true,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
             last,
             now,
             &[],
@@ -1547,6 +1713,11 @@ mod tests {
                     &mut lists,
                     &mut q,
                     &mut fall,
+                    &mut RelaySwim {
+                        listed: &mut true,
+                        owed: &mut false,
+                        decide: &mut |_: &mut MoveBlock| Some(false),
+                    },
                     last,
                     last + 100,
                     &[],
@@ -1762,6 +1933,11 @@ mod tests {
                     &mut lists,
                     &mut q,
                     &mut None,
+                    &mut RelaySwim {
+                        listed: &mut true,
+                        owed: &mut false,
+                        decide: &mut |_: &mut MoveBlock| Some(false),
+                    },
                     1100,
                     1200,
                     &[],
@@ -1812,6 +1988,11 @@ mod tests {
             &mut lists,
             &mut on_deck(),
             &mut None,
+            &mut RelaySwim {
+                listed: &mut true,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
             1000,
             1200,
             &[deck],
@@ -1832,6 +2013,11 @@ mod tests {
             &mut lists,
             &mut on_deck(),
             &mut None,
+            &mut RelaySwim {
+                listed: &mut true,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
             1000,
             1200,
             &[],
