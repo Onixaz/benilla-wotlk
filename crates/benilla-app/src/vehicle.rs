@@ -20,15 +20,19 @@ mod aim;
 mod camera;
 mod control;
 pub(crate) mod facing;
+mod interact;
 mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
 pub(crate) use camera::{ClearCentre, VehicleHead};
+#[cfg(test)]
+pub(crate) use interact::SEAT_FLAG_CAN_INTERACT;
+pub(crate) use interact::{UnitGate, UnitInteraction};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod place;
 mod ride;
 mod seats;
-mod shot;
+pub(crate) mod shot;
 mod targeting;
 mod transit;
 

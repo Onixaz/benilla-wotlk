@@ -43,6 +43,9 @@ pub struct RigPose {
     /// Out of the scene's animate list: no frame pass poses it (`0x821a20` walks linked models
     /// only), whether or not it has parked.
     pub(crate) unlinked: bool,
+    /// The camera of the scene the rig stands in, whose facing its billboard bones take: a model
+    /// frame walks its own scene with its own camera (`0x95ff39`); `None` for the world's.
+    pub view: Option<Entity>,
 }
 
 impl RigPose {
@@ -74,6 +77,7 @@ impl RigPose {
             pose_dirty: true,
             last_root: None,
             unlinked: false,
+            view: None,
         };
         rig.compose();
         rig

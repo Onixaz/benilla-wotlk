@@ -132,6 +132,7 @@ pub(super) struct FollowedUnit<'w, 's> {
     places: Query<'w, 's, &'static Transform, Without<Camera>>,
     /// Absent before a world streams, which reads as dry.
     world: Option<WorldPoint<'w, 's>>,
+    liquids: crate::unit_liquid::UnitLiquids<'w, 's>,
     cinematic: Option<Res<'w, crate::cinematic::Cinematic>>,
     /// Objects created since the last frame.
     fresh: Query<'w, 's, (), Added<NetEntity>>,
@@ -271,7 +272,8 @@ impl FollowedUnit<'_, '_> {
     /// The liquid the camera goes by: its surface (Bevy Y), and the height its depth is held against,
     /// a unit's collision height or an object's own (`0x604a24`-`0x604a38`). It is the liquid the
     /// followed unit is in, `feet` being the driven body's, wherever a seat's camera point is: every
-    /// object in the world keeps its own in 12340 (`0x77f1e0`), renewed as it moves (`0x7a1bc0`).
+    /// object in the world keeps its own in 12340 (`0x77f1e0`), renewed as it moves (`0x7a1bc0`), and
+    /// one that flies or stands over the water has none (`0x7a093d`).
     pub(super) fn water(&self, view: &ViewSubject, feet: Vec3) -> Option<(f32, f32)> {
         let other = view
             .remote
@@ -284,9 +286,9 @@ impl FollowedUnit<'_, '_> {
         let height = self
             .collision_height(view)
             .or_else(|| self.object_height(other?))?;
-        let [x, y, z] = benilla_assets::coords::bevy_to_wow(at);
-        let hit = self.world.as_ref()?.liquid_at(who, [x, y, z])?;
-        Some((at.y + (hit.surface_z - z), height))
+        let unit = other.or_else(|| self.driven.single().ok())?;
+        let liquid = self.liquids.of_at(self.world.as_ref()?, who, unit, at)?;
+        Some((liquid.surface, height))
     }
 
     /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
@@ -2032,6 +2034,28 @@ mod tests {
         assert_eq!(ask(&mut world, Some(other), 0.0, 0.0), None, "no lake");
         let still = benilla_formats::LiquidKind::Still;
         benilla_world::world_point::lay_liquid_for_tests(&mut world, still, 5.0);
+        // On a pier over the lake, or flying there, the unit is in no liquid: it counts to 0.01 yd
+        // under the feet (`0x7a093d`), for our own body and for another's.
+        for (feet, wet) in [(5.005, true), (5.02, false), (25.0, false)] {
+            let mut place = world.get_mut::<Transform>(other).unwrap();
+            place.translation.y = feet;
+            let got = world
+                .run_system_once(move |unit: FollowedUnit| {
+                    let theirs = ViewSubject {
+                        remote: Some(RemoteView {
+                            entity: other,
+                            feet: Vec3::ZERO,
+                            facing: 0.0,
+                        }),
+                        ..default()
+                    };
+                    let ours = unit.water(&ViewSubject::default(), Vec3::Y * feet);
+                    [ours, unit.water(&theirs, Vec3::ZERO)].map(|w| w.is_some())
+                })
+                .unwrap();
+            assert_eq!(got, [wet; 2], "feet at {feet}");
+        }
+        world.get_mut::<Transform>(other).unwrap().translation.y = 2.0;
         let near = |got: Option<(f32, f32)>, height: f32| {
             let (surface, h) = got.expect("in the lake");
             assert!(

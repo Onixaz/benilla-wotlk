@@ -18,6 +18,7 @@ pub(crate) struct TooltipTables<'w> {
     home_bind: Option<bevy::prelude::Res<'w, crate::net::HomeBind>>,
     area_names: Option<bevy::prelude::Res<'w, crate::ui_quest_log::QuestHeaderNamesRes>>,
     sub_classes: Option<bevy::prelude::Res<'w, crate::ui_items::ItemSubClasses>>,
+    displays: Option<bevy::prelude::Res<'w, crate::entities::ItemDisplays>>,
 }
 
 impl TooltipTables<'_> {
@@ -29,6 +30,13 @@ impl TooltipTables<'_> {
 
     pub(crate) fn sub_classes(&self) -> Option<&benilla_formats::ItemSubClassCatalog> {
         self.sub_classes.as_deref().map(|c| &c.0)
+    }
+
+    /// `Item.dbc` rows by entry, the worn-item class and subclass the requirement line reads.
+    pub(crate) fn item_dbc(
+        &self,
+    ) -> Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>> {
+        self.displays.as_deref().map(|d| &d.item_dbc)
     }
 }
 
@@ -76,6 +84,8 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) items: &'a Items,
     pub(crate) commands: &'a NetCommands,
     pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    /// `Item.dbc` rows by entry, the worn-item search's class and subclass (`0x707220`, `0x707250`).
+    pub(crate) item_dbc: Option<&'a std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     /// The spell-to-line hop the `$`-tokens' skill level reads ([`crate::spell::spell_skill_value`]).
     pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// The talent spell-modifier tables: the cost cell shows the modified cost (`power_cost`).
@@ -356,7 +366,7 @@ pub(crate) fn build_view(
     // The unit selector passes the item test outright.
     let item_met = matches!(caster, ViewCaster::Pet(_))
         || vctx.store.is_none_or(|s| {
-            usable::equipped_item_fits(d, s, vctx.objects, vctx.items, vctx.commands)
+            usable::equipped_item_fits(d, s, vctx.objects, vctx.items, vctx.commands, vctx.item_dbc)
         });
     // Reagents (`SPELL_REAGENTS`), red when short; one whose template has not streamed is absent,
     // and its template is asked for. The line is dropped for a pet view and when the

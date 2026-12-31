@@ -3,10 +3,12 @@
 //! the call, which stores and sends it (one `CMSG_SET_ACTION_BUTTON`, so a drag-swap is two sends),
 //! and the verb signals `ACTIONBAR_SLOT_CHANGED` for each slot it wrote before it returns.
 
+use crate::script::binding_abi::NumArg;
 use mlua::Lua;
 
 use crate::script::action::{ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL};
 use crate::script::action_slots::{self, Word};
+use crate::script::binding_abi::ftol_arg;
 use crate::script::ui_errors::Line;
 
 use super::{clear_cursor, set_cursor, CursorAction, CursorPayload};
@@ -180,7 +182,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "PickupAction",
-        lua.create_function(|lua, id: u32| {
+        lua.create_function(|lua, id: NumArg| {
+            // `is-number` or the usage error, `_ftol2`, its 32 bits as they are (`0x5ac0ae`).
+            let id = ftol_arg(lua, id, "Usage: PickupAction(slot)")? as u32;
             let mut changed = Vec::new();
             let placed = pickup_action(&mut crate::script::model_mut_of(lua), id, &mut changed);
             let repaint = match placed {
@@ -196,7 +200,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "PlaceAction",
-        lua.create_function(|lua, id: u32| {
+        lua.create_function(|lua, id: NumArg| {
+            // `is-number` or the usage error, `_ftol2`, its 32 bits as they are (`0x5ab861`).
+            let id = ftol_arg(lua, id, "Usage: PlaceAction(slot)")? as u32;
             let mut changed = Vec::new();
             let placed = place_action(&mut crate::script::model_mut_of(lua), id, &mut changed);
             let repaint = match placed {

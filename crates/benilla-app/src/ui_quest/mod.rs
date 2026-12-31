@@ -40,6 +40,10 @@ pub(crate) struct QuestGiver {
     pub(crate) npc: Option<u64>,
     /// The last published panel, kept past the close until the next publish or world entry (`0x58c692`, `0x58b956`).
     pub(crate) view: Option<QuestView>,
+    /// The last detail, progress or reward packet from a giver the client did not hold. The setter (`0x58c5a0`) stored nothing for it, so `view` keeps the panel, its text, giver, sharer and quest; the publishers (`0x58dd50`, `0x58ba80`) stored the title, items and money, which lie over `view`'s until the next held publish.
+    unheld: Option<QuestView>,
+    /// The last unheld details' objectives, which a later unheld progress or offer leaves: their buffer is the details handler's alone (`0x58c720`).
+    unheld_objectives: Option<String>,
     /// The last greeting's rows in wire order, moved out of its view: a later panel and the close keep them, and only a greeting's publish and world entry clear them (`0x58c5e2`, `0x58b979` -> `0x58b720`).
     greeting_rows: Vec<QuestListEntry>,
     /// The reference's close-on-cancel latch, written by DETAILS and OFFER_REWARD and by
@@ -82,10 +86,50 @@ impl QuestGiver {
         }
         self.npc = Some(npc);
         self.view = Some(view);
+        self.unheld = None;
+        self.unheld_objectives = None;
         // The reference clears the already-acted latch and the chosen reward on every panel
         // publish.
         self.acted = false;
         self.chosen_reward = 0;
+    }
+
+    /// A panel packet in its handler's turn, `held` the setter's lookup of its giver; returns the event its publisher fires.
+    pub(crate) fn publish(&mut self, held: bool, npc: u64, mut view: QuestView) -> &'static str {
+        if held {
+            let event = panel_event(view.panel());
+            self.open(npc, view);
+            return event;
+        }
+        // The publisher runs past the setter's miss (`0x6d030c`, `0x6d082f`, `0x6d0a15`, `0x6d0d68`).
+        let event = match &mut view {
+            // Its rows join the last greeting's, which only the setter clears (`0x58c5e2`).
+            QuestView::Greeting(list) => {
+                self.greeting_rows.append(&mut list.quests);
+                return "QUEST_GREETING";
+            }
+            QuestView::Progress(_) => "QUEST_PROGRESS",
+            // Details and offer share a publisher, which picks by the panel still stored (`0x58df94`).
+            QuestView::Detail(_) | QuestView::Reward(_) => match self.view {
+                Some(QuestView::Detail(_)) => "QUEST_DETAIL",
+                _ => "QUEST_COMPLETE",
+            },
+        };
+        if let QuestView::Detail(d) = &view {
+            self.unheld_objectives = Some(d.objectives.clone());
+        }
+        self.unheld = Some(view);
+        event
+    }
+
+    /// The reward choices as the last publisher stored them.
+    fn choices(&self) -> &[QuestRewardItem] {
+        match (&self.unheld, &self.view) {
+            (Some(QuestView::Detail(d)), _) => &d.choices,
+            (Some(QuestView::Reward(o)), _) | (_, Some(QuestView::Reward(o))) => &o.choices,
+            (_, Some(QuestView::Detail(d))) => &d.choices,
+            _ => &[],
+        }
     }
 
     /// The window is open while it has a giver, which is what the close tests (`0x58ca85`).
@@ -123,6 +167,8 @@ impl QuestGiver {
     pub(crate) fn enter_world(&mut self) {
         self.clear();
         self.view = None;
+        self.unheld = None;
+        self.unheld_objectives = None;
         self.greeting_rows.clear();
         self.close_on_cancel = 0;
         self.chosen_reward = 0;
@@ -131,6 +177,8 @@ impl QuestGiver {
     pub(crate) fn clear_session(&mut self) {
         self.clear();
         self.view = None;
+        self.unheld = None;
+        self.unheld_objectives = None;
         self.greeting_rows.clear();
         self.messages.clear();
         self.failed_waits.clear();
@@ -273,6 +321,17 @@ pub(crate) fn set_trivial_tracking(world: &mut World, on: bool) {
     }
 }
 
+impl QuestView {
+    fn panel(&self) -> QuestPanel {
+        match self {
+            QuestView::Greeting(_) => QuestPanel::Greeting,
+            QuestView::Detail(_) => QuestPanel::Detail,
+            QuestView::Progress(_) => QuestPanel::Progress,
+            QuestView::Reward(_) => QuestPanel::Reward,
+        }
+    }
+}
+
 impl NpcSession for QuestGiver {
     /// `None` for a quest-starter item, whose guid the range guard would read as a despawned giver
     /// and close the panel at once. The drain still sends to the item guid, which vmangos resolves
@@ -376,13 +435,20 @@ fn snapshot(
 ) -> Option<QuestState> {
     // The wire sends quest text unexpanded; the client substitutes `$N`, `$B` and `$G`.
     let sub = |t: &str| crate::npc_text::substitute(t, macros);
-    let mut state = match giver.view.as_ref()? {
-        QuestView::Greeting(l) => QuestState {
+    // Nothing was ever stored: the panel global is zero, a greeting.
+    let blank = QuestState {
+        panel: QuestPanel::Greeting,
+        ..Default::default()
+    };
+    let mut state = match giver.unheld.as_ref().or(giver.view.as_ref()) {
+        None if giver.greeting_rows.is_empty() => return None,
+        None => blank,
+        Some(QuestView::Greeting(l)) => QuestState {
             panel: QuestPanel::Greeting,
             greeting: sub(&l.greeting),
             ..Default::default()
         },
-        QuestView::Detail(d) => QuestState {
+        Some(QuestView::Detail(d)) => QuestState {
             panel: QuestPanel::Detail,
             title: sub(&d.title),
             body: sub(&d.details),
@@ -395,7 +461,7 @@ fn snapshot(
             reward_spell: reward_spell_view(d.extra.spell, d.extra.spell_cast, spells),
             ..Default::default()
         },
-        QuestView::Progress(p) => QuestState {
+        Some(QuestView::Progress(p)) => QuestState {
             panel: QuestPanel::Progress,
             title: sub(&p.title),
             body: sub(&p.request_text),
@@ -404,7 +470,7 @@ fn snapshot(
             completable: p.is_complete,
             ..Default::default()
         },
-        QuestView::Reward(o) => QuestState {
+        Some(QuestView::Reward(o)) => QuestState {
             panel: QuestPanel::Reward,
             title: sub(&o.title),
             body: sub(&o.offer_text),
@@ -417,6 +483,26 @@ fn snapshot(
             ..Default::default()
         },
     };
+    // Over a miss, the panel and the text the setter stores are the kept panel's (`0x58c692`, `0x58c6a3`), as are the objectives unless details wrote new ones (`0x58c720`).
+    if giver.unheld.is_some() {
+        let (panel, body, greeting) = match giver.view.as_ref() {
+            Some(QuestView::Greeting(l)) => (QuestPanel::Greeting, "", l.greeting.as_str()),
+            Some(QuestView::Detail(d)) => (QuestPanel::Detail, d.details.as_str(), ""),
+            Some(QuestView::Progress(p)) => (QuestPanel::Progress, p.request_text.as_str(), ""),
+            Some(QuestView::Reward(o)) => (QuestPanel::Reward, o.offer_text.as_str(), ""),
+            None => (QuestPanel::Greeting, "", ""),
+        };
+        state.panel = panel;
+        state.body = sub(body);
+        state.greeting = sub(greeting);
+        let kept = match giver.view.as_ref() {
+            Some(QuestView::Detail(d)) => Some(&d.objectives),
+            _ => None,
+        };
+        if let Some(objectives) = giver.unheld_objectives.as_ref().or(kept) {
+            state.objectives = sub(objectives);
+        }
+    }
     // The row getters test the count alone, never the panel (`0x58bdd3`, `0x58be03`, `0x58be6f`, `0x58bf10`).
     state.greeting_quests = giver
         .greeting_rows
@@ -489,10 +575,14 @@ fn panel_state(
             &commands,
         )
     });
-    let (Some(view), Some((store, _))) = (giver.view.as_ref(), self_q.iter().next()) else {
+    let published = giver.unheld.as_ref().or(giver.view.as_ref());
+    let (Some(view), Some((store, _))) = (published, self_q.iter().next()) else {
         return Some(st);
     };
-    let name = player.as_ref().map_or("", |p| p.name.as_str());
+    let name = player
+        .as_ref()
+        .and_then(crate::npc_text::Subject::name)
+        .unwrap_or("");
     let (extra, flags, suggested) = match view {
         QuestView::Detail(d) => (Some(&d.extra), d.flags, d.suggested_players),
         QuestView::Reward(o) => (Some(&o.extra), o.quest_flags, o.suggested_players),
@@ -511,8 +601,8 @@ fn panel_state(
     Some(st)
 }
 
-/// A panel packet's publish and event (`0x58dfb5`, `0x58bb4c`, `0x58dfc9`, `0x58ba77`), in the handler's turn; a different giver's open window closes first (`0x58c6cc`).
-pub(crate) fn publish_panel(world: &mut World) {
+/// A panel packet's publish and `event` (`0x58dfb5`, `0x58bb4c`, `0x58dfc9`, `0x58ba77`), with none the stored panel's, in the handler's turn; a different giver's open window closes first (`0x58c6cc`).
+pub(crate) fn publish_panel(world: &mut World, event: Option<&'static str>) {
     let state = match world.run_system_cached(panel_state) {
         Ok(state) => state,
         Err(e) => {
@@ -521,7 +611,7 @@ pub(crate) fn publish_panel(world: &mut World) {
         }
     };
     crate::ui_script::live::with_live_world(world, |script| {
-        let event = state.as_ref().map(|s| panel_event(s.panel));
+        let event = event.or_else(|| state.as_ref().map(|s| panel_event(s.panel)));
         script.set_quest(state);
         // The panel events carry no argument: the frame reads `UnitName("npc")` (`QuestFrame.lua:63`).
         if let Some(event) = event {
@@ -530,15 +620,23 @@ pub(crate) fn publish_panel(world: &mut World) {
     });
 }
 
-/// The set-current's interact target (`0x58c5bb`-`0x58c6cc`): a giver held as an item, unit or GameObject (`0x58c5c7`, `0x58c5d0`) takes it, unless it is a GameObject already holding it (`0x58c6a9`-`0x58c6c6`).
-pub(crate) fn take_interact_target(world: &mut World, npc: u64) {
-    /// `TYPEMASK_ITEM | TYPEMASK_UNIT | TYPEMASK_GAMEOBJECT`.
-    const GIVER_TYPES: u32 = 0x2a;
-    let held = world
+/// The setter's lookup (`0x58c5bb`): `npc` held as an item, unit or GameObject (`0x58c5c7`, `0x58c5d0`), our own player among the units.
+fn holds_giver(world: &World, npc: u64) -> bool {
+    world
         .get_resource::<GuidIndex>()
         .and_then(|i| i.0.get(&npc).copied())
-        .and_then(|e| world.get::<crate::net::ObjectStore>(e))
-        .is_some_and(|s| s.0.type_mask() & GIVER_TYPES != 0);
+        .and_then(|e| world.get::<ObjectStore>(e))
+        .is_some_and(is_giver)
+}
+
+/// `TYPEMASK_ITEM | TYPEMASK_UNIT | TYPEMASK_GAMEOBJECT`.
+fn is_giver(object: &ObjectStore) -> bool {
+    object.0.type_mask() & 0x2a != 0
+}
+
+/// The set-current's interact target (`0x58c5bb`-`0x58c6cc`): a giver held as an item, unit or GameObject (`0x58c5c7`, `0x58c5d0`) takes it, unless it is a GameObject already holding it (`0x58c6a9`-`0x58c6c6`).
+pub(crate) fn take_interact_target(world: &mut World, npc: u64) {
+    let held = holds_giver(world, npc);
     let target = world
         .get_resource::<crate::ui_session::InteractTarget>()
         .and_then(|t| t.0);
@@ -864,17 +962,16 @@ pub(crate) fn act(
         }
         // From the reward panel, with our player, once (`0x58cfa3`, `0x58cfd3`, `0x58cfd5`).
         QuestAction::Reward(choice) => {
-            let Some(QuestView::Reward(o)) =
-                giver.view.as_ref().filter(|_| own_player && !giver.acted)
-            else {
+            if !own_player || giver.acted || !matches!(giver.view, Some(QuestView::Reward(_))) {
                 return none;
-            };
+            }
             let Some(quest) = quest else {
                 return none;
             };
             // With choices offered, one out of range is refused and the chosen row's item latched ahead of the tutorial (`0x58cff1`-`0x58cff9`, `0x58d005`).
-            if !o.choices.is_empty() {
-                let Some(row) = usize::try_from(choice).ok().and_then(|i| o.choices.get(i)) else {
+            let choices = giver.choices();
+            if !choices.is_empty() {
+                let Some(row) = usize::try_from(choice).ok().and_then(|i| choices.get(i)) else {
                     return QuestActOutcome {
                         invalid: true,
                         ..Default::default()
@@ -986,12 +1083,7 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let player = crate::npc_text::Subject {
-            name: "Tri".into(),
-            race: 1,
-            class: 1,
-            gender: 0,
-        };
+        let player = crate::npc_text::Subject::player("Tri".into(), (1, 1, 0));
         let snap = snapshot(
             &giver,
             &items,
@@ -1907,7 +1999,7 @@ mod tests {
         app.world_mut()
             .non_send_resource_mut::<QuestGiver>()
             .open(d.npc, QuestView::Detail(d));
-        publish_panel(app.world_mut());
+        publish_panel(app.world_mut(), None);
         app.world_mut()
             .resource_mut::<Items>()
             .insert_template(6_529, Some(crate::items::test_template("Shiny Bauble")));
@@ -2001,7 +2093,7 @@ mod tests {
             app.world_mut()
                 .non_send_resource_mut::<QuestGiver>()
                 .open(npc, view);
-            publish_panel(app.world_mut());
+            publish_panel(app.world_mut(), None);
         };
         let rows = |app: &App| {
             app.world()

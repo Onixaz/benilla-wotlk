@@ -1286,7 +1286,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 let (text, clean) = crate::npc_text::substitute_checked(
                     &msg.text,
                     &crate::npc_text::MacroContext {
-                        subject: subject.as_ref(),
+                        subject: Some(&subject),
                         states: &states,
                         achievement: link.as_deref(),
                     },
@@ -2575,43 +2575,41 @@ fn is_pet_guid(guid: u64) -> bool {
     (guid >> 32) as u32 & 0xf0f0_0000 == 0xf040_0000
 }
 
-/// The `$`-macro parser's subject (`0x579590`): the unit in view, else the player name record;
-/// its name is the receiver's sent name first, then the unit's, then the record's. `None` when
-/// there is neither unit, record nor name, which fails every person token.
+/// The `$`-macro parser's subject (`0x579590`): the receiver's name as the add holds it, and the
+/// unit in view under its guid, else the player name record.
 fn macro_subject(
     guid: u64,
     receiver_name: Option<&str>,
     index: &crate::net::GuidIndex,
     stores: &Query<&ObjectStore>,
     names: &NameCache,
-) -> Option<crate::npc_text::Subject> {
-    let store = index.0.get(&guid).and_then(|e| stores.get(*e).ok());
-    let record = is_player_guid(guid)
-        .then(|| names.peek(guid))
-        .flatten()
-        .filter(|_| store.is_none());
-    if store.is_none() && record.is_none() && receiver_name.is_none() {
-        return None;
-    }
-    let name = receiver_name
-        .or_else(|| store.and_then(|s| names.peek_unit(guid, Some(s))))
-        .or(record)
-        .unwrap_or_default()
-        .to_string();
-    let (race, class, gender) = match store {
-        Some(s) => (
-            s.0.unit_race().unwrap_or(0),
-            s.0.unit_class().unwrap_or(0),
-            s.0.unit_gender().unwrap_or(0),
-        ),
-        None => names.player_traits(guid).unwrap_or((0, 0, 0)),
+) -> crate::npc_text::Subject {
+    use crate::npc_text::Found;
+    let found = match index.0.get(&guid).and_then(|e| stores.get(*e).ok()) {
+        Some(s) => {
+            let name = names.peek_unit(guid, Some(s)).unwrap_or_default().into();
+            let gender = s.0.unit_gender().unwrap_or(0);
+            Some(if is_player_guid(guid) {
+                let race = s.0.unit_race().unwrap_or(0);
+                let class = s.0.unit_class().unwrap_or(0);
+                let traits = Some((race, class, gender));
+                Found::Player { name, traits }
+            } else {
+                Found::Creature { name, gender }
+            })
+        }
+        None => is_player_guid(guid)
+            .then(|| names.peek(guid))
+            .flatten()
+            .map(|name| Found::Player {
+                name: name.into(),
+                traits: names.player_traits(guid),
+            }),
     };
-    Some(crate::npc_text::Subject {
-        name,
-        race,
-        class,
-        gender,
-    })
+    crate::npc_text::Subject {
+        sent_name: receiver_name.map(str::to_string),
+        found,
+    }
 }
 
 /// The add's sender test, on the guid and not the chat type: a line sent without its sender's

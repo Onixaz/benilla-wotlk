@@ -3,6 +3,7 @@
 //! opaque, a fade that ticks only at the bottom, and every scroll call re-arming the displayed
 //! lines' fade, which is what brings a faded chat back.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
@@ -332,8 +333,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // SetMaxLines wipes the ring.
     m.set(
         "SetMaxLines",
-        lua.create_function(|lua, (this, n): (Table, i64)| {
-            with_smf(lua, &this, |smf| smf.set_max_lines(n.max(1) as usize))?;
+        lua.create_function(|lua, (this, n): (Table, NumArg)| {
+            // `is-number` and `_ftol2` (`0x973835`) above 0, else the usage error (`0x97384c`).
+            let n = crate::script::editbox::positive_lines(lua, &this, n, "SetMaxLines(maxLines)")?;
+            with_smf(lua, &this, |smf| smf.set_max_lines(n as usize))?;
             super::free_line_strings(lua, frame_handle_of(lua, &this)?);
             Ok(())
         })?,

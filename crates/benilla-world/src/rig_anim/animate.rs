@@ -216,12 +216,16 @@ impl Pass<'_, '_, '_> {
         if !held {
             rig.last_root = Some(frame.affine());
             if skin.is_some() || rig.has_special {
+                // A frame's rig faces its frame's camera, the world's the world's.
+                let cam = rig
+                    .view
+                    .map_or(self.cam, |view| view_facing(view, self.nodes));
                 worlds = Some(compose_worlds_from(
                     rig,
                     skin,
                     frame,
                     self.ibps,
-                    self.cam,
+                    cam,
                     &mut lane.composed,
                 ));
             }
@@ -277,7 +281,12 @@ impl Pass<'_, '_, '_> {
 
 /// The world camera's facing, set by its own step ahead of the scene (`0x821a90`).
 fn facing(cam: &Query<Entity, With<WorldCamera>>, nodes: &Nodes) -> Facing {
-    let (_, global, ..) = nodes.get(cam.single().ok()?).ok()?;
+    view_facing(cam.single().ok()?, nodes)
+}
+
+/// The facing of the camera `view`, as it stands this frame.
+fn view_facing(view: Entity, nodes: &Nodes) -> Facing {
+    let (_, global, ..) = nodes.get(view).ok()?;
     Some((*global.forward(), *global.right(), *global.up()))
 }
 
@@ -1085,6 +1094,45 @@ mod tests {
 
     fn camera(app: &mut App, place: Transform) -> Entity {
         app.world_mut().spawn((WorldCamera, place)).id()
+    }
+
+    /// A rig in a model frame's scene faces its billboard bones to that scene's camera, not the
+    /// world's: a frame walks its own scene with its own camera (`0x95ff39`).
+    #[test]
+    fn a_billboard_bone_faces_its_scenes_own_camera() {
+        let mut app = app();
+        camera(&mut app, at(0.0, 0.0, 10.0));
+        // The frame's camera, east of the rig and looking back at it; its own placement, so the
+        // step that places the scene keeps it there.
+        let place = Transform::from_xyz(10.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let view = app
+            .world_mut()
+            .spawn((place, GlobalTransform::from(place)))
+            .id();
+        let mut facing = joint(-1, Vec3::new(5.0, 1.0, 0.0));
+        facing.billboard = Some(BillboardKind::LockZ);
+        let sk = skeleton(vec![facing]);
+        let mut worn = |view: Option<Entity>| {
+            let host = app
+                .world_mut()
+                .spawn((SceneMover, Transform::default()))
+                .id();
+            let anchor = rig(&mut app, host, host, &sk, &[0])[0];
+            app.world_mut().get_mut::<RigPose>(host).unwrap().view = view;
+            anchor
+        };
+        let in_world = worn(None);
+        let in_frame = worn(Some(view));
+        app.update();
+        let face = |e| global(&app, e).rotation();
+        assert!(
+            (face(in_world) * -Vec3::Z).dot(Vec3::Z) > 0.999,
+            "the world's rig faces the world's camera"
+        );
+        assert!(
+            (face(in_frame) * -Vec3::Z).dot(Vec3::X) > 0.999,
+            "the frame's rig faces the frame's camera"
+        );
     }
 
     /// A billboard bone's anchor faces the camera, what hangs on it rides the turned frame, and

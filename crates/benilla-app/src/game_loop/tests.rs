@@ -430,6 +430,8 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_world::wdl::stream_wdl", "World/World"),
     ("benilla_world::weather::precip::", "World/World"),
+    // The taxi mount's call (`0x4d0110` at `0x4fab78`), ahead of the tail's trajectory.
+    ("benilla_app::sound::creature::taxi_calls", "World/Tail"),
     // The tail's trajectory update (`0x6fe7e0`), and the world state UI timers (`0x5488f0`).
     ("benilla_app::vehicle::shot::", "World/Tail"),
     ("benilla_app::vehicle::targeting::", "World/Tail"),
@@ -2462,8 +2464,13 @@ const WALK_TO_FILL_SHOWS: [&str; 3] = [
     "benilla_world::particles::sim::simulate_particles",
 ];
 
-/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
-const LATE_SHOWS: &[&str] = &["benilla_app::portrait::booth::push_booth_mat_alpha"];
+/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects:
+/// a model frame's batches, which its frame's relight hides until their lit twin is ready, and the
+/// booths' alpha floor.
+const LATE_SHOWS: &[&str] = &[
+    "benilla_app::portrait::frame_units::frame_lights",
+    "benilla_app::portrait::booth::push_booth_mat_alpha",
+];
 
 /// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
 /// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the

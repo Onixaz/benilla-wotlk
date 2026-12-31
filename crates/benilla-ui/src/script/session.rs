@@ -2,8 +2,8 @@
 //! and the cinematic skip. Each is a [`super::ScriptCall::Session`] the host runs inside the call,
 //! as 12340's verbs send or set before they return (`0x510430`, `0x510450`, `0x51ac90`,
 //! `0x5109f0`, `0x510a00`, `0x5222e0`); the server decides whether a logout is instant or a
-//! 20-second countdown. The tainted-code gate of `CancelLogout` and `ReloadUI` waits on the
-//! hardware-event flag (#1450).
+//! 20-second countdown. `CancelLogout` and `ReloadUI` take tainted code only inside a hardware
+//! event ([`super::taint::hardware_event_allows`]).
 
 use mlua::Lua;
 
@@ -44,6 +44,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: mlua::MultiValue| {
+                let gated = matches!(
+                    request,
+                    SessionRequest::CancelLogout | SessionRequest::ReloadUi
+                );
+                if gated && !super::taint::hardware_event_allows(lua) {
+                    return Ok(());
+                }
                 super::calls::make(lua, super::ScriptCall::Session(request));
                 Ok(())
             })?,

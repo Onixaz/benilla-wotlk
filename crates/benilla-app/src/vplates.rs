@@ -236,7 +236,7 @@ fn plate_skull(boss: bool, reaction: u8, level: u32, my_level: u32) -> bool {
 
 /// The active player's drunk turn value (`0x4f7290`), `None` when both `PLAYER_BYTES_3` byte 1
 /// and `PLAYER_FAKE_INEBRIATION` are zero (`0x98e8bc`-`0x98e8cf`).
-fn drunk_turn_value(self_store: &ObjectStore) -> Option<f32> {
+pub(crate) fn drunk_turn_value(self_store: &ObjectStore) -> Option<f32> {
     let byte = self_store.0.player_drunk_byte().unwrap_or(0);
     let fake = self_store.0.player_fake_inebriation();
     if byte == 0 && fake == 0 {
