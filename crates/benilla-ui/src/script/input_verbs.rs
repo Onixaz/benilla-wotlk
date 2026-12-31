@@ -123,7 +123,7 @@ impl UiScript {
     /// hardware-event gate passes while it runs.
     pub fn run_binding(&self, chunk: &str) -> mlua::Result<()> {
         self.model_mut().input.binding_depth += 1;
-        let result = self.run(chunk);
+        let result = super::taint::with_hardware_event(&self.lua, || self.run(chunk));
         self.model_mut().input.binding_depth -= 1;
         result
     }
@@ -134,8 +134,10 @@ impl UiScript {
     /// not `runOnUp`. A `SPELL`, `ITEM`, `MACRO` or `CLICK` command runs its own arm.
     pub fn execute_binding(&self, command: &str, down: bool) -> mlua::Result<bool> {
         self.model_mut().input.binding_depth += 1;
-        let result = super::binding_commands::run_special(&self.lua, command, down)
-            .unwrap_or_else(|| super::keybind::run_command(&self.lua, command, down));
+        let result = super::taint::with_hardware_event(&self.lua, || {
+            super::binding_commands::run_special(&self.lua, command, down)
+                .unwrap_or_else(|| super::keybind::run_command(&self.lua, command, down))
+        });
         self.model_mut().input.binding_depth -= 1;
         result
     }
@@ -161,6 +163,13 @@ pub(super) fn in_binding(lua: &Lua) -> bool {
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     model.input.binding_depth > 0
+}
+
+/// The movement verbs' gate: a binding body is running. The secure caller takes the hardware
+/// event with it (`0x519241`).
+fn movement_gate(lua: &Lua) -> bool {
+    super::taint::consume_hardware_event(lua);
+    in_binding(lua)
 }
 
 fn push(lua: &Lua, input: BindingInput) {
@@ -299,7 +308,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             start,
             lua.create_function(move |lua, _: MultiValue| {
-                if in_binding(lua) {
+                if movement_gate(lua) {
                     let changed = set_bit(lua, input.bit());
                     push(lua, BindingInput::Start(input));
                     if changed && start_cancels(lua, input.bit()) {
@@ -315,7 +324,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             stop,
             lua.create_function(move |lua, args: MultiValue| {
-                if in_binding(lua) {
+                if movement_gate(lua) {
                     let sticky = input == HeldInput::CameraOrSelectOrMove
                         && bool_or_default(args.front(), false);
                     let changed = clear_bit(lua, input.bit());
@@ -339,7 +348,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "MoveAndSteerStart",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 for input in [HeldInput::CameraOrSelectOrMove, HeldInput::TurnOrAction] {
                     let changed = set_bit(lua, input.bit());
                     push(lua, BindingInput::Start(input));
@@ -354,7 +363,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "MoveAndSteerStop",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 for input in [HeldInput::CameraOrSelectOrMove, HeldInput::TurnOrAction] {
                     clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, false));
@@ -369,7 +378,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                if !in_binding(lua) {
+                if !movement_gate(lua) {
                     return Ok(());
                 }
                 if !autorun {
@@ -406,7 +415,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "JumpOrAscendStart",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 if set_bit(lua, HeldInput::Ascend.bit()) {
                     push(lua, BindingInput::Start(HeldInput::Ascend));
                     push_call(lua, ScriptCall::MoverResync);
@@ -427,7 +436,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                if in_binding(lua) {
+                if movement_gate(lua) {
                     let changed = clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, false));
                     if changed {
@@ -732,7 +741,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SitStandOrDescendStart",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 let changed = set_bit(lua, HeldInput::Descend.bit());
                 push(lua, BindingInput::Start(HeldInput::Descend));
                 // Its sync on a change, ahead of the abort (`0x5fc122`).
