@@ -152,8 +152,10 @@ pub(crate) enum SpellKitShake {
 /// path does, so a cast's GO never takes the same spell's aura models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FxClass {
-    /// Precast and channel holds, reaped by the cast router's edges.
+    /// Channel and other holds, which a cast's end leaves.
     Hold,
+    /// A precast kit's models, which a cast's end takes (`0x7fec2f`).
+    PrecastKit,
     /// Stage 2 under a live aura, reaped only by [`arm_aura_state_fx`].
     AuraState,
     /// The missile model held on the caster during the cast, one per unit: a new hold, the
@@ -2469,7 +2471,7 @@ fn clear_cast_state(
     out.fx.write(SpellKitFx::Reap {
         entity,
         spell_id,
-        class: FxClass::Hold,
+        class: FxClass::PrecastKit,
     });
     let kit = resolve_kit(spells, visuals, spell_id, |s| s.precast, weapon);
     clear_visual_kit(clears, entity, kit.as_ref());
@@ -2611,7 +2613,7 @@ fn play_precast_kit(
             entity,
             spell_id,
             persistent: true,
-            class: FxClass::Hold,
+            class: FxClass::PrecastKit,
             stage: FxStage::Relive,
             effects,
         });
@@ -3118,7 +3120,7 @@ pub(super) fn route_cast_visuals(
                     out.fx.write(SpellKitFx::Reap {
                         entity: ev.entity,
                         spell_id: prior,
-                        class: FxClass::Hold,
+                        class: FxClass::PrecastKit,
                     });
                     let kit = resolve_kit(
                         spells,
@@ -3844,7 +3846,7 @@ fn clear_spell_visuals(
     entity: Entity,
     spell_id: u32,
 ) {
-    for class in [FxClass::AuraState, FxClass::Hold] {
+    for class in [FxClass::AuraState, FxClass::Hold, FxClass::PrecastKit] {
         fx.write(SpellKitFx::Reap {
             entity,
             spell_id,
