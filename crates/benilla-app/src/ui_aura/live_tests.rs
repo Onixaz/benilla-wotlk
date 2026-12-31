@@ -443,6 +443,29 @@ fn an_all_packets_live_tracking_aura_sets_the_tracking_spell() {
     assert_eq!(seen(&mut app), ["MINIMAP_UPDATE_TRACKING", "player=0"]);
 }
 
+/// An `ALL` packet's record with no effect bit runs neither the bar update nor the tracking set
+/// (`0x72f8fc`).
+#[test]
+fn an_all_packets_record_with_no_effect_sets_nothing() {
+    let mut app = app();
+    knows_find_minerals(&mut app);
+    let record = aura(FIND_MINERALS, 1).map(|r| benilla_protocol::messages::AuraRecord {
+        flags: r.flags & !7,
+        ..r
+    });
+    packets(
+        &mut app,
+        vec![SessionEvent::AuraUpdate(AuraUpdate {
+            unit: ME,
+            all: true,
+            slots: vec![(5, record)],
+        })],
+    );
+    assert_eq!(tracking(&mut app), 0);
+    flush(&mut app);
+    assert_eq!(seen(&mut app), ["player=0"]);
+}
+
 /// The tracking spell is the engine's: an aura packet before any UI stands sets it, and a new UI,
 /// a login's or a reload's, reads it at the call (`0xbeba68`).
 #[test]

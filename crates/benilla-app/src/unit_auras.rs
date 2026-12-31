@@ -457,12 +457,14 @@ fn on_aura_update(
     // Each aura of ours that came or went: its effect's usable update, then, for a single update
     // only, the removal's (`0x722090`) or the add's (`0x727760`) bar update, tracking and form. An
     // `ALL` packet runs the removal's core alone for each aura it drops (`0x72f803`), then the bar
-    // update and tracking for every live one (`0x72f9a2`, `0x72f9b5`).
+    // update and tracking for every live one (`0x72f9a2`, `0x72f9b5`), past a record with no spell or
+    // no effect bit (`0x72f8f4`-`0x72f8fe`).
     let live: Vec<u32> = if update.all && mine {
         update
             .slots
             .iter()
-            .filter_map(|(_, r)| r.map(|r| r.spell_id))
+            .filter_map(|(_, r)| r.filter(|r| r.spell_id != 0 && r.is_live()))
+            .map(|r| r.spell_id)
             .collect()
     } else {
         Vec::new()
