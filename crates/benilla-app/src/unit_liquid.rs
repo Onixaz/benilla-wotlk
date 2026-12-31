@@ -113,14 +113,20 @@ impl UnitLiquids<'_, '_> {
     ) -> Option<UnitLiquid> {
         let (net, at, store, no_flags) = self.units.get(unit).ok()?;
         let wow = bevy_to_wow(feet);
-        let liquid = world.liquid_at(who, wow)?;
+        let claim = world.claim(who);
+        let indoors = matches!(claim, LiquidClaim::Inside { .. });
+        let boxed = || {
+            let heights = self.sizes.box_heights(net, store, at)?;
+            Some(heights.map(|h| wow[2] + h))
+        };
+        // A room's pool is asked from the box's bottom (`0x7a1a75`), so the box comes first there.
+        let room_box = indoors.then(boxed).flatten();
+        let from = room_box.map_or(wow[2], |[bottom, _]| bottom);
+        let liquid = world.liquid_from_claimed(claim, wow, from)?;
         let stance = Stance {
             z: wow[2],
-            bounds: self
-                .sizes
-                .box_heights(net, store, at)
-                .map(|b| b.map(|h| wow[2] + h)),
-            indoors: matches!(world.claim(who), LiquidClaim::Inside { .. }),
+            bounds: if indoors { room_box } else { boxed() },
+            indoors,
             no_flags,
         };
         record(liquid, stance)

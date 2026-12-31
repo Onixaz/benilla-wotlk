@@ -37,6 +37,7 @@ mod spatial;
 mod surface;
 
 // The submodules are private: this list is everything the rest of the client may name.
+pub(crate) use query::liquid_from;
 pub use query::{
     camera_claim, describe_at, liquid_at, player_claim, surfaces_at, unit_claim, EyeLiquid,
     FoamPatch, LiquidClaim, LiquidHit, LiquidSource, RoomPlacements, SubmergedEye, Underwater,
