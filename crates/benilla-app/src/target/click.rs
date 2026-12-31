@@ -7005,7 +7005,7 @@ mod tests {
             world.insert_resource(NetCommands(tx));
             world.insert_resource(fx::factions());
             world.insert_resource(fx::spells());
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<crate::spell::PendingCast>();
             world.init_resource::<crate::spell::Cooldowns>();
             world.init_resource::<crate::spell::SpellModifiers>();

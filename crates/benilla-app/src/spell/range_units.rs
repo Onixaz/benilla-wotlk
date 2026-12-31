@@ -445,7 +445,7 @@ mod tests {
                 MoveFlags::empty()
             }));
             world.init_resource::<crate::spell::AutoSelfCast>();
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.insert_resource(crate::net::SelfGuid(Some(ME)));
             let run = UnitSpeeds(speeds());
             world.spawn((

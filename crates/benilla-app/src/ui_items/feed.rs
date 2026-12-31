@@ -625,7 +625,6 @@ impl benilla_ui::script::ReqFields for ReqsOf<'_, '_, '_> {
     }
     fn rep_rank(&self, faction: u32) -> u8 {
         player_rep_rank(
-            self.1,
             self.0.reputations.as_deref(),
             self.0.factions.as_deref(),
             faction,
@@ -698,9 +697,8 @@ pub(crate) fn player_skill(me: &benilla_protocol::ObjectFields, skill: u32) -> O
         .map(|s| u32::from(s.value).saturating_add_signed(i32::from(s.perm_bonus)))
 }
 
-/// The player's reputation rank with `faction`: the DBC base for the race and class plus the standing; 0 for a faction with no reputation row.
+/// The player's reputation rank with `faction`: the store's base plus the standing; 0 for a faction with no reputation row.
 pub(crate) fn player_rep_rank(
-    me: &benilla_protocol::ObjectFields,
     reputations: Option<&crate::net::Reputations>,
     factions: Option<&crate::target::Factions>,
     faction: u32,
@@ -708,12 +706,8 @@ pub(crate) fn player_rep_rank(
     let Some(info) = factions.and_then(|f| f.catalog().reputation_faction(faction)) else {
         return 0;
     };
-    let standing = usize::try_from(info.rep_index)
-        .ok()
-        .and_then(|i| reputations?.0.get(i))
-        .map_or(0, |&(_, s)| s);
-    let (race, class) = (me.unit_race().unwrap_or(0), me.unit_class().unwrap_or(0));
-    benilla_formats::reputation_rank(info.base_for(race, class) + standing)
+    let standing = reputations.map_or(0, |r| r.standing(info.rep_index));
+    benilla_formats::reputation_rank(standing)
 }
 
 /// The dual-wield test: a known spell whose Effect[0] is 40 (`SPELL_EFFECT_DUAL_WIELD`).
