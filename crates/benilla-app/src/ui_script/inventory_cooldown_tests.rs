@@ -99,8 +99,8 @@ fn player_fields(guid: u64, slot: u8, item: Option<u64>) -> ObjectFields {
 }
 
 /// The rig: our player and another, the item in `owner`'s `slot`, with `template` and `fields`, a
-/// use-enchant row `ENCHANT` (charges 2, its use effect at index `effect`), the two spells' rows,
-/// and no cooldown running.
+/// named use-enchant row `ENCHANT` (charges 2, its use effect at index `effect`), the two spells'
+/// rows, and no cooldown running.
 pub(super) struct Rig {
     app: App,
 }
@@ -124,7 +124,10 @@ impl Rig {
     ) -> Self {
         let mut effects = [EnchantEffect::default(); 3];
         effects[effect] = use_effect(ENCHANT_SPELL);
-        let enchants = EnchantCatalog::from_rows(HashMap::new(), HashMap::new(), HashMap::new())
+        // Named, as every stock row with a use effect is: the doll slot's view, which
+        // `GetItemCooldown` reads a worn copy through, lists only named rows.
+        let names = HashMap::from([(ENCHANT, "Use Enchant".to_string())]);
+        let enchants = EnchantCatalog::from_rows(HashMap::new(), names, HashMap::new())
             .with_row(ENCHANT, 2, effects);
         Self::with_enchants(owner, slot, template, fields, enchants)
     }
