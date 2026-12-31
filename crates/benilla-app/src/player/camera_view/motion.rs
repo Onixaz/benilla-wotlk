@@ -89,6 +89,13 @@ impl MoveView {
     }
 }
 
+impl CameraControl {
+    /// A vehicle seat's zoom is under way, over which no zoom or motion starts.
+    pub(in crate::player) fn seat_zooming(&self) -> bool {
+        self.move_view.seat_zoom && self.distance != self.target_distance
+    }
+}
+
 /// `MoveView*Start` inside its call. A start of in or out takes over a glide the wheel has pending
 /// the same way, which in 12340 is this motion on a timer the start clears.
 pub(crate) fn start_in_call(world: &mut World, motion: ViewMotion, factor: f32) {
@@ -96,7 +103,7 @@ pub(crate) fn start_in_call(world: &mut World, motion: ViewMotion, factor: f32) 
     let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
         return;
     };
-    if rig.move_view.seat_zoom && rig.distance != rig.target_distance {
+    if rig.seat_zooming() {
         return;
     }
     if rig.zoom_glide.is_none() {

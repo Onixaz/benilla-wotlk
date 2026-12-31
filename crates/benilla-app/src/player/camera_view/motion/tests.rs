@@ -4,7 +4,7 @@ use super::*;
 use crate::player::camera::FollowRig;
 use crate::player::camera_dynamics::CameraOptions;
 use crate::player::camera_water::WaterBand;
-use crate::player::camera_zoom::apply_zoom_scroll;
+use crate::player::camera_zoom::{apply_zoom_scroll, zoom_in_call, CAM_MOVE_SPEED};
 use ViewMotion::{Down, In, Left, Out, Right, Up};
 
 /// The reference's defaults.
@@ -208,6 +208,7 @@ fn a_vehicle_seat_s_zoom_ends_in_and_out_and_refuses_starts_until_it_lands() {
     use crate::player::camera_zoom::VehicleZoom;
     let mut world = World::new();
     world.insert_resource(InputEventTime(1000));
+    world.init_resource::<ZoomLimit>();
     let (rig, mut cam) = rig(10.0);
     world.insert_resource(rig);
     start_in_call(&mut world, In, 1.0);
@@ -220,10 +221,11 @@ fn a_vehicle_seat_s_zoom_ends_in_and_out_and_refuses_starts_until_it_lands() {
         .resource_mut::<CameraControl>()
         .apply_vehicle_zoom((1, enter, 1.0), BOUNDS);
     start_in_call(&mut world, Left, 1.0);
+    zoom_in_call(&mut world, 1.0);
     let mut rig = world.resource_mut::<CameraControl>();
     run(&mut rig, &mut cam, 2000);
     assert_eq!((rig.target_distance, cam.yaw()), (14.0, 0.0));
-    apply_zoom_scroll(0.0, 2.0, &mut rig, BOUNDS, None);
+    apply_zoom_scroll(0.0, 2.0, &mut rig, BOUNDS, None, CAM_MOVE_SPEED);
     run(&mut rig, &mut cam, 2000);
     start_in_call(&mut world, Left, 1.0);
     let mut rig = world.resource_mut::<CameraControl>();
