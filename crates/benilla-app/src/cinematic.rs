@@ -277,7 +277,6 @@ fn load_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 fn on_trigger(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut cine: ResMut<Cinematic>,
-    net: Option<Res<NetCommands>>,
     session: Option<Res<crate::ui_logout::LogoutState>>,
     screen: Option<Res<LoadingScreen>>,
     mut fade: Option<ResMut<crate::screen_fade::ScreenFade>>,
@@ -286,10 +285,10 @@ fn on_trigger(
         return;
     };
     info!("net: cinematic {id} triggered");
-    // Last write wins, but the displaced id is still owed its ack.
+    // Last write wins, with no completion for the id it drops: the new fade drops the old one's
+    // begin (`0x5ed4ab`), and only the end sends one (`0x51d89d`).
     if let Some(dropped) = cine.pending.replace(id) {
-        warn!("cinematic: {dropped} displaced by {id} before it started — acking it");
-        ack(net.as_deref());
+        info!("cinematic: {dropped} displaced by {id} before it started");
     }
     // The connection's in-game flag picks the start or the wait (`0x6e2f4e`).
     cine.started = session.is_some_and(|s| s.is_in_game());
@@ -440,14 +439,13 @@ fn begin(
         shots.len(),
         shots.iter().map(|s| s.duration_ms).sum::<u32>()
     );
-    // A trigger on top of a running cinematic replaces it and acks the old one; a GM
-    // `.debug play cinematic` during an intro does this.
+    // A trigger on top of a running cinematic replaces it, with no end and so no completion for the
+    // old one (`0x527ff4`); a GM `.debug play cinematic` during an intro does this.
     if let Some(old) = cine.playing.take() {
-        warn!(
-            "cinematic: {} replaced by {id} while playing — acking it",
+        info!(
+            "cinematic: {} replaced by {id} while playing",
             old.sequence_id
         );
-        ack(net);
     }
     cine.unshot = false;
     static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -870,22 +868,6 @@ mod ack_ledger {
         );
     }
 
-    /// A displaced latch is acked: the server still started the cinematic it dropped.
-    #[test]
-    fn a_displaced_latch_is_acked() {
-        let (net, rx) = wire();
-        let mut cine = Cinematic {
-            pending: Some(41),
-            ..Default::default()
-        };
-        // What `on_trigger` does on the second packet.
-        if let Some(_dropped) = cine.pending.replace(81) {
-            ack(Some(&net));
-        }
-        assert_eq!(acks(&rx), 1);
-        assert_eq!(cine.pending, Some(81));
-    }
-
     /// Leaving the world pays nothing, as the reference's teardown.
     #[test]
     fn abandoning_the_world_acks_nothing() {
@@ -1056,6 +1038,21 @@ mod trigger_turn {
         let cine = world.resource::<Cinematic>();
         assert!(cine.in_progress());
         assert!(!cine.is_playing());
+    }
+
+    /// A trigger over one that waits, fades or plays takes its place with no completion for it
+    /// (`0x5ed4ab`, `0x527ff4`): only an end sends one (`0x51d89d`).
+    #[test]
+    fn a_replaced_cinematic_sends_no_completion() {
+        for in_game in [false, true] {
+            let mut world = world(in_game);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            trigger(&mut world, 41);
+            trigger(&mut world, 81);
+            assert_eq!(world.resource::<Cinematic>().pending, Some(81));
+            assert_eq!(rx.try_iter().count(), 0, "in the game {in_game}");
+        }
     }
 
     /// Ahead of our player's init the id waits (`0x6e2f73`) with the flag down; the init starts it
@@ -1353,9 +1350,12 @@ mod trigger_turn {
     }
 
     /// A trigger with no shot over one that is up ends the flight: the camera is off the body, so
-    /// the flag and the black hold for the world (`0x51d831`).
+    /// the flag and the black hold for the world (`0x51d831`), and the shot it takes over sends no
+    /// completion (`0x527ff4`).
     #[test]
     fn a_shotless_begin_over_a_shot_ends_it_into_the_world_wait() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
         let mut cine = Cinematic::playing_for_test();
         cine.pending = Some(99);
         cine.started = true;
@@ -1366,9 +1366,10 @@ mod trigger_turn {
             &Cinematics::default(),
             &mut |_| anyhow::bail!("no install"),
             None,
-            None,
+            Some(&net),
             &mut fade,
         );
+        assert_eq!(rx.try_iter().count(), 0);
         assert!(!cine.is_playing() && cine.unshot);
         assert!(cine.settling.is_some(), "into the world wait");
         assert!(fade.is_black(), "under black");
