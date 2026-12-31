@@ -1528,7 +1528,7 @@ pub(crate) use events::{
     EffectSound, EventFrame,
 };
 
-/// The `$BTH` breath puffs in a snow zone.
+/// The `$BTH` breath: drunk and underwater bubbles, cold vapour.
 mod breath;
 use breath::{classify_breath, fire_breath};
 
@@ -2096,7 +2096,7 @@ impl Plugin for CreatureAnimPlugin {
         // breath (`0x71fa90` at `0x73dadc`, from the sorted-models pass `0x793450` at `0x79ab2f`) off
         // the area this frame's world update located, ahead of the time advance that fires its
         // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the ranged
-        // prop's flex, the release key's latch, the nock latch, the breath's puff and the swing
+        // prop's flex, the release key's latch, the nock latch, the breath's effect and the swing
         // impacts follow it.
         app.add_systems(
             PostUpdate,
