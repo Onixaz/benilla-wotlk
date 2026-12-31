@@ -2,6 +2,7 @@
 //! `inherits` template expansion and `$parent` name substitution; no widgets and no Lua. It follows
 //! the reference's loader, whose XML tokenizer is an embedded expat and ours `roxmltree`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -18,9 +19,38 @@ pub struct Element {
     /// Execution taint of the XML file/template that authored this node (`0x813be0` stores
     /// `0xd4139c`, `0x48f400` switches taint per inherited template). `0` means secure.
     pub taint: u8,
+    /// The range attributes of each node an `inherits=` merge folded into this element, in load
+    /// order; empty for an element that is its own only node ([`Element::range_nodes`]).
+    pub(crate) merged_nodes: Vec<RangeNode>,
+}
+
+/// What a StatusBar's or Slider's XML load reads from one node: 12340 runs that load on every
+/// node of the template chain, so merged attributes cannot stand in for them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RangeNode {
+    pub(crate) min_value: Option<String>,
+    pub(crate) max_value: Option<String>,
+    pub(crate) default_value: Option<String>,
+    pub(crate) value_step: Option<String>,
 }
 
 impl Element {
+    /// One [`RangeNode`] per node of the template chain, each template before what inherits it
+    /// (`0x493393`), several names in `inherits` in their listed order, this node last.
+    pub(crate) fn range_nodes(&self) -> Cow<'_, [RangeNode]> {
+        if !self.merged_nodes.is_empty() {
+            return Cow::Borrowed(&self.merged_nodes);
+        }
+        // An empty attribute reads as an absent one.
+        let read = |name| self.attr(name).filter(|v| !v.is_empty()).map(String::from);
+        Cow::Owned(vec![RangeNode {
+            min_value: read("minValue"),
+            max_value: read("maxValue"),
+            default_value: read("defaultValue"),
+            value_step: read("valueStep"),
+        }])
+    }
+
     /// Stamp `taint` onto this element and every descendant (called once when a parsed XML
     /// template or instance enters the loader, before `inherits=` expansion merges templates).
     pub fn stamp_taint(&mut self, taint: u8) {
@@ -330,6 +360,7 @@ fn element_from_node(node: roxmltree::Node) -> Element {
             .collect(),
         body: direct_text(node),
         taint: 0,
+        merged_nodes: Vec::new(),
     }
 }
 
@@ -497,27 +528,10 @@ fn expand_inner(
     }
 }
 
-/// A StatusBar node's `defaultValue` loads only with that node's own non-empty `minValue` and
-/// `maxValue` (`0x961f13`-`0x961f42` jump past it), as the XML load runs once per node of the
-/// chain: a node without them neither overrides nor carries a `defaultValue` into the merge.
-fn statusbar_drops_default_value(tag: &str, node: &Element) -> bool {
-    tag.eq_ignore_ascii_case("StatusBar")
-        && !["minValue", "maxValue"]
-            .iter()
-            .all(|a| node.attr(a).is_some_and(|v| !v.is_empty()))
-}
-
 /// [`expand`]'s merge; `over`'s tag wins, and its body when it has one.
 fn merge(base: &Element, over: &Element) -> Element {
     let mut attrs = base.attrs.clone();
-    if statusbar_drops_default_value(&over.tag, base) {
-        attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("defaultValue"));
-    }
-    let drop_over_default = statusbar_drops_default_value(&over.tag, over);
     for (k, v) in &over.attrs {
-        if drop_over_default && k.eq_ignore_ascii_case("defaultValue") {
-            continue;
-        }
         if let Some(slot) = attrs.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
             slot.1 = v.clone();
         } else {
@@ -538,6 +552,7 @@ fn merge(base: &Element, over: &Element) -> Element {
             over.body.clone()
         },
         taint: over.taint,
+        merged_nodes: [base.range_nodes(), over.range_nodes()].concat(),
     }
 }
 
@@ -551,6 +566,7 @@ pub fn inherits_node(tag: &str, inherits: &str) -> Element {
         children: Vec::new(),
         body: String::new(),
         taint: 0,
+        merged_nodes: Vec::new(),
     }
 }
 
