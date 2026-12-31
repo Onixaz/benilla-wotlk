@@ -374,7 +374,7 @@ fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u3
         return;
     };
     let get = |key: &str| crate::ui_chat::combat::global_string(script, key);
-    let name = unit_name(world, player, &get);
+    let name = unit_name(world, player, script);
     let Some(text) = inebriation_line(&get, threshold, is_self, &name, link.as_deref()) else {
         return;
     };
@@ -383,11 +383,10 @@ fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u3
 
 /// The player's unit name with `follow` on (`0x6d00d2` -> `0x72a000`): an image-aura holder is
 /// named by its caster, else its name record, asked on a miss (`0x72a115`); else
-/// `UNKNOWNOBJECT` (`0x72a256`), the static text when that is empty (`0x72a267`).
-fn unit_name(world: &World, guid: u64, get: &dyn Fn(&str) -> Option<String>) -> String {
-    crate::nameplates::world_unit_name(world, guid, true)
-        .or_else(|| get("UNKNOWNOBJECT").filter(|t| !t.is_empty()))
-        .unwrap_or_else(|| "Unknown Being".into())
+/// the string lookup of `UNKNOWNOBJECT` (`0x72a256`), the static text when that is empty
+/// (`0x72a267`).
+fn unit_name(world: &World, guid: u64, script: &UiScript) -> String {
+    crate::nameplates::world_unit_name(world, guid, true).unwrap_or_else(|| script.unknown_being())
 }
 
 /// `SMSG_LEARNED_DANCE_MOVES` (`0x5758a0`) stores the mask only the unbuilt dance studio reads.
