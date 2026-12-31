@@ -414,11 +414,12 @@ impl SpellCatalog {
     }
 
     /// The `SoundEntries` id a failed cast of `display` plays (`0x4cff30`): the first school in
-    /// its mask with a `Resistances.dbc` row gives its fizzle sound.
+    /// its mask with a `Resistances.dbc` row gives its fizzle sound, `None` for a row that has none.
     pub fn fizzle_sound(&self, display: &SpellDisplay) -> Option<u32> {
         (0..7)
             .filter(|i| display.school_mask & (1 << i) != 0)
             .find_map(|i| self.fizzle_sounds[i])
+            .filter(|&sound| sound != 0)
     }
 
     /// The catalog with `declared` as its spell-to-language pairs, for tests.

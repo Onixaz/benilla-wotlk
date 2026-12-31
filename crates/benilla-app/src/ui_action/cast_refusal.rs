@@ -929,5 +929,23 @@ mod tests {
         assert_eq!(sounds.len(), 1);
         assert_eq!(sounds[0].sound_id, 1103);
         assert_eq!(sounds[0].source, Some(entity));
+        // A school whose row has no sound plays none, and no later school's stands in (`0x4cff30`).
+        let mute = benilla_formats::SpellCatalog::from_displays(
+            [(
+                133u32,
+                benilla_formats::SpellDisplay {
+                    school_mask: 0b101,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .with_fizzle_sounds([Some(0), None, Some(1103), None, None, None, None]);
+        world.resource_mut::<super::Spells>().catalog = mute;
+        super::show_refusal_edge(&mut world, super::CastFail::local(133, 0x3c), None);
+        assert!(world
+            .resource::<Messages<crate::net::ServerSoundMessage>>()
+            .is_empty());
     }
 }

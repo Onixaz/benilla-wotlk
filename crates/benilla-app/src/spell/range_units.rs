@@ -124,6 +124,15 @@ impl RangeUnits<'_, '_> {
             .unwrap_or_default()
     }
 
+    /// Whether `store`'s creature record lets it cast and fight mounted (`0x715f70`); never a player.
+    pub(crate) fn fights_mounted(&self, store: &ObjectStore) -> bool {
+        store
+            .0
+            .object_entry()
+            .and_then(|entry| self.names.as_deref()?.creature_record(entry))
+            .is_some_and(|r| r.type_flags & crate::names::type_flags::MOUNTED_COMBAT != 0)
+    }
+
     /// The assist check (`0x7293d0`) from our caster toward `entity`, which the caster always
     /// passes for himself.
     fn caster_assists(&self, entity: Entity, store: &ObjectStore) -> bool {

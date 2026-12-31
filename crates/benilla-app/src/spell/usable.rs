@@ -3646,9 +3646,10 @@ mod tests {
                 ]),
             );
             if cache_weapon_template {
+                // Another class and subclass than the row's: the check must not read them.
                 let mut t = crate::items::test_template("Bow");
-                t.class = class;
-                t.subclass = subclass;
+                t.class = class + 1;
+                t.subclass = subclass + 1;
                 t.ammo_type = ammo_type;
                 t.flags = template_flags;
                 deps.items.insert_template(entry, Some(t));
@@ -3797,7 +3798,7 @@ mod tests {
     }
 
     /// The equipped-item search reads the worn item's class and subclass from `Item.dbc`
-    /// (`0x6de2e5`, `0x6de2f7` -> `0x707220`, `0x707250`), never its template (`0x6de2e3`).
+    /// (`0x6de2e5`, `0x6de2f7` -> `0x707220`, `0x707250`), whatever its template says.
     #[test]
     fn the_equipped_item_search_reads_class_and_subclass_from_item_dbc_without_a_template() {
         let d = ranged_spell(2);

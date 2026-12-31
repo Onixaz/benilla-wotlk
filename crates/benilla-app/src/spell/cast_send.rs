@@ -505,7 +505,10 @@ impl CastLadder<'_, '_> {
                     let fields = Some(&store.0);
                     let spells = self.spells.as_deref();
                     seated_leg(spell_id, def, store.0.unit_stand_state(), false)
-                        .and_then(|_| mounted_leg(spell_id, def, fields, false))
+                        .and_then(|_| {
+                            let fights_mounted = self.range_units.fights_mounted(store);
+                            mounted_leg(spell_id, def, fields, fights_mounted, false)
+                        })
                         .and_then(|_| {
                             form_leg(spell_id, def, fields, false, self.auras_of(caster), spells)
                                 .map(|_| ())
@@ -674,7 +677,7 @@ impl CastLadder<'_, '_> {
             Err(reason) => return (prelude, Some(reason)),
         }
         let auto_dismount = self.auto.dismount(store.0.unit_flags());
-        match mounted_leg(spell_id, def, fields, auto_dismount) {
+        match mounted_leg(spell_id, def, fields, false, auto_dismount) {
             Ok(dismount) => prelude.dismount = dismount,
             Err(reason) => return (prelude, Some(reason)),
         }
@@ -982,6 +985,9 @@ impl CastLadder<'_, '_> {
             self.spells.as_deref(),
             &self.spell_mods,
             &self.area_gate,
+            ctx.rel
+                .self_store
+                .is_some_and(|store| self.range_units.fights_mounted(store)),
         ) {
             let fail = match arg {
                 Some(arg) => CastFail {
@@ -2039,7 +2045,7 @@ fn send_spell_cast(
         attempt.refuse(&mut *press, &mut *pending, fail, 0);
         return;
     }
-    let prelude = match inhibit_legs(spell_id, def, ctx, spells, spell_mods, area_gate) {
+    let prelude = match inhibit_legs(spell_id, def, ctx, spells, spell_mods, area_gate, false) {
         Ok(prelude) => prelude,
         Err((reason, arg)) => {
             let fail = match arg {
@@ -3121,11 +3127,13 @@ fn inhibit_legs(
     spells: Option<&Spells>,
     spell_mods: &crate::spell::SpellModifiers,
     area_gate: &crate::area::CastAreaGate,
+    fights_mounted: bool,
 ) -> Result<CastPrelude, Refusal> {
     let dismount = mounted_leg(
         spell_id,
         def,
         ctx.rel.self_store.map(|s| &s.0),
+        fights_mounted,
         ctx.auto_dismount,
     )
     .map_err(|reason| (reason, None))?;
@@ -3196,17 +3204,19 @@ fn inhibit_legs(
     Ok(prelude)
 }
 
-/// The mounted block (`0x739e8f`, the send's `0x80aee7`): whether the send dismounts, or its refusal.
+/// The mounted block (`0x739e6a`, the send's `0x80aedb`): whether the send dismounts, or its refusal; a creature that fights mounted (`0x739e86`, `0x80aef8`) skips it.
 fn mounted_leg(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
     own: Option<&benilla_protocol::messages::ObjectFields>,
+    fights_mounted: bool,
     auto_dismount: bool,
 ) -> Result<bool, u8> {
     // Unless `Attributes & 0x01000000`, a mounted caster the auto-dismount check refuses reads 0x39
     // "You are mounted"; any other dismounts at the send. The range gate runs first, so mounted and
     // out of range reads "Out of range.".
-    let dismount = validator::cast_mounted_refusal(own.is_some_and(|f| f.unit_is_mounted()), def);
+    let mounted = !fights_mounted && own.is_some_and(|f| f.unit_is_mounted());
+    let dismount = validator::cast_mounted_refusal(mounted, def);
     if dismount && !auto_dismount {
         debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
         return Err(0x39);
@@ -6918,9 +6928,10 @@ mod tests {
                 false,
             );
             if cache_weapon_template {
+                // Another class and subclass than the row's: the check must not read them.
                 let mut t = crate::items::test_template("Bow");
-                t.class = class;
-                t.subclass = subclass;
+                t.class = class + 1;
+                t.subclass = subclass + 1;
                 t.ammo_type = ammo_type;
                 t.flags = template_flags;
                 world
@@ -7064,9 +7075,7 @@ mod tests {
         );
     }
 
-    /// The equipped-item search reads class and subclass from `Item.dbc` (`0x6de2e5`, `0x6de2f7`
-    /// -> `0x707220`, `0x707250`), never the template (`0x6de2e3`): a wrong subclass, a broken
-    /// item and a deprecated one refuse with no template cached, and the row alone passes.
+    /// The equipped-item search needs no template: the worn class and subclass come from `Item.dbc` (`0x6de2e5`, `0x6de2f7` -> `0x707220`, `0x707250`).
     #[test]
     fn the_ranged_attempt_reads_the_worn_class_and_subclass_from_item_dbc_without_a_template() {
         let def = || benilla_formats::SpellDisplay {
@@ -7752,7 +7761,8 @@ mod tests {
 
     /// The pet cursor commit runs the send's stand, mount and form legs (`0x80ae90`-`0x80afa7`)
     /// on the pet with the auto checks false (`0x71b090`, `0x71b0c0`, `0x71b130` answer for the
-    /// active player alone): seated refuses 0x3e, mounted 0x39, and the form its own reason.
+    /// active player alone): seated refuses 0x3e, mounted 0x39, and the form its own reason;
+    /// `Attributes` 0x8000000 and 0x1000000 waive the first two (`0x80ae90`, `0x80aedb`).
     #[test]
     fn a_pet_cursor_commit_reads_the_send_stand_mount_and_form_legs() {
         use benilla_formats::SpellDisplay;
@@ -7815,6 +7825,15 @@ mod tests {
         sent_cast(run(plain(), &[]));
         // Mounted: refusal 0x39 with the auto-dismount check off for a pet.
         refused(run(plain(), &[(FIELD_UNIT_MOUNTDISPLAYID, 2410)]), 0x39);
+        let waives = |attributes| SpellDisplay {
+            attributes,
+            ..Default::default()
+        };
+        sent_cast(run(waives(0x0800_0000), &[(FIELD_UNIT_BYTES_1, 1)]));
+        sent_cast(run(
+            waives(0x0100_0000),
+            &[(FIELD_UNIT_MOUNTDISPLAYID, 2410)],
+        ));
         // Shaped: the form check's own refusal (`NotShapeshift`, 0x3d) with auto-unshift off.
         let shifted = [(FIELD_UNIT_BYTES_2, 15u32 << 24)];
         refused(
@@ -7834,6 +7853,82 @@ mod tests {
             },
             &shifted,
         ));
+    }
+
+    /// A mounted pet whose creature record has type flag 0x800 casts mounted (`0x715f70`), in the attempt (`0x739e86`) and at the cursor's send (`0x80aef8`); without the flag it is refused.
+    #[test]
+    fn a_pet_that_fights_mounted_casts_from_its_mount() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        const SPELL: u32 = 5001;
+        const PET: u64 = 0x2a;
+        const ENTRY: u32 = 28605;
+        for cursor in [true, false] {
+            for type_flags in [0x800, 0] {
+                let (mut world, rx, _me) = sender_world();
+                let mut spells = Spells::empty_for_tests();
+                spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                    [(SPELL, benilla_formats::SpellDisplay::default())]
+                        .into_iter()
+                        .collect(),
+                );
+                world.insert_resource(spells);
+                world.init_resource::<crate::names::NameCache>();
+                world
+                    .resource_mut::<crate::names::NameCache>()
+                    .insert_creature(
+                        ENTRY,
+                        Some(crate::names::CreatureRecord {
+                            type_flags,
+                            ..Default::default()
+                        }),
+                    );
+                let store = || {
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (FIELD_OBJECT_TYPE, 0x9),
+                        (FIELD_OBJECT_ENTRY, ENTRY),
+                        (FIELD_UNIT_HEALTH, 100),
+                        (FIELD_UNIT_MOUNTDISPLAYID, 2410),
+                    ]))
+                };
+                let pet = world.spawn(store()).id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(PET, pet);
+                let leaked: &'static _ = Box::leak(Box::new(store()));
+                world
+                    .run_system_once(move |mut ladder: CastLadder| {
+                        if cursor {
+                            ladder.commit_targeted(
+                                SPELL,
+                                CastCommit::Pet { caster: PET },
+                                TargetedBind::Unit(0x99),
+                            );
+                        } else {
+                            let mut c = ctx();
+                            c.self_guid = Some(PET);
+                            c.auto_dismount = false;
+                            c.rel.self_store = Some(leaked);
+                            ladder.send_pet(SPELL, &c, PET);
+                        }
+                    })
+                    .expect("the cast runs as a one-shot system");
+                let refusals = crate::ui_action::take_refusals(&mut world);
+                let casts = rx
+                    .try_iter()
+                    .filter(|c| matches!(c, ClientCommand::PetCastSpell { .. }))
+                    .count();
+                if type_flags == 0 {
+                    assert_eq!(refusals, vec![CastFail::local(SPELL, 0x39)], "{cursor}");
+                    assert_eq!(casts, 0, "{cursor}");
+                } else {
+                    assert!(refusals.is_empty(), "{cursor}: {refusals:?}");
+                    assert_eq!(casts, 1, "{cursor}");
+                }
+            }
+        }
     }
 
     /// The cursor's send (`0x80ac90` at its click) takes the flying leg too: with the mover
