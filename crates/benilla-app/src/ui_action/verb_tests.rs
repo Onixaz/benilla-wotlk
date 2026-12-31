@@ -368,6 +368,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
                 facing_fixed: false,
                 fall_from: None,
                 cycle: None,
+                backward: false,
             });
         }
         app.world_mut()

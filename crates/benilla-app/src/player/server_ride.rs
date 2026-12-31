@@ -634,7 +634,11 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
     player.model_yaw = yaw;
     player.server_riding = true;
     player.ride_spline_id = spline.id;
-    player.move_flags = move_flags::FORWARD;
+    player.move_flags = if spline.backward {
+        move_flags::BACKWARD
+    } else {
+        move_flags::FORWARD
+    };
     player.fall = None;
 }
 
