@@ -45,7 +45,7 @@ const VIEW_COUNT: usize = CAMERA_VIEW_COUNT as usize;
 const USER_VIEW_MIN: usize = CAMERA_USER_VIEW_MIN as usize;
 const USER_VIEW_MAX: usize = CAMERA_USER_VIEW_MAX as usize;
 
-/// The barber chair's view, internal index 7, which its open selects (`0x603900`).
+/// The barber chair's view, internal index 7, which its open writes and selects (`0x603900`).
 const BARBER_VIEW: usize = 7;
 
 /// How near a stored field must be to its default string to count as it (`[0xa1e34c]`): yards of
@@ -180,6 +180,17 @@ impl CameraViews {
         .all(|off| off.abs() < VIEW_DEFAULT_EPS)
     }
 
+    /// The chair's open stores its pose in view 7 and selects it (`0x603900`): level and from the
+    /// front (`0x52fc57`, `0x52fc62`), so never the default, and no return arms while seated.
+    fn enter_barber(&mut self, distance: f32) {
+        self.barber_left.get_or_insert(self.current);
+        self.views[BARBER_VIEW] = ViewPose {
+            distance,
+            pitch: 0.0,
+            yaw: std::f32::consts::PI,
+        };
+    }
+
     /// `SetView`, and whether the index moved: the gate on writing the CVar.
     fn set(&mut self, view: usize) -> (ViewPose, bool) {
         let moved = self.current != view;
@@ -286,9 +297,9 @@ fn drain_view_requests(mut targets: ViewTargets, mut barber: MessageReader<Barbe
         let face_yaw = targets.player.facing();
         match *request {
             BarberView::Enter { distance } => {
-                let current = targets.views.current;
-                targets.views.barber_left.get_or_insert(current);
-                targets.rig.target_distance = distance.clamp(CAM_DIST_MIN, CAM_DIST_MAX);
+                let distance = distance.clamp(CAM_DIST_MIN, CAM_DIST_MAX);
+                targets.views.enter_barber(distance);
+                targets.rig.target_distance = distance;
                 targets.rig.zoom_glide = Some(CAM_MOVE_SPEED);
                 cam.pitch = 0.0;
                 cam.yaw = wrap_pi(face_yaw + std::f32::consts::PI);
@@ -583,14 +594,19 @@ mod tests {
         }
     }
 
-    /// The barber chair selects view 7 (`0x603900`), so a custom view left behind is not asked.
+    /// The barber chair selects view 7 with a pose of its own (`0x603900`), never the default one,
+    /// even at the default's distance; the view left behind is not asked until it is back.
     #[test]
     fn the_barber_chair_asks_its_own_view() {
-        let mut views = CameraViews::default();
-        views.save(2, ViewPose::shipped(4));
-        assert!(!views.current_is_default());
-        views.barber_left = Some(2);
-        assert!(views.current_is_default());
+        for left in [ViewPose::shipped(2), ViewPose::shipped(4)] {
+            let mut views = CameraViews::default();
+            views.save(2, left);
+            let before = views.current_is_default();
+            views.enter_barber(ViewPose::shipped(BARBER_VIEW).distance);
+            assert!(!views.current_is_default(), "seated");
+            assert_eq!(views.barber_left.take(), Some(2));
+            assert_eq!(views.current_is_default(), before, "stood up");
+        }
     }
 
     #[test]
