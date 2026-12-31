@@ -297,8 +297,8 @@ pub(super) enum WriterSwap {
     },
     /// The world session is over and the link kept: the writer goes back to the read thread on
     /// this reply once [`ClientCommand::LeftWorld`] says the teardown's sends are queued, and
-    /// commands drop from there until the next install.
-    Reclaim(Sender<WorldWriter>),
+    /// commands drop from there until the next install. `None` answers with no writer held.
+    Reclaim(Sender<Option<WorldWriter>>),
 }
 
 /// Everything [`spawn_net`] hands the app.
@@ -1280,11 +1280,13 @@ fn reclaim(writer_tx: &Sender<WriterSwap>) -> Result<Option<WorldWriter>> {
     if writer_tx.send(WriterSwap::Reclaim(reply)).is_err() {
         return Ok(None);
     }
-    // The install went ahead of this on the same channel, so the writer is there to return.
-    returned
-        .recv()
-        .map(Some)
-        .map_err(|_| anyhow!("the write thread held no world writer to return"))
+    match returned.recv() {
+        // The install went ahead of this on the same channel, so the writer is there to return.
+        Ok(None) => Err(anyhow!("the write thread held no world writer to return")),
+        Ok(writer) => Ok(writer),
+        // Gone before the app's leave, as at an Exit Game.
+        Err(_) => Ok(None),
+    }
 }
 
 /// `WOW_REFUSE_LOGIN=1` makes the server refuse the run's first character login, which cannot be
@@ -1309,7 +1311,7 @@ fn refuse_once(guid: u64) -> u64 {
 /// The two halves of a writer's return: the read thread's ask and the app's leave.
 #[derive(Default)]
 struct HandBack {
-    asked: Option<Sender<WorldWriter>>,
+    asked: Option<Sender<Option<WorldWriter>>>,
     left: bool,
 }
 
@@ -1321,9 +1323,7 @@ impl HandBack {
         }
         if let Some(reply) = self.asked.take() {
             self.left = false;
-            if let Some(w) = writer.take() {
-                let _ = reply.send(w);
-            }
+            let _ = reply.send(writer.take());
         }
     }
 }

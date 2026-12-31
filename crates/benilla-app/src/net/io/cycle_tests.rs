@@ -969,6 +969,31 @@ fn a_refused_login_under_the_stock_screens_waits_for_the_screens_ask() {
     assert_eq!(realmd.logons(), 1, "no realmd logon");
 }
 
+/// The writer's ask is an app exit when the write thread goes before the app's leave, and an error
+/// when it holds no writer to give.
+#[test]
+fn a_writer_asked_back_at_the_apps_exit_is_no_error() {
+    use super::{reclaim, writer_loop};
+    use crate::net::ClientCommand;
+    for leaves in [false, true] {
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (swap_tx, swap_rx) = crossbeam_channel::unbounded();
+        if leaves {
+            cmd_tx.send(ClientCommand::LeftWorld).unwrap();
+        }
+        let app = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(100));
+            drop(cmd_tx);
+        });
+        let loops = thread::spawn(move || {
+            writer_loop(&cmd_rx, swap_rx, &Mutex::new(PingClock::default()), None);
+        });
+        assert_eq!(reclaim(&swap_tx).is_err(), leaves);
+        app.join().unwrap();
+        loops.join().unwrap();
+    }
+}
+
 /// With no world writer and the link parked, account data and the exit's
 /// barrier go to the parked session in order, where every other command is still dropped.
 #[test]
