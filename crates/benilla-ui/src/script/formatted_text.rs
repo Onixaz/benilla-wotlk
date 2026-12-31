@@ -994,26 +994,45 @@ mod tests {
         assert_eq!(formatted(&s, r#""a%cb", 0"#).as_deref(), Some("a"));
     }
 
+    /// An unknown conversion and a spec past 125 bytes raise through `luaL_error` (`0x818329`,
+    /// `0x818175`), with the calling line ahead, before their argument is read.
     #[test]
     fn an_unknown_conversion_or_a_long_spec_raises() {
         let s = wotlk();
+        let long = format!("'%{}d', 'x'", "1".repeat(126));
         for (args, msg) in [
-            (r#""%q", 1"#, "invalid option in `format'"),
-            (r#""50%""#, "invalid option in `format'"),
+            ("'%q', 'x'", "invalid option in `format'"),
+            ("'50%'", "invalid option in `format'"),
             (
-                &format!(r#""%{}d", 1"#, "1".repeat(126)) as &str,
+                &long as &str,
                 "invalid format (width or precision too long)",
             ),
         ] {
-            let err = s
-                .eval::<()>(&format!("Label:SetFormattedText({args})"))
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains(msg), "{args}: {err}");
+            assert_eq!(
+                raised(&s, &format!("Label:SetFormattedText({args})")),
+                format!("Caller.lua:1: {msg}"),
+                "{args}"
+            );
         }
         // 125 is the longest spec taken.
         let long = formatted(&s, &format!(r#""%{}d", 1"#, "0".repeat(124) + "8"));
         assert_eq!(long.map(|t| t.len()), Some(8));
+    }
+
+    /// The font check (`0x48d838`) comes before the formatter: a fontless string raises it,
+    /// whatever its arguments.
+    #[test]
+    fn a_fontless_string_raises_font_not_set_before_a_bad_argument() {
+        let s = wotlk();
+        s.eval::<()>(r#"NoFont = Holder:CreateFontString("NoFont", "ARTWORK")"#)
+            .unwrap();
+        for args in ["'%d', 'x'", "nil", "'%q'"] {
+            let err = raised(&s, &format!("NoFont:SetFormattedText({args})"));
+            assert!(
+                err.ends_with("NoFont:SetFormattedText(): Font not set"),
+                "{args}: {err}"
+            );
+        }
     }
 
     /// The 4096-byte buffer holds 4095 bytes and the terminator.
