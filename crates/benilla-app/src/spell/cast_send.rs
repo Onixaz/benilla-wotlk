@@ -132,10 +132,15 @@ pub(crate) fn casts_as_pet(
     }
 }
 
+/// `0x80d636`-`0x80d645`: `AttributesEx6 & 0x10000000` turns the attack pick's nearest-enemy search off.
+fn pick_searches(def: &benilla_formats::SpellDisplay) -> bool {
+    def.attributes_ex6 & 0x1000_0000 == 0
+}
+
 /// The class byte the finisher rung tests (`0x80d57d`).
 const CLASS_WARRIOR: u8 = 1;
 
-/// A player's spell press held at the cast attempt's attack pick in a harness without the press's step queue; with it, the pick is a step of its own ([`attack_pick_step`]).
+/// A spell press held at the cast attempt's attack pick in a harness without the press's step queue; with it, the pick is a step of its own ([`attack_pick_step`]).
 #[derive(Resource, Default)]
 pub(crate) struct HeldForPick(Option<HeldCast>);
 
@@ -147,6 +152,19 @@ pub(crate) struct HeldCast {
     pub(crate) passed: Option<u64>,
     /// The attempt's record count, taken at its top (`0x80cda8`), which its rest keeps.
     pub(crate) count: u8,
+    /// The pet or vehicle whose press this is; `None` for the player's.
+    pub(crate) pet: Option<u64>,
+    /// An owner cast (`0x80cd3e`): the player casts the pet's press.
+    pub(crate) owner_casts: bool,
+    /// Whether the pick may select the nearest enemy ([`pick_searches`]).
+    pub(crate) search: bool,
+}
+
+impl HeldCast {
+    /// The unit the validator runs on (`0x80d65f`); `None` for the player.
+    pub(crate) fn actor(&self) -> Option<u64> {
+        self.pet.filter(|_| !self.owner_casts)
+    }
 }
 
 /// Where a cast attempt enters its ladder: its top, below the targeting cursor's stop (`0x80d3ce`), or below the attack pick (`0x80d661`).
@@ -221,6 +239,8 @@ pub(crate) struct CastLadder<'w, 's> {
         Option<Res<'w, crate::net::PlayedClock>>,
         Option<Res<'w, crate::items::Enchants>>,
     ),
+    /// The units attacking (`[unit+0xa20]`), which skips a pet's attack pick (`0x80d648`).
+    attacking: Query<'w, 's, (), With<crate::creature_anim::Engaged>>,
     /// The critter arm of the active-spell test; absent in a harness without the spell plugin.
     pub(crate) summons: Option<Res<'w, super::SummonSlots>>,
     /// The area leg of the player's cast.
@@ -782,13 +802,13 @@ impl CastLadder<'_, '_> {
         self.send_pet_from(spell_id, ctx, pet, None);
     }
 
-    /// [`Self::send_pet`], or with `rest` (the record's count) its rungs below the targeting cursor's stop alone.
+    /// [`Self::send_pet`], or with `rest` (the rung and the record's count) its rungs below that rung alone.
     fn send_pet_from(
         &mut self,
         spell_id: u32,
         ctx: &cast_target::CastContext,
         pet: u64,
-        rest: Option<u8>,
+        rest: Option<(Rung, u8)>,
     ) {
         let now = Instant::now();
         let Some(d) = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id)) else {
@@ -798,8 +818,9 @@ impl CastLadder<'_, '_> {
             return;
         }
         // The attempt files its record with the next count (`0x80cda8`).
-        let count = rest.unwrap_or_else(|| self.pending.take_count());
-        let rest = rest.is_some();
+        let count = rest.map_or_else(|| self.pending.take_count(), |(_, count)| count);
+        let from = rest.map_or(Rung::Top, |(from, _)| from);
+        let rest = from > Rung::Top;
         let commit = CastCommit::Pet { caster: pet };
         let gate = self.finishes(ctx.self_guid);
         let attempt = Attempt {
@@ -850,9 +871,10 @@ impl CastLadder<'_, '_> {
                 return;
             }
         }
+        let above_pick = from < Rung::AttackPick;
         // A ranged-slot spell on another caster needs its ranged virtual item (`0x80d47f` ->
         // `0x80d5af` -> `0x71f440`), else refusal `0x1c`.
-        if d.attributes & 0x2 != 0 {
+        if above_pick && d.attributes & 0x2 != 0 {
             let usable = ctx.rel.self_store.is_some_and(|store| {
                 let entry = store.0.unit_virtual_item_entry(2).unwrap_or(0);
                 let display = entry != 0
@@ -876,7 +898,7 @@ impl CastLadder<'_, '_> {
             }
         }
         // The finisher rung (`0x80d4e7`-`0x80d5fd`) on the pet: no combo points refuses unless the caster's aura 262 waives it (`0x80d56a`).
-        if d.needs_combo_points() && ctx.combo_points == 0 {
+        if above_pick && d.needs_combo_points() && ctx.combo_points == 0 {
             let waived = self.spells.as_deref().is_some_and(|sp| {
                 super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d)
             });
@@ -898,6 +920,37 @@ impl CastLadder<'_, '_> {
                 );
                 return;
             }
+        }
+        // The attack pick on the casting unit, unless it is attacking (`0x80d623`-`0x80d67c`).
+        let attacking = ctx
+            .self_guid
+            .and_then(|guid| self.objects.entity(guid))
+            .is_some_and(|e| self.attacking.contains(e));
+        if above_pick && d.initiates_combat() && !attacking {
+            debug!("ui_pet: pet cast {spell_id} holds for the attack pick");
+            let held = HeldCast {
+                spell_id,
+                passed: ctx.selection_guid,
+                count,
+                pet: Some(pet),
+                owner_casts: ctx.self_guid != Some(pet),
+                search: pick_searches(d),
+            };
+            if self.press.raises_at_step() {
+                self.press.attack_pick(LadderRest {
+                    spell_id,
+                    commit,
+                    bound_object: None,
+                    hold: Some(held),
+                    candidate: ctx.selection_guid,
+                    owner_casts: held.owner_casts,
+                    count,
+                    from: Rung::AttackPick,
+                });
+            } else {
+                self.held_for_pick.0 = Some(held);
+            }
+            return;
         }
         let candidates = cast_target::CastCandidates {
             selection: ctx.selection_guid,
@@ -1348,6 +1401,9 @@ impl CastLadder<'_, '_> {
             spell_id,
             passed,
             count: 0,
+            pet: None,
+            owner_casts: false,
+            search: true,
         };
         self.send_bound(
             spell_id,
@@ -1368,6 +1424,10 @@ impl CastLadder<'_, '_> {
     /// A held press after its pick, at the unit the pick left selected: the rungs below the pick, with the attempt's own count (`0x80d661`, `0x80d6ad`).
     pub(crate) fn resume_after_pick(&mut self, held: HeldCast, ctx: &cast_target::CastContext) {
         let from = Some((Rung::AttackPick, held.count));
+        if let Some(pet) = held.pet {
+            self.send_pet_from(held.spell_id, ctx, pet, from);
+            return;
+        }
         self.send_bound(
             held.spell_id,
             ctx,
@@ -1893,9 +1953,13 @@ fn send_spell_cast(
     // range.".
     if let Some(held) = hold.filter(|_| above_pick) {
         let engaged = self_player.single().is_ok_and(|(_, engaged, _)| engaged);
-        if def.is_some_and(|d| d.initiates_combat()) && !engaged {
+        if let Some(d) = def.filter(|d| d.initiates_combat() && !engaged) {
             debug!("ui_action: cast {spell_id} holds for the attack pick");
-            let held = HeldCast { count, ..held };
+            let held = HeldCast {
+                count,
+                search: pick_searches(d),
+                ..held
+            };
             // The pick runs the target setter, whose signals its listeners hear before the rungs below it run (`0x80d661` -> `0x72bdb0` -> `0x524bf0`, then `0x80d6ad`).
             if press.raises_at_step() {
                 press.attack_pick(LadderRest {
@@ -2802,7 +2866,8 @@ pub(crate) fn run_ladder_rest(
     match rest.commit {
         CastCommit::Pet { caster } => {
             let ctx = targeting.pet_context(caster, rest.candidate, rest.owner_casts);
-            ladder.send_pet_from(rest.spell_id, &ctx, caster, Some(rest.count));
+            let from = Some((rest.from, rest.count));
+            ladder.send_pet_from(rest.spell_id, &ctx, caster, from);
         }
         commit => {
             let ctx = targeting.context_at(cast_target::Aim::Unit(rest.candidate));
@@ -5038,6 +5103,9 @@ mod tests {
                 spell_id: RAPTOR_STRIKE,
                 passed: None,
                 count,
+                pet: None,
+                owner_casts: false,
+                search: true,
             })
         );
         assert!(rx.try_recv().is_err(), "a held press sends nothing");
@@ -5555,7 +5623,9 @@ mod tests {
                         rel,
                         ..ctx()
                     };
-                    ladder.send_pet(spell, &ctx, PET);
+                    // Past the attack pick, which needs the target scan.
+                    let count = ladder.pending.take_count();
+                    ladder.send_pet_from(spell, &ctx, PET, Some((Rung::AttackPick, count)));
                 })
                 .expect("the ladder runs as a one-shot system");
             let waiting = world
