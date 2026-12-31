@@ -123,8 +123,20 @@ fn classify(effect: u32, aura: u32) -> (bool, bool, bool) {
 /// op 2 for auras 10, 103 and 183. Both quantize to 1/128; a rounding effect floors the minimum and
 /// ceils the maximum.
 fn effect_points(d: &SpellDisplay, slot: usize, ctx: &TokenContext, level: u32) -> (f32, f32) {
+    let skill = if level == 0 { (ctx.skill)(d.id) } else { 0 };
+    let mods = ctx.mods.filter(|_| !ctx.unmodified_points);
+    effect_points_with(d, slot, skill, mods, level)
+}
+
+fn effect_points_with(
+    d: &SpellDisplay,
+    slot: usize,
+    skill: u32,
+    mods: Option<&dyn SpellMods>,
+    level: u32,
+) -> (f32, f32) {
     let level = if level == 0 {
-        skill_level(ctx, d)
+        d.skill_level(skill)
     } else {
         level
     } as i32;
@@ -147,7 +159,7 @@ fn effect_points(d: &SpellDisplay, slot: usize, ctx: &TokenContext, level: u32) 
     );
     let aura = d.effect_apply_aura[slot];
     let (rounds, periodic, damage) = classify(d.effects[slot], aura);
-    if let Some(mods) = ctx.mods.filter(|_| !ctx.unmodified_points) {
+    if let Some(mods) = mods {
         let slot_op = [3, 12, 23][slot];
         let damage_op = damage.then_some(if periodic { 22 } else { 0 });
         let aura_op = matches!(aura, 10 | 103 | 183).then_some(2);
@@ -165,6 +177,18 @@ fn effect_points(d: &SpellDisplay, slot: usize, ctx: &TokenContext, level: u32) 
     } else {
         (min, max)
     }
+}
+
+/// The effect's whole bounds (`0x8016c0`): the slot's min and max at the active player's spell
+/// level from its `skill` value, with `mods`, each truncated toward zero.
+pub fn effect_points_int(
+    d: &SpellDisplay,
+    slot: usize,
+    skill: u32,
+    mods: Option<&dyn SpellMods>,
+) -> (i32, i32) {
+    let (min, max) = effect_points_with(d, slot, skill, mods, 0);
+    (min.trunc() as i32, max.trunc() as i32)
 }
 
 fn modify_int(ctx: &TokenContext, d: &SpellDisplay, op: u8, value: i32) -> i32 {
