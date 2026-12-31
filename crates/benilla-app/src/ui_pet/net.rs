@@ -89,9 +89,10 @@ fn on_spells(
     combat: PetCombat,
     player: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mods: Res<crate::spell::SpellModifiers>,
 ) {
     if let SessionEvent::PetSpells(spells) = ev {
-        let changed = pet_spells(*spells, catalog.as_deref(), &mut bar, &mut list);
+        let changed = pet_spells(*spells, catalog.as_deref(), &mods, &mut bar, &mut list);
         let held = combat.held(bar.spells.pet_guid);
         let dead = player.iter().next().is_some_and(player_dead);
         set_pet_tail(changed, &mut bar, &mut possess, held, dead, &mut ui);
@@ -480,6 +481,7 @@ fn on_guids(In(ev): In<SessionEvent>, mut bar: ResMut<PetBar>, mut list: ResMut<
 fn pet_spells(
     spells: PetSpells,
     catalog: Option<&Spells>,
+    mods: &crate::spell::SpellModifiers,
     bar: &mut PetBar,
     list: &mut super::PetList,
 ) -> bool {
@@ -559,7 +561,7 @@ fn pet_spells(
     bar.cooldowns.clear_silent();
     for cd in &spells.cooldowns {
         let display = catalog.and_then(|c| c.catalog.get(cd.spell_id));
-        bar.cooldowns.seed_pet(cd, display, now);
+        bar.cooldowns.seed_pet(cd, display, mods, now);
     }
     bar.spells = spells;
     changed
@@ -707,10 +709,16 @@ mod tests {
     fn a_zero_guid_tears_the_whole_bar_down() {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
-        pet_spells(a_bar(0x2A), None, &mut bar, &mut list);
+        pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         assert_eq!(bar.spells.pet_guid, 0x2A);
 
-        pet_spells(PetSpells::default(), None, &mut bar, &mut list);
+        pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         assert_eq!(bar.spells, PetSpells::default());
         assert!(!bar.has_bar());
     }
@@ -724,17 +732,29 @@ mod tests {
         let mut charm = a_bar(0x2A);
         charm.duration_ms = 60_000;
         let before = Instant::now();
-        pet_spells(charm.clone(), None, &mut bar, &mut list);
+        pet_spells(
+            charm.clone(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         let left = bar.expires.expect("armed").duration_since(before);
         assert!(
             left >= std::time::Duration::from_secs(60) && left < std::time::Duration::from_secs(61)
         );
 
-        pet_spells(a_bar(0x2A), None, &mut bar, &mut list);
+        pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         assert_eq!(bar.expires, None, "a 0 duration clears it");
-        pet_spells(charm, None, &mut bar, &mut list);
+        pet_spells(charm, None, &Default::default(), &mut bar, &mut list);
         assert!(bar.expires.is_some());
-        pet_spells(PetSpells::default(), None, &mut bar, &mut list);
+        pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         assert_eq!(bar.expires, None, "the teardown clears it");
     }
 
@@ -742,7 +762,7 @@ mod tests {
     fn pet_mode_only_writes_its_own_bar() {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
-        pet_spells(a_bar(0x2A), None, &mut bar, &mut list);
+        pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
 
         pet_mode(
             PetMode {
@@ -775,7 +795,7 @@ mod tests {
         let mut possess = super::super::possess::PossessSpell::default();
         let mut ui = crate::ui_script::live::UiEvents::default();
         let mut set = |bar: &mut PetBar, guid, in_combat: Option<bool>| {
-            let changed = pet_spells(a_bar(guid), None, bar, &mut list);
+            let changed = pet_spells(a_bar(guid), None, &Default::default(), bar, &mut list);
             let held = in_combat.map(|in_combat| HeldPet {
                 in_combat,
                 can_gain_xp: false,
@@ -849,14 +869,14 @@ mod tests {
     fn the_pet_list_follows_the_setter_and_the_guid_packet() {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
-        pet_spells(a_bar(0x2A), None, &mut bar, &mut list);
+        pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         assert_eq!(list.0, [0x2A]);
 
         pet_guids(vec![0x2A, 0x99, 0x77], &mut bar, &mut list);
         assert_eq!(bar.spells.pet_guid, 0x2A);
-        pet_spells(a_bar(0x77), None, &mut bar, &mut list);
+        pet_spells(a_bar(0x77), None, &Default::default(), &mut bar, &mut list);
         assert_eq!(list.0, [0x77, 0x99, 0x2A], "a swap with the head");
-        pet_spells(a_bar(0x55), None, &mut bar, &mut list);
+        pet_spells(a_bar(0x55), None, &Default::default(), &mut bar, &mut list);
         assert_eq!(list.0, [0x55]);
 
         pet_guids(vec![0x99], &mut bar, &mut list);
@@ -865,7 +885,13 @@ mod tests {
         assert!(!bar.has_bar(), "an empty list is no pet");
         assert!(!bar.spells.bar[0].is_empty(), "the words stay");
 
-        pet_spells(PetSpells::default(), None, &mut bar, &mut list);
+        pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         assert!(list.0.is_empty());
     }
 
@@ -874,18 +900,30 @@ mod tests {
     fn the_setters_change_test_ignores_the_guid_list() {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
-        assert!(pet_spells(a_bar(0x2A), None, &mut bar, &mut list));
+        assert!(pet_spells(
+            a_bar(0x2A),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list
+        ));
         pet_guids(vec![0x99], &mut bar, &mut list);
         assert!(
-            pet_spells(a_bar(0x99), None, &mut bar, &mut list),
+            pet_spells(a_bar(0x99), None, &Default::default(), &mut bar, &mut list),
             "the cache still holds the old pet"
         );
         pet_guids(Vec::new(), &mut bar, &mut list);
         assert!(
-            !pet_spells(a_bar(0x99), None, &mut bar, &mut list),
+            !pet_spells(a_bar(0x99), None, &Default::default(), &mut bar, &mut list),
             "an emptied list leaves the cache"
         );
-        assert!(pet_spells(PetSpells::default(), None, &mut bar, &mut list));
+        assert!(pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list
+        ));
         assert_eq!(bar.cached, 0);
     }
 
@@ -955,16 +993,28 @@ mod tests {
         let mut list = super::super::PetList::default();
         let mut possess = super::super::possess::PossessSpell::default();
         let mut ui = crate::ui_script::live::UiEvents::default();
-        let changed = pet_spells(a_bar(0x2A), None, &mut bar, &mut list);
+        let changed = pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
         bar.attacking = true;
-        let changed = pet_spells(PetSpells::default(), None, &mut bar, &mut list);
+        let changed = pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
         assert!(!bar.attacking);
         assert_eq!(bar.spells, PetSpells::default());
         assert!(list.0.is_empty());
         bar.attacking = true;
-        let changed = pet_spells(PetSpells::default(), None, &mut bar, &mut list);
+        let changed = pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         assert!(!changed);
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
         assert!(bar.attacking, "no change, no drop");
@@ -977,7 +1027,7 @@ mod tests {
         let mut list = super::super::PetList::default();
         let mut possess = super::super::possess::PossessSpell::default();
         let mut ui = crate::ui_script::live::UiEvents::default();
-        let changed = pet_spells(a_bar(0x2A), None, &mut bar, &mut list);
+        let changed = pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, true, &mut ui);
         // The pet's talent tabs follow its family between the combat tests and `UNIT_PET` (`0x5d6aa0`).
         assert_eq!(
@@ -985,7 +1035,13 @@ mod tests {
             ["<world>", "UNIT_PET", "<world>", "RAISED_AS_GHOUL"]
         );
         let mut ui = crate::ui_script::live::UiEvents::default();
-        let changed = pet_spells(PetSpells::default(), None, &mut bar, &mut list);
+        let changed = pet_spells(
+            PetSpells::default(),
+            None,
+            &Default::default(),
+            &mut bar,
+            &mut list,
+        );
         set_pet_tail(changed, &mut bar, &mut possess, None, true, &mut ui);
         // The combo zero, then the talent tabs' reset (`0x5d6ab6`).
         assert_eq!(
@@ -1000,7 +1056,7 @@ mod tests {
             ]
         );
         let mut ui = crate::ui_script::live::UiEvents::default();
-        let changed = pet_spells(a_bar(0x2B), None, &mut bar, &mut list);
+        let changed = pet_spells(a_bar(0x2B), None, &Default::default(), &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
         assert_eq!(ui.names(), ["<world>", "UNIT_PET", "<world>"]);
     }

@@ -208,9 +208,30 @@ pub(crate) struct EffectHost {
     pub missile: bool,
     /// Its parts cast into no shadow map: a shard, which is no map entity's model (`0x7bba55`).
     pub shadowless: bool,
+    /// Its batches take the room's light through the root's node, as a map entity's do.
+    pub room_lit: bool,
     /// Optional scene clock ms (`[scene+0xc]` ahead of `0x81c9c0`) for arming the rig; defaults to
     /// `now` in ms when unset.
     pub arm_clock_ms: Option<i64>,
+}
+
+/// The interior-light membership of a batch whose [`EffectHost`] asks for it.
+fn room_lit(
+    host: EffectHost,
+    part: &EntityPart,
+    material: &Handle<WowModelMaterial>,
+    root: Entity,
+) -> Option<(
+    benilla_world::interior::InteriorLit,
+    benilla_world::interior::ClassifiedBy,
+)> {
+    benilla_world::interior::part_interior_lit(
+        material,
+        part.material_interior.as_ref(),
+        part.material_interior_bake.as_ref(),
+        root,
+    )
+    .filter(|_| host.room_lit)
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer, its first sequence
@@ -463,6 +484,9 @@ pub(crate) fn attach_effect_visuals_in(
             if let Some(twin) = twin {
                 child.insert(twin.clone());
             }
+            if let Some(lit) = room_lit(host, part, material, root) {
+                child.insert(lit);
+            }
         }
     });
     for ((part, material), twin) in parts.iter().zip(&part_materials).zip(&alpha_twins) {
@@ -524,6 +548,9 @@ pub(crate) fn attach_effect_visuals_in(
         }
         if let Some(twin) = twin {
             spawned.insert(twin.clone());
+        }
+        if let Some(lit) = room_lit(host, part, material, root) {
+            spawned.insert(lit);
         }
     }
     // Ground quads as projected decals on their joints: texture, blend, fog policy and RGB loop
@@ -1812,6 +1839,7 @@ pub(super) fn attach_spell_fx(
                     detached: planted,
                     missile: false,
                     shadowless: false,
+                    room_lit: false,
                     arm_clock_ms: Some(spawn_ms),
                 },
                 // A kit effect runs the stage's lifecycle.

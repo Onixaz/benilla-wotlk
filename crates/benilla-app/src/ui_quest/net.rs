@@ -8,7 +8,8 @@ use bevy::prelude::*;
 
 use super::{QuestGiver, QuestStatuses};
 use crate::creature_anim::QueueNpcEmotes;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
+use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore};
+use crate::quest_markers::GO_TYPE_QUESTGIVER;
 use crate::ui_action::{show_in_turn, UiError};
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
@@ -33,9 +34,15 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::Disconnected, on_session_end);
 }
 
-fn on_giver_status(In(ev): In<SessionEvent>, mut statuses: ResMut<QuestStatuses>) {
+fn on_giver_status(
+    In(ev): In<SessionEvent>,
+    mut statuses: ResMut<QuestStatuses>,
+    index: Res<GuidIndex>,
+    stores: Query<&ObjectStore>,
+) {
     if let SessionEvent::QuestGiverStatus { npc, status } = ev {
-        quest_giver_status(npc, status, &mut statuses);
+        let store = index.0.get(&npc).and_then(|&e| stores.get(e).ok());
+        quest_giver_status(npc, store, status, &mut statuses);
     }
 }
 
@@ -248,16 +255,23 @@ fn on_session_end(
     statuses.clear_session();
 }
 
-/// `SMSG_QUESTGIVER_STATUS`: one guid's `dialog_status`, for the markers and the minimap dot. A
-/// GameObject's answer is dropped, as the reference's resolves the guid by `TYPEMASK_UNIT` and
-/// exits; vmangos answers GameObjects (`QuestHandler.cpp:40`). The guid's shape gives the same
-/// partition. The reference's second test, `UNIT_NPC_FLAGS & 0x2` on the unit, is not built; the
-/// marker query's teardown covers a giver whose flag clears.
-fn quest_giver_status(npc: u64, status: u32, quest: &mut QuestStatuses) {
+/// `SMSG_QUESTGIVER_STATUS` and each entry of the multiple answer, for the markers and the minimap
+/// dot. The reference finds any object by the guid (mask 1, `0x6d11c0`, `0x6d1230`) and keeps the
+/// status if it takes one (vtable `+0x4c`): a GameObject's takes it at type 2 alone (`0x70f7b0`).
+/// The reference's test of a unit's `UNIT_NPC_FLAGS & 0x2` is not built; the marker query's teardown
+/// covers a giver whose flag clears.
+fn quest_giver_status(
+    npc: u64,
+    store: Option<&ObjectStore>,
+    status: u32,
+    quest: &mut QuestStatuses,
+) {
     use benilla_protocol::guid;
-    if !(guid::is_player(npc) || guid::is_creature_or_pet(npc)) {
-        debug!("net: dropping a non-unit questgiver status ({npc:#x} → {status}) — typemask 8");
-        quest.refuse_status(npc, status);
+    let takes = guid::is_player(npc)
+        || guid::is_creature_or_pet(npc)
+        || store.is_some_and(|s| s.0.gameobject_type_id() == GO_TYPE_QUESTGIVER);
+    if !takes {
+        debug!("net: dropping a questgiver status no object takes ({npc:#x} → {status})");
         return;
     }
     quest.set_status(npc, status);
@@ -443,43 +457,39 @@ fn on_failed_template(
 mod tests {
     use super::*;
 
-    /// Typemask 8 is `TYPEMASK_UNIT`, which a creature (`0x9`) and a player (`0x19`) both carry.
     #[test]
-    fn a_gameobjects_dialog_status_is_dropped_and_a_creatures_is_not() {
+    fn a_questgiver_gameobjects_dialog_status_is_stored_as_a_creatures_is() {
+        use crate::net::ObjectStore;
+        use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
         use benilla_protocol::messages::dialog_status;
+        use benilla_protocol::ObjectFields;
 
-        // A GameObject (Goldshire's Wanted Poster), a transport (an elevator), a creature and a
-        // player.
+        // Goldshire's Wanted Poster (type 2), an elevator (type 11), a creature and a player.
         const POSTER: u64 = 0xf110_0000_0044_68db;
         const ELEVATOR: u64 = 0xf120_0000_0384_1092;
         const CREATURE: u64 = 0xf130_0000_0060_0abc;
         const PLAYER: u64 = 0x0000_0000_0000_0007;
+        let go = |kind: u32| {
+            ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_GAMEOBJECT_BYTES_1,
+                1 | kind << 8,
+            )]))
+        };
+        let (poster, elevator) = (go(2), go(11));
 
         let mut quest = QuestStatuses::default();
-        for (guid, status) in [
-            (POSTER, dialog_status::AVAILABLE),
-            (ELEVATOR, dialog_status::AVAILABLE),
-            (CREATURE, dialog_status::AVAILABLE),
-            (PLAYER, dialog_status::REWARD2),
+        for (guid, store) in [
+            (POSTER, Some(&poster)),
+            (ELEVATOR, Some(&elevator)),
+            (CREATURE, None),
+            (PLAYER, None),
         ] {
-            quest_giver_status(guid, status, &mut quest);
+            quest_giver_status(guid, store, dialog_status::AVAILABLE, &mut quest);
         }
-        assert_eq!(
-            quest.status(POSTER),
-            None,
-            "a GameObject GUID misses typemask bit 3 and the handler exits"
-        );
-        assert_eq!(quest.status(ELEVATOR), None, "…and so does a transport GO");
-        assert_eq!(
-            quest.status(CREATURE),
-            Some(dialog_status::AVAILABLE),
-            "the control: a creature's answer is what this packet is FOR"
-        );
-        assert_eq!(
-            quest.status(PLAYER),
-            Some(dialog_status::REWARD2),
-            "and a player passes the same typemask, as it does in the reference"
-        );
+        assert_eq!(quest.status(POSTER), Some(dialog_status::AVAILABLE));
+        assert_eq!(quest.status(ELEVATOR), None, "its type takes no status");
+        assert_eq!(quest.status(CREATURE), Some(dialog_status::AVAILABLE));
+        assert_eq!(quest.status(PLAYER), Some(dialog_status::AVAILABLE));
     }
 
     fn open_detail(quest_id: u32) -> QuestGiver {

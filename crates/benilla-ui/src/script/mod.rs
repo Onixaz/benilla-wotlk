@@ -144,6 +144,7 @@ pub(crate) mod font;
 pub(crate) mod font_block;
 mod frame_enum;
 mod get_text;
+pub use get_text::{UKNOWNOBJECT, UNKNOWN_BEING};
 mod glue;
 mod glue_addons;
 mod glue_core;
@@ -208,7 +209,7 @@ mod world_frame_rect;
 pub mod world_loan;
 pub use live::{
     read_live, write_live, GlobalStrings, GuildCheckLive, InventoryItemCooldown, LiveState,
-    VerbSend,
+    UnitModel, VerbSend,
 };
 pub use world_frame_rect::WorldFrameRect;
 mod loot;

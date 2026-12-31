@@ -27,6 +27,8 @@ pub(crate) struct GoTemplate {
     pub(crate) lock_id: u32,
     /// The template's `GameObjectDisplayInfo` id, whose box the use range reads (`0x70fb9b`).
     pub(crate) display_id: u32,
+    /// The template's size (`+0x74`), the model's scale (`0x80d8d2`).
+    pub(crate) size: f32,
     /// CHAIR (type 7) only: property `0xb`, `data[0]`, the seats the use range measures to
     /// (`0x710240`).
     pub(crate) seats: u32,
@@ -194,14 +196,22 @@ impl GameObjectTemplates {
     /// A template's name by entry, asked once with no spawn guid; a mail from a GameObject names
     /// its sender this way (`0x56d960`).
     pub(crate) fn name_by_entry(&self, entry: u32, commands: &NetCommands) -> Option<&str> {
-        self.templates
-            .get_or_ask(entry, || {
-                debug!("go: asking template (entry {entry}, no guid)");
-                let _ = commands
-                    .0
-                    .send(ClientCommand::GameObjectQuery { entry, guid: 0 });
-            })
-            .map(|t| t.name.as_str())
+        self.by_entry(entry, 0, commands).map(|t| t.name.as_str())
+    }
+
+    /// A template by entry with no object in the world to key it, asked once under `guid`.
+    pub(crate) fn by_entry(
+        &self,
+        entry: u32,
+        guid: u64,
+        commands: &NetCommands,
+    ) -> Option<&GoTemplate> {
+        self.templates.get_or_ask(entry, || {
+            debug!("go: asking template (entry {entry}, guid {guid:#x})");
+            let _ = commands
+                .0
+                .send(ClientCommand::GameObjectQuery { entry, guid });
+        })
     }
 
     /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE`; a miss arrives zeroed, so no lock.
@@ -222,6 +232,7 @@ impl GameObjectTemplates {
             String::new(),
             String::new(),
             data,
+            1.0,
             [0; 6],
         );
     }
@@ -238,6 +249,7 @@ impl GameObjectTemplates {
         open_text: String,
         close_text: String,
         data: &[i32; 24],
+        size: f32,
         quest_items: [u32; 6],
     ) {
         let lock_id = go_lock_slot(type_id)
@@ -325,6 +337,7 @@ impl GameObjectTemplates {
                 interact_anim,
                 lock_id,
                 display_id,
+                size,
                 seats,
                 creator_only,
                 ritual_spell,

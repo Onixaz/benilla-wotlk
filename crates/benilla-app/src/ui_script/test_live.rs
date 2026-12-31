@@ -107,6 +107,27 @@ thread_local! {
     static NOTICES: RefCell<NoticeAnswers> = RefCell::default();
     static INSTANCE: RefCell<InstanceAnswers> = RefCell::default();
     static MAP: RefCell<MapAnswers> = RefCell::default();
+    /// The player object is held at [`MAP_ME`] with its model, whose look a model pane's
+    /// `SetUnit("player")` copies (`0x4d4db0` at `0x597819`, the model at `0x597610`), with no
+    /// world map answers.
+    static PLAYER_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Holds the player object in [`View`]'s world until the guard drops: `"player"` names
+/// [`MAP_ME`], a held unit with a model.
+#[must_use = "the player is held only while the guard lives"]
+pub(crate) fn hold_player() -> HeldPlayer {
+    PLAYER_HELD.with(|p| p.set(true));
+    HeldPlayer(())
+}
+
+/// [`hold_player`]'s guard: dropping it lets the player go, so no later test on the thread holds it.
+pub(crate) struct HeldPlayer(());
+
+impl Drop for HeldPlayer {
+    fn drop(&mut self) {
+        PLAYER_HELD.with(|p| p.set(false));
+    }
 }
 
 /// The guid `"player"` resolves to in [`View`]'s world.
@@ -125,7 +146,7 @@ pub(super) fn map_unit_base(base: UnitBase) -> Option<u64> {
     map_answers(|m| {
         Some(match base {
             UnitBase::Player => {
-                if m.player.is_some() {
+                if m.player.is_some() || PLAYER_HELD.with(|p| p.get()) {
                     MAP_ME
                 } else {
                     0
@@ -631,6 +652,15 @@ impl LiveState for View {
 
     fn unit_health(&self, _: u64) -> Option<u32> {
         None
+    }
+
+    /// The held player with its world model, alpha 1.0 as a display with no alpha row gives
+    /// (`0x715b50`), and a native display with a model (`0x597e10`).
+    fn unit_model(&self, guid: u64) -> Option<benilla_ui::script::UnitModel> {
+        (guid == MAP_ME && PLAYER_HELD.with(|p| p.get())).then_some(benilla_ui::script::UnitModel {
+            alpha: 1.0,
+            native_model: true,
+        })
     }
 
     fn active_player(&self) -> Option<u64> {

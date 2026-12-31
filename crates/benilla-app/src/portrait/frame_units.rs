@@ -28,8 +28,9 @@ pub(super) enum FrameLight {
 }
 
 /// The booth a frame unit's layer belongs to, by its slot token, and the light it draws with: the
-/// 17 round-portrait layers and the six `<PlayerModel>` panes. The dressing room and the glue
-/// scene build no frame units yet.
+/// 17 round-portrait layers, the six `<PlayerModel>` panes and the dressing room, a
+/// `<PlayerModel>` too (`DressUpModel`, vtable `0xa146c0`). The glue scene builds no frame units
+/// yet.
 pub(super) fn frame_booth(layers: &RenderLayers) -> Option<(&'static str, FrameLight)> {
     let layer = layers.iter().next()?;
     if let Some(i) = layer.checked_sub(super::PORTRAIT_LAYER_BASE) {
@@ -44,6 +45,7 @@ pub(super) fn frame_booth(layers: &RenderLayers) -> Option<(&'static str, FrameL
         super::PETDOLL_LAYER => super::PETDOLL_SLOT,
         super::STABLE_LAYER => super::STABLE_SLOT,
         super::COMPANION_LAYER => super::COMPANION_SLOT,
+        super::DRESSUP_LAYER => super::dressup::DRESSUP_SLOT,
         _ => return None,
     };
     Some((token, FrameLight::Pane))
@@ -59,7 +61,7 @@ pub(crate) struct FrameLoops(pub(crate) super::PreviewLoops);
 /// ([`batch_marks`]) and set once by [`frame_lights`]. While unset the frame's alpha pass leaves
 /// the batch alone, so it stays hidden until it can be relit.
 #[derive(Component)]
-pub(super) struct FrameRelit(pub(super) bool);
+pub(crate) struct FrameRelit(pub(crate) bool);
 
 /// The marks a frame unit's batch is born with on `layers`: its frame's alpha ([`BoothMatAlpha`],
 /// the pane's slot; none for a portrait) and [`FrameRelit`] unset. They come with the batch

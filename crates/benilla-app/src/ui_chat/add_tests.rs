@@ -1936,3 +1936,148 @@ fn a_monster_line_reads_its_receiver_in_view_or_off_the_record() {
         ]
     );
 }
+
+/// A unit the lines cannot name reads its name function's own text: the XP line's unit name
+/// (`0x50b20a` -> `0x72a000`) gives "Unknown Being" when `UNKNOWNOBJECT` is empty (`0x72a267`),
+/// the combat line's by-guid name (`0x50bce3` -> `0x74d750`) "UKNOWNOBJECT" (`0x74d90b`).
+#[test]
+fn an_unnamed_unit_reads_its_name_functions_own_text_when_unknownobject_is_empty() {
+    let (mut world, _sent) = world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(
+            r#"
+            COMBATLOG_XPGAIN_FIRSTPERSON = "%s dies, you gain %d experience."
+            UNKNOWNOBJECT = ""
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("CHAT_MSG_COMBAT_XP_GAIN")
+            f:SetScript("OnEvent", function(_, e, a1) Seen[#Seen + 1] = e .. ":" .. a1 end)
+        "#,
+        )
+        .unwrap();
+    enter_world(&mut world);
+    add(
+        &mut world,
+        ChatLine::XpGain {
+            line: super::XpLine::Plain {
+                victim: ANN,
+                total: 35,
+                group_rate: 1.0,
+            },
+        },
+    );
+    assert_eq!(
+        seen(&world),
+        ["CHAT_MSG_COMBAT_XP_GAIN:Unknown Being dies, you gain 35 experience."]
+    );
+
+    let (mut world, _sent) = combat_world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(r#"UNKNOWNOBJECT = """#)
+        .unwrap();
+    world
+        .resource_mut::<crate::items::Items>()
+        .insert_template(7_005, Some(crate::items::test_template("Elixir")));
+    add_combat(&mut world, |ui| {
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), 0x77, 7_005);
+    });
+    assert_eq!(
+        seen(&world),
+        ["CHAT_MSG_TRADESKILLS:UKNOWNOBJECT creates Elixir."]
+    );
+}
+
+/// The name functions read `UNKNOWNOBJECT` through the engine's string lookup (`0x72a256`,
+/// `0x74d8f8` -> `0x819d40` with no ordinal), which tries the plural twin first: enUS's
+/// `UNKNOWNOBJECT_P1` wins over the bare token, on both paths.
+#[test]
+fn an_unnamed_unit_reads_unknownobjects_plural_twin_first() {
+    let (mut world, _sent) = world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(
+            r#"
+            COMBATLOG_XPGAIN_FIRSTPERSON = "%s dies, you gain %d experience."
+            UNKNOWNOBJECT = "Unknown"
+            UNKNOWNOBJECT_P1 = "Someone"
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("CHAT_MSG_COMBAT_XP_GAIN")
+            f:SetScript("OnEvent", function(_, e, a1) Seen[#Seen + 1] = e .. ":" .. a1 end)
+        "#,
+        )
+        .unwrap();
+    enter_world(&mut world);
+    add(
+        &mut world,
+        ChatLine::XpGain {
+            line: super::XpLine::Plain {
+                victim: ANN,
+                total: 35,
+                group_rate: 1.0,
+            },
+        },
+    );
+    assert_eq!(
+        seen(&world),
+        ["CHAT_MSG_COMBAT_XP_GAIN:Someone dies, you gain 35 experience."]
+    );
+
+    let (mut world, _sent) = combat_world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(r#"UNKNOWNOBJECT = "Unknown" UNKNOWNOBJECT_P1 = "Someone""#)
+        .unwrap();
+    world
+        .resource_mut::<crate::items::Items>()
+        .insert_template(7_005, Some(crate::items::test_template("Elixir")));
+    add_combat(&mut world, |ui| {
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), 0x77, 7_005);
+    });
+    assert_eq!(
+        seen(&world),
+        ["CHAT_MSG_TRADESKILLS:Someone creates Elixir."]
+    );
+}
+
+/// The by-guid name takes an empty name as none (`0x74d8e6`-`0x74d8ed`), so a combat line names a
+/// creature in view whose record holds an empty name by `UNKNOWNOBJECT`.
+#[test]
+fn a_combat_line_reads_an_empty_name_as_none() {
+    use benilla_protocol::field::FIELD_OBJECT_TYPE;
+    const ENTRY: u32 = 69;
+    const CREATURE: u64 = 0xF130_0000_4500_0001;
+    let (mut world, _sent) = combat_world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(r#"UNKNOWNOBJECT = "Unknown""#)
+        .unwrap();
+    let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (FIELD_OBJECT_TYPE, 0x9),
+        (3, ENTRY),
+    ]));
+    let e = world.spawn(store).id();
+    world
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(CREATURE, e);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            ENTRY,
+            Some(crate::names::CreatureRecord {
+                name: String::new(),
+                ..Default::default()
+            }),
+        );
+    world
+        .resource_mut::<crate::items::Items>()
+        .insert_template(7_005, Some(crate::items::test_template("Elixir")));
+    add_combat(&mut world, |ui| {
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), CREATURE, 7_005);
+    });
+    assert_eq!(
+        seen(&world),
+        ["CHAT_MSG_TRADESKILLS:Unknown creates Elixir."]
+    );
+}

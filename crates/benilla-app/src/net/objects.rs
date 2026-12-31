@@ -1766,6 +1766,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
         open_text,
         close_text,
         data,
+        size,
         quest_items,
     } = ev
     {
@@ -1777,6 +1778,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             open_text,
             close_text,
             &data,
+            size,
             quest_items,
             &mut sc.go_templates,
         );
@@ -2637,6 +2639,7 @@ fn gameobject_info(
     open_text: String,
     close_text: String,
     data: &[i32; 24],
+    size: f32,
     quest_items: [u32; 6],
     go_templates: &mut GameObjectTemplates,
 ) {
@@ -2649,6 +2652,7 @@ fn gameobject_info(
         open_text,
         close_text,
         data,
+        size,
         quest_items,
     );
 }

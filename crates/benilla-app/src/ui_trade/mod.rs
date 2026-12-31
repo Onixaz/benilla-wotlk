@@ -432,8 +432,8 @@ pub(crate) fn update_player_item(world: &mut World, item_guid: u64) {
 }
 
 /// A line whose `%s` is a unit's name as its live object reads it (`0x72a000`, follow on): walks
-/// aura 279 to the creator, else reads the name cache (asked on a miss) and `UNKNOWNOBJECT`
-/// meanwhile (`0x72a271`), so the line shows at its step.
+/// aura 279 to the creator, else reads the name cache (asked on a miss) and meanwhile the unit
+/// name's text for a unit it cannot name (`0x72a24d`-`0x72a267`), so the line shows at its step.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn unit_name_line(
     key: &'static str,
@@ -471,7 +471,7 @@ pub(crate) fn unit_name_line(
     });
     match name {
         Some(name) => UiError::s(key, name.to_string()),
-        None => UiError::args(key, vec![FillArg::Global("UNKNOWNOBJECT".into())]),
+        None => UiError::args(key, vec![FillArg::UnknownBeing]),
     }
 }
 
@@ -1705,6 +1705,32 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(chat(&app), ["Unknown is blocking trades."]);
+    }
+
+    /// The line's name is the unit name's (`0x587496` -> `0x72a000`), whose text for a name it
+    /// lacks is the string lookup of `UNKNOWNOBJECT`, its plural twin first, else "Unknown Being"
+    /// when that is empty (`0x72a24d`-`0x72a267`), never the key itself.
+    #[test]
+    fn block_trades_names_an_uncached_initiator_as_the_unit_name_does() {
+        for (globals, line) in [
+            ("UNKNOWNOBJECT = ''", "Unknown Being is blocking trades."),
+            ("UNKNOWNOBJECT = nil", "Unknown Being is blocking trades."),
+            (
+                "UNKNOWNOBJECT_P1 = 'Someone'",
+                "Someone is blocking trades.",
+            ),
+        ] {
+            let (mut app, _rx) = request_app(true, false, true);
+            app.world()
+                .non_send_resource::<UiScript>()
+                .run(globals)
+                .unwrap();
+            let e = app.world_mut().spawn(ObjectStore::default()).id();
+            app.world_mut().resource_mut::<GuidIndex>().0.insert(0x9, e);
+            app.world_mut().resource_mut::<TradeSession>().request(0x9);
+            app.update();
+            assert_eq!(chat(&app), [line], "{globals}");
+        }
     }
 
     #[test]

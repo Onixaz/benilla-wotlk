@@ -51,6 +51,7 @@ fn template() -> SessionEvent {
         close_text: String::new(),
         data: data(40, STATE as i32),
         quest_items: [0; 6],
+        size: 1.0,
     }
 }
 
