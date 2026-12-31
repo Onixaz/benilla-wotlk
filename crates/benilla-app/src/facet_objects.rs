@@ -6,9 +6,10 @@
 //! destructible building as one for each damage state ([`BuildingDefs`]). Published ahead of the
 //! world's stream stage in the order the objects came.
 
-use benilla_assets::coords::{bevy_rotation_to_wow, bevy_to_wow};
+use benilla_assets::coords::{bevy_rotation_to_wow, bevy_to_wow, wow_to_bevy};
 use benilla_movement::math::{Matrix, Vec3 as MVec3};
 use benilla_movement::object::object_matrix;
+use benilla_world::decal::ModelFaces;
 use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
 use benilla_world::world_unit::MovedObject;
@@ -114,14 +115,10 @@ pub(crate) fn is_wmo(path: &str) -> bool {
 /// The model-local faces of a lift's drawn model, by model path, read once each: `None` for one
 /// that does not read or has none.
 #[derive(Default)]
-struct LiftFaces(HashMap<String, Option<avian3d::prelude::Collider>>);
+struct LiftFaces(HashMap<String, Option<ModelFaces>>);
 
 impl LiftFaces {
-    fn of(
-        &mut self,
-        assets: &benilla_assets::WorldAssets,
-        path: &str,
-    ) -> Option<&avian3d::prelude::Collider> {
+    fn of(&mut self, assets: &benilla_assets::WorldAssets, path: &str) -> Option<&ModelFaces> {
         use benilla_assets::LockRecover;
         self.0
             .entry(path.to_owned())
@@ -130,21 +127,17 @@ impl LiftFaces {
                 let faces = benilla_formats::load_m2_lift_decal_faces(&mut chain, path)
                     .map_err(|e| warn!("lift decal faces of {path}: {e:#}"))
                     .ok()?;
-                lift_collider(&faces)
+                lift_faces(&faces)
             })
             .as_ref()
     }
 }
 
-/// Faces in raw model space as a model-local trimesh in Bevy's space; `None` for none.
-fn lift_collider(faces: &benilla_formats::CollisionMesh) -> Option<avian3d::prelude::Collider> {
-    let verts = faces
-        .positions
-        .iter()
-        .map(|p| benilla_assets::coords::wow_to_bevy(*p))
-        .collect();
-    let tris: Vec<[u32; 3]> = faces.indices.as_chunks::<3>().0.to_vec();
-    (!tris.is_empty()).then(|| avian3d::prelude::Collider::trimesh(verts, tris))
+/// Faces in raw model space as a model's in Bevy's space; `None` for none.
+fn lift_faces(faces: &benilla_formats::CollisionMesh) -> Option<ModelFaces> {
+    let corner = |i: u32| wow_to_bevy(faces.positions[i as usize]);
+    let tris = faces.indices.as_chunks::<3>().0;
+    ModelFaces::new(tris.iter().map(|t| t.map(corner)).collect())
 }
 
 /// Gives each lift whose model is an M2 the faces its decal pass draws (`0x829aa0`), which the
@@ -182,10 +175,7 @@ fn attach_lift_faces(
         match (surface, held) {
             (Some(surface), held) => {
                 // The same faces again leave the projections made on them alone.
-                if held.is_none_or(|h| {
-                    h.faces.shape().as_trimesh().map(|t| t.vertices().as_ptr())
-                        != surface.shape().as_trimesh().map(|t| t.vertices().as_ptr())
-                }) {
+                if held.is_none_or(|h| !h.faces.is(surface)) {
                     commands
                         .entity(entity)
                         .insert(benilla_world::decal::LiftDecalSurface {
@@ -822,10 +812,9 @@ mod tests {
         let unit = spawn(11, EntityKind::Unit, ELEVATOR, TRANSPORT);
         app.update();
         let surface = |app: &App, e: Entity| {
-            app.world().get::<LiftDecalSurface>(e).map(|s| {
-                let mesh = s.faces.shape().as_trimesh().expect("a trimesh");
-                (s.guid, mesh.indices().len(), mesh.vertices().as_ptr())
-            })
+            app.world()
+                .get::<LiftDecalSurface>(e)
+                .map(|s| (s.guid, s.faces.tris().len(), s.faces.tris().as_ptr()))
         };
         let (guid, tris, shared) = surface(&app, lift).expect("the lift's faces");
         assert_eq!((guid, tris), (7, 257), "the Undercity's lift");

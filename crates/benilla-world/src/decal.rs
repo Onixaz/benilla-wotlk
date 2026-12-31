@@ -1,11 +1,10 @@
-//! The ground-decal projector, after the reference's projector chain: the triangles of every
-//! [`GroundDecalSurface`] collider (terrain and WMO faces, never doodads) and of every
-//! [`PosedDecalSurface`] (a GameObject's world model) in a box, clipped to it and emitted as
-//! world-space [`EffectVertex`] triangles with planar top-down UVs, so a vertical face smears its
-//! texel column as in the reference. They are coplanar with the drawn surface only through the
-//! world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`). Collector flags: the ring `0x200122`, the
-//! blob shadow `0x220122`, whose `0x20000` adds every liquid surface, of the terrain (`0x7ce960`)
-//! and of the buildings (`0x7c94b0`): [`LiquidDecal`].
+//! The ground-decal projector, after the reference's projector chain: the faces of the terrain, of
+//! the buildings and of the GameObjects' world models in a box ([`FacetMap::decal_faces`], never a
+//! doodad's), clipped to it and emitted as world-space [`EffectVertex`] triangles with planar
+//! top-down UVs, so a vertical face smears its texel column as in the reference. They are coplanar
+//! with the drawn surface only through the world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`).
+//! Collector flags: the ring `0x200122`, the blob shadow `0x220122`, whose `0x20000` adds every
+//! liquid surface, of the terrain (`0x7ce960`) and of the buildings (`0x7c94b0`): [`LiquidDecal`].
 //!
 //! The reference gathers again at every draw (`0x7e35f0`). A cached projection holds while its
 //! [`ReceiverStamp`] does, which a model that moves elsewhere leaves alone.
@@ -14,21 +13,88 @@
 //! lift in a building that its box meets (`0x7e35f6`, [`FacetMap::decal_lifts`]): the faces of the
 //! lift's drawn batches ([`LiftDecalSurface`], `0x829aa0`), whichever way they point.
 
-use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};
-use avian3d::prelude::Collider;
+use benilla_movement::doodad::overlaps;
+use benilla_movement::math::Bounds;
+use bevy::math::bounding::{Aabb3d, BoundingVolume, IntersectsVolume};
+use bevy::math::Vec3A;
 use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
-use crate::collision::GroundDecalSurface;
-use crate::liquid::LiquidSurface;
 use crate::particles::buffer::EffectVertex;
 use crate::terrain_stream::FacetMap;
 
-/// The decal-receiving faces of a GameObject's world model, model-local, on its root entity, whose
-/// `Transform` poses them; [`WorldDecal`] reads it. It is no physics collider: no trace hits it.
-#[derive(Component)]
-pub struct PosedDecalSurface(pub Collider);
+/// The faces of a model in its own space, in Bevy coordinates, shared by all that show it.
+#[derive(Clone)]
+pub struct ModelFaces {
+    tris: Arc<[[Vec3; 3]]>,
+    bounds: Aabb3d,
+}
+
+impl ModelFaces {
+    /// `None` for no face.
+    pub fn new(tris: Vec<[Vec3; 3]>) -> Option<Self> {
+        let bounds = (!tris.is_empty()).then(|| bounds_of(tris.iter().flatten().copied()))?;
+        Some(Self {
+            tris: tris.into(),
+            bounds,
+        })
+    }
+
+    pub fn tris(&self) -> &[[Vec3; 3]] {
+        &self.tris
+    }
+
+    /// Whether both are the one list, not lists alike.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tris, &other.tris)
+    }
+
+    /// The world box of the faces posed by `pose`.
+    fn posed_bounds(&self, pose: &Transform) -> Aabb3d {
+        let to_world = pose.compute_affine();
+        bounds_of(corners_of(&self.bounds).map(|v| to_world.transform_point3(v)))
+    }
+
+    /// Every face posed by `pose` whose bounds meet `gather`, both in the world: searched in the
+    /// model's own space, by the box around the turned gather box.
+    fn for_each_posed(&self, pose: &Transform, gather: &Aabb3d, mut f: impl FnMut([Vec3; 3])) {
+        let pose = pose.compute_affine();
+        let to_local = pose.inverse();
+        let local = bounds_of(corners_of(gather).map(|v| to_local.transform_point3(v)));
+        if !self.bounds.intersects(&local) {
+            return;
+        }
+        for tri in self.tris.iter() {
+            if bounds_of(*tri).intersects(&local) {
+                f(tri.map(|p| pose.transform_point3(p)));
+            }
+        }
+    }
+}
+
+/// The box round `points`, of which there is one at least.
+fn bounds_of(points: impl IntoIterator<Item = Vec3>) -> Aabb3d {
+    let (lo, hi) = points
+        .into_iter()
+        .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    Aabb3d {
+        min: lo.into(),
+        max: hi.into(),
+    }
+}
+
+fn corners_of(b: &Aabb3d) -> [Vec3; 8] {
+    std::array::from_fn(|i| {
+        let on = |bit: usize, lo: f32, hi: f32| if i & bit == 0 { lo } else { hi };
+        Vec3::new(
+            on(1, b.min.x, b.max.x),
+            on(2, b.min.y, b.max.y),
+            on(4, b.min.z, b.max.z),
+        )
+    })
+}
 
 /// The faces that a lift's decal pass draws (`0x829aa0`), model-local, on the root entity of a
 /// GameObject of type 11 whose model is an M2, whose `Transform` poses them; `guid` is the one the
@@ -36,7 +102,7 @@ pub struct PosedDecalSurface(pub Collider);
 #[derive(Component)]
 pub struct LiftDecalSurface {
     pub guid: u64,
-    pub faces: Collider,
+    pub faces: ModelFaces,
 }
 
 /// A decal's projection box around `center` (the owner's feet): a yaw-rotated rectangle, bounds in
@@ -104,8 +170,8 @@ impl DecalFrame {
         ]
     }
 
-    /// The world-axis-aligned gather AABB bounding the rotated box (for the BVH broad phase).
-    pub(crate) fn gather_aabb(&self) -> ParryAabb {
+    /// The world-axis-aligned box about the rotated one, which its faces are gathered by.
+    pub(crate) fn gather_aabb(&self) -> Aabb3d {
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for (x, z) in [
             (self.min_x, self.min_z),
@@ -119,18 +185,18 @@ impl DecalFrame {
             lo = lo.min(Vec2::new(dx, dz));
             hi = hi.max(Vec2::new(dx, dz));
         }
-        ParryAabb::new(
-            Vec3::new(
+        Aabb3d {
+            min: Vec3A::new(
                 self.center.x + lo.x,
                 self.center.y + self.min_y,
                 self.center.z + lo.y,
             ),
-            Vec3::new(
+            max: Vec3A::new(
                 self.center.x + hi.x,
                 self.center.y + self.max_y,
                 self.center.z + hi.y,
             ),
-        )
+        }
     }
 }
 
@@ -141,36 +207,6 @@ impl DecalFrame {
 fn faces_up_or_out([a, b, c]: [Vec3; 3]) -> bool {
     let normal = (b - a).cross(c - a);
     normal.y >= -0.01 * normal.length()
-}
-
-/// Every triangle of a trimesh whose bounds meet `gather`, both in the collider's own frame.
-fn for_each_collider_tri(collider: &Collider, gather: &ParryAabb, mut f: impl FnMut([Vec3; 3])) {
-    let Some(trimesh) = collider.shape().as_trimesh() else {
-        return;
-    };
-    if !trimesh.local_aabb().intersects(gather) {
-        return;
-    }
-    for i in trimesh.bvh().intersect_aabb(gather) {
-        let tri = trimesh.triangle(i);
-        f([tri.a, tri.b, tri.c]);
-    }
-}
-
-/// [`for_each_collider_tri`] for a trimesh posed by `pose`, `gather` and the triangles in the world:
-/// searched in the trimesh's own frame, by the box around the turned gather box.
-fn for_each_posed_tri(
-    collider: &Collider,
-    pose: &Transform,
-    gather: &ParryAabb,
-    mut f: impl FnMut([Vec3; 3]),
-) {
-    let pose = pose.compute_affine();
-    let to_local = pose.inverse();
-    let corners = gather.vertices().map(|v| to_local.transform_point3(v));
-    for_each_collider_tri(collider, &ParryAabb::from_points(corners), |tri| {
-        f(tri.map(|p| pose.transform_point3(p)));
-    });
 }
 
 /// Clip one triangle to the frame and push what is left.
@@ -204,12 +240,14 @@ fn emit_tri(
 
 /// The box a patch gathers for a decal that needs `need`: half as large again, and a yard at the
 /// least, so a walking unit's small shadow stays in it for a while too.
-fn gathered(need: &ParryAabb) -> ParryAabb {
+fn gathered(need: &Aabb3d) -> Aabb3d {
     const MARGIN: f32 = 1.5;
     const SLACK: f32 = 1.0;
-    let half = need.half_extents();
-    let half = (half * MARGIN).max(half + Vec3::splat(SLACK));
-    ParryAabb::new(need.center() - half, need.center() + half)
+    let half = need.half_size();
+    Aabb3d::new(
+        need.center(),
+        (half * MARGIN).max(half + Vec3A::splat(SLACK)),
+    )
 }
 
 /// The receiving triangles around a decal that grows, slides or spins, gathered over a box larger
@@ -219,7 +257,7 @@ fn gathered(need: &ParryAabb) -> ParryAabb {
 pub struct GroundPatch {
     tris: Vec<[Vec3; 3]>,
     /// The gathered box and the stamp of the receivers it was gathered from.
-    covers: Option<(ParryAabb, ReceiverStamp)>,
+    covers: Option<(Aabb3d, ReceiverStamp)>,
 }
 
 impl GroundPatch {
@@ -228,7 +266,7 @@ impl GroundPatch {
         &mut self,
         decals: &WorldDecal,
         receivers: &Receivers,
-        need: ParryAabb,
+        need: Aabb3d,
     ) -> bool {
         if !self
             .covers
@@ -274,13 +312,12 @@ impl GroundPatch {
 }
 
 /// The liquid triangles around a decal that moves, kept as [`GroundPatch`] keeps the ground's, but
-/// whichever way they face. A coast has a surface per map chunk, so a walk of them costs far more
-/// than the clip.
+/// whichever way they face.
 #[derive(Default)]
 pub struct LiquidPatch {
     tris: Vec<[Vec3; 3]>,
     /// The gathered box and the stamp of the surfaces it was gathered from.
-    covers: Option<(ParryAabb, LiquidStamp)>,
+    covers: Option<(Aabb3d, LiquidStamp)>,
 }
 
 impl LiquidPatch {
@@ -371,31 +408,19 @@ fn clip_to_frame(tri: [Vec3; 3], frame: &DecalFrame) -> ([Vec3; 9], usize) {
     (poly, len)
 }
 
-/// A GameObject's world model as a decal's receiver. Net entities are roots, so `Transform` and
-/// `Visibility` are this frame's.
-type PosedReceiver = (
-    Entity,
-    Ref<'static, PosedDecalSurface>,
-    &'static Transform,
-    Option<&'static Visibility>,
-);
-
 /// A lift's drawn model as a decal's receiver, posed by its root's `Transform`. The listing alone
 /// says whether it takes one (`0x7a2aa0` reads no hidden flag).
 type LiftReceiver = (Entity, Ref<'static, LiftDecalSurface>, &'static Transform);
 
 /// Projects decals onto the world's receiving surfaces, for every lane that draws flat on the
-/// ground; which colliders receive is decided at bake time by the MOPY material class. The
-/// GameObjects' world models are among them: the reference's collector walks every loaded world
-/// model, whoever placed it (`0x7a6997`), and skips a hidden one (`0x7a6a11`).
+/// ground. The GameObjects' world models are among them: the reference's collector walks every
+/// loaded world model, whoever placed it (`0x7a6997`), and skips a hidden one (`0x7a6a11`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct WorldDecal<'w, 's> {
-    surfaces: Query<'w, 's, &'static Collider, With<GroundDecalSurface>>,
-    objects: Query<'w, 's, PosedReceiver, crate::particles::NoEffect>,
     // A lift is a GameObject's own entity, never an emitter, a draw or a strip the effect sims
-    // write: the filter says so to the schedule, as `objects`' does.
+    // write: the filter says so to the schedule.
     lifts: Query<'w, 's, LiftReceiver, crate::particles::NoEffect>,
-    /// Which lifts are in a building, where the map links them; none without a map.
+    /// The ground, and which lifts are in a building; none without a map.
     map: Option<Res<'w, FacetMap>>,
 }
 
@@ -424,7 +449,7 @@ impl WorldDecal<'_, '_> {
         if frame.lifts {
             // Once for each time the walk lists it, every face of it (`0x7e3d20`-`0x7e3e11`).
             for (_, surface, pose) in self.listed_lifts(&gather) {
-                for_each_posed_tri(&surface.faces, pose, &gather, |tri| {
+                surface.faces.for_each_posed(pose, &gather, |tri| {
                     emit_tri(out, tri, frame, &alpha, &uv);
                 });
             }
@@ -435,7 +460,7 @@ impl WorldDecal<'_, '_> {
     /// The lifts the map lists in a box, each as often as it is listed, whose faces are here.
     fn listed_lifts(
         &self,
-        gather: &ParryAabb,
+        gather: &Aabb3d,
     ) -> impl Iterator<Item = (Entity, Ref<'_, LiftDecalSurface>, &Transform)> {
         let listed = self
             .map
@@ -450,57 +475,31 @@ impl WorldDecal<'_, '_> {
         })
     }
 
-    /// Every receiving triangle whose bounds meet `gather`.
-    fn for_each_tri(&self, gather: &ParryAabb, f: &mut dyn FnMut([Vec3; 3])) {
-        for collider in &self.surfaces {
-            // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
-            for_each_collider_tri(collider, gather, &mut *f);
+    /// Every receiving triangle that reaches into `gather`.
+    fn for_each_tri(&self, gather: &Aabb3d, f: &mut dyn FnMut([Vec3; 3])) {
+        if let Some(map) = &self.map {
+            map.decal_faces(&wow_bounds(gather), false, f);
         }
-        for (_, surface, pose) in self.shown_objects() {
-            for_each_posed_tri(&surface.0, pose, gather, &mut *f);
-        }
-    }
-
-    /// The GameObjects' world models that are shown.
-    fn shown_objects(
-        &self,
-    ) -> impl Iterator<Item = (Entity, Ref<'_, PosedDecalSurface>, &Transform)> {
-        self.objects
-            .iter()
-            .filter(|(.., shown)| shown.is_none_or(|v| *v != Visibility::Hidden))
-            .map(|(entity, surface, pose, _)| (entity, surface, pose))
     }
 
     /// The receivers as they stand, to stamp this frame's decals by.
     pub fn receivers(&self) -> Receivers<'_> {
-        let objects = self.shown_objects().filter_map(|(entity, surface, pose)| {
-            let faces = surface.0.shape().as_trimesh()?.local_aabb();
-            let to_world = pose.compute_affine();
-            let corners = faces.vertices().map(|v| to_world.transform_point3(v));
-            // The pose's value, not its change tick: a deck passenger's is written every frame.
-            let pose = [
-                pose.translation.extend(0.0),
-                pose.rotation.into(),
-                pose.scale.extend(0.0),
-            ]
-            .map(|v| v.to_array().map(f32::to_bits));
-            let version = FixedHasher.hash_one((entity, surface.last_changed().get(), pose));
-            Some((ParryAabb::from_points(corners), version))
-        });
+        let map = self.map.as_deref();
         Receivers {
-            surfaces: self.surfaces.iter().count(),
-            objects: objects.collect(),
+            ground: map.map_or(0, FacetMap::ground_revision),
+            objects: map
+                .into_iter()
+                .flat_map(FacetMap::decal_objects)
+                .map(|o| (o.bounds, o.version))
+                .collect(),
             decals: self,
         }
     }
 
     /// The versions of the lifts whose model's box meets `gather`, summed.
-    fn lift_versions(&self, gather: &ParryAabb) -> u64 {
+    fn lift_versions(&self, gather: &Aabb3d) -> u64 {
         let versions = self.lifts.iter().filter_map(|(entity, surface, pose)| {
-            let faces = surface.faces.shape().as_trimesh()?.local_aabb();
-            let to_world = pose.compute_affine();
-            let corners = faces.vertices().map(|v| to_world.transform_point3(v));
-            let bounds = ParryAabb::from_points(corners);
+            let bounds = surface.faces.posed_bounds(pose);
             // The map is walked for the lifts in the box alone.
             if !bounds.intersects(gather) {
                 return None;
@@ -524,40 +523,34 @@ impl WorldDecal<'_, '_> {
 }
 
 /// A Bevy-space box as the map's, in WoW coordinates.
-fn wow_bounds(b: &ParryAabb) -> benilla_movement::math::Bounds {
+fn wow_bounds(b: &Aabb3d) -> Bounds {
     use benilla_assets::coords::bevy_to_wow;
     use benilla_movement::math::Vec3 as WowVec3;
-    let [a, c] = [b.mins, b.maxs].map(|p| bevy_to_wow(Vec3::new(p.x, p.y, p.z)));
+    let [a, c] = [b.min, b.max].map(|p| bevy_to_wow(p.into()));
     let lo = WowVec3::new(a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2]));
     let hi = WowVec3::new(a[0].max(c[0]), a[1].max(c[1]), a[2].max(c[2]));
-    benilla_movement::math::Bounds::new(lo, hi)
+    Bounds::new(lo, hi)
 }
 
-/// What [`WorldDecal`] projects onto in one frame: how many of the map's surfaces are resident, and
-/// the world box and version of each GameObject's world model shown. The lifts are looked up by the
-/// stamp of a decal that lands on them, as most decals (the blob shadows, the ground effects) don't.
+/// What [`WorldDecal`] projects onto in one frame: the map's ground, and the box and version of each
+/// GameObject's world model shown. The lifts are looked up by the stamp of a decal that lands on
+/// them, as most decals (the blob shadows, the ground effects) don't.
 pub struct Receivers<'a> {
-    surfaces: usize,
-    objects: Vec<(ParryAabb, u64)>,
+    ground: u64,
+    objects: Vec<(Bounds, u64)>,
     decals: &'a WorldDecal<'a, 'a>,
 }
 
-/// The receivers a projection was made from, for its cache key. It changes when a surface of the
-/// map streams in or out, and when a GameObject's world model in the decal's box arrives, moves,
+/// The receivers a projection was made from, for its cache key. It changes when a tile of the map
+/// streams in or out, and when a GameObject's world model in the decal's box arrives, moves,
 /// hides or leaves.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiverStamp {
-    surfaces: usize,
+    ground: u64,
     objects: u64,
 }
 
 impl Receivers<'_> {
-    /// How many receivers there are but the lifts; with none, a decal that does not land on them
-    /// has nothing to land on.
-    pub fn count(&self) -> usize {
-        self.surfaces + self.objects.len()
-    }
-
     /// The stamp of a decal projected through `frame`, the lifts in its box with it for one that
     /// lands on them.
     pub fn stamp(&self, frame: &DecalFrame) -> ReceiverStamp {
@@ -571,8 +564,9 @@ impl Receivers<'_> {
     }
 
     /// The stamp of what is gathered in a box.
-    fn stamp_in(&self, gather: &ParryAabb) -> ReceiverStamp {
-        self.stamp_where(|bounds| bounds.intersects(gather))
+    fn stamp_in(&self, gather: &Aabb3d) -> ReceiverStamp {
+        let gather = wow_bounds(gather);
+        self.stamp_where(|bounds| overlaps(&gather, bounds))
     }
 
     /// The stamp of every receiver but the lifts: while it holds, the stamp of every decal that
@@ -581,10 +575,10 @@ impl Receivers<'_> {
         self.stamp_where(|_| true)
     }
 
-    fn stamp_where(&self, reaches: impl Fn(&ParryAabb) -> bool) -> ReceiverStamp {
+    fn stamp_where(&self, reaches: impl Fn(&Bounds) -> bool) -> ReceiverStamp {
         let reached = self.objects.iter().filter(|(bounds, _)| reaches(bounds));
         ReceiverStamp {
-            surfaces: self.surfaces,
+            ground: self.ground,
             // A sum, as the query's order is no part of the answer.
             objects: reached.fold(0, |sum, (_, version)| sum.wrapping_add(*version)),
         }
@@ -594,29 +588,19 @@ impl Receivers<'_> {
 /// Projects decals onto the liquid surfaces, which the blob shadow lands on beside the ground,
 /// whichever way their faces point.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct LiquidDecal<'w, 's> {
-    /// A building's pool holds its surface in the building's space, a terrain's in the world's. Both
-    /// are roots, so `Transform` is their pose from the frame they spawn on.
-    surfaces: Query<'w, 's, (Entity, &'static Collider, &'static Transform), With<LiquidSurface>>,
+pub struct LiquidDecal<'w> {
+    map: Option<Res<'w, FacetMap>>,
 }
 
-/// The liquid surfaces a projection was made from, for its cache key. It changes when one streams
-/// in or out, and when a building carries its pool along. A count alone does not tell: the sea has
-/// as many surfaces in every map tile, and one tile may leave as another arrives.
+/// The liquid surfaces a projection was made from, for its cache key. It changes when a tile of the
+/// map streams in or out, and when a GameObject's world model carries its pool along.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LiquidStamp {
-    surfaces: usize,
-    versions: u64,
+    ground: u64,
+    objects: u64,
 }
 
-impl LiquidStamp {
-    /// How many liquid surfaces are resident.
-    pub fn count(&self) -> usize {
-        self.surfaces
-    }
-}
-
-impl LiquidDecal<'_, '_> {
+impl LiquidDecal<'_> {
     /// [`WorldDecal::project`] over the liquid surfaces' wet cells, added to `out`; `false` when
     /// none is in the box.
     pub fn project(
@@ -636,43 +620,47 @@ impl LiquidDecal<'_, '_> {
         out.len() > start
     }
 
-    /// Every liquid triangle whose bounds meet `gather`.
-    fn for_each_tri(&self, gather: &ParryAabb, f: &mut dyn FnMut([Vec3; 3])) {
-        for (_, collider, pose) in &self.surfaces {
-            if *pose == Transform::IDENTITY {
-                for_each_collider_tri(collider, gather, &mut *f);
-            } else {
-                for_each_posed_tri(collider, pose, gather, &mut *f);
-            }
+    /// Every liquid triangle that reaches into `gather`.
+    fn for_each_tri(&self, gather: &Aabb3d, f: &mut dyn FnMut([Vec3; 3])) {
+        if let Some(map) = &self.map {
+            map.decal_faces(&wow_bounds(gather), true, f);
         }
     }
 
     /// The surfaces as they stand, to stamp this frame's decals by.
     pub fn stamp(&self) -> LiquidStamp {
-        let mut stamp = LiquidStamp::default();
-        for (entity, _, pose) in &self.surfaces {
-            let version = if *pose == Transform::IDENTITY {
-                FixedHasher.hash_one(entity)
-            } else {
-                let pose = [
-                    pose.translation.extend(0.0),
-                    pose.rotation.into(),
-                    pose.scale.extend(0.0),
-                ]
-                .map(|v| v.to_array().map(f32::to_bits));
-                FixedHasher.hash_one((entity, pose))
-            };
-            stamp.surfaces += 1;
-            // A sum, as the query's order is no part of the answer.
-            stamp.versions = stamp.versions.wrapping_add(version);
-        }
-        stamp
+        self.map.as_ref().map_or_else(default, |map| LiquidStamp {
+            ground: map.ground_revision(),
+            // A sum, as the order the map holds them in is no part of the answer.
+            objects: map
+                .decal_objects()
+                .filter(|o| o.wet)
+                .fold(0, |sum, o| sum.wrapping_add(o.version)),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::{RunSystemOnce, SystemState};
+
+    /// The guids of the game objects that the tests stand in the map.
+    const NEAR: u64 = 1;
+    const SHIP: u64 = 2;
+
+    /// A world whose map holds these faces.
+    fn world_of(faces: &[[Vec3; 3]]) -> World {
+        let mut map = FacetMap::default();
+        map.add_faces(faces, 0x20);
+        let mut world = World::new();
+        world.insert_resource(map);
+        world
+    }
+
+    fn map(world: &mut World) -> Mut<'_, FacetMap> {
+        world.resource_mut::<FacetMap>()
+    }
 
     /// An axis-aligned 2×2×2 box around the origin, so in-frame coordinates are world `(x, z)`.
     fn frame() -> DecalFrame {
@@ -754,25 +742,20 @@ mod tests {
     }
 
     /// A growing, turning decal through its kept patch covers what a fresh walk does each step, and
-    /// a changed surface count gathers again.
+    /// a change of the ground gathers again.
     #[test]
     fn a_kept_patch_projects_what_a_fresh_walk_does() {
-        use bevy::ecs::system::SystemState;
         // A bumpy 40 × 40 grid of 1 yd cells.
         let height = |x: i32, z: i32| ((x * 7 + z * 13) % 5) as f32 * 0.2;
-        let mut verts = Vec::new();
-        for z in -20..=20 {
-            verts.extend((-20..=20).map(|x| Vec3::new(x as f32, height(x, z), z as f32)));
-        }
+        let at = |x: i32, z: i32| Vec3::new(x as f32, height(x, z), z as f32);
         let mut faces = Vec::new();
-        for z in 0..40u32 {
-            for x in 0..40u32 {
-                let i = z * 41 + x;
-                faces.extend([[i, i + 41, i + 1], [i + 1, i + 41, i + 42]]);
+        for z in -20..20 {
+            for x in -20..20 {
+                let [a, b, c, d] = [at(x, z), at(x, z + 1), at(x + 1, z), at(x + 1, z + 1)];
+                faces.extend([[a, b, c], [c, b, d]]);
             }
         }
-        let mut world = World::new();
-        world.spawn((Collider::trimesh(verts, faces), GroundDecalSurface));
+        let mut world = world_of(&faces);
         let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
         let decals = state.get(&world);
         let receivers = decals.receivers();
@@ -817,10 +800,7 @@ mod tests {
         assert!(gathers < 15, "{gathers} walks in 60 steps");
         let need = frame().gather_aabb();
         assert!(!patch.cover(&decals, &receivers, need), "held");
-        world.spawn((
-            Collider::trimesh(vec![Vec3::ZERO, Vec3::Z, Vec3::X], vec![[0, 1, 2]]),
-            GroundDecalSurface,
-        ));
+        map(&mut world).add_faces(&[[Vec3::ZERO, Vec3::Z, Vec3::X]], 0x20);
         let decals = state.get(&world);
         assert!(patch.cover(&decals, &decals.receivers(), need));
     }
@@ -829,21 +809,12 @@ mod tests {
     /// that moves, and holds while a ship sails elsewhere.
     #[test]
     fn a_kept_patch_follows_a_deck_in_it() {
-        use bevy::ecs::system::SystemState;
-        let deck = |x: f32, y: f32| {
-            let faces = Collider::trimesh(
-                vec![
-                    Vec3::new(-20.0, 0.0, -20.0),
-                    Vec3::new(20.0, 0.0, -20.0),
-                    Vec3::new(20.0, 0.0, 20.0),
-                ],
-                vec![[0, 2, 1]],
-            );
-            (PosedDecalSurface(faces), Transform::from_xyz(x, y, 0.0))
+        let put = |world: &mut World, guid: u64, x: f32, y: f32, shown: bool| {
+            map(world).put_deck(guid, 20.0, Transform::from_xyz(x, y, 0.0), shown);
         };
-        let mut world = World::new();
-        let near = world.spawn(deck(0.0, 0.5)).id();
-        let ship = world.spawn(deck(300.0, 0.5)).id();
+        let mut world = world_of(&[]);
+        put(&mut world, NEAR, 0.0, 0.5, true);
+        put(&mut world, SHIP, 300.0, 0.5, true);
         let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
         let mut patch = GroundPatch::default();
         // Whether it walked, and the height of what it holds.
@@ -853,11 +824,11 @@ mod tests {
             (walked, patch.tris().first().map(|t| t[0].y))
         };
         assert_eq!(cover(&world), (true, Some(0.5)));
-        world.get_mut::<Transform>(ship).unwrap().translation.x = 200.0;
+        put(&mut world, SHIP, 200.0, 0.5, true);
         assert_eq!(cover(&world), (false, Some(0.5)), "the ship elsewhere");
-        world.get_mut::<Transform>(near).unwrap().translation.y = 0.25;
+        put(&mut world, NEAR, 0.0, 0.25, true);
         assert_eq!(cover(&world), (true, Some(0.25)), "moved");
-        world.entity_mut(near).insert(Visibility::Hidden);
+        put(&mut world, NEAR, 0.0, 0.25, false);
         assert_eq!(cover(&world), (true, None), "hidden");
     }
 
@@ -865,64 +836,46 @@ mod tests {
     /// and a pool out of the box takes none.
     #[test]
     fn a_buildings_pool_takes_a_liquid_decal_where_it_lies() {
-        use bevy::ecs::system::SystemState;
         let pool = |pose: Transform| {
-            let mut world = World::new();
-            world.spawn((
-                Collider::trimesh(
-                    vec![
-                        Vec3::new(4.0, 2.0, -1.0),
-                        Vec3::new(4.0, 2.0, 1.0),
-                        Vec3::new(6.0, 2.0, -1.0),
-                    ],
-                    vec![[0, 1, 2]],
-                ),
-                LiquidSurface,
-                pose,
-            ));
+            let mut world = world_of(&[]);
+            map(&mut world).put_pool(NEAR, 1, pose);
             let mut state: SystemState<LiquidDecal> = SystemState::new(&mut world);
             let mut out = Vec::new();
-            let decals = state.get(&world);
-            assert_eq!(decals.stamp().count(), 1);
-            let hit = decals.project(&mut out, &frame(), |_| 1.0, |x, z| [x, z]);
+            let hit = state
+                .get(&world)
+                .project(&mut out, &frame(), |_| 1.0, |x, z| [x, z]);
             assert_eq!(hit, !out.is_empty());
             out
         };
-        assert!(pool(Transform::IDENTITY).is_empty(), "four yards off");
-        // A quarter turn takes the pool's +x to -z, and the move brings it back to the origin.
-        let turned = Transform::from_xyz(0.0, -1.75, 5.0)
-            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
-        let out = pool(turned);
+        assert!(
+            pool(Transform::from_xyz(5.0, 0.25, 0.0)).is_empty(),
+            "five yards off"
+        );
+        // A quarter of a tile's turn leaves the box in reach of its corner alone.
+        let turned = |x: f32| {
+            Transform::from_xyz(x, 0.25, 0.0)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4))
+        };
+        assert!(
+            pool(Transform::from_xyz(3.5, 0.25, 0.0)).is_empty(),
+            "unturned"
+        );
+        let out = pool(turned(3.5));
         assert!(!out.is_empty(), "under the decal");
         assert!(out.iter().all(|v| (v.pos[1] - 0.25).abs() < 1e-5));
     }
 
     /// A kept liquid patch projects what a fresh walk does as the decal wades through it, and
-    /// gathers again when a surface streams in, is exchanged for another or moves.
+    /// gathers again when a surface streams in, is exchanged for another or moves, but not as a deck
+    /// without water passes.
     #[test]
     fn a_kept_liquid_patch_projects_what_a_fresh_walk_does() {
-        use bevy::ecs::system::SystemState;
-        // Quads of water 4 yd wide in a row along x, each its own surface and at its own height.
-        let water = |i: i32| {
-            let (x, y) = (i as f32 * 4.0, (i % 3) as f32 * 0.1);
-            let corner = |dx: f32, z: f32| Vec3::new(x + dx, y, z);
-            (
-                Collider::trimesh(
-                    vec![
-                        corner(0.0, -9.0),
-                        corner(4.0, -9.0),
-                        corner(4.0, 9.0),
-                        corner(0.0, 9.0),
-                    ],
-                    vec![[0, 2, 1], [0, 3, 2]],
-                ),
-                LiquidSurface,
-                Transform::IDENTITY,
-            )
-        };
-        let mut world = World::new();
+        // Pools a tile wide in a row along x, each at its own height.
+        const TILE: f32 = 100.0 / 24.0;
+        let water = |i: i32| Vec3::new(i as f32 * TILE, (i % 3) as f32 * 0.1, 0.0);
+        let mut world = world_of(&[]);
         for i in -5..5 {
-            world.spawn(water(i));
+            map(&mut world).add_water(water(i), 1);
         }
         let mut state: SystemState<LiquidDecal> = SystemState::new(&mut world);
         let mut patch = LiquidPatch::default();
@@ -953,27 +906,52 @@ mod tests {
         for i in 0..100 {
             assert!(step(&world, i as f32 * 0.05) > 0);
         }
-        // Past the last quad: dry until another streams in under the still decal.
-        assert_eq!(step(&world, 22.0), 0);
-        let last = world.spawn(water(5)).id();
-        assert!(step(&world, 22.0) > 0);
+        // Past the last pool: dry until another streams in under the still decal.
+        assert_eq!(step(&world, 21.0), 0);
+        map(&mut world).put_pool(NEAR, 1, Transform::from_translation(water(5)));
+        assert!(step(&world, 21.0) > 0);
         // One leaves as another arrives elsewhere, so there are as many as before.
-        world.despawn(last);
-        let far = world.spawn(water(40)).id();
-        assert_eq!(step(&world, 22.0), 0);
+        map(&mut world).take_object(NEAR);
+        map(&mut world).put_pool(SHIP, 1, Transform::from_translation(water(40)));
+        assert_eq!(step(&world, 21.0), 0);
         // One carried in under the still decal.
-        world
-            .entity_mut(far)
-            .insert(Transform::from_xyz(-140.0, 0.0, 0.0));
-        assert!(step(&world, 22.0) > 0);
+        map(&mut world).put_pool(SHIP, 1, Transform::from_translation(water(5)));
+        assert!(step(&world, 21.0) > 0);
         assert!(gathers < 12, "{gathers} walks in 104 steps");
+        let mut state: SystemState<LiquidDecal> = SystemState::new(&mut world);
+        let held = state.get(&world).stamp();
+        map(&mut world).put_deck(NEAR, 20.0, Transform::default(), true);
+        assert_eq!(state.get(&world).stamp(), held, "a deck without water");
+    }
+
+    /// A box too wide to ask at once gives each face in it once, those astride its parts too.
+    #[test]
+    fn a_wide_box_gives_each_face_once() {
+        let mut faces = Vec::new();
+        for z in -12..12 {
+            for x in -12..12 {
+                let at = |x: i32, z: i32| Vec3::new(x as f32 * 3.0, 0.0, z as f32 * 3.0);
+                faces.push([at(x, z), at(x, z + 1), at(x + 1, z)]);
+            }
+        }
+        let mut world = world_of(&faces);
+        // Turned, so the building's own box about a part takes in more than the part.
+        let pose = Transform::from_xyz(0.0, 1.0, 0.0).with_rotation(Quat::from_rotation_y(0.6));
+        map(&mut world).put_deck(NEAR, 30.0, pose, true);
+        let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
+        let mut got = Vec::new();
+        let wide = Aabb3d::new(Vec3::ZERO, Vec3::new(40.0, 5.0, 40.0));
+        state
+            .get(&world)
+            .for_each_tri(&wide, &mut |tri| got.push(tri));
+        let ground = got.iter().filter(|t| t[0].y == 0.0).count();
+        assert_eq!((ground, got.len()), (faces.len(), faces.len() + 2));
     }
 
     /// A storey takes a decal on its floor and its wall, and on its underside only from a caller
     /// that keeps the faces that point down (`0x7e3388`), which a kept patch never does.
     #[test]
     fn a_face_that_points_down_takes_only_a_decal_that_keeps_it() {
-        use bevy::ecs::system::SystemState;
         let (a, b, c) = (
             Vec3::ZERO,
             Vec3::new(0.0, 0.0, 0.5),
@@ -982,11 +960,7 @@ mod tests {
         let up = Vec3::new(0.0, 0.5, 0.0);
         // By a decal that drops them, by one that keeps them, and through a patch.
         let taken = |tri: [Vec3; 3]| {
-            let mut world = World::new();
-            world.spawn((
-                Collider::trimesh(tri.to_vec(), vec![[0, 1, 2]]),
-                GroundDecalSurface,
-            ));
+            let mut world = world_of(&[tri]);
             let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
             let decals = state.get(&world);
             let [drops, keeps] = [false, true].map(|down_faces| {
@@ -1183,18 +1157,15 @@ mod tests {
     /// not; one outside every building takes none.
     #[test]
     fn a_decal_with_bit_0_lands_on_a_lift_in_a_building() {
-        use bevy::ecs::system::RunSystemOnce;
         let at = [2.0, 1.0, 0.0];
         let feet = benilla_assets::coords::wow_to_bevy(at) + Vec3::Y;
         // Model-local, a 2 yd square 1 up whose face points down, which only the lift pass keeps.
-        let faces = Collider::trimesh(
-            vec![
-                Vec3::new(-1.0, 1.0, -1.0),
-                Vec3::new(1.0, 1.0, -1.0),
-                Vec3::new(1.0, 1.0, 1.0),
-            ],
-            vec![[0, 1, 2]],
-        );
+        let faces = ModelFaces::new(vec![[
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ]])
+        .unwrap();
         let projected = |map: crate::terrain_stream::FacetMap, lifts: bool| {
             let mut world = World::new();
             world.insert_resource(map);
@@ -1247,10 +1218,7 @@ mod tests {
         let gather = frame.gather_aabb();
         let mut stamp = decals.receivers().stamp_in(&gather);
         for (entity, surface, pose) in decals.lifts.iter() {
-            let faces = surface.faces.shape().as_trimesh().unwrap().local_aabb();
-            let to_world = pose.compute_affine();
-            let corners = faces.vertices().map(|v| to_world.transform_point3(v));
-            let bounds = ParryAabb::from_points(corners);
+            let bounds = surface.faces.posed_bounds(pose);
             let listed = decals
                 .map
                 .as_ref()
@@ -1283,7 +1251,6 @@ mod tests {
     #[test]
     fn the_lifts_are_looked_up_only_for_a_decal_that_reaches_one() {
         use benilla_assets::coords::wow_to_bevy;
-        use bevy::ecs::system::RunSystemOnce;
         // Two in the building, each listed twice, and one outside every building.
         let lifts = [
             (7, [2.0, 1.0, 0.0]),
@@ -1294,18 +1261,12 @@ mod tests {
         place(&mut map, &lifts.map(|(guid, at)| (guid, 11, true, at)));
         let mut world = World::new();
         world.insert_resource(map);
-        let faces = Collider::trimesh(
-            vec![
-                Vec3::new(-1.0, 1.0, -1.0),
-                Vec3::new(1.0, 1.0, 1.0),
-                Vec3::new(1.0, 1.0, -1.0),
-            ],
-            vec![[0, 1, 2]],
-        );
-        world.spawn((
-            PosedDecalSurface(faces.clone()),
-            Transform::from_translation(wow_to_bevy([-5.0, 1.0, 0.0])),
-        ));
+        let faces = ModelFaces::new(vec![[
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(1.0, 1.0, -1.0),
+        ]])
+        .unwrap();
         let entities = lifts.map(|(guid, at)| {
             let faces = faces.clone();
             let pose = Transform::from_translation(wow_to_bevy(at));
@@ -1364,27 +1325,25 @@ mod tests {
         assert!(n < 3, "the caller drops it before fanning");
     }
 
-    /// A GameObject's world model receives a decal where its `Transform` stands it, turned, scaled
-    /// and moved, and only the part in the box.
+    /// A GameObject's world model receives a decal where it stands, turned and moved, and only the
+    /// part in the box.
     #[test]
-    fn a_posed_surface_receives_where_it_stands() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut world = World::new();
-        // Model-local, 8 long on x and 2 wide on z, its top at y 1.
-        world.spawn((
-            PosedDecalSurface(Collider::trimesh(
-                vec![
-                    Vec3::new(-4.0, 1.0, -1.0),
-                    Vec3::new(4.0, 1.0, -1.0),
-                    Vec3::new(4.0, 1.0, 1.0),
-                    Vec3::new(-4.0, 1.0, 1.0),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            )),
-            Transform::from_xyz(50.0, 10.0, -30.0)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
-                .with_scale(Vec3::splat(2.0)),
-        ));
+    fn a_world_model_receives_where_it_stands() {
+        let mut world = world_of(&[]);
+        // Model-local, 16 long on x and 4 wide on z, its top at y 2.
+        let corner = |x: f32, z: f32| Vec3::new(x, 2.0, z);
+        let [a, b, c, d] = [
+            corner(-8.0, -2.0),
+            corner(8.0, -2.0),
+            corner(8.0, 2.0),
+            corner(-8.0, 2.0),
+        ];
+        let put = |world: &mut World, pose: Transform, shown: bool| {
+            map(world).put_object(NEAR, &[[a, c, b], [a, d, c]], pose, shown);
+        };
+        let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let pose = Transform::from_xyz(50.0, 10.0, -30.0).with_rotation(quarter);
+        put(&mut world, pose, true);
         // The model's long axis turned onto z: 4 wide on x, 16 long on z, its top at y 12.
         let project = |center: Vec3, down_faces: bool| {
             move |decals: WorldDecal| {
@@ -1419,31 +1378,18 @@ mod tests {
                 .is_empty());
         }
         // Turned over in place, its face points down: only a decal that keeps those lands on it.
-        let mut poses = world.query::<&mut Transform>();
-        *poses.single_mut(&mut world).unwrap() = Transform::from_xyz(50.0, 14.0, -30.0)
-            .with_rotation(
-                Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
-                    * Quat::from_rotation_x(std::f32::consts::PI),
-            )
-            .with_scale(Vec3::splat(2.0));
+        let over = Transform::from_xyz(50.0, 14.0, -30.0)
+            .with_rotation(quarter * Quat::from_rotation_x(std::f32::consts::PI));
+        put(&mut world, over, true);
         for keeps in [false, true] {
             let under = project(Vec3::new(50.0, 12.0, -24.0), keeps);
             assert_eq!(!world.run_system_once(under).unwrap().is_empty(), keeps);
         }
         // Hidden, it takes none, and shown again it does.
-        let under = |world: &mut World| {
-            let decal = project(Vec3::new(50.0, 12.0, -24.0), true);
-            !world.run_system_once(decal).unwrap().is_empty()
-        };
-        let mut models = world.query_filtered::<Entity, With<PosedDecalSurface>>();
-        let model = models.single(&world).unwrap();
-        for (shown, takes) in [
-            (Visibility::Hidden, false),
-            (Visibility::Inherited, true),
-            (Visibility::Visible, true),
-        ] {
-            world.entity_mut(model).insert(shown);
-            assert_eq!(under(&mut world), takes, "{shown:?}");
+        for shown in [false, true] {
+            put(&mut world, over, shown);
+            let under = project(Vec3::new(50.0, 12.0, -24.0), true);
+            assert_eq!(!world.run_system_once(under).unwrap().is_empty(), shown);
         }
     }
 
@@ -1451,56 +1397,48 @@ mod tests {
     /// other faces or leaves, and with a surface of the map, and holds while a ship sails elsewhere.
     #[test]
     fn a_stamp_follows_only_the_models_in_its_box() {
-        use bevy::ecs::system::RunSystemOnce;
-        let deck = |half: f32| {
-            PosedDecalSurface(Collider::trimesh(
-                vec![
-                    Vec3::new(-half, 0.0, -half),
-                    Vec3::new(half, 0.0, -half),
-                    Vec3::new(half, 0.0, half),
-                ],
-                vec![[0, 2, 1]],
-            ))
+        let put = |world: &mut World, guid: u64, half: f32, pose: Transform, shown: bool| {
+            map(world).put_deck(guid, half, pose, shown);
         };
-        let mut world = World::new();
+        let at = |x: f32, y: f32| Transform::from_xyz(x, y, 0.0);
+        let mut world = world_of(&[]);
         let stamp = |world: &mut World| {
             world
                 .run_system_once(|decals: WorldDecal| decals.receivers().stamp(&frame()))
                 .unwrap()
         };
-        let ship = world
-            .spawn((deck(20.0), Transform::from_xyz(300.0, 0.0, 0.0)))
-            .id();
+        put(&mut world, SHIP, 20.0, at(300.0, 0.0), true);
         let bare = stamp(&mut world);
-        world.get_mut::<Transform>(ship).unwrap().translation.x = 200.0;
+        put(&mut world, SHIP, 20.0, at(200.0, 0.0), true);
         assert_eq!(stamp(&mut world), bare, "a ship under way elsewhere");
-        let near = world.spawn((deck(20.0), Transform::default())).id();
+        put(&mut world, NEAR, 20.0, at(0.0, 0.0), true);
         let mut last = stamp(&mut world);
         assert_ne!(last, bare, "arrived");
-        world.get_mut::<Transform>(near).unwrap().set_changed();
+        put(&mut world, NEAR, 20.0, at(0.0, 0.0), true);
         assert_eq!(stamp(&mut world), last, "its pose written again");
-        world.get_mut::<Transform>(ship).unwrap().translation.x = 100.0;
+        put(&mut world, SHIP, 20.0, at(100.0, 0.0), true);
         assert_eq!(stamp(&mut world), last, "the ship still elsewhere");
         let mut changed = |world: &mut World, what: &str| {
             let now = stamp(world);
             assert_ne!(now, std::mem::replace(&mut last, now), "{what}");
         };
-        world.get_mut::<Transform>(near).unwrap().translation.y = 0.5;
+        put(&mut world, NEAR, 20.0, at(0.0, 0.5), true);
         changed(&mut world, "moved");
-        world.get_mut::<Transform>(near).unwrap().rotation = Quat::from_rotation_y(0.1);
+        let turned = at(0.0, 0.5).with_rotation(Quat::from_rotation_y(0.1));
+        put(&mut world, NEAR, 20.0, turned, true);
         changed(&mut world, "turned");
-        world.entity_mut(near).insert(deck(30.0));
+        put(&mut world, NEAR, 30.0, turned, true);
         changed(&mut world, "other faces");
-        world.get_mut::<Transform>(ship).unwrap().translation.x = 10.0;
+        put(&mut world, SHIP, 20.0, at(10.0, 0.0), true);
         changed(&mut world, "the ship came");
-        world.despawn(ship);
+        map(&mut world).take_object(SHIP);
         changed(&mut world, "the ship left");
         let shown = stamp(&mut world);
-        world.entity_mut(near).insert(Visibility::Hidden);
+        put(&mut world, NEAR, 30.0, turned, false);
         assert_eq!(stamp(&mut world), bare, "hidden is gone");
-        world.entity_mut(near).insert(Visibility::Inherited);
+        put(&mut world, NEAR, 30.0, turned, true);
         assert_eq!(stamp(&mut world), shown, "shown again as it was");
-        world.spawn((deck(5.0).0, GroundDecalSurface));
+        map(&mut world).add_floor(Vec3::ZERO, 5.0);
         changed(&mut world, "a tile streamed in");
     }
 }

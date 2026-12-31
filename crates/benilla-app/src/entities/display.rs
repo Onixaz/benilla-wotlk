@@ -146,9 +146,6 @@ pub(crate) struct DisplayModel {
     /// The model-local collider from the collision hull, GameObjects only; a hull-less model does
     /// not collide, so a herb is walk-through while a chest, vein or door is solid.
     pub(super) collider: Option<Collider>,
-    /// The model-local faces that take the ground-targeting reticle, a GameObject's world model
-    /// only: every face but MOPY `0x88`, as on the map's.
-    pub(super) decal_surface: Option<Collider>,
     pub(super) skeleton: ModelSkeleton,
     /// Attachment points (id → bone and Bevy-space offset) for each instance's `BoneAttach`.
     pub(super) attachments: Vec<benilla_assets::ModelAttachment>,
@@ -302,7 +299,6 @@ pub(crate) fn empty_shell() -> DisplayModel {
         ribbons: Vec::new(),
         lights: Vec::new(),
         collider: None,
-        decal_surface: None,
         skeleton: ModelSkeleton::default(),
         attachments: Vec::new(),
         markers: Vec::new(),
@@ -359,7 +355,6 @@ pub(super) fn build_parts(
     let mut ribbons = Vec::new();
     let mut lights = Vec::new();
     let mut collider = None;
-    let mut decal_surface = None;
     let mut terrain_tilt = 0u8;
     let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
@@ -542,12 +537,6 @@ pub(super) fn build_parts(
             }
             if gameobject {
                 collider = model_local_collider(model.collision.as_ref());
-                decal_surface = model_local_collider(
-                    model
-                        .collision_pick
-                        .iter()
-                        .chain(&model.collision_decal_blended),
-                );
             }
             let stat_forms = forms.slices(h).stat;
             model
@@ -597,7 +586,6 @@ pub(super) fn build_parts(
     dm.ribbons = ribbons;
     dm.lights = lights;
     dm.collider = collider;
-    dm.decal_surface = decal_surface;
     dm.skeleton = skeleton;
     dm.attachments = attachments;
     dm.markers = markers;

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::doodad::{self, box_faces, overlaps, plane_through, DOODADS, ID_DOODADS};
+use crate::floor::DEF_UNDRAWN;
 use crate::liquid::{self, KEPT_TYPE, LIQUID};
 use crate::math::{Bounds, Facet, Plane, Vec3};
 use crate::object::{self, ObjectLayer, OBJECTS};
@@ -170,6 +171,31 @@ pub fn query_facets(
 /// the map's own doodads and the buildings' faces alone: no doodad or game object inside a building,
 /// no game object on a chunk and no fence (`0x7a5330`, `0x7a4ee0`). What is not loaded adds nothing.
 pub fn camera_facets(map: &dyn MapData, query: &Bounds, flags: u32, facets: &mut Vec<Facet>) {
+    open_facets_in(map, query, flags, wmo::DEF_NOT_SOLID, facets);
+}
+
+/// The kinds a decal lands on (`0x200122`, less the two bits its query reads nothing by): the
+/// terrain and the faces a building draws.
+const DECAL: u32 = TERRAIN | 0x20;
+/// The kind the blob shadow adds (`0x220122`): every liquid.
+const DECAL_LIQUID: u32 = 0x2_0000;
+
+/// A decal's box query (`0x7a6af0`): every triangle it may land on that reaches into `query`, the
+/// ground's or with `liquid` the liquids'. A building hidden takes none (`0x7a6a11`); one that is
+/// not solid does.
+pub fn decal_facets(map: &dyn MapData, query: &Bounds, liquid: bool, facets: &mut Vec<Facet>) {
+    let flags = if liquid { DECAL_LIQUID } else { DECAL };
+    open_facets_in(map, query, flags, DEF_UNDRAWN, facets);
+}
+
+/// The two queries above, past the buildings whose def has the flag `skipped`.
+fn open_facets_in(
+    map: &dyn MapData,
+    query: &Bounds,
+    flags: u32,
+    skipped: u32,
+    facets: &mut Vec<Facet>,
+) {
     facets.clear();
     if !map.wmo_only() {
         let from = |v: f32| f64::from(store(f64::from(MAP_ORIGIN) - f64::from(v)));
@@ -202,7 +228,7 @@ pub fn camera_facets(map: &dyn MapData, query: &Bounds, flags: u32, facets: &mut
         }
     }
     let types = |id| map.liquid_type_flags(id);
-    wmo::camera_facets(map.map_objects(), query, flags, &types, facets);
+    wmo::open_facets(map.map_objects(), query, flags, skipped, &types, facets);
 }
 
 /// One chunk's cells in `cells` (`[row0, col0, row1, col1]` in map cells) when [`TERRAIN`] is asked,

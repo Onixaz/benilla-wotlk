@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 
 use crate::clutter::{scatter_tile_clutter, ClutterChunk, ClutterConfig, GroundClutter};
-use crate::collision::{GroundDecalSurface, PickOccluder, WalkGround};
+use crate::collision::{PickOccluder, WalkGround};
 use crate::interior::WmoResidency;
 use crate::lighting::SharedLightBuffer;
 use crate::liquid::{spawn_liquids, LiquidAssets};
@@ -870,11 +870,9 @@ fn stream_terrain(
             tile_ent.insert(SlidingGround);
         }
         if let Some((verts, tris)) = collider_data {
-            // Terrain takes the selection ring, clamps the pick (the reference's world trace) and
-            // is the body's ground.
+            // Terrain clamps the pick (the reference's world trace) and is the body's ground.
             tile_ent.insert((
                 PendingCollider::new(build_collider_task(verts, tris), None, true),
-                GroundDecalSurface,
                 PickOccluder,
                 WalkGround,
             ));

@@ -162,15 +162,6 @@ pub(crate) fn track_collider_removals(
     }
 }
 
-/// Marks a static trimesh that receives ground decals (the selection ring, the spell reticle). The
-/// reference collects only terrain and WMO group faces (draw flags `0x200122`, liquid off), so the
-/// ring draws under a barrel, not onto it, and its box and frustum face tests (`0x7c9b10`,
-/// `0x7c7660`) read the MOPY flag byte alone under the mask `0x88`: DETAIL and blended faces
-/// receive, the collision-only blockers do not. The mark rides the WMO pick collider, whose faces
-/// the reticle's point lands on, and the blended rest beside it.
-#[derive(Component)]
-pub struct GroundDecalSurface;
-
 /// Marks a static collider that occludes the mouse pick: the world frame's hit test traces the
 /// world with flags `0x1000124` and drops the object hit when the world hit is strictly nearer, so
 /// a unit behind a wall is not hoverable. Occluders are terrain and WMO group faces. Doodads

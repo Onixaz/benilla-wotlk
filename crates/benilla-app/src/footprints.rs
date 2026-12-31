@@ -320,6 +320,7 @@ fn push_footprints(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_world::terrain_stream::FacetMap;
 
     /// A unit on a destructible building leaves prints by the floor of the state shown.
     #[test]
@@ -387,25 +388,11 @@ mod tests {
         }
     }
 
-    /// A level square around the origin, `half` a side each way, at `y`.
-    fn square(half: f32, y: f32) -> avian3d::prelude::Collider {
-        let corner = |x: f32, z: f32| Vec3::new(x * half, y, z * half);
-        avian3d::prelude::Collider::trimesh(
-            vec![
-                corner(-1.0, -1.0),
-                corner(1.0, -1.0),
-                corner(1.0, 1.0),
-                corner(-1.0, 1.0),
-            ],
-            vec![[0, 2, 1], [0, 3, 2]],
-        )
-    }
-
-    /// A unit that prints, on a GameObject's floor of `terrain` type, with nothing yet for a print to
-    /// land on.
-    fn printer(steps: FootstepCatalog, terrain: u32) -> (World, Entity) {
+    /// A unit that prints, on a GameObject's floor of `terrain` type; the unit, and what hides the
+    /// object or shows it.
+    fn printer(steps: FootstepCatalog, terrain: u32) -> (World, Entity, impl Fn(&mut World, bool)) {
         use bevy::ecs::message::Messages;
-        let (mut world, unit, _) = crate::sound::footsteps::tests::on_deck(terrain, 0);
+        let (mut world, unit, show) = crate::sound::footsteps::tests::on_deck(terrain, 0);
         world.init_resource::<Messages<AnimSoundEvent>>();
         world.init_resource::<Footprints>();
         world.init_resource::<FootfallSwitches>();
@@ -420,7 +407,7 @@ mod tests {
         ));
         world.spawn((GlobalTransform::default(), WorldCamera));
         world.entity_mut(unit).insert(wear(PRINTS));
-        (world, unit)
+        (world, unit, show)
     }
 
     /// A unit that prints, on flat snow; `None` without the game's data.
@@ -428,11 +415,7 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!(None);
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
-        let (mut world, unit) = printer(steps, 3);
-        world.spawn((
-            square(9.0, 0.0),
-            benilla_world::collision::GroundDecalSurface,
-        ));
+        let (world, unit, _) = printer(steps, 3);
         Some((world, unit))
     }
 
@@ -576,18 +559,15 @@ mod tests {
     #[test]
     fn a_print_lands_on_a_face_that_points_down() {
         use bevy::ecs::system::RunSystemOnce;
+        let mut map = FacetMap::default();
+        let ceiling = [
+            Vec3::new(-9.0, -0.5, -9.0),
+            Vec3::new(9.0, -0.5, -9.0),
+            Vec3::new(0.0, -0.5, 9.0),
+        ];
+        map.add_faces(&[ceiling], 0x20);
         let mut world = World::new();
-        world.spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-9.0, -0.5, -9.0),
-                    Vec3::new(9.0, -0.5, -9.0),
-                    Vec3::new(0.0, -0.5, 9.0),
-                ],
-                vec![[0, 1, 2]],
-            ),
-        ));
+        world.insert_resource(map);
         let landed = world.run_system_once(|decals: WorldDecal| {
             let ink = FootprintParams {
                 texture_id: 0,
@@ -610,23 +590,15 @@ mod tests {
         // Snow, then wood.
         for (terrain, takes) in [(3, true), (4, false)] {
             let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footsteps");
-            let (mut world, unit) = printer(steps, terrain);
-            world.spawn((
-                square(20.0, -8.0),
-                benilla_world::collision::GroundDecalSurface,
-            ));
-            let object = world
-                .spawn((
-                    benilla_world::decal::PosedDecalSurface(square(5.0, -2.0)),
-                    Transform::from_xyz(3.0, 2.0, 0.0),
-                ))
-                .id();
+            let (mut world, unit, show) = printer(steps, terrain);
+            world
+                .resource_mut::<FacetMap>()
+                .add_floor(Vec3::Y * -8.0, 20.0);
             let print = step(&mut world, unit, *b"$FL0", Vec3::ZERO);
             assert_eq!(!print.is_empty(), takes, "terrain {terrain}");
             let on_floor = |(pos, _): &([f32; 3], [f32; 2])| pos[1].abs() < 1e-4;
             assert!(print.iter().all(on_floor), "terrain {terrain}");
-            // The model alone: the floor's material still says that it takes prints.
-            world.entity_mut(object).insert(Visibility::Hidden);
+            show(&mut world, false);
             let hidden = step(&mut world, unit, *b"$FL0", Vec3::ZERO);
             assert!(hidden.is_empty(), "hidden, {terrain}");
         }
@@ -639,11 +611,12 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
-        let (mut world, unit) = printer(steps, 3);
-        world.spawn((
-            benilla_world::decal::PosedDecalSurface(square(5.0, -2.0)),
-            Transform::from_xyz(1.0, 2.0, 0.0).with_rotation(Quat::from_rotation_y(0.5)),
-        ));
+        let (mut world, unit, _) = printer(steps, 3);
+        let pose = Transform::from_xyz(1.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.5));
+        let matrix = crate::facet_objects::world_object_matrix(&pose);
+        world
+            .resource_mut::<FacetMap>()
+            .move_wmo_object(1, matrix, 0, false);
         for (ident, left_u) in [(*b"$FL0", 1.0), (*b"$FR0", 0.0)] {
             let print = step(&mut world, unit, ident, Vec3::ZERO);
             assert_eq!(uv_at(&print, -0.66, -0.33), [left_u, 0.0], "left, toe");

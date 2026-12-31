@@ -467,20 +467,22 @@ fn local_box(def: &PlacedWmo, centre: Vec3, centred: &Bounds) -> Bounds {
     )
 }
 
-/// The map objects' share of the camera's box query (`0x7a4ee0`): the building faces and the
-/// liquid `flags` names. Unlike [`map_object_facets`] it leaves out the groups' doodads and game
-/// objects, and passes a def or a group not loaded yet.
-pub fn camera_facets(
+/// The map objects' share of the camera's box query (`0x7a4ee0`) and of a decal's (`0x7a6940`): the
+/// building faces and the liquid `flags` names, of the defs without the flag `skipped`. Unlike
+/// [`map_object_facets`] it leaves out the groups' doodads and game objects, and passes a def or a
+/// group not loaded yet.
+pub fn open_facets(
     defs: &[Arc<PlacedWmo>],
     query: &Bounds,
     flags: u32,
+    skipped: u32,
     liquid_flags: &dyn Fn(u32) -> u32,
     facets: &mut Vec<Facet>,
 ) {
     let (_, centre, centred) = centred_box(query);
     let mut ids = Vec::new();
     for def in defs {
-        if def.flags & DEF_NOT_SOLID != 0 || !overlaps(query, &def.bounds) {
+        if def.flags & skipped != 0 || !overlaps(query, &def.bounds) {
             continue;
         }
         let Some(model) = def.model.as_ref().filter(|m| m.loaded) else {

@@ -8,12 +8,12 @@
 use crate::creature_anim::move_flags::MoveFlags;
 use std::sync::Arc;
 
-use avian3d::parry::bounding_volume::Aabb as ParryAabb;
-use avian3d::prelude::{
-    Collider, ColliderAabb, CollisionLayers, Position, Rotation, SpatialQuery, SpatialQueryFilter,
-};
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::ModelAnimations;
+use benilla_movement::map::query_facets;
+use benilla_movement::math::{Bounds, Vec3 as WowVec3};
 use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+use benilla_world::terrain_stream::FacetMap;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
@@ -180,65 +180,33 @@ fn set_rotation(
     }
 }
 
-/// A corpse's held up-vector (`0x7066b0`): the mean of the up-facing ground faces under its
-/// model's header box, scaled and placed on the corpse with its floor lowered by half its height,
-/// else level. `None` while no ground collider reaches the box yet.
-#[allow(clippy::type_complexity)] // the ground query `conform_units` holds
-fn corpse_ground_normal(
-    spatial: &SpatialQuery,
-    ground: &Query<
-        (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
-        With<benilla_world::collision::WalkGround>,
-    >,
-    filter: &SpatialQueryFilter,
-    corpse: &Transform,
-    [lo, hi]: [Vec3; 2],
-) -> Option<Vec3> {
+/// A corpse's held up-vector (`0x7066b0`): the mean of the normals of what a body stands on under
+/// its model's header box, those that point up, the box scaled and placed on the corpse with its
+/// floor lowered by half its height; else level. `None` while the map under the box isn't loaded.
+fn corpse_ground_normal(map: &FacetMap, corpse: &Transform, [lo, hi]: [Vec3; 2]) -> Option<Vec3> {
     let scale = corpse.scale.y;
     let (mut min, max) = (
         corpse.translation + lo * scale,
         corpse.translation + hi * scale,
     );
     min.y -= (max.y - min.y) * 0.5;
-    let (mut sum, mut count, mut reached) = (Vec3::ZERO, 0u32, false);
-    for entity in spatial.aabb_intersections_with_aabb(ColliderAabb { min, max }) {
-        let Ok((collider, pos, rot, layers)) = ground.get(entity) else {
-            continue;
-        };
-        if !filter.test(entity, layers.copied().unwrap_or_default()) {
-            continue;
-        }
-        let Some(trimesh) = collider.shape_scaled().as_trimesh() else {
-            continue;
-        };
-        reached = true;
-        let inv = rot.0.inverse();
-        let (mut a, mut b) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for i in 0..8 {
-            let corner = Vec3::new(
-                if i & 1 == 0 { min.x } else { max.x },
-                if i & 2 == 0 { min.y } else { max.y },
-                if i & 4 == 0 { min.z } else { max.z },
-            );
-            let local = inv * (corner - pos.0);
-            (a, b) = (a.min(local), b.max(local));
-        }
-        for tri in trimesh.bvh().intersect_aabb(&ParryAabb::new(a, b)) {
-            let Some(n) = trimesh.triangle(tri).normal().map(|n| rot.0 * n) else {
-                continue;
-            };
-            if n.y > 0.0 {
-                sum += n;
-                count += 1;
-            }
-        }
+    // Bevy's x and z are WoW's y and x, both negated, so the box's low and high sides swap.
+    let [x1, y1, z0] = bevy_to_wow(min);
+    let [x0, y0, z1] = bevy_to_wow(max);
+    let under = Bounds::new(WowVec3::new(x0, y0, z0), WowVec3::new(x1, y1, z1));
+    let (mut facets, mut ids) = (Vec::new(), Vec::new());
+    let kinds = benilla_world::collision::GROUND;
+    if !query_facets(map, &under, &under, kinds, &mut facets, &mut ids) {
+        return None;
     }
-    reached.then(|| {
-        if count > 0 {
-            sum / count as f32
-        } else {
-            Vec3::Y
-        }
+    let up = facets.iter().map(|f| f.plane.n).filter(|n| n.z > 0.0);
+    let (sum, count) = up.fold((Vec3::ZERO, 0u32), |(sum, count), n| {
+        (sum + wow_to_bevy([n.x, n.y, n.z]), count + 1)
+    });
+    Some(if count > 0 {
+        sum / count as f32
+    } else {
+        Vec3::Y
     })
 }
 
@@ -261,11 +229,7 @@ fn corpse_ground_normal(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn conform_units(
     (time, anim_clock): (Res<Time>, Option<Res<AnimClock>>),
-    spatial: SpatialQuery,
-    ground: Query<
-        (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
-        With<benilla_world::collision::WalkGround>,
-    >,
+    map: Option<Res<FacetMap>>,
     units: Query<
         (
             &Transform,
@@ -302,7 +266,6 @@ pub(super) fn conform_units(
         return;
     }
     let now_ms = anim_clock.map_or_else(|| time.elapsed().as_millis() as i64, |c| c.now_ms);
-    let filter = benilla_world::collision::WorldCollision::body_filter();
     let decay = TILT_DECAY.powf(time.delta_secs());
     let mut seen = EntityHashSet::default();
     let mut max_pitch: Option<(Entity, f32)> = None;
@@ -332,11 +295,12 @@ pub(super) fn conform_units(
             continue;
         }
         if let Some(bbox) = node.corpse_box {
-            // Gathered once and held (`0x7066b0`); retried only while no ground has streamed in
-            // under the box, which the reference's world never shows it.
+            // Gathered once and held (`0x7066b0`); retried only while the map under the box is
+            // still streaming in, which the reference's world never shows it.
             seen.insert(node.unit);
             if !ups.contains_key(&node.unit) {
-                if let Some(n) = corpse_ground_normal(&spatial, &ground, &filter, unit_tf, bbox) {
+                let map = map.as_deref();
+                if let Some(n) = map.and_then(|m| corpse_ground_normal(m, unit_tf, bbox)) {
                     ups.insert(node.unit, n);
                 }
             }
@@ -351,7 +315,7 @@ pub(super) fn conform_units(
                 .or(own
                     .then(|| player.as_ref().map(|p| p.floor_normal()))
                     .flatten())
-                .map(|n| benilla_assets::coords::wow_to_bevy([n.x, n.y, n.z]));
+                .map(|n| wow_to_bevy([n.x, n.y, n.z]));
             let target = tilt_target(normal);
             let s = ups
                 .entry(node.unit)
@@ -566,70 +530,37 @@ mod tests {
     }
 
     /// A corpse box on a ridge: the mean of the up-facing faces under it (`0x7066b0`), a ceiling
-    /// face in the box skipped; one slope alone gives its own normal; no ground in reach, nothing.
+    /// face in the box skipped; one slope alone gives its own normal, no ground at all level, and a
+    /// tile not loaded yet nothing.
     #[test]
     fn a_corpse_averages_the_up_facing_faces_under_its_box() {
-        use avian3d::prelude::{PhysicsPlugins, RigidBody};
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::transform::TransformPlugin,
-            bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(bevy::app::PostUpdate),
-        ));
-        app.init_asset::<Mesh>();
         // A ridge along Z at x = 0, rising 1 yd over 2 each side, and a ceiling wound downward.
-        let verts = vec![
-            Vec3::new(-2.0, 0.0, -2.0),
-            Vec3::new(0.0, 1.0, -2.0),
-            Vec3::new(0.0, 1.0, 2.0),
-            Vec3::new(-2.0, 0.0, 2.0),
-            Vec3::new(0.0, 1.0, -2.0),
-            Vec3::new(2.0, 0.0, -2.0),
-            Vec3::new(2.0, 0.0, 2.0),
-            Vec3::new(0.0, 1.0, 2.0),
-            Vec3::new(-2.0, 2.0, -2.0),
-            Vec3::new(2.0, 2.0, -2.0),
-            Vec3::new(2.0, 2.0, 2.0),
-            Vec3::new(-2.0, 2.0, 2.0),
+        let quad = |[a, b, c, d]: [Vec3; 4]| [[a, c, b], [a, d, c]];
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let left = [
+            at(-2.0, 0.0, -2.0),
+            at(0.0, 1.0, -2.0),
+            at(0.0, 1.0, 2.0),
+            at(-2.0, 0.0, 2.0),
         ];
-        let tris = vec![
-            [0u32, 2, 1],
-            [0, 3, 2],
-            [4, 6, 5],
-            [4, 7, 6],
-            [8, 9, 10],
-            [8, 10, 11],
+        let right = [
+            at(0.0, 1.0, -2.0),
+            at(2.0, 0.0, -2.0),
+            at(2.0, 0.0, 2.0),
+            at(0.0, 1.0, 2.0),
         ];
-        app.world_mut().spawn((
-            RigidBody::Static,
-            Collider::trimesh(verts, tris),
-            Transform::default(),
-            benilla_world::collision::WalkGround,
-        ));
-        app.finish();
-        app.cleanup();
-        app.update();
-        let mut gather = |at: Vec3, bbox: [Vec3; 2]| {
-            app.world_mut()
-                .run_system_once(
-                    move |spatial: SpatialQuery,
-                          ground: Query<
-                        (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
-                        With<benilla_world::collision::WalkGround>,
-                    >| {
-                        let filter = benilla_world::collision::WorldCollision::body_filter();
-                        corpse_ground_normal(
-                            &spatial,
-                            &ground,
-                            &filter,
-                            &Transform::from_translation(at),
-                            bbox,
-                        )
-                    },
-                )
-                .unwrap()
+        let ceiling = [
+            at(-2.0, 2.0, 2.0),
+            at(2.0, 2.0, 2.0),
+            at(2.0, 2.0, -2.0),
+            at(-2.0, 2.0, -2.0),
+        ];
+        let faces: Vec<_> = [left, right, ceiling].into_iter().flat_map(quad).collect();
+        // No tile is there but one, which has not loaded.
+        let mut map = FacetMap::new(false, |x, y| (x, y) == (30, 30));
+        map.add_faces(&faces, 0x20);
+        let gather = |at: Vec3, bbox: [Vec3; 2]| {
+            corpse_ground_normal(&map, &Transform::from_translation(at), bbox)
         };
         let body = [Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.6, 0.5)];
         // Astride the ridge: both slopes' faces, an unnormalized mean straight up.
@@ -645,8 +576,10 @@ mod tests {
             (left - Vec3::new(-1.0, 2.0, 0.0).normalize()).length() < 1e-4,
             "{left}"
         );
-        // No collider reaches the box: nothing yet.
-        assert_eq!(gather(Vec3::new(50.0, 0.0, 50.0), body), None);
+        assert_eq!(gather(Vec3::new(50.0, 0.0, 50.0), body), Some(Vec3::Y));
+        let tile = 1600.0 / 3.0;
+        let pending = wow_to_bevy([1.5 * tile, 1.5 * tile, 0.0]);
+        assert_eq!(gather(pending, body), None, "still streaming in");
     }
 
     /// One `conform_units` pass over a unit pitched 0.5 rad, in a world with no ground.
@@ -654,7 +587,6 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Time>();
-        world.init_resource::<avian3d::collider_tree::ColliderTrees>();
         world.init_resource::<benilla_world::rig_anim::MovedModels>();
         let rotation = Quat::from_rotation_x(0.5);
         let unit = world.spawn((Transform::from_rotation(rotation), unit)).id();
