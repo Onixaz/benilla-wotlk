@@ -19,6 +19,7 @@ use benilla_protocol::EntityKind;
 
 use crate::aura_visual::AnimRateFreeze;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
+use crate::names::CreatureRecord;
 use crate::net::{
     ClientCommand, FacingStep, MonsterMoveCue, MoveEventCue, NetCommands, ObjectStore,
     RemoteMotion, SelfPlayer, Spline, UnitSpeeds,
@@ -195,6 +196,19 @@ fn combat_anim(
 /// own anim outlasts (`0x738000`).
 fn cut_base(drv: &AnimDriver, cut: bool, bone: u16, override_id: Option<u16>) -> bool {
     cut && bone == 0 && (override_id.is_none() || drv.arm.asked_base() != override_id)
+}
+
+/// Whether a unit refuses the flinch (`0x722180`): its template's `type_flags` 0x8, or with no
+/// template, a player, the Knockdown clip (121) playing. A vehicle's own high-priority clip
+/// refuses it too (`0x7571c0`), not read here.
+pub(crate) fn refuses_wound_anim(
+    template: Option<&CreatureRecord>,
+    drv: Option<&AnimDriver>,
+) -> bool {
+    match template {
+        Some(r) => r.type_flags & DO_NOT_PLAY_WOUND_ANIM != 0,
+        None => drv.and_then(AnimDriver::sheath_anim) == Some(select::KNOCKDOWN),
+    }
 }
 
 /// Whether a one-shot is live on the unit; the missile queue polls it to launch a missile whose
@@ -2137,13 +2151,8 @@ fn drive_unit(
     // The stamp of the last torso play, until a re-pick cuts it.
     let mut kit_seq: Option<u64> = None;
     let mut played_oneshot: Option<u16> = None;
-    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8), or for a unit with no template, a player, the
-    // Knockdown clip (121) playing (`0x722180`). Read by the parry and the flinch. A vehicle's own
-    // high-priority clip refuses them too (`0x7571c0`), not read here.
-    let no_wound_anim = match template {
-        Some(_) => type_flags & DO_NOT_PLAY_WOUND_ANIM != 0,
-        None => drv.sheath_anim() == Some(select::KNOCKDOWN),
-    };
+    // Read by the parry and the flinch.
+    let no_wound_anim = refuses_wound_anim(template, Some(&drv));
     // Defense plays after a same-frame own swing or emote: the `$CPP` arm is the later call. Gated
     // alive.
     let defense = pending_defense.get(&entity).and_then(|&vs| {
