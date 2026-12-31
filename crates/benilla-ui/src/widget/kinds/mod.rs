@@ -1137,7 +1137,7 @@ pub struct SliderState {
     /// `SetMinMaxValues` re-clamps the value only once this is set.
     pub has_value: bool,
     /// `SetValueStep` (`+0x324`): every stored value is quantised onto `min + n·step`
-    /// ([`slider_set_value`]); 0, the default the scrollbars keep, skips the quantiser.
+    /// ([`slider_set_value`]); 0, the ctor value, skips the quantiser.
     pub step: f32,
     /// VERTICAL, the default, puts `min` at the top of the track.
     pub vertical: bool,

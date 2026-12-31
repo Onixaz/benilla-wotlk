@@ -523,8 +523,7 @@ fn slider_setvalue_quantises_onto_the_min_anchored_lattice() {
 
 #[test]
 fn a_zero_step_leaves_the_value_continuous() {
-    // `UIPanelScrollBarTemplate` declares no `valueStep`, so `[+0x324]` stays at the constructor's
-    // 0.0 and the reference skips the quantiser: a stepless slider stores what it is handed.
+    // A step of 0.0, the constructor's, skips the quantiser: the slider stores what it is handed.
     let s = script();
     s.run(
         r#"
