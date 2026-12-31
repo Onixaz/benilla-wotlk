@@ -31,7 +31,7 @@ impl FacetMap {
     /// The number naming the ground the map's own files put in it, the game objects' models left
     /// out: a new one whenever a tile or the one building of a map comes or goes, never 0 and never
     /// one another map had.
-    pub(crate) fn ground_revision(&self) -> u64 {
+    pub fn ground_revision(&self) -> u64 {
         self.ground_revision
     }
 

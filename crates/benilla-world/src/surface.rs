@@ -77,8 +77,7 @@ impl SurfaceUnderfoot<'_, '_> {
         area_id_under(&self.streamer, &self.adt_tiles, pos)
     }
 
-    /// The MCNK heightfield's height under `pos` (Bevy space), `None` off the streamed set; not
-    /// the physics trimesh, which may differ.
+    /// The MCNK heightfield's height under `pos` (Bevy space), `None` off the streamed set.
     pub fn terrain_height_under(&self, pos: Vec3) -> Option<f32> {
         terrain_height_under(&self.streamer, &self.adt_tiles, pos)
     }

@@ -6960,7 +6960,6 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
         bevy::asset::AssetPlugin::default(),
     ));
     app.init_asset::<Mesh>()
-        .init_resource::<benilla_world::collision::ColliderEpoch>()
         .init_resource::<super::super::PlaySeq>();
     app.finish();
     app.cleanup();

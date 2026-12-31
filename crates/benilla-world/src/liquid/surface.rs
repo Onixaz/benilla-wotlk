@@ -13,10 +13,7 @@ use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 
 use super::query::{wet_footprint, FoamPatch, LiquidSource, WmoPool};
-use crate::collision::liquid_layers;
 use crate::lighting::WATER_SHININESS;
-use crate::terrain_stream::{build_collider_task, PendingCollider};
-use avian3d::prelude::{Collider, RigidBody};
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::{LiquidExt, LiquidMaterial};
 use benilla_assets::LockRecover;
@@ -432,41 +429,7 @@ pub(crate) fn spawn_liquids<'a>(
                 .entity(*entities.last().expect("just pushed"))
                 .insert(FoamPatch);
         }
-        // The waterline for the camera sweep under `cameraWaterCollision`, and what the blob shadow
-        // lands on (`LiquidDecal`).
-        // Built off-thread like the terrain's own trimesh: a tile carries up to 256 layers.
-        if let Some((verts, tris)) = liquid_collider_data(lq) {
-            commands
-                .entity(*entities.last().expect("just pushed"))
-                .insert(PendingCollider::new(
-                    build_collider_task(verts, tris),
-                    Some(liquid_layers()),
-                    true,
-                ));
-        }
     }
-}
-
-/// The collision trimesh input for one [`LiquidMesh`]: the render mesh's own wet-cell triangles,
-/// `None` when every cell is dry.
-fn liquid_collider_data(lq: &LiquidMesh) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
-    let tris: Vec<[u32; 3]> = lq
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    if tris.is_empty() {
-        return None;
-    }
-    let verts: Vec<Vec3> = lq.positions.iter().map(|p| wow_to_bevy(*p)).collect();
-    Some((verts, tris))
-}
-
-/// [`liquid_collider_data`] built inline, for a WMO group's few pools.
-fn liquid_collider(lq: &LiquidMesh) -> Option<Collider> {
-    liquid_collider_data(lq).map(|(verts, tris)| Collider::trimesh(verts, tris))
 }
 
 /// The colour a pool takes from its own MOMT `diffColor`, by its MLIQ `materialId`: any interior one,
@@ -584,12 +547,6 @@ pub(crate) fn spawn_wmo_liquids<'a>(
         ));
         if !lq.kind.is_fullbright() {
             commands.entity(surface).insert(FoamPatch);
-        }
-        // The camera's waterline, model-local under the entity's placement `transform`.
-        if let Some(collider) = liquid_collider(lq) {
-            commands
-                .entity(surface)
-                .insert((collider, RigidBody::Static, liquid_layers()));
         }
         entities.push(surface);
     }
@@ -1480,13 +1437,9 @@ mod tests {
     fn an_adt_layers_cull_box_and_sphere_use_its_stored_height_range() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        // `spawn_liquids` builds each sheet's collider on the async compute pool.
-        app.add_plugins((
-            bevy::app::TaskPoolPlugin::default(),
-            bevy::asset::AssetPlugin::default(),
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<LiquidMaterial>();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
         let mut sheet = one_sheet([100.0, 100.0, 5.0]);
         sheet.height_range = Some([-4.0, 30.0]);
         let sheets = [sheet];
@@ -1675,13 +1628,9 @@ mod tests {
     fn an_adt_liquid_surface_is_tagged_exterior_scene() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        // `spawn_liquids` builds each sheet's collider on the async compute pool.
-        app.add_plugins((
-            bevy::app::TaskPoolPlugin::default(),
-            bevy::asset::AssetPlugin::default(),
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<LiquidMaterial>();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
         let sheets = [one_sheet([100.0, 100.0, 5.0])];
         let assets = adt_assets();
         let mut spawned = Vec::new();

@@ -18,7 +18,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use avian3d::prelude::{Position, RigidBody, Rotation};
 use benilla_formats::{
     elevator_period_ms, elevator_rotation, elevator_sample, load_elevator_paths,
     load_rotation_paths, load_taxi_path_nodes, load_transport_physics, ElevatorKeyframe,
@@ -26,8 +25,6 @@ use benilla_formats::{
     TransportPhysicsTable, TransportSample, TransportTimetable,
 };
 use benilla_movement::math::Bounds;
-// The collider AABB and collider-tree refresh, run a second time each frame in the chain below.
-use benilla_world::collision::refit_changed_collider_aabbs;
 use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
@@ -54,11 +51,7 @@ impl Plugin for TransportPlugin {
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 // In the movement idle ahead of our control, so the deck is posed before the mover
-                // reads the world. avian refreshes collider AABBs in `FixedPostUpdate`, before
-                // `Update`, so without this second refit the mover's casts see the deck's
-                // previous-frame box, above its rider after one long frame. It writes no tick
-                // resource, and it visits only the decks: `FixedPostUpdate` keeps every other
-                // collider's box current.
+                // reads the world.
                 (
                     arm_transports,
                     stamp_transport_hulls,
@@ -69,7 +62,6 @@ impl Plugin for TransportPlugin {
                     car_sequence::drive_car_sequences,
                     watch_ridden_transport_map,
                     move_world_object_defs,
-                    refit_changed_collider_aabbs::<With<Transport>>,
                     compose_riders,
                     compose_deck_passengers,
                     ground_deck_riders,
@@ -531,8 +523,10 @@ fn arm_transports(
                  {state} (guid {:#x})",
                 seed.entry, guid.0
             );
-            commands.entity(entity).remove::<ElevatorSeed>().insert((
-                Transport {
+            commands
+                .entity(entity)
+                .remove::<ElevatorSeed>()
+                .insert(Transport {
                     drive: Drive::Lift(Lift {
                         frames,
                         rotations: keys,
@@ -545,10 +539,7 @@ fn arm_transports(
                         state,
                     }),
                     was_moving: false,
-                },
-                // Kinematic for the same reason as the boats below.
-                RigidBody::Kinematic,
-            ));
+                });
             continue;
         }
 
@@ -592,15 +583,10 @@ fn arm_transports(
             })
             .clone();
         if let Some(timetable) = timetable {
-            // Kinematic, not the GO default of Static: it moves every frame, and avian's static
-            // tree is tuned for immobile geometry.
-            commands.entity(entity).insert((
-                Transport {
-                    drive: Drive::Taxi(timetable, physics),
-                    was_moving: false,
-                },
-                RigidBody::Kinematic,
-            ));
+            commands.entity(entity).insert(Transport {
+                drive: Drive::Taxi(timetable, physics),
+                was_moving: false,
+            });
         }
     }
 }
@@ -654,16 +640,12 @@ fn tick_transports(
         &TransportAnchor,
         &mut Transform,
         &mut Visibility,
-        Option<&mut Position>,
-        Option<&mut Rotation>,
     )>,
 ) {
     let Some(current_map) = current_map else {
         return;
     };
-    for (guid, mut transport, anchor, mut transform, mut visibility, position, rotation) in
-        &mut transports
-    {
+    for (guid, mut transport, anchor, mut transform, mut visibility) in &mut transports {
         let cycle = transport.step_cycle_ms(anchor);
         let sample = transport.sample(cycle, current_map.0);
         if sample.moving != transport.was_moving {
@@ -685,7 +667,7 @@ fn tick_transports(
             continue;
         }
         visibility.set_if_neq(Visibility::Inherited);
-        write_deck_pose(&sample, &mut transform, position, rotation);
+        write_deck_pose(&sample, &mut transform);
     }
 }
 
@@ -819,16 +801,9 @@ fn drive_ship_props(
     }
 }
 
-/// Write a sampled pose into the transform and avian's `Position`/`Rotation`: avian syncs
-/// `Transform` before `Update`, so without the mirror this frame's casts see last frame's deck.
-/// Takes `&mut Mut<Transform>` so the change flag is set only on a real change; a plain
+/// Write a sampled pose into the transform. Takes `&mut Mut<Transform>` so the change flag is set only on a real change; a plain
 /// `&mut Transform` would re-dirty the deck's whole subtree every frame.
-fn write_deck_pose(
-    sample: &TransportSample,
-    transform: &mut Mut<Transform>,
-    position: Option<Mut<Position>>,
-    rotation: Option<Mut<Rotation>>,
-) {
+fn write_deck_pose(sample: &TransportSample, transform: &mut Mut<Transform>) {
     let translation = benilla_assets::coords::wow_to_bevy(sample.pos);
     let heading = sample.rotation.map_or_else(
         || Quat::from_rotation_y(sample.heading),
@@ -838,16 +813,6 @@ fn write_deck_pose(
     if transform.translation != translation || transform.rotation != heading {
         transform.translation = translation;
         transform.rotation = heading;
-    }
-    if let Some(mut p) = position {
-        if p.0 != transform.translation {
-            p.0 = transform.translation;
-        }
-    }
-    if let Some(mut r) = rotation {
-        if r.0 != transform.rotation {
-            r.0 = transform.rotation;
-        }
     }
 }
 
@@ -872,8 +837,6 @@ fn reseek_ridden_transport_at_worldport(
         &mut TransportAnchor,
         &mut Transform,
         &mut Visibility,
-        Option<&mut Position>,
-        Option<&mut Rotation>,
     )>,
 ) {
     for w in worldports.read() {
@@ -884,7 +847,7 @@ fn reseek_ridden_transport_at_worldport(
         let Some(deck) = player.ride_entity() else {
             continue;
         };
-        let Ok((guid, transport, mut anchor, mut transform, mut visibility, position, rotation)) =
+        let Ok((guid, transport, mut anchor, mut transform, mut visibility)) =
             transports.get_mut(deck)
         else {
             continue;
@@ -913,7 +876,7 @@ fn reseek_ridden_transport_at_worldport(
             );
         }
         visibility.set_if_neq(Visibility::Inherited);
-        write_deck_pose(&sample, &mut transform, position, rotation);
+        write_deck_pose(&sample, &mut transform);
     }
 }
 
@@ -1536,11 +1499,6 @@ mod tests {
         .init_resource::<GameObjectTemplates>()
         .init_resource::<crate::player::Player>()
         .init_resource::<crate::net::GuidIndex>()
-        // What the colliders' refit and the riders' ground cast read, with no collider in the world.
-        .init_resource::<avian3d::prelude::NarrowPhaseConfig>()
-        .init_resource::<avian3d::prelude::PhysicsLengthUnit>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
-        .init_resource::<avian3d::collider_tree::MovedProxies>()
         .init_resource::<Stand>()
         .init_resource::<Published>()
         .add_message::<crate::net::FieldChanged>()

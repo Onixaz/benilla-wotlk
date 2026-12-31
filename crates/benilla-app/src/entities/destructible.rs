@@ -22,7 +22,6 @@ use bevy::prelude::*;
 use crate::go_templates::GoTemplate;
 use crate::net::{Guid, NetEntity, ObjectStore};
 
-use benilla_world::terrain_stream::PendingCollider;
 use benilla_world::world_unit::MovedObject;
 
 use super::VisualAttached;
@@ -364,7 +363,6 @@ pub(super) fn track_building_states(
     mut commands: Commands,
     sets: BuildingSets,
     parts: Query<(&Children, &GlobalTransform)>,
-    solid: Query<(), Or<(With<avian3d::prelude::Collider>, With<PendingCollider>)>>,
     swaps: Query<&BuildingSwap>,
     mut buildings: Query<
         (
@@ -447,7 +445,7 @@ pub(super) fn track_building_states(
                 commands.entity(entity).remove::<MovedObject>();
             }
             let ghost = parts.get(entity).ok().map(|(children, gt)| {
-                let shown: Vec<Entity> = children.iter().filter(|&c| !solid.contains(c)).collect();
+                let shown: Vec<Entity> = children.iter().collect();
                 let ghost = commands
                     .spawn((
                         gt.compute_transform(),
@@ -672,8 +670,7 @@ fn display_height(
 
 /// Run each building swap once the new model is built: without a rise the ghost goes; with one,
 /// the new model's render parts climb and the ghost sinks or stands until the rise ends, then
-/// the parts settle at rest. The colliders stay at rest throughout, the base collision the
-/// reference keeps on while the model is in motion.
+/// the parts settle at rest.
 #[allow(clippy::type_complexity)] // the swap's part queries
 pub(super) fn tend_building_swaps(
     mut commands: Commands,
@@ -684,7 +681,6 @@ pub(super) fn tend_building_swaps(
         (Entity, &mut BuildingSwap, &NetEntity, Option<&Children>),
         With<VisualAttached>,
     >,
-    solid: Query<(), Or<(With<avian3d::prelude::Collider>, With<PendingCollider>)>>,
     mut parts: Query<(&mut Transform, Option<&RiseRest>), Without<BuildingGhostOf>>,
     mut ghosts: Query<&mut Transform, (With<BuildingGhostOf>, Without<RiseRest>)>,
     orphans: Query<(Entity, &BuildingGhostOf)>,
@@ -739,9 +735,6 @@ pub(super) fn tend_building_swaps(
         moved.root(entity);
         let (new_depth, old_depth) = if done { (0.0, None) } else { rise.depths(p) };
         for c in children.into_iter().flatten() {
-            if solid.contains(*c) {
-                continue;
-            }
             let Ok((mut tf, rest)) = parts.get_mut(*c) else {
                 continue;
             };

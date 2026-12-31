@@ -462,7 +462,9 @@ fn change_room(app: &mut App, change: impl Fn(&mut WmoModel)) {
     let mut wmos = app.world_mut().resource_mut::<Assets<WmoModel>>();
     let id = wmos.ids().next().unwrap();
     change(wmos.get_mut(id).unwrap());
-    app.world_mut().resource_mut::<WmoResidency>().update([id]);
+    app.world_mut()
+        .resource_mut::<WmoResidency>()
+        .update([(1, id)]);
 }
 
 /// Nothing of a body is lit from the probe table.

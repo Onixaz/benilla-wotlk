@@ -6,10 +6,8 @@
 //!
 //! Each prop spawns through the shared placed-model assembler with its doodad-local transform,
 //! parented under the GameObject, so it rides the moving boat, despawns with it and inherits its
-//! off-map hide; animated props take the ordinary doodad animation host. A prop with a collision
-//! hull gets a body-less collider child, which avian attaches to the transport's kinematic body,
-//! and the mover's ride-attach walks the parent chain, so standing on a crate is standing on the
-//! boat; hull-less furniture is walk-through, as in the reference.
+//! off-map hide; animated props take the ordinary doodad animation host. What a prop's hull stops is
+//! the map's, which holds the building as a def with its doodads.
 //!
 //! Its dressing is entity-owned, never the terrain path's world bake. Emitters ride their host bone
 //! and re-anchor to the prop's live position every frame, as the reference rebuilds its
@@ -34,9 +32,8 @@ use benilla_world::model_render::ShadeSel;
 use benilla_world::particles;
 use benilla_world::scene_list::DoodadOrder;
 use benilla_world::terrain_stream::{
-    build_collider_task, doodad_ground_shade, emitter_fade, fold_interior_probe, hex_word,
-    m2_anim_bound, m2_fade, placement_collider_data, point_light, spawn_model_entities,
-    PendingCollider, ShadeResolve, SpawnedModel, TerrainStreamer,
+    doodad_ground_shade, emitter_fade, fold_interior_probe, hex_word, m2_anim_bound, m2_fade,
+    point_light, spawn_model_entities, ShadeResolve, SpawnedModel, TerrainStreamer,
 };
 use benilla_world::wmo_portal::WmoObject;
 
@@ -330,8 +327,7 @@ pub(super) fn spawn_wmo_gameobject_props(
         // The host's pose this frame, the base of the interior fold and the emitters' first
         // placement; the fold is rigid-motion invariant and the emitters follow their owner.
         let host_world = host_gt.compute_transform();
-        let (mut hulls, mut emitters, mut ribbons, mut lights, mut interior) =
-            (0u32, 0u32, 0u32, 0u32, 0u32);
+        let (mut emitters, mut ribbons, mut lights, mut interior) = (0u32, 0u32, 0u32, 0u32);
         // The anim roots of the props a ship state drives, for `transport::drive_ship_props`.
         let mut ship_props: Vec<Entity> = Vec::new();
         props.0.retain(|prop| {
@@ -487,22 +483,6 @@ pub(super) fn spawn_wmo_gameobject_props(
                 commands.entity(first).insert(PropProbeSlot(slot));
                 interior += 1;
             }
-            // Solid cargo: the hull bakes the prop-local placement into its vertices, and the
-            // child has no `RigidBody`, so avian attaches it to the nearest body ancestor, the
-            // transport's kinematic body (a static WMO GameObject's `Static` one).
-            if let Some((verts, tris)) = placement_collider_data(m.collision.as_ref(), &prop.local)
-            {
-                // No visibility components: a hull draws nothing, and Bevy's hierarchy check only
-                // flags a visible child under a bare parent, never the reverse.
-                let hull = commands
-                    .spawn((
-                        Transform::IDENTITY,
-                        PendingCollider::new(build_collider_task(verts, tris), None, false),
-                    ))
-                    .id();
-                commands.entity(entity).add_child(hull);
-                hulls += 1;
-            }
             // The entity-owned dressing (module docs), which needs a root entity to ride.
             if let Some(&root) = ents.first() {
                 let placement = host_world.mul_transform(prop.local);
@@ -605,10 +585,10 @@ pub(super) fn spawn_wmo_gameobject_props(
             }
             false // spawned; drop from the pending list
         });
-        if hulls + emitters + ribbons + lights + interior > 0 {
+        if emitters + ribbons + lights + interior > 0 {
             // What this host's props authored; one host's props may log over several frames.
             info!(
-                "wmo props: {hulls} cargo hulls, {emitters} emitters, {ribbons} ribbons, \
+                "wmo props: {emitters} emitters, {ribbons} ribbons, \
                  {lights} lights, {interior} interior-lane props (riding host {entity})"
             );
         }

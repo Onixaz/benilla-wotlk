@@ -3,7 +3,7 @@
 //! alike. Over that, the sequence playing on bone 0 blends in the full ground basis when its flags
 //! ask (`0x82dd80`): Death eases it in, so a body falls onto the slope it dies on. The tilt is one
 //! [`ConformNode`] the root bones hang under, so a rider tilts with its mount while the unit's yaw
-//! and collider stay upright. `WOW_NO_MOUNT_TILT=1` disables it.
+//! and collision stay upright. `WOW_NO_MOUNT_TILT=1` disables it.
 
 use crate::creature_anim::move_flags::MoveFlags;
 use std::sync::Arc;

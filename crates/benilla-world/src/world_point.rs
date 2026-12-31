@@ -1,8 +1,7 @@
 //! [`WorldPoint`]: what is at a point and where a subject is, asked of the world rather than of one
 //! subsystem: liquid and its surface height, whose room it is, what the eye is submerged in, the
 //! nearest audible water. The subject is an [`Entity`] or a role, never an engine component.
-//! `terrain_height_under` reads the MCNK heightfield, not the physics trimesh that
-//! `WorldCollision` traces, and the two may differ.
+//! `terrain_height_under` reads the MCNK heightfield alone, not what `WorldCollision` traces.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -42,7 +41,7 @@ pub struct WorldPoint<'w, 's> {
     placements: RoomPlacements<'w, 's>,
     player_room: Res<'w, PlayerWmoRoom>,
     eye_room: Res<'w, CameraInteriorClaim>,
-    unit_rooms: Query<'w, 's, &'static UnitWmoRoom>,
+    unit_rooms: Query<'w, 's, Ref<'static, UnitWmoRoom>>,
     units: Query<'w, 's, &'static crate::world_unit::WorldUnit>,
     underwater: Res<'w, Underwater>,
     surface: SurfaceUnderfoot<'w, 's>,
@@ -108,7 +107,9 @@ impl WorldPoint<'_, '_> {
         match who {
             Subject::Player => player_claim(&self.player_room, &self.placements),
             Subject::Eye => camera_claim(&self.eye_room, &self.placements),
-            Subject::Unit(e) => unit_claim(self.unit_rooms.get(e).ok(), &self.placements),
+            Subject::Unit(e) => {
+                unit_claim(self.unit_rooms.get(e).ok().as_deref(), &self.placements)
+            }
         }
     }
 
@@ -130,6 +131,17 @@ impl WorldPoint<'_, '_> {
     /// that also tests the claim looks the room up once.
     pub fn liquid_at_claimed(&self, claim: LiquidClaim, wow: [f32; 3]) -> Option<LiquidHit> {
         liquid_at(self.over(wow), wow, claim)
+    }
+
+    /// Whether a liquid surface came, went or moved since the asking system last ran.
+    pub fn liquids_changed(&self) -> bool {
+        self.index.is_changed()
+    }
+
+    /// Whether `unit`'s room was claimed anew since the asking system last ran, as each is when a
+    /// building comes or goes.
+    pub fn room_changed(&self, unit: Entity) -> bool {
+        self.unit_rooms.get(unit).is_ok_and(|r| r.is_changed())
     }
 
     /// The liquid at a bare point, no subject's room: the world's own query (`0x77f360` ->

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use benilla_formats::{
     parse_wmo_root, wmo_group_doodad_refs, wmo_group_has_liquid_grid, wmo_group_header, Chain,
-    CollisionMesh, FootprintTris, LiquidMesh, RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog,
-    WmoGroupFile, WmoGroupInfo, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoRoot,
+    FootprintTris, LiquidMesh, RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupFile,
+    WmoGroupInfo, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoRoot,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -88,18 +88,8 @@ pub struct WmoModel {
     pub group_collision_grids: Vec<Option<ColumnGrid>>,
     /// The union of [`Self::group_collision_bounds`]: the whole-building broad phase.
     pub collision_bounds: Option<([f32; 3], [f32; 3])>,
-    /// Walking collision across all groups in WMO-local coords, DETAIL faces excluded.
-    pub collision: Option<CollisionMesh>,
-    /// Camera and line-of-sight collision: DETAIL kept, NOCAMCOLLIDE dropped.
-    pub collision_camera: Option<CollisionMesh>,
     /// The faces an object's room link casts on ([`WmoLinkFaces`]), wider than the walking set.
     pub link_faces: WmoLinkFaces,
-    /// The mouse pick's occluder faces: every face but MOPY `0x88` and blended materials, DETAIL
-    /// kept, the set the world trace's ignore mask `0x188` leaves.
-    pub collision_pick: Option<CollisionMesh>,
-    /// The blended faces past the same mask: the pick passes them, ground decals drape them. With
-    /// [`Self::collision_pick`] they are the decal receivers' WMO faces, every face but MOPY `0x88`.
-    pub collision_decal_blended: Option<CollisionMesh>,
     /// The root's MODD doodads in WMO model space, spawned by doodad set.
     pub doodads: Vec<WmoDoodad>,
     /// The MODS ranges into [`Self::doodads`]: set 0 always, plus the one a placement picks.
@@ -491,15 +481,7 @@ impl WmoModelLoader {
 /// group so multi-group WMOs can fan out across [`AsyncComputeTaskPool`] and merge in group order.
 struct ParsedWmoGroup {
     nav: Option<(u32, u16, u16, u32, [u8; 4], u32)>,
-    gpos: Vec<[f32; 3]>,
-    gidx: Vec<u32>,
     collision_tris: Vec<[[f32; 3]; 3]>,
-    cam_pos: Vec<[f32; 3]>,
-    cam_idx: Vec<u32>,
-    pick_pos: Vec<[f32; 3]>,
-    pick_idx: Vec<u32>,
-    blend_pos: Vec<[f32; 3]>,
-    blend_idx: Vec<u32>,
     link_interior: Vec<[[f32; 3]; 3]>,
     link_ground: Vec<[[f32; 3]; 3]>,
     detail_tris: Vec<[[f32; 3]; 3]>,
@@ -515,7 +497,6 @@ fn parse_wmo_group(
     gbytes: &[u8],
     gi: usize,
     root: &WmoRoot,
-    material_blended: &[bool],
     liquid_rule: WmoLiquidRule,
 ) -> Result<ParsedWmoGroup, std::io::Error> {
     let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
@@ -548,22 +529,6 @@ fn parse_wmo_group(
             collision_tris.push([a, b, c]);
         }
     }
-    let mut cam_pos = Vec::new();
-    let mut cam_idx = Vec::new();
-    if let Some(f) = &file {
-        f.accumulate_camera_collision(&mut cam_pos, &mut cam_idx);
-    }
-    let mut pick_pos = Vec::new();
-    let mut pick_idx = Vec::new();
-    let mut blend_pos = Vec::new();
-    let mut blend_idx = Vec::new();
-    if let Some(f) = &file {
-        f.accumulate_pick_collision(
-            material_blended,
-            (&mut pick_pos, &mut pick_idx),
-            (&mut blend_pos, &mut blend_idx),
-        );
-    }
     let (link_interior, link_ground) = file
         .as_ref()
         .map_or_else(Default::default, WmoLinkFaces::file_faces);
@@ -594,15 +559,7 @@ fn parse_wmo_group(
         .map(Arc::new);
     Ok(ParsedWmoGroup {
         nav,
-        gpos,
-        gidx,
         collision_tris,
-        cam_pos,
-        cam_idx,
-        pick_pos,
-        pick_idx,
-        blend_pos,
-        blend_idx,
         link_interior,
         link_ground,
         detail_tris,
@@ -654,7 +611,6 @@ impl AssetLoader for WmoModelLoader {
             .to_string();
 
         let group_count = root.group_count() as usize;
-        let material_blended = root.material_blended();
 
         // Multi-group WMOs (cities, dungeons) fan out group reads + parses across the async
         // compute pool (leaving `ComputeTaskPool` free for main-thread ECS schedules) when the
@@ -664,15 +620,13 @@ impl AssetLoader for WmoModelLoader {
                 (Some(chain), Some(pool)) if group_count >= 4 => pool.scope(|s| {
                     for gi in 0..group_count {
                         let root = &root;
-                        let material_blended = &material_blended;
                         let stem = &stem;
                         s.spawn(async move {
                             let internal = format!("{stem}_{gi:03}.wmo");
                             let Ok(gbytes) = chain.read(&internal) else {
                                 return Ok(None); // a missing or unreadable group is skipped
                             };
-                            parse_wmo_group(&gbytes, gi, root, material_blended, liquid_rule)
-                                .map(Some)
+                            parse_wmo_group(&gbytes, gi, root, liquid_rule).map(Some)
                         });
                     }
                 }),
@@ -684,10 +638,7 @@ impl AssetLoader for WmoModelLoader {
                             out.push(Ok(None));
                             continue;
                         };
-                        out.push(
-                            parse_wmo_group(&gbytes, gi, &root, &material_blended, liquid_rule)
-                                .map(Some),
-                        );
+                        out.push(parse_wmo_group(&gbytes, gi, &root, liquid_rule).map(Some));
                     }
                     out
                 }
@@ -721,14 +672,6 @@ impl AssetLoader for WmoModelLoader {
         let mut group_detail_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
         let mut link_interior: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
         let mut link_ground: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); group_count];
-        let mut col_pos: Vec<[f32; 3]> = Vec::new();
-        let mut col_idx: Vec<u32> = Vec::new();
-        let mut cam_pos: Vec<[f32; 3]> = Vec::new();
-        let mut cam_idx: Vec<u32> = Vec::new();
-        let mut pick_pos: Vec<[f32; 3]> = Vec::new();
-        let mut pick_idx: Vec<u32> = Vec::new();
-        let mut blend_pos: Vec<[f32; 3]> = Vec::new();
-        let mut blend_idx: Vec<u32> = Vec::new();
         let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
         let mut group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>> =
             vec![Vec::new(); group_count];
@@ -757,18 +700,6 @@ impl AssetLoader for WmoModelLoader {
                 nav.group_liquid = liq;
             }
             group_collision_tris[gi] = g.collision_tris;
-            let base = col_pos.len() as u32;
-            col_pos.extend_from_slice(&g.gpos);
-            col_idx.extend(g.gidx.iter().map(|i| i + base));
-            let cbase = cam_pos.len() as u32;
-            cam_pos.extend_from_slice(&g.cam_pos);
-            cam_idx.extend(g.cam_idx.iter().map(|i| i + cbase));
-            let pbase = pick_pos.len() as u32;
-            pick_pos.extend_from_slice(&g.pick_pos);
-            pick_idx.extend(g.pick_idx.iter().map(|i| i + pbase));
-            let bbase = blend_pos.len() as u32;
-            blend_pos.extend_from_slice(&g.blend_pos);
-            blend_idx.extend(g.blend_idx.iter().map(|i| i + bbase));
             link_interior[gi] = g.link_interior;
             link_ground[gi] = g.link_ground;
             group_detail_tris[gi] = g.detail_tris;
@@ -838,22 +769,6 @@ impl AssetLoader for WmoModelLoader {
             &doodad_groups,
         );
 
-        let collision = (!col_idx.is_empty()).then_some(CollisionMesh {
-            positions: col_pos,
-            indices: col_idx,
-        });
-        let collision_camera = (!cam_idx.is_empty()).then_some(CollisionMesh {
-            positions: cam_pos,
-            indices: cam_idx,
-        });
-        let collision_pick = (!pick_idx.is_empty()).then_some(CollisionMesh {
-            positions: pick_pos,
-            indices: pick_idx,
-        });
-        let collision_decal_blended = (!blend_idx.is_empty()).then_some(CollisionMesh {
-            positions: blend_pos,
-            indices: blend_idx,
-        });
         resolve_shared_liquid_cells(&mut group_liquids);
         let portals = root.portals();
         let (group_collision_bounds, collision_bounds) =
@@ -892,11 +807,7 @@ impl AssetLoader for WmoModelLoader {
             group_collision_bounds,
             group_collision_grids,
             collision_bounds,
-            collision,
-            collision_camera,
             link_faces: WmoLinkFaces::new(link_interior, link_ground),
-            collision_pick,
-            collision_decal_blended,
             doodads: root.doodads().to_vec(),
             doodad_sets: root.doodad_sets().to_vec(),
             group_bounds: root.group_infos().to_vec(),
@@ -1217,11 +1128,11 @@ mod antiportal_tests {
         root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
         let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
         let rule = benilla_formats::WmoLiquidRule::for_root(&root);
-        let anti = parse_wmo_group(&group_named(5), 0, &root, &[], rule)
+        let anti = parse_wmo_group(&group_named(5), 0, &root, rule)
             .expect("the antiportal group parses")
             .occluder_segments;
         assert_eq!(anti, vec![([1.0, 0.0, 10.0], [2.0, 0.0, 8.0])]);
-        let plain = parse_wmo_group(&group_named(0), 0, &root, &[], rule)
+        let plain = parse_wmo_group(&group_named(0), 0, &root, rule)
             .expect("the room group parses")
             .occluder_segments;
         assert!(plain.is_empty(), "a group named room yields no occluders");
@@ -1241,7 +1152,7 @@ mod antiportal_tests {
         for (offset, name) in [(0, "room"), (5, "antiportal")] {
             let bytes = group_named(offset);
             let before = benilla_wmo::parses_on_this_thread();
-            let group = parse_wmo_group(&bytes, 0, &root, &[], rule).expect("the group parses");
+            let group = parse_wmo_group(&bytes, 0, &root, rule).expect("the group parses");
             assert_eq!(
                 benilla_wmo::parses_on_this_thread() - before,
                 1,
@@ -1365,11 +1276,10 @@ mod broken_group_tests {
         root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
         let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
         let rule = benilla_formats::WmoLiquidRule::for_root(&root);
-        let blended = [true];
         let (mut groups, mut not_groups) = (0, 0);
         for (i, g) in broken(&group(), &root_bytes).iter().enumerate() {
             let alone = benilla_formats::wmo_group_submeshes_in(g, &root, 0);
-            let p = match (parse_wmo_group(g, 0, &root, &blended, rule), alone) {
+            let p = match (parse_wmo_group(g, 0, &root, rule), alone) {
                 (Ok(p), Ok(subs)) => {
                     same(&p.subs, &subs, i, "subs");
                     p
@@ -1389,21 +1299,8 @@ mod broken_group_tests {
             same(&p.movement.as_deref(), &movement.as_ref(), i, "movement");
             let (mut pos, mut idx) = (Vec::new(), Vec::new());
             benilla_formats::accumulate_wmo_group_collision(g, &mut pos, &mut idx);
-            same(&(&p.gpos, &p.gidx), &(&pos, &idx), i, "collision");
             let tris: Vec<_> = indexed_tris(&pos, &idx).collect();
             same(&p.collision_tris, &tris, i, "collision faces");
-            let (mut pos, mut idx) = (Vec::new(), Vec::new());
-            benilla_formats::accumulate_wmo_group_camera_collision(g, &mut pos, &mut idx);
-            same(&(&p.cam_pos, &p.cam_idx), &(&pos, &idx), i, "camera");
-            let (mut a, mut b, mut c, mut d) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            benilla_formats::accumulate_wmo_group_pick_collision(
-                g,
-                &blended,
-                (&mut a, &mut b),
-                (&mut c, &mut d),
-            );
-            let pick = (&p.pick_pos, &p.pick_idx, &p.blend_pos, &p.blend_idx);
-            same(&pick, &(&a, &b, &c, &d), i, "pick");
             let links = (&p.link_interior, &p.link_ground);
             same(&links, &WmoLinkFaces::group_faces(g), i, "links");
             let (mut pos, mut idx) = (Vec::new(), Vec::new());

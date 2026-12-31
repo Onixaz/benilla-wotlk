@@ -10,7 +10,9 @@ use benilla_assets::coords::{bevy_rotation_to_wow, bevy_to_wow, wow_to_bevy};
 use benilla_movement::math::{Matrix, Vec3 as MVec3};
 use benilla_movement::object::object_matrix;
 use benilla_world::decal::ModelFaces;
-use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
+use benilla_world::terrain_stream::{
+    FacetMap, FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects,
+};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
 use benilla_world::world_unit::MovedObject;
 use bevy::ecs::system::SystemParam;
@@ -19,8 +21,10 @@ use std::collections::HashMap;
 
 use crate::entities::destructible::{tend_building_defs, BuildingDefs, DestructibleBuilding};
 use crate::entities::GameObjects;
-use crate::net::{Guid, NetEntity, ObjectStore};
+use crate::net::{FieldChanged, Guid, NetEntity, ObjectStore};
 use crate::transport::DeckPassenger;
+use benilla_protocol::field::{gameobject_state_of, FIELD_GAMEOBJECT_BYTES_1};
+use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
 
 /// GameObject types (`GameObjects.dbc` type ids) the facet query reads by kind.
@@ -57,6 +61,12 @@ impl Plugin for FacetObjectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FacetObjects>()
             .init_resource::<FacetWmoObjects>()
+            .add_message::<FieldChanged>()
+            // In the poll, ahead of the movement idle, whose mover reads the door set.
+            .add_systems(
+                Update,
+                set_door_solid_bits.in_set(crate::game_loop::NetStep::Handlers),
+            )
             .add_systems(
                 Update,
                 // In the area of interest (`0x780860` at `0x783209`), ahead of the facet map's feed.
@@ -91,6 +101,30 @@ fn solid(go_type: u32, state: Option<u32>) -> bool {
         DOOR => state == Some(STATE_READY),
         TRANSPORT | MO_TRANSPORT | DESTRUCTIBLE_BUILDING | TRAPDOOR => false,
         _ => true,
+    }
+}
+
+/// Sets a door's solid bit in its state change (`0x70d8ec`), on the object the map holds; one yet to
+/// join comes with its state.
+fn set_door_solid_bits(
+    mut edges: MessageReader<FieldChanged>,
+    doors: Query<(&Guid, &ObjectStore)>,
+    mut map: ResMut<FacetMap>,
+) {
+    for e in edges.read() {
+        if e.kind != ObjectType::GameObject || e.index != FIELD_GAMEOBJECT_BYTES_1 {
+            continue;
+        }
+        let state = gameobject_state_of(e.new);
+        if state == gameobject_state_of(e.old) {
+            continue;
+        }
+        let Ok((guid, store)) = doors.get(e.entity) else {
+            continue;
+        };
+        if store.0.gameobject_type_id() as u32 == DOOR {
+            map.set_door_solid(guid.0, solid(DOOR, Some(state)));
+        }
     }
 }
 
@@ -583,6 +617,70 @@ mod tests {
         assert!(solid(3, Some(0)));
     }
 
+    /// A door opens and closes on the map in its state's change, with no list published again; a
+    /// chest stays solid through the same change.
+    #[test]
+    fn a_doors_change_of_state_makes_it_passable_at_once() {
+        use benilla_movement::doodad::Model;
+        use benilla_movement::math::{Bounds, Vec3 as WowVec3};
+        const CHEST: u32 = 3;
+        let half = |s: f32| WowVec3::new(s, s, s);
+        let hull = std::sync::Arc::new(Model {
+            bounds: Bounds::new(half(-1.0), half(1.0)),
+            collision_box: Bounds::new(half(-1.0), half(1.0)),
+            vertices: vec![half(-1.0), half(1.0), WowVec3::new(1.0, -1.0, 1.0)],
+            indices: vec![0, 1, 2],
+            normals: vec![WowVec3::new(0.0, 0.0, 1.0)],
+        });
+        let object = |guid, go_type| FacetObject {
+            guid,
+            model: "door.m2".into(),
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            go_type,
+            id: guid,
+            solid: true,
+            doodad: false,
+            room: None,
+        };
+        let mut map = FacetMap::default();
+        map.set_objects(&[object(1, DOOR), object(2, CHEST)], &|_| {
+            Some(hull.clone())
+        });
+        let mut app = App::new();
+        app.add_message::<FieldChanged>()
+            .insert_resource(map)
+            .add_systems(Update, set_door_solid_bits);
+        let word = |go_type: u32, state: u32| go_type << 8 | state;
+        let ids = [(1, DOOR), (2, CHEST)].map(|(guid, go_type)| {
+            let bytes = [(FIELD_GAMEOBJECT_BYTES_1, word(go_type, STATE_READY))];
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&bytes));
+            (
+                app.world_mut().spawn((Guid(guid), store)).id(),
+                guid,
+                go_type,
+            )
+        });
+        let mut turn = |old: u32, new: u32| {
+            for (entity, guid, go_type) in ids {
+                app.world_mut().write_message(FieldChanged {
+                    entity,
+                    guid,
+                    kind: ObjectType::GameObject,
+                    index: FIELD_GAMEOBJECT_BYTES_1,
+                    old: word(go_type, old),
+                    new: word(go_type, new),
+                });
+            }
+            app.update();
+            let map = app.world().resource::<FacetMap>();
+            [map.object_solid(1), map.object_solid(2)]
+        };
+        assert_eq!(turn(STATE_READY, 0), [Some(false), Some(true)], "opened");
+        assert_eq!(turn(0, STATE_READY), [Some(true), Some(true)], "closed");
+    }
+
     #[test]
     fn a_wmo_display_is_a_map_object_and_a_transport_gives_its_guid() {
         assert!(is_wmo("World\\wmo\\transports\\ship.WMO"));
@@ -688,6 +786,7 @@ mod tests {
             let mut app = App::new();
             app.add_plugins(FacetObjectsPlugin)
                 .init_resource::<Changes>()
+                .init_resource::<FacetMap>()
                 .insert_resource(gos)
                 .add_systems(
                     PostUpdate,

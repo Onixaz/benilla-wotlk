@@ -1032,7 +1032,6 @@ mod tests {
             bevy::asset::AssetPlugin::default(),
         ));
         app.init_asset::<Mesh>()
-            .init_resource::<benilla_world::collision::ColliderEpoch>()
             .init_resource::<crate::creature_anim::PlaySeq>();
         app.finish();
         app.cleanup();

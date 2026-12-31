@@ -1033,7 +1033,6 @@ pub fn add_particle_sim(app: &mut App) {
         .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
         .init_resource::<crate::liquid::Underwater>()
         .init_resource::<crate::liquid::WaterIndex>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .add_systems(
             PostUpdate,
             simulate_particles.in_set(crate::schedule::SceneStep::Effects),
@@ -1091,7 +1090,6 @@ pub(crate) mod tests {
         app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<crate::liquid::Underwater>();
         app.init_resource::<crate::liquid::WaterIndex>();
-        app.init_resource::<avian3d::collider_tree::ColliderTrees>();
         app.insert_resource(Assets::<Image>::default());
         let mut time = Time::<()>::default();
         time.advance_by(std::time::Duration::from_millis(16));

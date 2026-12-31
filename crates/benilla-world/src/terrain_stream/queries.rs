@@ -450,7 +450,6 @@ pub fn seed_test_area(
             placements: Vec::new(),
             liquid: Vec::new(),
             clutter: Vec::new(),
-            welds: Vec::new(),
             merged: Vec::new(),
         },
     );
@@ -889,7 +888,6 @@ mod tests {
                 placements: Vec::new(),
                 liquid: Vec::new(),
                 clutter: Vec::new(),
-                welds: Vec::new(),
                 merged: Vec::new(),
             },
         );
@@ -1443,7 +1441,6 @@ mod tests {
                     placements: Vec::new(),
                     liquid: Vec::new(),
                     clutter: Vec::new(),
-                    welds: Vec::new(),
                     merged: Vec::new(),
                 },
             );

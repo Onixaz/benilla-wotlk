@@ -821,10 +821,10 @@ type SwimMarkQuery = (
     Has<benilla_world::rig_anim::AnimParked>,
 );
 
-/// The stamp [`mark_swimming_creatures`] leaves once a unit's room claim settles; 1.12 water is
-/// static, so it holds until the unit moves or the `ColliderEpoch` bumps. A stamped unit re-enters
-/// the mark only when its `Transform`, its descriptors (a `UNIT_FIELD_FLAGS` delta must re-ask) or
-/// its granted modes change; an unstamped one every frame. A unit aboard a transport stays
+/// The stamp [`mark_swimming_creatures`] leaves once a unit's room claim settles, which holds until
+/// a liquid surface comes, goes or moves. A stamped unit re-enters the mark only when its
+/// `Transform`, its room, its descriptors (a `UNIT_FIELD_FLAGS` delta must re-ask) or its granted
+/// modes change; an unstamped one every frame. A unit aboard a transport stays
 /// unstamped, so leaving the deck re-asks; it reads no liquid meanwhile.
 ///
 /// A field every streamed entity carries ([`NetEntity`] requires it), not a marker: a marker set
@@ -908,13 +908,9 @@ pub(in crate::net) fn mark_swimming_creatures(
     mut units: Query<SwimMarkQuery>,
     world: benilla_world::world_point::WorldPoint,
     facets: benilla_world::terrain_stream::WorldFacets,
-    epoch: Res<benilla_world::collision::ColliderEpoch>,
-    mut last_epoch: Local<Option<u64>>,
 ) {
-    // A collider epoch change (liquid streams with the colliders) drops every stamp held before
-    // this run; one set in this run stands.
-    let now = epoch.get();
-    let epoch_moved = last_epoch.replace(now) != Some(now);
+    // Another set of surfaces drops every stamp held before this run; one set in this run stands.
+    let liquids_changed = world.liquids_changed();
     for (
         e,
         net,
@@ -1009,6 +1005,7 @@ pub(in crate::net) fn mark_swimming_creatures(
         let (mut set, mut dropped) = (false, false);
         let due = !evaluated
             || t.is_changed()
+            || world.room_changed(e)
             || store.as_ref().is_some_and(|s| s.is_changed())
             || modes.as_ref().is_some_and(|m| m.is_changed());
         let mut decided = None;
@@ -1054,7 +1051,7 @@ pub(in crate::net) fn mark_swimming_creatures(
             }
             _ => {}
         }
-        let stamped = set || (evaluated && !dropped && !epoch_moved);
+        let stamped = set || (evaluated && !dropped && !liquids_changed);
         if stamped != evaluated {
             stamp.0 = stamped;
         }
@@ -1717,7 +1714,6 @@ mod swim_gate {
 mod server_moved_players {
     use std::time::{Duration, Instant};
 
-    use avian3d::prelude::*;
     use benilla_assets::coords::wow_to_bevy;
     use benilla_protocol::EntityKind;
     use bevy::ecs::system::RunSystemOnce;
@@ -1727,57 +1723,23 @@ mod server_moved_players {
     use super::{ground_derived, CreatureSwimming, Spline};
     use crate::entities::CollisionHeight;
     use crate::net::{NetEntity, RemoteMotion};
-    use benilla_world::collision::ColliderEpoch;
 
-    /// The rims the waypoints stand on, and the trench floor 2.5 yd below, within the probe.
+    /// The rims the waypoints stand on.
     const RIM_Z: f32 = 10.0;
-    const FLOOR_Y: f32 = 7.5;
 
     /// The two waypoints, raw WoW, both on a rim: the chord is level at [`RIM_Z`].
     const RIM_A: [f32; 3] = [0.0, 9.0, RIM_Z];
     const RIM_B: [f32; 3] = [0.0, -9.0, RIM_Z];
 
-    /// A ground strip: the `(bevy x, bevy y)` profile extruded ±5 along Bevy Z, faces up.
-    fn ground_strip(app: &mut App, profile: &[(f32, f32)]) -> Entity {
-        let mut verts = Vec::new();
-        let mut tris = Vec::new();
-        for (i, &(x, y)) in profile.iter().enumerate() {
-            verts.push(Vec3::new(x, y, -5.0));
-            verts.push(Vec3::new(x, y, 5.0));
-            if i > 0 {
-                let b = (i as u32 - 1) * 2;
-                tris.push([b, b + 1, b + 3]);
-                tris.push([b, b + 3, b + 2]);
-            }
-        }
-        app.world_mut()
-            .spawn((
-                RigidBody::Static,
-                Collider::trimesh(verts, tris),
-                Transform::default(),
-            ))
-            .id()
-    }
-
-    /// The hollow, and one `kind` body on the chord over its floor.
-    fn hollow(kind: EntityKind) -> (App, Entity) {
+    /// A dry world, and one `kind` body half-way between the two rims.
+    fn dry(kind: EntityKind) -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
-        app.init_asset::<Mesh>().init_resource::<ColliderEpoch>();
         benilla_world::world_point::init_world_point_resources(app.world_mut());
-        app.finish();
-        app.cleanup();
-        // rim ─╮        ╭─ rim
-        //      ╰────────╯   the flat floor the chord flies over
-        ground_strip(
-            &mut app,
-            &[(-9.0, RIM_Z), (-3.0, FLOOR_Y), (3.0, FLOOR_Y), (9.0, RIM_Z)],
-        );
         let body = app
             .world_mut()
             .spawn((
@@ -1790,7 +1752,7 @@ mod server_moved_players {
                 Transform::from_translation(wow_to_bevy([0.0, 0.0, RIM_Z])),
             ))
             .id();
-        app.update(); // seats Position/Rotation and the collider trees
+        app.update();
         (app, body)
     }
 
@@ -1836,7 +1798,7 @@ mod server_moved_players {
     /// relayed one, whose flag is the wire's. PLAYER_CONTROLLED (bit 3) is on every player object.
     #[test]
     fn the_swim_mark_reaches_a_bot_and_not_a_relayed_player() {
-        let (mut app, bot) = hollow(EntityKind::Player);
+        let (mut app, bot) = dry(EntityKind::Player);
         walking(&mut app, bot);
         app.world_mut().entity_mut(bot).insert(CreatureSwimming);
 
@@ -1879,7 +1841,7 @@ mod server_moved_players {
         use benilla_formats::LiquidKind::*;
         for kind in [Still, Ocean, Slime, Magma] {
             for (over_feet, swims) in [(3.0, true), (1.0, false)] {
-                let (mut app, body) = hollow(EntityKind::Unit);
+                let (mut app, body) = dry(EntityKind::Unit);
                 app.world_mut().entity_mut(body).insert((
                     crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                         benilla_protocol::field::FIELD_UNIT_FLAGS,
@@ -1908,7 +1870,7 @@ mod server_moved_players {
     /// laid at `level`: through its movement block's path when it has one (`body`, the block's
     /// flags), else through the marker's own, `marked` or not. Says whether it swims after.
     fn decided_at(level: f32, z: f32, h: f32, body: Option<u32>, marked: bool) -> bool {
-        let (mut app, unit) = hollow(EntityKind::Unit);
+        let (mut app, unit) = dry(EntityKind::Unit);
         // A map with no tile answers every ask.
         app.insert_resource(benilla_world::terrain_stream::FacetMap::new(
             false,
@@ -1978,7 +1940,7 @@ mod server_moved_players {
 
     /// A creature that may swim, 3 yd under water, with its body's two flags words, and the mark.
     fn submerged(flags: u32, flags2: u16) -> (App, Entity, bevy::ecs::system::SystemId) {
-        let (mut app, unit) = hollow(EntityKind::Unit);
+        let (mut app, unit) = dry(EntityKind::Unit);
         let mut body = crate::net::UnitBody::default();
         body.block.flags = flags;
         body.block.flags2 = flags2;
@@ -2308,18 +2270,18 @@ mod server_moved_players {
     /// A GameObject is stamped on its first visit, so the mark's gate stops walking it each frame.
     #[test]
     fn a_gameobject_leaves_the_swim_mark_after_one_visit() {
-        let (mut app, go) = hollow(EntityKind::GameObject);
+        let (mut app, go) = dry(EntityKind::GameObject);
         app.world_mut()
             .run_system_once(super::mark_swimming_creatures)
             .expect("run the swim mark");
         assert!(app.world().get::<super::SwimStamp>(go).is_some_and(|s| s.0));
     }
 
-    /// A stamp holds while the entity and the world's colliders stay put and through a move of
-    /// the entity itself; a collider epoch change drops it, and the next visit stamps it again.
+    /// A stamp holds while the entity and the world's liquids stay put and through a move of the
+    /// entity itself; a surface that comes drops it, and the next visit stamps it again.
     #[test]
-    fn a_stamp_holds_until_the_collider_epoch_moves() {
-        let (mut app, go) = hollow(EntityKind::GameObject);
+    fn a_stamp_holds_until_a_liquid_comes() {
+        let (mut app, go) = dry(EntityKind::GameObject);
         let mark = app
             .world_mut()
             .register_system(super::mark_swimming_creatures);
@@ -2339,11 +2301,15 @@ mod server_moved_players {
             stamped(&app),
             "a kind the mark never admits keeps its stamp when it moves"
         );
-        app.world_mut().resource_mut::<ColliderEpoch>().bump();
+        benilla_world::world_point::lay_liquid_for_tests(
+            app.world_mut(),
+            benilla_formats::LiquidKind::Still,
+            RIM_Z,
+        );
         run(&mut app);
         assert!(
             !stamped(&app),
-            "the epoch moved: every stamp held before this run drops"
+            "another surface: every stamp held before this run drops"
         );
         run(&mut app);
         assert!(stamped(&app), "and the next visit stamps again");

@@ -1,8 +1,7 @@
 //! Attaching a visual to each streamed entity once its shared display model has loaded: the
 //! dressed parts, the rig and sequence clock, the character look ([`char_skin`]), emitters,
-//! lights, ribbons, GameObject collision, or a debug cube for a display that names no model.
+//! lights, ribbons, or a debug cube for a display that names no model.
 
-use avian3d::prelude::{Collider, RigidBody};
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
@@ -314,12 +313,10 @@ pub(super) fn attach_entity_visuals(
             Has<super::equipment::Reattached>,
             Option<&super::mount::MountChild>,
             Option<&super::mount::MountBody>,
-            Has<crate::transport::TransportAnchor>,
             Option<&super::Arrival>,
             Has<super::live_display::ShownRebuild>,
             Option<&super::mirror_image::MirrorLookOf>,
             Option<&super::model_scale::ModelScale>,
-            Has<Collider>,
             // A model frame's unit's clock.
             Option<&super::frame_scene::FrameClock>,
         ),
@@ -364,7 +361,6 @@ pub(super) fn attach_entity_visuals(
         Res<Assets<benilla_assets::WmoModel>>,
     ),
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    mut collider_epoch: ResMut<benilla_world::collision::ColliderEpoch>,
     time: Res<Time>,
 ) {
     let (
@@ -392,12 +388,10 @@ pub(super) fn attach_entity_visuals(
         reattached,
         mount_child,
         mount_body,
-        anchored,
         arrival,
         shown_rebuild,
         mirror,
         model_scale,
-        collides,
         clock,
     ) in &pending
     {
@@ -1094,21 +1088,6 @@ pub(super) fn attach_entity_visuals(
             if let Some(rb) = skin {
                 commands.entity(entity).insert(rb.pose);
             }
-            // A GameObject with a hull collides; an anchored transport stays Kinematic, as its arm
-            // labelled it, since its body moves every frame.
-            if world && matches!(net.kind, EntityKind::GameObject) {
-                if let Some(col) = dm.and_then(|d| d.collider.clone()) {
-                    let body = if anchored {
-                        RigidBody::Kinematic
-                    } else {
-                        RigidBody::Static
-                    };
-                    commands.entity(entity).insert((body, col));
-                    // This lane bypasses the streamer's attach queue, so it stamps the collider
-                    // set itself.
-                    collider_epoch.bump();
-                }
-            }
         } else {
             // A debug cube (a player cyan, an NPC red, lifted onto the ground) for a display that
             // named no model, a gap of ours. One that named a model draws what it built, maybe
@@ -1161,13 +1140,6 @@ pub(super) fn attach_entity_visuals(
                     ));
                 });
             }
-        }
-        // The hull of the model it showed goes with that model: a display without one is not solid.
-        if collides
-            && matches!(net.kind, EntityKind::GameObject)
-            && dm.is_none_or(|d| d.collider.is_none())
-        {
-            commands.entity(entity).remove::<Collider>();
         }
         // The mount the visual was built on, for `reseat_mounts` to diff; stamped on a cube too,
         // so a model-less unit never churns.
@@ -1396,7 +1368,6 @@ pub(super) mod tests {
         world.init_resource::<benilla_world::doodad_anim::TintAnimMaterials>();
         world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        world.init_resource::<benilla_world::collision::ColliderEpoch>();
         world.insert_resource(CubeAssets {
             mesh: Handle::default(),
             player_mesh: Handle::default(),
@@ -1587,28 +1558,23 @@ pub(super) mod tests {
             )),
             ..super::super::display_mirror_tests::part(billboard)
         };
-        // The object's model has a hull, so a world object of it collides.
-        let model = |collider: Option<Collider>| {
+        let model = || {
             let (emitter, ribbon) = super::super::spell_fx::plain_effects();
             DisplayModel {
                 handle: ModelHandle::M2(Handle::default()),
                 parts: Some(vec![part(None), part(Some(0))]),
                 emitters: vec![emitter],
                 ribbons: vec![ribbon],
-                collider,
                 ..super::super::display::empty_shell()
             }
         };
         app.world_mut().insert_resource(Creatures {
             catalog: Default::default(),
-            models: std::collections::HashMap::from([(DISPLAY, model(None))]),
+            models: std::collections::HashMap::from([(DISPLAY, model())]),
         });
         app.world_mut().insert_resource(GameObjects {
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
-            models: std::collections::HashMap::from([(
-                DISPLAY,
-                model(Some(Collider::cuboid(1.0, 1.0, 1.0))),
-            )]),
+            models: std::collections::HashMap::from([(DISPLAY, model())]),
         });
         // Nothing covers the world, so the ramp arms each pending fade at once.
         app.init_resource::<benilla_world::view::Viewer>();
@@ -1830,20 +1796,19 @@ pub(super) mod tests {
             [
                 e.contains::<super::super::LinkAnchor>(),
                 e.contains::<benilla_world::interior::ContainmentAttach>(),
-                e.contains::<Collider>(),
             ]
         };
         assert_eq!(
             object_marks(&world.entity(world_object)),
-            [true; 3],
-            "the world object links, attaches by containment and collides"
+            [true; 2],
+            "the world object links and attaches by containment"
         );
         let root = world.entity(framed_object);
         assert!(
             root.contains::<VisualAttached>(),
             "the frame's object is built"
         );
-        assert_eq!(object_marks(&root), [false; 3], "no world object's mark");
+        assert_eq!(object_marks(&root), [false; 2], "no world object's mark");
         assert!(
             !(root.contains::<NetEntity>()
                 || root.contains::<SceneBounds>()
@@ -2006,51 +1971,6 @@ pub(super) mod tests {
         ));
         app.update();
         assert_eq!(steps(&app, rider), Some(false), "a rider after its mount");
-    }
-
-    /// A GameObject is solid by the display it shows alone: one rebuilt on a display without a hull
-    /// gives up the hull of the one before, and one with a hull takes its own.
-    #[test]
-    fn a_display_without_a_hull_takes_the_last_ones_away() {
-        const HULL: u32 = 1;
-        const BARE: u32 = 2;
-        const UNKNOWN: u32 = 3;
-        let shell = |collider: Option<Collider>| DisplayModel {
-            handle: ModelHandle::M2(Handle::default()),
-            parts: Some(Vec::new()),
-            collider,
-            ..super::super::display::empty_shell()
-        };
-        let mut app = build_app();
-        app.insert_resource(GameObjects {
-            catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
-            models: std::collections::HashMap::from([
-                (HULL, shell(Some(Collider::cuboid(1.0, 2.0, 3.0)))),
-                (BARE, shell(None)),
-            ]),
-        })
-        .add_systems(Update, attach_entity_visuals);
-        let object = app
-            .world_mut()
-            .spawn((
-                NetEntity {
-                    kind: EntityKind::GameObject,
-                    display_id: Some(HULL),
-                    scale: 1.0,
-                },
-                Transform::default(),
-                Visibility::default(),
-            ))
-            .id();
-        for (display, solid) in [(HULL, true), (BARE, false), (HULL, true), (UNKNOWN, false)] {
-            let mut entity = app.world_mut().entity_mut(object);
-            entity.get_mut::<NetEntity>().unwrap().display_id = Some(display);
-            entity.remove::<VisualAttached>();
-            app.update();
-            let entity = app.world().entity(object);
-            assert!(entity.contains::<VisualAttached>(), "display {display}");
-            assert_eq!(entity.contains::<Collider>(), solid, "display {display}");
-        }
     }
 
     /// A rider that dismounted while its model was pending drops the mount child it ordered; the
