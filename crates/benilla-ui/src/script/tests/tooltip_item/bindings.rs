@@ -68,6 +68,7 @@ fn merchant_compare_renders_the_compare_shape_and_no_hover_seats_a_plate() {
             gems: [0; 3],
             quest_item: false,
             start_quest: 0,
+            used_charges: false,
             duration_ms: None,
             petition: None,
             already_bound: false,

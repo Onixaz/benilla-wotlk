@@ -99,8 +99,10 @@ crate of its own or a fork, and benilla opens a piece of itself to such a crate 
   with its own tests, and the engine boot, each against the install and the addon corpus and
   again with neither (`WOW_DATA=`, `BENILLA_ADDON_CORPUS=`), so a test that reads the install
   without opening with `wow_data_or_skip!` fails here and not on a clone. `CHECK_SCOPED=1`
-  narrows it to the changed crates and their dependents. A test that reads data skips where it
-  is absent and the check prints the count; where the data is, a skip is a failure
+  narrows it to the changed crates and their dependents, and `CHECK_UI_JOBS=<n>` sets how many
+  client tests that log in run at once (by default up to six, by free memory and cores). A test
+  that reads data skips where it is absent and the check prints the count; where the data is, a
+  skip is a failure
   (`BENILLA_REQUIRE_DATA=1` for the install, `BENILLA_REQUIRE_CORPUS=1` for the corpus). Run it once per round; `tee` the output to a file and grep the
   file.
 - **The land gates**: `scripts/gates.sh`, the check's chain without the data and the player

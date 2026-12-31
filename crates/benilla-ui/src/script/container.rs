@@ -69,6 +69,9 @@ pub struct ContainerSlot {
     pub quest_item: bool,
     /// The template's `StartQuest` (`+0x18c`), the quest the item starts; 0 for none.
     pub start_quest: u32,
+    /// The template's first spell block has a spell, and the item's first
+    /// `ITEM_FIELD_SPELL_CHARGES` differs from its charge count, which bars a sale (`0x59d13c`).
+    pub used_charges: bool,
 }
 
 /// One enchant slot as the tooltip renders it; the app resolves the row.
@@ -1257,6 +1260,7 @@ mod tests {
                 gems: [0; 3],
                 quest_item: false,
                 start_quest: 0,
+                used_charges: false,
                 duration_ms: None,
                 petition: None,
                 already_bound: false,
@@ -1770,6 +1774,7 @@ mod tests {
                 gems: [0; 3],
                 quest_item: false,
                 start_quest: 0,
+                used_charges: false,
                 duration_ms: None,
                 petition: None,
                 already_bound: false,

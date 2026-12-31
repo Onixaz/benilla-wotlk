@@ -9,6 +9,7 @@ use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 mod base_refusals;
 mod held_props;
+mod loot_get_up;
 mod move_events;
 
 use super::super::{
