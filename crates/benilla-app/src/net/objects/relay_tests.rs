@@ -755,6 +755,11 @@ fn a_relayed_swimmer_aboard_a_transport_stops_on_its_status() {
     let (mut app, e) = relayed_player(at, move_flags::SWIMMING, 6.0);
     let world = app.world_mut();
     assert_ne!(relayed_frame(world, e, 0) & SWIMMING, 0, "deep: it swims");
+    let deck = world.spawn_empty().id();
+    world
+        .resource_mut::<GuidIndex>()
+        .0
+        .insert(0xF150_0000_0000_0099, deck);
     status_now(
         world,
         e,
