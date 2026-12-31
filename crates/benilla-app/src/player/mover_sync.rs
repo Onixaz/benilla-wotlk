@@ -742,19 +742,27 @@ impl Synced {
 /// bit set that first holds both mouse channels (`0x5fa2bc`), past its gate (`0x5fa110`): a mover
 /// that may turn, under the turn bit (`[ic+4] & 0x2000001`), standing, takes the camera's facing
 /// and the aim's pitch through their sets at the sync's own clock read (`0x6025aa`).
-fn face_body_to_camera(
+fn face_body_to_camera(world: &mut World) {
+    let Ok(Some(turned)) = world.run_system_cached(camera_sync) else {
+        return;
+    };
+    super::controller::close_loot_for_pitch_set(world, turned);
+    let _ = world.run_system_cached_with(super::controller::look_sets, turned);
+}
+
+/// [`face_body_to_camera`]'s sync, past its gate.
+fn camera_sync(
     clock: crate::async_clock::AsyncClock,
-    mut player: ResMut<Player>,
+    player: Res<Player>,
     rig: Option<ResMut<CameraControl>>,
     binds: Option<Res<BindingsState>>,
     mut cam: Query<&mut super::FlyCam>,
     mover: Query<&ObjectStore, With<Embodied>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    mut live: crate::vehicle::LiveAim,
-    mut commands: Commands,
-) {
+    live: crate::vehicle::LiveAim,
+) -> Option<super::controller::Turned> {
     let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
-        return;
+        return None;
     };
     // The precondition (`0x5fa060` at `0x5fa11b`): the far-sight latch (`0x5fa0ad`) and a path
     // without `0x400` (`0x5fa08e`) refuse it.
@@ -772,7 +780,7 @@ fn face_body_to_camera(
     let turn_bit =
         rig.world_mouse.scripted() || binds.is_some_and(|b| b.pressed(Input::TurnOrAction));
     if !(may_turn && turn_bit && standing) {
-        return;
+        return None;
     }
     // The mover's vehicle facts at the sync (`0x6023d0`): its facing clamp (`0x71c1e0`) and its
     // pitch route (`0x5fbe70` at `0x6025f4`) read the mover now.
@@ -785,11 +793,13 @@ fn face_body_to_camera(
         at: clock.now(),
         held_pitch_delta: 0.0,
     };
-    let mut angles = crate::vehicle::Angles::new();
-    super::controller::apply_look_sync(&mut player, &sync, true, vehicle, &mut live, &mut angles);
-    for angle in angles {
-        commands.queue(move |world: &mut World| crate::vehicle::raise_angle(world, angle));
-    }
+    Some(super::controller::Turned {
+        sync,
+        at: sync.at,
+        vehicle,
+        turns_body: true,
+        moved: false,
+    })
 }
 
 /// The committed stand state is not standing.
