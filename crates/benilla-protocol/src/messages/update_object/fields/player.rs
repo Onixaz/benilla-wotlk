@@ -540,6 +540,11 @@ impl ObjectFields {
     pub fn player_drunk_byte(&self) -> Option<u8> {
         self.get_u32(FIELD_PLAYER_BYTES_3).map(|v| (v >> 8) as u8)
     }
+    /// `PLAYER_BYTES_3` byte 2: the city-protector medal index, 0 for none, which 12340 names
+    /// `PVP_MEDAL<n>` under a chosen title (`0x72a3ea`).
+    pub fn player_pvp_medal(&self) -> Option<u8> {
+        self.get_u32(FIELD_PLAYER_BYTES_3).map(|v| (v >> 16) as u8)
+    }
     /// `PLAYER_FAKE_INEBRIATION`, the signed fake drunk level the drunk test and fraction read
     /// beside the drunk byte (`0x4ffd88`, `0x4f7290`).
     pub fn player_fake_inebriation(&self) -> i32 {

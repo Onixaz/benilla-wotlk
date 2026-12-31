@@ -366,33 +366,51 @@ fn ready_idle_only_while_standing() {
 #[test]
 fn reconcile_priority_is_stow_over_draw() {
     // `& 4` stows unconditionally, even engaged (swimming mid-combat).
-    assert_eq!(reconcile_sheath(1, 42, 4, true, true, 1, false), Some(0));
+    assert_eq!(
+        reconcile_sheath(1, 42, 4, true, true, 1, false, None),
+        Some(0)
+    );
     // `& 0x10` stows before the engaged draw: fists need empty hands.
-    assert_eq!(reconcile_sheath(1, 25, 0x10, true, true, 1, false), Some(0));
+    assert_eq!(
+        reconcile_sheath(1, 25, 0x10, true, true, 1, false, None),
+        Some(0)
+    );
     // Engaged draws melee even on a flagless clip.
-    assert_eq!(reconcile_sheath(0, 0, 0, true, true, 0, false), Some(1));
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, true, true, 0, false, None),
+        Some(1)
+    );
     // `& 0x20` draws without engagement (readying, fishing).
     assert_eq!(
-        reconcile_sheath(0, 133, 0x20, false, true, 0, false),
+        reconcile_sheath(0, 133, 0x20, false, true, 0, false, None),
         Some(1)
     );
     // No flags, not engaged: the local player is left alone (a manual toggle persists).
-    assert_eq!(reconcile_sheath(1, 0, 0, false, true, 0, false), None);
-    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false), None);
+    assert_eq!(reconcile_sheath(1, 0, 0, false, true, 0, false, None), None);
+    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false, None), None);
 }
 
 #[test]
 fn reconcile_mounted_is_a_persistent_draw_block() {
     // Mounted stows on every recompute, over the engaged draw, the `& 0x20` draw and a remote's
     // server byte.
-    assert_eq!(reconcile_sheath(1, 0, 0, true, true, 1, true), Some(0));
     assert_eq!(
-        reconcile_sheath(1, 133, 0x20, false, true, 1, true),
+        reconcile_sheath(1, 0, 0, true, true, 1, true, None),
         Some(0)
     );
-    assert_eq!(reconcile_sheath(1, 0, 0, false, false, 1, true), Some(0));
+    assert_eq!(
+        reconcile_sheath(1, 133, 0x20, false, true, 1, true, None),
+        Some(0)
+    );
+    assert_eq!(
+        reconcile_sheath(1, 0, 0, false, false, 1, true, None),
+        Some(0)
+    );
     // Already stowed: the caller's `forced != cur` gate skips the write.
-    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 0, true), Some(0));
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, false, true, 0, true, None),
+        Some(0)
+    );
 }
 
 #[test]
@@ -402,7 +420,7 @@ fn reconcile_ranged_exemption_and_remote_pull_through() {
     for anim in [46, 49, 105, 106, 107, 108, 109, 110, 111, 112] {
         for flags in [0x10, 0x20] {
             assert_eq!(
-                reconcile_sheath(2, anim, flags, false, true, 2, false),
+                reconcile_sheath(2, anim, flags, false, true, 2, false, None),
                 None,
                 "{anim} {flags:#x}"
             );
@@ -410,23 +428,32 @@ fn reconcile_ranged_exemption_and_remote_pull_through() {
     }
     // …any other `& 0x20` clip draws melee over the ranged weapon (`0x7382d7`)…
     assert_eq!(
-        reconcile_sheath(2, 133, 0x20, false, true, 2, false),
+        reconcile_sheath(2, 133, 0x20, false, true, 2, false, None),
         Some(1)
     );
     // …any other `& 0x10` clip stows while ranged-drawn (an emote lowers the bow)…
     assert_eq!(
-        reconcile_sheath(2, 60, 0x10, false, true, 2, false),
+        reconcile_sheath(2, 60, 0x10, false, true, 2, false, None),
         Some(0)
     );
     // …and being engaged draws no melee weapon while ranged-drawn.
-    assert_eq!(reconcile_sheath(2, 0, 0, true, true, 2, false), None);
+    assert_eq!(reconcile_sheath(2, 0, 0, true, true, 2, false, None), None);
     // A remote unit keeps its ranged weapon out whatever the server byte says (`0x73825c`).
-    assert_eq!(reconcile_sheath(2, 0, 0, false, false, 0, false), None);
-    assert_eq!(reconcile_sheath(2, 46, 0x20, true, false, 1, false), None);
+    assert_eq!(
+        reconcile_sheath(2, 0, 0, false, false, 0, false, None),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(2, 46, 0x20, true, false, 1, false, None),
+        None
+    );
     // A remote unit with no force takes the server byte (a swim ends, it redraws)…
-    assert_eq!(reconcile_sheath(0, 0, 0, false, false, 1, false), Some(1));
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, false, false, 1, false, None),
+        Some(1)
+    );
     // …but the local player's committed state is never server-reconciled.
-    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false), None);
+    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false, None), None);
 }
 
 #[test]
@@ -1821,16 +1848,82 @@ fn special_idle_anims_are_the_cast_and_ranged_attack_behaviors() {
     assert!(!is_special_idle_anim(0, None));
 }
 
+/// A held cast (`0x7382e5`) stows where its spell does and ends the reconcile either way, so
+/// neither an attack target, a `& 0x20` clip nor the server byte draws past it; the clip's `& 4`
+/// and a drawn ranged weapon are ahead of it.
+#[test]
+fn a_held_cast_is_asked_after_the_clip_stow_and_the_ranged_leg() {
+    let (stows, leaves) = (Some(true), Some(false));
+    // Attacking, on a flagless clip.
+    assert_eq!(
+        reconcile_sheath(1, 55, 0, true, true, 1, false, stows),
+        Some(0)
+    );
+    assert_eq!(
+        reconcile_sheath(1, 55, 0, true, true, 1, false, leaves),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(0, 55, 0, true, true, 0, false, stows),
+        Some(0)
+    );
+    assert_eq!(
+        reconcile_sheath(0, 55, 0, true, true, 0, false, leaves),
+        None
+    );
+    // The clip's draw flag and a remote unit's byte are never reached.
+    assert_eq!(
+        reconcile_sheath(0, 133, 0x20, false, true, 0, false, leaves),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, false, false, 1, false, leaves),
+        None
+    );
+    // The clip's own stow is ahead of it, the spell's bit or not.
+    assert_eq!(
+        reconcile_sheath(1, 51, 4, true, true, 1, false, leaves),
+        Some(0)
+    );
+    // A drawn ranged weapon never asks the cast.
+    assert_eq!(
+        reconcile_sheath(2, 55, 0, true, true, 2, false, stows),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(2, 133, 0x20, true, true, 2, false, stows),
+        Some(1)
+    );
+}
+
 /// A play keeping the weapons out (kit flag `0x100`) skips the clip's `& 4` stow, and its `& 0x10`
 /// stow unless ranged-drawn (`0x738180`); without it both stow.
 #[test]
 fn a_keep_weapons_play_skips_the_clip_stow() {
     assert_eq!(
-        reconcile_sheath(1, 42, kept_weapon_flags(4, 1, false), false, true, 1, false),
+        reconcile_sheath(
+            1,
+            42,
+            kept_weapon_flags(4, 1, false),
+            false,
+            true,
+            1,
+            false,
+            None
+        ),
         Some(0)
     );
     assert_eq!(
-        reconcile_sheath(1, 42, kept_weapon_flags(4, 1, true), false, true, 1, false),
+        reconcile_sheath(
+            1,
+            42,
+            kept_weapon_flags(4, 1, true),
+            false,
+            true,
+            1,
+            false,
+            None
+        ),
         None
     );
     assert_eq!(kept_weapon_flags(0x14, 1, true), 0);

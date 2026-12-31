@@ -545,6 +545,11 @@ impl SpellDisplay {
         self.attributes & ATTR_RANGED != 0
     }
 
+    /// `Attributes & 0x40000`: holding this cast leaves the weapons as they are (`0x738315`).
+    pub fn leaves_sheath_while_cast(&self) -> bool {
+        self.attributes & 0x0004_0000 != 0
+    }
+
     /// `AttributesEx3 & 0x8000`: damage floats melee white, not spell gold; set on the basic ranged
     /// shots (Auto Shot, Shoot Bow, Throw, wand Shoot).
     pub fn melee_white_damage(&self) -> bool {

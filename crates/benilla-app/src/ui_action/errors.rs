@@ -406,10 +406,10 @@ pub(crate) fn attack_actor_refusal(
     true
 }
 
-/// The same ladder without the message, in the reference's gate order. The pet's press asks this
-/// (`0x5d44f4`), and so does the world right-click: its path shows no error text and never reaches the attack-start validator, whose callers
-/// are the pet bar, Attack and the cast attempt. That path's own gate set overlaps this one but is
-/// not transcribed. Mounted refuses only through [`MountedGate`] (`0x729a70`).
+/// The same ladder without the message, in the reference's gate order. The pet's press
+/// (`0x5d44f4`) and the walk's end ask this and show nothing; the world right-click shows the key
+/// once its silent gate has passed (`0x73151c`). Mounted refuses only through [`MountedGate`]
+/// (`0x729a70`).
 pub(crate) fn attack_actor_blocked(
     actor: Option<&ObjectStore>,
     self_guid: Option<u64>,

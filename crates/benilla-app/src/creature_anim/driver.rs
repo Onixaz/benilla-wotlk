@@ -503,6 +503,8 @@ type UnitData = (
     Option<&'static ObjectStore>,
     Option<&'static Wielded>,
     Option<&'static CastHold>,
+    // The held cast (`[unit+0xa60]`), which the sheath reconcile asks.
+    Option<&'static super::Casting>,
     Option<&'static FacingStep>,
     (
         // The attack target `[unit+0xa20]`: the server's attack start or our own swing's send.
@@ -627,6 +629,8 @@ pub(crate) struct DriveWorld<'w, 's> {
     stopped: Query<'w, 's, (), With<AnimRateFreeze>>,
     /// The player classes' sheath flag.
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    /// A held cast's record, for its sheath bit.
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
     /// The session seed each unit's own variation stream is cut from.
     session_rng: Res<'w, benilla_assets::AnimRng>,
     /// The scene walk's list, absent from a harness that runs no walk.
@@ -658,6 +662,7 @@ impl DriveWorld<'_, '_> {
             vehicle_tables: self.vehicle_tables.as_deref(),
             stopped: &self.stopped,
             classes: self.classes.as_deref(),
+            spells: self.spells.as_deref(),
             catalog: self.catalog(),
             net: &self.net,
             emote_sounds: self.emote_sounds.as_deref(),
@@ -1015,6 +1020,7 @@ struct UnitCx<'a> {
     creatures: Option<&'a crate::entities::Creatures>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
     classes: Option<&'a crate::chr_classes::ChrClassTable>,
+    spells: Option<&'a crate::ui_action::Spells>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
     emote_sounds: Option<&'a EmoteSounds>,
@@ -1060,6 +1066,7 @@ fn drive_unit(
         vehicle_tables,
         stopped,
         classes,
+        spells,
         catalog,
         net,
         emote_sounds,
@@ -1083,6 +1090,7 @@ fn drive_unit(
         store,
         wielded,
         cast_hold,
+        casting,
         facing_step,
         (
             (engaged, attack_sent),
@@ -2909,8 +2917,11 @@ fn drive_unit(
             !bow_held
                 && cast_start.is_none()
                 && (cast_outranks || !moving && !falls)
-                && on_base == Some(hold_armed(h.anim_id))
-                && !h.play.hold_repick()
+                // A held load's end armed its Hold, whose end plays it again with no kit flag asked
+                // (`0x73b7be`, `0x73b844`).
+                && (on_base == Some(hold_armed(h.anim_id)) && !h.play.hold_repick()
+                    || matches!(h.anim_id, 105 | 106)
+                        && on_base == Some(hold_armed(select::ranged_hold_anim(h.anim_id))))
         });
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
@@ -3695,6 +3706,13 @@ fn drive_unit(
         || (mounted && drv.sheath_cur.unwrap_or(0) != 0)
     {
         let cur = drv.sheath_cur.unwrap_or(0);
+        // No channel holds it, and a cast with no precast anim does. A missing record stows nothing
+        // (`0x738313`).
+        let held_cast = casting.map(|c| {
+            spells
+                .and_then(|s| s.catalog.get(c.spell_id))
+                .is_some_and(|d| !d.leaves_sheath_while_cast())
+        });
         let anim = played_oneshot
             .or(hold_played)
             .or_else(|| drv.active_anim())
@@ -3726,9 +3744,16 @@ fn drive_unit(
                 drv.clip_allows_props = true;
             }
         }
-        if let Some(forced) =
-            select::reconcile_sheath(cur, anim, flags, engaged, is_self, sheath_byte, mounted)
-        {
+        if let Some(forced) = select::reconcile_sheath(
+            cur,
+            anim,
+            flags,
+            engaged,
+            is_self,
+            sheath_byte,
+            mounted,
+            held_cast,
+        ) {
             // The reference brackets every ranged kit play with ranged snaps, before and after, so
             // a live ranged hold resolves a stow or a melee draw to 2.
             let forced = if forced != 2 && cast_hold.is_some_and(|h| h.ranged) {
