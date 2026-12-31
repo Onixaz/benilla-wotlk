@@ -1447,6 +1447,18 @@ fn take_monster_move(
         if let Some(e) = entity.filter(|_| bodied.is_some() || !rooted || transport.is_some()) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
+        // A falling path's install (`0x98c770`) ends the flight the word holds; a stop or a snap
+        // installs none. Queued behind the word the line above may only now insert.
+        let installs = !stop
+            && duration_ms != 0
+            && path.len() >= 2
+            && spline_flags & benilla_movement::spline::SNAPS == 0;
+        if let Some(e) = entity.filter(|_| falling && installs) {
+            sc.commands
+                .entity(e)
+                .entry::<UnitMoveModes>()
+                .and_modify(|mut word| word.stop_flying());
+        }
         // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
         // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`), which a body's path starts.
         if let Some(e) = entity {

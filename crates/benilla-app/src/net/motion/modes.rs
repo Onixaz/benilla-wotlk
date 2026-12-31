@@ -36,7 +36,23 @@ pub(crate) const fn standing_bits(flags: MoveFlags) -> MoveFlags {
     )
 }
 
+/// What the flight stop (`0x98c240`, `and 0xfd3fff3f`) takes off the word: flight, the climb and
+/// the pitch bits. `CAN_FLY` stays.
+const FLIGHT_STOP_CLEARS: MoveFlags = move_flags::FLYING
+    .union(move_flags::ASCENDING)
+    .union(move_flags::DESCENDING)
+    .union(move_flags::PITCH_UP)
+    .union(move_flags::PITCH_DOWN);
+
 impl UnitMoveModes {
+    /// A falling path's install ends a flight (`0x98c851`-`0x98c865`), and nothing on a unit that
+    /// does not fly.
+    pub(crate) fn stop_flying(&mut self) {
+        if self.0.intersects(move_flags::FLYING) {
+            self.0.remove(FLIGHT_STOP_CLEARS);
+        }
+    }
+
     /// `apply` is the bit's direction; the run/walk opcodes' inversion is folded at the parse
     /// ([`SplineMode::WalkMode`]).
     pub(crate) fn set(&mut self, mode: SplineMode, apply: bool) {
