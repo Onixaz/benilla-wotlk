@@ -847,8 +847,11 @@ impl Cooldowns {
         self.info(spell_id, item_entry, spell, now).remaining_ms > 0
     }
 
-    /// The cooldown query: the longest remainder over every record's three legs.
+    /// The cooldown query (`0x807980`): the longest remainder over every record's three legs.
     ///
+    /// - `spell` is the queried id's `Spell.dbc` row; with none (spell 0 included) the read is
+    ///   cold at once, before any record is looked at (`0x8079bf`), so neither a record of that
+    ///   id nor a GCD of category 0 shows.
     /// - `Effect[0]` of ATTACK or TRADE_SKILL always reads cold.
     /// - Spell leg: id and item match; a parked record reads its full duration, disabled.
     /// - Category leg: equal category, or any query for a wildcard row; parked likewise.
@@ -867,11 +870,11 @@ impl Cooldowns {
             duration_ms: 0,
             enabled: true,
         };
-        if spell.is_some_and(|s| s.cooldown_query_excluded()) {
+        let Some(spell) = spell.filter(|s| !s.cooldown_query_excluded()) else {
             return best;
-        }
-        let category = spell.map_or(0, |s| s.category);
-        let start_recovery_category = spell.map_or(0, |s| s.start_recovery_category);
+        };
+        let category = spell.category;
+        let start_recovery_category = spell.start_recovery_category;
         let mut consider = |timer: &Timer, remaining: Duration, enabled: bool| {
             let remaining_ms = remaining.as_millis().min(u128::from(u32::MAX)) as u32;
             if remaining_ms > best.remaining_ms {
@@ -1308,7 +1311,10 @@ mod tests {
 
         // Login one: 600 s still to run.
         cds.seed_initial(&wire(600_000), Some(&last_stand), None, &mods, 0, t0);
-        assert_eq!(cds.info(12975, 0, None, t0).duration_ms, 600_000);
+        assert_eq!(
+            cds.info(12975, 0, Some(&last_stand), t0).duration_ms,
+            600_000
+        );
 
         // Relog six seconds later: the server now says 594 s.
         let t1 = t0 + Duration::from_secs(6);
@@ -1316,7 +1322,7 @@ mod tests {
         assert!(cds.records.is_empty(), "the list dies with the session");
         cds.seed_initial(&wire(594_000), Some(&last_stand), None, &mods, 0, t1);
 
-        let read = cds.info(12975, 0, None, t1);
+        let read = cds.info(12975, 0, Some(&last_stand), t1);
         assert_eq!(
             (cds.records.len(), read.duration_ms, read.remaining_ms),
             (1, 600_000, 594_000),
@@ -1888,5 +1894,64 @@ mod tests {
             !cds.not_ready(75, 0, Some(&auto_shot), mid),
             "no local refusal either"
         );
+    }
+
+    /// `0x807980`: a query whose id has no `Spell.dbc` row (`0x4cfd20` fails, `0x8079bf`) reads
+    /// cold before any record: not that id's own record (a server's), nor a running GCD of
+    /// category 0, which a query with a row and `startRecoveryCategory` 0 does read
+    /// (`0x807bba`-`0x807bc7`), nor a wildcard category's recovery. Spell 0, an item with no use
+    /// spell, has no row either.
+    #[test]
+    fn a_query_with_no_spell_row_reads_cold_before_any_record() {
+        const BADGE: u32 = 9_159; // one of the stock spells with `startRecoveryCategory` 0 and a GCD
+        const NO_ROW: u32 = 11_202; // an item's use spell with no row
+        const ITEM: u32 = 3_776;
+        let badge = spell(0, 0, 0, (0, 1500), 0);
+        let plain = spell(0, 0, 0, (0, 0), 0);
+        let mods = SpellModifiers::default();
+        let t0 = Instant::now();
+        let mut cds = Cooldowns::default();
+        assert!(cds.start_gcd(BADGE, &badge, t0, &mods, 1.0));
+        cds.start_recovery(NO_ROW, 30_000, t0);
+        cds.apply_wire_item_cooldown(ITEM, NO_ROW, t0);
+        let mid = t0 + Duration::from_millis(100);
+        let cold = CooldownInfo {
+            start: mid,
+            remaining_ms: 0,
+            duration_ms: 0,
+            enabled: true,
+        };
+
+        assert_eq!(cds.info(NO_ROW, 0, None, mid), cold, "its own record");
+        assert_eq!(cds.info(NO_ROW, ITEM, None, mid), cold, "the item's record");
+        assert_eq!(
+            cds.info(0, ITEM, None, mid),
+            cold,
+            "spell 0: the category-0 GCD"
+        );
+        assert!(!cds.not_ready(NO_ROW, ITEM, None, mid));
+        assert!(!cds.not_ready(0, 0, None, mid));
+
+        // With a row the same records read: the spell leg, and the GCD leg on category 0.
+        let own = cds.info(NO_ROW, ITEM, Some(&plain), mid);
+        assert_eq!((own.duration_ms, own.remaining_ms), (30_000, 29_900));
+        let gcd = cds.info(999, 0, Some(&plain), mid);
+        assert_eq!((gcd.duration_ms, gcd.remaining_ms), (1500, 1400));
+
+        // Wand Shoot's wildcard category reaches every query with a row, none without one.
+        let shoot = SpellDisplay {
+            category: 351,
+            category_wildcard: true,
+            attributes: 0x50012,
+            ..Default::default()
+        };
+        let mut wand = Cooldowns::default();
+        wand.start_spell(5019, &shoot, 1500, t0, None);
+        assert_eq!(
+            wand.info(NO_ROW, 0, None, mid),
+            cold,
+            "the wildcard category"
+        );
+        assert_eq!(wand.info(999, 0, Some(&plain), mid).remaining_ms, 1400);
     }
 }
