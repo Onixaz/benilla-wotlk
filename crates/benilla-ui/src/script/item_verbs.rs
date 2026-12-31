@@ -271,15 +271,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if id == 0 {
                     return Ok((0.0, 0.0, 0));
                 }
-                if item_record(&model, id).is_none() {
+                let Some(view) = item_record(&model, id) else {
                     super::item_stats::ask_item_record(&mut model, id);
                     return Ok((0.0, 0.0, 0));
-                }
-                // A template that names an on-use spell (`0x706b90`) searches no worn copy
-                // (`0x5a86c4`); its read takes the first positive one, and none reads nothing.
-                let spell = match super::item_search::use_spell(&model, id) {
-                    Some(_) => super::item_search::history_use_spell(&model, id),
-                    None => super::item_search::enchant_use_spell(&model, id),
+                };
+                // A template that names an on-use spell (`0x706b90`: a block with trigger 0)
+                // searches no worn copy (`0x5a86c4`); its read takes the first positive one, and
+                // none reads nothing. Both picks come off the one view.
+                let spell = if view.item_spells.iter().any(|s| s.trigger == 0) {
+                    super::item_search::history_spell(&view.item_spells)
+                } else {
+                    super::item_search::enchant_use_spell(&model, id)
                 };
                 let Some(spell) = spell else {
                     return Ok((0.0, 0.0, 0));

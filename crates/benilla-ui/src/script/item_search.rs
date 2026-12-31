@@ -274,12 +274,12 @@ pub(super) fn use_spell(model: &Model, item_id: u32) -> Option<u32> {
         .map(|s| s.spell)
 }
 
-/// The spell the item's cooldown history is read by (`0x809030`): the first block with trigger 0
-/// and an id above 0, read signed (`0x809074`), so a `-1` block is passed over where
-/// [`use_spell`] takes it; `None` with none, and the read is then skipped (`0x809086`).
-pub(super) fn history_use_spell(model: &Model, item_id: u32) -> Option<u32> {
-    let view = super::item_stats::item_record(model, item_id)?;
-    view.item_spells
+/// The spell an item's cooldown history is read by, off its template's blocks (`0x809030`): the
+/// first block with trigger 0 and an id above 0, read signed (`0x809074`), so a `-1` block is
+/// passed over where [`use_spell`] takes it; `None` with none, and the read is then skipped
+/// (`0x809086`).
+pub(super) fn history_spell(spells: &[super::item_stats::ItemSpellView]) -> Option<u32> {
+    spells
         .iter()
         .find(|s| s.trigger == 0 && i32::try_from(s.spell).is_ok_and(|id| id > 0))
         .map(|s| s.spell)
