@@ -791,6 +791,7 @@ fn play_point_targeting_kit(
             scale,
             turn: Quat::IDENTITY,
             owner: Some((caster, spell_id)),
+            spell_id,
             kit_id: kit.id,
             looping: true,
             ride: deck_ride(deck, caster),
@@ -1678,7 +1679,7 @@ fn play_proc_nodes(
 fn play_kit_at(
     kit: &VisualKit,
     pos: Vec3,
-    owner: Option<(Entity, u32)>,
+    (spell_id, holder): (u32, Option<Entity>),
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
@@ -1687,7 +1688,15 @@ fn play_kit_at(
 ) {
     let slots = kit.effects();
     play_models_at(
-        kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
+        kit,
+        slots,
+        pos,
+        (spell_id, holder),
+        ride,
+        visuals,
+        sounds,
+        shakes,
+        bursts,
     );
 }
 
@@ -1696,16 +1705,24 @@ fn play_kit_at(
 fn play_area_kit_at(
     kit: &VisualKit,
     pos: Vec3,
-    owner: Option<(Entity, u32)>,
+    (spell_id, holder): (u32, Option<Entity>),
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let slots = area_slots(kit).filter(|&(tag, _)| owner.is_some() || tag != AREA_PLAY_TAGS[0]);
+    let slots = area_slots(kit).filter(|&(tag, _)| holder.is_some() || tag != AREA_PLAY_TAGS[0]);
     play_models_at(
-        kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
+        kit,
+        slots,
+        pos,
+        (spell_id, holder),
+        ride,
+        visuals,
+        sounds,
+        shakes,
+        bursts,
     );
 }
 
@@ -1749,13 +1766,14 @@ fn play_models_at(
     kit: &VisualKit,
     slots: impl Iterator<Item = (u16, u32)>,
     pos: Vec3,
-    owner: Option<(Entity, u32)>,
+    (spell_id, holder): (u32, Option<Entity>),
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
+    let owner = holder.map(|unit| (unit, spell_id));
     let rows = visuals.model_attachments(kit.id).iter();
     let rows = rows
         .filter(|_| owner.is_some())
@@ -1780,6 +1798,7 @@ fn play_models_at(
             scale: point_scale(visuals, effect),
             turn: Quat::IDENTITY,
             owner,
+            spell_id,
             kit_id: kit.id,
             looping: false,
             ride,
@@ -1816,6 +1835,8 @@ pub(crate) struct DelayedAreaKit {
     /// The unit whose kit player holds it, through which its models ride the transport and in
     /// whose effect list they are, and the spell.
     pub(crate) source: Option<(Entity, u32)>,
+    /// The spell, which a cast with no caster has too.
+    pub(crate) spell_id: u32,
 }
 
 /// How long a [`DelayedAreaKit`] waits.
@@ -1901,7 +1922,14 @@ fn play_no_caster_dest(
     if let Some(kit) = visuals.kit(stages.instant_area_kit) {
         // Placed once: a no-caster effect has no unit to re-place it through (`0x6f7d79`).
         play_area_kit_at(
-            kit, c.dest, None, None, visuals, out.sounds, out.shakes, out.bursts,
+            kit,
+            c.dest,
+            (c.spell_id, None),
+            None,
+            visuals,
+            out.sounds,
+            out.shakes,
+            out.bursts,
         );
     }
     let speed = display.speed;
@@ -1963,6 +1991,7 @@ fn play_no_caster_dest(
         },
         deck: None,
         source: None,
+        spell_id: c.spell_id,
     });
 }
 
@@ -2004,6 +2033,7 @@ pub(super) fn play_delayed_area_kits(
                 pos,
                 deck,
                 source,
+                spell_id,
                 ..
             },
         )| {
@@ -2021,7 +2051,7 @@ pub(super) fn play_delayed_area_kits(
                 play_area_kit_at(
                     kit,
                     pos,
-                    source,
+                    (spell_id, source.map(|(unit, _)| unit)),
                     ride,
                     &visuals.0,
                     &mut sounds,
@@ -2546,7 +2576,7 @@ fn play_kit_split(
     };
     play_kit(entity, spell_id, &unit_legs, play, seq, visuals, out);
     let ride = deck_ride(deck, entity);
-    let owner = Some((entity, spell_id));
+    let owner = (spell_id, Some(entity));
     play_kit_at(
         kit, at, owner, ride, visuals, out.sounds, out.shakes, bursts,
     );
@@ -2811,7 +2841,7 @@ fn play_unit_area_kit(
         return;
     }
     let ride = deck_ride(deck, entity);
-    let owner = Some((entity, spell_id));
+    let owner = (spell_id, Some(entity));
     play_area_kit_at(
         kit, pos, owner, ride, visuals, out.sounds, out.shakes, bursts,
     );
@@ -2974,6 +3004,7 @@ pub(super) fn route_cast_visuals(
                     wait: AreaKitWait::Secs(0.0),
                     deck,
                     source: Some((w.entity, w.spell_id)),
+                    spell_id: w.spell_id,
                 });
             }
             WaitPlay::Precast { kit, seq } => {
@@ -3481,13 +3512,14 @@ pub(super) fn route_cast_visuals(
                     },
                     deck,
                     source: Some((go.caster, go.spell_id)),
+                    spell_id: go.spell_id,
                 });
             } else {
                 let ride = deck_ride(deck, go.caster);
                 play_area_kit_at(
                     kit,
                     at,
-                    Some((go.caster, go.spell_id)),
+                    (go.spell_id, Some(go.caster)),
                     ride,
                     &visuals.0,
                     out.sounds,

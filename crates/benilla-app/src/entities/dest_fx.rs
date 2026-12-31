@@ -14,8 +14,8 @@ use benilla_protocol::EntityKind;
 use benilla_world::scene_list::{MapLinkOrder, MapModel, ModelReach, SceneAnimLinked, SceneBounds};
 
 use super::spell_fx::{
-    attach_effect_visuals, burst_decay, end_root, ensure_model, release_root, FxAnimLife,
-    FxMaterials, FxRelive, SpellFx, ANIM_HOLD,
+    attach_effect_visuals, burst_decay, end_root, ensure_model, keeps_full_rate, release_root,
+    FxAnimLife, FxMaterials, FxRelive, SpellFx, ANIM_HOLD,
 };
 use super::MapLinks;
 
@@ -56,6 +56,8 @@ pub(crate) struct GroundFx {
     /// The unit whose effect list holds it and the effect's spell, 0 for none: it ends when that
     /// unit is gone or its effect list clears (`0x744ac0`).
     owner: Option<(Entity, u32)>,
+    /// The spell whose kit it is, 0 for none ([`keeps_full_rate`]).
+    spell_id: u32,
     /// The kit that plays it, which a kit clear on its unit matches (`0x744ca0`); 0 for none.
     kit_id: u32,
     /// The fade stamp a targeting kit's flight clears it by, 0 for any other's (`0x744cc8`).
@@ -128,6 +130,7 @@ impl GroundFx {
             loop_armed: false,
             expires: None,
             owner: None,
+            spell_id: 0,
             kit_id: 0,
             fade: 0,
             held: looping,
@@ -259,6 +262,8 @@ pub(crate) struct GroundBurst {
     /// The unit whose effect list holds it and the effect's spell, 0 for none (`0x6f93a0`,
     /// `0x6f7c40`); `None` for a cast with no caster, whose effects no unit holds.
     pub(crate) owner: Option<(Entity, u32)>,
+    /// The spell whose kit it is, held by a unit or not, 0 for none ([`keeps_full_rate`]).
+    pub(crate) spell_id: u32,
     /// The kit that plays it, 0 for a hardcoded effect or a footstep's (`0x6f93a0`, `0x723ded`).
     pub(crate) kit_id: u32,
     /// It loops for as long as its unit holds it, a targeting kit's; else it plays one pass.
@@ -371,6 +376,7 @@ pub(super) fn spawn_held_point_fx(
         .with_scale(Vec3::splat(scale));
     let held = GroundFx {
         owner: Some(hold.owner),
+        spell_id: hold.owner.1,
         kit_id: hold.kit_id,
         fade: hold.fade,
         ..GroundFx::new(path.to_string(), true)
@@ -580,6 +586,7 @@ pub(super) fn spawn_ground_bursts(
         );
         let mut ground = GroundFx::new(burst.path.clone(), burst.looping);
         ground.owner = burst.owner;
+        ground.spell_id = burst.spell_id;
         ground.kit_id = burst.kit_id;
         ground.decays = !burst.looping;
         let at = Transform::from_translation(burst.pos + shift)
@@ -777,6 +784,7 @@ pub(super) fn attach_ground_fx_models(
                 inst.ground_anchor,
                 // Chained to nothing: its trail goes with it and its pool finishes in place.
                 super::spell_fx::EffectHost {
+                    full_rate: keeps_full_rate(spells.as_deref(), inst.spell_id),
                     shadowless: shard,
                     arm_clock_ms: Some(
                         time.elapsed().saturating_sub(time.delta()).as_millis() as i64
@@ -1041,6 +1049,7 @@ mod tests {
             scale: 1.0,
             turn: Quat::IDENTITY,
             owner,
+            spell_id: 0,
             kit_id: 0,
             looping,
             ride: None,
@@ -1063,6 +1072,77 @@ mod tests {
         app.world_mut().despawn(caster);
         app.update();
         assert_eq!(live(&mut app), vec![(false, None)], "gone with the caster");
+    }
+
+    /// A kit model at a point keeps its full rate where its spell has a missile row, whether a
+    /// unit holds it (`0x745312`-`0x74531b`) or the cast has no caster (`0x802374`-`0x80237b`).
+    #[test]
+    fn a_missile_spells_point_models_keep_their_full_rate() {
+        const PATH: &str = "Spells\\Emitter.mdx";
+        let marks = |spell_id: u32, held: bool| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Image>()
+                .init_asset::<Mesh>()
+                .init_asset::<benilla_assets::M2Model>()
+                .init_asset::<benilla_assets::materials::WowModelMaterial>()
+                .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+                .init_resource::<SpellFx>()
+                .init_resource::<super::super::spell_fx::FxTintAnims>()
+                .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+                .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                .init_resource::<benilla_world::rig_palette::RigPalettes>()
+                .init_resource::<MapLinks>()
+                .add_message::<GroundBurst>()
+                .add_message::<crate::creature_anim::UnitEffectClear>()
+                .add_systems(
+                    Update,
+                    (spawn_ground_bursts, attach_ground_fx_models).chain(),
+                );
+            let spells = [(47801, 8), (133, 0)].map(|(id, missile)| {
+                let spell = benilla_formats::SpellDisplay {
+                    missile,
+                    ..Default::default()
+                };
+                (id, spell)
+            });
+            app.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            let mut dm = crate::entities::empty_shell();
+            dm.parts = Some(Vec::new());
+            dm.emitters = vec![super::super::spell_fx::plain_effects().0];
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert(PATH.into(), dm);
+            let holder = app.world_mut().spawn_empty().id();
+            app.world_mut().write_message(GroundBurst {
+                path: PATH.to_string(),
+                pos: Vec3::ZERO,
+                attach: None,
+                scale: 1.0,
+                turn: Quat::IDENTITY,
+                owner: held.then_some((holder, spell_id)),
+                spell_id,
+                kit_id: 1,
+                looping: true,
+                ride: None,
+                voice: None,
+            });
+            app.update();
+            app.update();
+            let mut q = app.world_mut().query_filtered::<
+                Has<benilla_world::particles::FullEmissionRate>,
+                With<benilla_world::particles::ParticleEmitter>,
+            >();
+            q.iter(app.world()).collect::<Vec<bool>>()
+        };
+        for held in [true, false] {
+            assert_eq!(marks(47801, held), [true], "held {held}");
+            assert_eq!(marks(133, held), [false], "no missile row, held {held}");
+        }
     }
 
     /// A held point play is in its unit's effect list: a death ends it unless its spell persists
@@ -1100,6 +1180,7 @@ mod tests {
                 scale: 1.0,
                 turn: Quat::IDENTITY,
                 owner: Some((caster, spell_id)),
+                spell_id: 0,
                 kit_id: 0,
                 looping: true,
                 ride: None,
@@ -1342,6 +1423,7 @@ mod tests {
             scale: 1.0,
             turn: Quat::IDENTITY,
             owner: Some((unit, 0)),
+            spell_id: 0,
             kit_id: 0,
             looping: false,
             ride: None,
@@ -1440,6 +1522,7 @@ mod tests {
             scale: 1.0,
             turn: Quat::IDENTITY,
             owner,
+            spell_id: 0,
             kit_id,
             looping,
             ride: None,
@@ -1574,6 +1657,7 @@ mod tests {
                 scale: 1.0,
                 turn: Quat::IDENTITY,
                 owner: None,
+                spell_id: 0,
                 kit_id: 0,
                 looping: false,
                 ride,
