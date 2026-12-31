@@ -56,6 +56,9 @@
 //! it (`0x72df00`). A [`MissileRelease`] launches a queue at once (an interrupt, our own start, a
 //! GO with no cast animation) or drops one cast's hold (the end-cast).
 //!
+//! A trajectory cast of ours ending any way but in success fizzles its missiles in flight: they
+//! fade over half a second and play no impact (`0x6ff250`). Its GO re-times them (`0x6ff210`).
+//!
 //! A miss ends by its outcome ([`disposition`]): it flies past and fades, sticks in the shield,
 //! bursts, glances off at half speed or flies back at the caster.
 //!
@@ -77,6 +80,7 @@ use benilla_assets::m2_url;
 
 use super::equipment::{HeldWeapons, ItemDisplays};
 
+mod cast_end;
 mod disposition;
 mod motion;
 mod shape;
@@ -85,6 +89,7 @@ use super::spell_fx::{
     attach_effect_visuals, ensure_model, EffectHost, FxMaterials, PrecastDrop, SpellFx,
 };
 use super::{BoneAttach, DisplayModel, ModelHandle};
+pub(super) use cast_end::end_cast_missiles;
 use disposition::{DeckChase, MissKind};
 pub(crate) use motion::{run_missile_motion, MissileMotion, MotionScripts};
 pub(crate) use shape::MissileShape;
@@ -227,6 +232,8 @@ pub(super) struct Missile {
     reflect_outcome: u8,
     /// Whether the miss's word and log have gone out (`0x100`).
     spent: bool,
+    /// Seconds left of a failed cast's fade-out (`0x6ff250`).
+    fizzle: Option<f32>,
     /// A flight no longer homing: past the target or glancing away.
     fixed_aim: Option<Vec3>,
     /// The last stretch of a fixed flight the model fades over, yards (`0x6ffcd0`).
@@ -839,6 +846,8 @@ fn arrival_handoff(
         seq: play_seq.next(),
     };
     match missile.aim {
+        // A fizzled missile's hit plays no kit (`0x702e00`).
+        Aim::Unit { miss: None, .. } if missile.fizzle.is_some() => {}
         Aim::Unit {
             target, miss: None, ..
         } => {
@@ -902,6 +911,7 @@ fn land_on_area(
         spell_id: missile.spell_id,
         list: missile.list.as_deref().map(|l| &l.list),
         words: !missile.spent && missile.index == 0,
+        kits: missile.fizzle.is_none(),
         deck: missile.aim_deck,
     };
     landing.land(at, out, play_seq);
@@ -914,6 +924,9 @@ struct AreaLanding<'a> {
     list: Option<&'a TargetList>,
     /// The landing may word its misses: copy 0 alone, and once (`0x700fe3`, `0x700ff1`).
     words: bool,
+    /// Whether it plays its area and unit kits, which a fizzled missile does not (`0x700e81`,
+    /// `0x70105d`).
+    kits: bool,
     /// The aim's transport and the point in its frame, which the area kit rides (`0x700e20`).
     deck: Option<(Entity, Vec3)>,
 }
@@ -933,7 +946,7 @@ impl AreaLanding<'_> {
         } else {
             out.me.iter().next()
         };
-        if let Some(host) = host {
+        if let Some(host) = host.filter(|_| self.kits) {
             out.impacts.write(event(
                 host,
                 CastEventKind::GroundImpact {
@@ -958,10 +971,10 @@ impl AreaLanding<'_> {
             let Some(unit) = out.listed_unit(u.guid) else {
                 continue;
             };
-            if !list.results {
+            if !list.results && self.kits {
                 out.impacts
                     .write(event(unit, CastEventKind::AreaImpact { caster }));
-            } else if u.result != 0 && self.words {
+            } else if list.results && u.result != 0 && self.words {
                 out.words.write(MissileMiss {
                     caster,
                     anchor: unit,
@@ -1176,7 +1189,9 @@ fn stick(
     joints: &Query<&GlobalTransform>,
     commands: &mut Commands,
 ) -> bool {
-    let Some((target, tag, key)) = lodge(missile, units) else {
+    // A fizzled missile does not lodge (`0x6fee79`).
+    let Some((target, tag, key)) = lodge(missile, units).filter(|_| missile.fizzle.is_none())
+    else {
         return false;
     };
     let Ok((base, ..)) = units.get(target) else {
@@ -1607,6 +1622,7 @@ fn launch_go(
                 caster: go.spawn.caster,
                 spell_id: go.spawn.spell_id,
                 list: go.spawn.list.as_ref().filter(|_| listed),
+                kits: true,
                 words: index == 0,
                 // At an object's place, on no transport.
                 deck: None,
@@ -1748,6 +1764,7 @@ fn launch_go(
                 kind,
                 reflect_outcome,
                 spent: false,
+                fizzle: None,
                 fixed_aim,
                 fade_over,
                 victim_clip: clip,
@@ -1987,6 +2004,11 @@ pub(super) fn spawn_missiles(
     for (_, edge) in wire {
         let spawn = match edge {
             Ok(spawn) => spawn,
+            // A flying missile's, `end_cast_missiles`'.
+            Err(MissileRelease {
+                kind: ReleaseKind::Retime { .. },
+                ..
+            }) => continue,
             Err(MissileRelease {
                 caster,
                 seq,
@@ -2010,9 +2032,9 @@ pub(super) fn spawn_missiles(
             Err(MissileRelease {
                 caster,
                 seq,
-                kind: ReleaseKind::Clear(count),
+                kind: ReleaseKind::Clear { cast_count, .. },
             }) => {
-                precast.drop(caster, PrecastDrop::Cast(seq, count), &mut commands);
+                precast.drop(caster, PrecastDrop::Cast(seq, cast_count), &mut commands);
                 continue;
             }
         };
@@ -2600,6 +2622,9 @@ fn land_short(
     out: &mut ArrivalOut,
     play_seq: &mut crate::creature_anim::PlaySeq,
 ) {
+    if missile.fizzle.is_some() {
+        return;
+    }
     out.impacts.write(CastEvent {
         entity: missile.caster,
         spell_id: missile.spell_id,
@@ -2687,6 +2712,7 @@ pub(super) fn move_missiles(
         if let Some(speed) = missile.speed_override.filter(|_| missile.flight.is_none()) {
             missile.arrive_in = missile.pos.distance(aim) / speed;
         }
+        missile.ease_retime(dt);
         if missile.arrive_in <= dt {
             debug!(
                 "missile: spell {} landed, route {:?}, spent {}, speed {:.1}",
@@ -2818,7 +2844,8 @@ pub(super) fn move_missiles(
         transform.scale = Vec3::splat(scale * m.scale);
         transform.translation = model;
         m.arrive_in -= dt;
-        if let Some(range) = m.fade_over {
+        // A fizzle's fade takes over the fixed flight's (`0x6ffd0d`).
+        if let Some(range) = m.fade_over.filter(|_| m.fizzle.is_none()) {
             let distance = m.pos.distance(aim);
             if distance < range {
                 let alpha = disposition::fade_alpha(distance, range);
@@ -2826,6 +2853,17 @@ pub(super) fn move_missiles(
                     .entity(entity)
                     .insert(benilla_world::model_fade::ModelFade(alpha));
             }
+        }
+        if m.fade_out(entity, dt, &mut commands) {
+            end_flight(
+                entity,
+                &missile,
+                &mut commands,
+                &mut sounds,
+                &mut out.kit.fx,
+                &mut out.kit.kit_clears,
+            );
+            continue;
         }
         let now = m.pos;
         let (caster, spell) = (m.caster, m.spell_id);
@@ -4419,12 +4457,24 @@ mod tests {
             seq: 3,
             ..go(caster, target, true)
         });
-        app.world_mut()
-            .write_message(release(caster, 4, ReleaseKind::Clear(5)));
+        app.world_mut().write_message(release(
+            caster,
+            4,
+            ReleaseKind::Clear {
+                cast_count: 5,
+                spell_id: 75,
+            },
+        ));
         step(&mut app, 0.05);
         assert!(holds(&app, caster), "another cast's count");
-        app.world_mut()
-            .write_message(release(caster, 5, ReleaseKind::Clear(4)));
+        app.world_mut().write_message(release(
+            caster,
+            5,
+            ReleaseKind::Clear {
+                cast_count: 4,
+                spell_id: 75,
+            },
+        ));
         step(&mut app, 0.05);
         assert!(app.world().get_entity(root).is_err());
         assert!(!holds(&app, caster));
@@ -4492,6 +4542,176 @@ mod tests {
         let landed = landed.expect("landed short");
         assert!(landed.distance(hit) < 2.0, "{landed} near {hit}");
         assert!(missiles(&mut app).is_empty());
+    }
+
+    /// A flying trajectory shot, launched at a ground point 40 yd off with a 2 s delay, its
+    /// cast count 7.
+    fn trajectory_shot() -> (App, Entity) {
+        let mut app = app();
+        app.init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::net::SelfGuid>()
+            .add_systems(
+                Update,
+                (
+                    end_cast_missiles.after(spawn_missiles),
+                    move_missiles.after(release_missiles),
+                )
+                    .chain(),
+            );
+        let caster = caster(&mut app, Vec3::ZERO);
+        let mut spawn = ground_go(caster, Vec3::new(40.0, 0.0, 0.0));
+        spawn.trajectory = Some((
+            crate::creature_anim::Trajectory {
+                pitch: 0.6,
+                speed: 0.0,
+                delay: 2.0,
+                caster: 0xF130_0000_0000_0001,
+                cast_id: 7,
+            },
+            None,
+        ));
+        app.world_mut().write_message(spawn);
+        step(&mut app, 0.0);
+        step(&mut app, 0.5);
+        (app, caster)
+    }
+
+    /// Step `dt` at a time until no missile flies: the seconds it took and the ground impacts.
+    fn flight_end(app: &mut App, dt: f32) -> (f32, usize) {
+        let (mut t, mut impacts) = (0.0, 0);
+        loop {
+            step(app, dt);
+            t += dt;
+            impacts += app
+                .world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .filter(|e| matches!(e.kind, CastEventKind::GroundImpact { .. }))
+                .count();
+            if missiles(app).is_empty() {
+                return (t, impacts);
+            }
+            assert!(t < 10.0, "never ended");
+        }
+    }
+
+    /// A failed cast fades its flying missile out over half a second with no impact, and a second
+    /// failure keeps that deadline; another count's, spell's or caster's leaves it (`0x6ff250`).
+    #[test]
+    fn a_failed_cast_fizzles_its_flying_missile() {
+        let fail = |cast_count, spell_id| ReleaseKind::Clear {
+            cast_count,
+            spell_id,
+        };
+        let (mut app, shooter) = trajectory_shot();
+        let other = caster(&mut app, Vec3::ZERO);
+        for (who, kind) in [
+            (shooter, fail(6, 133)),
+            (shooter, fail(7, 134)),
+            (other, fail(7, 133)),
+        ] {
+            app.world_mut().write_message(release(who, 2, kind));
+        }
+        let (took, impacts) = flight_end(&mut app, 0.0625);
+        assert_eq!((took, impacts), (1.5, 1), "another's failure leaves it");
+
+        let (mut app, shooter) = trajectory_shot();
+        app.world_mut()
+            .write_message(release(shooter, 2, fail(7, 133)));
+        step(&mut app, 0.25);
+        let alpha = app
+            .world_mut()
+            .query_filtered::<&benilla_world::model_fade::ModelFade, With<Missile>>()
+            .single(app.world())
+            .unwrap()
+            .0;
+        assert_eq!(alpha, 0.5);
+        app.world_mut()
+            .write_message(release(shooter, 3, fail(7, 133)));
+        assert_eq!(flight_end(&mut app, 0.125), (0.25, 0));
+    }
+
+    /// A fizzling missile that reaches its aim before the fade ends lands with no area kit
+    /// (`0x700e81`).
+    #[test]
+    fn a_fizzling_missile_lands_without_its_area_kit() {
+        let (mut app, shooter) = trajectory_shot();
+        flight_end_at(&mut app, 1.25);
+        app.world_mut().write_message(release(
+            shooter,
+            2,
+            ReleaseKind::Clear {
+                cast_count: 7,
+                spell_id: 133,
+            },
+        ));
+        assert_eq!(
+            flight_end(&mut app, 0.125),
+            (0.25, 0),
+            "before the fade ends"
+        );
+    }
+
+    /// Fly `secs` more, the missile still in flight after.
+    fn flight_end_at(app: &mut App, secs: f32) {
+        step(app, secs);
+        assert!(!missiles(app).is_empty());
+    }
+
+    /// A GO read in the frame of the local launch re-times that missile too.
+    #[test]
+    fn a_go_in_the_launch_s_frame_re_times_the_missile() {
+        let (mut app, shooter) = trajectory_shot();
+        flight_end(&mut app, 0.125);
+        let mut spawn = ground_go(shooter, Vec3::new(40.0, 0.0, 0.0));
+        spawn.trajectory = Some((
+            crate::creature_anim::Trajectory {
+                pitch: 0.6,
+                speed: 0.0,
+                delay: 2.0,
+                caster: 0xF130_0000_0000_0001,
+                cast_id: 8,
+            },
+            None,
+        ));
+        app.world_mut().write_message(spawn);
+        app.world_mut().write_message(release(
+            shooter,
+            2,
+            ReleaseKind::Retime {
+                cast_id: 8,
+                delay: 3.0,
+            },
+        ));
+        step(&mut app, 0.0);
+        assert_eq!(flight_end(&mut app, 0.125), (3.0, 1));
+    }
+
+    /// The GO's new delay re-times the flying missile without moving it (`0x6ff210`): 1.5 s were
+    /// left, a 2.5 s delay lands it 2.5 s on, and another count's GO leaves it. The count alone
+    /// names it, whoever cast it (`0x6ff226`).
+    #[test]
+    fn the_go_of_a_flying_cast_re_times_its_missile() {
+        for (cast_id, own, lands_in) in [(7, true, 2.5), (7, false, 2.5), (8, true, 1.5)] {
+            let (mut app, shooter) = trajectory_shot();
+            let other = caster(&mut app, Vec3::ZERO);
+            let at = missiles(&mut app)[0].1;
+            app.world_mut().write_message(release(
+                if own { shooter } else { other },
+                2,
+                ReleaseKind::Retime {
+                    cast_id,
+                    delay: 2.5,
+                },
+            ));
+            step(&mut app, 0.0);
+            assert_eq!(missiles(&mut app)[0].1, at, "no jump");
+            assert_eq!(
+                flight_end(&mut app, 0.125),
+                (lands_in, 1),
+                "count {cast_id}, own {own}"
+            );
+        }
     }
 
     /// Column 16 moves the launch to its attachment plus the cast offset (`0x72e1b6`); a model

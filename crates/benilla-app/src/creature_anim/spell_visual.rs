@@ -39,7 +39,7 @@ const LOOT_FX_KEY: u32 = u32::MAX;
 /// Wire result 187, the one reason byte the end-cast keeps the held model for (`0x7feeb0`).
 const LAUNCH_RESULT: u8 = 187;
 
-/// Whether a cast's end drops its held missile model: a failure of a numbered cast whose
+/// Whether a cast's end drops its held missile model and fizzles its missiles: a failure of a numbered cast whose
 /// `SpellMissile` row has flag 1, tested on the reason byte as sent (`0x7feeb0`).
 fn end_cast_clears_hold(
     spells: &crate::ui_action::Spells,
@@ -260,12 +260,16 @@ pub(crate) struct MissileRelease {
 }
 
 /// What a [`MissileRelease`] does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ReleaseKind {
     /// Launch the caster's queue now and drop its held model (`0x72e240`).
     Fire,
-    /// Drop the held model of this cast count alone (`0x71bff0`).
-    Clear(u8),
+    /// Drop the held model of this cast count alone (`0x71bff0`) and fizzle its missiles in
+    /// flight (`0x6ff250`).
+    Clear { cast_count: u8, spell_id: u32 },
+    /// Our flying cast's GO: its missiles of this cast count land `delay` seconds from now
+    /// (`0x80f5df`, `0x6ff210`).
+    Retime { cast_id: u8, delay: f32 },
 }
 
 /// A kit play whose `CharProc` slots name a beam, the dispatcher's chain case, run at the kit tail
@@ -3399,7 +3403,10 @@ pub(super) fn route_cast_visuals(
                     releases.write(MissileRelease {
                         caster: ev.entity,
                         seq: ev.seq,
-                        kind: ReleaseKind::Clear(ev.cast_count),
+                        kind: ReleaseKind::Clear {
+                            cast_count: ev.cast_count,
+                            spell_id: ev.spell_id,
+                        },
                     });
                 }
             }
@@ -3531,11 +3538,22 @@ pub(super) fn route_cast_visuals(
                 }
             }
         } else {
-            // A trajectory cast of ours already launched its missile locally (`0x80e1b0`).
+            // A trajectory cast of ours already launched its missile locally (`0x80e1b0`): the GO
+            // only gives it the server's delay (`0x80f48d`).
             if local_gos
                 .as_deref_mut()
                 .is_some_and(|l| l.take(go.caster, go.spell_id))
             {
+                if let Some(t) = go.trajectory {
+                    releases.write(MissileRelease {
+                        caster: go.caster,
+                        seq: go.seq,
+                        kind: ReleaseKind::Retime {
+                            cast_id: t.cast_id,
+                            delay: t.delay,
+                        },
+                    });
+                }
                 continue;
             }
             // Missiles need a visual row with a missile or an ammo model (`0x7fffb0`, `0x800120`).
