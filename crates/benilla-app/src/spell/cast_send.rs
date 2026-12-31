@@ -3291,6 +3291,16 @@ mod tests {
         (world, rx)
     }
 
+    /// Plain `Spell.dbc` rows for `ids`: the not-ready rung reads the history only for a spell
+    /// with a row (`0x8079bf`).
+    fn plain_rows(world: &mut World, ids: &[u32]) {
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            ids.iter().map(|&id| (id, Default::default())).collect(),
+        );
+        world.insert_resource(spells);
+    }
+
     /// Apply the waiting refusal edges as the press does (`0x808200`), so a refused cast's end runs.
     fn apply_refusals(world: &mut World) {
         world.init_resource::<crate::names::NameCache>();
@@ -4132,6 +4142,7 @@ mod tests {
     #[test]
     fn the_same_spell_pending_and_cooling_bails_silently() {
         let (mut world, rx) = world();
+        plain_rows(&mut world, &[MOUNT]);
         world
             .resource_mut::<crate::spell::PendingCast>()
             .arm(MOUNT, 1);
@@ -4151,6 +4162,7 @@ mod tests {
     #[test]
     fn cooling_with_nothing_pending_reaches_the_not_ready_rung() {
         let (mut world, rx) = world();
+        plain_rows(&mut world, &[MOUNT, HEARTHSTONE]);
         world
             .resource_mut::<crate::spell::PendingCast>()
             .arm(HEARTHSTONE, 1);
@@ -5940,6 +5952,7 @@ mod tests {
     #[test]
     fn the_not_ready_reason_forks_on_item_present() {
         let (mut world, rx) = world();
+        plain_rows(&mut world, &[HEARTHSTONE]);
         let use_spell = benilla_protocol::messages::ItemUseSpell {
             spell_id: HEARTHSTONE,
             cooldown_ms: 1_800_000,

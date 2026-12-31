@@ -677,6 +677,81 @@ fn a_mid_frame_gcd_sweeps_its_whole_duration() {
     assert!(!shown(&script), "the sweep and its flash end on their own");
 }
 
+/// `GetItemCooldown` (`0x510fc0`) and an item slot's `GetActionCooldown` (`0x5a8e40`) read the
+/// history (`0x807980`), which answers cold at once when the use spell has no `Spell.dbc` row
+/// (`0x8079bf`): neither the item's own record nor a running GCD of category 0 shows, so the
+/// answer is 0, 0, 1. With the row, the same records read.
+#[test]
+fn an_items_use_spell_with_no_row_reads_cold() {
+    use benilla_protocol::messages::{ItemInfo, ItemSpellEntry, ItemUseSpell};
+
+    // A use spell with `startRecoveryCategory` 0 and a GCD, as the Commendation Badges' are.
+    const BADGE: u32 = 9_159;
+    let badge = || SpellDisplay {
+        start_recovery_ms: 1500,
+        ..Default::default()
+    };
+    let read = |row: bool| {
+        let mut app = food_app(false);
+        app.world_mut().resource_mut::<Items>().insert_template(
+            FOOD_ITEM,
+            Some(ItemInfo {
+                spells: vec![ItemSpellEntry {
+                    index: 0,
+                    spell_id: FOOD_SPELL,
+                    trigger: 0,
+                    charges: 0,
+                    cooldown_ms: -1,
+                    category: 0,
+                    category_cooldown_ms: -1,
+                }],
+                use_spell: Some(ItemUseSpell {
+                    spell_id: FOOD_SPELL,
+                    cooldown_ms: -1,
+                    category: 0,
+                    category_cooldown_ms: -1,
+                }),
+                ..crate::items::test_template("Conjured Muffin")
+            }),
+        );
+        let mut rows = vec![(BADGE, badge())];
+        if row {
+            rows.push((FOOD_SPELL, SpellDisplay::default()));
+        }
+        app.world_mut().resource_mut::<Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(rows.into_iter().collect());
+        let now = Instant::now();
+        let mut cooldowns = app.world_mut().resource_mut::<Cooldowns>();
+        assert!(cooldowns.start_gcd(
+            BADGE,
+            &badge(),
+            now,
+            &crate::spell::SpellModifiers::default(),
+            1.0
+        ));
+        cooldowns.apply_wire_item_cooldown(FOOD_ITEM, FOOD_SPELL, now);
+        let mut script = UiScript::new().unwrap();
+        script.set_now(100.0);
+        app.insert_non_send_resource(script);
+        live_eval::<Vec<String>>(
+            &mut app,
+            "local out = {} \
+             local function put(s, d, e) out[#out + 1] = (s == 0 and '0' or 'armed') .. ',' \
+               .. d .. ',' .. e end \
+             put(GetItemCooldown(1487)) \
+             put(GetActionCooldown(1)) \
+             return out",
+        )
+    };
+
+    assert_eq!(read(false), ["0,0,1", "0,0,1"], "no row: cold at once");
+    assert_eq!(
+        read(true),
+        ["armed,30,1", "armed,30,1"],
+        "with the row the item's 30 s record reads"
+    );
+}
+
 /// A possessed unit's bar (the pet bar paged onto the main bar): a pet spell slot walks with
 /// the pet as caster and reads the pet's power, an order is usable, an empty word is grey, and
 /// with the pet not streamed its spell is grey (`0x5a9e20`).
