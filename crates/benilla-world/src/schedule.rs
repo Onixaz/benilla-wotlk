@@ -79,6 +79,32 @@ pub struct SceneModels;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SceneQueries;
 
+/// The world views' fill (`benilla-scene::scene_draw`), in the world render.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewFill;
+
+/// The layer views' fill (`benilla-scene::scene_draw`), after the frame's last writer of a layer
+/// view or its subjects.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayerFill;
+
+/// The model visibility authority inside `ModelVisSet`, between `classify_water_side` and
+/// `take_up_shown`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelVisAuthority;
+
+/// The interior room-tracking pass inside `WmoPvsSet`, ahead of `benilla-scene`'s portal walk.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WmoInteriorTrack;
+
+/// The ADT liquid surface cull (`0x7935a0`), ahead of the `WOW_NO_LIQUID` override.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LiquidCullSet;
+
+/// The retained static pass's bake, walk and publish, which the WMO groups' lamp pick follows.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StaticGxBake;
+
 /// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`] and
 /// [`WorldWork::Scene`], in 12340's order:
 /// the scene render's animate (`0x821a20` at `0x79ac13`) poses each model's bones (`0x82f0f0` at
@@ -100,7 +126,7 @@ pub enum SceneStep {
 
 /// The sky's draws inside [`SceneStep::Sky`], in `0x7f09b0`'s order.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SkyDraw {
+pub enum SkyDraw {
     /// The stars (`0x9abd50` at `0x7f0b48`).
     Stars,
     /// The sun (`0x9ac660` at `0x7f0b52`).

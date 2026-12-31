@@ -101,12 +101,8 @@ impl PluginGroup for WorldPlugins {
             .add(crate::view::ViewPlugin)
             // The world camera's lens and pose, set before the viewer authorities below read them.
             .add(crate::camera_step::plugin)
-            // The WMO portal PVS: groups reachable from the camera's, applied by `model_render`.
+            // The WMO portal PVS: room/interior tracking; `benilla-scene` runs the portal flood.
             .add(crate::wmo_portal::WmoPortalPlugin)
-            // From inside a building, the exterior draws only through the flood's portal windows.
-            // What each view draws, filled from the culls' answers in place of Bevy's passes.
-            .add(crate::scene_draw::plugin)
-            .add(crate::portal_paint::plugin)
             // Doodad animation: placed M2s loop their first and global sequences while drawn.
             .add(crate::doodad_anim::DoodadAnimPlugin)
             // Ground clutter: the catalog and per-chunk build; the active streamer scatters.
@@ -205,8 +201,6 @@ impl Plugin for WorldFoundation {
         {
             app.insert_resource(bevy::time::Time::<bevy::time::Fixed>::from_hz(hz));
         }
-        // The retained static-world pass; `WOW_STATIC_GX=0` opts out, registering nothing.
-        app.add_plugins(crate::static_gx::StaticGxPlugin);
         // `WOW_UPLOAD_BUDGET=<MB>`: cap the per-frame GPU upload of meshes and images (bevy's
         // `RenderAssetBytesPerFrame`, unlimited by default), a measurement lever.
         if let Some(mb) = std::env::var("WOW_UPLOAD_BUDGET")
@@ -224,52 +218,5 @@ impl Plugin for WorldFoundation {
         if std::env::var_os("WOW_INDIRECT").is_none() {
             app.register_required_components::<bevy::camera::Camera, bevy::render::view::NoIndirectDrawing>();
         }
-    }
-
-    fn finish(&self, app: &mut App) {
-        crate::scene_draw::drop_prepass_and_oit(app);
-        crate::scene_draw::drop_bevy_passes(app);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy::pbr::{
-        prepare_prepass_view_bind_group, prepare_previous_view_uniforms,
-        queue_prepass_material_meshes, specialize_prepass_material_meshes,
-    };
-    use bevy::render::{Render, RenderApp};
-
-    /// The shadow maps draw with the prepass's commands, which bind what
-    /// `prepare_prepass_view_bind_group` builds: with it removed, the first creature that casts a
-    /// shadow (`extShadowQuality` 1 to 5) panics the renderer. The rest of the prepass goes.
-    #[test]
-    fn the_shadow_maps_keep_their_view_bind_group() {
-        let mut render_app = SubApp::new();
-        render_app.add_systems(
-            Render,
-            (
-                prepare_prepass_view_bind_group,
-                prepare_previous_view_uniforms,
-                specialize_prepass_material_meshes,
-                queue_prepass_material_meshes,
-            ),
-        );
-        let mut app = App::new();
-        app.insert_sub_app(RenderApp, render_app);
-
-        WorldFoundation.finish(&mut app);
-
-        app.sub_app_mut(RenderApp)
-            .edit_schedule(Render, |schedule| {
-                let graph = schedule.graph_mut();
-                let kept = graph.remove_unbuilt_systems_in_set(prepare_prepass_view_bind_group);
-                assert_eq!(kept, 1, "the shadow maps' bind group is no longer prepared");
-                let prepass = graph.remove_unbuilt_systems_in_set(prepare_previous_view_uniforms)
-                    + graph.remove_unbuilt_systems_in_set(specialize_prepass_material_meshes)
-                    + graph.remove_unbuilt_systems_in_set(queue_prepass_material_meshes);
-                assert_eq!(prepass, 0, "the unused prepass still runs");
-            });
     }
 }

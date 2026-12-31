@@ -88,6 +88,11 @@ plugins() {
   plugins crates/benilla-world/src/world_plugins.rs WorldPlugins
   echo
 
+  echo "### \`ScenePlugins\`, the scene (\`crates/benilla-scene/src/lib.rs\`)"
+  echo
+  plugins crates/benilla-scene/src/lib.rs ScenePlugins
+  echo
+
   echo "### \`GamePlugins\`, the game (\`crates/benilla-app/src/game_plugins.rs\`)"
   echo
   plugins crates/benilla-app/src/game_plugins.rs GamePlugins

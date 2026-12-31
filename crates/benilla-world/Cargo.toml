@@ -25,8 +25,6 @@ benilla-formats = { path = "../benilla-formats", default-features = false }
 # No `benilla-protocol`: the engine renders a world and does not speak the protocol.
 # The map's facet query, which the streamed world answers.
 benilla-movement = { path = "../benilla-movement" }
-# For the portal audit, which re-parses a WMO group to check its decode against the file.
-benilla-wmo = { path = "../benilla-wmo" }
 bevy.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -50,7 +48,8 @@ objc2-foundation = "0.2"
 objc2 = "0.5"
 
 [dev-dependencies]
-# The facet test reads the ADTs by their own parser, beside the app's.
+# The facet test reads the ADTs and WMOs by their own parsers, beside the app's.
 benilla-adt = { path = "../benilla-adt" }
+benilla-wmo = { path = "../benilla-wmo" }
 # The texture-pool tests build arrays on a device that renders nothing.
 wgpu = { workspace = true, features = ["noop"] }

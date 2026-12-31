@@ -52,6 +52,12 @@ const FOVY: f32 = 1.221_730_5;
 
 /// Builds and runs the world viewer; `build` is the launcher shim's compile-time git stamp.
 pub fn run(build: BuildId) -> AppExit {
+    run_with(build, |_| {})
+}
+
+/// Builds and runs the world viewer with `extra` plugins registered right after [`WorldPlugins`]
+/// (used by `benilla-worldview` to add `benilla-scene` without `benilla-world` depending on it).
+pub fn run_with(build: BuildId, extra: impl FnOnce(&mut App)) -> AppExit {
     // The install resolves from the launcher's folder when its stamp names one, as the client's
     // does; this shim has no `dev` feature, so it stamps none and the viewer keeps benilla's.
     benilla_formats::set_project_folder(build.project_dir);
@@ -125,6 +131,7 @@ pub fn run(build: BuildId) -> AppExit {
 
     // The cut line: the engine's whole plugin group, the same one the client adds.
     app.add_plugins(crate::world_plugins::WorldPlugins);
+    extra(&mut app);
     #[cfg(feature = "dev")]
     app.add_plugins(crate::instruments::InstrumentsPlugin::default());
     crate::schedule::order_stages(&mut app);

@@ -14,13 +14,7 @@ fn culls_and_sim() -> App {
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
     app.init_asset::<benilla_assets::WmoModel>();
     app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
-    app.init_resource::<ViewDistance>();
-    app.init_resource::<AnimateList>();
-    app.init_resource::<benilla_world::scene_list::GroupCulls>();
-    app.init_resource::<benilla_world::scene_doodads::SceneDoodads>();
-    app.init_resource::<benilla_world::ext_shadow::EntityCasts>();
-    app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
-    app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
+    crate::scene_keys::init_cull(app.world_mut());
     app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
     app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
     app.init_resource::<benilla_world::rig_palette::RigPalettes>();

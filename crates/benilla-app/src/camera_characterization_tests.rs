@@ -383,13 +383,13 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
     assert!(before(
         &update,
         "::camera_step::set_world_camera",
-        "::wmo_portal::compute_wmo_pvs"
+        "::portal_walk::compute_wmo_pvs"
     ));
     for cull in [
-        "::scene_keys::cull_scene_anim_list",
+        "::scene_cull::cull_scene_anim_list",
         "::occlusion::build_occlusion_queries",
         "::doodad_anim::gate_doodad_anim",
-        "::wdl::cull_horizon_areas",
+        "::wdl_cull::cull_horizon_areas",
         "::scene_draw::world_view::fill_world_views",
     ] {
         for step in [

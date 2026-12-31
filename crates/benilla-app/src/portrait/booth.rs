@@ -3116,7 +3116,7 @@ mod tests {
             Update,
             (
                 push_booth_mat_alpha,
-                benilla_world::scene_draw::fill_layer_views,
+                benilla_scene::scene_draw::fill_layer_views,
             )
                 .chain(),
         );

@@ -39,10 +39,26 @@ const ANIM_DESPAWN: u16 = 157;
 /// when created by update type 3 (`0x70c370`).
 const ANIM_SPAWN: u16 = 145;
 
+fn drop_keyed_go(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if world
+        .get::<crate::transport::Transport>(ctx.entity)
+        .is_none()
+    {
+        world
+            .commands()
+            .entity(ctx.entity)
+            .try_remove::<benilla_scene::scene_cull::SceneKeyedObject>();
+    }
+}
+
 /// An animated GameObject's client-side state, tagged by [`crate::entities::attach`] in place of a
 /// creature's `AnimDriver`, and driven by [`drive_go_anim`].
 #[derive(Component, Default)]
-#[component(storage = "SparseSet")]
+#[require(benilla_scene::scene_cull::SceneKeyedObject)]
+#[component(storage = "SparseSet", on_remove = drop_keyed_go)]
 pub(crate) struct GoAnim {
     /// The stored `GAMEOBJECT_STATE` (`go+0x27c`), the one truth for animation and collision;
     /// `None` until first sight.

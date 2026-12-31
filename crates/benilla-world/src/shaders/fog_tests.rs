@@ -356,7 +356,9 @@ fn a_model_fogs_by_its_corners_factors() {
 /// bit 14.
 #[test]
 fn a_static_item_fogs_by_its_corners_factors() {
-    let src = crlf(include_str!("static_gx.wgsl"));
+    let src = crlf(include_str!(
+        "../../../benilla-scene/src/shaders/static_gx.wgsl"
+    ));
     pin_triangles(
         "an outdoor static item",
         SPAN,

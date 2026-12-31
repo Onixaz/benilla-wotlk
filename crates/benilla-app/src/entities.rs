@@ -2610,7 +2610,7 @@ mod map_link_walk_tests {
     use crate::creature_anim::AnimSoundEvent;
     use benilla_assets::coords::wow_to_bevy;
     use benilla_world::rig_anim::{advance_anim_clock, AnimClock, AnimPlayer, ArmParams};
-    use benilla_world::view::{ViewDistance, WorldCamera};
+    use benilla_world::view::WorldCamera;
 
     /// One looping 1 s clip with a `$TST` key at 0.5 s.
     fn keyed_clip() -> benilla_assets::ModelAnimations {
@@ -2656,16 +2656,10 @@ mod map_link_walk_tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_resource::<AnimClock>()
-            .init_resource::<ViewDistance>()
             .init_resource::<MapLinks>()
-            .init_resource::<benilla_world::rig_anim::MovedModels>()
-            .init_resource::<crate::scene_keys::AnimateList>()
-            .init_resource::<benilla_world::scene_list::GroupCulls>()
-            .init_resource::<benilla_world::scene_doodads::SceneDoodads>()
-            .init_resource::<benilla_world::ext_shadow::EntityCasts>()
-            .init_resource::<benilla_world::occlusion::OcclusionQueries>()
-            .init_resource::<benilla_world::wmo_portal::SortPortalView>()
-            .add_message::<AnimSoundEvent>()
+            .init_resource::<benilla_world::rig_anim::MovedModels>();
+        crate::scene_keys::init_cull(app.world_mut());
+        app.add_message::<AnimSoundEvent>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(200),
             ))

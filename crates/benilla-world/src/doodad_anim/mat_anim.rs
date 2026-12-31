@@ -54,11 +54,7 @@ pub struct MatAnim {
 }
 
 impl MatAnim {
-    pub(crate) fn new(
-        anim: std::sync::Arc<benilla_formats::AlphaAnim>,
-        now: f32,
-        frozen: bool,
-    ) -> Self {
+    pub fn new(anim: std::sync::Arc<benilla_formats::AlphaAnim>, now: f32, frozen: bool) -> Self {
         // Seed at both clocks' 0: nothing is armed, and the gseq cursor opens at its anchor.
         let current = anim.sample(None, 0.0, 0.0);
         Self {

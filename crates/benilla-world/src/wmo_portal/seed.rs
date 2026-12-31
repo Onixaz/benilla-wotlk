@@ -32,25 +32,25 @@ use super::{portal_poly, EXTERIOR, LINK_GROUP_SKIP, MAX_FLOOR_DROP, NEAREST_TIE_
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct DownRaySeeds {
     pub in_group: Option<usize>,
-    pub(crate) across: Option<usize>,
+    pub across: Option<usize>,
 }
 
 /// One placement's nearest crossing under the viewer (`0x7d59b0`), whatever its group's flags.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct ViewerHit {
-    pub(crate) seeds: DownRaySeeds,
+pub struct ViewerHit {
+    pub seeds: DownRaySeeds,
     /// The drop from the eye to the crossing.
-    pub(crate) depth: f32,
+    pub depth: f32,
     /// The crossing is a portal's, which wins within [`NEAREST_TIE_EPS`] of the nearest hit.
-    pub(crate) portal: bool,
+    pub portal: bool,
     /// The group is an exterior (`0x8`) one, which leaves the viewer in no building.
-    pub(crate) exterior: bool,
+    pub exterior: bool,
 }
 
 impl ViewerHit {
     /// Whether this placement's crossing takes the slot from the nearest one so far, the earlier
     /// placement keeping a tie of faces and a portal taking one.
-    pub(crate) fn takes(&self, nearest: Option<f32>) -> bool {
+    pub fn takes(&self, nearest: Option<f32>) -> bool {
         nearest.is_none_or(|n| self.depth < n || (self.portal && self.depth - n < NEAREST_TIE_EPS))
     }
 }
@@ -75,11 +75,7 @@ fn inside(hit: Option<ViewerHit>) -> DownRaySeeds {
 }
 
 /// [`down_ray_hit`] over the asset's stored pieces; `terrain_z` is in this model's local space.
-pub(crate) fn viewer_hit(
-    model: &WmoModel,
-    eye: [f32; 3],
-    terrain_z: Option<f32>,
-) -> Option<ViewerHit> {
+pub fn viewer_hit(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -> Option<ViewerHit> {
     down_ray_hit(
         [
             FaceSet {
@@ -257,8 +253,8 @@ const ZONE_RAY_LEN: f32 = 1000.0;
 /// The portal leg belongs to the camera's render seed and the body's link cast
 /// ([`benilla_movement::floor::links`]), never to a position cast: a doorway plane under the eye must not claim the interior. `None` is outdoors; [`down_ray_claim`] keeps an outdoor-class winner,
 /// which every live caller reads, so the collapse serves the audits alone.
-#[cfg(test)]
-pub(crate) fn area_down_ray(
+#[cfg(any(test, feature = "test-support"))]
+pub fn area_down_ray(
     tris: &[Vec<[[f32; 3]; 3]>],
     bounds: &[Option<([f32; 3], [f32; 3])>],
     grids: &[Option<ColumnGrid>],
@@ -274,18 +270,18 @@ pub(crate) fn area_down_ray(
 /// A position-cast ray's claim on one placement before the outdoor collapse: the winning face's
 /// group, its depth, and its outdoor class under the caller's mask.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DownRayClaim {
-    pub(crate) group: usize,
+pub struct DownRayClaim {
+    pub group: usize,
     /// Depth (yd) of the winning face along the cast. Placements are rigid, so depths compare
     /// across placements: the light chain's one global nearest hit.
-    pub(crate) depth: f32,
+    pub depth: f32,
     /// The winning group carries a flag in the caller's `outdoor_mask`.
-    pub(crate) outdoor: bool,
+    pub outdoor: bool,
 }
 
 /// The position cast's claim with its outdoor class: the light chain tells an outdoor-class face
 /// (a deck) from open terrain, and the area tracker reads an exterior group's id.
-pub(crate) fn down_ray_claim(
+pub fn down_ray_claim(
     tris: &[Vec<[[f32; 3]; 3]>],
     bounds: &[Option<([f32; 3], [f32; 3])>],
     grids: &[Option<ColumnGrid>],

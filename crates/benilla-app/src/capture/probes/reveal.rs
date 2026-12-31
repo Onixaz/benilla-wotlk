@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use super::ProbeClock;
-use benilla_world::static_gx::StaticGx;
+use benilla_world::static_gx::StaticGxHandle;
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::world_census::WorldCensus;
 
@@ -45,7 +45,7 @@ impl Plugin for RevealAuditPlugin {
 fn drive_reveal_audit(
     mut audit: ResMut<RevealAudit>,
     progress: Res<WorldLoadProgress>,
-    gx: Option<Res<StaticGx>>,
+    gx: Option<Res<StaticGxHandle>>,
     screen: Res<crate::loading_screen::LoadingScreen>,
     player: Option<Res<crate::player::Player>>,
     census: WorldCensus,
@@ -68,12 +68,10 @@ fn drive_reveal_audit(
     }
     audit.n = Some(n + 1);
 
-    let (collected, published, selected) = gx
-        .as_deref()
-        .map_or((0, 0, 0), benilla_world::static_gx::StaticGx::wmo_census);
-    let (cells_drawn, wmo_drawn, groups_drawn) = gx
-        .as_deref()
-        .map_or((0, 0, 0), benilla_world::static_gx::StaticGx::draw_census);
+    let (collected, published, selected) =
+        gx.as_deref().map_or((0, 0, 0), StaticGxHandle::wmo_census);
+    let (cells_drawn, wmo_drawn, groups_drawn) =
+        gx.as_deref().map_or((0, 0, 0), StaticGxHandle::draw_census);
     let seen = census.take();
     // Distance from the visibility authority's eye to the drawn camera: ~0 in steady play.
     let pvs_lag = match (seen.pvs_eye, cam.iter().next()) {

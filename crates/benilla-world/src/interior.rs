@@ -203,7 +203,7 @@ fn on_doorway(verdict: &IndoorVerdict, before: bool) -> bool {
 /// Where a body stands to the shadow maps (`0x7bbae0`), from its lighting class (`[node+0xc]`) and
 /// the footprint ray.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Standing {
+pub enum Standing {
     Outdoors,
     /// Indoors on a floor lit from outdoors (MOPY `0x1`, `[node+0x7c]` bit 12).
     Doorway,
@@ -221,8 +221,8 @@ impl InteriorAnchor {
     }
 
     /// Test-only: a settled anchor of that standing.
-    #[cfg(test)]
-    pub(crate) fn for_test(standing: Standing) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(standing: Standing) -> Self {
         Self {
             law: match standing {
                 Standing::Outdoors => AppliedLaw::Exterior,

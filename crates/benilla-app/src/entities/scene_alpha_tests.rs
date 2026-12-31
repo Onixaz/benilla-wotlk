@@ -39,6 +39,7 @@ fn scene_app(step_ms: u64) -> App {
     app.add_plugins(benilla_world::doodad_anim::DoodadAnimPlugin);
     benilla_world::model_fade::plugin(&mut app);
     benilla_world::model_render::plugin(&mut app);
+    benilla_scene::model_visibility::plugin(&mut app);
     app.add_systems(
         PostUpdate,
         (

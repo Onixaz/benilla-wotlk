@@ -156,7 +156,7 @@ pub fn alpha_bits(alpha: f32) -> u32 {
 
 /// Sets or clears [`INTERIOR_FOG_BIT`] alone: the probe slot says how a prop is lit, the
 /// reference's only which fog triple its batch gets.
-pub(crate) fn with_interior_fog(tag: u32, on: bool) -> u32 {
+pub fn with_interior_fog(tag: u32, on: bool) -> u32 {
     match on {
         true => tag | INTERIOR_FOG_BIT,
         false => tag & !INTERIOR_FOG_BIT,

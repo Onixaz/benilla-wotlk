@@ -1065,7 +1065,7 @@ mod tests {
                 Transform::IDENTITY,
                 // The cull has already hidden it: no window admits this model.
                 Visibility::Hidden,
-                crate::exterior_cull::ExteriorScene,
+                crate::wmo_portal::ExteriorScene,
             ))
             .id();
         app.update();

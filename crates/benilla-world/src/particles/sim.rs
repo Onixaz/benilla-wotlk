@@ -310,7 +310,7 @@ impl Owners<'_, '_> {
 /// The water-plane interleave inputs ([`crate::sky_order::FAR_SIDE_BIAS`]): liquid surfaces, the
 /// eye's submersion, and the rooms an anchor's liquid claim resolves from.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct WaterInterleave<'w, 's> {
+pub struct WaterInterleave<'w, 's> {
     water: Query<'w, 's, &'static crate::liquid::WaterChunkInfo>,
     /// The spatial pre-filter every per-draw classification goes through.
     index: Res<'w, crate::liquid::WaterIndex>,

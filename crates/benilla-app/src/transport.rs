@@ -122,9 +122,22 @@ pub(crate) struct ElevatorSeed {
     pub(crate) parent: [f32; 4],
 }
 
+fn drop_keyed_transport(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if world.get::<crate::go_anim::GoAnim>(ctx.entity).is_none() {
+        world
+            .commands()
+            .entity(ctx.entity)
+            .try_remove::<benilla_scene::scene_cull::SceneKeyedObject>();
+    }
+}
+
 /// A ticking transport, armed by [`arm_transports`].
 #[derive(Component)]
-#[component(storage = "SparseSet")]
+#[require(benilla_scene::scene_cull::SceneKeyedObject)]
+#[component(storage = "SparseSet", on_remove = drop_keyed_transport)]
 pub(crate) struct Transport {
     drive: Drive,
     /// Last frame's `moving`, for the dock and depart log lines.

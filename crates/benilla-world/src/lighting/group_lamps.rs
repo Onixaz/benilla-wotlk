@@ -180,7 +180,7 @@ const MAX_CLIMB: usize = 64;
 /// before each child's subtree, `(1, child)`, the last attached child first), then the lamp. A lamp
 /// of no listed model files first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) struct Filing {
+pub struct Filing {
     root: Option<Reverse<(SetStep, Entity)>>,
     levels: [(u8, u64); FILING_DEPTH + 1],
     lamp: Entity,
@@ -211,8 +211,8 @@ impl Filing {
     }
 
     /// A lamp of no model on the list.
-    #[cfg(test)]
-    pub(crate) fn unlisted(lamp: Entity) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unlisted(lamp: Entity) -> Self {
         Self::new(None, &[], None, lamp)
     }
 }
@@ -876,7 +876,7 @@ impl GroupLamps {
 
     /// Gives a freshly baked retained region's groups their slots, by group, and frees the slots of
     /// groups the bake no longer has. `spheres` are the groups' spheres in WoW world space.
-    pub(crate) fn claim_region(
+    pub fn claim_region(
         &mut self,
         instance: Entity,
         spheres: &[(u16, [f32; 4])],
@@ -929,19 +929,19 @@ impl GroupLamps {
     }
 
     /// A table with slot numbers of its own, apart from the game's, for tests elsewhere.
-    #[cfg(test)]
-    pub(crate) fn for_tests() -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests() -> Self {
         Self::with_alloc(Box::leak(Box::new(std::sync::Mutex::new(SlotAlloc::new()))))
     }
 
     /// A slot's lamp count as the shaders read it, for tests elsewhere.
-    #[cfg(test)]
-    pub(crate) fn lamp_count(&self, slot: u16) -> f32 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lamp_count(&self, slot: u16) -> f32 {
         self.rows[slot as usize][0][3]
     }
 
     /// Live receivers.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn occupancy(&self) -> usize {
         self.receivers.iter().filter(|r| r.is_some()).count()
     }
@@ -954,10 +954,7 @@ impl GroupLamps {
     /// has its rows made again from its lamps' current positions and colours, and is queued for
     /// upload if they changed; the other slots' rows are what they would be made again, as none
     /// of what they are made from changed.
-    pub(crate) fn update(
-        &mut self,
-        lamps: impl IntoIterator<Item = (Entity, Vec3, [f32; 3], Filing)>,
-    ) {
+    pub fn update(&mut self, lamps: impl IntoIterator<Item = (Entity, Vec3, [f32; 3], Filing)>) {
         // The scene's lamps in entity order. A frame that gives them in the last one's order takes
         // the last one's places; the entities are unique, so the order is the sort's either way.
         self.given.clear();
@@ -1230,7 +1227,7 @@ fn walks_dirty(dirty: &[u64; GRID], centre: [f32; 3], radius: f32) -> bool {
 /// The world sphere of a WMO group or batch: `sphere` is in model space, WoW axes, `[x, y, z, r]`;
 /// the centre is carried through `to_world` and the radius kept as it is (`0x4c2300`,
 /// `0x7bdf5d`-`0x7bdf6e`).
-pub(crate) fn world_sphere(to_world: &Transform, sphere: [f32; 4]) -> [f32; 4] {
+pub fn world_sphere(to_world: &Transform, sphere: [f32; 4]) -> [f32; 4] {
     let [x, y, z, r] = sphere;
     let [wx, wy, wz] = bevy_to_wow(to_world.transform_point(wow_to_bevy([x, y, z])));
     [wx, wy, wz, r]
@@ -1322,7 +1319,7 @@ fn free_part_slot(mut world: DeferredWorld, ctx: HookContext) {
 pub(crate) fn pick_group_lamps(
     mut lamps: ResMut<GroupLamps>,
     mut out: ResMut<GroupLampExtract>,
-    gx: Option<Res<crate::static_gx::StaticGx>>,
+    gx: Option<Res<crate::static_gx::StaticGxHandle>>,
     steps: Option<Res<AnimateSteps>>,
     parts: Query<(Entity, &WmoLampSlot, Ref<GlobalTransform>)>,
     lights_q: Query<(
@@ -3066,7 +3063,10 @@ mod tests {
             "wow_model",
             include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl"),
         ),
-        ("static_gx", include_str!("../shaders/static_gx.wgsl")),
+        (
+            "static_gx",
+            include_str!("../../../benilla-scene/src/shaders/static_gx.wgsl"),
+        ),
     ];
 
     /// The text of a shipped shader function's body.
