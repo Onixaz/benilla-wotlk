@@ -458,8 +458,6 @@ fn spawn_slot(
     // tauren models. (Without Stand the reference walks Closed, Close and Open before the first
     // record (`0x826350`); none of the stock or Reforged item models without Stand has one.)
     let animates = item_animates(dm);
-    // A booth poses the same item the same way ([`crate::portrait::PortraitRider::pose`]).
-    let booth_rig = booth_rider_rig(dm);
     // Both get a pose, a clock and bone anchors of their own.
     let posed = flexes || animates;
     // The item rig, for geometry welded to a billboard bone (an R14 pauldron's spikes): the
@@ -690,18 +688,6 @@ fn spawn_slot(
                         bone,
                         offset,
                         attach: Some(hs.attach),
-                        loops: part.booth_loops(),
-                        sort: part.geometry.sort,
-                        twins: crate::portrait::BoothTwins {
-                            blend: part.fade_blend.clone(),
-                            zfill: part.zfill.clone(),
-                        },
-                        pose: booth_rig.as_ref().zip(part.skinned_mesh.clone()).map(
-                            |(rig, skinned)| crate::portrait::PosedRider {
-                                skinned,
-                                rig: rig.clone(),
-                            },
-                        ),
                     },
                 )),
             };
@@ -772,14 +758,7 @@ fn spawn_slot(
                         origin: offset,
                         pivot: info.pivot,
                     },
-                    kind: info.kind,
                     attach: Some(hs.attach),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
                 },
             ));
         }
@@ -2072,8 +2051,6 @@ mod tests {
             ranged: bool,
             gseq: bool,
             rolls: bool,
-            /// The booth mirror carries the helm's rig, so a model frame poses it too.
-            booth: bool,
         }
         fn attach(anim_id: u16, keys: &[Option<Vec3>], gseq: bool) -> Seat {
             let mut app = App::new();
@@ -2086,17 +2063,8 @@ mod tests {
             app.update();
 
             let (root, rider) = helm_rider(&mut app);
-            let poses: Vec<bool> = app
-                .world_mut()
-                .query::<&crate::portrait::PortraitRider>()
-                .iter(app.world())
-                .map(|r| r.pose.is_some())
-                .collect();
-            assert!(!poses.is_empty(), "the helm stamps its booth mirror");
-            let booth = poses.iter().all(|&p| p);
             let e = app.world().entity(root);
             Seat {
-                booth,
                 own_slot: rider.slot != wearer_slot
                     && e.get::<benilla_world::rig_palette::RigSkin>()
                         .is_some_and(|s| s.slot == rider.slot),
@@ -2121,7 +2089,6 @@ mod tests {
             "…with a pose and a clock looping its idle, as 12340 animates an attached model"
         );
         assert!(!moved.ranged, "…but it is no ranged prop");
-        assert!(moved.booth, "…and its booth mirror poses it the same way");
         assert!(
             !moved.gseq,
             "…and has no global-sequence drive without such a bone"
@@ -2134,19 +2101,18 @@ mod tests {
             !resting.own_slot && resting.row == Some(3) && !resting.posed && !resting.clock,
             "a helm whose idle rests on the bind pose keeps the row of its wearer's slot"
         );
-        assert!(!resting.booth, "…and a booth seats it at its bind pose");
 
         // The dwarf, gnome and tauren models of that helm have no Stand, only sequence 2, which
         // the load arms instead (`0x8342ba`-`0x8342f0`); the loader leaves `first_seq` unset.
         let no_stand = attach(2, &[Some(key)], false);
         assert!(
-            no_stand.own_slot && no_stand.posed && no_stand.clock && no_stand.booth,
-            "a helm with no Stand is posed by the first sequence it is armed with, in a booth too"
+            no_stand.own_slot && no_stand.posed && no_stand.clock,
+            "a helm with no Stand is posed by the first sequence it is armed with"
         );
 
         let global = attach(0, &[None], true);
         assert!(
-            global.own_slot && global.posed && global.gseq && global.booth,
+            global.own_slot && global.posed && global.gseq,
             "a helm with a global-sequence bone is posed by that bone's own clock"
         );
 
@@ -2154,12 +2120,12 @@ mod tests {
         // rolls between them (`0x832cdf`, `0x8320f6`).
         let second = attach(0, &[Some(Vec3::ZERO), Some(key)], false);
         assert!(
-            second.own_slot && second.posed && second.clock && second.rolls && second.booth,
+            second.own_slot && second.posed && second.clock && second.rolls,
             "a helm whose first Stand rests but whose second moves is posed, and rolls its Stand"
         );
         let both_rest = attach(0, &[Some(Vec3::ZERO), Some(Vec3::ZERO)], false);
         assert!(
-            both_rest.row == Some(3) && !both_rest.posed && !both_rest.rolls && !both_rest.booth,
+            both_rest.row == Some(3) && !both_rest.posed && !both_rest.rolls,
             "a helm whose every Stand rests keeps its wearer's row"
         );
     }

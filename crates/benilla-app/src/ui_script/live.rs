@@ -219,7 +219,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// The charter windows and what their walks and sends read.
     petition: Option<crate::ui_petition::PetitionLive<'w, 's>>,
     /// Every dressing-room pane's model and what a try-on reads.
-    pub(crate) dressup: crate::ui_dressup::DressUpLive<'w>,
+    pub(crate) dressup: crate::ui_dressup::DressUpLive<'w, 's>,
     /// The channel records, the zone mask and the zone's channel catalog.
     chat_channels: Option<crate::ui_chat::ChannelLive<'w>>,
     /// The group state the party and raid verbs read (`0x52bd10`, `0x573690`).
@@ -538,8 +538,8 @@ impl LiveState for LiveView<'_, '_> {
         Some(0.0)
     }
 
-    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
-        self.unit_live.model_alpha(guid)
+    fn unit_model(&self, guid: u64) -> Option<benilla_ui::script::UnitModel> {
+        self.unit_live.pane_model(guid)
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {

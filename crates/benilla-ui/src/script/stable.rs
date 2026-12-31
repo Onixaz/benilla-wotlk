@@ -400,8 +400,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if let Some(entry) = entry {
                 super::modelframe::with_model(lua, &model, |m| {
                     m.unit = None;
+                    m.unit_guid = None;
                     m.path = None;
                     m.creature = Some(entry);
+                    m.creature_stored = true;
+                    m.creature_set = m.creature_set.wrapping_add(1);
                 })?;
             }
             Ok(())

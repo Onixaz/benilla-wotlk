@@ -31,7 +31,7 @@ mod attach;
 pub(crate) mod frame_scene;
 #[cfg(test)]
 pub(crate) use attach::appear_ramps;
-use attach::{build_dressup_preview, build_glue_pet, build_glue_preview};
+use attach::{build_glue_pet, build_glue_preview};
 
 /// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
 /// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
@@ -64,8 +64,9 @@ mod art_kit;
 pub(crate) use art_kit::AppliedArtKit;
 /// Item and enchant glows, hung on the item's own attachment points.
 mod item_glow;
+use item_glow::attach_item_glows;
 pub(crate) use item_glow::ItemGlowAttached;
-use item_glow::{attach_item_glows, ItemGlows};
+pub(crate) use item_glow::{enchant_visual, ItemGlows};
 
 mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.
@@ -456,51 +457,6 @@ impl Creatures {
         })
     }
 
-    /// A built display's `(PortraitPart, PortraitBillboard)` lists, straight from the cache, for a
-    /// creature with no world entity ([`crate::portrait::PortraitStandIn`]): every batch, the
-    /// camera-facing ones as cards, since only the character compositor selects geosets.
-    pub(crate) fn display_mirror(
-        &self,
-        display_id: u32,
-    ) -> Option<(
-        Vec<crate::portrait::PortraitPart>,
-        Vec<crate::portrait::PortraitBillboard>,
-    )> {
-        let parts = self.models.get(&display_id)?.parts.as_deref()?;
-        let mut meshes = Vec::new();
-        let mut cards = Vec::new();
-        for part in parts {
-            match &part.billboard {
-                Some(info) => cards.push(crate::portrait::PortraitBillboard {
-                    mesh: part.mesh.clone(),
-                    material: part.material.clone(),
-                    bone: info.bone,
-                    seat: crate::portrait::PortraitSeat::Body,
-                    kind: info.kind,
-                    attach: None,
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                }),
-                None => meshes.push(crate::portrait::PortraitPart {
-                    static_mesh: part.mesh.clone(),
-                    skinned_mesh: part.skinned_mesh.clone(),
-                    material: part.material.clone(),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                }),
-            }
-        }
-        Some((meshes, cards))
-    }
-
     /// A built display's rig, for the booth to pose a fresh instance at Stand as the reference's
     /// bake does, not the unit's live pose; a WMO display's skeleton is empty.
     pub(crate) fn display_rig(&self, display_id: u32) -> Option<DisplayRig<'_>> {
@@ -536,25 +492,6 @@ impl Creatures {
             models: models.collect(),
         }
     }
-
-    /// A built display's own emitters and ribbons, for a live pane to run on its own instance;
-    /// empty until the model has landed.
-    pub(crate) fn display_effects(&self, display_id: u32) -> DisplayEffects<'_> {
-        self.models
-            .get(&display_id)
-            .filter(|dm| dm.parts.is_some())
-            .map_or_else(DisplayEffects::default, |dm| DisplayEffects {
-                emitters: &dm.emitters,
-                ribbons: &dm.ribbons,
-            })
-    }
-}
-
-/// A display's own particle emitters and ribbon trails ([`Creatures::display_effects`]).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct DisplayEffects<'a> {
-    pub(crate) emitters: &'a [benilla_assets::ModelEmitter],
-    pub(crate) ribbons: &'a [benilla_assets::ModelRibbon],
 }
 
 /// The skeleton/animation surface the portrait booth poses a bake with ([`Creatures::display_rig`]).
@@ -1145,6 +1082,8 @@ impl Plugin for EntitiesPlugin {
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
+                // A model frame's own units, dressed by the same fill, before their build.
+                equipment::dress_frame_looks,
                 // The dest-anchored lane's three producers also create entries. The cast's go
                 // (`0x80e1b0`) plays its dest one-shots ahead of the DynamicObject create that
                 // follows it on the wire; the in-transit list (`0x804c10` at `0x4faa9b`) holds that
@@ -1162,8 +1101,6 @@ impl Plugin for EntitiesPlugin {
                 // The select screen's pet, on its own latch so a slow pet model never holds the
                 // character back.
                 build_glue_pet,
-                // The dressing room's preview, the same assembly and latch.
-                build_dressup_preview,
                 // A model frame's copy arms its own first sequence once its model is built, then
                 // hangs the effect models it copied from its unit.
                 (
@@ -1632,11 +1569,12 @@ fn update_display_models(
     // The glue screens' body display, wanted with no wire entity.
     glue_preview: Option<Res<crate::portrait::GluePreview>>,
     char_create: Option<Res<CharCreate>>,
-    // The stable pane's pet (`SetPetStablePaperdoll`) and the companion page's creature
-    // (`SetCreature`, `0x597960`), neither with a wire entity.
-    (stable_booth, companion_booth): (
+    // The stable pane's pet (`SetPetStablePaperdoll`), the companion page's creature
+    // (`SetCreature`, `0x597960`) and the dressing room's body, none with a wire entity.
+    (stable_booth, companion_booth, dressup): (
         Option<Res<crate::portrait::StableBooth>>,
         Option<Res<crate::portrait::CompanionBooth>>,
+        Option<Res<crate::portrait::DressUpPreview>>,
     ),
 ) {
     if !mats.ready() {
@@ -1663,7 +1601,8 @@ fn update_display_models(
         || glue_preview.as_ref().is_some_and(|g| g.is_changed())
         || char_create.as_ref().is_some_and(|c| c.is_changed())
         || stable_booth.as_ref().is_some_and(|b| b.is_changed())
-        || companion_booth.as_ref().is_some_and(|b| b.is_changed());
+        || companion_booth.as_ref().is_some_and(|b| b.is_changed())
+        || dressup.as_ref().is_some_and(|d| d.is_changed());
     if due {
         let mut actives: Vec<(EntityKind, u32)> = entities
             .iter()
@@ -1713,6 +1652,16 @@ fn update_display_models(
         // The companion page's preview, likewise.
         if let Some(display) = companion_booth.as_deref().and_then(|b| b.display_id) {
             actives.push((EntityKind::Unit, display));
+        }
+        // The dressing room's model: the player's native display, which a morph leaves unloaded,
+        // or the creature `SetCreature` gave the pane.
+        if let Some(unit) = dressup.as_deref().and_then(|d| d.unit) {
+            actives.push(match unit.what {
+                crate::portrait::PaneUnitKind::Look(l) => (EntityKind::Player, l.display_id),
+                crate::portrait::PaneUnitKind::Creature { display_id, .. } => {
+                    (EntityKind::Unit, display_id)
+                }
+            });
         }
 
         for (kind, disp) in actives {
@@ -2479,7 +2428,6 @@ mod own_alpha_tests {
 #[cfg(test)]
 mod display_mirror_tests {
     use super::*;
-    use crate::portrait::PortraitSeat;
 
     /// A one-bone model whose Stand loops one sequence: `moves` says whether that Stand poses the
     /// bone, as an item, a glow or an effect model may.
@@ -2579,81 +2527,6 @@ mod display_mirror_tests {
             uv_scale_seq: None,
             ground_quad: None,
         }
-    }
-
-    fn creatures(display_id: u32, dm: crate::entities::display::DisplayModel) -> Creatures {
-        let mut c = Creatures {
-            catalog: Default::default(),
-            models: HashMap::new(),
-        };
-        c.models.insert(display_id, dm);
-        c
-    }
-
-    #[test]
-    fn a_display_mirror_carries_every_batch_and_splits_the_camera_facing_ones() {
-        let mut dm = crate::entities::display::empty_shell();
-        let alpha = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
-            color: None,
-            weight: Some(benilla_formats::ScalarAnim {
-                period: 0.0,
-                step: true,
-                wrap: true,
-                gseq: false,
-                keys: vec![(0.0, 0.2)],
-            }),
-        }])
-        .map(std::sync::Arc::new);
-        let dimmed = |bone| crate::entities::display::EntityPart {
-            alpha_anim: alpha.clone(),
-            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
-                sort: Some(benilla_formats::BatchSort {
-                    priority_plane: 3,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            ..part(bone)
-        };
-        dm.parts = Some(vec![dimmed(None), dimmed(Some(17)), part(None)]);
-        let c = creatures(4449, dm);
-
-        let (parts, cards) = c.display_mirror(4449).expect("the model is built");
-        assert_eq!(parts.len(), 2, "the two plain batches are ordinary parts");
-        assert_eq!(
-            cards.len(),
-            1,
-            "the camera-facing batch is a card, not a part"
-        );
-        assert_eq!(cards[0].bone, 17, "the card keeps its own billboard bone");
-        assert_eq!(
-            cards[0].seat,
-            PortraitSeat::Body,
-            "a creature's own batch is the host model's — its bone's booth joint already bakes the \
-             pivot, so it takes no rider offset"
-        );
-        assert!(cards[0].loops.alpha.is_some() && parts[0].loops.alpha.is_some());
-        assert!(parts[1].loops.alpha.is_none(), "an opaque batch has none");
-        let plane = |s: Option<benilla_formats::BatchSort>| s.map(|s| s.priority_plane);
-        assert_eq!(
-            (plane(cards[0].sort), plane(parts[0].sort)),
-            (Some(3), Some(3))
-        );
-        assert!(
-            cards[0].attach.is_none(),
-            "a batch of the host model itself sits in no M2 attachment node"
-        );
-        assert!(
-            parts.iter().all(|p| p.skinned_mesh.is_some()),
-            "the skinned twin travels — the booth poses it at Stand on its own skeleton"
-        );
-    }
-
-    #[test]
-    fn a_display_still_loading_mirrors_nothing() {
-        let c = creatures(4449, crate::entities::display::empty_shell());
-        assert!(c.display_mirror(4449).is_none(), "parts not built yet");
-        assert!(c.display_mirror(1).is_none(), "unknown display");
     }
 }
 

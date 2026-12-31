@@ -7,7 +7,7 @@
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::net::{NetEntity, ObjectStore};
+use crate::net::ObjectStore;
 use crate::portrait::PortraitPart;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::interior::InteriorLit;
@@ -45,7 +45,8 @@ pub(in crate::entities) fn redress_player_looks(
     mut players: Query<
         (
             Entity,
-            &NetEntity,
+            // A world unit, or a model frame's own unit, re-dressed in its frame's scene.
+            crate::entities::frame_scene::Body,
             &Equipment,
             // Absent on a unit first dressed off its display's own row.
             Option<&mut AppliedEquipment>,
@@ -56,6 +57,11 @@ pub(in crate::entities) fn redress_player_looks(
             Option<&mut benilla_world::rig_anim::RigPose>,
             Option<&benilla_world::model_fade::UnitAppearFade>,
             Option<&super::super::mirror_image::MirrorLookOf>,
+            (
+                Option<&crate::entities::frame_scene::FrameClock>,
+                Option<&crate::entities::frame_scene::FrameLook>,
+                Option<&crate::entities::frame_scene::CreatureDress>,
+            ),
         ),
         // A torn-down player is freed, not re-dressed.
         (
@@ -73,6 +79,7 @@ pub(in crate::entities) fn redress_player_looks(
         Option<&mut PortraitPart>,
         Has<RenderFade>,
         Has<PendingAppearFade>,
+        Option<&mut crate::portrait::FrameRelit>,
     )>,
     stores: Query<&ObjectStore>,
     creatures: Option<Res<Creatures>>,
@@ -100,9 +107,22 @@ pub(in crate::entities) fn redress_player_looks(
     let (sections, mut skin_composites, asset_server, mut mats, mut meshes, mut merged, mut images) =
         skin_build;
     let now = time.elapsed_secs();
-    for (entity, net, live, applied, children, rig, bones, mut pose, unit_fade, mirror) in
-        &mut players
+    for (
+        entity,
+        body,
+        live,
+        applied,
+        children,
+        rig,
+        bones,
+        mut pose,
+        unit_fade,
+        mirror,
+        (clock, frame_look, creature_dress),
+    ) in &mut players
     {
+        let (net, frame) = crate::entities::frame_scene::body(body);
+        let scene = crate::entities::frame_scene::SceneOf::of(frame, clock);
         // Wait until every visible item has resolved, or a half-dressed atlas composites first.
         if !matches!(net.kind, EntityKind::Player | EntityKind::Unit) || !live.settled {
             continue;
@@ -146,7 +166,21 @@ pub(in crate::entities) fn redress_player_looks(
             sections: sections.as_deref(),
             characters: characters.as_deref(),
         };
-        let look = resolve_char_look(net, Some(dm), entity, &stores, mirror, Some(live), tables);
+        let given = super::char_skin::FrameDress {
+            look: frame_look,
+            creature: creature_dress,
+        };
+        let object = frame.and_then(|f| f.source).unwrap_or(entity);
+        let look = resolve_char_look(
+            net,
+            Some(dm),
+            object,
+            &stores,
+            mirror,
+            Some(live),
+            tables,
+            given,
+        );
         // A re-dress is the reference's incremental composite: the new geosets apply at once and
         // the atlas composites that frame when its sections are resident, never gated or withheld.
         // So it composites here, in the frame, taking over a running composite of the same look;
@@ -204,7 +238,7 @@ pub(in crate::entities) fn redress_player_looks(
         let mut present = vec![false; parts.len()];
         let (mut hidden, mut repointed) = (0usize, 0usize);
         for child in children.iter() {
-            let Ok((dp, group, mat, lit, fade_mats, portrait, ramping, pending)) =
+            let Ok((dp, group, mat, lit, fade_mats, portrait, ramping, pending, relit)) =
                 standing.get_mut(child)
             else {
                 continue;
@@ -242,6 +276,13 @@ pub(in crate::entities) fn redress_player_looks(
                     (mat, lit, fade_mats, portrait),
                     ramping || pending,
                 );
+                // A frame's batch takes its frame's light again, over the new material: its
+                // relight is pending once more, as when it was born (`crate::portrait::batch_marks`),
+                // and `crate::portrait::frame_lights` relights it. A batch with no mark is on a
+                // layer of no booth, which the frame's passes leave alone.
+                if let Some(mut relit) = relit {
+                    relit.0 = false;
+                }
                 repointed += 1;
             }
         }
@@ -259,7 +300,7 @@ pub(in crate::entities) fn redress_player_looks(
             None => std::collections::HashMap::new(),
         };
         let dress = PartDress {
-            scene: crate::entities::frame_scene::SceneOf::World,
+            scene,
             rooms: None,
             unit: entity,
             mounted_by: None,
@@ -364,6 +405,7 @@ mod tests {
     use super::super::super::display::{empty_display, EntityPart};
     use super::super::super::{BoneAttach, Creatures};
     use super::*;
+    use crate::net::NetEntity;
 
     /// One synthetic body batch at `geoset`.
     fn part(geoset: u16) -> EntityPart {
@@ -701,5 +743,106 @@ mod tests {
         s.wear(last);
         assert_eq!(s.applied(), last, "the latest gear is worn");
         assert!(s.composited(last));
+    }
+
+    /// A model frame's own look ([`crate::entities::frame_scene::FrameLook`]) is re-dressed in
+    /// place as a world body is, the dressing room's try-on editing its component (`0x5980d0`):
+    /// against the shipped tables, gloves swap the hand geosets on the same unit, the revealed
+    /// batch is built in the frame's scene, on its layer, and the standing ones are handed back
+    /// to the frame's light and alpha over their new materials.
+    #[test]
+    fn a_frame_looks_try_on_redresses_it_in_its_frames_scene() {
+        use crate::entities::frame_scene::{FrameBody, FrameClock, FrameLook};
+        use benilla_world::scene_list::FrameSceneMember;
+        use bevy::camera::visibility::RenderLayers;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let cg = CharacterGeosets::load(&mut chain).expect("customization tables");
+
+        let mut s = stand(&[0, 401, 402], &[0, 1], Some(cg));
+        let layer = RenderLayers::layer(9);
+        let look = FrameLook {
+            display_id: 42,
+            race: 1,
+            sex: 0,
+            class: 1,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            equipment: Default::default(),
+            held: [None; 3],
+            bags_quiver: None,
+            emblem: None,
+        };
+        let standing: Vec<Entity> = s
+            .app
+            .world()
+            .get::<Children>(s.player)
+            .unwrap()
+            .iter()
+            .filter(|&c| s.app.world().entity(c).contains::<DressedPart>())
+            .collect();
+        for &part in &standing {
+            s.app.world_mut().entity_mut(part).insert((
+                layer.clone(),
+                FrameSceneMember,
+                crate::portrait::FrameRelit(true),
+            ));
+        }
+        s.app
+            .world_mut()
+            .entity_mut(s.player)
+            .remove::<NetEntity>()
+            .insert((
+                FrameBody {
+                    net: NetEntity {
+                        kind: EntityKind::Player,
+                        display_id: Some(42),
+                        scale: 1.0,
+                    },
+                    layer: layer.clone(),
+                    source: None,
+                },
+                FrameClock::Live,
+                look,
+            ));
+        let mut gear = Equipment {
+            settled: true,
+            ..Default::default()
+        };
+        gear.bodyslots[6] = 7; // the gloves slot
+        s.wear(gear);
+        assert_eq!(
+            s.showing(),
+            vec![0, 2],
+            "the glove batch replaced the bare-hand one"
+        );
+        let w = s.app.world();
+        let parts: Vec<Entity> = w
+            .get::<Children>(s.player)
+            .unwrap()
+            .iter()
+            .filter(|&c| w.get::<DressedPart>(c).is_some())
+            .collect();
+        for part in parts {
+            let e = w.entity(part);
+            assert_eq!(
+                e.get::<RenderLayers>(),
+                Some(&layer),
+                "in the frame's scene"
+            );
+            assert!(e.contains::<FrameSceneMember>());
+            assert_eq!(
+                e.get::<crate::portrait::FrameRelit>().map(|r| r.0),
+                Some(false),
+                "relit by its frame over the new material, standing or revealed"
+            );
+            assert!(
+                !e.contains::<benilla_world::interior::InteriorLit>(),
+                "no world scene's light"
+            );
+        }
     }
 }

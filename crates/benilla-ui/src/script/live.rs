@@ -53,6 +53,18 @@ pub enum InventoryItemCooldown {
     History(Option<(i64, u32, bool)>),
 }
 
+/// A held unit with a world model, as a model pane's copy reads it (`0x5975e0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitModel {
+    /// Its display row's `CreatureModelAlpha / 255`, 1.0 with no row (`0x715b50`, the display at
+    /// `[unit+0x968]`).
+    pub alpha: f32,
+    /// Whether its native display (`UNIT_FIELD_NATIVEDISPLAYID`, `[unit+0xd0]+0xf8`) has a
+    /// `CreatureDisplayInfo` row whose `CreatureModelData` row names a file: the `DressUpModel`
+    /// getter's model (`0x597e10`), null without (`0x597e18`-`0x597e75`).
+    pub native_model: bool,
+}
+
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
 pub trait LiveState {
     /// A held unit's flags word (`UNIT_FIELD_FLAGS`); `None` for a guid that is no held unit.
@@ -1008,9 +1020,9 @@ pub trait LiveState {
         false
     }
 
-    /// A held unit's model alpha, its display row's `CreatureModelAlpha / 255`, 1.0 with no row
-    /// (`0x715b50`); `None` for a guid that is no held unit.
-    fn unit_model_alpha(&self, _guid: u64) -> Option<f32> {
+    /// What a model pane's copy of a held unit reads (`0x5975e0`): `None` for a guid that is no
+    /// held unit, or one whose world model isn't there to copy (`0x617a60` → `0x5975f8`).
+    fn unit_model(&self, _guid: u64) -> Option<UnitModel> {
         None
     }
 
@@ -3164,8 +3176,10 @@ pub(crate) struct TestView {
     pub trainer_zeroes: u32,
     /// `OpenTrainer()` calls recorded.
     pub trainer_self_opens: u32,
-    /// Held units' model alphas, by guid.
+    /// Held units' model alphas, by guid: the units held with a world model.
     pub unit_model_alphas: std::collections::HashMap<u64, f32>,
+    /// Those of them whose native display has no model ([`UnitModel::native_model`] false).
+    pub unit_native_unmodelled: std::collections::HashSet<u64>,
     /// Held units' movement speeds and pitches, by guid.
     pub unit_speeds: std::collections::HashMap<u64, f32>,
     pub unit_pitches: std::collections::HashMap<u64, f32>,
@@ -3874,8 +3888,11 @@ impl LiveState for TestView {
         self.unit_speeds.get(&guid).copied()
     }
 
-    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
-        self.unit_model_alphas.get(&guid).copied()
+    fn unit_model(&self, guid: u64) -> Option<UnitModel> {
+        self.unit_model_alphas.get(&guid).map(|&alpha| UnitModel {
+            alpha,
+            native_model: !self.unit_native_unmodelled.contains(&guid),
+        })
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
