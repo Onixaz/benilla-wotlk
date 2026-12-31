@@ -479,7 +479,7 @@ pub(super) fn run(
         cast_hold,
         cast_start,
         wielded,
-        store: _,
+        store,
         anim_tier,
         emote_sounds: _,
         interacting: _,
@@ -1176,14 +1176,25 @@ pub(super) fn run(
                 }
                 return;
             }
+            // Another unit whose looting ends on LootHold gets up (`0x7242b1`-`0x7242de`): a kneel still
+            // on its way down, a torso anim over it (`0x717260`), movement (`0x717050`), a mount
+            // (`0x724286`) or a suppressed kneel (`0x7222a0`) gets none. Our own unit never does, as
+            // its kneel test needs the loot target (`0x7222d2`).
+            let gets_up = !is_self
+                && !looting
+                && !mounted
+                && !mv.flags.intersects(move_flags::ANY_MOVE)
+                && torso == Some(select::LOOT_HOLD)
+                && store.is_some_and(|s| s.0.unit_flags() & select::UNIT_FLAG_LOOT_SUPPRESS == 0);
             // The hold's, the Ready idle's and the ranged idle's picks are ahead of a way down
             // (`0x7245e2`, `0x7245f7`, `0x72461b`, then `0x72462b`).
             let outranked = (prev_stand == 0 || drv.gait.is_some())
                 && (engaged
                     || cast_hold.is_some()
                     || select::ranged_idle_gate(auto_repeat, drv.sheath_cur));
-            let special =
-                special.filter(|sp| !(outranked && matches!(sp, select::Special::Pose(_))));
+            // The get-up is a loot pick, ahead of the stand state too (`0x7245cd`, `0x72462b`).
+            let special = special
+                .filter(|sp| !((outranked || gets_up) && matches!(sp, select::Special::Pose(_))));
             // A pose the last pick already stood in is picked at its loop (`0x71e22a`).
             let held_pose = special.filter(|sp| {
                 !claimed
@@ -1310,9 +1321,21 @@ pub(super) fn run(
                 // over the cast pin, the Ready and ranged idles, the chair loops and the state
                 // emote: the reference's base selector tries locomotion, then loot, then the
                 // cast/channel pin and the Ready idle before the rest.
+                // Loot's end steps to LootHold (`0x73b91c`), which a re-pick leaves (`0x7242f5`).
+                let kneels_down = torso == Some(select::LOOT_HOLD)
+                    || drv.gait == Some(select::LOOT)
+                        && oneshot_finished(player, anims, select::LOOT, catalog, clock.now_ms);
                 let loot_cands;
                 let cands: &[u16] = if looting {
-                    loot_cands = [select::LOOT, STAND];
+                    let id = if kneels_down {
+                        select::LOOT_HOLD
+                    } else {
+                        select::LOOT
+                    };
+                    loot_cands = [id, STAND];
+                    &loot_cands
+                } else if gets_up {
+                    loot_cands = [select::LOOT_UP, STAND];
                     &loot_cands
                 } else {
                     cands
@@ -1526,9 +1549,15 @@ pub(super) fn run(
                         }
                         // The ranged Load and Loot 50 are authored clamp: played once, they hold
                         // their last frame (full draw, the rummage pose), where a loop would wrap.
+                        // The loot's LootHold and LootUp play once too.
                         // The precast start anim plays once, as its end is what clears it.
                         let clamped = select::is_ranged_load(target)
                             || target == select::LOOT
+                            // Only the loot's own picks: a kit's 189 loops.
+                            || kit.is_none()
+                                && seat_pose.is_none()
+                                && (looting && raw == select::LOOT_HOLD
+                                    || gets_up && raw == select::LOOT_UP)
                             || Some(target) == cast_start
                             || Some(target) == seat_once
                             || stand_up == Some(raw) && kit.is_none() && seat_pose.is_none()
