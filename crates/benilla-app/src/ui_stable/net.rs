@@ -163,7 +163,8 @@ fn list_stabled_pets(
     // and this cache starts each world session empty, as 12340's pet-name cache does (persistence
     // off, cleared at world entry, `0x52b7c4`).
     for pet in &pets {
-        if !pet.name.is_empty() {
+        // A held record of the same name keeps its timestamp, which the rows do not carry.
+        if !pet.name.is_empty() && names.cached_pet(pet.pet_number) != Some(pet.name.as_str()) {
             names.insert_pet(pet.pet_number, pet.name.clone());
         }
     }
@@ -239,6 +240,33 @@ mod tests {
         );
         crate::ui_script::live::fire_handler_events(&mut world);
         assert!(world.resource::<StableOpen>().pets.is_empty());
+    }
+
+    #[test]
+    fn a_re_listed_pet_keeps_its_records_name_timestamp() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut names = NameCache::default();
+        names.insert_pet(7, "Rex".into());
+        names.set_pet_stamp(7, 100);
+        let rows = vec![StabledPet {
+            pet_number: 7,
+            creature_entry: 1,
+            level: 80,
+            name: "Rex".into(),
+            flags: 0,
+        }];
+        list_stabled_pets(0x42, 1, rows, &mut StableOpen::default(), &mut names);
+        let pet = 0xF140_0000_0700_002A;
+        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 7),
+            (benilla_protocol::field::FIELD_UNIT_PET_NAME_TIMESTAMP, 100),
+        ]));
+        assert_eq!(
+            names.resolve_unit(pet, Some(&store), &commands),
+            Some("Rex")
+        );
+        assert!(rx.try_iter().next().is_none());
     }
 
     fn run(
