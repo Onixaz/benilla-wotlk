@@ -1363,6 +1363,7 @@ fn a_status_naming_a_transport_not_held_takes_its_unit_off_and_stays_put() {
     for (due, verb) in [
         (false, RelayVerb::Pose),
         (false, RelayVerb::WaterWalk),
+        (false, RelayVerb::RunMode),
         (true, RelayVerb::Pose),
     ] {
         let mut app = world(exit_seat(0));
@@ -1398,7 +1399,7 @@ fn a_status_naming_a_transport_not_held_takes_its_unit_off_and_stays_put() {
         assert_eq!(drawn_x(w, e), 5.0);
         let block = w.get::<crate::net::RemoteBody>(e).expect("kept").block;
         assert!((block.facing - 1.2).abs() < 1.0e-5, "{}", block.facing);
-        assert_eq!(flags & mf::WALKING != 0, due);
+        assert_eq!(flags & mf::WALKING != 0, due || verb == RelayVerb::RunMode);
         assert_eq!(
             flags & mf::WATER_WALKING != 0,
             due || verb == RelayVerb::WaterWalk

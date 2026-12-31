@@ -919,10 +919,12 @@ means and records the difference here.
   (`0x6ea9d0`), and nothing turns the unit's place back into the world: until its next status it
   stands at its old transport's local place as if that were a world one, near the map's origin. One
   due as it arrives has written its flags, place and facing before the change (`0x6eb8fa`,
-  `0x6eb90b`, `0x6eb939`), so it stands at the new transport's local place read as the world's.
+  `0x6eb90b`, `0x6eb939`), so it stands at the new transport's local place read as the world's. A
+  queued start or stop of a move, strafe, turn or ascent has changed the unit's flags before the
+  refusal (`0x6efa73`), so it moves off from there.
 - **benilla:** stands it where the old transport carried it, and writes no place or facing of the
-  new one's. A unit whose first move is such a status, with no transport to leave, stands at the
-  packet's own world place.
+  new one's; a refused start or stop does not move it. A unit whose first move is such a status, with
+  no transport to leave, stands at the packet's own world place.
 
 ### Scene cull: the invisible stalker in a building
 

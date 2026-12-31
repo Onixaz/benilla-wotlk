@@ -294,8 +294,14 @@ fn boards_unheld(on: u64, to: u64, held: impl Fn(u64) -> bool) -> bool {
 }
 
 /// The verb of a queued status that is not written, which runs all the same (`0x6efa73`,
-/// `0x6ed160`): a mode's own bit, then its side effect.
+/// `0x6ed160`): a mode's own bit, then its side effect. A start's or stop's bit is not kept
+/// (docs/DEVIATIONS.md).
 fn refused_verb(b: &mut MoveBlock, mv: &RelayMove, repick: &mut Repicks) -> bool {
+    // `0x6efe0b`, `0x6efe3f`: the run mode is set ahead of the refusal.
+    if mv.verb == RelayVerb::RunMode {
+        b.set_run_mode(mv.flags.bits() & mf::WALKING == 0);
+        return true;
+    }
     let bit = match mv.verb {
         RelayVerb::Hover => mf::HOVER,
         RelayVerb::WaterWalk => mf::WATER_WALKING,
