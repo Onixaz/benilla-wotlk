@@ -843,6 +843,16 @@ impl RayFaces<'_> {
     }
 }
 
+/// A vertex's outcode against a query box, the faces' planes inclusive (`0x7c74f0`).
+fn box_code(b: &Bounds, v: Vec3) -> u8 {
+    u8::from(b.min.x >= v.x) << 5
+        | u8::from(b.max.x <= v.x) << 4
+        | u8::from(b.min.y >= v.y) << 3
+        | u8::from(b.max.y <= v.y) << 2
+        | u8::from(b.min.z >= v.z) << 1
+        | u8::from(b.max.z <= v.z)
+}
+
 /// A face query's reused marks, the faces met and the digest's vertices, each listed for clearing.
 #[derive(Default)]
 struct Scratch {
@@ -978,8 +988,14 @@ impl Query<'_> {
             .refs
             .get(start..start + usize::from(n.count))
             .unwrap_or(&[]);
-        if let Some(ray) = self.ray.filter(|_| 3 * faces.len() <= DIGEST_VERTICES) {
-            self.small_leaf(faces, ray);
+        if 3 * faces.len() <= DIGEST_VERTICES {
+            match self.ray {
+                Some(ray) => self.small_leaf(faces, |v| ray.code(v)),
+                None => {
+                    let b = *self.local;
+                    self.small_leaf(faces, |v| box_code(&b, v));
+                }
+            }
             return;
         }
         let mut cache = std::mem::take(&mut self.scratch.cache);
@@ -1043,31 +1059,7 @@ impl Query<'_> {
     fn digest(&mut self, d: &CacheSlot, faces: &[u16]) {
         let b = self.local;
         let ray = self.ray;
-        let code = |v: Vec3| {
-            if let Some(r) = ray {
-                return r.code(v);
-            }
-            let mut c = 0u8;
-            if b.min.x >= v.x {
-                c |= 0x20;
-            }
-            if b.max.x <= v.x {
-                c |= 0x10;
-            }
-            if b.min.y >= v.y {
-                c |= 0x8;
-            }
-            if b.max.y <= v.y {
-                c |= 0x4;
-            }
-            if b.min.z >= v.z {
-                c |= 0x2;
-            }
-            if b.max.z <= v.z {
-                c |= 0x1;
-            }
-            c
-        };
+        let code = |v: Vec3| ray.map_or_else(|| box_code(b, v), |r| r.code(v));
         let group = self.group;
         let vertices = &d.vertices[..];
         let corners = &d.corners[..3 * faces.len()];
@@ -1101,9 +1093,9 @@ impl Query<'_> {
         self.scratch.codes = codes;
     }
 
-    /// [`Self::digest`]'s answer for a ray at a leaf that always fits one, from the faces alone: a ray
-    /// reaches few leaves twice, and to list a leaf's vertices takes longer than to outcode them.
-    fn small_leaf(&mut self, faces: &[u16], ray: RayBox) {
+    /// [`Self::digest`]'s answer at a leaf that always fits one, from the faces alone: to list a
+    /// leaf's vertices and look the list up takes longer than to outcode them.
+    fn small_leaf(&mut self, faces: &[u16], code: impl Fn(Vec3) -> u8) {
         let group = self.group;
         for &face in faces {
             let i = usize::from(face);
@@ -1115,10 +1107,7 @@ impl Query<'_> {
             }
             let corners = group.indices.get(3 * i..3 * i + 3).unwrap_or(&[]);
             let outside = corners.iter().fold(0x3f, |c, &v| {
-                c & group
-                    .vertices
-                    .get(usize::from(v))
-                    .map_or(0, |&v| ray.code(v))
+                c & group.vertices.get(usize::from(v)).map_or(0, |&v| code(v))
             });
             if outside == 0 {
                 self.hits.push(face);
