@@ -273,9 +273,18 @@ fn talent_info_row(args: &MultiValue) -> Option<InfoRow> {
     .flatten()
 }
 
+/// `tooltip_lines`' answer: the shown rank's spell, the talent lines and the verb's
+/// `(isInspect, isPet)` caster selector (`0x62f80c`-`0x62f821`), which the spell builder hands on.
+struct TalentTooltip {
+    display: u32,
+    lines: TalentLines,
+    inspect: bool,
+    pet: bool,
+}
+
 /// The tooltip's talent part for one talent (`0x626e20`): the rank shown, the requirement lines
 /// and the closing hints, read in one view.
-fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<(u32, TalentLines)> {
+fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<TalentTooltip> {
     let (tab, index) = (
         int_arg(args, 0).unwrap_or(0) - 1,
         int_arg(args, 1).unwrap_or(0) - 1,
@@ -398,9 +407,9 @@ fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<(u32, TalentLines)> {
                 }
             }
         }
-        Some((
+        Some(TalentTooltip {
             display,
-            TalentLines {
+            lines: TalentLines {
                 exceptional: t.exceptional,
                 rank_line,
                 reqs,
@@ -408,7 +417,9 @@ fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<(u32, TalentLines)> {
                 next_desc: None,
                 hints,
             },
-        ))
+            inspect,
+            pet,
+        })
     })
     .flatten()
 }
@@ -986,6 +997,7 @@ pub(super) fn set_talent_link(lua: &Lua, this: &Table, id: u32, rank: i32) -> ml
             rank_line,
             ..Default::default()
         },
+        super::tooltip_spell::SpellRenderOpts::default(),
     )
 }
 
@@ -995,14 +1007,26 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetTalent",
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let Some((display, mut lines)) = tooltip_lines(lua, &args) else {
+            let Some(shown) = tooltip_lines(lua, &args) else {
                 return Ok(());
             };
+            let TalentTooltip {
+                display,
+                mut lines,
+                inspect,
+                pet,
+            } = shown;
             if lines.next_spell != 0 {
-                lines.next_desc = super::tooltip_spell::spell_view_of(lua, lines.next_spell, false)
-                    .map(|v| v.description);
+                lines.next_desc =
+                    super::tooltip_spell::spell_view_of(lua, lines.next_spell, pet, inspect)
+                        .map(|v| v.description);
             }
-            super::tooltip_spell::set_spell_with_talent(lua, &this, display, lines)
+            let opts = super::tooltip_spell::SpellRenderOpts {
+                alt_caster: pet,
+                inspect,
+                ..Default::default()
+            };
+            super::tooltip_spell::set_spell_with_talent(lua, &this, display, lines, opts)
         })?,
     )?;
     Ok(())

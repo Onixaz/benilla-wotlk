@@ -407,6 +407,29 @@ pub(crate) fn player_spell_level(
     rank_def.skill_level(spell_skill_value(Some(player), skill_lines, rank_id))
 }
 
+/// `0x7ff070`'s inspect arm (`0x7ff073`-`0x7ff092`): the inspect target's spell rank over five.
+/// Only the active player's own object reads its skill slots (`0x6dc1e9`); any other player's
+/// read every slot and skill value as 0 (`0x6dc2f3`, `0x51a26d`), and no target reads 0
+/// (`0x7ff0cd`).
+pub(crate) fn inspect_spell_level(
+    def: &benilla_formats::SpellDisplay,
+    spell_id: u32,
+    inspect: Option<&benilla_protocol::ObjectFields>,
+    player: Option<&crate::net::ObjectStore>,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    items: Option<&crate::items::Items>,
+) -> u32 {
+    let Some(unit) = inspect else { return 0 };
+    let active = player.and_then(|p| p.0.object_guid());
+    match (unit.object_guid(), active) {
+        (Some(guid), Some(me)) if guid == me => {
+            player_spell_level(def, spell_id, player, skill_lines, catalog, items)
+        }
+        _ => 0,
+    }
+}
+
 /// `0x7ff070`'s pet arm: the pet's level times five, capped at `maxLevel` and divided by five
 /// (`0x71aa70`).
 pub(crate) fn pet_spell_level(def: &benilla_formats::SpellDisplay, pet_level: Option<u32>) -> u32 {

@@ -136,6 +136,15 @@ fn live_world(def: SpellDisplay, time: SpellCastTime, own: &[(u16, u32)]) -> Wor
                        out[#out + 1] = _G["TipTextLeft" .. i]:GetText() or ""
                    end
                    return table.concat(out, "|")
+               end
+               function TalentPlate(inspect, pet)
+                   tip:SetOwner(owner, "ANCHOR_RIGHT")
+                   tip:SetTalent(1, 1, inspect, pet)
+                   local out = {}
+                   for i = 1, tip:NumLines() do
+                       out[#out + 1] = _G["TipTextLeft" .. i]:GetText() or ""
+                   end
+                   return table.concat(out, "|")
                end"#,
         )
         .expect("the plate reader");
@@ -179,6 +188,46 @@ fn plate(world: &mut World, book: &str) -> String {
 
 fn both(world: &mut World, book: &str) -> (f64, String) {
     (info_ms(world, book), plate(world, book))
+}
+
+/// A `SetTalent` plate's lines, `|`-joined.
+fn talent_plate_lines(world: &mut World, inspect: bool, pet: bool) -> String {
+    crate::ui_script::live::with_live_world(world, |s| {
+        s.eval::<String>(&format!("return TalentPlate({inspect}, {pet})"))
+            .expect("the talent plate")
+    })
+    .expect("a VM")
+}
+
+/// The last line of a `SetTalent` plate, which is the cast line for an exceptional talent with no
+/// description.
+fn talent_plate(world: &mut World, inspect: bool, pet: bool) -> String {
+    let lines = talent_plate_lines(world, inspect, pet);
+    lines.rsplit('|').next().unwrap_or_default().to_string()
+}
+
+/// One Fire tab with one exceptional talent whose first rank is `SPELL`.
+fn talent_pages() -> benilla_ui::script::TalentPages {
+    use benilla_ui::script::{TalentPages, TalentRankView, TalentTabView, TalentView};
+    TalentPages {
+        tabs: vec![TalentTabView {
+            id: 41,
+            name: "Fire".into(),
+            ..Default::default()
+        }],
+        talents: vec![vec![TalentView {
+            id: 26,
+            tier: 1,
+            column: 1,
+            ranks: vec![TalentRankView {
+                spell: SPELL,
+                name: "Shot".into(),
+                icon: None,
+            }],
+            exceptional: true,
+            ..Default::default()
+        }]],
+    }
 }
 
 /// `0x7ff286`-`0x7ff354`: haste first, then the ranged 500 ms, then our attack time over the worn item's delay, cut to a whole millisecond.
@@ -528,4 +577,73 @@ fn a_weapon_spells_plate_and_verb_read_the_worn_weapons_skill_line() {
     // The sword's line at 400 is level 60 after the row's maxLevel cap: 1000 + 10 * (60 - 10) =
     // 1500 ms. The spell's own line at 100 would read 20 and 1100 ms.
     assert_eq!(both(&mut world, "spell"), (1500.0, "1.5 sec".to_string()));
+}
+
+/// `0x62f819` -> `0x626eff`: `SetTalent`'s isPet makes the exceptional talent's plate the pet's
+/// view (`0x623984`), whose level is the pet bar's pet (`0x7ff09a`): 1000 + 10 * (50 - 10) =
+/// 1400 ms, not the player's skill line at 400 (level 80: 1700 ms).
+#[test]
+fn a_pet_talents_plate_reads_the_pets_level() {
+    use benilla_ui::script::TalentInfo;
+    let own = vec![
+        speed(1.0),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, 400 | 400 << 16),
+    ];
+    let def = SpellDisplay {
+        base_level: 10,
+        ..Default::default()
+    };
+    let mut world = live_world(def, row(1000, 10, 0), &own);
+    stream_unit(&mut world, SUMMON, 50, 0.5);
+    pet_bar(&mut world, SUMMON);
+    let mut info = TalentInfo::default();
+    info.enter_world(|| Some(talent_pages()));
+    info.update_pet_tabs(1, || Some(talent_pages()));
+    world.insert_resource(crate::ui_talent::TalentState(info));
+    assert_eq!(talent_plate(&mut world, false, true), "1.4 sec");
+    assert_eq!(plate(&mut world, "spell"), "1.7 sec");
+}
+
+/// `0x62f80c` -> `0x626efc`: `SetTalent`'s isInspect makes the plate the inspect target's view
+/// (`0x623951`), whose `0x7ff070` level is 0 for any player but us (`0x6dc1e9`): 1000 + 10 * (0 -
+/// 10) = 900 ms, not our skill line at 400 (1700 ms); its cost (`0x623bb9`) reads the inspected
+/// unit's base mana (50, not our 137).
+#[test]
+fn an_inspected_players_talent_plate_reads_level_zero() {
+    use benilla_ui::script::TalentInfo;
+    const INSPECT: u64 = 0x20;
+    let own = vec![
+        speed(1.0),
+        (f::FIELD_UNIT_BASE_MANA, 1373),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, 400 | 400 << 16),
+    ];
+    let def = SpellDisplay {
+        base_level: 10,
+        mana_cost_pct: 10,
+        ..Default::default()
+    };
+    let mut world = live_world(def, row(1000, 10, 0), &own);
+    stream(
+        &mut world,
+        INSPECT,
+        0x19,
+        &[
+            (f::FIELD_UNIT_HEALTH, 100),
+            (f::FIELD_UNIT_LEVEL, 80),
+            (f::FIELD_UNIT_BASE_MANA, 500),
+        ],
+    );
+    let mut guid = crate::ui_inspect::InspectGuid::default();
+    guid.set(INSPECT);
+    world.insert_resource(guid);
+    let mut info = TalentInfo::default();
+    info.set_inspect_target(INSPECT, Some(talent_pages()));
+    world.insert_resource(crate::ui_talent::TalentState(info));
+    let lines = talent_plate_lines(&mut world, true, false);
+    assert!(lines.contains("50 Mana"), "{lines}");
+    assert!(!lines.contains("137 Mana"), "{lines}");
+    assert_eq!(talent_plate(&mut world, true, false), "0.9 sec");
+    assert_eq!(plate(&mut world, "spell"), "1.7 sec");
 }

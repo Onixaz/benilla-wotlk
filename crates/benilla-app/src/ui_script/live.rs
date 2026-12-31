@@ -2331,12 +2331,14 @@ impl LiveState for LiveView<'_, '_> {
         form != 0 && d.shapeshift_form == Some(u32::from(form))
     }
 
-    /// The spell tooltip builder at the hover: the player's or its pet's view of the spell, from
-    /// the state as it is now; the reference builds it whole at the call and keeps nothing.
+    /// The spell tooltip builder at the hover: the player's, its pet's or the inspect target's
+    /// view of the spell, from the state as it is now; the reference builds it whole at the call
+    /// and keeps nothing.
     fn spell_tooltip(
         &self,
         spell_id: u32,
         alt_caster: bool,
+        inspect: bool,
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<benilla_ui::script::SpellTooltipView> {
         use crate::ui_tooltip::spell_view::{build_view, ViewCaster, ViewCtx};
@@ -2370,7 +2372,31 @@ impl LiveState for LiveView<'_, '_> {
             caster_auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             operands: &operands,
         };
-        if alt_caster {
+        if inspect {
+            // The builder's inspect selector (`0x623951`-`0x623979`), ahead of the pet: the inspect
+            // target's streamed unit; the cost, form and range read it (`0x623bb9`, `0x624bc6`,
+            // `0x624bfc`, `0x623f8d`), while the haste and the ranged weapon scale stay ours
+            // (`0x7ff257`, `0x7ff2ab`).
+            let guid = self.inspect.inspect_target().unwrap_or(0);
+            let entity = (guid != 0)
+                .then(|| self.index.as_ref()?.0.get(&guid).copied())
+                .flatten();
+            let fields = entity
+                .and_then(|e| self.stores.get(e).ok())
+                .map(|s| &s.0)
+                .filter(|f| f.is_unit());
+            let entity = entity.filter(|_| fields.is_some());
+            vctx.caster = ViewCaster::Inspect(fields);
+            vctx.caster_auras = entity.and_then(|e| self.auras.get(e).ok());
+            vctx.form = fields.map_or(0, |f| f.unit_shapeshift_form());
+            vctx.range_caster =
+                entity
+                    .and_then(|e| units.unit(e))
+                    .unwrap_or(benilla_formats::RangeUnit::still(
+                        crate::spell::DEFAULT_REACH,
+                    ));
+            vctx.attack_target = entity.and_then(|e| units.attack_target(e));
+        } else if alt_caster {
             // The builder's pet selector: the pet info's pet, the pet bar's (`0x5d3390(0)`,
             // `0x623984`-`0x6239a1`); the haste multiply still reads the player's charm
             // else summon unit (`0x7ff22c`-`0x7ff24f`).
