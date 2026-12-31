@@ -130,6 +130,21 @@ impl NumberArg for Value {
     }
 }
 
+/// The same read without taking the value, for a binding that holds its arguments: only a string is
+/// cloned, for `coerce_number`. Cloning and dropping every argument to read it by value cost
+/// `AddMessage` about 20 ns a call.
+impl NumberArg for &Value {
+    #[inline]
+    fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>> {
+        match self {
+            Value::Integer(i) => Ok(Some(*i as f64)),
+            Value::Number(n) => Ok(Some(*n)),
+            Value::String(_) => lua.coerce_number(self.clone()),
+            _ => Ok(None),
+        }
+    }
+}
+
 impl NumberArg for NumArg {
     /// The left arm is `lua_tonumber` of a number or `coerce_number` of a numeric string, the
     /// double the `Value` form reads; the right arm is what `coerce_number` refused.
@@ -730,11 +745,11 @@ mod tests {
         }
     }
 
-    /// The `Value` read answers numbers and non-strings without Lua and gives only a string to
-    /// `coerce_number`. For every kind of value it answers as `coerce_number` (one push and
-    /// `lua_tonumber`) and as Lua's own `tonumber` do: numbers as themselves, strings as
-    /// `luaO_str2d` reads them, and nil, booleans, tables, functions, threads and userdata as no
-    /// number.
+    /// The `Value` read, by value and by reference, answers numbers and non-strings without Lua and
+    /// gives only a string to `coerce_number`. For every kind of value it answers as
+    /// `coerce_number` (one push and `lua_tonumber`) and as Lua's own `tonumber` do: numbers as
+    /// themselves, strings as `luaO_str2d` reads them, and nil, booleans, tables, functions,
+    /// threads and userdata as no number.
     #[test]
     fn the_value_read_answers_as_lua_tonumber_for_every_kind() {
         let lua = lua();
@@ -798,6 +813,8 @@ mod tests {
                 .unwrap()
                 .map(f64::to_bits);
             let fast = v.clone().lua_number(&lua).unwrap().map(f64::to_bits);
+            let by_ref = (&v).lua_number(&lua).unwrap().map(f64::to_bits);
+            assert_eq!(by_ref, fast, "by reference {v:?}");
             assert_eq!(fast, slow, "coerce_number {v:?}");
             assert_eq!(fast, lua_own, "tonumber {v:?}");
             if !matches!(v, Value::Integer(_) | Value::Number(_) | Value::String(_)) {

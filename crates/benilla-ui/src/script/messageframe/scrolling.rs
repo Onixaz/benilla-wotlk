@@ -55,7 +55,7 @@ fn tointeger(lua: &Lua, v: Value) -> i32 {
 /// a numeric string counts, then clamped to 0..1 before the dword store. Both compares are
 /// unordered for NaN, which therefore reads as 1.
 fn colour_channel(lua: &Lua, v: &Value) -> f32 {
-    let x = crate::script::binding_abi::bare_number(lua, v.clone());
+    let x = crate::script::binding_abi::bare_number(lua, v);
     if x < 0.0 {
         0.0
     } else if x < 1.0 {
@@ -205,7 +205,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 // `0x973138` without rgb): truncation, 0x80000000 past the i32 range, 0 when the
                 // test fails.
                 let tag = |v: &Value| -> mlua::Result<i32> {
-                    Ok(crate::script::binding_abi::number_of(lua, v.clone())?
+                    Ok(crate::script::binding_abi::number_of(lua, v)?
                         .map_or(0, crate::script::binding_abi::ftol))
                 };
                 // The chat-type index (`ChatFrame.lua` passes `info.id`), kept as its dword.
@@ -249,7 +249,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(());
                 };
                 for v in [&r, &g, &b] {
-                    if number_of(lua, v.clone())?.is_none() {
+                    if number_of(lua, v)?.is_none() {
                         return Ok(());
                     }
                 }
