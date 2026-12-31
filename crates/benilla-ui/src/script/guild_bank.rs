@@ -1561,7 +1561,7 @@ mod tests {
             let refused = Some(HostAnswer::GuildBank(GuildBankVerdict::Refused(
                 "ERR_GUILD_BANK_BOUND_ITEM",
             )));
-            in_call::run(&mut s, refused, "PickupGuildBankItem(1, 10)");
+            in_call::run(&mut s, refused.clone(), "PickupGuildBankItem(1, 10)");
             // The line's sound ahead of its event (`0x52172d`, `0x52188a`).
             assert_eq!(
                 crate::script::tick::fired::names(),
@@ -1575,7 +1575,7 @@ mod tests {
 
             // The bank-to-bag swap: the line with the item still held, then the clear.
             s.run("HELD_AT_LINE = nil").unwrap();
-            in_call::run(&mut s, refused, "PickupContainerItem(0, 1)");
+            in_call::run(&mut s, refused.clone(), "PickupContainerItem(0, 1)");
             let fired = crate::script::tick::fired::names();
             assert_eq!(fired[1], "UI_ERROR_MESSAGE", "{fired:?}");
             assert!(
