@@ -648,7 +648,14 @@ fn control_body(
     if let Some(z) = vehicle_zoom {
         rig.apply_vehicle_zoom(z, zoom_bounds);
     }
-    apply_zoom_scroll(zoom, dt, &mut rig, zoom_bounds, zoom_floor);
+    apply_zoom_scroll(
+        zoom,
+        dt,
+        &mut rig,
+        zoom_bounds,
+        zoom_floor,
+        pointer.0.move_speed,
+    );
 
     // Free fly is a dev tool on the dev chord: a bare `F` is the player's to bind.
     if crate::run_mode::dev_chord(&keys, KeyCode::KeyF) {

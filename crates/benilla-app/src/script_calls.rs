@@ -434,6 +434,12 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             BindingInput::Fire(FiredInput::CameraZoomOut(yards)) => {
                 crate::player::camera_zoom::zoom_in_call(world, -yards);
             }
+            BindingInput::Fire(FiredInput::MoveViewStart(motion, factor)) => {
+                crate::player::camera_view::motion::start_in_call(world, motion, factor);
+            }
+            BindingInput::Fire(FiredInput::MoveViewStop(motion)) => {
+                crate::player::camera_view::motion::stop_in_call(world, motion);
+            }
         })
         .is_some();
     }
