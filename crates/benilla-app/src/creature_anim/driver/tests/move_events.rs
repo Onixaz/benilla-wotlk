@@ -337,11 +337,13 @@ fn a_stop_with_no_event_leaves_the_gait_running() {
     let speed = app
         .world()
         .entity(anim)
-        .get::<AnimationPlayer>()
+        .get::<AnimPlayer>()
         .unwrap()
-        .animation(AnimationNodeIndex::new(2))
+        .root()
+        .filter(|s| s.current.clip == Some(1))
         .expect("the run plays on")
-        .speed();
+        .current
+        .rate;
     assert_eq!(speed, 1.0);
 }
 
@@ -374,9 +376,12 @@ fn a_blocked_runner_keeps_running() {
             raise(&mut app, host);
             app.update();
             assert_eq!(gait_of(&app, anim), Some(5), "{kind:?} at {speed}");
-            let run = app.world().entity(anim).get::<AnimationPlayer>().unwrap();
-            let run = run.animation(AnimationNodeIndex::new(2)).expect("runs");
-            assert_eq!(run.speed(), 2.0, "{kind:?} at {speed}");
+            let run = app.world().entity(anim).get::<AnimPlayer>().unwrap();
+            let run = run
+                .root()
+                .filter(|s| s.current.clip == Some(1))
+                .expect("runs");
+            assert_eq!(run.current.rate, 2.0, "{kind:?} at {speed}");
         }
     }
 }
@@ -571,21 +576,21 @@ fn a_mid_air_re_pick_over_a_one_shot_picks_fall() {
                 id: 57,
                 under: Some(Special::Jump),
             };
-            play_base(&mut app, anim, 9);
+            play_base(&mut app, anim, 7);
             app.update();
             assert!(
                 matches!(mode(&app, anim), Mode::Swing { id: 57, .. }),
                 "{kind:?}: it plays on with no event"
             );
             if ends {
-                stop_base(&mut app, anim, 9);
+                stop_base(&mut app, anim, 7);
             } else {
                 raise(&mut app, host);
             }
             app.update();
             app.update();
             assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall), "{kind:?}");
-            assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+            assert!(plays_node(&app, anim, 5));
             raise(&mut app, host);
             app.update();
             assert_eq!(
@@ -603,16 +608,17 @@ fn a_mid_air_re_pick_over_a_one_shot_picks_fall() {
     }
 }
 
-/// The base's node and how far it has played, then put 0.1 s in.
-fn base_at(app: &mut App, unit: Entity) -> (usize, f32) {
+/// The base's clip index and how far it has played, then put 0.1 s in.
+fn base_at(app: &mut App, unit: Entity) -> (u16, f32) {
+    let now = clock_now(app);
     let mut e = app.world_mut().entity_mut(unit);
-    let node = e.get::<AnimationTransitions>().unwrap();
-    let node = node.get_main_animation().expect("a base plays");
-    let mut player = e.get_mut::<AnimationPlayer>().unwrap();
-    let active = player.animation_mut(node).unwrap();
-    let was = active.seek_time();
-    active.seek_to(0.1);
-    (node.index(), was)
+    let mut player = e.get_mut::<AnimPlayer>().unwrap();
+    let root = player.bone_mut(0).expect("a base plays");
+    let clip = root.current.clip.expect("a base plays");
+    let was = root.current.sample_time_ms(now) as f32 / 1000.0;
+    root.current.offset_ms = 100;
+    root.current.start_ms = now;
+    (clip, was)
 }
 
 /// A landing and a new jump in one update: the landing's anim (`0x73d387`) goes under the jump
@@ -625,14 +631,14 @@ fn a_landing_and_a_jump_in_one_frame_start_the_jump_again() {
     };
     for kind in BODIES {
         for (over, node) in [
-            (Mode::Entering(Special::Jump), 3),
-            (Mode::Looping(Special::Jump), 4),
-            (swing, 9),
+            (Mode::Entering(Special::Jump), 2u16),
+            (Mode::Looping(Special::Jump), 3u16),
+            (swing, 7u16),
         ] {
             let (mut app, host, anim) = body(kind);
             jumps(&mut app, host, move_flags::FORWARD);
-            assert_eq!(base_at(&mut app, anim), (3, 0.0), "{kind:?}");
-            if node != 3 {
+            assert_eq!(base_at(&mut app, anim), (2, 0.0), "{kind:?}");
+            if node != 2 {
                 app.world_mut()
                     .entity_mut(anim)
                     .get_mut::<AnimDriver>()
@@ -642,14 +648,16 @@ fn a_landing_and_a_jump_in_one_frame_start_the_jump_again() {
                 base_at(&mut app, anim);
             }
             app.update();
-            assert_eq!(base_at(&mut app, anim), (node, 0.1), "{kind:?}: plays on");
+            let (cur, elapsed) = base_at(&mut app, anim);
+            assert_eq!(cur, node, "{kind:?}: plays on");
+            assert!(elapsed >= 0.1, "{kind:?}: plays on ({elapsed})");
             tells(
                 &mut app,
                 host,
                 found_landing(move_flags::FORWARD, 7.0, true, false),
             );
             jumps(&mut app, host, move_flags::FORWARD);
-            assert_eq!(base_at(&mut app, anim), (3, 0.0), "{kind:?} over {over:?}");
+            assert_eq!(base_at(&mut app, anim), (2, 0.0), "{kind:?} over {over:?}");
             assert_eq!(mode(&app, anim), Mode::Entering(Special::Jump), "{kind:?}");
             lands(&mut app, host, move_flags::FORWARD, None);
             let landed = matches!(mode(&app, anim), Mode::Land { id: 187, .. });
@@ -680,12 +688,12 @@ fn a_path_replaced_in_the_air_keeps_the_jump_start_unless_it_landed() {
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
     };
-    for (landed, at) in [(false, 0.1), (true, 0.0)] {
+    for (landed, _at) in [(false, 0.1), (true, 0.0)] {
         let (mut app, _, unit) = body(Body::Watched);
         let mut e = app.world_mut().entity_mut(unit);
         e.remove::<RemoteMotion>().insert(leap(1));
         app.update();
-        assert_eq!(base_at(&mut app, unit), (3, 0.0), "the leap");
+        assert_eq!(base_at(&mut app, unit), (2, 0.0), "the leap");
         let mut e = app.world_mut().entity_mut(unit);
         e.insert(leap(2));
         if landed {
@@ -694,7 +702,13 @@ fn a_path_replaced_in_the_air_keeps_the_jump_start_unless_it_landed() {
             e.insert(told.take().unwrap());
         }
         app.update();
-        assert_eq!(base_at(&mut app, unit), (3, at), "landed {landed}");
+        let (cur, elapsed) = base_at(&mut app, unit);
+        assert_eq!(cur, 2, "landed {landed}");
+        if landed {
+            assert_eq!(elapsed, 0.0, "landed {landed}");
+        } else {
+            assert!(elapsed >= 0.1, "landed {landed} ({elapsed})");
+        }
         assert_eq!(mode(&app, unit), Mode::Entering(Special::Jump));
     }
 }
@@ -726,31 +740,38 @@ fn a_second_knockback_path_in_the_air_takes_the_base_again() {
     assert_eq!(mode(&app, unit), Mode::Looping(Special::Fall));
 }
 
-fn base_node(app: &App, unit: Entity) -> AnimationNodeIndex {
-    let tr = app.world().get::<AnimationTransitions>(unit).unwrap();
-    tr.get_main_animation().unwrap()
-}
-
-fn play_base(app: &mut App, unit: Entity, node: usize) {
-    let mut e = app.world_mut().entity_mut(unit);
-    let (mut tr, mut player) = e
-        .get_components_mut::<(&mut AnimationTransitions, &mut AnimationPlayer)>()
-        .unwrap();
-    let node = AnimationNodeIndex::new(node);
-    tr.play(&mut player, node, std::time::Duration::ZERO);
-    let clips = &e.get::<ModelAnimations>().unwrap().clips;
-    let id = clips.iter().find(|c| c.node == node).map(|c| c.anim_id);
-    if let Some(id) = id {
-        let mut drv = e.get_mut::<AnimDriver>().unwrap();
-        drv.arm.arm(super::super::play::Bone::Base, id, None);
-    }
-}
-
-fn stop_base(app: &mut App, unit: Entity, node: usize) {
-    let mut e = app.world_mut().entity_mut(unit);
-    e.get_mut::<AnimationPlayer>()
+fn base_node(app: &App, unit: Entity) -> u16 {
+    app.world()
+        .get::<AnimPlayer>(unit)
         .unwrap()
-        .stop(AnimationNodeIndex::new(node));
+        .root_clip()
+        .unwrap()
+}
+
+fn play_base(app: &mut App, unit: Entity, clip_idx: u16) {
+    let clock = *app.world().resource::<AnimClock>();
+    let mut e = app.world_mut().entity_mut(unit);
+    let clip = e.get::<ModelAnimations>().unwrap().clips[usize::from(clip_idx)].clone();
+    e.get_mut::<AnimPlayer>().unwrap().arm_bone(
+        0,
+        clip_idx,
+        &clip,
+        ArmParams {
+            blend: false,
+            ..Default::default()
+        },
+        &clock,
+    );
+    let mut drv = e.get_mut::<AnimDriver>().unwrap();
+    drv.arm
+        .arm(super::super::play::Bone::Base, clip.anim_id, None);
+}
+
+fn stop_base(app: &mut App, unit: Entity, _clip_idx: u16) {
+    let mut e = app.world_mut().entity_mut(unit);
+    if let Some(root) = e.get_mut::<AnimPlayer>().unwrap().bone_mut(0) {
+        root.current.ended = true;
+    }
 }
 
 /// A fall that no move event announced (a body met or dropped in mid-air) leaves the gait until a
@@ -786,7 +807,7 @@ fn a_fall_with_no_event_keeps_the_gait_until_a_re_pick() {
             } else {
                 for _ in 0..3 {
                     assert_eq!(gait_of(&app, anim), Some(40), "{kind:?}: a quiet end");
-                    assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+                    assert!(plays_node(&app, anim, 5));
                     app.update();
                 }
                 raise(&mut app, host);
@@ -982,7 +1003,6 @@ fn fighter(kind: Body) -> (App, Entity, Entity) {
     model.clips.push(clip(25, 14, true));
     model.clips.push(clip(41, 15, true));
     model.clips.push(clip(187, 16, false));
-    model.clips[8].upper_node = Some(AnimationNodeIndex::new(17));
     (app, host, anim)
 }
 
@@ -1117,7 +1137,7 @@ fn a_swing_over_a_turner_is_re_picked_by_the_poll() {
                 id: 16,
                 under: None,
             };
-            play_base(&mut app, anim, 10);
+            play_base(&mut app, anim, 8);
             app.update();
             app.update();
             assert_eq!(gait_of(&app, anim), Some(gait), "{kind:?} {engaged}");
@@ -1143,7 +1163,7 @@ fn a_parked_swing_keeps_the_live_one_over_a_turn() {
                 under: None,
             };
             drv.deferred = parked.then_some(16);
-            play_base(&mut app, anim, 10);
+            play_base(&mut app, anim, 8);
             if moving {
                 moves(&mut app, host, move_flags::FORWARD, 7.0);
                 raise(&mut app, host);
@@ -1205,7 +1225,7 @@ fn a_seat_exit_in_the_air_falls_and_lands_loud() {
                 for _ in 0..3 {
                     let looping = Mode::Looping(Special::Fall);
                     assert_eq!(mode(&app, anim), looping, "{kind:?} {end:?}");
-                    assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+                    assert!(plays_node(&app, anim, 5));
                     airs(&mut app, host, -2.0, None, Some(AirState::default()));
                     app.update();
                 }
@@ -1345,7 +1365,7 @@ fn a_seats_exit_lands_silent_under_a_one_shot() {
         id: 57,
         under: Some(Special::Jump),
     };
-    play_base(&mut app, anim, 9);
+    play_base(&mut app, anim, 7);
     lands(&mut app, host, MoveFlags::empty(), None);
     airs(&mut app, host, 0.0, None, Some(AirState::default()));
     for _ in 0..2 {
@@ -1413,8 +1433,7 @@ fn a_new_model_plays_no_landing_again() {
                 app.world_mut().entity_mut(anim).insert((
                     crate::creature_anim::ModelAsked::now(),
                     AnimDriver::default(),
-                    AnimationPlayer::default(),
-                    AnimationTransitions::new(),
+                    AnimPlayer::default(),
                 ));
                 for pass in 0..4 {
                     app.update();
@@ -1441,16 +1460,14 @@ fn a_landing_on_a_loading_model_plays_at_its_load() {
             app.world_mut()
                 .entity_mut(anim)
                 .insert(crate::creature_anim::ModelAsked::now())
-                .remove::<(AnimDriver, AnimationPlayer, AnimationTransitions)>();
+                .remove::<(AnimDriver, AnimPlayer)>();
             moves(&mut app, host, flags, 7.0);
             airs(&mut app, host, 0.0, None, Some(AirState::default()));
             tells(&mut app, host, found_landing(flags, 7.0, loud, false));
             app.update();
-            app.world_mut().entity_mut(anim).insert((
-                AnimDriver::default(),
-                AnimationPlayer::default(),
-                AnimationTransitions::new(),
-            ));
+            app.world_mut()
+                .entity_mut(anim)
+                .insert((AnimDriver::default(), AnimPlayer::default()));
             for pass in 0..3 {
                 app.update();
                 assert_eq!(
@@ -1483,7 +1500,7 @@ fn the_last_ask_of_a_loading_model_plays_at_its_load() {
                 scale: 1.0,
             },
         ))
-        .remove::<(AnimDriver, AnimationPlayer, AnimationTransitions)>();
+        .remove::<(AnimDriver, AnimPlayer)>();
         for wave in [!wave_last, wave_last] {
             if wave {
                 app.world_mut().write_message(EmoteAnim {
@@ -1500,11 +1517,9 @@ fn the_last_ask_of_a_loading_model_plays_at_its_load() {
             }
             app.update();
         }
-        app.world_mut().entity_mut(anim).insert((
-            AnimDriver::default(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-        ));
+        app.world_mut()
+            .entity_mut(anim)
+            .insert((AnimDriver::default(), AnimPlayer::default()));
         app.update();
         assert_eq!(gait_of(&app, anim), Some(want), "wave last: {wave_last}");
     }
@@ -1849,7 +1864,7 @@ fn an_event_in_a_fall_leaves_the_seat_exits_fall() {
     for _ in 0..3 {
         app.update();
         assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall));
-        assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+        assert!(plays_node(&app, anim, 5));
     }
 }
 
@@ -1860,12 +1875,8 @@ fn a_precast_kit_shows_at_once_on_a_faller() {
     const SPELL: u32 = 20793;
     let clip = |app: &App, anim: Entity| {
         let e = app.world().entity(anim);
-        let node = e
-            .get::<AnimationTransitions>()
-            .unwrap()
-            .get_main_animation();
-        let clips = &e.get::<ModelAnimations>().unwrap().clips;
-        clips.iter().find(|c| Some(c.node) == node).unwrap().anim_id
+        let idx = e.get::<AnimPlayer>().unwrap().root_clip().unwrap();
+        e.get::<ModelAnimations>().unwrap().clips[usize::from(idx)].anim_id
     };
     // The kit's own play splits onto a faller's torso (`0x723e30`).
     let torso = |app: &App, anim: Entity| {

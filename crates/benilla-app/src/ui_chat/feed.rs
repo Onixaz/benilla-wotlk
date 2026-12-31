@@ -1079,7 +1079,7 @@ pub(super) struct AddParams<'w, 's> {
 /// What building a line left: the line back while a name it needs is not cached (`0x509f92` ->
 /// `0x50ad82`), else the steps that add it, in order, none for a line that prints nothing.
 enum Built {
-    Held(ChatLine),
+    Held(Box<ChatLine>),
     Steps(Vec<Step>),
 }
 
@@ -1220,7 +1220,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             if (name.is_none() && sender_waits(&msg)) || target_waits {
                 msg.sender_name = msg.sender_name.or(name);
                 msg.receiver_name = msg.receiver_name.or(target_name);
-                return Built::Held(ChatLine::Wire { msg });
+                return Built::Held(Box::new(ChatLine::Wire { msg }));
             }
             // An addon line signals `CHAT_MSG_ADDON` with the sender's name or `""`, nothing else
             // (`0x509fd8` -> `0x50a0fa`).
@@ -1331,6 +1331,9 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             // text again.
             let mut text = langs.garble(language, &plain);
 
+            // The channel string is masked ahead of the spam filter (`0x50a4ad`-`0x50a5d5`).
+            let channel_masked = text_filter.masked(&channels.numbered(&channel_base));
+
             // The text filters, on the garbled buffer as in the reference: spam first, then the
             // mask, so a dropped line consumes no mask indices (the phase is global).
             if text_filter.should_drop(wire_type, flag_of_tag(msg.chat_tag), langs.is_gm(), &text) {
@@ -1363,6 +1366,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                     .to_string(),
                 language_id: language,
                 channel: channel_base,
+                channel_masked,
                 flag: flag_of_tag(msg.chat_tag).to_string(),
                 sender_guid: msg.sender_guid,
                 ..Default::default()
@@ -1414,12 +1418,12 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             let invite = notice == channel_notice::INVITE;
             if a.is_none() || b.is_none() {
                 log.invite_waiting |= invite;
-                return Built::Held(ChatLine::Notice {
+                return Built::Held(Box::new(ChatLine::Notice {
                     notice,
                     channel,
                     a_guid,
                     b_guid,
-                });
+                }));
             }
             if invite {
                 log.invite_waiting = false;
@@ -1587,11 +1591,11 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             };
             let Some(performer_name) = names.chat_record(performer, &commands).map(str::to_string)
             else {
-                return Built::Held(ChatLine::TextEmote {
+                return Built::Held(Box::new(ChatLine::TextEmote {
                     performer,
                     text_id,
                     target,
-                });
+                }));
             };
             let Some(cat) = emote_texts.as_deref() else {
                 debug!("chat: text emote {text_id} from {performer:#x} has no sentence source");
@@ -1765,7 +1769,7 @@ fn add_one(world: &mut World, line: ChatLine) -> Option<ChatLine> {
         }
     };
     match built {
-        Built::Held(line) => Some(line),
+        Built::Held(line) => Some(*line),
         Built::Steps(steps) => {
             for step in steps {
                 run_step(world, &mut script, step);
@@ -1849,6 +1853,10 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
                 );
             }
             let after = deliver_mid(&mut world.resource_mut::<ChannelState>(), &mut event);
+            // The same mask on a composed line's channel string, once the stamp has numbered it.
+            let mut shown = event.channel.clone();
+            crate::text_filter::mask_in_world(world, &mut shown);
+            event.channel_masked = (shown != event.channel).then_some(shown);
             let record = composed_record(&event);
             route_in_world(world, script, &event, record);
             if deliver_after(&mut world.resource_mut::<ChannelState>(), after) {
@@ -2043,7 +2051,7 @@ fn queue_composed(world: &mut World, line: ChatLine) {
         }
     };
     match built {
-        Built::Held(line) => world.resource_mut::<ChatLog>().pending.push((line, false)),
+        Built::Held(line) => world.resource_mut::<ChatLog>().pending.push((*line, false)),
         Built::Steps(steps) => {
             for step in steps {
                 match step {

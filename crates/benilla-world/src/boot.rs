@@ -68,17 +68,15 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
                 ..default()
             },
         })
-        // Unused Bevy plugins (`bevy_audio`, `bevy_gltf`, `bevy_anti_alias`, `bevy_post_process`,
-        // `bevy_scene`, `bevy_text`, `bevy_gilrs`, `bevy_input_focus`, `bevy_picking`) are off at
-        // compile time in the workspace `Cargo.toml`. Kept though they look idle: gizmos
-        // (bowstring, fishing line) and sprites (the FrameXML quad pass); the ForwardDecal family
-        // is registered inside `PbrPlugin::build`, so it cannot be disabled on its own.
-        //
-        // M2 bones are posed directly by `rig_anim::pose::evaluate_rig_poses`; `WorldFoundation`
-        // registers only the clock/transition systems (`advance_transitions`, `advance_animations`,
-        // `expire_completed_transitions`) without `animate_targets`, `thread_animation_graphs` or
-        // `trigger_untargeted_animation_events`.
-        .disable::<bevy::animation::AnimationPlugin>()
+    // Unused Bevy plugins (`bevy_animation`, `bevy_audio`, `bevy_gltf`, `bevy_anti_alias`,
+    // `bevy_post_process`, `bevy_scene`, `bevy_text`, `bevy_gilrs`, `bevy_input_focus`,
+    // `bevy_picking`) are off at compile time in the workspace `Cargo.toml`. Kept though they
+    // look idle: gizmos (bowstring, fishing line) and sprites (the FrameXML quad pass); the
+    // ForwardDecal family is registered inside `PbrPlugin::build`, so it cannot be disabled on
+    // its own.
+    //
+    // M2 bones are posed directly by `rig_anim::pose::evaluate_rig_poses` from
+    // `rig_anim::AnimPlayer` and `rig_anim::AnimClock`.
 }
 
 /// The IO, async-compute and compute pools' thread counts on `cores`, with an optional compute

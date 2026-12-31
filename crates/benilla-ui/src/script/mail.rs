@@ -102,6 +102,8 @@ pub struct MailInboxRow {
     pub attachments: Vec<Option<MailAttachmentView>>,
     /// `GetInboxText`'s body: `None` for no letter or an auction notice (`0x570c6d`).
     pub body: Option<String>,
+    /// `body` is a player mail's own letter, which `GetInboxText` masks (`0x570c78`, `0x570c97`).
+    pub body_filtered: bool,
     /// `Stationery.dbc`'s texture basename.
     pub stationery_texture: Option<String>,
     /// `GetInboxText`'s `isTakeable` (`0x570e5a`).
@@ -712,9 +714,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 mark_as_read(&mut model, index);
                 row(lua, &model, index, MailRead::Text)
             };
-            let Some(r) = r else {
+            let Some(mut r) = r else {
                 return Ok(values(vec![Value::Nil; 4]));
             };
+            if r.body_filtered {
+                r.body = r.body.map(|b| super::calls::masked(lua, &b));
+            }
             Ok(values(vec![
                 opt_str(lua, &r.body)?,
                 opt_str(lua, &r.stationery_texture)?,
@@ -1374,7 +1379,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let slot = lua
                 .coerce_number(index)?
                 .map(|n| super::binding_abi::ftol(n - 1.0) as u32 as usize);
-            let clear = super::binding_abi::bool_or_default(Some(&clear), false);
+            // `lua_toboolean` (`0x57058b`), not the boolean coercion: Lua truthiness, so `0` and
+            // `"0"` clear too.
+            let clear = !matches!(clear, Value::Nil | Value::Boolean(false));
             let mut model = crate::script::model_mut_of(lua);
             if let Some(key) = click_send_mail_item(&mut model, slot, clear) {
                 drop(model);

@@ -241,7 +241,7 @@ pub struct ParticleEmitter {
     rate_now: f32,
     /// Seconds since spawn, the clip clock of a pinned lane's rate track.
     age: f32,
-    /// The entity whose live `AnimationPlayer` picks the sequence and clip time the tracks sample.
+    /// The entity whose live `AnimPlayer` picks the sequence and clip time the tracks sample.
     host: Option<Entity>,
     /// The sequence slot the timing samples: the idle seed, then the rig's or host's resolved one.
     seq: Option<usize>,
@@ -899,7 +899,7 @@ pub enum EmitClock {
     /// spawn-age clock: the instance is fresh per play, so its global-sequence loops open at phase
     /// 0 with it.
     Effect(Option<usize>),
-    /// A live `AnimationPlayer` picks the slot and clip time each frame, as the reference's animate
+    /// A live `AnimPlayer` picks the slot and clip time each frame, as the reference's animate
     /// kernel samples the current sequence.
     Host(Entity),
 }

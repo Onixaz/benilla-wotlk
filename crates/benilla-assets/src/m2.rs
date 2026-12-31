@@ -5,25 +5,23 @@
 use std::sync::Arc;
 
 use benilla_formats::{
-    hand_grip_finger_poses, parse_m2_animations, parse_m2_attachment_visibility,
-    parse_m2_attachments, parse_m2_bounds, parse_m2_collision_hull, parse_m2_global_sequence_bones,
-    parse_m2_lights, parse_m2_particle_emitters, parse_m2_portrait_camera,
-    parse_m2_render_submeshes, parse_m2_ribbon_emitters, parse_m2_skeleton, CollisionMesh,
-    M2Bounds, M2Light, ParticleEmitterDef,
+    parse_m2_animations, parse_m2_attachment_visibility, parse_m2_attachments, parse_m2_bounds,
+    parse_m2_collision_hull, parse_m2_global_sequence_bones, parse_m2_lights,
+    parse_m2_particle_emitters, parse_m2_portrait_camera, parse_m2_render_submeshes,
+    parse_m2_ribbon_emitters, parse_m2_skeleton, CollisionMesh, M2Bounds, M2Light,
+    ParticleEmitterDef,
 };
-use bevy::animation::graph::AnimationGraph;
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
-use crate::bone_target_id;
 use crate::coords::wow_to_bevy;
 use crate::model::{
-    arm_subtree_roots, billboard_info, build_animation_clip, build_attachments, build_global_bones,
-    build_grip_clip, build_skeleton, finger_subtree_roots, in_subtree, skeleton_pivots,
-    upper_subtree_root, AnimClip, ModelAnimations, ModelAttachment, ModelSkeleton, ModelSubmesh,
+    arm_subtree_roots, billboard_info, build_attachments, build_global_bones, build_pose_clip,
+    build_skeleton, finger_subtree_roots, skeleton_pivots, upper_subtree_root, AnimClip,
+    ModelAnimations, ModelAttachment, ModelSkeleton, ModelSubmesh,
 };
 
 /// A loaded M2: its batches, bounds, collision hull, rig, animations, effects and cameras.
@@ -472,9 +470,6 @@ impl AssetLoader for M2ModelLoader {
             })
             .collect();
         let animations = {
-            let mut graph = AnimationGraph::new();
-            let root = graph.root;
-            // The pose bake mirrors the graph: update it beside every mask group and `add_clip*`.
             let key_bones: Vec<(u8, u16)> = (0..35i16)
                 .filter(|&k| k != 26)
                 .filter_map(|k| {
@@ -485,168 +480,67 @@ impl AssetLoader for M2ModelLoader {
                         .map(|i| (k as u8, i as u16))
                 })
                 .collect();
+            let arm_bones = arm_subtree_roots(&skeleton_raw, &attachments);
+            let upper_bone = upper_subtree_root(&skeleton_raw);
+            let finger_bones = finger_subtree_roots(&skeleton_raw);
             let mut pose = crate::model::PoseSource {
-                bone_masks: vec![0u64; skeleton_raw.bones.len()],
+                clips: Vec::with_capacity(sequences.len()),
                 key_bones,
-                ..Default::default()
+                upper_bone,
+                arm_bones,
+                finger_bones,
+                bone_parents: skeleton_raw.bones.iter().map(|b| b.parent).collect(),
+                bone_key_ids: skeleton_raw.bones.iter().map(|b| b.key_bone).collect(),
             };
-            // Groups 0 and 1 hold every joint outside the right and the left arm, so a node masked
-            // with one animates only that arm.
-            let arm_roots = arm_subtree_roots(&skeleton_raw, &attachments);
-            if let Some((right_root, left_root)) = arm_roots {
-                for i in 0..skeleton_raw.bones.len() {
-                    let target = bone_target_id(i as u16);
-                    if !in_subtree(&skeleton_raw, i, right_root) {
-                        graph.add_target_to_mask_group(target, 0);
-                        pose.bone_masks[i] |= 1 << 0;
-                    }
-                    if !in_subtree(&skeleton_raw, i, left_root) {
-                        graph.add_target_to_mask_group(target, 1);
-                        pose.bone_masks[i] |= 1 << 1;
-                    }
-                }
-            }
-            // Group 2 holds every joint outside the upper body: the legs and the pelvis.
-            let upper_root = upper_subtree_root(&skeleton_raw);
-            if let Some(upper_root) = upper_root {
-                for i in 0..skeleton_raw.bones.len() {
-                    if !in_subtree(&skeleton_raw, i, upper_root) {
-                        graph.add_target_to_mask_group(bone_target_id(i as u16), 2);
-                        pose.bone_masks[i] |= 1 << 2;
-                    }
-                }
-            }
-            // Groups 3 and 4 hold every joint outside the right and the left fingers, for the
-            // weapon grip (the reference's hand close).
-            let finger_roots = finger_subtree_roots(&skeleton_raw);
-            for i in 0..skeleton_raw.bones.len() {
-                let target = bone_target_id(i as u16);
-                if !finger_roots[0].is_empty()
-                    && !finger_roots[0]
-                        .iter()
-                        .any(|&r| in_subtree(&skeleton_raw, i, r))
-                {
-                    graph.add_target_to_mask_group(target, 3);
-                    pose.bone_masks[i] |= 1 << 3;
-                }
-                if !finger_roots[1].is_empty()
-                    && !finger_roots[1]
-                        .iter()
-                        .any(|&r| in_subtree(&skeleton_raw, i, r))
-                {
-                    graph.add_target_to_mask_group(target, 4);
-                    pose.bone_masks[i] |= 1 << 4;
-                }
-            }
             // A 3.3.5a model has no playable lookup, so the loader-idle seed is id 0, not file
             // slot 0.
             let playable_animation_lookup = Vec::new();
             let animation_lookup = benilla_formats::parse_m2_animation_lookup(&m2);
-            let mut clips = Vec::new();
+            let mut clips = Vec::with_capacity(sequences.len());
             let idle_id = 0;
             let mut first_seq = None;
-            for (i, anim) in sequences.iter().enumerate() {
-                // Every sequence becomes a clip, since the clip is the sequence clock;
-                // `poses_bones` says whether it also needs a rig.
-                {
-                    let (clip, pose_clip, poses_bones) = build_animation_clip(anim, &skeleton);
-                    // `first_seq` asks whether the seed needs a rig; `ModelAnimations::idle_seq`
-                    // makes the same selection without that gate.
-                    if first_seq.is_none() && anim.anim_id == idle_id && idle_pose_differs(anim) {
-                        first_seq = Some(clips.len());
-                    }
-                    let pose_idx = pose.clips.len() as u32;
-                    pose.clips.push(pose_clip);
-                    let clip = ctx.add_labeled_asset(format!("clip{i}"), clip);
-                    let node = graph.add_clip(clip.clone(), 1.0, root);
-                    pose.set_node(node, pose_idx, 0);
-                    // The sheath family (89/90) gets per-arm masked nodes.
-                    let arm_nodes =
-                        (matches!(anim.anim_id, 89 | 90) && arm_roots.is_some()).then(|| {
-                            let nodes = (
-                                graph.add_clip_with_mask(clip.clone(), 1 << 0, 1.0, root),
-                                graph.add_clip_with_mask(clip.clone(), 1 << 1, 1.0, root),
-                            );
-                            pose.set_node(nodes.0, pose_idx, 1 << 0);
-                            pose.set_node(nodes.1, pose_idx, 1 << 1);
-                            nodes
-                        });
-                    // With an upper-body root, every clip gets an upper-body node, so a one-shot
-                    // can play over a live base.
-                    let upper_node = upper_root.map(|_| {
-                        let n = graph.add_clip_with_mask(clip.clone(), 1 << 2, 1.0, root);
-                        pose.set_node(n, pose_idx, 1 << 2);
-                        n
-                    });
-                    pose.set_node_seq(node, anim.seq_index);
-                    clips.push(AnimClip {
-                        anim_id: anim.anim_id,
-                        seq_index: anim.seq_index,
-                        node,
-                        looping: anim.looping,
-                        duration: anim.duration,
-                        move_speed: anim.move_speed,
-                        blend_time: anim.blend_time,
-                        // Into the mesh vertices' frame, so the pick's world math is one transform.
-                        bounds_center: wow_to_bevy(anim.bounds_center),
-                        bounds_radius: anim.bounds_radius,
-                        // The axis mapping flips signs, so min/max are re-derived componentwise.
-                        bounds_min: wow_to_bevy(anim.bounds_min).min(wow_to_bevy(anim.bounds_max)),
-                        bounds_max: wow_to_bevy(anim.bounds_min).max(wow_to_bevy(anim.bounds_max)),
-                        // `offset` and `point` both use the record's own bone, never a by-4CC
-                        // lookup: a model may author a tag more than once.
-                        events: anim
-                            .events
-                            .iter()
-                            .map(|e| crate::ClipEvent {
-                                time: e.time,
-                                ident: e.ident,
-                                data: e.data,
-                                bone: e.bone,
-                                offset: wow_to_bevy(e.position)
-                                    - pivots.get(e.bone as usize).copied().unwrap_or(Vec3::ZERO),
-                                point: wow_to_bevy(e.position),
-                            })
-                            .collect::<Vec<_>>()
-                            .into(),
-                        arm_nodes,
-                        upper_node,
-                        frequency: anim.frequency,
-                        replay: (anim.min_replay, anim.max_replay),
-                        poses_bones,
-                    });
+            for anim in &sequences {
+                let (pose_clip, poses_bones) = build_pose_clip(anim, &skeleton);
+                // `first_seq` asks whether the seed needs a rig; `ModelAnimations::idle_seq`
+                // makes the same selection without that gate.
+                if first_seq.is_none() && anim.anim_id == idle_id && idle_pose_differs(anim) {
+                    first_seq = Some(clips.len());
                 }
-            }
-            // The grip is its own clip of clamped `HandsClosed` finger poses: the sequence read
-            // drops fingers keyed off that frame, which `hand_grip_finger_poses` clamps.
-            let mut hand_close: [Option<bevy::animation::graph::AnimationNodeIndex>; 2] =
-                [None, None];
-            // Every bone of each finger subtree, tips included, since `HandsClosed` keys them too.
-            let finger_bones: Vec<u16> = (0..skeleton_raw.bones.len())
-                .filter(|&i| {
-                    finger_roots
+                pose.clips.push(pose_clip);
+                clips.push(AnimClip {
+                    anim_id: anim.anim_id,
+                    seq_index: anim.seq_index,
+                    looping: anim.looping,
+                    duration: anim.duration,
+                    move_speed: anim.move_speed,
+                    blend_time: anim.blend_time,
+                    // Into the mesh vertices' frame, so the pick's world math is one transform.
+                    bounds_center: wow_to_bevy(anim.bounds_center),
+                    bounds_radius: anim.bounds_radius,
+                    // The axis mapping flips signs, so min/max are re-derived componentwise.
+                    bounds_min: wow_to_bevy(anim.bounds_min).min(wow_to_bevy(anim.bounds_max)),
+                    bounds_max: wow_to_bevy(anim.bounds_min).max(wow_to_bevy(anim.bounds_max)),
+                    // `offset` and `point` both use the record's own bone, never a by-4CC
+                    // lookup: a model may author a tag more than once.
+                    events: anim
+                        .events
                         .iter()
-                        .flatten()
-                        .any(|&r| in_subtree(&skeleton_raw, i, r))
-                })
-                .map(|i| i as u16)
-                .collect();
-            let grip_poses = hand_grip_finger_poses(&m2, &finger_bones);
-            if !grip_poses.is_empty() {
-                let (grip_clip, grip_pose) = build_grip_clip(&grip_poses);
-                let grip_idx = pose.clips.len() as u32;
-                pose.clips.push(grip_pose);
-                let grip = ctx.add_labeled_asset("grip_clip".to_string(), grip_clip);
-                if !finger_roots[0].is_empty() {
-                    let n = graph.add_clip_with_mask(grip.clone(), 1 << 3, 1.0, root);
-                    pose.set_node(n, grip_idx, 1 << 3);
-                    hand_close[0] = Some(n);
-                }
-                if !finger_roots[1].is_empty() {
-                    let n = graph.add_clip_with_mask(grip.clone(), 1 << 4, 1.0, root);
-                    pose.set_node(n, grip_idx, 1 << 4);
-                    hand_close[1] = Some(n);
-                }
+                        .map(|e| crate::ClipEvent {
+                            time: e.time,
+                            ident: e.ident,
+                            data: e.data,
+                            bone: e.bone,
+                            offset: wow_to_bevy(e.position)
+                                - pivots.get(e.bone as usize).copied().unwrap_or(Vec3::ZERO),
+                            point: wow_to_bevy(e.position),
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                    frequency: anim.frequency,
+                    replay: (anim.min_replay, anim.max_replay),
+                    poses_bones,
+                    outgoing_clamps: anim.outgoing_clamps,
+                });
             }
             // Global-sequence channels alone earn `ModelAnimations` (the `GlobalSeqOnly` tier).
             let global_bones = build_global_bones(&parse_m2_global_sequence_bones(&m2), &skeleton);
@@ -662,18 +556,13 @@ impl AssetLoader for M2ModelLoader {
             (clips.iter().any(|c| c.poses_bones)
                 || !global_bones.is_empty()
                 || (samples_sequence && !clips.is_empty()))
-            .then(|| {
-                let graph = ctx.add_labeled_asset("anim_graph".to_string(), graph);
-                ModelAnimations {
-                    graph,
-                    clips,
-                    playable_animation_lookup,
-                    animation_lookup,
-                    hand_close,
-                    global_bones,
-                    first_seq,
-                    pose: std::sync::Arc::new(pose),
-                }
+            .then(|| ModelAnimations {
+                clips,
+                playable_animation_lookup,
+                animation_lookup,
+                global_bones,
+                first_seq,
+                pose: std::sync::Arc::new(pose),
             })
         };
 

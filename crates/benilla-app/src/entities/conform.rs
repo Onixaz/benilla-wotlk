@@ -13,7 +13,7 @@ use avian3d::prelude::{
     Collider, ColliderAabb, CollisionLayers, Position, Rotation, SpatialQuery, SpatialQueryFilter,
 };
 use benilla_assets::ModelAnimations;
-use bevy::animation::transition::AnimationTransitions;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer};
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
@@ -91,36 +91,30 @@ fn sequence_blend(mode: u8, time: f32, duration: f32, speed: f32) -> f32 {
     }
 }
 
-/// The blend for a node's model this frame: its main animation's clip, looked up by node, through
-/// the display's tilting sequences; none while nothing plays or the clip does not tilt.
+/// The blend for a node's model this frame: bone 0's current clip through the display's tilting
+/// sequences; none while nothing plays or the clip does not tilt.
 fn node_blend(
     spec: &ConformSpec,
-    clock: Option<(&AnimationPlayer, &AnimationTransitions, &ModelAnimations)>,
+    clock: Option<(&AnimPlayer, &ModelAnimations)>,
+    now_ms: i64,
 ) -> f32 {
     if spec.sequences.is_empty() {
         return 0.0;
     }
-    let Some((player, transitions, anims)) = clock else {
+    let Some((player, anims)) = clock else {
         return 0.0;
     };
-    let Some(node) = transitions.get_main_animation() else {
+    let Some(slot) = player.root().map(|s| s.current) else {
         return 0.0;
     };
-    let Some(clip) = anims.clips.iter().find(|c| c.node == node) else {
+    let Some(clip) = slot.clip.and_then(|c| anims.clip(c)) else {
         return 0.0;
     };
     let Some(&(_, mode)) = spec.sequences.iter().find(|(s, _)| *s == clip.seq_index) else {
         return 0.0;
     };
-    let Some(active) = player.animation(node) else {
-        return 0.0;
-    };
-    let time = if clip.looping && clip.duration > 0.0 {
-        active.seek_time().rem_euclid(clip.duration)
-    } else {
-        active.seek_time()
-    };
-    sequence_blend(mode, time, clip.duration, active.speed())
+    let time = slot.sample_time_secs(now_ms);
+    sequence_blend(mode, time, clip.duration, slot.rate)
 }
 
 /// The smoothed up-vector's target from the movement block's floor normal (`0x7197e4`), Bevy
@@ -266,7 +260,7 @@ fn corpse_ground_normal(
 /// shorten a body astride a crease.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn conform_units(
-    time: Res<Time>,
+    (time, anim_clock): (Res<Time>, Option<Res<AnimClock>>),
     spatial: SpatialQuery,
     ground: Query<
         (&Collider, &Position, &Rotation, Option<&CollisionLayers>),
@@ -295,7 +289,7 @@ pub(super) fn conform_units(
     mut nodes: Query<(&ConformNode, &mut Transform), Without<bevy::light::DirectionalLight>>,
     // A unit's clocks, never a doodad's, which the doodads' gate writes.
     clocks: Query<
-        (&AnimationPlayer, &AnimationTransitions, &ModelAnimations),
+        (&AnimPlayer, &ModelAnimations),
         Without<benilla_world::doodad_anim::DoodadAnimHost>,
     >,
     player: Option<Res<crate::player::Player>>,
@@ -307,6 +301,7 @@ pub(super) fn conform_units(
     if *disabled.get_or_insert_with(|| std::env::var_os("WOW_NO_MOUNT_TILT").is_some()) {
         return;
     }
+    let now_ms = anim_clock.map_or_else(|| time.elapsed().as_millis() as i64, |c| c.now_ms);
     let filter = benilla_world::collision::WorldCollision::body_filter();
     let decay = TILT_DECAY.powf(time.delta_secs());
     let mut seen = EntityHashSet::default();
@@ -330,7 +325,7 @@ pub(super) fn conform_units(
             set_rotation(&mut node_tf, Quat::IDENTITY, node.unit, &mut moved);
             continue;
         }
-        let blend = node_blend(&node.spec, clocks.get(node.model).ok());
+        let blend = node_blend(&node.spec, clocks.get(node.model).ok(), now_ms);
         // Nothing to tilt: an unflagged header with no sequence blend stays level, untracked.
         if !matches!(node.spec.mode, 1 | 3) && blend <= 0.0 {
             set_rotation(&mut node_tf, Quat::IDENTITY, node.unit, &mut moved);
@@ -393,7 +388,7 @@ pub(super) fn conform_units(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::animation::graph::AnimationNodeIndex;
+    use benilla_world::rig_anim::ArmParams;
 
     #[test]
     fn tilt_target_bands_match_the_byte_gates() {
@@ -488,14 +483,12 @@ mod tests {
         assert!((tilt_rotation(1, 1.0, side) * Vec3::Y - side).length() < 1e-4);
     }
 
-    /// A one-clip model whose clip sits in file slot 7, as `node`.
-    fn death_model(node: AnimationNodeIndex, looping: bool) -> ModelAnimations {
+    /// A one-clip model whose clip sits in file slot 7.
+    fn death_model(looping: bool) -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 1,
                 seq_index: 7,
-                node,
                 looping,
                 duration: 2.0,
                 move_speed: 0.0,
@@ -505,13 +498,11 @@ mod tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: true,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -522,61 +513,55 @@ mod tests {
 
     #[test]
     fn node_blend_reads_the_main_clips_sequence_mode_and_clock() {
-        let node = AnimationNodeIndex::new(3);
-        let anims = death_model(node, false);
+        let anims = death_model(false);
         let spec = |sequences: &[(usize, u8)]| ConformSpec {
             mode: 0,
             sequences: Arc::from(sequences),
         };
-        let mut player = AnimationPlayer::default();
-        let mut transitions = AnimationTransitions::new();
+        let mut player = AnimPlayer::default();
         let dying = spec(&[(7, 2)]);
         // Nothing playing: no blend.
-        assert_eq!(
-            node_blend(&dying, Some((&player, &transitions, &anims))),
-            0.0
+        assert_eq!(node_blend(&dying, Some((&player, &anims)), 0), 0.0);
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::in_walk(0, 0),
         );
-        transitions
-            .play(&mut player, node, std::time::Duration::ZERO)
-            .seek_to(0.5);
-        let blend = node_blend(&dying, Some((&player, &transitions, &anims)));
+        let blend = node_blend(&dying, Some((&player, &anims)), 500);
         assert!(
             (blend - 0.5).abs() < 1e-6,
             "a quarter through Death, {blend}"
         );
         // The corpse's held last frame: rate 0, full tilt.
-        player.animation_mut(node).unwrap().set_speed(0.0);
-        assert_eq!(
-            node_blend(&dying, Some((&player, &transitions, &anims))),
-            1.0
-        );
+        player.arm_held(0, 0, &anims.clips[0], 3, &AnimClock::at(500));
+        assert_eq!(node_blend(&dying, Some((&player, &anims)), 500), 1.0);
         // Another file slot's flags, or none, do not tilt this clip.
         assert_eq!(
-            node_blend(&spec(&[(6, 8)]), Some((&player, &transitions, &anims))),
+            node_blend(&spec(&[(6, 8)]), Some((&player, &anims)), 500),
             0.0
         );
-        assert_eq!(
-            node_blend(&spec(&[]), Some((&player, &transitions, &anims))),
-            0.0
-        );
-        assert_eq!(node_blend(&dying, None), 0.0);
+        assert_eq!(node_blend(&spec(&[]), Some((&player, &anims)), 500), 0.0);
+        assert_eq!(node_blend(&dying, None, 500), 0.0);
     }
 
     #[test]
     fn a_looping_mode_two_clip_restarts_its_ramp_each_pass() {
-        let node = AnimationNodeIndex::new(1);
-        let anims = death_model(node, true);
+        let anims = death_model(true);
         let spec = ConformSpec {
             mode: 0,
             sequences: Arc::from([(7, 2)]),
         };
-        let mut player = AnimationPlayer::default();
-        let mut transitions = AnimationTransitions::new();
-        transitions
-            .play(&mut player, node, std::time::Duration::ZERO)
-            .repeat()
-            .seek_to(4.5);
-        let blend = node_blend(&spec, Some((&player, &transitions, &anims)));
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::in_walk(0, 0),
+        );
+        let blend = node_blend(&spec, Some((&player, &anims)), 4500);
         assert!((blend - 0.5).abs() < 1e-6, "{blend}");
     }
 

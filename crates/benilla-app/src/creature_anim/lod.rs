@@ -5,7 +5,7 @@
 //! (`0x793060`), the room walk's (`0x793270`), or the left-out pass within 33.3 yd (`0x793450`,
 //! `0x793510`). A rig no cull judges never parks. A parked rig wakes to the pose its absolute clock
 //! dictates (samples the world clock). Unlike the doodad gate ([`benilla_world::doodad_anim`]) this
-//! never stops the [`AnimationPlayer`], whose clock the driver and the event scan still use.
+//! never stops the [`benilla_world::rig_anim::AnimPlayer`], whose clock the driver and the event scan still use.
 //!
 //! There is no room test here: the scene's answer already has 12340's. Its portal walk lists the
 //! groups it reaches (`0x799310`, linked at `0x799366`) and the room walk (`0x79a260`) culls each
@@ -121,14 +121,10 @@ pub(super) fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::{animated_field, AnimationClip};
-
     use benilla_assets::{
-        bone_target_id, AnimClip, ModelAnimations, PoseBone, PoseClip, PoseSource, PoseTrack,
-        WmoGroupNav, WmoModel,
+        AnimClip, ModelAnimations, PoseBone, PoseClip, PoseSource, PoseTrack, WmoGroupNav, WmoModel,
     };
+    use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
     use benilla_world::wmo_portal::{RoomView, UnitWmoRoom, WmoPortalInstance, WmoRoom};
     use bevy::camera::primitives::Frustum;
 
@@ -142,7 +138,8 @@ mod tests {
     /// mid-loop. Returns `(root, joint)`.
     fn spawn_rig(app: &mut App, at: Vec3) -> (Entity, Entity) {
         let mut pose = PoseSource {
-            bone_masks: vec![0],
+            bone_parents: vec![-1],
+            bone_key_ids: vec![-1],
             ..Default::default()
         };
         let mut pose_clip = PoseClip::default();
@@ -153,58 +150,37 @@ mod tests {
             scale: PoseTrack::default(),
         });
         pose.clips.push(pose_clip);
-        let mut clip = AnimationClip::default();
-        clip.add_curve_to_target(
-            bone_target_id(0),
-            AnimatableCurve::new(
-                animated_field!(Transform::translation),
-                AnimatableKeyframeCurve::new([(0.0, Vec3::ZERO), (DUR, Vec3::X)])
-                    .expect("two keyframes build"),
-            ),
-        );
-        let clip_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(clip);
-        let (graph, node) = AnimationGraph::from_clip(clip_handle);
-        pose.set_node(node, 0, 0);
-        let graph_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
 
-        let mut player = AnimationPlayer::default();
-        player.play(node).repeat();
+        let anim_clip = AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            looping: true,
+            duration: DUR,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![benilla_assets::ClipEvent {
+                time: DUR * 0.5,
+                ident: *b"$TST",
+                data: 0,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into(),
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: true,
+            outgoing_clamps: false,
+        };
+        let clock = *app.world().resource::<AnimClock>();
+        let mut player = AnimPlayer::default();
+        player.arm_bone(0, 0, &anim_clip, ArmParams::default(), &clock);
         let anims = ModelAnimations {
-            graph: graph_handle.clone(),
-            clips: vec![AnimClip {
-                anim_id: 0,
-                seq_index: 0,
-                node,
-                looping: true,
-                duration: DUR,
-                move_speed: 0.0,
-                blend_time: 0.0,
-                bounds_center: Vec3::ZERO,
-                bounds_radius: 0.0,
-                bounds_min: Vec3::ZERO,
-                bounds_max: Vec3::ZERO,
-                events: vec![benilla_assets::ClipEvent {
-                    time: DUR * 0.5,
-                    ident: *b"$TST",
-                    data: 0,
-                    bone: 0,
-                    offset: Vec3::ZERO,
-                    point: Vec3::ZERO,
-                }]
-                .into(),
-                arm_nodes: None,
-                upper_node: None,
-                frequency: 0,
-                replay: (0, 0),
-                poses_bones: true,
-            }],
-            hand_close: [None, None],
+            clips: vec![anim_clip],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -222,7 +198,6 @@ mod tests {
                 Transform::from_translation(at),
                 GlobalTransform::from_translation(at),
                 player,
-                AnimationGraphHandle(graph_handle),
                 anims,
                 driver,
             ))
@@ -265,11 +240,7 @@ mod tests {
     /// The gate and the pose evaluation, with no key scan.
     fn bare_app() -> App {
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            bevy::animation::AnimationPlugin,
-        ));
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<WmoModel>();
         app.init_resource::<benilla_world::view::ViewDistance>();
         app.add_message::<AnimSoundEvent>();
@@ -301,7 +272,8 @@ mod tests {
         );
         app.add_systems(
             PostUpdate,
-            crate::scene_keys::fire_scene_anim_keys.after(bevy::app::AnimationSystems),
+            crate::scene_keys::fire_scene_anim_keys
+                .after(benilla_world::rig_anim::advance_anim_clock),
         );
         app
     }
@@ -315,9 +287,13 @@ mod tests {
     }
 
     fn seek(app: &App, rig: Entity) -> f32 {
-        let player = app.world().entity(rig).get::<AnimationPlayer>().unwrap();
-        let (_, active) = player.playing_animations().next().expect("clip armed");
-        active.seek_time()
+        let now_ms = app.world().resource::<AnimClock>().now_ms;
+        let player = app.world().entity(rig).get::<AnimPlayer>().unwrap();
+        player
+            .root()
+            .expect("clip armed")
+            .current
+            .sample_time_secs(now_ms)
     }
 
     fn bone(app: &App, rig: Entity) -> Vec3 {
@@ -563,26 +539,17 @@ mod tests {
             PostUpdate,
             walk_rooms.before(crate::scene_keys::cull_scene_anim_list),
         );
-        // The clip held still, its seek set by hand: the key sits at half the loop.
-        let node = app
-            .world()
-            .entity(unit)
-            .get::<ModelAnimations>()
-            .unwrap()
-            .clips[0]
-            .node;
-        let seek = |app: &mut App, t: f32| {
-            let mut player = app.world_mut().get_mut::<AnimationPlayer>(unit).unwrap();
-            player.animation_mut(node).unwrap().pause().seek_to(t);
-        };
+        // Advance deterministic 150 ms steps: the key sits at 200 ms (`DUR * 0.5`).
+        // Frame 0 (t=0, dt=0) view is away; frame 1 (t=150ms) view holds it; frame 2 (t=300ms) crosses 200ms!
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
         let mut fired = Vec::new();
-        // Frame 0 the view is away; frame 1 it first holds the unit; frame 2 crosses the key.
-        for (frame, t) in [DUR * 0.1, DUR * 0.25, DUR * 0.75].into_iter().enumerate() {
-            seek(&mut app, t);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(150),
+        ));
+        for frame in 0..3 {
             app.update();
             let messages = app.world().resource::<Messages<AnimSoundEvent>>();
             if cursor
@@ -603,8 +570,6 @@ mod tests {
     /// finished it by the key walk, so no list entry fires the keys of its last step.
     #[test]
     fn a_settled_body_fires_no_end_keys_when_listed() {
-        use bevy::animation::transition::AnimationTransitions;
-        use bevy::animation::RepeatAnimation;
         use bevy::time::TimeUpdateStrategy;
         use std::time::Duration;
 
@@ -635,6 +600,7 @@ mod tests {
                 frame(&mut app, 50);
                 let at = if seen_at_spawn { ahead } else { behind };
                 let (body, _) = spawn_rig(&mut app, at);
+                let clock = *app.world().resource::<AnimClock>();
                 let mut entity = app.world_mut().entity_mut(body);
                 if !unit {
                     entity.remove::<AnimDriver>();
@@ -643,22 +609,19 @@ mod tests {
                     ));
                 }
                 let mut anims = entity.get_mut::<ModelAnimations>().unwrap();
-                let node = anims.clips[0].node;
                 anims.clips[0].looping = false;
                 let mut key = anims.clips[0].events[0];
                 key.time = DUR - 0.05;
                 anims.clips[0].events = vec![key].into();
-                let mut player = AnimationPlayer::default();
-                let mut transitions = AnimationTransitions::new();
-                transitions
-                    .play(&mut player, node, Duration::ZERO)
-                    .set_repeat(RepeatAnimation::Never)
-                    .seek_to(DUR);
-                entity.insert((player, transitions));
+                let clip = anims.clips[0].clone();
+                let mut player = AnimPlayer::default();
+                player.arm_held(0, 0, &clip, clip.duration_ms() as i32, &clock);
+                entity.insert(player);
 
                 assert_eq!(frame(&mut app, 50), 0, "unit={unit}: the spawn frame");
-                let player = app.world().get::<AnimationPlayer>(body).unwrap();
-                assert!(player.animation(node).unwrap().is_finished());
+                let now_ms = app.world().resource::<AnimClock>().now_ms;
+                let player = app.world().get::<AnimPlayer>(body).unwrap();
+                assert!(player.root().unwrap().current.is_finished(now_ms));
                 place(&mut app, body, behind);
                 frame(&mut app, 50);
                 // A longer frame, whose step reaches back past the key.

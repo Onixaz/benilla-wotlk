@@ -477,7 +477,6 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                             .to_string(),
                     )
                 } else {
-                    // The profanity filter is not modelled.
                     Some(e.title.clone())
                 };
                 let difficulty = if lockout {
@@ -486,6 +485,13 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                     String::new()
                 };
                 (title, day_texture(&m, &e), difficulty)
+            };
+            // An event's own title is masked on a copy (`0x5c11bd`); a holiday's and a map's are
+            // not.
+            let title = if e.kind & kind::HOLIDAY == 0 && !lockout {
+                title.map(|t| crate::script::calls::masked(lua, &t))
+            } else {
+                title
             };
             let creator = creator_name(lua, e.creator);
             Ok(MultiValue::from_vec(vec![
@@ -707,10 +713,13 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                 None if cur.flags & kind::GUILD_EVENT != 0 => (8.0, 2.0),
                 None => (0.0, 0.0),
             };
-            // The profanity filter is not modelled.
+            // Both texts masked on a copy (`0x5bd8da`, `0x5bd913`), with no model borrow held.
+            drop(m);
+            let title = crate::script::calls::masked(lua, &cur.title);
+            let description = crate::script::calls::masked(lua, &cur.description);
             let mut out = vec![
-                s(lua, &cur.title)?,
-                s(lua, &cur.description)?,
+                s(lua, &title)?,
+                s(lua, &description)?,
                 s(lua, &creator)?,
                 n(cur.event_type as i32 + 1),
                 n(cur.repeat as i32 + 1),

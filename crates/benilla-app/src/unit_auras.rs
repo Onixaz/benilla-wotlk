@@ -274,6 +274,11 @@ impl UnitAuras {
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &UnitAura> + '_ {
         self.by_slot.values()
     }
+    /// Every slot's aura, an effect applied or not, as the send's dispel walk reads them
+    /// (`0x728500`).
+    pub(crate) fn all_slots(&self) -> impl Iterator<Item = &UnitAura> + '_ {
+        self.by_slot.values().chain(self.inactive.values())
+    }
     /// Slots holding a spell with no effect bit, ascending slot, with their caster guid: the
     /// display-change re-add applies every one (`0x728e70`).
     pub(crate) fn inactive(&self) -> impl Iterator<Item = (u8, u32, u64)> + '_ {
