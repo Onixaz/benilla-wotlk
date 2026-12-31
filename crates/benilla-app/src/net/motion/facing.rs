@@ -433,8 +433,8 @@ const SETTLE_BAND: f32 = 1.0e-6;
 /// | 6 | a player (`0x736114`) | raw, excluded by the kind test |
 /// | 6a | a held cast ([`Casting`]) of an [`ATTR_EX5_CAST_KEEPS_FACING`] spell | raw |
 /// | 6b | a seat without `0x400` (`0x736175`) | raw |
-/// | 6c | a channel of an [`ATTR_EX_FACES_CHANNEL_OBJECT`] spell, with an object | bearing to that unit |
-/// | 7 | `UNIT_FIELD_TARGET` resolves, no such channel | bearing to that unit |
+/// | 6c | a channel of an [`ATTR_EX_FACES_CHANNEL_OBJECT`] spell, with an object | bearing to that unit, raw if it is not here |
+/// | 7 | `UNIT_FIELD_TARGET` is set, no such channel | bearing to that unit, raw if it is not here |
 /// | 9 | this unit is the interaction NPC | bearing to the local player |
 /// | - | none of the above | raw |
 ///
@@ -611,35 +611,28 @@ pub(crate) fn drive_display_facing(
             continue;
         };
         let unit_pos = bevy_to_wow(unit_t.translation);
-        let bear_to = |guid: u64| {
-            index
-                .0
-                .get(&guid)
-                .and_then(|&te| transforms.get(te).ok())
-                .and_then(|t| bearing(unit_pos, bevy_to_wow(t.translation)))
-        };
-        // Row 6c: such a channel never turns to the target, even with no object (`0x7361d8`).
-        if spell(fields.unit_channel_spell())
+        // Row 6c: such a channel never turns to the target, even with no object (`0x7361d8`). Row 7.
+        let (subject, source) = if spell(fields.unit_channel_spell())
             .is_some_and(|d| d.attributes_ex & ATTR_EX_FACES_CHANNEL_OBJECT != 0)
         {
-            if let Some(object) = fields.unit_channel_object() {
-                // Only a unit resolves; a miss keeps the unit's own facing (`0x736236`).
-                let is_unit = index.0.get(&object).is_some_and(|&o| {
+            (fields.unit_channel_object(), GoalSource::Channel)
+        } else {
+            (fields.unit_target(), GoalSource::Target)
+        };
+        if let Some(guid) = subject {
+            // Only a unit resolves; a miss keeps the unit's own facing (`0x736236`).
+            let goal = index
+                .0
+                .get(&guid)
+                .filter(|&&s| {
                     kinds
-                        .get(o)
+                        .get(s)
                         .is_ok_and(|n| matches!(n.kind, EntityKind::Unit | EntityKind::Player))
-                });
-                match bear_to(object).filter(|_| is_unit) {
-                    Some(goal) => {
-                        goals.push((e, Some(goal), GoalSource::Channel, riding, smooth));
-                    }
-                    None => goals.push((e, None, GoalSource::Raw, riding, smooth)),
-                }
-                continue;
-            }
-        } else if let Some(goal) = fields.unit_target().and_then(bear_to) {
-            // Row 7.
-            goals.push((e, Some(goal), GoalSource::Target, riding, smooth));
+                })
+                .and_then(|&s| transforms.get(s).ok())
+                .and_then(|t| bearing(unit_pos, bevy_to_wow(t.translation)));
+            let source = goal.map_or(GoalSource::Raw, |_| source);
+            goals.push((e, goal, source, riding, smooth));
             continue;
         }
         // Row 9: the interact target (`0xbd07a8`).
@@ -1234,6 +1227,16 @@ mod tests {
         assert!(
             crate::creature_anim::wrap_pi(yaw - FRAC_PI_2).abs() <= DEAD_BAND,
             "the vendor squares up on its victim (+pi/2), not on us (pi): {yaw}"
+        );
+        // A victim that is not here leaves the vendor on its own facing, not on us (`0x736240`).
+        app.world_mut().resource_mut::<GuidIndex>().0.remove(&7);
+        for _ in 0..24 {
+            app.update();
+        }
+        let yaw = yaw_of(app.world().entity(npc).get::<Transform>().unwrap().rotation);
+        assert!(
+            crate::creature_anim::wrap_pi(yaw).abs() <= DEAD_BAND,
+            "{yaw}"
         );
     }
 
