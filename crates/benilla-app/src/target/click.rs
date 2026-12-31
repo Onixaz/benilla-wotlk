@@ -633,15 +633,22 @@ impl Dispatch<'_, '_> {
         self.stores.get(me).ok().map(|(s, _)| s)
     }
 
-    /// The click's attack gate (`0x729a70`): dead, charmed, flags, then mounted only when the
+    /// The click's silent gate on us (`0x729a70`): dead or ghost, then mounted only when the
     /// auto-dismount check (`0x71b0c0`) refuses.
-    fn attack_blocked(&self) -> bool {
+    fn attack_gate_refuses(&self) -> bool {
+        self.self_store()
+            .is_some_and(|s| s.0.is_dead_or_ghost() || self.mounted_gate().refuses(s))
+    }
+
+    /// The attack validator's actor ladder (`0x72bdb0`), as the key of its `ERR_ATTACK_*` line. The
+    /// click shows it (`0x73151c`, message switch 1); the walk's end says nothing, its combat enter
+    /// (`0x71b1e0`) never reaching the validator.
+    fn actor_refusal(&self) -> Option<&'static str> {
         crate::ui_action::attack_actor_blocked(
             self.self_store(),
             self.me().map(|(_, g, _)| g),
             self.mounted_gate(),
         )
-        .is_some()
     }
 
     /// The max range of `spell` toward `target` (`0x802c30`), if the spell tables are loaded.
@@ -1766,8 +1773,15 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
     };
     match branch {
         UnitBranch::Attack => {
-            // The gates ahead of the combat enter (`0x73151c`): a refusal neither walks nor swings.
-            let refused = dispatch.attack_blocked();
+            // The two gates ahead of the combat enter (`0x731501`, `0x73151c`): a refusal neither
+            // walks nor swings.
+            let mut refused = dispatch.attack_gate_refuses();
+            if !refused {
+                if let Some(key) = dispatch.actor_refusal() {
+                    dispatch.feedback.line(crate::ui_action::UiError::key(key));
+                    refused = true;
+                }
+            }
             match dispatch.melee_approach(entity).filter(|_| !refused) {
                 Some(MeleeApproach::Face(at)) => {
                     dispatch.auto.face(at);
@@ -1778,9 +1792,6 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                 }
                 None => {}
             }
-            // Silent after the select: the click's has no error display, and the red `ERR_ATTACK_*`
-            // lines are the reference's (the Attack action, pet attack, the cast attempt). The
-            // predicate is the reference's; the reference's own set is not transcribed.
             if refused {
                 // The selection stands with no swing; only an open gate greets (`0x7315e3`).
                 if gate == UnitGate::Open {
@@ -2027,7 +2038,7 @@ fn act_on_arrival_body(
         }
         // The combat enter, no auto flag (`0x71b1e0`), through the click's select and start.
         ApproachVerb::Attack if unit => {
-            if !dispatch.attack_blocked() && dispatch.enter_mounted(entity, false) {
+            if dispatch.actor_refusal().is_none() && dispatch.enter_mounted(entity, false) {
                 dispatch
                     .feedback
                     .arrival_attack
@@ -3809,6 +3820,126 @@ mod tests {
             assert!(
                 crate::ui_action::take_lines_in_turn().is_empty(),
                 "{label}: the arm says nothing"
+            );
+        }
+    }
+
+    /// The click's attack leg on a wolf out of melee, by us with `own`, airborne when `flying`: the
+    /// lines raised, whether the swing went out and the walk started, and the greetings.
+    fn refused_click(own: &[(u16, u32)], flying: bool) -> (Vec<&'static str>, bool, bool, usize) {
+        let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert(store(own));
+        if flying {
+            mount_me(&mut world, crate::creature_anim::move_flags::FLYING);
+        }
+        let wolf = world
+            .spawn((
+                Guid(WOLF),
+                store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]),
+                Transform::from_xyz(0.0, 0.0, -12.0),
+            ))
+            .id();
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                target: Some(wolf),
+                guid: Some(WOLF),
+                distance: 12.0,
+                ..Hovered::default()
+            },
+            attack_fork: cursor_mode::AttackFork(true, None),
+            ..PressPick::default()
+        };
+        crate::ui_action::take_lines_in_turn();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let lines = crate::ui_action::take_lines_in_turn();
+        (
+            lines.iter().map(|e| e.key).collect(),
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
+            world.resource::<crate::player::Approach>().active(),
+            greetings(&world),
+        )
+    }
+
+    /// The validator's actor refusals speak on the click (`0x73151c`), with no swing and no walk,
+    /// and the unit still greets (`0x7315e3`).
+    #[test]
+    fn a_right_click_attack_the_validator_refuses_says_why() {
+        use benilla_protocol::field::FIELD_UNIT_FLAGS;
+        let alive = [(F_HEALTH, 100), (F_MAXHEALTH, 100)];
+        assert_eq!(refused_click(&alive, false), (vec![], true, true, 0));
+        for (flag, key) in [
+            (0x0004_0000, "ERR_ATTACK_STUNNED"),
+            (0x0002_0000, "ERR_ATTACK_PACIFIED"),
+            (0x0080_0000, "ERR_ATTACK_FLEEING"),
+            (0x0040_0000, "ERR_ATTACK_CONFUSED"),
+        ] {
+            let own = [alive[0], alive[1], (FIELD_UNIT_FLAGS, flag)];
+            assert_eq!(
+                refused_click(&own, false),
+                (vec![key], false, false, 1),
+                "{key}"
+            );
+        }
+    }
+
+    /// A charmed player's world click is the sky's (`0x4f78b8`), so the charm line comes from the
+    /// unit's dispatcher run alone.
+    #[test]
+    fn an_interaction_attack_while_charmed_says_why() {
+        use benilla_protocol::field::{FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FLAGS};
+        let (mut world, wolf, rx) = wolf_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, 0x8),
+            (FIELD_UNIT_CHARMEDBY, 0x77),
+        ]));
+        crate::ui_action::take_lines_in_turn();
+        interact_with(&mut world, wolf);
+        let lines = crate::ui_action::take_lines_in_turn();
+        let keys: Vec<_> = lines.iter().map(|e| e.key).collect();
+        assert_eq!(keys, ["ERR_ATTACK_CHARMED"]);
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(!world.resource::<crate::player::Approach>().active());
+        assert_eq!(greetings(&world), 1);
+    }
+
+    /// The gate ahead of the validator says nothing (`0x731501`), stunned on top of it too; a dead
+    /// player never reaches the leg (`0x7312a0`), so no greeting either.
+    #[test]
+    fn a_right_click_attack_refused_for_death_or_a_mount_is_silent() {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_FLAGS, FIELD_UNIT_FLAGS, FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        const STUNNED: (u16, u32) = (FIELD_UNIT_FLAGS, 0x0004_0000);
+        const GHOST: (u16, u32) = (FIELD_PLAYER_FLAGS, 0x10);
+        const MOUNT: (u16, u32) = (FIELD_UNIT_MOUNTDISPLAYID, 14_337);
+        for (what, health, extra, flying, greets) in [
+            ("dead", 0, &[STUNNED][..], false, 0),
+            ("ghost", 1, &[GHOST][..], false, 1),
+            ("stunned ghost", 1, &[GHOST, STUNNED][..], false, 1),
+            ("mounted", 100, &[MOUNT][..], true, 1),
+            ("stunned rider", 100, &[MOUNT, STUNNED][..], true, 1),
+        ] {
+            let mut own = vec![(F_HEALTH, health), (F_MAXHEALTH, 100)];
+            own.extend_from_slice(extra);
+            assert_eq!(
+                refused_click(&own, flying),
+                (vec![], false, false, greets),
+                "{what}"
             );
         }
     }
