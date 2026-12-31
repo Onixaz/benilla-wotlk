@@ -37,7 +37,10 @@ use benilla_protocol::{CreateSpline, MoverState, TransportPose};
 /// closure [`object_destroyed`] queues, not a message.
 fn gameobject_despawn_anim(guid: u64, commands: &mut Commands, index: &GuidIndex) {
     debug!("net: gameobject {guid:#x} despawn anim");
-    if let Some(&e) = index.0.get(&guid) {
+    // A GameObject's alone (`0x70bf13`, type mask `0x20`): AzerothCore also sends it for a
+    // DynamicObject, ahead of its destroy.
+    let object = index.0.get(&guid).filter(|_| guid::is_gameobject(guid));
+    if let Some(&e) = object {
         commands
             .entity(e)
             .insert(crate::go_anim::DespawnAnimAnnounced);
@@ -2217,8 +2220,10 @@ fn object_destroyed(guid: u64, commands: &mut Commands, index: &mut GuidIndex) {
                 if let Ok(mut ent) = world.get_entity_mut(e) {
                     ent.insert(crate::go_anim::PendingDestroy);
                 }
-            } else if let Ok(ent) = world.get_entity_mut(e) {
-                tear_down(ent);
+            } else if !crate::entities::dest_fx::hold_for_decay(world, e) {
+                if let Ok(ent) = world.get_entity_mut(e) {
+                    tear_down(ent);
+                }
             }
         });
     }
