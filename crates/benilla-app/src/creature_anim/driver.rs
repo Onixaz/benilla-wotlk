@@ -2900,8 +2900,11 @@ fn drive_unit(
             !bow_held
                 && cast_start.is_none()
                 && (cast_outranks || !moving && !falls)
-                && on_base == Some(hold_armed(h.anim_id))
-                && !h.play.hold_repick()
+                // A held load's end armed its Hold, whose end plays it again with no kit flag asked
+                // (`0x73b7be`, `0x73b844`).
+                && (on_base == Some(hold_armed(h.anim_id)) && !h.play.hold_repick()
+                    || matches!(h.anim_id, 105 | 106)
+                        && on_base == Some(hold_armed(select::ranged_hold_anim(h.anim_id))))
         });
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));

@@ -3998,6 +3998,8 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
     );
 }
 
+mod load_to_hold;
+
 /// Every shot of a volley arms AttackBow(46): it is not in the combat set, so the fast path never
 /// parks it, and the same-id dedup finds it finished.
 #[test]
