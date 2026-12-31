@@ -866,6 +866,7 @@ impl AssetLoader for WmoModelLoader {
             &bytes,
             root.group_infos(),
             root.material_ground_types(),
+            root.material_blended(),
             root.portals(),
             group_movement,
         ));

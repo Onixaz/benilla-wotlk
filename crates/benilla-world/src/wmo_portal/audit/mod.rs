@@ -300,6 +300,7 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
             &root_bytes,
             root.group_infos(),
             root.material_ground_types(),
+            root.material_blended(),
             root.portals(),
             group_movement,
         ))),

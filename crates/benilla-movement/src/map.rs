@@ -72,7 +72,7 @@ pub trait MapData {
 }
 
 /// The query's scale from map units to cells, `0.24` (`0xa3fdac`).
-const CELLS_PER_UNIT: f32 = f32::from_bits(0x3e75_c28f);
+pub(crate) const CELLS_PER_UNIT: f32 = f32::from_bits(0x3e75_c28f);
 /// The map's full width, `34133.332` (`0x9e2ac8`).
 const MAP_WIDTH: f32 = f32::from_bits(0x4705_5555);
 

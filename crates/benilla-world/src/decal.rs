@@ -1046,6 +1046,7 @@ mod tests {
                 group_bounds: vec![bounds],
                 group_flags: vec![0x8],
                 ground_types: vec![0],
+                blended: Vec::new(),
                 portals: Default::default(),
                 loaded: true,
                 groups: vec![Some(Arc::new(wmo::Group::default()))],

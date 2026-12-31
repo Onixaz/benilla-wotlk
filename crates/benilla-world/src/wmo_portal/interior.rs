@@ -1136,6 +1136,7 @@ fn link_def(
             .collect(),
         group_flags: model.group_nav.iter().map(|n| n.flags).collect(),
         ground_types: Vec::new(),
+        blended: Vec::new(),
         portals: Portals {
             all: model
                 .portal_infos

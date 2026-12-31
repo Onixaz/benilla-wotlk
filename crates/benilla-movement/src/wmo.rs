@@ -254,6 +254,8 @@ pub struct Model {
     pub group_flags: Vec<u32>,
     /// The MOMT ground types, one a material: a `TerrainType` id (`mapObj+0x160`, `+0x20`).
     pub ground_types: Vec<u32>,
+    /// Whether each MOMT material is blended (`mapObj+0x160`, `+0x8` not 0).
+    pub blended: Vec<bool>,
     /// The portals between the groups.
     pub portals: Portals,
     /// The root is read (`mapObj+0x1e0`).
@@ -679,7 +681,7 @@ fn wmo_facets(
 }
 
 /// The MOPY flags a query skips (`0x7ae140`).
-fn ignore_flags(flags: u32) -> u32 {
+pub(crate) fn ignore_flags(flags: u32) -> u32 {
     if flags & 0x80 != 0 {
         return 0x2ca;
     }
@@ -715,6 +717,7 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
             local,
             ray: None,
             ignore: (ignore | u32::from(FACE_MET)) as u16,
+            blended: &[],
             scratch,
             tested: 0,
             hits: Vec::new(),
@@ -727,8 +730,26 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
     })
 }
 
-/// The MOPY flags a ray's walk skips, besides a face it has met (`0x7c78ca`).
-const RAY_IGNORED: u16 = 0x02;
+/// A mask bit: a ray passes a face of a blended material (`0x7c6c6b`).
+const PASS_BLENDED: u16 = 0x100;
+/// A mask bit: a ray passes a face of any other material, or of none (`0x7c6c73`).
+const PASS_OPAQUE: u16 = 0x200;
+
+/// The faces a ray's walk skips, besides one it has met.
+#[derive(Clone, Copy, Debug)]
+pub struct RaySkips<'a> {
+    /// The MOPY flags, and the kinds of material: `0x100` the blended ones, `0x200` the others.
+    pub flags: u16,
+    /// The root's [`Model::blended`].
+    pub blended: &'a [bool],
+}
+
+/// The faces a link cast skips (`0x7c78ca`).
+pub(crate) const LINK_SKIPS: RaySkips = RaySkips {
+    flags: 0x02,
+    blended: &[],
+};
+
 /// How far a ray's box reaches past its ends for the digest's outcodes (`0x9f1968`).
 const RAY_BOX_SLACK: f32 = 0.01;
 
@@ -769,8 +790,7 @@ impl RayBox {
 }
 
 /// One group's walk along a ray (`0x7cb260`): the faces of each BSP leaf the walk reaches that
-/// it tests, each at most once (`0x80`, the met mark, `0x7c6644`), none of a face whose flags
-/// hold `0x02` or `0x80` (`0x7c78ca`), at most `0x2000` (`0xd2dbf8`); a leaf small enough for a
+/// it tests, each at most once (`0x80`, the met mark, `0x7c6644`), none that its [`RaySkips`] name, at most `0x2000` (`0xd2dbf8`); a leaf small enough for a
 /// digest (the node cache, CVar `bspcache`, on by default: `0x7c6790`) passes only the faces its
 /// vertices' outcodes leave against the ray's box (`0x7c6b2c`). The marks clear when the walk
 /// ends (`0x7c7610`).
@@ -783,6 +803,7 @@ pub fn ray_faces<R>(
     group: &Group,
     from: Vec3,
     to: Vec3,
+    skips: RaySkips<'_>,
     walk: impl FnOnce(&mut RayFaces<'_>) -> R,
 ) -> R {
     SCRATCH.with_borrow_mut(|scratch| {
@@ -793,7 +814,8 @@ pub fn ray_faces<R>(
                 group,
                 local: &group.bounds,
                 ray: Some(RayBox::new(from, to)),
-                ignore: RAY_IGNORED | u16::from(FACE_MET),
+                ignore: skips.flags | u16::from(FACE_MET),
+                blended: skips.blended,
                 scratch,
                 tested: 0,
                 hits,
@@ -877,6 +899,8 @@ struct Query<'a> {
     ray: Option<RayBox>,
     /// The skipped flags with [`FACE_MET`].
     ignore: u16,
+    /// A ray's [`RaySkips::blended`].
+    blended: &'a [bool],
     /// The faces tested, which count as [`FACE_MET`] on top of their MOPY flags.
     scratch: &'a mut Scratch,
     tested: usize,
@@ -954,6 +978,10 @@ impl Query<'_> {
             .refs
             .get(start..start + usize::from(n.count))
             .unwrap_or(&[]);
+        if let Some(ray) = self.ray.filter(|_| 3 * faces.len() <= DIGEST_VERTICES) {
+            self.small_leaf(faces, ray);
+            return;
+        }
         let mut cache = std::mem::take(&mut self.scratch.cache);
         let slot = cache.lookup(group, node);
         let fits = cache.slots[slot].fits;
@@ -977,7 +1005,21 @@ impl Query<'_> {
 
     /// Whether face `i` is of a skipped kind or met already.
     fn skipped(&self, i: usize) -> bool {
-        (self.ignore as u8) & self.group.face_flags[i] != 0 || self.scratch.met(i)
+        (self.ignore as u8) & self.group.face_flags[i] != 0
+            || self.passes_material(i)
+            || self.scratch.met(i)
+    }
+
+    /// Whether face `i` is of a kind of material the ray passes (`0x7c6c51`-`0x7c6c79`); a box
+    /// query reads the flags alone (`0x7c9b10`).
+    fn passes_material(&self, i: usize) -> bool {
+        if self.ray.is_none() || self.ignore & (PASS_BLENDED | PASS_OPAQUE) == 0 {
+            return false;
+        }
+        let material = self.group.face_materials.get(i).copied().unwrap_or(0xff);
+        // Material `0xff` is none, whatever the table holds there.
+        let blended = material != 0xff && self.blended.get(usize::from(material)) == Some(&true);
+        self.ignore & if blended { PASS_BLENDED } else { PASS_OPAQUE } != 0
     }
 
     fn vertex(&self, face: u16, j: usize) -> Vec3 {
@@ -1057,6 +1099,31 @@ impl Query<'_> {
             }
         }
         self.scratch.codes = codes;
+    }
+
+    /// [`Self::digest`]'s answer for a ray at a leaf that always fits one, from the faces alone: a ray
+    /// reaches few leaves twice, and to list a leaf's vertices takes longer than to outcode them.
+    fn small_leaf(&mut self, faces: &[u16], ray: RayBox) {
+        let group = self.group;
+        for &face in faces {
+            let i = usize::from(face);
+            if self.skipped(i) {
+                continue;
+            }
+            if !self.take(face) {
+                break;
+            }
+            let corners = group.indices.get(3 * i..3 * i + 3).unwrap_or(&[]);
+            let outside = corners.iter().fold(0x3f, |c, &v| {
+                c & group
+                    .vertices
+                    .get(usize::from(v))
+                    .map_or(0, |&v| ray.code(v))
+            });
+            if outside == 0 {
+                self.hits.push(face);
+            }
+        }
     }
 
     /// One face by itself on a ray's walk (`0x7c6600`): marked and kept, with no outcodes.
@@ -1183,9 +1250,13 @@ mod tests {
         let slack = RAY_BOX_SLACK;
         let tested = |g: &Group, x: f32| {
             let mut faces = Vec::new();
-            ray_faces(g, Vec3::new(x, 0.5, 1.0), Vec3::new(x, 0.5, -1.0), |r| {
-                r.leaf(0, |f| faces.push(f))
-            });
+            ray_faces(
+                g,
+                Vec3::new(x, 0.5, 1.0),
+                Vec3::new(x, 0.5, -1.0),
+                LINK_SKIPS,
+                |r| r.leaf(0, |f| faces.push(f)),
+            );
             faces
         };
         // The most side: the ray at -0.01 reaches x 0 exactly, where vertices 0 and 3 lie; the
@@ -1373,6 +1444,7 @@ mod tests {
             group_bounds: vec![b],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
@@ -1505,6 +1577,7 @@ mod tests {
             group_bounds: vec![g.bounds],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
@@ -1636,6 +1709,7 @@ mod tests {
             group_bounds: vec![Bounds::new(Vec3::default(), Vec3::new(1.0, 1.0, 1.0))],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: vec![None],

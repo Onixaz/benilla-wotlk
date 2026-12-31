@@ -70,6 +70,7 @@ impl AppModels<'_> {
                 &bytes,
                 root.group_infos(),
                 root.material_ground_types(),
+                root.material_blended(),
                 root.portals(),
                 groups,
             );
@@ -246,6 +247,7 @@ impl FileMap<'_> {
                 .collect(),
             group_flags: root.group_infos().iter().map(|g| g.flags).collect(),
             ground_types: root.material_ground_types(),
+            blended: Vec::new(),
             portals: benilla_assets::movement::portals(root.portals()),
             loaded: true,
             groups,
@@ -1173,6 +1175,7 @@ fn floors() -> Floors {
             group_bounds: vec![bounds],
             group_flags: vec![0x8],
             ground_types: vec![4],
+            blended: Vec::new(),
             portals: Default::default(),
             loaded: true,
             groups: vec![Some(Arc::new(group))],
