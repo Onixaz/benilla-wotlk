@@ -2906,8 +2906,25 @@ fn drive_unit(
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
         match (drv.mode, window) {
-            (Mode::Gait, Some(_)) if bow_held && bow_sustained => {
-                model_loop_end(&mut drv, &mut player, anims, rng, &clock);
+            // A base play of its own (`0x73b7a6`), so the locks and the override rule it.
+            (Mode::Gait, _) if bow_held && bow_sustained => {
+                if !drv.arm.refuses(select::HOLD_BOW, catalog) {
+                    play::play_requested(
+                        &mut drv,
+                        &mut player,
+                        anims,
+                        select::HOLD_BOW,
+                        true,
+                        relaxed,
+                        1.0,
+                        catalog,
+                        rng,
+                        override_id,
+                        override_raw,
+                        &clock,
+                    );
+                    drv.gait = Some(play::base_play_id(select::HOLD_BOW, override_id, catalog));
+                }
             }
             // The model's own re-roll (`0x831fc0`), which sets no bit.
             (Mode::Gait | Mode::Swing { .. }, Some(_)) if held.is_some() => {
