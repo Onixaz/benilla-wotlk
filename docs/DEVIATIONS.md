@@ -983,3 +983,11 @@ means and records the difference here.
 - **benilla:** compares the value as it is stored, so a value set again runs nothing.
 - **The Mac build:** does as benilla does: its copy of the setter (`0x81e140`, i386) works in SSE
   single precision, so the value it compares (`0x81e205`–`0x81e220`) is the one it stores.
+
+### Light in a liquid: a `LightID` with no `LightParams` row
+
+- **12340:** An eye in a liquid whose `LiquidType` row has a `LightID` takes its colours from that
+  `LightParams` row. An id outside the table's range clears the record pointer (`0x7f330c`) and an
+  in-range slot with no row loads null (`0x7f3307`). The colour fill (`0x7ecd80`) then reads the
+  record's id through null (`0x7ebf50`). Every `LightID` in the shipped `LiquidType.dbc` has its row.
+- **benilla:** lights the eye as for a liquid without a `LightID`, from the zone's underwater slot.
