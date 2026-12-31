@@ -5867,9 +5867,15 @@ fn the_pet_setter_closes_the_pet_ui_for_a_new_hunter_pet() {
         ],
         3,
     );
+    // The pet names us its summoner, so its create signals first (`0x740127`).
     assert_eq!(
         lines(&hunter),
-        vec!["PET_UI_CLOSE", "UNIT_PET player", "PET_BAR_UPDATE"]
+        vec![
+            "UNIT_PET player",
+            "PET_UI_CLOSE",
+            "UNIT_PET player",
+            "PET_BAR_UPDATE"
+        ]
     );
     assert_eq!(
         lines(&again),

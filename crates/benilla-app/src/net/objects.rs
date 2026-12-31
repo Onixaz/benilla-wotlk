@@ -207,6 +207,13 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // A unit's post-init replays the control update deferred for it (`0x7401e6`), ahead of a
         // player's own init (`0x6e82ac`); a parked one takes no post-init (`0x4d64ae`).
         if matches!(kind, EntityKind::Unit | EntityKind::Player) && !sc.parked.contains(guid) {
+            // Its post-init first signals `UNIT_PET` to its charmer, then its summoner (`0x7400f8`-`0x740127`).
+            for owner in [fields.unit_charmed_by(), fields.unit_summoned_by()]
+                .into_iter()
+                .flatten()
+            {
+                sc.ui.unit_signal(owner, "UNIT_PET", Vec::new());
+            }
             sc.ui
                 .world(move |world| crate::player::replay_deferred_control(world, guid));
         }
@@ -5744,6 +5751,8 @@ mod tests {
 
 #[cfg(test)]
 mod relay_tests;
+#[cfg(test)]
+mod unit_pet_tests;
 #[cfg(test)]
 mod update_tests;
 #[cfg(test)]
