@@ -912,14 +912,17 @@ means and records the difference here.
   has it.
 - **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.
 
-### A flushed status naming a transport not held: a place on the old one read as the world's
+### A relayed status naming a transport not held: a place on the old one read as the world's
 
-- **12340:** A status, any but a teleport, that names a transport with no object takes its unit off
-  the one it has (`0x6ea378`), fails there (`0x6ea415`) and is not written (`0x6ea9d0`). Nothing
-  turns the unit's place back into the world, so until its next status it stands at its old
-  transport's local place as if that were a world one, near the map's origin.
-- **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
-  a monster move.
+- **12340:** A relayed status that names a transport with no object takes its unit off the one it
+  has (`0x6ea378`) and fails there (`0x6ea415`). One the queue or a flush runs is then not written
+  (`0x6ea9d0`), and nothing turns the unit's place back into the world: until its next status it
+  stands at its old transport's local place as if that were a world one, near the map's origin. One
+  due as it arrives has written its flags, place and facing before the change (`0x6eb8fa`,
+  `0x6eb90b`, `0x6eb939`), so it stands at the new transport's local place read as the world's.
+- **benilla:** stands it where the old transport carried it, and writes no place or facing of the
+  new one's. A unit whose first move is such a status, with no transport to leave, stands at the
+  packet's own world place.
 
 ### Scene cull: the invisible stalker in a building
 

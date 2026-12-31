@@ -10,7 +10,7 @@ use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::{JumpInfo, RelayVerb, TransportPose};
 
 /// One relayed move as it came off the wire, before [`RelayChain`] schedules it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct RelayMove {
     /// The server's ms clock at receipt, one clock for every mover (vmangos `Object.cpp:64`,
     /// written back at `Object.cpp:194`).

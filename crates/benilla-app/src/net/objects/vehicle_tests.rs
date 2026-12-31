@@ -836,7 +836,8 @@ fn a_teleport_animates_its_seat_change_by_its_own_word() {
         send(w, vec![path(MOB, false, 40.0, false)]);
         assert_eq!((aboard(w, MOB), state(w, MOB)), (false, left_in));
     }
-    // One naming a transport not held does nothing (`0x6ec447`).
+    // One naming a transport not held is refused (`0x6ec447`), but the status the flush writes
+    // behind it takes the unit off its own (`0x6ed718`, `0x6ea378`).
     let mut app = world(exit_seat(0x8000));
     let w = app.world_mut();
     let on = posed(
@@ -848,8 +849,8 @@ fn a_teleport_animates_its_seat_change_by_its_own_word() {
     send(w, vec![on, teleport(30.0, Some(0xF150_0000_0000_0099), 0)]);
     w.flush();
     crate::net::flush_relay(w, entity(w, MOB), false);
-    let ride = w.get::<TransportRider>(entity(w, MOB)).expect("aboard");
-    assert_eq!((ride.transport_guid, ride.local_pos[0]), (CART, 1.0));
+    assert!(!aboard(w, MOB));
+    assert_eq!(drawn_x(w, entity(w, MOB)), 6.0, "where the cart carried it");
 }
 
 /// A flush that seats its unit leaves it where the seat is, which a move off it starts from
@@ -1274,4 +1275,165 @@ fn a_move_on_the_ride_held_needs_no_transport_in_view() {
     w.entity_mut(e).remove::<(Spline, TransportRider)>();
     send(w, vec![ev]);
     assert_eq!(spline_start(w, MOB), None, "a change to it is dropped");
+}
+
+const UNHELD: u64 = 0xF150_0000_0000_0099;
+
+/// A relayed status with `flags` alone, in the world at `x` and, `on` a transport, at `local` there.
+fn status_on(flags: MoveFlags, x: f32, local: f32, on: Option<u64>, time: u32) -> SessionEvent {
+    let mut ev = posed(relayed(MOB, x, time), 0.7, MoveFlags::empty(), on);
+    if let SessionEvent::UnitMove {
+        flags: f,
+        transport,
+        ..
+    } = &mut ev
+    {
+        *f = flags;
+        if let Some(t) = transport {
+            t.pos.x = local;
+        }
+    }
+    ev
+}
+
+/// Real time run on by 50 ms frames of the relayed bodies.
+fn frames(w: &mut World, n: u32) {
+    for _ in 0..n {
+        let d = std::time::Duration::from_millis(50);
+        w.resource_mut::<Time>().advance_by(d);
+        w.resource_mut::<Time<Real>>().advance_by(d);
+        w.run_system_cached(crate::net::motion::move_remote_units)
+            .expect("runs");
+    }
+}
+
+/// The unit's relayed body: its transport, place and flags.
+fn body(w: &World) -> (u64, f32, u32) {
+    let b = w
+        .get::<crate::net::RemoteBody>(entity(w, MOB))
+        .expect("seeded")
+        .block;
+    (b.transport, b.position.x, b.flags)
+}
+
+/// The unit's first status, which 12340 queues, naming a transport not held writes no flags, place
+/// or facing (`0x6ea9d0`), and takes the unit off the one it has (`0x6ea378`).
+#[test]
+fn a_first_status_naming_a_transport_not_held_is_not_written() {
+    use benilla_movement::flags as mf;
+    for on_cart in [false, true] {
+        let mut app = world(exit_seat(0));
+        let w = app.world_mut();
+        if on_cart {
+            send(w, vec![path(MOB, true, 0.0, false)]);
+            w.flush();
+            w.entity_mut(entity(w, MOB)).remove::<Spline>();
+            assert!(aboard(w, MOB));
+        }
+        send(
+            w,
+            vec![status_on(
+                crate::creature_anim::move_flags::FORWARD,
+                if on_cart { 50.0 } else { 3.0 },
+                1.0,
+                Some(UNHELD),
+                1_000,
+            )],
+        );
+        w.flush();
+        assert!(!aboard(w, MOB));
+        frames(w, 2);
+        let (transport, x, flags) = body(w);
+        assert_eq!((transport, flags & mf::FORWARD), (0, 0), "{on_cart}");
+        let drawn = drawn_x(w, entity(w, MOB));
+        assert_eq!(drawn, x);
+        // Off the cart it stands where that carried it, not at the packet's place.
+        assert_ne!(drawn, 50.0, "{on_cart}");
+    }
+}
+
+/// A status the queue runs, and one due as it arrives, naming a transport not held: neither writes
+/// a place or facing, and the unit stands where its old transport carried it. The queued one writes
+/// no flags either (`0x6ea9d0`) but its verb's (`0x6efa73`); the one due has written them ahead of
+/// the change of transport (`0x6eb8fa`, `0x6eb939`).
+#[test]
+fn a_status_naming_a_transport_not_held_takes_its_unit_off_and_stays_put() {
+    use crate::creature_anim::move_flags as f;
+    use benilla_movement::flags as mf;
+    for (due, verb) in [
+        (false, RelayVerb::Pose),
+        (false, RelayVerb::WaterWalk),
+        (true, RelayVerb::Pose),
+    ] {
+        let mut app = world(exit_seat(0));
+        let w = app.world_mut();
+        let e = entity(w, MOB);
+        w.get_mut::<Transform>(entity(w, CART))
+            .expect("held")
+            .rotation = Quat::from_rotation_y(0.5);
+        send(w, vec![status_on(f::FORWARD, 50.0, 0.0, Some(CART), 1_000)]);
+        w.flush();
+        frames(w, 6);
+        assert!(aboard(w, MOB));
+        // 1 ms on the wire is behind the last update; 1 s on it is well ahead.
+        let time = if due { 1_001 } else { 2_000 };
+        let mut ev = status_on(
+            MoveFlags::from_bits(mf::WALKING | mf::WATER_WALKING),
+            80.0,
+            40.0,
+            Some(UNHELD),
+            time,
+        );
+        if let SessionEvent::UnitMove { verb: v, .. } = &mut ev {
+            *v = verb;
+        }
+        send(w, vec![ev]);
+        w.flush();
+        frames(w, 1);
+        assert_eq!(aboard(w, MOB), !due, "{due}");
+        frames(w, 30);
+        assert!(!aboard(w, MOB));
+        let (transport, x, flags) = body(w);
+        assert_eq!((transport, x), (0, 5.0), "{due} {verb:?}");
+        assert_eq!(drawn_x(w, e), 5.0);
+        let block = w.get::<crate::net::RemoteBody>(e).expect("kept").block;
+        assert!((block.facing - 1.2).abs() < 1.0e-5, "{}", block.facing);
+        assert_eq!(flags & mf::WALKING != 0, due);
+        assert_eq!(
+            flags & mf::WATER_WALKING != 0,
+            due || verb == RelayVerb::WaterWalk
+        );
+    }
+}
+
+/// A teleport onto a transport not held waits in the queue (`0x6ef8cc`), changing nothing; one due
+/// as it arrives takes the unit off its own, as its status does (`0x6f1137`), and places it nowhere
+/// (`0x6ec447`).
+#[test]
+fn a_teleport_naming_a_transport_not_held_waits_or_takes_its_unit_off() {
+    use crate::creature_anim::move_flags as f;
+    for due in [false, true] {
+        let mut app = world(exit_seat(0));
+        let w = app.world_mut();
+        send(w, vec![status_on(f::FORWARD, 50.0, 0.0, Some(CART), 1_000)]);
+        w.flush();
+        frames(w, 6);
+        let time = if due { 1_001 } else { 2_000 };
+        let mut ev = status_on(MoveFlags::empty(), 80.0, 40.0, Some(UNHELD), time);
+        if let SessionEvent::UnitMove { verb, .. } = &mut ev {
+            *verb = RelayVerb::Teleport;
+        }
+        send(w, vec![ev]);
+        w.flush();
+        frames(w, 20);
+        assert_eq!(aboard(w, MOB), !due);
+        let (transport, x, _) = body(w);
+        assert_eq!((transport, x), if due { (0, 5.0) } else { (CART, 0.0) });
+        let queued = w
+            .get::<crate::net::RemoteMotion>(entity(w, MOB))
+            .expect("relayed")
+            .pending
+            .len();
+        assert_eq!(queued, usize::from(!due));
+    }
 }

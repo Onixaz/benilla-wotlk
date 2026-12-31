@@ -155,6 +155,8 @@ pub(crate) struct RemoteBody {
     /// A decision the world could not answer yet, a still status's (`0x6eb9a6`) or a walk's
     /// (`0x6f0bba`), owed until it can.
     pub(crate) swim_owed: bool,
+    /// The move that seeded the body, until its first frame has looked up its transport.
+    seed: Option<RelayMove>,
 }
 
 impl RemoteBody {
@@ -171,8 +173,26 @@ impl RemoteBody {
             last_ms: Some(now),
             // The queue runs the first move (`0x6eb8e0`), which lists the body (`0x6ec950`).
             listed: true,
+            seed: Some(mv.clone()),
             ..Default::default()
         }
+    }
+
+    /// The first move's look at its transport, once the unit has its rider tail or none: 12340
+    /// queues it (`0x6eb8e0`), and one naming a transport not held writes nothing (`0x6ea9d0`).
+    /// The body stands where the unit does, at `at` facing `facing`.
+    fn settle(&mut self, rides: bool, at: Vec3, facing: f32) {
+        let Some(mv) = self.seed.take() else {
+            return;
+        };
+        if self.block.transport == 0 || rides {
+            return;
+        }
+        self.block = MoveBlock::default();
+        self.relocate(at);
+        self.block.set_facing(facing, 0.0);
+        refused_verb(&mut self.block, &mv, &mut Repicks::default());
+        self.wrote = Some(at);
     }
 
     /// The queue's flush on the block (`0x6ed7e0`): nothing left to blend toward, and off a path
@@ -267,6 +287,48 @@ fn relayed_verb(b: &mut MoveBlock, verb: RelayVerb, repick: &mut Repicks) -> boo
     true
 }
 
+/// Whether a status boards a transport not held, which fails its change of transport
+/// (`0x6ea415`); one naming the transport the unit is on looks nothing up (`0x6ea1e0`).
+fn boards_unheld(on: u64, to: u64, held: impl Fn(u64) -> bool) -> bool {
+    to != 0 && to != on && !held(to)
+}
+
+/// The verb of a queued status that is not written, which runs all the same (`0x6efa73`,
+/// `0x6ed160`): a mode's own bit, then its side effect.
+fn refused_verb(b: &mut MoveBlock, mv: &RelayMove, repick: &mut Repicks) -> bool {
+    let bit = match mv.verb {
+        RelayVerb::Hover => mf::HOVER,
+        RelayVerb::WaterWalk => mf::WATER_WALKING,
+        RelayVerb::Gravity => mf::DISABLE_GRAVITY,
+        RelayVerb::CanFly => mf::CAN_FLY,
+        _ => 0,
+    };
+    b.flags ^= (b.flags ^ mv.flags.bits()) & bit;
+    relayed_verb(b, mv.verb, repick)
+}
+
+/// A status that failed its change of transport takes its unit off the one it has, `on`
+/// (`0x6ea378`), and it stands where that carried it (docs/DEVIATIONS.md).
+fn drop_transport(commands: &mut Commands, e: Entity, on: Option<u64>, cue: bool) {
+    commands.queue(move |world: &mut World| {
+        let on = on.and_then(|g| {
+            world
+                .get_resource::<crate::net::GuidIndex>()?
+                .0
+                .get(&g)
+                .copied()
+        });
+        leave_transport(world, e, on, cue);
+    });
+}
+
+/// The transport lookup a body's frame reads (`0x74b340`), and the status it refused, after which
+/// the frame takes no more, so the unit is off its old transport for the next.
+pub(in crate::net) struct Boarding<'a> {
+    pub(in crate::net) held: &'a dyn Fn(u64) -> bool,
+    pub(in crate::net) refused: Option<Taken>,
+}
+
 /// The server's speeds into a block, each through its change (`0x98a0b0` and siblings).
 pub(crate) fn take_speeds(b: &mut MoveBlock, s: &benilla_protocol::MoveSpeeds) {
     use benilla_movement::verbs::Speed;
@@ -286,7 +348,7 @@ pub(crate) fn take_speeds(b: &mut MoveBlock, s: &benilla_protocol::MoveSpeeds) {
 }
 
 /// A status taken, and whether the queue ran it, not one due as it arrived.
-type Taken = (RelayMove, bool);
+pub(in crate::net) type Taken = (RelayMove, bool);
 
 /// The second word's bit of a teleport whose change of seat animates.
 const TELEPORT_CUE: u16 = 0x2000;
@@ -314,6 +376,21 @@ struct RelayUnit<'a> {
     /// The guid a `uap` trace writes, `None` untraced; and the status it noted before the move.
     traced: Option<u64>,
     noted: String,
+    held: &'a dyn Fn(u64) -> bool,
+    refused: &'a mut Option<Taken>,
+}
+
+impl RelayUnit<'_> {
+    /// Whether the queue's head is a teleport onto a transport not held, which waits there until
+    /// it is (`0x6ef8cc`, `0x71c600`).
+    fn waits(&self) -> bool {
+        self.pending.front().is_some_and(|p| {
+            p.mv.verb == RelayVerb::Teleport
+                && p.mv
+                    .transport
+                    .is_some_and(|t| t.guid != 0 && !(self.held)(t.guid))
+        })
+    }
 }
 
 impl Unit for RelayUnit<'_> {
@@ -341,13 +418,19 @@ impl Unit for RelayUnit<'_> {
     }
 
     fn queued(&self) -> Option<Status> {
+        if self.refused.is_some() || self.waits() {
+            return None;
+        }
         self.pending.front().map(|p| status_of(&p.mv, fire_of(p)))
     }
 
     /// `0x6ef860` over the relayed nodes due by `time`: each writes its status (`0x6ea9b0`) and
     /// the blend turns toward the next (`0x6f0812`).
     fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> Executed {
-        while self.pending.front().is_some_and(|p| fire_of(p) <= time) {
+        while self.refused.is_none()
+            && !self.waits()
+            && self.pending.front().is_some_and(|p| fire_of(p) <= time)
+        {
             let p = self.pending.pop_front().expect("front checked");
             // `0x6ef92d`: each node run clears the wait since the last status (`+0x134`).
             b.start_delay_ms = 0;
@@ -359,16 +442,31 @@ impl Unit for RelayUnit<'_> {
             // The status's transport first, then the status in its frame (`0x6ea9b0`).
             let s = status_of(&p.mv, fire_of(&p));
             let (before, jumped) = (b.flags, b.falls_with_speed());
-            b.transport = s.transport;
-            b.write_status(&s);
+            let refused = boards_unheld(b.transport, s.transport, self.held);
+            if refused {
+                // `0x6efa59`: a status with no FALLING lands a falling unit before it is refused,
+                // with no landing event (`0x6f07e0`).
+                if s.flags & mf::FALLING == 0 {
+                    b.stop_falling();
+                }
+            } else {
+                b.transport = s.transport;
+                b.write_status(&s);
+            }
             // The node's event over the word it finds (`0x7413f0`), then the landing (`0x6f07f6`).
             self.repick.event(queued_relay_repicks(p.mv.verb, before));
-            self.repick.stepped(before, b, jumped);
+            if !refused {
+                self.repick.stepped(before, b, jumped);
+            }
             // `0x6efa59`, `0x6f07f6`: a status with no FALLING lands a falling unit.
             if b.flags & mf::FALLING == 0 {
                 *self.fall = None;
             }
-            relayed_verb(b, p.mv.verb, self.repick);
+            if refused {
+                refused_verb(b, &p.mv, self.repick);
+            } else {
+                relayed_verb(b, p.mv.verb, self.repick);
+            }
             // `0x6ebad7`: gravity's loss lands it too.
             if b.flags & mf::FALLING == 0 {
                 *self.fall = None;
@@ -378,7 +476,11 @@ impl Unit for RelayUnit<'_> {
                 status_of(&n.mv, fire_of(n))
             });
             b.set_blend(next.as_ref(), time);
-            self.taken.push((p.mv, true));
+            if refused {
+                *self.refused = Some((p.mv, true));
+            } else {
+                self.taken.push((p.mv, true));
+            }
         }
         Executed::Listed
     }
@@ -568,7 +670,28 @@ pub(in crate::net) fn apply_move(
     if !stays {
         let (at, cue) = (ev.position, cues(ev, ran));
         commands.queue(move |world: &mut World| {
-            if ride.is_none() && world.get::<crate::transport::TransportRider>(e).is_none() {
+            let on = world
+                .get::<crate::transport::TransportRider>(e)
+                .map(|r| r.transport_guid);
+            if ride.is_none() && on.is_none() {
+                return;
+            }
+            // A first move onto a transport not held takes the unit off its own and boards
+            // nothing (`0x6ea378`, `0x6ea415`).
+            let held = |g| {
+                world
+                    .get_resource::<crate::net::GuidIndex>()
+                    .is_none_or(|i| i.0.contains_key(&g))
+            };
+            if ride.is_some_and(|r| boards_unheld(on.unwrap_or(0), r.transport_guid, held)) {
+                let on = on.and_then(|g| {
+                    world
+                        .get_resource::<crate::net::GuidIndex>()?
+                        .0
+                        .get(&g)
+                        .copied()
+                });
+                leave_transport(world, e, on, cue);
                 return;
             }
             crate::vehicle::set_ride(world, e, ride, cue);
@@ -584,7 +707,14 @@ pub(in crate::net) fn apply_move(
     // A merge through `0x77e03dff`: client-owned bits such as `ON_TRANSPORT` survive a relayed
     // word.
     rm.flags = move_flags::merge_server_authored(rm.flags, ev.flags);
-    match ev.verb {
+    verb_component(e, ev.verb, commands);
+    rm.last_apply_ms = now_ms;
+    rm.last_apply_pos = ev.position;
+}
+
+/// What a relayed verb keeps beside the block.
+fn verb_component(e: Entity, verb: RelayVerb, commands: &mut Commands) {
+    match verb {
         // The second word's swim-to-fly bit follows the relay's (`0x6ef1f5`-`0x6ef20a`).
         RelayVerb::SwimFlyTransition(true) => {
             commands.entity(e).insert(super::modes::SwimFlyTransition);
@@ -596,8 +726,6 @@ pub(in crate::net) fn apply_move(
         }
         _ => {}
     }
-    rm.last_apply_ms = now_ms;
-    rm.last_apply_pos = ev.position;
 }
 
 /// A relayed unit's place off a transport, its body's, or `at` for one its first move seeds.
@@ -738,17 +866,16 @@ fn flush_status(
     }
     let teleports = p.mv.verb == RelayVerb::Teleport;
     let s = status_of(&p.mv, fire_of(&p));
-    let boards = s.transport != 0 && rider.is_none_or(|r| r.transport_guid != s.transport);
-    if boards && !index.0.contains_key(&s.transport) {
-        // A teleport onto a transport not held does nothing (`0x6ec447`).
-        if teleports {
-            return Some(teleports);
+    let on = rider.map(|r| r.transport_guid);
+    // One naming a transport not held is not written (`0x6ea9d0`), a teleport neither
+    // (`0x6ec447`), but takes its unit off the one it has all the same (`0x6ed718`); its verb has
+    // run (`0x6ed160`), a jump's aside (`0x6ed15a`).
+    if boards_unheld(on.unwrap_or(0), s.transport, |g| index.0.contains_key(&g)) {
+        if p.mv.verb != RelayVerb::Jump {
+            refused_verb(&mut body.block, &p.mv, &mut repick);
         }
-        // Any other status is not written (`0x6ea415`, `0x6ea9d0`), but takes its unit off the one
-        // it has first (`0x6ea378`; docs/DEVIATIONS.md).
-        let cue = cues(&p.mv, cue);
-        let on = rider.and_then(|r| index.0.get(&r.transport_guid).copied());
-        commands.queue(move |world: &mut World| leave_transport(world, e, on, cue));
+        verb_component(e, p.mv.verb, &mut commands);
+        drop_transport(&mut commands, e, on, cues(&p.mv, cue));
         return Some(teleports);
     }
     if body.block.transport != s.transport {
@@ -809,13 +936,19 @@ fn move_body(
     last: u32,
     now: u32,
     decks: &[Deck],
+    boarding: &mut Boarding<'_>,
     world: &mut dyn FacetSource,
     traced: Option<u64>,
 ) -> (Vec<Taken>, Option<f64>, Repicks) {
     let mut taken = Vec::new();
     let mut landed = None;
     let mut repick = Repicks::default();
-    while let Some(head) = pending.front_mut().filter(|p| !p.armed) {
+    let Boarding { held, refused } = boarding;
+    let held = *held;
+    while let Some(head) = pending
+        .front_mut()
+        .filter(|p| !p.armed && refused.is_none())
+    {
         let fire = fire_of(head);
         if fire > last {
             head.armed = true;
@@ -829,7 +962,14 @@ fn move_body(
         let from = block.fall_start_z;
         // Taken now, and the wait since cleared (`+0x134`); its transport first, whose frame the
         // cached facets then stand in.
-        let s = status_of(&p.mv, fire);
+        let mut s = status_of(&p.mv, fire);
+        let boards = boards_unheld(block.transport, s.transport, held);
+        if boards {
+            // The status is written ahead of its change of transport (`0x6eb8ef`, `0x6eb939`),
+            // whose failure 12340 ignores; the new transport's local place and facing would read
+            // as the world's, so those stay (docs/DEVIATIONS.md).
+            (s.transport, s.position, s.facing) = (block.transport, block.position, block.facing);
+        }
         if block.transport != s.transport {
             block.transport = s.transport;
             *lists = FacetLists::default();
@@ -856,6 +996,8 @@ fn move_body(
             fall: &mut *fall,
             traced,
             noted: String::new(),
+            held,
+            refused: &mut *refused,
         };
         if let Some(transport) = frame_of(decks, block.transport) {
             Resolve {
@@ -879,7 +1021,11 @@ fn move_body(
         // (`0x6eaf50`); the statuses queued behind it came later.
         *swim.listed = block.flags & KEEPS_LISTED != 0
             || (*swim.listed && hover_keeps_listed(block, lists, world));
-        taken.push((p.mv, false));
+        if boards {
+            *refused = Some((p.mv, false));
+        } else {
+            taken.push((p.mv, false));
+        }
     }
     // The frame's walk moves and decides the bodies listed now (`0x6f147f`).
     let walked = *swim.listed;
@@ -891,6 +1037,8 @@ fn move_body(
         fall,
         traced,
         noted: String::new(),
+        held,
+        refused: &mut *refused,
     };
     match frame_of(decks, block.transport) {
         Some(transport) => {
@@ -1035,6 +1183,7 @@ pub(in crate::net) fn move_remote_units(
         ),
     >,
     transports: Query<(&crate::net::Guid, &Transform), With<crate::transport::Transport>>,
+    index: Res<crate::net::GuidIndex>,
 ) {
     use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();
@@ -1075,6 +1224,7 @@ pub(in crate::net) fn move_remote_units(
         }
         let rm = &mut *rm;
         let body = &mut *body;
+        body.settle(riding, t.translation, yaw_of(t.rotation));
         if let Some(s) = speeds {
             take_speeds(&mut body.block, &s.0);
         }
@@ -1096,6 +1246,11 @@ pub(in crate::net) fn move_remote_units(
         };
         let prev = body.block.position;
         let prev_facing = body.block.facing;
+        let held = |g| index.0.contains_key(&g);
+        let mut boarding = Boarding {
+            held: &held,
+            refused: None,
+        };
         let (taken, landed, mut repick) = {
             let RemoteBody {
                 block,
@@ -1120,6 +1275,7 @@ pub(in crate::net) fn move_remote_units(
                 last,
                 now,
                 &decks,
+                &mut boarding,
                 &mut facets.source(),
                 applies.then(|| guid.map_or(0, |g| g.0)),
             )
@@ -1129,6 +1285,12 @@ pub(in crate::net) fn move_remote_units(
         }
         for (mv, ran) in &taken {
             apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref(), *ran);
+        }
+        if let Some((mv, ran)) = boarding.refused {
+            let on = rider.as_deref().map(|r| r.transport_guid);
+            verb_component(e, mv.verb, &mut commands);
+            drop_transport(&mut commands, e, on, cues(&mv, ran));
+            rm.last_apply_ms = now_ms;
         }
         if let Some(descent) = landed
             .map(|d| d as f32)
@@ -1343,9 +1505,58 @@ mod tests {
             last,
             now,
             &[],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
             &mut floor,
             None,
         )
+    }
+
+    /// A queued status with no FALLING lands a falling unit though its transport then refuses it
+    /// (`0x6efa59`), and writes no place.
+    #[test]
+    fn a_refused_status_still_lands_a_falling_unit() {
+        let mut b = runner_block();
+        (b.position.z, b.fall_start_z) = (50.0, 50.0);
+        b.flags |= mf::FALLING;
+        let mut m = mv(MoveFlags::empty(), 9.0, RelayVerb::Status);
+        m.transport = Some(benilla_protocol::TransportPose {
+            guid: 9,
+            pos: benilla_protocol::wire::Vector3d {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            orientation: 0.0,
+            seat: 0,
+        });
+        let mut q = VecDeque::from([queued(1100.0, m)]);
+        let mut boarding = Boarding {
+            held: &|_| false,
+            refused: None,
+        };
+        move_body(
+            &mut b,
+            &mut FacetLists::default(),
+            &mut q,
+            &mut None,
+            &mut RelaySwim {
+                listed: &mut true,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
+            1099,
+            1100,
+            &[],
+            &mut boarding,
+            &mut floor,
+            None,
+        );
+        assert!(boarding.refused.is_some());
+        assert_eq!((b.flags & mf::FALLING, b.transport), (0, 0));
+        assert_eq!(b.position.x, 0.0);
     }
 
     /// A move due at receipt re-picks whatever its opcode (`0x741096`, `0x7409e8`), but a refused
@@ -1391,6 +1602,10 @@ mod tests {
                 1000,
                 1100,
                 &[],
+                &mut Boarding {
+                    held: &|_| true,
+                    refused: None,
+                },
                 &mut floor,
                 None,
             );
@@ -1514,6 +1729,8 @@ mod tests {
                 fall: &mut None,
                 traced: None,
                 noted: String::new(),
+                held: &|_| true,
+                refused: &mut None,
             };
             let e = StepEvents {
                 flags: mf::FALLING,
@@ -1624,6 +1841,10 @@ mod tests {
             last,
             now,
             &[],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
             &mut floor,
             None,
         );
@@ -1721,6 +1942,10 @@ mod tests {
                     last,
                     last + 100,
                     &[],
+                    &mut Boarding {
+                        held: &|_| true,
+                        refused: None,
+                    },
                     &mut floor,
                     None,
                 );
@@ -1941,6 +2166,10 @@ mod tests {
                     1100,
                     1200,
                     &[],
+                    &mut Boarding {
+                        held: &|_| true,
+                        refused: None,
+                    },
                     &mut none,
                     None,
                 );
@@ -1996,6 +2225,10 @@ mod tests {
             1000,
             1200,
             &[deck],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
             &mut floor,
             None,
         );
@@ -2021,6 +2254,10 @@ mod tests {
             1000,
             1200,
             &[],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
             &mut floor,
             None,
         );
