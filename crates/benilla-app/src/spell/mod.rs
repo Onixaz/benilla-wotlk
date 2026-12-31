@@ -49,7 +49,7 @@ pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,
 };
 pub(crate) use combo::ComboPoints;
-pub(crate) use cooldowns::Cooldowns;
+pub(crate) use cooldowns::{CooldownList, Cooldowns};
 pub(crate) use inflight::{
     auto_repeat_finish, auto_repeat_melee_leave, cancel_auto_repeat_records_and_tail,
     cancel_auto_repeat_records_started, cancel_auto_repeat_world, cancel_casts_at,

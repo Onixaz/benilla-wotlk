@@ -26,6 +26,68 @@ pub(crate) const WIRE_INCLUDE_GCD: u8 = 0x1;
 /// `SMSG_SPELL_COOLDOWN` flag bit 1: no entry parks for `SMSG_COOLDOWN_EVENT` (`0x806ee8`).
 pub(crate) const WIRE_IGNORE_ON_EVENT: u8 = 0x2;
 
+/// The list a server-sent cooldown lands in, which picks the category adjustment's legs
+/// (`0x7fef60`, its third argument).
+#[derive(Clone, Copy)]
+pub(crate) enum CooldownList {
+    /// Ours, with `UNIT_FIELD_RANGEDATTACKTIME`, added for a ranged spell alone.
+    Player {
+        ranged_attack_time_ms: u32,
+    },
+    Pet,
+}
+
+impl CooldownList {
+    /// The spell's `(recovery, category recovery)` for this list.
+    fn cooldowns(self, spell: &SpellDisplay, mods: &SpellModifiers) -> (u32, u32) {
+        match self {
+            CooldownList::Player {
+                ranged_attack_time_ms,
+            } => mods.spell_cooldowns(
+                spell,
+                if spell.ranged_speed_cooldown() {
+                    ranged_attack_time_ms
+                } else {
+                    0
+                },
+            ),
+            CooldownList::Pet => mods.pet_cooldowns(spell),
+        }
+    }
+}
+
+/// The wire's remainders `(recovery, category)` as back-dated full timers (`0x805b10`): see
+/// [`Cooldowns::seed_initial`].
+fn seeded_timers(
+    spell: &SpellDisplay,
+    use_spell: Option<&ItemUseSpell>,
+    mods: &SpellModifiers,
+    list: CooldownList,
+    (spell_left, category_left): (i32, i32),
+    now: Instant,
+) -> (Timer, Timer) {
+    let recovery = if spell_left > 0 {
+        let base = use_spell
+            .map(|u| u.cooldown_ms)
+            .filter(|&ms| ms >= 0)
+            .unwrap_or(spell.recovery_ms as i32);
+        let full = mods.apply(spell, super::mods::OP_COOLDOWN, base.max(spell_left));
+        back_dated(full, spell_left, now)
+    } else {
+        Timer::none(now)
+    };
+    let category_recovery = if category_left > 0 {
+        let full = use_spell
+            .map(|u| u.category_cooldown_ms)
+            .filter(|&ms| ms >= 0)
+            .unwrap_or_else(|| list.cooldowns(spell, mods).1 as i32);
+        back_dated(full.max(category_left), category_left, now)
+    } else {
+        Timer::none(now)
+    };
+    (recovery, category_recovery)
+}
+
 /// A `full` ms timer with `left` ms to run: started `full - left` ago, or later when op 11 cut
 /// `full` below `left` (`0x805c1a`).
 fn back_dated(full: i32, left: i32, now: Instant) -> Timer {
@@ -259,8 +321,8 @@ impl Cooldowns {
     ///
     /// `ranged_attack_time_ms` is `UNIT_FIELD_RANGEDATTACKTIME` when
     /// [`SpellDisplay::ranged_speed_cooldown`], else 0, added to the category timer: the Throw and
-    /// wand Shoot sweep. Category 0 (Auto Shot) never surfaces it. `mods` applies op 11 to both
-    /// timers, as the self and pet legs do; `None` inserts the DBC values.
+    /// wand Shoot sweep. Category 0 (Auto Shot) never surfaces it. `mods` gives the player's pair
+    /// ([`SpellModifiers::spell_cooldowns`]); `None` inserts the DBC values.
     pub(crate) fn start_spell(
         &mut self,
         spell_id: u32,
@@ -269,7 +331,7 @@ impl Cooldowns {
         now: Instant,
         mods: Option<&SpellModifiers>,
     ) {
-        let (recovery_ms, category_ms) = mods.map_or_else(
+        let times = mods.map_or_else(
             || {
                 (
                     spell.recovery_ms,
@@ -280,6 +342,28 @@ impl Cooldowns {
             },
             |mods| mods.spell_cooldowns(spell, ranged_attack_time_ms),
         );
+        self.insert_spell(spell_id, spell, times, now);
+    }
+
+    /// [`Self::start_spell`] for the pet's list, with [`SpellModifiers::pet_cooldowns`]
+    /// (`0x80fcda`-`0x80fd29`).
+    pub(crate) fn start_pet_spell(
+        &mut self,
+        spell_id: u32,
+        spell: &SpellDisplay,
+        now: Instant,
+        mods: &SpellModifiers,
+    ) {
+        self.insert_spell(spell_id, spell, mods.pet_cooldowns(spell), now);
+    }
+
+    fn insert_spell(
+        &mut self,
+        spell_id: u32,
+        spell: &SpellDisplay,
+        (recovery_ms, category_ms): (u32, u32),
+        now: Instant,
+    ) {
         let stored = self.add(
             now,
             spell_id,
@@ -500,9 +584,10 @@ impl Cooldowns {
     }
 
     /// One `SMSG_SPELL_COOLDOWN` entry (`0x806dd0`): a nonzero duration is the recovery with no
-    /// category timer; zero means the spell's own `Spell.dbc` pair. An on-event spell parks unless
-    /// the packet's [`WIRE_IGNORE_ON_EVENT`] is set; a running one carries its op-21 GCD only
-    /// under [`WIRE_INCLUDE_GCD`].
+    /// category timer; zero means the spell's own `Spell.dbc` pair, adjusted as `list`'s cast
+    /// would be. No `Spell.dbc` row skips the entry. An on-event spell parks unless the packet's
+    /// [`WIRE_IGNORE_ON_EVENT`] is set; a running one carries its op-21 GCD only under
+    /// [`WIRE_INCLUDE_GCD`].
     pub(crate) fn apply_wire_cooldown(
         &mut self,
         spell_id: u32,
@@ -510,24 +595,26 @@ impl Cooldowns {
         flags: u8,
         spell: Option<&SpellDisplay>,
         mods: &SpellModifiers,
+        list: CooldownList,
         now: Instant,
     ) {
-        let on_hold =
-            flags & WIRE_IGNORE_ON_EVENT == 0 && spell.is_some_and(|s| s.cooldown_on_event());
-        let (recovery_ms, category, category_ms) = if cooldown_ms != 0 {
-            (cooldown_ms, spell.map_or(0, |s| s.category), 0)
-        } else {
-            match spell {
-                Some(s) => (s.recovery_ms, s.category, s.category_recovery_ms),
-                None => (0, 0, 0),
-            }
+        let Some(spell) = spell else {
+            return;
         };
-        let (gcd_category, gcd_ms) = match spell {
-            Some(s) if flags & WIRE_INCLUDE_GCD != 0 && !on_hold => (
-                s.start_recovery_category,
-                mods.apply(s, OP_GCD, s.start_recovery_ms as i32).max(0) as u32,
-            ),
-            _ => (0, 0),
+        let on_hold = flags & WIRE_IGNORE_ON_EVENT == 0 && spell.cooldown_on_event();
+        let (recovery_ms, category_ms) = if cooldown_ms != 0 {
+            (cooldown_ms, 0)
+        } else {
+            list.cooldowns(spell, mods)
+        };
+        let (gcd_category, gcd_ms) = if flags & WIRE_INCLUDE_GCD != 0 && !on_hold {
+            (
+                spell.start_recovery_category,
+                mods.apply(spell, OP_GCD, spell.start_recovery_ms as i32)
+                    .max(0) as u32,
+            )
+        } else {
+            (0, 0)
         };
         self.add(
             now,
@@ -537,8 +624,8 @@ impl Cooldowns {
                 start: now,
                 duration: Duration::from_millis(u64::from(recovery_ms)),
             },
-            category,
-            spell.is_some_and(|s| s.category == category && s.category_wildcard),
+            spell.category,
+            spell.category_wildcard,
             Timer {
                 start: now,
                 duration: Duration::from_millis(u64::from(category_ms)),
@@ -619,26 +706,16 @@ impl Cooldowns {
         let use_spell = use_spell.filter(|u| u.spell_id == cd.spell_id);
         let on_hold = cd.category_cd_ms & 0x8000_0000 != 0;
         let category_left = (cd.category_cd_ms & 0x7FFF_FFFF) as i32;
-        let spell_left = cd.spell_cd_ms as i32;
-        let recovery = if spell_left > 0 {
-            let base = use_spell
-                .map(|u| u.cooldown_ms)
-                .filter(|&ms| ms >= 0)
-                .unwrap_or(spell.recovery_ms as i32);
-            let full = mods.apply(spell, super::mods::OP_COOLDOWN, base.max(spell_left));
-            back_dated(full, spell_left, now)
-        } else {
-            Timer::none(now)
-        };
-        let category_recovery = if category_left > 0 {
-            let full = use_spell
-                .map(|u| u.category_cooldown_ms)
-                .filter(|&ms| ms >= 0)
-                .unwrap_or_else(|| mods.spell_cooldowns(spell, ranged_attack_time_ms).1 as i32);
-            back_dated(full.max(category_left), category_left, now)
-        } else {
-            Timer::none(now)
-        };
+        let (recovery, category_recovery) = seeded_timers(
+            spell,
+            use_spell,
+            mods,
+            CooldownList::Player {
+                ranged_attack_time_ms,
+            },
+            (cd.spell_cd_ms as i32, category_left),
+            now,
+        );
         let category = u32::from(cd.category);
         self.add(
             now,
@@ -654,8 +731,9 @@ impl Cooldowns {
         );
     }
 
-    /// One `SMSG_PET_SPELLS` cooldown: remainders, starting now. The category duration's
-    /// [`PET_COOLDOWN_PERMANENT`] flag is stripped, or it would read as a 24-day sweep.
+    /// One `SMSG_PET_SPELLS` cooldown, seeded as [`Self::seed_initial`]'s are (`0x5d6d40` calls
+    /// `0x805b10`) with the pet's adjustment. The category duration's [`PET_COOLDOWN_PERMANENT`]
+    /// flag is stripped, or it would read as a 24-day sweep. No `Spell.dbc` row stores nothing.
     ///
     /// The handler seeds through the cooldown start, which calls no flush, so the insert leaves
     /// [`Self::generation`] where it was.
@@ -663,26 +741,32 @@ impl Cooldowns {
         &mut self,
         cd: &benilla_protocol::messages::PetSpellCooldown,
         spell: Option<&SpellDisplay>,
+        mods: &SpellModifiers,
         now: Instant,
     ) {
         use benilla_protocol::messages::PET_COOLDOWN_PERMANENT;
-        let category_ms = cd.category_cd_ms & !PET_COOLDOWN_PERMANENT;
+        let Some(spell) = spell else {
+            return;
+        };
+        let category_left = (cd.category_cd_ms & !PET_COOLDOWN_PERMANENT) as i32;
+        let (recovery, category_recovery) = seeded_timers(
+            spell,
+            None,
+            mods,
+            CooldownList::Pet,
+            (cd.spell_cd_ms as i32, category_left),
+            now,
+        );
+        let category = u32::from(cd.category);
         let generation = self.generation;
         self.add(
             now,
             cd.spell_id,
             0,
-            Timer {
-                start: now,
-                duration: Duration::from_millis(u64::from(cd.spell_cd_ms)),
-            },
-            u32::from(cd.category),
-            // Off the catalog when present, else not a wildcard.
-            spell.is_some_and(|s| s.category_wildcard),
-            Timer {
-                start: now,
-                duration: Duration::from_millis(u64::from(category_ms)),
-            },
+            recovery,
+            category,
+            spell.category == category && spell.category_wildcard,
+            category_recovery,
             false,
             0,
             Timer::none(now),
@@ -848,6 +932,10 @@ mod tests {
             ..Default::default()
         }
     }
+
+    const OURS: CooldownList = CooldownList::Player {
+        ranged_attack_time_ms: 0,
+    };
 
     /// Fireball-shaped: no own cooldown, the ordinary 133/1500 GCD.
     fn fireball() -> SpellDisplay {
@@ -1064,15 +1152,96 @@ mod tests {
         let mut cds = Cooldowns::default();
         // A school lockout: nonzero wire ms is the recovery verbatim.
         let mods = SpellModifiers::default();
-        cds.apply_wire_cooldown(133, 8_000, 0, Some(&fireball()), &mods, t0);
+        cds.apply_wire_cooldown(133, 8_000, 0, Some(&fireball()), &mods, OURS, t0);
         let locked = cds.info(133, 0, Some(&fireball()), t0 + Duration::from_secs(3));
         assert_eq!((locked.remaining_ms, locked.duration_ms), (5_000, 8_000));
 
         // Zero wire ms: the spell's own Spell.dbc recovery/category pair.
         let mut cds = Cooldowns::default();
-        cds.apply_wire_cooldown(100, 0, 0, Some(&charge()), &mods, t0);
+        cds.apply_wire_cooldown(100, 0, 0, Some(&charge()), &mods, OURS, t0);
         let ch = cds.info(100, 0, Some(&charge()), t0 + Duration::from_secs(5));
         assert_eq!((ch.remaining_ms, ch.duration_ms), (10_000, 15_000));
+    }
+
+    /// A mage spell with a -50% op-11 modifier: 8 s recovery, 10 s category 44.
+    fn modified() -> (SpellDisplay, SpellModifiers) {
+        let mut d = spell(44, 8_000, 10_000, (0, 0), 0);
+        d.spell_family = 3;
+        d.spell_family_flags = 1 << 5;
+        let mut mods = SpellModifiers::default();
+        mods.set_class_family(3);
+        mods.set(false, 5, super::super::OP_COOLDOWN, -50);
+        (d, mods)
+    }
+
+    /// The remainder of the spell's own timer and of a category sibling's.
+    fn timers(cds: &Cooldowns, d: &SpellDisplay, now: Instant) -> (u32, u32) {
+        let sibling = spell(d.category, 0, 0, (0, 0), 0);
+        (
+            cds.info(1, 0, Some(d), now).duration_ms,
+            cds.info(2, 0, Some(&sibling), now).duration_ms,
+        )
+    }
+
+    #[test]
+    fn a_zero_length_wire_entry_takes_op_11_on_both_times() {
+        let (mut d, mods) = modified();
+        // No own recovery beside a shorter category would hide it behind the longer one.
+        d.recovery_ms = 24_000;
+        let now = Instant::now();
+        let mut cds = Cooldowns::default();
+        cds.apply_wire_cooldown(1, 0, 0, Some(&d), &mods, OURS, now);
+        assert_eq!(timers(&cds, &d, now), (12_000, 5_000));
+    }
+
+    #[test]
+    fn a_wire_ranged_spell_adds_our_attack_time_and_not_the_pets() {
+        let shot = spell(44, 0, 10_000, (0, 0), 0x2);
+        let mods = SpellModifiers::default();
+        let now = Instant::now();
+        let ours = CooldownList::Player {
+            ranged_attack_time_ms: 1_500,
+        };
+        let mut cds = Cooldowns::default();
+        cds.apply_wire_cooldown(1, 0, 0, Some(&shot), &mods, ours, now);
+        assert_eq!(timers(&cds, &shot, now).1, 11_500);
+        let mut cds = Cooldowns::default();
+        cds.apply_wire_cooldown(1, 0, 0, Some(&shot), &mods, CooldownList::Pet, now);
+        assert_eq!(timers(&cds, &shot, now).1, 10_000);
+        // A spell that is not ranged takes no pad.
+        let cast = spell(44, 0, 10_000, (0, 0), 0);
+        let mut cds = Cooldowns::default();
+        cds.apply_wire_cooldown(1, 0, 0, Some(&cast), &mods, ours, now);
+        assert_eq!(timers(&cds, &cast, now).1, 10_000);
+    }
+
+    #[test]
+    fn a_wire_entry_for_an_unknown_spell_stores_nothing() {
+        let now = Instant::now();
+        let mut cds = Cooldowns::default();
+        cds.apply_wire_cooldown(1, 8_000, 0, None, &SpellModifiers::default(), OURS, now);
+        assert_eq!(cds.info(1, 0, None, now).duration_ms, 0);
+    }
+
+    /// A pet's remainders back-date a full timer through op 11 (`0x805b10`), as ours do.
+    #[test]
+    fn a_pet_seed_is_the_modified_full_time_started_earlier() {
+        let (mut d, mods) = modified();
+        d.recovery_ms = 24_000;
+        let wire = benilla_protocol::messages::PetSpellCooldown {
+            spell_id: 1,
+            category: 44,
+            spell_cd_ms: 3_000,
+            category_cd_ms: 2_000,
+        };
+        let now = Instant::now();
+        let mut cds = Cooldowns::default();
+        cds.seed_pet(&wire, Some(&d), &mods, now);
+        let own = cds.info(1, 0, Some(&d), now);
+        assert_eq!((own.remaining_ms, own.duration_ms), (3_000, 12_000));
+        let sibling = spell(44, 0, 0, (0, 0), 0);
+        let shared = cds.info(2, 0, Some(&sibling), now);
+        assert_eq!((shared.remaining_ms, shared.duration_ms), (2_000, 5_000));
     }
 
     #[test]
@@ -1084,7 +1253,7 @@ mod tests {
 
         // No flags: the recovery alone, no GCD.
         let mut cds = Cooldowns::default();
-        cds.apply_wire_cooldown(116, 8_000, 0, Some(&fireball()), &mods, t0);
+        cds.apply_wire_cooldown(116, 8_000, 0, Some(&fireball()), &mods, OURS, t0);
         assert_eq!(gcd(&cds), 0);
 
         // 0x1: the spell's GCD runs beside it, through op 21.
@@ -1095,18 +1264,26 @@ mod tests {
         halved.set_class_family(3);
         halved.set(false, 5, OP_GCD, -50);
         let mut cds = Cooldowns::default();
-        cds.apply_wire_cooldown(116, 8_000, WIRE_INCLUDE_GCD, Some(&d), &halved, t0);
+        cds.apply_wire_cooldown(116, 8_000, WIRE_INCLUDE_GCD, Some(&d), &halved, OURS, t0);
         assert_eq!(gcd(&cds), 750);
 
         // An on-event spell parks with no GCD; 0x2 runs it now, and 0x1 then carries the GCD.
         let fd = spell(0, 30_000, 0, (133, 1500), 1 << 25);
         let flags = WIRE_INCLUDE_GCD;
         let mut cds = Cooldowns::default();
-        cds.apply_wire_cooldown(5384, 0, flags, Some(&fd), &mods, t0);
+        cds.apply_wire_cooldown(5384, 0, flags, Some(&fd), &mods, OURS, t0);
         let parked = cds.info(5384, 0, Some(&fd), mid);
         assert_eq!((parked.enabled, gcd(&cds)), (false, 0));
         let mut cds = Cooldowns::default();
-        cds.apply_wire_cooldown(5384, 0, flags | WIRE_IGNORE_ON_EVENT, Some(&fd), &mods, t0);
+        cds.apply_wire_cooldown(
+            5384,
+            0,
+            flags | WIRE_IGNORE_ON_EVENT,
+            Some(&fd),
+            &mods,
+            OURS,
+            t0,
+        );
         let running = cds.info(5384, 0, Some(&fd), mid);
         assert_eq!(
             (running.enabled, running.remaining_ms, gcd(&cds)),
