@@ -356,4 +356,36 @@ fn get_item_cooldown_reads_a_worn_copy_by_its_own_use_spell() {
         ((0.0, 0.0, 1), vec![]),
         "an on-use spell is read, not the worn copy's enchant"
     );
+    // A block of `-1` with trigger 0 is an on-use spell to `0x706b90` (spell nonzero), so a worn
+    // copy is not searched (`0x5a86c4`) and the read finds no positive one: 0, 0, 0.
+    let minus_one = || {
+        template(vec![ItemSpellView {
+            spell: u32::MAX,
+            ..Default::default()
+        }])
+    };
+    assert_eq!(
+        read(Some(minus_one()), worn(ENCHANT_SPELL)),
+        ((0.0, 0.0, 0), vec![]),
+        "worn, only a -1 on-use spell: no worn search, nothing read"
+    );
+    // The worn search's mask holds `0x80` (`0x5a86b0`), so the state test (`0x754792`) is
+    // skipped: a broken copy, by durability 0 or by flag `0x10`, is still read.
+    let broken = |durability: Option<(u32, u32)>, flags: u32| {
+        let mut inv = worn(ENCHANT_SPELL);
+        let slot = inv[11].as_mut().unwrap();
+        slot.durability = durability;
+        slot.flags = flags;
+        inv
+    };
+    assert_eq!(
+        read(Some(none()), broken(Some((0, 55)), 0)),
+        ((245.1, 1800.0, 1), vec![]),
+        "worn and broken by durability: still read"
+    );
+    assert_eq!(
+        read(Some(none()), broken(None, 0x10)),
+        ((245.1, 1800.0, 1), vec![]),
+        "worn and flagged broken: still read"
+    );
 }
