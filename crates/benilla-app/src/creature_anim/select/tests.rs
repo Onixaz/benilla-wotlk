@@ -1309,6 +1309,7 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let travelling = unify(None, None, Some(&path), None, false, Some(&kept));
     assert_eq!(gait_candidates(&travelling, 2.5, None, None), &[42, 41, 0]);
@@ -1335,6 +1336,30 @@ fn a_flying_spline_is_fly_before_backward_and_speed() {
     );
 }
 
+/// A walk no body runs (a deck path) reads BACKWARD on a backward path (`0x98c770`), which picks
+/// WalkBackwards (`0x717050`).
+#[test]
+fn a_backward_walk_picks_walk_backwards() {
+    let walk = crate::net::Spline {
+        deck: None,
+        arc: None,
+        facing_fixed: false,
+        fall_from: None,
+        points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        start: std::time::Instant::now(),
+        duration: std::time::Duration::from_secs(4),
+        id: 1,
+        grounded: true,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        cycle: None,
+        backward: true,
+    };
+    let v = unify(None, None, Some(&walk), None, false, None);
+    assert_eq!(v.flags & move_flags::DIRECTIONS, move_flags::BACKWARD);
+    assert_eq!(gait_candidates(&v, 2.5, None, None).first(), Some(&13));
+}
+
 #[test]
 fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
     use std::time::{Duration, Instant};
@@ -1351,6 +1376,7 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
         catmull_rom: !grounded,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     // Self leg: the live spline says flying, not the stored state, as the client reads the
     // spline flags at select time.
@@ -1381,6 +1407,7 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let capped = crate::net::PathGait {
         speed: 28.0,
@@ -1423,6 +1450,7 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let arc = |frac, facing_fixed| delayed(frac, facing_fixed, 0);
     let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
@@ -1471,6 +1499,7 @@ fn a_bodys_path_says_when_its_arc_or_fall_is_over() {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         };
         for up in [true, false] {
             let path = crate::net::PathGait {
@@ -1508,6 +1537,7 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALKING);
     let v = unify(None, None, Some(&fall(0.5)), None, false, Some(&word));
@@ -1574,6 +1604,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let v = unify(None, None, Some(&spline), None, false, Some(&walking));
     assert_eq!(

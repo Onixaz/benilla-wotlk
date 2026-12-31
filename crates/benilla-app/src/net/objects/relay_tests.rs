@@ -379,6 +379,63 @@ fn a_monster_move_stamps_the_repick_cue_and_an_unknown_guid_does_not() {
     assert_eq!(world.get::<MonsterMoveCue>(mob).unwrap().0, second);
 }
 
+/// A backward monster move (`0x98c770`) marks a unit's walk, and its body's flags, on the
+/// ground and on a transport.
+#[test]
+fn a_backward_monster_move_runs_the_unit_backward() {
+    use benilla_movement::flags::BACKWARD;
+    use benilla_movement::spline::BACKWARD_PATH;
+    const SHIP: u64 = 0xF150_0000_0000_0005;
+    for transport in [None, Some(SHIP)] {
+        let (mut app, _, mob) = world();
+        let world = app.world_mut();
+        let ship = world
+            .spawn((
+                Transform::default(),
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x08,
+                )])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(SHIP, ship);
+        world.entity_mut(mob).insert(Transform::default());
+        let (start, end) = ([0.0; 3], [10.0, 0.0, 0.0]);
+        crate::net::handlers::dispatch(
+            world,
+            vec![SessionEvent::MonsterMove {
+                guid: MOB,
+                transport,
+                seat: -1,
+                exit_voluntary: false,
+                start,
+                spline_id: 1,
+                path: vec![start, end],
+                facing: benilla_protocol::MonsterMoveFacing::None,
+                stop: false,
+                duration_ms: 4000,
+                flying: false,
+                run_mode: true,
+                arc: None,
+                facing_fixed: false,
+                falling: false,
+                animation: None,
+                cycle: None,
+                spline_flags: BACKWARD_PATH,
+                waypoints: vec![end],
+            }],
+        );
+        world.flush();
+        let walk = world.get::<crate::net::Spline>(mob).expect("a walk");
+        assert!(walk.backward, "{transport:?}");
+        let body = world.get::<crate::net::UnitBody>(mob);
+        assert_eq!(body.is_some(), transport.is_none());
+        if let Some(body) = body {
+            assert_ne!(body.block.flags & BACKWARD, 0);
+        }
+    }
+}
+
 /// A unit on a parabola a status drops lands on the status's word (`0x6ed9db`), one a movement block
 /// drops on none (`0x6f15fe`), and one a root takes off its path ahead of the packet's own re-pick
 /// (`0x740bed`, then `0x740cc5`); any other path is dropped with no landing.
@@ -495,6 +552,7 @@ fn a_watched_paths_end_reaches_the_unit_with_its_walks() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     world
         .entity_mut(mob)

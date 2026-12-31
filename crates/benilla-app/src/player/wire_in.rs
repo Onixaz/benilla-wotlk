@@ -4059,6 +4059,7 @@ mod handover_tests {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         });
         // The handler's own write to the word, then the two events it queued.
         w.entity_mut(eye).insert(UnitMoveModes(MoveFlags::empty()));

@@ -2301,6 +2301,7 @@ mod tests {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         });
         {
             let mut p = app.world_mut().resource_mut::<Player>();

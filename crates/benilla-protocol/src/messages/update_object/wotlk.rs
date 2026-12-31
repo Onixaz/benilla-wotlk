@@ -381,7 +381,9 @@ mod tests {
         let mut b = vec![1];
         put_guid(&mut b, UNIT);
         mover_body(&mut b, 0x800_0000, [0.0; 3]); // SPLINE_ENABLED
-        b.extend_from_slice(&(SPLINE_FLAG_FINAL_TARGET | SPLINE_FLAG_CATMULLROM).to_le_bytes());
+        b.extend_from_slice(
+            &(SPLINE_FLAG_FINAL_TARGET | SPLINE_FLAG_CATMULLROM | 0x0800_0000).to_le_bytes(),
+        );
         b.extend_from_slice(&VICTIM.to_le_bytes());
         for v in [500u32, 2000, 77] {
             b.extend_from_slice(&v.to_le_bytes()); // time passed, duration, id
@@ -408,6 +410,7 @@ mod tests {
             "0x40000 picks Catmull-Rom over a zero mode byte"
         );
         assert!(!spline.flying);
+        assert_eq!(spline.flags & 0x0800_0000, 0x0800_0000, "backward");
         assert_eq!((spline.id, spline.time_passed_ms), (77, 500));
     }
 
