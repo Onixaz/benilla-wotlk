@@ -713,6 +713,9 @@ fn sell_refusal(model: &Model, bag: i64, slot: u32, item_id: u32) -> Option<&'st
     {
         return Some("ERR_AUCTION_REPAIR_ITEM");
     }
+    if s.is_some_and(|s| s.used_charges) {
+        return Some("ERR_AUCTION_USED_CHARGES");
+    }
     if s.is_some_and(|s| s.already_bound) {
         return Some(if t.bonding == 4 {
             "ERR_AUCTION_QUEST_ITEM"
@@ -1488,11 +1491,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !super::item_stats::item_record_cached(&model, it.item_id) {
                 return Ok(());
             }
-            let worn = super::container::live_slot(&model, it.bag, it.slot)
+            let slot = super::container::live_slot(&model, it.bag, it.slot);
+            let worn = slot
+                .as_ref()
                 .and_then(|s| s.durability)
                 .is_some_and(|(cur, max)| cur < max);
             if worn {
                 model.show("ERR_AUCTION_REPAIR_ITEM");
+                return Ok(());
+            }
+            // The sale check's charge test again, after the durability one (`0x59fa98`).
+            if slot.is_some_and(|s| s.used_charges) {
+                model.show("ERR_AUCTION_USED_CHARGES");
                 return Ok(());
             }
             let min_bid = trunc_i64(min_bid) as u32;
@@ -1869,7 +1879,7 @@ fn click_auction_sell_item(model: &mut crate::script::ModelGuard<'_>) -> Click {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::UiScript;
+    use crate::script::{ContainerSlot, ContainerState, ItemTemplateView, UiScript};
 
     /// A session holding one browse page of the given auction ids, named and unbid.
     fn page(ids: &[u32]) -> AuctionState {
@@ -2294,5 +2304,127 @@ mod tests {
         };
         assert_eq!((left(1), left(2), left(3)), (2, 4, 1));
         assert_eq!(left(9), 0);
+    }
+
+    /// An item with a first spell, as the charge test's feed sees it.
+    const WAND: u32 = 4_376;
+
+    /// An open house, the Auctions tab showing, and the backpack holding these `WAND`s from slot 1.
+    fn wands(slots: &[ContainerSlot]) -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        open(&mut s);
+        s.set_item_template(
+            WAND,
+            ItemTemplateView {
+                name: "Wand".into(),
+                ..Default::default()
+            },
+        );
+        seat_wands(&mut s, slots);
+        s.run("SetAuctionsTabShowing(true)").unwrap();
+        s
+    }
+
+    fn seat_wands(s: &mut UiScript, slots: &[ContainerSlot]) {
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: (1..).zip(slots.iter().cloned()).collect(),
+                ..Default::default()
+            }),
+        );
+    }
+
+    fn wand(used_charges: bool) -> ContainerSlot {
+        ContainerSlot {
+            item_id: WAND,
+            count: 1,
+            used_charges,
+            ..Default::default()
+        }
+    }
+
+    /// The sale check's order (`0x59d0b0`): the durability line, the charge line, the bound line.
+    #[test]
+    fn a_used_item_is_refused_after_the_durability_line_and_before_the_bound_line() {
+        let refusal = |slot: ContainerSlot| {
+            let s = wands(&[slot]);
+            let model = s.model_mut();
+            sell_refusal(&model, 0, 1, WAND)
+        };
+        assert_eq!(refusal(wand(true)), Some("ERR_AUCTION_USED_CHARGES"));
+        let bound = ContainerSlot {
+            already_bound: true,
+            ..wand(true)
+        };
+        assert_eq!(refusal(bound.clone()), Some("ERR_AUCTION_USED_CHARGES"));
+        let worn = ContainerSlot {
+            durability: Some((1, 2)),
+            ..bound
+        };
+        assert_eq!(refusal(worn), Some("ERR_AUCTION_REPAIR_ITEM"));
+        assert_eq!(refusal(wand(false)), None);
+    }
+
+    /// Both ways into the sell slot, the click (`0x59d44a`) and the bag right-click (`0x5d8901`),
+    /// refuse a used item with the line and take a full one.
+    #[test]
+    fn the_sell_slot_takes_no_used_item() {
+        for take in [
+            "PickupContainerItem(0, 1) ClickAuctionSellItemButton()",
+            "UseContainerItem(0, 1)",
+        ] {
+            let mut s = wands(&[wand(true)]);
+            s.run(take).unwrap();
+            assert_eq!(s.take_shown(), vec!["ERR_AUCTION_USED_CHARGES"], "{take}");
+            assert!(s.model_mut().auction_sell_item.is_none(), "{take}");
+
+            let mut s = wands(&[wand(false)]);
+            s.run(take).unwrap();
+            assert!(s.take_shown().is_empty(), "{take}");
+            assert!(s.model_mut().auction_sell_item.is_some(), "{take}");
+        }
+    }
+
+    /// `StartAuction` repeats the test on the slot's item (`0x59fa98`), after its durability test.
+    #[test]
+    fn start_auction_refuses_an_item_used_since_it_was_put_in() {
+        let mut s = wands(&[wand(false)]);
+        s.run("UseContainerItem(0, 1)").unwrap();
+        seat_wands(&mut s, &[wand(true)]);
+        s.run("StartAuction(100, 0, 1, 1, 1)").unwrap();
+        assert_eq!(s.take_shown(), vec!["ERR_AUCTION_USED_CHARGES"]);
+        assert!(s.take_auction_sent().is_empty());
+
+        seat_wands(
+            &mut s,
+            &[ContainerSlot {
+                durability: Some((1, 2)),
+                ..wand(true)
+            }],
+        );
+        s.run("StartAuction(100, 0, 1, 1, 1)").unwrap();
+        assert_eq!(s.take_shown(), vec!["ERR_AUCTION_REPAIR_ITEM"]);
+        assert!(s.take_auction_sent().is_empty());
+
+        seat_wands(&mut s, &[wand(false)]);
+        s.run("StartAuction(100, 0, 1, 1, 1)").unwrap();
+        assert!(s.take_shown().is_empty());
+        assert_eq!(s.take_auction_sent().len(), 1);
+    }
+
+    /// The count and the gather ask the sale check of every stack (`0x59f5b8`).
+    #[test]
+    fn used_items_are_neither_counted_nor_gathered() {
+        let s = wands(&[wand(false), wand(true), wand(false)]);
+        s.run("UseContainerItem(0, 1)").unwrap();
+        let total: i64 = s
+            .eval("return select(9, GetAuctionSellItemInfo())")
+            .unwrap();
+        assert_eq!(total, 2);
+        let model = s.model_mut();
+        assert_eq!(gather_for_sale(&model, WAND, 2), vec![(0, 1, 1), (0, 3, 1)]);
+        assert!(gather_for_sale(&model, WAND, 3).is_empty());
     }
 }
