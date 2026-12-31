@@ -4350,9 +4350,10 @@ fn hold_edges(app: &mut App) -> Vec<HoldEdge> {
         app.world_mut()
             .resource_mut::<Messages<super::MissileRelease>>()
             .drain()
-            .map(|r| match r.kind {
-                super::ReleaseKind::Fire => HoldEdge::Fire,
-                super::ReleaseKind::Clear(n) => HoldEdge::Clear(n),
+            .filter_map(|r| match r.kind {
+                super::ReleaseKind::Fire => Some(HoldEdge::Fire),
+                super::ReleaseKind::Clear { cast_count, .. } => Some(HoldEdge::Clear(cast_count)),
+                super::ReleaseKind::Retime { .. } => None,
             }),
     );
     out
@@ -7098,7 +7099,13 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
         points: Vec::new(),
         ammo: None,
         seq,
-        trajectory: None,
+        trajectory: Some(super::super::Trajectory {
+            pitch: 0.5,
+            speed: 30.0,
+            delay: 1.5,
+            caster: PET,
+            cast_id: 1,
+        }),
         reflected: 0,
         reflects: Vec::new(),
         caster_guid: PET,
@@ -7106,6 +7113,20 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
     });
     app.update();
     assert_eq!(played(&mut app), (0, 0), "the server's GO adds neither");
+    let retimed: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<super::MissileRelease>>()
+        .drain()
+        .filter_map(|r| match r.kind {
+            super::ReleaseKind::Retime { cast_id, delay } => Some((r.caster, cast_id, delay)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retimed,
+        [(mover, 1, 1.5)],
+        "it re-times the flying one instead"
+    );
 }
 
 /// The anim-kit effect list hooks the three effect clears the reference ports: the kit clear

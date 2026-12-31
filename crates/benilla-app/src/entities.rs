@@ -100,8 +100,9 @@ pub(crate) use missile::{
     aim_launch_pos, AttachPosQuery, MissileMiss, MissileSound, PendingMissiles,
 };
 use missile::{
-    attach_missile_models, latch_release_keys, mark_forced_missiles, move_missiles,
-    release_missiles, run_missile_motion, spawn_missiles, MissileMotion, MotionScripts,
+    attach_missile_models, end_cast_missiles, latch_release_keys, mark_forced_missiles,
+    move_missiles, release_missiles, run_missile_motion, spawn_missiles, MissileMotion,
+    MotionScripts,
 };
 pub(crate) use missile::{deck_local, deck_place, DeckPoint, ListedUnit, MissileShape, TargetList};
 
@@ -1128,7 +1129,15 @@ impl Plugin for EntitiesPlugin {
                 )
                     .chain(),
                 // The wire's queue, then the units' display updates launch it (`0x734390`).
-                (spawn_missiles, release_missiles, mark_forced_missiles).chain(),
+                // A cast's end reaches the missiles this frame launched too: our trajectory
+                // cast's GO can share the frame of its local launch.
+                (
+                    spawn_missiles,
+                    end_cast_missiles,
+                    release_missiles,
+                    mark_forced_missiles,
+                )
+                    .chain(),
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
