@@ -168,6 +168,9 @@ pub struct WaterChunkInfo {
     min_y: f32,
     max_y: f32,
     source: LiquidSource,
+    /// An ADT chunk liquid's place in its chunk's list, MCLQ blocks then MH2O layers (`0x7c5690`
+    /// appends each); 0 for a pool.
+    layer: u8,
     kind: LiquidKind,
     grid: LiquidGrid,
 }
@@ -280,6 +283,7 @@ impl WaterChunkInfo {
                 min_y: f32::MAX,
                 max_y: f32::MIN,
                 source,
+                layer: 0,
                 kind,
                 grid: LiquidGrid {
                     cols: 0,
@@ -325,6 +329,7 @@ impl WaterChunkInfo {
             min_y,
             max_y,
             source,
+            layer: 0,
             kind,
             grid: LiquidGrid {
                 cols,
@@ -338,6 +343,24 @@ impl WaterChunkInfo {
                 fallback_z,
             },
         }
+    }
+
+    /// This surface as its chunk's `layer`th liquid.
+    pub(super) fn in_layer(mut self, layer: u8) -> Self {
+        self.layer = layer;
+        self
+    }
+
+    /// Is a position at WoW height `z` under a surface of this height here? A building's pool gives
+    /// only water the leeway (`0x7c846c`); the terrain gives it to every kind (`0x7a093d`).
+    fn over(&self, surface_z: f32, z: f32) -> bool {
+        let pool = matches!(self.source, LiquidSource::WmoGroup(_));
+        let leeway = if pool && self.kind.is_fullbright() {
+            0.0
+        } else {
+            SUBMERSION_EPS
+        };
+        f64::from(surface_z) + f64::from(leeway) > f64::from(z)
     }
 
     /// The surface height (WoW Z) at a WoW-space XY, `None` where dry: the one wet-or-dry question,
@@ -461,21 +484,32 @@ pub struct LiquidHit {
     pub pool: bool,
 }
 
-/// The liquid over a WoW-space position under `claim`: the shared query of swimming, submersion,
-/// wading and the enter-water sounds. `Inside` reads only that placement's MLIQ. `Outdoors`
-/// reads the ADT's liquid and the pools of every group the reference's world query searches, which
-/// tries the placed map-objects first, skipping groups flagged `0x2000`, then the terrain
-/// (`0x7a0b00` → `0x7a09d0` → `0x7aeb90`, then `0x7a0820`). So outdoors a pool over the subject
-/// answers before the terrain's liquid, whichever is higher: Dalaran's basins lie 500 yd over
-/// Crystalsong's lake. Of the other surfaces that stack, the lowest at this XY wins, the one a
-/// subject between them is in.
+/// The liquid a WoW-space position is in under `claim`: the shared query of swimming, wading and
+/// the enter-water sounds. It is the first surface over the position, never one below it. `Inside`
+/// reads only that placement's MLIQ. `Outdoors` reads the pools of every group the reference's
+/// world query searches, skipping groups flagged `0x2000`, before the terrain's liquid, whichever
+/// is higher (`0x7a0b00` → `0x7a09d0` → `0x7aeb90`, then `0x7a0820`): Dalaran's basins lie 500 yd
+/// over Crystalsong's lake. In the terrain the first layer of the chunk's list wins (`0x7a0820`);
+/// of stacked pools, the lowest over the position. The terrain leg's ground check is
+/// [`crate::world_point::WorldPoint`]'s, which has the ground.
 pub fn liquid_at<'a>(
     liquids: impl Iterator<Item = &'a WaterChunkInfo>,
     wow: [f32; 3],
     claim: LiquidClaim,
 ) -> Option<LiquidHit> {
+    liquid_from(liquids, wow, wow[2], claim)
+}
+
+/// [`liquid_at`] counting surfaces from the height `from`: a unit in a room counts its pool from
+/// the bottom of its box (`0x7a1a75`), while the room's floor is still held against `wow`.
+pub(crate) fn liquid_from<'a>(
+    liquids: impl Iterator<Item = &'a WaterChunkInfo>,
+    wow: [f32; 3],
+    from: f32,
+    claim: LiquidClaim,
+) -> Option<LiquidHit> {
     // The whole-group override answers first and alone, as the reference reads it before any grid;
-    // as one more candidate, `min_by` would hand the room to any lower sibling pool.
+    // as one more candidate, `min_by` would hand the room to a sibling pool.
     if let LiquidClaim::Inside {
         flooded: Some(kind),
         ..
@@ -487,28 +521,20 @@ pub fn liquid_at<'a>(
             pool: true,
         });
     }
-    // The pool's own test (`0x7c8360`), strict, with the leeway of water alone.
-    let pool_over = |hit: &LiquidHit| {
-        let leeway = if hit.kind.is_fullbright() {
-            0.0
-        } else {
-            SUBMERSION_EPS
-        };
-        hit.pool && hit.surface_z + leeway > wow[2]
-    };
-    let after = |hit: &LiquidHit| !(claim == LiquidClaim::Outdoors && pool_over(hit));
     liquids
         .filter(|w| w.answers(claim, wow[2]))
         .filter_map(|w| {
-            w.surface_z_at(wow[0], wow[1]).map(|surface_z| LiquidHit {
-                surface_z,
-                kind: w.kind,
-                pool: matches!(w.source, LiquidSource::WmoGroup(_)),
-            })
+            let surface_z = w.surface_z_at(wow[0], wow[1])?;
+            w.over(surface_z, from).then_some((w, surface_z))
         })
-        .min_by(|a, b| {
-            let first = after(a).cmp(&after(b));
-            first.then(a.surface_z.total_cmp(&b.surface_z))
+        .min_by(|(a, az), (b, bz)| {
+            let order = |w: &WaterChunkInfo| (w.source == LiquidSource::AdtChunk, w.layer);
+            order(a).cmp(&order(b)).then(az.total_cmp(bz))
+        })
+        .map(|(w, surface_z)| LiquidHit {
+            surface_z,
+            kind: w.kind,
+            pool: matches!(w.source, LiquidSource::WmoGroup(_)),
         })
 }
 
@@ -939,7 +965,7 @@ mod tests {
             &Transform::IDENTITY,
             LiquidSource::WmoGroup(wmo_pool(1, f32::NEG_INFINITY)),
         );
-        let feet = [5.0, 5.0, -50.0];
+        let feet = [5.0, 5.0, -150.0];
 
         let plain = liquid_at(std::iter::once(&sibling), feet, inside(1)).expect("the pool");
         assert_eq!(plain.surface_z, -100.0);
@@ -1110,12 +1136,11 @@ mod tests {
         }
     }
 
-    /// Outdoors a pool over the subject answers before terrain liquid under it, or between the two
+    /// Outdoors a pool over the subject answers before the terrain's liquid, lower or higher
     /// (`0x7a0b1b`, then `0x7a0b35`). One the pool's own test refuses does not: water counts from
     /// 0.01 yd under the subject, slime and magma strictly over it.
     #[test]
     fn a_pool_over_an_outdoor_subject_comes_before_the_terrains_liquid() {
-        let lake = flat_info(LiquidSource::AdtChunk, LiquidKind::Still, 5.0);
         let pool = |kind| {
             let pool = WmoPool {
                 owner: None,
@@ -1124,22 +1149,24 @@ mod tests {
             };
             flat_info(LiquidSource::WmoGroup(pool), kind, 8.0)
         };
-        for (kind, z, want) in [
-            (LiquidKind::Still, 7.0, 8.0),
-            (LiquidKind::Still, 3.0, 8.0),
-            (LiquidKind::Still, 8.005, 8.0),
-            (LiquidKind::Still, 8.5, 5.0),
-            (LiquidKind::Slime, 7.0, 8.0),
-            (LiquidKind::Slime, 8.0, 5.0),
-            (LiquidKind::Magma, 7.995, 8.0),
-            (LiquidKind::Magma, 8.005, 5.0),
+        let (pooled, lake) = (Some((8.0, true)), |z| Some((z, false)));
+        for (kind, sea, z, want) in [
+            (LiquidKind::Still, 5.0, 3.0, pooled),
+            (LiquidKind::Still, 20.0, 3.0, pooled),
+            (LiquidKind::Still, 5.0, 8.005, pooled),
+            (LiquidKind::Still, 5.0, 8.5, None),
+            (LiquidKind::Still, 20.0, 8.5, lake(20.0)),
+            (LiquidKind::Slime, 5.0, 7.0, pooled),
+            (LiquidKind::Slime, 20.0, 8.0, lake(20.0)),
+            (LiquidKind::Magma, 5.0, 7.995, pooled),
+            (LiquidKind::Magma, 5.0, 8.005, None),
         ] {
+            let sea = flat_info(LiquidSource::AdtChunk, LiquidKind::Still, sea);
             let pool = pool(kind);
-            for all in [[&lake, &pool], [&pool, &lake]] {
+            for all in [[&sea, &pool], [&pool, &sea]] {
                 let hit = liquid_at(all.into_iter(), [5.0, 5.0, z], LiquidClaim::Outdoors);
-                let hit = hit.unwrap();
-                assert_eq!(hit.surface_z, want, "{kind:?} from {z}");
-                assert_eq!(hit.pool, want == 8.0, "{kind:?} from {z}");
+                let got = hit.map(|h| (h.surface_z, h.pool));
+                assert_eq!(got, want, "{kind:?} from {z}");
             }
         }
     }
@@ -1311,14 +1338,34 @@ mod tests {
         );
     }
 
-    /// Stacked surfaces resolve to the lowest, in any iteration order.
+    /// A surface below the position is never the answer: between two stacked pools it is the
+    /// upper, over both there is none.
     #[test]
-    fn stacked_surfaces_take_the_lowest() {
+    fn stacked_pools_answer_with_the_one_over_the_position() {
         let upper = wmo_info(1, LiquidKind::Still, 40.0);
         let lower = wmo_info(1, LiquidKind::Still, 4.0);
         for order in [[&upper, &lower], [&lower, &upper]] {
-            let hit = liquid_at(order.into_iter(), [5.0, 5.0, 0.0], inside(1)).unwrap();
-            assert_eq!(hit.surface_z, 4.0);
+            for (z, want) in [(0.0, Some(4.0)), (20.0, Some(40.0)), (50.0, None)] {
+                let hit = liquid_at(order.into_iter(), [5.0, 5.0, z], inside(1));
+                assert_eq!(hit.map(|h| h.surface_z), want, "from {z}");
+            }
+        }
+    }
+
+    /// The terrain's layers answer in their chunk's list order, not by height (`0x7a0820`), and
+    /// give every kind the leeway.
+    #[test]
+    fn the_first_terrain_layer_over_the_position_wins() {
+        let layer = |n, z| flat_info(LiquidSource::AdtChunk, LiquidKind::Magma, z).in_layer(n);
+        for (first, second) in [(40.0, 4.0), (4.0, 40.0)] {
+            let (a, b) = (layer(0, first), layer(1, second));
+            for order in [[&a, &b], [&b, &a]] {
+                let at = |z| liquid_at(order.into_iter(), [5.0, 5.0, z], LiquidClaim::Outdoors);
+                assert_eq!(at(0.0).map(|h| h.surface_z), Some(first));
+                assert_eq!(at(20.0).map(|h| h.surface_z), Some(40.0));
+                assert_eq!(at(40.005).map(|h| h.surface_z), Some(40.0));
+                assert_eq!(at(40.02), None);
+            }
         }
     }
 

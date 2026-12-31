@@ -4,8 +4,8 @@
 use bevy::prelude::*;
 
 use super::query::{
-    liquid_at, submersion_at, wet_footprint, FoamPatch, LiquidClaim, LiquidSource, WaterChunkInfo,
-    WmoPool,
+    liquid_at, submersion_at, surfaces_at, wet_footprint, FoamPatch, LiquidClaim, LiquidSource,
+    WaterChunkInfo, WmoPool,
 };
 use crate::water_fx::build_patch;
 use crate::wmo_portal::WmoRoom;
@@ -77,12 +77,13 @@ fn liquid_scene(map: &str, wow: [f32; 3]) -> Option<LiquidScene> {
             let Ok(tile) = benilla_formats::load_tile_mesh(&mut chain, map, tx, ty) else {
                 continue;
             };
-            for lq in tile.chunks.iter().flat_map(|c| c.liquids.iter()) {
-                scene.surfaces.push(wet_footprint(
-                    lq,
-                    &Transform::IDENTITY,
-                    LiquidSource::AdtChunk,
-                ));
+            for (layer, lq) in tile
+                .chunks
+                .iter()
+                .flat_map(|c| c.liquids.iter().enumerate())
+            {
+                let surface = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk);
+                scene.surfaces.push(surface.in_layer(layer as u8));
             }
             for w in &tile.wmos {
                 // Once per `unique_id`, as the streamer dedups a straddling building.
@@ -146,16 +147,18 @@ fn lq_ref(lq: &LiquidMesh) -> &LiquidMesh {
     lq
 }
 
-/// The surface the query answers at a position, and the highest wet vertex of those over its XY.
-fn verdict(map: &str, wow: [f32; 3], claim: LiquidClaim) -> Option<(f32, f32)> {
+/// The lowest surface over a position's XY that the claim admits, and the highest wet vertex of
+/// all over it. Asserts the position is in none of them.
+fn surface_under(map: &str, wow: [f32; 3], claim: LiquidClaim) -> Option<(f32, f32)> {
     let all = liquid_scene(map, wow)?.surfaces;
-    let hit = liquid_at(all.iter(), wow, claim)?;
+    let surface = surfaces_at(all.iter(), wow, claim).min_by(f32::total_cmp)?;
+    assert_eq!(liquid_at(all.iter(), wow, claim), None, "it stands over it");
     let old = all
         .iter()
         .filter(|w| w.surface_z_at(wow[0], wow[1]).is_some())
         .map(|w| w.chunk_max_z())
         .fold(f32::MIN, f32::max);
-    Some((hit.surface_z, old))
+    Some((surface, old))
 }
 
 /// Blackrock's lava stairs at `-7531.21 -1123.64 172.58`, in `blackrock.wmo` group 038: a 55×82
@@ -168,7 +171,7 @@ fn blackrock_lava_is_below_the_feet_not_above_it() {
         .as_ref()
         .and_then(|s| s.containing_room(feet))
         .map_or(LiquidClaim::Unknown, LiquidClaim::inside);
-    let Some((surface, old_max)) = verdict("Azeroth", feet, claim) else {
+    let Some((surface, old_max)) = surface_under("Azeroth", feet, claim) else {
         eprintln!("skipping: no WoW client data");
         return;
     };
@@ -192,7 +195,7 @@ fn blackrock_lava_is_below_the_feet_not_above_it() {
 #[test]
 fn felfire_hill_river_does_not_swim_on_the_bank() {
     let feet = [1983.97_f32, -2875.84, 98.00];
-    let Some((surface, old_max)) = verdict("Kalimdor", feet, LiquidClaim::Outdoors) else {
+    let Some((surface, old_max)) = surface_under("Kalimdor", feet, LiquidClaim::Outdoors) else {
         eprintln!("skipping: no WoW client data");
         return;
     };
@@ -356,17 +359,14 @@ fn dalarans_basin_answers_before_the_lake_500_yards_below() {
         eprintln!("skipping: no WoW client data");
         return;
     };
-    let at = |feet| liquid_at(scene.surfaces.iter(), feet, LiquidClaim::Outdoors).unwrap();
-    let hit = at(swimmer);
+    let at = |feet| liquid_at(scene.surfaces.iter(), feet, LiquidClaim::Outdoors);
+    let hit = at(swimmer).expect("in the basin");
     assert!(
         hit.pool && (hit.surface_z - 647.28).abs() < 0.05,
         "the basin's own surface (got {hit:?})"
     );
     let over = at([swimmer[0], swimmer[1], 648.0]);
-    assert!(
-        !over.pool && (over.surface_z - 147.41).abs() < 0.05,
-        "over the basin only the lake is left, far under the feet (got {over:?})"
-    );
+    assert_eq!(over, None, "over the basin, the lake far below is not it");
 }
 
 /// Foam at `5685 533` and `5688 538.75` in the same basin, over the lake, and at `5685 525`, beside
@@ -424,4 +424,25 @@ fn the_felfire_channel_falls_about_a_tenth_of_a_yard_per_yard() {
         (slope - 0.099).abs() < 0.005,
         "the channel's gradient over 60 yd (got {slope})"
     );
+}
+
+/// Northrend at `8919.9 7186.5` stacks two terrain layers, slow water at 4.76 over the
+/// ocean at 0: between them a body is in the upper one.
+#[test]
+fn a_body_between_stacked_terrain_layers_is_in_the_upper() {
+    let between = [8919.9_f32, 7186.5, 2.0];
+    let Some(scene) = liquid_scene("Northrend", between) else {
+        eprintln!("skipping: no WoW client data");
+        return;
+    };
+    let at = |z| {
+        let wow = [between[0], between[1], z];
+        liquid_at(scene.surfaces.iter(), wow, LiquidClaim::Outdoors).map(|h| h.surface_z)
+    };
+    assert!(
+        at(2.0).is_some_and(|z| (z - 4.76).abs() < 0.05),
+        "{:?}",
+        at(2.0)
+    );
+    assert_eq!(at(6.0), None, "over both");
 }
