@@ -23,6 +23,8 @@ use crate::go_templates::GoTemplate;
 use crate::net::{Guid, NetEntity, ObjectStore};
 
 use benilla_world::decal::PosedDecalSurface;
+use benilla_world::doodad_anim::HostSequence;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, WalkedCompletion};
 use benilla_world::terrain_stream::PendingCollider;
 use benilla_world::world_unit::MovedObject;
 
@@ -200,14 +202,11 @@ impl SetRole {
     }
 }
 
-/// On a state-set prop's anim root: the requested sequence of its chain and when it ends.
+/// On a state-set prop's anim root: the requested sequence of its chain.
 #[derive(Component, Debug)]
 pub(crate) struct BuildingDoodad {
     role: SetRole,
     requested: u16,
-    /// The scene clock at the end of the sequence asked for, once it plays.
-    ends_at: Option<i64>,
-    done: bool,
 }
 
 impl BuildingDoodad {
@@ -215,13 +214,49 @@ impl BuildingDoodad {
         BuildingDoodad {
             role,
             requested: role.first(),
-            ends_at: None,
-            done: false,
         }
     }
 
     pub(crate) fn role(&self) -> SetRole {
         self.role
+    }
+
+    /// The model's sequence for the requested one, through `AnimationData`'s fallbacks.
+    fn sequence(
+        &self,
+        anims: &benilla_assets::ModelAnimations,
+        catalog: Option<&benilla_formats::AnimDataCatalog>,
+    ) -> u16 {
+        match catalog {
+            Some(data) => anims.resolve(self.requested, data).id,
+            None if anims.find(self.requested).is_some() => self.requested,
+            None => STAND,
+        }
+    }
+
+    /// The set's finish handler, run by the key walk on the frame the sequence ends, ahead of the
+    /// draw: it asks for the next one itself (`0x832ab0`), from time 0 with blend. A looping
+    /// sequence ends at each pass.
+    #[allow(clippy::too_many_arguments)] // the walk's completion context
+    pub(crate) fn finish(
+        &mut self,
+        ended: &WalkedCompletion,
+        request: &mut HostSequence,
+        player: &mut AnimPlayer,
+        anims: &benilla_assets::ModelAnimations,
+        catalog: Option<&benilla_formats::AnimDataCatalog>,
+        rng: &mut benilla_assets::AnimRng,
+        clock: &AnimClock,
+    ) {
+        if ended.bone_state != 0 || ended.requested_id != Some(request.0) {
+            return; // not the sequence this set asked for
+        }
+        let Some(next) = self.role.next(self.requested) else {
+            return;
+        };
+        self.requested = next;
+        request.0 = self.sequence(anims, catalog);
+        player.arm_sequence(anims, request.0, true, rng, clock);
     }
 }
 
@@ -498,36 +533,21 @@ pub(super) fn track_building_states(
     }
 }
 
-/// Step each state-set prop through its sequence chain: request the sequence (resolved on the
-/// model through `AnimationData`'s fallbacks), and when it ends, move to the next
-/// one, the reference's finish callbacks.
-pub(super) fn drive_building_doodads(
+/// Ask each state-set prop's arm for its chain's sequence: the first one, or an impact set's
+/// restart. [`BuildingDoodad::finish`] moves the chain on.
+pub(crate) fn drive_building_doodads(
     mut commands: Commands,
-    time: Res<Time>,
-    clock: Option<Res<benilla_world::rig_anim::AnimClock>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut props: Query<(
         Entity,
-        &mut BuildingDoodad,
+        &BuildingDoodad,
         &benilla_assets::ModelAnimations,
-        &benilla_world::rig_anim::AnimPlayer,
-        Option<&mut benilla_world::doodad_anim::HostSequence>,
+        Option<&mut HostSequence>,
     )>,
 ) {
-    let clock = clock.map_or_else(
-        || benilla_world::rig_anim::AnimClock::from_time(&time),
-        |c| *c,
-    );
-    for (entity, mut doodad, anims, player, current) in &mut props {
-        if doodad.done {
-            continue;
-        }
-        let want = match anim_data.as_deref() {
-            Some(data) => anims.resolve(doodad.requested, &data.0).id,
-            None if anims.find(doodad.requested).is_some() => doodad.requested,
-            None => STAND,
-        };
-        let request = benilla_world::doodad_anim::HostSequence(want);
+    let catalog = anim_data.as_deref().map(|d| &d.0);
+    for (entity, doodad, anims, current) in &mut props {
+        let request = HostSequence(doodad.sequence(anims, catalog));
         match current {
             Some(mut c) => {
                 c.set_if_neq(request);
@@ -535,22 +555,6 @@ pub(super) fn drive_building_doodads(
             None => {
                 commands.entity(entity).insert(request);
             }
-        }
-        match doodad.ends_at {
-            None => {
-                doodad.ends_at = player
-                    .bone(0)
-                    .filter(|b| b.requested_id == Some(want))
-                    .map(|b| b.current.end_ms);
-            }
-            Some(end) if clock.now_ms >= end => match doodad.role.next(doodad.requested) {
-                Some(next) => {
-                    doodad.requested = next;
-                    doodad.ends_at = None;
-                }
-                None => doodad.done = true,
-            },
-            Some(_) => {}
         }
     }
 }
@@ -867,6 +871,27 @@ pub(crate) mod tests {
     pub(crate) fn read_destroyed(world: &mut World) {
         let mut objects = world.resource_mut::<crate::entities::GameObjects>();
         objects.models.insert(3, floor(Some(0.25), true));
+    }
+
+    /// Every arm of the four finish handlers, and where each asks for nothing.
+    #[test]
+    fn each_sets_finish_handler_picks_the_next_sequence() {
+        use SetRole::*;
+        for (role, ended, next) in [
+            (Destruction, CUSTOM0, Some(STAND)),
+            (Destruction, STAND, None),
+            (Ambient, CUSTOM0, Some(CUSTOM1)),
+            (Ambient, CUSTOM1, None),
+            (Impact, CUSTOM0, Some(CUSTOM1)),
+            (Impact, CUSTOM1, Some(STAND)),
+            (Impact, STAND, None),
+            (Moved, CUSTOM0, Some(CUSTOM2)),
+            (Moved, CUSTOM1, Some(CUSTOM2)),
+            (Moved, CUSTOM2, Some(STAND)),
+            (Moved, STAND, None),
+        ] {
+            assert_eq!(role.next(ended), next, "{role:?} after {ended}");
+        }
     }
 
     /// A building's fields with these `GAMEOBJECT_FLAGS`.
