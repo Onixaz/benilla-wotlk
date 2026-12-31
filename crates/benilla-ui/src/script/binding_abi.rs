@@ -1100,6 +1100,124 @@ mod tests {
         assert!(err(&s, "SelectAvailableQuest()").contains("Usage: SelectAvailableQuest(index)"));
     }
 
+    /// The bindings that rounded, saturated or tested in another order than 12340's read, called
+    /// as [`every_cast_binding_takes_numbers_past_every_range`] calls its own.
+    #[test]
+    fn every_rounding_binding_takes_numbers_past_every_range() {
+        const NAMES: &str = "
+        AddMessage CallCompanion ClickLandmark GetAuctionSort GetCombatRating GetCombatRatingBonus
+        GetCompanionCooldown GetCompanionInfo GetGuildRosterLastOnline GetMapLandmarkInfo
+        GetMapOverlayInfo GetMapZones GetMaxCombatRatingBonus GetPossessInfo GetText
+        GetThreatStatusColor PickupCompanion SetInboxItem SetMerchantCostItem SetMultiCastSpell
+        SetMultisampleFormat SetPossession SetScreenResolution SetSpellByID SetTotem StartMovie
+        UnitPowerType UpdateColorByID
+        ";
+        sweep(NAMES, 28);
+    }
+
+    /// The rounding, unsigned and order reads, each class with 1.7, 2.5, -1, -0.5, 2^32 + 1 and NaN
+    /// where the answer tells them apart: `lua_tointeger` rounds half to even and is 0x80000000
+    /// past the i32 range; the inline chop truncates and keeps the qword's low dword; each index is
+    /// 1 off and tested unsigned where 12340 tests it so.
+    #[test]
+    fn the_rounding_bindings_read_their_numbers_as_12340_does() {
+        let mut s = crate::script::UiScript::new().unwrap();
+        let ok = |s: &crate::script::UiScript, chunk: &str| {
+            s.run(chunk).unwrap_or_else(|e| panic!("{chunk}: {e}"));
+        };
+        let err =
+            |s: &crate::script::UiScript, chunk: &str| format!("{}", s.run(chunk).unwrap_err());
+
+        // The rating index chops, 1 off, below 25 unsigned (`0x60ddfc`, `0x60debc`, `0x60830b`).
+        for i in ["1", "1.7", "2.5", "25.7", "2 ^ 32 + 1", "'3'"] {
+            ok(
+                &s,
+                &format!("GetCombatRating({i}) GetCombatRatingBonus({i})"),
+            );
+        }
+        for i in ["0.5", "-1", "-0.5", "0 / 0", "26", "2 ^ 31", "'x'"] {
+            assert!(
+                err(&s, &format!("GetCombatRating({i})")).contains("rating index"),
+                "GetCombatRating({i})"
+            );
+            assert!(
+                err(&s, &format!("GetCombatRatingBonus({i})")).contains("rating index"),
+                "GetCombatRatingBonus({i})"
+            );
+        }
+        // 0-based 14..=16 answer the constant, every other -1: 14.6 is index 13, 17.5 index 16.
+        let cap = |s: &crate::script::UiScript, i: &str| {
+            s.eval::<f64>(&format!("return GetMaxCombatRatingBonus({i})"))
+                .unwrap()
+        };
+        assert_eq!(cap(&s, "14.6"), -1.0);
+        assert_eq!(cap(&s, "17.5"), cap(&s, "15"));
+        assert_eq!(cap(&s, "2 ^ 32 + 15"), cap(&s, "15"));
+        assert_ne!(cap(&s, "15"), -1.0);
+
+        // The auction criterion is `lua_tointeger` (`0x59ad7e`): 1.5 and 2.5 are criterion 2,
+        // 1.4 criterion 1, 2^32 + 1 is 0x80000000 and none.
+        let sort = |s: &crate::script::UiScript, i: &str| {
+            s.eval::<Option<String>>(&format!("return (GetAuctionSort('list', {i}))"))
+                .unwrap()
+        };
+        let (first, second) = (sort(&s, "1"), sort(&s, "2"));
+        assert_ne!(first, second);
+        for (i, want) in [
+            ("1.5", &second),
+            ("2.5", &second),
+            ("1.4", &first),
+            ("'2'", &second),
+            ("2 ^ 32 + 1", &None),
+            ("0.5", &None),
+            ("-0.5", &None),
+            ("0 / 0", &None),
+        ] {
+            assert_eq!(&sort(&s, i), want, "GetAuctionSort('list', {i})");
+        }
+        assert!(err(&s, "GetAuctionSort('list', 'x')").contains("Usage: GetAuctionSort"));
+
+        // The totem slot is `lua_tointeger` 1 off (`0x5ab8f6`) and spell 0 clears it; usage only
+        // when neither argument passes `is-number`, a numeric string included (`0x5ab8b0`).
+        let cleared = |s: &mut crate::script::UiScript, args: &str| {
+            s.run(&format!("SetMultiCastSpell({args})"))
+                .unwrap_or_else(|e| panic!("SetMultiCastSpell({args}): {e}"));
+            s.take_script_calls()
+                .into_iter()
+                .filter_map(|c| match c {
+                    crate::script::ScriptCall::ActionWord { slot, word: 0 } => Some(slot),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let slot_134 = cleared(&mut s, "134, 0");
+        assert_eq!(slot_134.len(), 1);
+        assert_eq!(cleared(&mut s, "133.5, 0"), slot_134, "half to even");
+        assert_eq!(cleared(&mut s, "134.5, 0"), slot_134, "half to even");
+        assert_eq!(cleared(&mut s, "'134', '0'"), slot_134, "numeric strings");
+        assert_ne!(cleared(&mut s, "133.4, 0"), slot_134);
+        assert!(cleared(&mut s, "2 ^ 32 + 134, 0").is_empty(), "0x80000000");
+        assert!(cleared(&mut s, "0 / 0, 0").is_empty());
+        assert!(err(&s, "SetMultiCastSpell('x', {})").contains("Usage: SetMultiCastSpell"));
+
+        // The tooltip spell id is `lua_tointeger` and a negative raises (`0x625bd5`): 2^32 + 5 and
+        // NaN are 0x80000000; -0.5 rounds to 0.
+        ok(&s, "BX_T = CreateFrame('GameTooltip', 'BX_RoundTip')");
+        for id in ["2 ^ 32 + 5", "0 / 0", "-1.5", "2 ^ 31"] {
+            assert!(
+                err(&s, &format!("BX_T:SetSpellByID({id})"))
+                    .contains("Invalid spell ID in BX_RoundTip:SetSpellByID"),
+                "SetSpellByID({id})"
+            );
+        }
+        for id in ["-0.5", "0", "1.5", "'7'"] {
+            ok(&s, &format!("BX_T:SetSpellByID({id})"));
+        }
+        // The inbox tooltip's usage names its frame (`0x62fa38`).
+        assert!(err(&s, "BX_T:SetInboxItem('x', 1)")
+            .contains("Usage: BX_RoundTip:SetInboxItem(messageIndex, attachmentIndex)"));
+    }
+
     /// Calls each named global, and each frame method of that name, with numbers past every cast's
     /// range in every argument position; a Rust panic fails the test, a raised Lua error does not.
     fn sweep(names: &str, min_reached: i64) {

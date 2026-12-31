@@ -2677,6 +2677,43 @@ fn threat_status_colors_index_the_table() {
         (255.0 * k, 255.0 * k, 255.0 * k),
         "entry 0, white"
     );
+    // The inline cast after the `+ 1.0` keeps the qword's low dword (`0x51200b`): NaN, an
+    // infinity and 1e300 store the integer indefinite, low dword 0, entry 0; 2^32 + 1 is entry 2.
+    let white = rgb(&mut s, "-1");
+    for arg in ["0 / 0", "1 / 0", "-1 / 0", "1e300", "-1.5", "-0.5"] {
+        assert_eq!(rgb(&mut s, arg), white, "{arg}");
+    }
+    assert_eq!(rgb(&mut s, "2 ^ 32 + 1"), rgb(&mut s, "1"), "low dword 2");
+    assert_eq!(rgb(&mut s, "1.7"), rgb(&mut s, "1"), "truncated");
+    assert_eq!(rgb(&mut s, "'2'"), rgb(&mut s, "2"), "a numeric string");
+}
+
+/// `UnitPowerType(unit, index)` (`0x60f100`): an `is-number`-gated `lua_tointeger`, 1 off and
+/// unsigned (`0x60f149`), so 1.5 is slot 2 and 2^32 + 1 is 0x80000000, neither the unit's own
+/// power; 1.4 is slot 1, 0.5 rounds to 0, past the slots, and a non-number is slot 1.
+#[test]
+fn unit_power_type_rounds_its_slot_half_to_even() {
+    let mut s = UiScript::new().unwrap();
+    s.set_unit("player", Some(player())); // rage
+    let ty = |s: &mut UiScript, arg: &str| {
+        s.eval::<i64>(&format!("return (UnitPowerType('player', {arg}))"))
+            .unwrap_or_else(|e| panic!("UnitPowerType('player', {arg}): {e}"))
+    };
+    for (arg, want) in [
+        ("1", 1),
+        ("1.4", 1),
+        ("0.5", 0),
+        ("1.5", 0),
+        ("2.5", 0),
+        ("2 ^ 32 + 1", 0),
+        ("0 / 0", 0),
+        ("'1'", 1),
+        ("'x'", 1),
+        ("nil", 1),
+        ("-0.5", 0),
+    ] {
+        assert_eq!(ty(&mut s, arg), want, "UnitPowerType('player', {arg})");
+    }
 }
 
 /// `0x60caa0`: the raid row, 0-based, and only on a battleground or arena map.

@@ -648,8 +648,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let Some(Value::Table(this)) = args.front().cloned() else {
                 return Err(mlua::Error::runtime("Usage: SetSpellByID(id)"));
             };
+            // `is-number`, then `lua_tointeger` (`0x625bd5`: half to even, 0x80000000 past the
+            // i32 range), and a negative raises (`0x625be1`).
             let id = match args.get(1) {
-                Some(v) => lua.coerce_number(v.clone())?.map(|n| n as i64 as i32),
+                Some(v) => super::binding_abi::number_of(lua, v.clone())?
+                    .map(super::binding_abi::tointeger),
                 None => None,
             };
             let Some(spell_id) = id.and_then(|i| u32::try_from(i).ok()) else {
@@ -740,11 +743,13 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     // GameTooltip:SetPossession(slot) (`0x6257c0`): the possess bar's spell slot, the held possess
-    // spell's tooltip. A non-number raises; any slot but a rounded 1, or no spell, is a no-op.
+    // spell's tooltip. A non-number raises; any slot but 1, or no spell, is a no-op. The slot
+    // takes the inline cast under the chop control word (`0x625821`: truncation, the qword's low
+    // dword), so 1.9 and 2^32 + 1 are slot 1.
     m.set(
         "SetPossession",
         lua.create_function(|lua, (this, slot): (Table, Value)| {
-            let Some(slot) = lua.coerce_number(slot)? else {
+            let Some(slot) = super::binding_abi::number_of(lua, slot)? else {
                 let who = {
                     let h = frame_handle_of(lua, &this)?;
                     let model = lua
@@ -762,7 +767,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             };
             let held = super::pet::held_possess().map(|p| (p.spell_id, p.name));
             match held {
-                Some((spell_id, name)) if slot.round() == 1.0 => {
+                Some((spell_id, name)) if super::binding_abi::chop(slot) == 1 => {
                     let opts = SpellRenderOpts {
                         brief: brief_tooltips(lua),
                         ..Default::default()

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::script;
+use super::{lines_of, script};
 use crate::script::*;
 
 /// The compare as 1.12.1 drives it, from the vendor row's `SetMerchantCompareItem`
@@ -921,4 +921,82 @@ fn get_item_reads_the_shown_item_and_the_hyperlink_compare_walks_the_worn_slots(
     )
     .unwrap();
     assert!(s.take_errors().is_empty());
+}
+
+/// `SetMerchantCostItem(index, itemIndex)` (`0x62ee70`): each index has 1.0 taken off as a double,
+/// then the inline cast under the chop control word keeps the qword's low dword (`0x62eee9`,
+/// `0x62ef14`). So 1.9 is row 1, 0.5 is row 1 too (-0.5 chops to 0), 2^32 + 1 is row 1, 1.5 is the
+/// first cost item and 2.9 the second; a non-number raises.
+#[test]
+fn set_merchant_cost_item_chops_both_indices_after_taking_one_off() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    for (id, name) in [(9, "Badge"), (10, "Mark")] {
+        s.set_item_template(
+            id,
+            ItemTemplateView {
+                name: name.into(),
+                quality: 1,
+                ..Default::default()
+            },
+        );
+    }
+    let cost = |item_id| CostItem {
+        item_id,
+        count: 1,
+        ..Default::default()
+    };
+    s.set_merchant(Some(MerchantState {
+        items: vec![MerchantItem {
+            item_id: 9,
+            extended_cost: Some(ExtendedCost {
+                items: vec![cost(9), cost(10)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    s.run(
+        r#"local a = CreateFrame("Button", "CostSlot"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
+           TT = TT or CreateFrame("GameTooltip", "TT")"#,
+    )
+    .unwrap();
+    let first = |s: &mut UiScript, args: &str| -> Option<String> {
+        s.run(&format!(
+            "TT:SetOwner(CostSlot, 'ANCHOR_RIGHT') TT:ClearLines() TT:SetMerchantCostItem({args})"
+        ))
+        .unwrap_or_else(|e| panic!("SetMerchantCostItem({args}): {e}"));
+        lines_of(s).first().map(|(t, _)| t.clone())
+    };
+    for (args, want) in [
+        ("1, 1", Some("Badge")),
+        ("1, 2", Some("Mark")),
+        ("1.9, 2.9", Some("Mark")),
+        ("1, 1.5", Some("Badge")),
+        ("0.5, 1", Some("Badge")),
+        ("2 ^ 32 + 1, 2 ^ 32 + 2", Some("Mark")),
+        ("0 / 0, 1", Some("Badge")),
+        ("'1', '2'", Some("Mark")),
+        ("2, 1", None),
+        ("0, 1", None),
+        ("1, 3", None),
+        ("1, 0", None),
+    ] {
+        assert_eq!(
+            first(&mut s, args).as_deref(),
+            want,
+            "SetMerchantCostItem({args})"
+        );
+    }
+    for bad in ["nil, 1", "1, 'x'", "{}, 1"] {
+        let err = s
+            .run(&format!("TT:SetMerchantCostItem({bad})"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Invalid merchant slot in SetMerchantCostItem"),
+            "{bad}: {err}"
+        );
+    }
 }

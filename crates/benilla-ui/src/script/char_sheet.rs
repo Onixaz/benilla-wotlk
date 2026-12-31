@@ -8,8 +8,8 @@ use mlua::{Lua, Value};
 
 use super::char_stats::UnitCombatStats;
 
-/// The 25 combat ratings; a 1-based index past them raises (`0x60ddb0`, `cmp 0x18`).
-const COMBAT_RATINGS: i64 = 25;
+/// The 25 combat ratings; a 1-based index past them raises (`0x60ddb0`, `cmp 0x19`).
+const COMBAT_RATINGS: u32 = 25;
 
 /// Our own wording for the reference's raises; its strings are not carried.
 const RATING_INDEX_ERROR: &str = "rating index must be 1 .. 25";
@@ -48,14 +48,15 @@ fn unit_stats<T>(lua: &Lua, token: &str, absent: T, f: impl FnOnce(&UnitCombatSt
     absent
 }
 
-/// A 1-based rating index as `GetCombatRating` takes it: a number rounded by `fistp`, then range
-/// checked; anything else raises.
+/// A 1-based rating index as `GetCombatRating`, `GetCombatRatingBonus` and
+/// `GetMaxCombatRatingBonus` take it (`0x60ddfc`, `0x60debc`, `0x60830b`): `is-number`, then the
+/// inline cast under the chop control word (truncation, the qword's low dword), 1 off and an
+/// unsigned test against the count; anything else raises.
 fn rating_index(lua: &Lua, v: Value) -> mlua::Result<usize> {
-    let n = lua
-        .coerce_number(v)?
+    let n = super::binding_abi::number_of(lua, v)?
         .ok_or_else(|| mlua::Error::runtime(RATING_INDEX_ERROR))?;
-    let i = n.round_ties_even() as i64 - 1;
-    if !(0..COMBAT_RATINGS).contains(&i) {
+    let i = super::binding_abi::chop(n).wrapping_sub(1) as u32;
+    if i >= COMBAT_RATINGS {
         return Err(mlua::Error::runtime(RATING_INDEX_ERROR));
     }
     Ok(i as usize)
@@ -379,8 +380,8 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_player_combat_stats(Some(sheet()));
         assert_eq!(s.eval::<i64>("return GetCombatRating(6)").unwrap(), 18);
-        // The index rounds to nearest: 5.6 is rating 6.
-        assert_eq!(s.eval::<i64>("return GetCombatRating(5.6)").unwrap(), 18);
+        // The index is chopped (`0x60ddfc`): 6.7 is rating 6.
+        assert_eq!(s.eval::<i64>("return GetCombatRating(6.7)").unwrap(), 18);
         assert_eq!(
             s.eval::<f64>("return GetCombatRatingBonus(6)").unwrap(),
             0.5

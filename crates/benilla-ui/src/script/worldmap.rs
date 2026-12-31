@@ -1379,12 +1379,11 @@ fn pair(uv: (f32, f32)) -> (f64, f64) {
     (f64::from(uv.0), f64::from(uv.1))
 }
 
-/// The `fistp`-rounded index argument (`0x544b90`, `0x545a30`, `0x545c80`).
+/// The index argument of `GetMapZones`, `ClickLandmark`, `GetMapLandmarkInfo` and
+/// `GetMapOverlayInfo`: `is-number` or the usage, then the inline cast under the chop control word
+/// (`0x544bdd`, `0x546f40`, `0x545a7d`, `0x545cce`: truncation, the qword's low dword).
 fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
-    match lua.coerce_number(v)? {
-        Some(n) => Ok(n.round_ties_even() as i64),
-        None => Err(mlua::Error::RuntimeError(usage.into())),
-    }
+    super::binding_abi::chop_arg(lua, v, usage).map(i64::from)
 }
 
 fn string(lua: &Lua, s: &str) -> mlua::Result<Value> {

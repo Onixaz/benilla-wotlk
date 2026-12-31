@@ -51,12 +51,17 @@ fn tointeger(lua: &Lua, v: Value) -> i32 {
     }
 }
 
-/// A colour argument as f32, 0 for anything but a number.
-fn num_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
+/// One channel of the colour read (`0x61be50`, both callers of which are here): `lua_tonumber`, so
+/// a numeric string counts, then clamped to 0..1 before the dword store. Both compares are
+/// unordered for NaN, which therefore reads as 1.
+fn colour_channel(lua: &Lua, v: &Value) -> f32 {
+    let x = crate::script::binding_abi::bare_number(lua, v.clone());
+    if x < 0.0 {
+        0.0
+    } else if x < 1.0 {
+        x as f32
+    } else {
+        1.0
     }
 }
 
@@ -195,30 +200,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 } else {
                     (&r, &g, &b, &id)
                 };
-                // The chat-type index (`ChatFrame.lua` passes `info.id`).
-                let id = match id {
-                    Value::Integer(i) => u32::try_from(*i).unwrap_or(0),
-                    Value::Number(n) if n.is_finite() && *n >= 0.0 => *n as u32,
-                    _ => 0,
+                // The type id, the access id and the extra data are each `is-number`-gated, then
+                // `_ftol2` (`0x97301b`, `0x97305b`, `0x97307d`; `0x9730d2`, `0x973112`,
+                // `0x973138` without rgb): truncation, 0x80000000 past the i32 range, 0 when the
+                // test fails.
+                let tag = |v: &Value| -> mlua::Result<i32> {
+                    Ok(crate::script::binding_abi::number_of(lua, v.clone())?
+                        .map_or(0, crate::script::binding_abi::ftol))
                 };
+                // The chat-type index (`ChatFrame.lua` passes `info.id`), kept as its dword.
+                let id = tag(id)? as u32;
                 // The combat log's refilter passes it (`COMBATLOG:AddMessage`).
                 let back_fill = matches!(back_fill, Value::Boolean(true));
-                let tag = |v: &Value| {
-                    if !is_number(v) {
-                        return 0;
-                    }
-                    lua.coerce_number(v.clone())
-                        .ok()
-                        .flatten()
-                        .map_or(0, crate::script::binding_abi::ftol)
-                };
                 let tags = LineTags {
                     id,
-                    access_id: tag(access),
-                    extra: tag(extra),
+                    access_id: tag(access)?,
+                    extra: tag(extra)?,
                 };
                 let (r, g, b) = if has_rgb {
-                    (num_f32(&r), num_f32(&g), num_f32(&b))
+                    (
+                        colour_channel(lua, &r),
+                        colour_channel(lua, &g),
+                        colour_channel(lua, &b),
+                    )
                 } else {
                     (1.0, 1.0, 1.0)
                 };
@@ -234,17 +238,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // UpdateColorByID(id, r, g, b) recolours the lines printed under `id`; stock
-    // `ChatFrame_OnEvent` calls it on `UPDATE_CHAT_COLOR`.
+    // `ChatFrame_OnEvent` calls it on `UPDATE_CHAT_COLOR`. All four must pass `is-number`, else
+    // nothing changes (`0x9735c1`-`0x9735f8`); the id is `_ftol2` (`0x973604`), kept as its dword.
     m.set(
         "UpdateColorByID",
         lua.create_function(
             |lua, (this, id, r, g, b): (Table, Value, Value, Value, Value)| {
-                let id = match &id {
-                    Value::Integer(i) => u32::try_from(*i).unwrap_or(0),
-                    Value::Number(n) if n.is_finite() && *n >= 0.0 => *n as u32,
-                    _ => return Ok(()),
+                use crate::script::binding_abi::number_of;
+                let Some(id) = number_of(lua, id)? else {
+                    return Ok(());
                 };
-                let (r, g, b) = (num_f32(&r), num_f32(&g), num_f32(&b));
+                for v in [&r, &g, &b] {
+                    if number_of(lua, v.clone())?.is_none() {
+                        return Ok(());
+                    }
+                }
+                let id = crate::script::binding_abi::ftol(id) as u32;
+                let (r, g, b) = (
+                    colour_channel(lua, &r),
+                    colour_channel(lua, &g),
+                    colour_channel(lua, &b),
+                );
                 with_smf(lua, &this, |smf| {
                     smf.update_color_by_id(id, r, g, b);
                 })
@@ -1026,6 +1040,92 @@ mod tests {
             ids,
             vec![5, 0, 7],
             "shorthand id from index 3; AceConsole's nils are id 0; the coloured line's id 7"
+        );
+    }
+
+    /// The type id is an `is-number`-gated `_ftol2` kept as its dword (`0x97301b`, `0x9730d2`): 5.9
+    /// is 5, -1 is 0xffffffff, a numeric string passes, and 2^31, 2^32 + 3 and NaN are
+    /// 0x80000000. `UpdateColorByID` acts only when all four arguments pass `is-number`
+    /// (`0x9735c1`-`0x9735f8`), its id the same `_ftol2` (`0x973604`).
+    #[test]
+    fn the_message_type_id_is_ftol_and_the_recolour_needs_four_numbers() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "BX_MF = CreateFrame('ScrollingMessageFrame') \
+             BX_MF:AddMessage('a', 5.9) BX_MF:AddMessage('b', -1) BX_MF:AddMessage('c', '7') \
+             BX_MF:AddMessage('d', 2 ^ 31) BX_MF:AddMessage('e', 0 / 0) \
+             BX_MF:AddMessage('f', 1, 1, 1, 2 ^ 32 + 3) BX_MF:AddMessage('g', 1, 1, 1, 'x')",
+        )
+        .unwrap();
+        let frame: mlua::Table = s.eval("return BX_MF").unwrap();
+        let lines = || -> Vec<(u32, [u8; 3])> {
+            super::with_smf(s.lua(), &frame, |smf| {
+                smf.lines.iter().map(|l| (l.id, l.color)).collect()
+            })
+            .unwrap()
+        };
+        let ids: Vec<u32> = lines().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            ids,
+            [5, 0xffff_ffff, 7, 0x8000_0000, 0x8000_0000, 0x8000_0000, 0]
+        );
+        let white = [255, 255, 255];
+        s.run(
+            "BX_MF:UpdateColorByID(5.5, 0, 1, 0) BX_MF:UpdateColorByID(-1.5, 1, 0, 0) \
+             BX_MF:UpdateColorByID('7', 0, 0, 1) BX_MF:UpdateColorByID(2 ^ 31, nil, 0, 0) \
+             BX_MF:UpdateColorByID(2 ^ 31, 'x', 0, 0) BX_MF:UpdateColorByID(nil, 0, 0, 0)",
+        )
+        .unwrap();
+        let colors: Vec<[u8; 3]> = lines().into_iter().map(|(_, c)| c).collect();
+        assert_eq!(
+            colors,
+            [
+                [0, 255, 0],
+                [255, 0, 0],
+                [0, 0, 255],
+                white,
+                white,
+                white,
+                white
+            ],
+            "5.5 is 5, -1.5 is -1, '7' passes; a nil or non-numeric colour changes nothing"
+        );
+        s.run("BX_MF:UpdateColorByID(2 ^ 32 + 3, '0', 0, 0)")
+            .unwrap();
+        let colors: Vec<[u8; 3]> = lines().into_iter().map(|(_, c)| c).collect();
+        assert_eq!(colors[3..6], [[0, 0, 0]; 3], "0x80000000 matches all three");
+    }
+
+    /// Each colour channel of `AddMessage` and `UpdateColorByID` is `lua_tonumber`, clamped to 0..1
+    /// with NaN as 1 (`0x61be50`), then quantized: a numeric string is its number, not black.
+    #[test]
+    fn the_colour_channels_take_numeric_strings_and_clamp_nan_to_one() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "BX_MF = CreateFrame('ScrollingMessageFrame') \
+             BX_MF:AddMessage('a', '0.5', '1', 0, 9) BX_MF:AddMessage('b', 2, -3, 0 / 0, 10) \
+             BX_MF:AddMessage('c', ' 1 ', '-0.5', '2', 11) BX_MF:AddMessage('d', 0, 0, 0, 12)",
+        )
+        .unwrap();
+        let frame: mlua::Table = s.eval("return BX_MF").unwrap();
+        let colors = || -> Vec<[u8; 3]> {
+            super::with_smf(s.lua(), &frame, |smf| {
+                smf.lines.iter().map(|l| l.color).collect()
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            colors(),
+            [[128, 255, 0], [255, 0, 255], [255, 0, 255], [0, 0, 0]],
+            "strings are their numbers; past 1 is 1, below 0 is 0, NaN is 1"
+        );
+        s.run(
+            "BX_MF:UpdateColorByID(12, '0.2', 0 / 0, '-1') BX_MF:UpdateColorByID(9, 1, '0', -0.0)",
+        )
+        .unwrap();
+        assert_eq!(
+            colors(),
+            [[255, 0, 0], [255, 0, 255], [255, 0, 255], [51, 255, 0]]
         );
     }
 
