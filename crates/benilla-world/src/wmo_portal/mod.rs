@@ -28,17 +28,22 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
+#[cfg(test)]
+pub(crate) use interior::SyncedLinks;
+#[cfg(test)]
+pub(crate) use interior::{clear_link_cast_memo, link_casts_run, LinkCastMemo};
 pub(crate) use interior::{column_in_collision_bounds, WmoAreas, POSITION_PROBE_LIFT};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
 };
-pub(crate) use interior::{link_cast, LinkClaim, LinkClaims, LinkPlacements, LinkPose};
+pub use interior::{mirror_link_defs, MirroredLinkDef};
 use interior::{track_area_wmo, track_current_interior, track_unit_interiors};
 pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, PlayerWmoRoom, UnitWmoRoom,
     WmoInteriorKeys,
 };
+pub(crate) use interior::{LinkCast, LinkClaim, LinkClaims, LinkPlacements, LinkPose};
 pub use objects::WmoObject;
 pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 use probe::TraceLog;
@@ -394,6 +399,7 @@ impl Plugin for WmoPortalPlugin {
         .init_resource::<CameraWmoFog>()
         .init_resource::<CameraInteriorClaim>()
         .init_resource::<interior::RoomLinkCursor>()
+        .init_resource::<interior::LinkCastMemo>()
         .init_resource::<ExteriorWindows>()
         .init_resource::<SortPortalView>()
         .init_resource::<ScenePortalViews>()
@@ -402,6 +408,7 @@ impl Plugin for WmoPortalPlugin {
         // In `First`: a building spawned mid-frame casts through its untransformed bounds until
         // the next frame stamps it.
         .add_systems(First, interior::stamp_wmo_footprints)
+        .add_systems(First, interior::clear_link_cast_memo)
         .add_systems(
             Update,
             (
@@ -1805,6 +1812,25 @@ mod tests {
 
     use benilla_assets::WmoPortalRef;
 
+    /// The portal plugin empties the link casts' memo at the start of every frame, in `First`,
+    /// before any system of the frame casts: it holds one frame's casts at most.
+    #[test]
+    fn the_plugin_empties_the_link_cast_memo_every_frame() {
+        let mut app = App::new();
+        app.init_resource::<Assets<WmoModel>>()
+            .add_plugins(WmoPortalPlugin);
+        for frame in 0..2 {
+            app.world().resource::<interior::LinkCastMemo>().hold_one();
+            assert_eq!(app.world().resource::<interior::LinkCastMemo>().len(), 1);
+            app.world_mut().run_schedule(First);
+            assert_eq!(
+                app.world().resource::<interior::LinkCastMemo>().len(),
+                0,
+                "frame {frame}"
+            );
+        }
+    }
+
     /// Any visible referrer draws a prop; an index past the visible set fails open.
     #[test]
     fn a_prop_is_drawn_while_any_of_its_rooms_is_visible() {
@@ -3130,16 +3156,11 @@ mod tests {
         crate::doodad_anim::DoodadAnimHost {
             meshes: Vec::new(),
             fade,
-            clip: None,
-            armed_at: 0.0,
-            window_hi: f32::NEG_INFINITY,
-            anim_id: None,
             linked: false,
             kept: true,
             active: true,
             drawn: true,
             parked_at: 0.0,
-            fade_out: None,
         }
     }
 

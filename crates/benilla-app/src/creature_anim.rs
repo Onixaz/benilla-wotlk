@@ -193,8 +193,8 @@ pub(crate) fn drive_nock_latch(
     }
 }
 
-/// The one local auto-repeat cancel, as in the reference: clears the key, both idle bits and the
-/// nock and sends `CMSG_CANCEL_AUTO_REPEAT_SPELL`; the sheath stays drawn.
+/// The one local auto-repeat cancel (`0x807560`): the send, the ranged mode's end, the repeating
+/// spell's pending records (`0x806440`), then the repeat's clear and stop; the sheath stays drawn.
 pub(crate) fn cancel_auto_repeat_local(
     entity: Option<Entity>,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
@@ -202,9 +202,14 @@ pub(crate) fn cancel_auto_repeat_local(
     net: &crate::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
-    if clear_auto_repeat(entity, auto_repeat, commands, sink) {
-        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
-    }
+    let _ = crate::spell::press_cancel_auto_repeat(
+        true,
+        entity,
+        auto_repeat,
+        commands,
+        Some(net),
+        sink,
+    );
 }
 
 /// The cancel without its send, the server-ordered form (`0x807560` with argument 0): `false`, and
@@ -215,16 +220,7 @@ pub(crate) fn clear_auto_repeat(
     commands: &mut Commands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> bool {
-    // The reference's early-out: nothing running, nothing sent.
-    if !auto_repeat.clear(sink) {
-        return false;
-    }
-    if let Some(e) = entity {
-        commands
-            .entity(e)
-            .remove::<(AutoRepeatArmed, RangedHold, NockedAmmo, NockLatch)>();
-    }
-    true
+    crate::spell::press_cancel_auto_repeat(false, entity, auto_repeat, commands, None, sink)
 }
 
 /// A unit's ranged mode ends (`0x72afe0`), with its auto-repeat bit (`0x72d187`): the nock latch
@@ -395,7 +391,10 @@ pub(crate) fn start_attack_local(
     // Pending ranged casts are cancelled ahead of the stand (`0x6e2759`), and the rest of the enter reads the list after that.
     if read.ranged_cast {
         commands.queue(move |world: &mut World| {
-            crate::spell::cancel_ranged_casts(world);
+            // The cancel's handlers run before the enter continues, as `0x806200` fires them inside `0x806550`.
+            crate::script_calls::in_call_step(world, |world| {
+                crate::spell::cancel_ranged_casts(world);
+            });
             crate::auto_combat::enter_melee(world, entity, target);
         });
         return;
@@ -566,6 +565,12 @@ impl AttackSeam<'_, '_> {
             &self.net,
             sink,
         );
+    }
+
+    /// The melee leave's gate (`0x6d5f8c`-`0x6d5f9c`): the attack-target test or the swing-sent flag.
+    pub(crate) fn melee_leave_gate(&self) -> bool {
+        let (engaged, sent) = self.attack.single().unwrap_or((false, false));
+        engaged || sent || self.swing.as_deref().is_some_and(|s| s.sent)
     }
 
     /// The setter's targeting-cursor leg (`0x524ce9`): the cursor's click on the held unit, run as the held step returns ([`crate::target::hold_setter_rest`]); with no step held there is no cursor to click.
@@ -963,9 +968,6 @@ pub(crate) struct HandGrip {
     pub(crate) left: bool,
 }
 
-/// The grip overlay's weight over the unmasked base on the fingers, about 8:1 so they read closed.
-pub(crate) const HAND_GRIP_WEIGHT: f32 = 8.0;
-
 /// One melee swing (`SMSG_ATTACKERSTATEUPDATE`): one packet, one animation.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SwingMessage {
@@ -1339,21 +1341,30 @@ pub(crate) struct SwapCarry<'w, 's> {
         's,
         (
             &'static AnimDriver,
-            &'static AnimationPlayer,
-            &'static bevy::animation::transition::AnimationTransitions,
+            &'static benilla_world::rig_anim::AnimPlayer,
             &'static ModelAnimations,
         ),
     >,
+    clock: Option<Res<'w, benilla_world::rig_anim::AnimClock>>,
+    time: Option<Res<'w, Time>>,
     data: Option<Res<'w, AnimData>>,
 }
 
 impl SwapCarry<'_, '_> {
     /// Leave `entity` the replay its rebuilt driver plays; a unit with no driver carries none.
     pub(crate) fn carry(&self, commands: &mut Commands, entity: Entity) {
-        let Ok((drv, player, tr, anims)) = self.units.get(entity) else {
+        let Ok((drv, player, anims)) = self.units.get(entity) else {
             return;
         };
-        let replay = drv.swap_replay(player, tr, anims, self.data.as_deref().map(|d| &d.0));
+        let now_ms = self.clock.as_deref().map_or_else(
+            || {
+                self.time
+                    .as_deref()
+                    .map_or(0, |t| t.elapsed().as_millis() as i64)
+            },
+            |c| c.now_ms,
+        );
+        let replay = drv.swap_replay(player, anims, self.data.as_deref().map(|d| &d.0), now_ms);
         if replay != SwapReplay::default() {
             commands.entity(entity).insert(replay);
         }
@@ -1503,7 +1514,7 @@ mod driver;
 mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
 pub(crate) use driver::wound::KeyWound;
-use driver::{drive_animations, drive_hand_grip, wound::play_key_wounds};
+use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -1512,7 +1523,7 @@ pub(crate) use spline_tier::{
 pub(crate) mod events;
 pub(crate) use events::{
     footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound, AnimSoundEvent,
-    EffectSound, EventFrame, TrackMemory,
+    EffectSound, EventFrame,
 };
 
 /// The `$BTH` breath puffs in a snow zone.
@@ -1617,16 +1628,9 @@ pub(crate) struct AnimDriver {
     /// The state the manual toggle left, committed in its call, whose draw/stow the next display
     /// update plays (the setter's animate, `0x736b60`).
     sheath_animate_from: Option<u8>,
-    /// A masked upper-body one-shot on the SpineLow overlay while the base drives the legs; a
+    /// A masked upper-body one-shot on the SpineLow bone while bone 0 drives the legs; a
     /// full-body one lives in `Mode::Swing` until locomotion transplants it here.
     overlay: Option<Overlay>,
-    /// The key-bone cross-fade, the reference's per-bone secondary (λ 1 to 0): 150 ms to rest after
-    /// a one-shot or a re-arm over the new clip's blendTime; a transplant (`blendFlag = 0`) seeds
-    /// none.
-    overlay_fade: Option<OverlayFade>,
-    /// The wound flinch, the reference's secondary blend slot (λ 0.75 to 0 over the clip), apart
-    /// from `overlay` so a masked swing and a wound coexist.
-    wound: Option<Wound>,
     /// What a wound a model's key raises later in the frame plays from; `None` while dead.
     flinch: Option<driver::wound::Flinch>,
     /// What started last frame's fall, whose change to a jump is the jump event (`0x73ed7b`).
@@ -1643,9 +1647,9 @@ pub(crate) struct AnimDriver {
     /// The reference's `unit+0xb88`: a combat clip requested over another doubles the playing
     /// clip's rate and parks here until no one-shot is live; any normal arm clears it.
     deferred: Option<u16>,
-    /// The looping arm's node and rolled budget `R` (`block+0xbc`): the watchdog re-picks after `R`
-    /// passes. `None` for a one-shot or a freeze.
-    loop_window: Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    /// The looping arm's clip and the pass whose end the unit answers next: each one
+    /// (`0x832364`-`0x8323a7`), however many the arm rolled. `None` for a one-shot or a freeze.
+    pub(crate) loop_end: Option<(u16, u32)>,
     /// The rate last written to the base slot, recorded for the hover inspector.
     gait_rate: f32,
     /// The last mount display id: any change arms bone 0, like the reference's field watcher: Mount
@@ -1654,17 +1658,9 @@ pub(crate) struct AnimDriver {
     /// The Special wanted last frame. Its edge is a play in the reference and clears the deferred
     /// cache; its level must not, so a fast-path park survives mid-air.
     last_special: Option<Special>,
-    /// The airborne snapshot node `leave_special` stopped, named so the rate sync does not
-    /// restart it (a standing locomotion clip also reads rate 0). A symptom fix for the swim hop's
-    /// short kick, its mechanism open: the reference's blend source keeps running, so it stays
-    /// scoped to the airborne cut.
-    frozen: Option<bevy::animation::graph::AnimationNodeIndex>,
-    /// The main node's clip index, so the per-frame rate sync skips the clip search; checked
-    /// against the clip's own node before use, as each node belongs to one clip.
-    rate_clip: Option<(bevy::animation::graph::AnimationNodeIndex, usize)>,
-    /// The main node, the base id requested for it and the direction mode its fallback gave it
-    /// (`0x826350`), so the per-frame rate write re-resolves only on a change.
-    base_dir: Option<(bevy::animation::graph::AnimationNodeIndex, u16, u16)>,
+    /// The base clip index, the base id requested for it and the direction mode its fallback gave
+    /// it (`0x826350`), so the per-frame rate write re-resolves only on a change.
+    base_dir: Option<(u16, u16, u16)>,
     /// The [`CastHold::seq`] whose start anim has played out, the cleared start latch.
     start_spent: Option<u64>,
     /// The [`CastHold::seq`] whose start latch a later kit play cleared (`0x73b406`): its start plays on
@@ -1689,6 +1685,11 @@ pub(crate) struct AnimDriver {
     /// The base's anim ended and its re-pick is yet to come: the enable bit `0x20` is clear for that
     /// one (`0x73bee8`).
     base_ended: bool,
+    /// This pass is not the scene walk's, which alone hears a loop's pass end (`0x8323dc`): a model
+    /// off the animate list loops on, and its next end back on the list is answered.
+    unwalked: bool,
+    /// The directions the last pass travelled in.
+    travelled: select::move_flags::MoveFlags,
     /// The [`RepickCue`] last seen.
     repick_cue: RepickCue,
     /// The spell's clears last seen of the effects ([`AnimKitEffects::spell_clears`]).
@@ -1767,18 +1768,18 @@ impl AnimDriver {
     /// (`0x73e484`), and as the falling replay's id (`0x73e513`).
     fn swap_replay(
         &self,
-        player: &AnimationPlayer,
-        tr: &bevy::animation::transition::AnimationTransitions,
+        player: &benilla_world::rig_anim::AnimPlayer,
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
+        now_ms: i64,
     ) -> SwapReplay {
-        let Some(clip) = self.torso_clip(tr, anims) else {
+        let Some((clip, bone)) = self.torso_clip(player, anims) else {
             return SwapReplay::default();
         };
-        let node = self.overlay.map_or(clip.node, |ov| ov.node);
-        let progress = player.animation(node).map_or(1.0, |a| {
-            if clip.duration > 0.0 {
-                a.seek_time().rem_euclid(clip.duration) / clip.duration
+        let progress = player.bone(bone).map_or(1.0, |s| {
+            let dur = clip.duration_ms();
+            if dur > 0 {
+                s.current.sample_time_ms(now_ms) as f32 / dur as f32
             } else {
                 1.0
             }
@@ -1801,26 +1802,30 @@ impl AnimDriver {
         }
     }
 
-    /// The torso's clip (`0x717260`): the key bone's sequence (`[+0xb84]`), else the main one.
+    /// The torso's clip and bone (`0x717260`): the key bone's sequence (`[+0xb84]`), else bone 0's.
     fn torso_clip<'a>(
         &self,
-        tr: &bevy::animation::transition::AnimationTransitions,
+        player: &benilla_world::rig_anim::AnimPlayer,
         anims: &'a ModelAnimations,
-    ) -> Option<&'a AnimClip> {
-        let node = self
-            .overlay
-            .map(|o| o.node)
-            .or_else(|| tr.get_main_animation())?;
-        anims
-            .clips
-            .iter()
-            .find(|c| c.node == node || c.upper_node == Some(node))
+    ) -> Option<(&'a AnimClip, u16)> {
+        if let Some(ov) = self.overlay {
+            return anims.clip(ov.clip).map(|c| (c, ov.bone));
+        }
+        if let Some(upper) = anims.pose.upper_bone {
+            if let Some(clip_idx) = player.bone_clip(upper) {
+                if let Some(c) = anims.clip(clip_idx) {
+                    return Some((c, upper));
+                }
+            }
+        }
+        let clip_idx = player.root_clip()?;
+        anims.clip(clip_idx).map(|c| (c, 0))
     }
 
     /// The unit's current torso anim id (`0x717260`); `None` with no clip on either.
     pub(crate) fn torso_anim(
         &self,
-        tr: &bevy::animation::transition::AnimationTransitions,
+        player: &benilla_world::rig_anim::AnimPlayer,
         anims: &ModelAnimations,
     ) -> Option<u16> {
         // By the id asked for, not its fallback (`0x826862`).
@@ -1828,7 +1833,7 @@ impl AnimDriver {
             Some(ov) => Some(ov.id),
             None => self.arm.asked_base(),
         };
-        asked.or_else(|| Some(self.torso_clip(tr, anims)?.anim_id))
+        asked.or_else(|| Some(self.torso_clip(player, anims)?.0.anim_id))
     }
 
     /// The requested `(base, masked overlay)` ids, for the inspector.
@@ -1843,12 +1848,6 @@ impl AnimDriver {
         (base, self.overlay.map(|o| o.id))
     }
 
-    /// The overlay's armed node, which the key bone plays over the base; the object effects'
-    /// animation feed reads the sequence it plays.
-    pub(crate) fn overlay_node(&self) -> Option<bevy::animation::graph::AnimationNodeIndex> {
-        self.overlay.map(|o| o.node)
-    }
-
     /// The base slot's playback rate, for the inspector.
     pub(crate) fn rate(&self) -> f32 {
         self.gait_rate
@@ -1860,12 +1859,13 @@ impl AnimDriver {
         self.arm.latch()
     }
 
-    /// A driver whose key bone plays `id` on `node`, for a reader's test.
+    /// A driver whose key bone plays `id` on `clip`, for a reader's test.
     #[cfg(test)]
-    pub(crate) fn on_torso(node: bevy::animation::graph::AnimationNodeIndex, id: u16) -> Self {
+    pub(crate) fn on_torso(clip: u16, id: u16) -> Self {
         Self {
             overlay: Some(Overlay {
-                node,
+                clip,
+                bone: 1,
                 id,
                 looping: false,
                 passes: 1,
@@ -1886,14 +1886,15 @@ impl AnimDriver {
     }
 }
 
-/// A masked upper-body play: its node and requested id; `looping` marks a cast hold, released
-/// only by the driver's hold logic.
+/// A masked upper-body play: its clip index, key bone and requested id; `looping` marks a cast
+/// hold, released only by the driver's hold logic.
 #[derive(Clone, Copy)]
 struct Overlay {
-    node: bevy::animation::graph::AnimationNodeIndex,
+    clip: u16,
+    bone: u16,
     id: u16,
     looping: bool,
-    /// The passes a looping play runs to its end, as rolled.
+    /// The pass whose end a looping play is over at: its first, or none once it is told so.
     passes: u32,
     /// The chooser's own pick over a seat's lower anim, which any other pick replaces.
     picked: bool,
@@ -1901,26 +1902,6 @@ struct Overlay {
     kit: bool,
     /// Lifted off the base for a pick that is still to come, which found the torso free (`0x71e52c`).
     lifted: bool,
-}
-
-/// A key-bone cross-fade: `out` holds the outgoing pose, `None` over the base; `left`/`total` span
-/// 150 ms or the incoming clip's blendTime.
-#[derive(Clone, Copy)]
-struct OverlayFade {
-    out: Option<bevy::animation::graph::AnimationNodeIndex>,
-    /// Seconds left; λ = `select::blend_lambda(left / total)`.
-    left: f32,
-    total: f32,
-}
-
-/// A wound-flinch decay: the reference seeds `λ₀ = 0.75`, `rate = 1/span` and self-releases.
-#[derive(Clone, Copy)]
-struct Wound {
-    node: bevy::animation::graph::AnimationNodeIndex,
-    /// The wound clip's length in seconds.
-    span: f32,
-    /// Masked to the upper body, where the base and a one-shot overlay also blend.
-    masked: bool,
 }
 
 impl Default for AnimDriver {
@@ -1940,8 +1921,6 @@ impl Default for AnimDriver {
             sheath_swap: None,
             sheath_animate_from: None,
             overlay: None,
-            overlay_fade: None,
-            wound: None,
             flinch: None,
             fall: None,
             fall_loud: false,
@@ -1949,12 +1928,10 @@ impl Default for AnimDriver {
             last_arc: None,
             halted_walk: None,
             deferred: None,
-            loop_window: None,
+            loop_end: None,
             gait_rate: 1.0,
             mount_display: 0,
             last_special: None,
-            frozen: None,
-            rate_clip: None,
             base_dir: None,
             start_spent: None,
             start_over: None,
@@ -1966,6 +1943,8 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             repicked: None,
             base_ended: false,
+            unwalked: false,
+            travelled: select::move_flags::MoveFlags::empty(),
             repick_cue: RepickCue::default(),
             kit_clears: 0,
             kit_lies: false,
@@ -2081,6 +2060,21 @@ pub(crate) struct UnitPreAnimate;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UnitKeyHandlers;
 
+/// Adds the units' completion callback (`0x73b510`) behind the walk that ends their sequences: ahead
+/// of the handlers, which hear the keys at the start of what it plays, and of the animate. Nothing
+/// behind it in the frame reads what it queues, so it waits for no flush.
+fn answer_sequence_ends(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        drive_ended_units
+            .run_if(|ended: Res<crate::scene_keys::EndedUnits>| !ended.0.is_empty())
+            .in_set(benilla_world::schedule::WorldWork::Scene)
+            .after(crate::go_anim::AnimKeyFire)
+            .before_ignore_deferred(UnitKeyHandlers)
+            .before_ignore_deferred(benilla_world::rig_anim::step_anim_players),
+    );
+}
+
 /// Drives unit animation in the objects' display (`0x4d4b30`), after the frame's movement.
 pub(crate) struct CreatureAnimPlugin;
 
@@ -2123,6 +2117,7 @@ impl Plugin for CreatureAnimPlugin {
                     .in_set(UnitKeyHandlers),
             ),
         );
+        answer_sequence_ends(app);
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
             .add_message::<SwingImpact>()
@@ -2230,7 +2225,8 @@ impl Plugin for CreatureAnimPlugin {
                     .before(crate::entities::EntityVisualsSet),
             )
             // The CharProc 11 freeze marks after the driver and the aura layer's tick, in the
-            // world step ahead of the advance whose clocks it holds.
+            // world step ahead of the advance whose clocks it holds. `AnimRateFreeze` component
+            // hooks toggle `AnimPlayer::set_frozen` (`0x735dd0`) directly.
             .add_systems(
                 Update,
                 crate::aura_visual::apply_aura_anim_rate
@@ -2239,20 +2235,6 @@ impl Plugin for CreatureAnimPlugin {
                     // A freeze takes at its effect's start (`0x6f80b0`), ahead of the unit's
                     // pre-animate that reads the same node list for its tint (`0x73dc1a`).
                     .after(crate::aura_visual::tick_body_procs),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    // The scene's time advance (`0x81c9c0` at `0x79ac08`), held for a frozen rig.
-                    crate::aura_visual::hold_frozen_clocks
-                        .in_set(crate::game_loop::PostPaint::Scene)
-                        .in_set(bevy::app::AnimationSystems)
-                        .after(bevy::animation::transition::advance_transitions)
-                        .before(bevy::animation::advance_animations),
-                    // Thawed after the animate posed off the held clock (`0x821a20` at `0x79ac13`).
-                    crate::aura_visual::release_frozen_clocks
-                        .in_set(benilla_world::rig_anim::PosePost),
-                ),
             );
     }
 }
@@ -2314,7 +2296,7 @@ mod attack_stand_tests {
         // A dead-letter net channel: no packet is under test.
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(crate::net::NetCommands(tx));
-        app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
 
         let me = app.world_mut().spawn_empty().id();
         app.add_systems(
@@ -2406,7 +2388,7 @@ mod attack_stand_tests {
         pending.file(crate::spell::PendingRecord::player(spell_id, 3, ME));
         world.insert_resource(pending);
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
-        world.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        world.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
         world.init_resource::<Messages<SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Messages<CastEvent>>();
@@ -2529,7 +2511,7 @@ mod attack_stand_tests {
                 .add_message::<crate::player::StandStateRequest>();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(crate::net::NetCommands(tx));
-            app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+            app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
             let me = app.world_mut().spawn_empty().id();
             app.add_systems(
                 Update,

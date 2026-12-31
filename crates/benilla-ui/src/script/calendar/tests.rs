@@ -131,6 +131,42 @@ fn snapshot_with_invite() -> CalendarSnapshotView {
     }
 }
 
+/// The month and year go through `_ftol2` and 32-bit subtractions (`0x5b9afb` `- 1`, `0x5b9b4b`
+/// `- 2000`): NaN, infinities and numbers past 2^31 are -2147483648 and wrap, and clamp like any
+/// other month; nothing raises.
+#[test]
+fn the_absolute_month_takes_any_number() {
+    let s = script();
+    for chunk in [
+        "CalendarSetAbsMonth(1e10, 0/0)",
+        "CalendarSetAbsMonth(0/0, -1e300)",
+        "CalendarGetAbsMonth(-1e10, 1/0)",
+        "CalendarSetMonth(1e10)",
+    ] {
+        s.run(chunk).unwrap_or_else(|e| panic!("{chunk}: {e}"));
+    }
+    // NaN is -2147483648: less 1 wraps to 2147483647, month index 7 (August), where a
+    // saturating 1 would leave index -8 (September); less 2000 wraps to a huge year, capped at
+    // the top, where saturating would floor it at the bottom.
+    let abs = |chunk: &str| {
+        s.eval::<(i64, i64)>(&format!(
+            "local m, y = CalendarGetAbsMonth({chunk}) return m, y"
+        ))
+        .unwrap()
+    };
+    let top = abs("1, 9999").1;
+    let bottom = abs("1, 0").1;
+    assert!(top > bottom);
+    assert_eq!(abs("0/0, 0/0"), (8, top));
+    assert_eq!(abs("4294967297, 1/0"), (8, top));
+    assert_eq!(
+        abs("1, -2147483648"),
+        (1, top),
+        "-2^31 less 2000 wraps upward"
+    );
+    assert_eq!(abs("12.9, 2147481647.5").0, 12);
+}
+
 /// An unanswered invite to a future event lands on its day, first, as a pending invite.
 #[test]
 fn a_pending_invite_lands_on_its_day() {
@@ -352,4 +388,31 @@ fn an_accepted_event_alarms_fifteen_minutes_early() {
         ..today()
     });
     assert_eq!(log(&s), ["CALENDAR_EVENT_ALARM=Naxx"]);
+}
+
+/// The day's event title (`0x5c11bd`) and the open event's title and description (`0x5bd8da`,
+/// `0x5bd913`) are masked at the call.
+#[test]
+fn the_profanity_filter_masks_an_events_texts() {
+    let mut s = script();
+    s.run("CalendarSetAbsMonth(10, 2026)").unwrap();
+    let mut snapshot = snapshot_with_invite();
+    snapshot.events[0].title = "zork night".into();
+    s.calendar_packet(CalendarWire::SendCalendar(Box::new(snapshot)));
+    s.run("CalendarOpenEvent(0, 28, 1)").unwrap();
+    s.calendar_packet(CalendarWire::SendEvent(Box::new(CalendarEventView {
+        event_id: 7,
+        creator: FRIEND,
+        title: "zork night".into(),
+        description: "bring a zork".into(),
+        date: at(27, 20, 0),
+        ..Default::default()
+    })));
+    let read = "day = CalendarGetDayEvent(0, 28, 1) title, description = CalendarGetEventInfo()";
+    for (on, word) in [(true, "!@#$"), (false, "zork")] {
+        crate::script::calls::in_call::run_masking(&mut s, on, read);
+        let got: (String, String, String) = s.eval("return day, title, description").unwrap();
+        let night = format!("{word} night");
+        assert_eq!(got, (night.clone(), night, format!("bring a {word}")));
+    }
 }

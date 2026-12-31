@@ -15,7 +15,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{ftol, number_arg, string_arg};
+use super::binding_abi::{ftol, ftol_arg, string_arg};
 use super::glue_core::{leading_int, queue, GlueRequest};
 use super::{Model, ScriptValue};
 
@@ -495,7 +495,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetCharacterInfo",
         lua.create_function(|lua, args: MultiValue| {
             let index =
-                number_arg(lua, arg(&args, 0), "Usage: GetCharacterInfo(index)")?.wrapping_sub(1);
+                ftol_arg(lua, arg(&args, 0), "Usage: GetCharacterInfo(index)")?.wrapping_sub(1);
             let m = model(lua);
             let Some(record) = usize::try_from(index)
                 .ok()
@@ -547,7 +547,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SelectCharacter",
         lua.create_function(|lua, args: MultiValue| {
             let index =
-                number_arg(lua, arg(&args, 0), "Usage: SelectCharacter(index)")?.wrapping_sub(1);
+                ftol_arg(lua, arg(&args, 0), "Usage: SelectCharacter(index)")?.wrapping_sub(1);
             let selected = model(lua).glue.roster.select(index);
             super::tick::fire_event_into(
                 lua,
@@ -564,7 +564,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "DeleteCharacter",
         lua.create_function(|lua, args: MultiValue| {
             let index =
-                number_arg(lua, arg(&args, 0), "Usage: DeleteCharacter(index)")?.wrapping_sub(1);
+                ftol_arg(lua, arg(&args, 0), "Usage: DeleteCharacter(index)")?.wrapping_sub(1);
             let guid = usize::try_from(index).ok().and_then(|i| {
                 model(lua)
                     .glue
@@ -587,7 +587,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RenameCharacter",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(lua, arg(&args, 0), "Usage: RenameCharacter(index, name)")?
+            let index = ftol_arg(lua, arg(&args, 0), "Usage: RenameCharacter(index, name)")?
                 .wrapping_sub(1);
             let name = match arg(&args, 1) {
                 v @ (Value::String(_) | Value::Integer(_) | Value::Number(_)) => {
@@ -641,7 +641,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "DeclineCharacter",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(lua, arg(&args, 0), "Usage: DeclineCharacter(index, ...)")?
+            let index = ftol_arg(lua, arg(&args, 0), "Usage: DeclineCharacter(index, ...)")?
                 .wrapping_sub(1);
             let mut cases: [String; 5] = Default::default();
             for (i, case) in cases.iter_mut().enumerate() {

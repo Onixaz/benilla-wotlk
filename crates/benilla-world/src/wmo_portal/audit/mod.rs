@@ -203,10 +203,14 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
     let mut walk_idx = Vec::new();
     let mut names = vec![String::new(); n];
     let mut group_liquids: Vec<Option<benilla_formats::LiquidMesh>> = vec![None; n];
+    let mut group_movement = vec![None; n];
     for gi in 0..n {
         let Ok(gbytes) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
             continue;
         };
+        // The query's own read of the group, as the asset loader keeps it.
+        group_movement[gi] = benilla_assets::movement::wmo_group(&gbytes, u32::from(root.flags()))
+            .map(std::sync::Arc::new);
         // The MLIQ surface as the asset loader stores it, for the down-ray's liquid leg.
         group_liquids[gi] = benilla_formats::wmo_group_liquid_mesh(&gbytes, liquid_rule);
         group_footprints[gi] = wmo_group_footprint_tris(&gbytes, &root);
@@ -292,7 +296,13 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
         material_diff_color: Vec::new(),
         group_liquids,
         group_doodad_refs: Vec::new(),
-        movement: None,
+        movement: Some(std::sync::Arc::new(benilla_assets::movement::wmo_model(
+            &root_bytes,
+            root.group_infos(),
+            root.material_ground_types(),
+            root.portals(),
+            group_movement,
+        ))),
         doodad_base: Vec::new(),
         doodad_owner: Vec::new(),
         doodad_groups: Vec::new(),
@@ -942,39 +952,160 @@ const UTGARDE_KEEP: Site = Site {
 
 /// The Furnace of Hate's three forge fires (GameObjects 186691-186693, AzerothCore spawns 65411-65413)
 /// each sit on a render-only `DETAIL` coal face (MOPY `0x24`) of interior group 16 with no face
-/// below. The object link (`0x7c6600`, ignore mask `0x82`) hits the coals and links the fire into
-/// the room; the walking set has no face there, which left the fires "outdoors" and culled.
+/// below. The link cast (`0x7c6600`, ignore mask `0x82`) hits the coals and links the fire into
+/// the room, where the walking set has no face.
 #[test]
 fn utgarde_forge_fires_link_into_the_furnace_room() {
+    use benilla_movement::floor::{self, Link, Pose};
+    use benilla_movement::math::Vec3 as MVec3;
+    use benilla_movement::wmo::PlacedWmo;
     let _data = benilla_formats::wow_data_or_skip!();
     let subject = load_subject(UTGARDE_KEEP.wmo, Some(&UTGARDE_KEEP));
-    let model = &subject.model;
     let placed = subject.placed.as_ref().expect("a placed site");
-    let walking_only = benilla_assets::WmoLinkFaces::new(
-        model.group_collision_tris.clone(),
-        vec![Vec::new(); model.group_collision_tris.len()],
-    );
-    for (spawn, feet) in [
+    let matrix = super::interior::matrix_of(&placed.world_from_local);
+    let mut def = PlacedWmo {
+        unique_id: UTGARDE_KEEP.uid,
+        matrix,
+        inverse: benilla_movement::matrix::affine_inverse(&matrix),
+        ..PlacedWmo::default()
+    };
+    def.prepare(subject.model.movement.clone().expect("the query's model"));
+    let defs = [std::sync::Arc::new(def)];
+    for (spawn, [x, y, z]) in [
         (65411, [362.374, -16.842, 24.6786]),
         (65412, [359.877, -14.4443, 24.6786]),
         (65413, [359.866, -18.2358, 24.6835]),
     ] {
-        let feet_world = wow_to_bevy(feet);
-        let lift = Vec3::Y * super::interior::POSITION_PROBE_LIFT;
-        let local = |w: Vec3| bevy_to_wow(placed.local_from_world.transform_point3(w));
-        let (probe, mid) = (local(feet_world + lift), local(feet_world + lift));
-        let terrain = subject.terrain_z(probe);
+        let ground = terrain_height_at(&placed.chunks, [x, y, 0.0]);
+        let links = floor::links(&defs, Pose::unit(MVec3::new(x, y, z)), ground);
         assert_eq!(
-            super::seed::link_down_ray(&model.link_faces, &model.group_nav, probe, mid, terrain),
-            Some(16),
+            links.placed,
+            Some(Link {
+                def: UTGARDE_KEEP.uid,
+                group: 16
+            }),
             "fire {spawn} links into the furnace room"
         );
-        assert_eq!(
-            super::seed::link_down_ray(&walking_only, &model.group_nav, probe, mid, terrain),
-            None,
-            "fire {spawn}: the walking set alone finds no face under the coals"
-        );
     }
+}
+
+/// The link cast's stock census: of the faces each group's cast meets (MOPY `0x2c` set, `0x02`
+/// clear), the edges no other such face of the group shares, where 12340's slack of 0.002
+/// (`0xa32f78`) lets the ray in past the face's outline; the faces whose file sets `0x80`, which
+/// 12340's mask `0x82` passes and movement's `0x02` does not; the faces in no BSP leaf, which 12340
+/// never meets; and the groups whose MOGI flags (the cast's, `0x7ae7b0`) and MOGP flags (the
+/// claim's exterior bit) disagree in `0x8` or `0x410080`.
+#[test]
+#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::link_cast_census -- --ignored --nocapture"]
+fn link_cast_census() {
+    use benilla_movement::math::Vec3 as MVec3;
+    use std::collections::HashMap;
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = open_chain(&data).expect("open the patch chain");
+    let (mut roots, mut groups, mut faces, mut edges) = (0u32, 0u32, 0u64, 0u64);
+    let (mut open_edges, mut open_groups, mut file_80, mut leafless) = (0u64, 0u32, 0u64, 0u64);
+    let (mut exterior_differs, mut passed_differs) = (0u32, 0u32);
+    let mut examples = Vec::new();
+    for entry in chain.list().expect("list the chain") {
+        let Some(stem) = entry
+            .name
+            .to_ascii_lowercase()
+            .strip_suffix(".wmo")
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(root) = chain
+            .read(&entry.name)
+            .ok()
+            .and_then(|bytes| parse_wmo_root(&bytes).ok())
+        else {
+            continue; // a group file
+        };
+        roots += 1;
+        for (gi, info) in root.group_infos().iter().enumerate() {
+            let Ok(bytes) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
+                continue;
+            };
+            let Some(header) = wmo_group_header(&bytes) else {
+                continue;
+            };
+            let Some(group) = benilla_assets::movement::wmo_group(&bytes, u32::from(root.flags()))
+            else {
+                continue;
+            };
+            groups += 1;
+            let differs = info.flags ^ header.flags;
+            for (mask, count) in [
+                (EXTERIOR, &mut exterior_differs),
+                (0x41_0080, &mut passed_differs),
+            ] {
+                if differs & mask != 0 {
+                    *count += 1;
+                    if examples.len() < 20 {
+                        examples.push(format!(
+                            "{stem}_{gi:03} MOGI {:#x} MOGP {:#x}",
+                            info.flags, header.flags
+                        ));
+                    }
+                }
+            }
+            let mut in_leaf = vec![false; group.face_flags.len()];
+            for n in group
+                .nodes
+                .iter()
+                .filter(|n| n.flags & benilla_movement::wmo::LEAF != 0)
+            {
+                let refs = group.refs.iter().skip(n.start as usize);
+                for &f in refs.take(usize::from(n.count)) {
+                    if let Some(seen) = in_leaf.get_mut(usize::from(f)) {
+                        *seen = true;
+                    }
+                }
+            }
+            let mut shared: HashMap<[u32; 6], u32> = HashMap::new();
+            let key = |v: MVec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+            for (f, &flags) in group.face_flags.iter().enumerate() {
+                if flags & 0x80 != 0 {
+                    file_80 += 1;
+                }
+                if !in_leaf[f] {
+                    leafless += 1;
+                }
+                if flags & 0x02 != 0 || flags & 0x2c == 0 {
+                    continue;
+                }
+                let corner = |i: usize| {
+                    let v = group.indices.get(f * 3 + i)?;
+                    group.vertices.get(usize::from(*v)).copied()
+                };
+                let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) else {
+                    continue;
+                };
+                faces += 1;
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    let (p, q) = (key(p), key(q));
+                    let (lo, hi) = if p <= q { (p, q) } else { (q, p) };
+                    *shared
+                        .entry([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]])
+                        .or_default() += 1;
+                }
+            }
+            let open = shared.values().filter(|&&n| n == 1).count() as u64;
+            edges += shared.len() as u64;
+            open_edges += open;
+            open_groups += u32::from(open > 0);
+        }
+    }
+    println!(
+        "CENSUS roots {roots} groups {groups} cast faces {faces} edges {edges} open edges \
+         {open_edges} in {open_groups} groups; file 0x80 faces {file_80}; faces in no leaf \
+         {leafless}; MOGI/MOGP differ in 0x8 {exterior_differs}, in 0x410080 {passed_differs}"
+    );
+    for e in &examples {
+        println!("CENSUS   {e}");
+    }
+    assert!(roots > 1000, "only {roots} roots");
 }
 
 /// Counts the install's props that an exterior or callback group (`0x10008`) and an interior one

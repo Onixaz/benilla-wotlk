@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{flag, number_arg};
+use super::binding_abi::{flag, ftol_arg};
 
 /// The verbs' bound, `n − 1 ≤ 0x3b` unsigned (`0x530779`, `0x5307c9`, `0x5308f9`).
 const TUTORIAL_IDS: i32 = 0x3c;
@@ -57,7 +57,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "FlagTutorial",
         lua.create_function(|lua, n: Value| {
-            let n = number_arg(lua, n, "Usage: FlagTutorial(\"tutorial\")")?;
+            let n = ftol_arg(lua, n, "Usage: FlagTutorial(\"tutorial\")")?;
             if let Some(id) = verb_id(n) {
                 super::live::write_live(|l| l.tutorial_flag(id));
             }
@@ -70,7 +70,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "TriggerTutorial",
         lua.create_function(|lua, n: Value| {
-            let n = number_arg(lua, n, "Usage: Trigger(\"tutorial\")")?;
+            let n = ftol_arg(lua, n, "Usage: Trigger(\"tutorial\")")?;
             if let Some(id) = verb_id(n) {
                 trigger(lua, id);
             }
@@ -83,7 +83,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsTutorialFlagged",
         lua.create_function(|lua, n: Value| {
-            let n = number_arg(lua, n, "Usage: Trigger(\"tutorial\")")?;
+            let n = ftol_arg(lua, n, "Usage: Trigger(\"tutorial\")")?;
             let Some(id) = verb_id(n) else {
                 return Ok(MultiValue::new());
             };
@@ -97,7 +97,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetNextCompleatedTutorial",
         lua.create_function(|lua, n: Value| {
-            let n = number_arg(lua, n, "Usage: GetNextCompleatedTutorial(\"tutorial\")")?;
+            let n = ftol_arg(lua, n, "Usage: GetNextCompleatedTutorial(\"tutorial\")")?;
             let list = super::live::read_live(|l| l.tutorials_completed()).unwrap_or_default();
             let next = list
                 .iter()
@@ -118,7 +118,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPrevCompleatedTutorial",
         lua.create_function(|lua, n: Value| {
-            let n = number_arg(lua, n, "Usage: GetPrevCompleatedTutorial(\"tutorial\")")?;
+            let n = ftol_arg(lua, n, "Usage: GetPrevCompleatedTutorial(\"tutorial\")")?;
             let list = super::live::read_live(|l| l.tutorials_completed()).unwrap_or_default();
             let prev = list
                 .iter()

@@ -7,7 +7,7 @@ use mlua::{Lua, MultiValue, Table, Value};
 use super::cvar_array;
 use super::engine::{class_roles, slot_of, Entry, LfgModel, FLAG_SEASONAL, TYPE_RANDOM};
 use super::LfgRequest;
-use crate::script::binding_abi::{bool_or_default, number_arg};
+use crate::script::binding_abi::{bool_or_default, chop_arg, ftol_arg, tointeger_arg};
 use crate::script::{Model, ModelCell};
 
 /// The type token table (`0xacd644`), `GetLFGTypes`' seven `GlobalStrings` keys.
@@ -332,7 +332,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetLFGDungeon",
         lua.create_function(|lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: SetLFGDungeon(type)")?;
+            let id = chop_arg(lua, id, "Usage: SetLFGDungeon(type)")?;
             write(lua, |_, lfg| {
                 if let Some(slot) = lfg.catalog.dungeon(id).map(slot_of) {
                     lfg.set_dungeon(slot);
@@ -565,9 +565,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGRoleUpdateSlot",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetLFGRoleUpdateSlot(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetLFGRoleUpdateSlot(index)")?;
             read(lua, |_m, lfg| {
-                let Some(&slot) = usize::try_from(index - 1)
+                let Some(&slot) = usize::try_from(index.wrapping_sub(1))
                     .ok()
                     .and_then(|i| lfg.role_check_slots.get(i))
                 else {
@@ -583,9 +583,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGRoleUpdateMember",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetLFGRoleUpdateMember(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetLFGRoleUpdateMember(index)")?;
             read(lua, |_m, lfg| {
-                let Some(member) = usize::try_from(index - 1)
+                let Some(member) = usize::try_from(index.wrapping_sub(1))
                     .ok()
                     .and_then(|i| lfg.role_check_members.get(i))
                 else {
@@ -730,7 +730,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGProposalMember",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetLFGProposalMember(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetLFGProposalMember(index)")?;
             read(lua, |_m, lfg| {
                 let p = &lfg.proposal;
                 let i = (index as u32).wrapping_sub(1);
@@ -755,7 +755,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGProposalEncounter",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetLFGProposalEncounter(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetLFGProposalEncounter(index)")?;
             read(lua, |_m, lfg| {
                 let l = lfg;
                 let p = &l.proposal;
@@ -817,6 +817,17 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGBootProposal",
         lua.create_function(|lua, ()| {
+            // The held reason itself is masked (`0x554b96`, `0x554b9b`), so it stays masked until
+            // the next proposal update.
+            let reason = read(lua, |_m, lfg| {
+                lfg.boot.in_progress.then(|| lfg.boot.reason.clone())
+            });
+            if let Some(reason) = reason {
+                let masked = crate::script::calls::masked(lua, &reason);
+                if masked != reason {
+                    write(lua, |_m, lfg| lfg.boot.reason = masked);
+                }
+            }
             read(lua, |_m, lfg| {
                 let b = &lfg.boot;
                 if !b.in_progress {
@@ -914,7 +925,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGDungeonInfo",
         lua.create_function(|lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: GetLFGDungeonInfo(dungeonID)")?;
+            let id = tointeger_arg(lua, id, "Usage: GetLFGDungeonInfo(dungeonID)")?;
             Ok(values(read(lua, |_m, lfg| dungeon_info(lua, lfg, id))?))
         })?,
     )?;
@@ -923,7 +934,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGRandomDungeonInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetLFGRandomDungeonInfo(index)")?;
+            let index = tointeger_arg(lua, index, "Usage: GetLFGRandomDungeonInfo(index)")?;
             read(lua, |_m, lfg| {
                 let Some(&slot) = (index as u32)
                     .checked_sub(1)
@@ -943,7 +954,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsLFGDungeonJoinable",
         lua.create_function(|lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: IsLFGDungeonJoinable(dungeonID)")?;
+            let id = tointeger_arg(lua, id, "Usage: IsLFGDungeonJoinable(dungeonID)")?;
             Ok(read(lua, |_m, lfg| match lfg.catalog.dungeon(id) {
                 Some(d) => values(vec![Value::Boolean(lfg.slot_valid_for_all(slot_of(d)))]),
                 None => MultiValue::new(),
@@ -951,19 +962,21 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetLFGHeaderCollapsed(headerID, collapsed) (`0x556ad0`): a negated group id.
+    // SetLFGHeaderCollapsed(headerID, collapsed) (`0x556ad0`): a negated group id, negated in 32
+    // bits (`neg esi`, `0x556b20`): -2147483648 stays itself and names no group.
     g.set(
         "SetLFGHeaderCollapsed",
         lua.create_function(|lua, args: MultiValue| {
-            let header = number_arg(
+            let header = ftol_arg(
                 lua,
                 args.front().cloned().unwrap_or(Value::Nil),
                 "Usage: SetLFGHeaderCollapsed(headerID, isCollapsed)",
             )?;
             let collapsed = bool_or_default(args.get(1), false);
-            let known = header < 0 && read(lua, |_m, lfg| lfg.catalog.group(-header).is_some());
+            let id = header.wrapping_neg();
+            let known = header < 0 && read(lua, |_m, lfg| lfg.catalog.group(id).is_some());
             if known {
-                set_array_bit(lua, COLLAPSED_CVAR, -header, collapsed);
+                set_array_bit(lua, COLLAPSED_CVAR, id, collapsed);
             }
             Ok(())
         })?,
@@ -973,7 +986,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetLFGDungeonEnabled",
         lua.create_function(|lua, args: MultiValue| {
-            let id = number_arg(
+            let id = ftol_arg(
                 lua,
                 args.front().cloned().unwrap_or(Value::Nil),
                 "Usage: SetLFGDungeonEnabled(dungeonID, isEnabled)",
@@ -1017,9 +1030,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGCompletionRewardItem",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetLFGCompletionRewardItem(index)")?;
+            let index = tointeger_arg(lua, index, "Usage: GetLFGCompletionRewardItem(index)")?;
             read(lua, |_m, lfg| {
-                let Some(item) = usize::try_from(index - 1)
+                let Some(item) = usize::try_from(index.wrapping_sub(1))
                     .ok()
                     .and_then(|i| lfg.reward.items.get(i))
                 else {
@@ -1322,8 +1335,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFDLockInfo",
         lua.create_function(|lua, (id, index): (Value, Value)| {
             let usage = "Usage: GetLFDLockInfo(dungeonID, playerIndex)";
-            let id = number_arg(lua, id, usage)?;
-            let index = number_arg(lua, index, usage)?;
+            let id = tointeger_arg(lua, id, usage)?;
+            let index = tointeger_arg(lua, index, usage)?;
             read(lua, |_m, lfg| {
                 let l = lfg;
                 if id < 0 {
@@ -1334,7 +1347,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 } else if !l.party_lock_valid {
                     None
                 } else {
-                    usize::try_from(index - 2)
+                    usize::try_from(index.wrapping_sub(2))
                         .ok()
                         .and_then(|i| l.party_lock.get(i))
                 };
@@ -1395,7 +1408,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLFGDungeonRewards",
         lua.create_function(|lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: GetLFGDungeonRewards(dungeonID)")?;
+            let id = tointeger_arg(lua, id, "Usage: GetLFGDungeonRewards(dungeonID)")?;
             Ok(read(lua, |_m, lfg| {
                 let l = lfg;
                 let Some(d) = l.catalog.dungeon(id) else {
@@ -1434,8 +1447,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGDungeonRewardInfo",
         lua.create_function(|lua, (id, index): (Value, Value)| {
             let usage = "Usage: GetLFGDungeonRewardInfo(dungeonID, lootIndex)";
-            let id = number_arg(lua, id, usage)?;
-            let index = number_arg(lua, index, usage)?;
+            let id = tointeger_arg(lua, id, usage)?;
+            let index = tointeger_arg(lua, index, usage)?;
             let found = read(lua, |_m, lfg| {
                 let l = lfg;
                 let d = l.catalog.dungeon(id)?;
@@ -1469,8 +1482,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLFGDungeonRewardLink",
         lua.create_function(|lua, (id, index): (Value, Value)| {
             let usage = "Usage: GetLFGDungeonRewardLink(dungeonID, lootIndex)";
-            let id = number_arg(lua, id, usage)?;
-            let index = number_arg(lua, index, usage)?;
+            let id = tointeger_arg(lua, id, usage)?;
+            let index = tointeger_arg(lua, index, usage)?;
             let slot = id as u32 & 0xff_ffff | 0x0600_0000;
             let Some(item) = read(lua, |_m, lfg| lfg.reward_item(slot, i64::from(index) - 1))
             else {

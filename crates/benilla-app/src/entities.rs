@@ -1151,8 +1151,14 @@ impl Plugin for EntitiesPlugin {
                 build_glue_pet,
                 // The dressing room's preview, the same assembly and latch.
                 build_dressup_preview,
-                // A model frame's copy arms its own first sequence once its model is built.
-                frame_scene::build_then_arm(),
+                // A model frame's copy arms its own first sequence once its model is built, then
+                // hangs the effect models it copied from its unit.
+                (
+                    frame_scene::build_then_arm(),
+                    frame_scene::hang_frame_kit_models
+                        .run_if(any_with_component::<frame_scene::FrameKitModels>),
+                )
+                    .chain(),
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 (
                     resolve_wmo_gameobject_props,
@@ -1966,7 +1972,8 @@ fn apply_unit_base_model_hide(
 /// while that alpha is under 0.99999, a solid batch too (`0x821f52`-`0x821f68`); the `Visibility`
 /// authority skips the batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers
 /// compose it. Written verbatim, never multiplied in, after the interior classifier; a part under an
-/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
+/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in, and a model frame's
+/// batch its frame's (`crate::portrait`), which folds the frame's alpha in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     far_twins: Res<benilla_world::model_render::FarSideTwins>,
@@ -1984,6 +1991,8 @@ fn apply_unit_mat_alpha(
         (
             Without<benilla_world::model_fade::RenderFade>,
             Without<benilla_world::model_fade::PendingAppearFade>,
+            // A frame's batch takes its frame's alpha, the frame's writer's (`0x9600e0`).
+            Without<benilla_world::scene_list::FrameSceneMember>,
         ),
     >,
     mut logged: Local<bool>,
@@ -2318,6 +2327,67 @@ mod own_alpha_tests {
         std::sync::Arc::new(anim.expect("a constant is worth carrying"))
     }
 
+    /// A model frame's batch takes its alpha from its frame, not from the unit lane: 12340 folds the
+    /// frame's alpha into the copy's model (`0x9600e0`, `[copy+0x178]`), which the frame's walk
+    /// floors (`0x821ef0`), so the world's unit writer never touches a frame's scene. With a partial
+    /// alpha of its own, a world batch's tag and material are the unit lane's; the same batch in a
+    /// frame's scene keeps both as they were (its frame's writer sets them).
+    #[test]
+    fn the_unit_lane_leaves_a_frames_batch_to_its_frame() {
+        let mut app = App::new();
+        app.init_resource::<benilla_world::model_render::FarSideTwins>()
+            .add_systems(Update, apply_unit_mat_alpha);
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000c1");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b0000000-0000-4000-8000-0000000000c2");
+        let part = |app: &mut App| {
+            let mut anim = MatAnim::resting(constant(0.6));
+            anim.current = 0.6;
+            anim.factor = 0.6;
+            app.world_mut()
+                .spawn((
+                    anim,
+                    MeshTag(0),
+                    MeshMaterial3d(cutout.clone()),
+                    FadeMaterials {
+                        cutout: cutout.clone(),
+                        blend: blend.clone(),
+                        bake_blend: None,
+                        zfill: None,
+                        always_transparent: false,
+                        instance_alpha: 1.0,
+                    },
+                ))
+                .id()
+        };
+        let world_part = part(&mut app);
+        let frame_part = part(&mut app);
+        app.world_mut()
+            .entity_mut(frame_part)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        let world = app.world();
+        let drawn = |e: Entity| {
+            (
+                world.get::<MeshTag>(e).unwrap().0,
+                world
+                    .get::<MeshMaterial3d<WowModelMaterial>>(e)
+                    .unwrap()
+                    .0
+                    .clone(),
+            )
+        };
+        let (tag, material) = drawn(world_part);
+        assert_ne!(tag, 0, "the unit lane writes the world batch's alpha");
+        assert_eq!(material, blend, "and blends it");
+        assert_eq!(
+            drawn(frame_part),
+            (0, cutout),
+            "the frame's batch is its frame's"
+        );
+    }
+
     /// The motorcycle's glass and `Helm_Magic_B_01`'s solid shell: 12340 blends a solid batch below
     /// an alpha of 0.99999 (`0x821f52`-`0x821f68`), on a unit and on an item alike, and draws it
     /// solid again at it. At full alpha the lane leaves the material to its other writers.
@@ -2403,10 +2473,11 @@ mod display_mirror_tests {
         };
         dm.inverse_bindposes = Some(Handle::default());
         // Stand's pose source: bone 0 keyed down from its rest, or at its rest.
-        let node = bevy::animation::graph::AnimationNodeIndex::new(1);
-        let mut pose = benilla_assets::PoseSource::default();
-        pose.set_node(node, 0, 0);
-        pose.set_node_seq(node, 0);
+        let mut pose = benilla_assets::PoseSource {
+            bone_parents: vec![-1],
+            bone_key_ids: vec![-1],
+            ..Default::default()
+        };
         let mut clip = benilla_assets::PoseClip::default();
         clip.push(benilla_assets::PoseBone {
             bone: 0,
@@ -2423,11 +2494,9 @@ mod display_mirror_tests {
         });
         pose.clips.push(clip);
         dm.animations = Some(benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node,
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -2437,13 +2506,11 @@ mod display_mirror_tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: moves,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: vec![0],
             global_bones: Vec::new(),
@@ -2645,17 +2712,15 @@ mod map_link_walk_tests {
     use super::*;
     use crate::creature_anim::AnimSoundEvent;
     use benilla_assets::coords::wow_to_bevy;
+    use benilla_world::rig_anim::{advance_anim_clock, AnimClock, AnimPlayer, ArmParams};
     use benilla_world::view::{ViewDistance, WorldCamera};
-    use bevy::animation::graph::AnimationNodeIndex;
 
-    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node 0.
+    /// One looping 1 s clip with a `$TST` key at 0.5 s.
     fn keyed_clip() -> benilla_assets::ModelAnimations {
         benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node: AnimationNodeIndex::new(0),
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -2673,13 +2738,11 @@ mod map_link_walk_tests {
                     point: Vec3::ZERO,
                 }]
                 .into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -2695,7 +2758,8 @@ mod map_link_walk_tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
-        app.init_resource::<ViewDistance>()
+        app.init_resource::<AnimClock>()
+            .init_resource::<ViewDistance>()
             .init_resource::<MapLinks>()
             .init_resource::<benilla_world::rig_anim::MovedModels>()
             .init_resource::<crate::scene_keys::AnimateList>()
@@ -2713,6 +2777,7 @@ mod map_link_walk_tests {
             .add_systems(
                 PostUpdate,
                 (
+                    advance_anim_clock,
                     crate::scene_keys::cull_scene_anim_list,
                     crate::scene_keys::fire_scene_anim_keys,
                 )
@@ -2731,14 +2796,20 @@ mod map_link_walk_tests {
                 ..default()
             }),
         ));
-        let node = AnimationNodeIndex::new(0);
         let mut go = |y: f32| {
-            let mut player = AnimationPlayer::default();
-            player.play(node).repeat();
+            let anims = keyed_clip();
+            let mut player = AnimPlayer::default();
+            player.arm_bone(
+                0,
+                0,
+                &anims.clips[0],
+                ArmParams::default(),
+                &AnimClock::at(0),
+            );
             app.world_mut()
                 .spawn((
                     crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                    keyed_clip(),
+                    anims,
                     player,
                     GlobalTransform::from_translation(wow_to_bevy([40.0, y, 0.0])),
                 ))
@@ -2759,11 +2830,7 @@ mod map_link_walk_tests {
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
-        for t in [0.1_f32, 0.7] {
-            for e in [a, b] {
-                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
-                player.animation_mut(node).unwrap().pause().seek_to(t);
-            }
+        for _ in 0..4 {
             app.update();
         }
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();

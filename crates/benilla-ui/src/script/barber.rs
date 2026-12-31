@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, number_arg};
+use super::binding_abi::{bool_or_default, chop_arg};
 use super::glue_customize::{Customizer, GlueCustomizeGrid};
 
 /// The style types, the verbs' `type - 1`.
@@ -156,7 +156,7 @@ fn read<R>(f: impl FnOnce(&BarberRead<'_>) -> R) -> Option<R> {
 /// The style index of a verb's `type`, 1-based: a `u32` truncation minus one, so 0 and a negative
 /// wrap past 3 (`0x52e872`, `0x52fdee`).
 fn style_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
-    let n = number_arg(lua, v, usage)?;
+    let n = chop_arg(lua, v, usage)?;
     Ok((n as u32).wrapping_sub(1) as usize)
 }
 

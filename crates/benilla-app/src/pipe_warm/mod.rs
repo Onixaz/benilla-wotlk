@@ -737,6 +737,8 @@ fn warm_effect_lane(
             EffectBlend::Mod2x,
             EffectBlend::AlphaDepthWrite,
             EffectBlend::ModAdd,
+            EffectBlend::ModKeyed,
+            EffectBlend::Mod2xKeyed,
         ] {
             // The rasterizer settle's constant and slope are both key axes, warmed as the pairs
             // that ship: every ground decal's, and the foam's.

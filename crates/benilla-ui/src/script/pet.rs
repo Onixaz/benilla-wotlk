@@ -5,8 +5,10 @@
 //! (`PetActionBarFrame.lua:98-104`). Booleans are 1/nil and cooldowns go cold once elapsed, as in
 //! [`super::action`].
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
+use super::binding_abi::chop_arg;
 use super::ScriptValue;
 
 // The slot-word values the one-shot orders synthesize, restated from
@@ -372,7 +374,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetPetActionInfo(index) (`0x5d4ec0`): the slot word read at the call; an out-of-range index answers a single nil, which the Lua reads as an empty slot.
     g.set(
         "GetPetActionInfo",
-        lua.create_function(move |lua, i: u32| {
+        lua.create_function(move |lua, i: NumArg| {
+            // `is-number` or the usage error, then the inline cast, its low dword handed on (`0x5d4f0f`).
+            let i = chop_arg(lua, i, "Usage: GetPetActionInfo(index)")? as u32;
             let Some(v) = live_slot(lua, i) else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil]));
             };
@@ -395,7 +399,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetPetActionCooldown(index) (`0x5d5280`): the pet's cooldown history asked at the call (`0x5d5345` into `0x809000`); an elapsed or absent cooldown answers (0, 0, 1).
     g.set(
         "GetPetActionCooldown",
-        lua.create_function(|lua, i: u32| {
+        lua.create_function(|lua, i: NumArg| {
+            // `is-number` or the usage error, then the inline cast, its low dword handed on (`0x5d52cb`).
+            let i = chop_arg(lua, i, "Usage: GetPetActionCooldown(index)")? as u32;
             let now = crate::script::clock::now(lua);
             let cooldown = live_slot(lua, i).and_then(|s| s.cooldown).map(
                 |(start_ms, duration_ms, enabled)| {
@@ -420,8 +426,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPetActionSlotUsable",
         lua.create_function(move |lua, i: Value| {
-            let i =
-                super::binding_abi::number_arg(lua, i, "Usage: GetPetActionSlotsUsable(index)")?;
+            let i = super::binding_abi::chop_arg(lua, i, "Usage: GetPetActionSlotsUsable(index)")?;
             // The slot word and the usability walk, both at the call.
             let usable = u32::try_from(i)
                 .ok()
@@ -436,7 +441,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsPetAttackAction",
         lua.create_function(|lua, i: Value| {
-            let i = super::binding_abi::number_arg(lua, i, "Usage: IsPetAttackAction(index)")?;
+            let i = super::binding_abi::tointeger_arg(lua, i, "Usage: IsPetAttackAction(index)")?;
             Ok(u32::try_from(i)
                 .ok()
                 .and_then(|i| live_slot(lua, i))
@@ -456,7 +461,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // its zero word, which vmangos ignores (`PetHandler.cpp:178`).
     g.set(
         "CastPetAction",
-        lua.create_function(|lua, (slot, unit): (u32, Value)| {
+        lua.create_function(|lua, (slot, unit): (NumArg, Value)| {
+            // `is-number` or the usage error, then the inline cast, its low dword handed on (`0x5d67fc`);
+            // `slot - 1` past 10, unsigned, raises before anything else (`0x5d6805`).
+            let slot = chop_arg(lua, slot, "Usage: CastPetAction(index, target)")? as u32;
+            if slot.wrapping_sub(1) > 10 {
+                return Err(mlua::Error::runtime("Invalid slot in CastPetAction"));
+            }
             if !live_slot(lua, slot).is_some_and(|s| s.name.is_some()) {
                 return Ok(());
             }
@@ -473,7 +484,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "TogglePetAutocast",
         lua.create_function(|lua, i: Value| {
-            let i = super::binding_abi::number_arg(lua, i, "Usage: TogglePetAutocast(index)")?;
+            let i = super::binding_abi::chop_arg(lua, i, "Usage: TogglePetAutocast(index)")?;
             let index = (i as u32).wrapping_sub(1);
             if index > 10 {
                 return Err(mlua::Error::runtime("Invalid slot in TogglePetAutocast"));
@@ -957,6 +968,23 @@ mod tests {
                 "empty + out-of-range dropped"
             );
             assert!(s.take_pet_actions().is_empty(), "drain empties");
+            // `slot - 1` past 10, unsigned, raises before the slot is read (`0x5d6805`); 11 passes.
+            for bad in ["0", "-1", "12", "0/0", "2^31"] {
+                let e = s
+                    .run(&format!("CastPetAction({bad})"))
+                    .unwrap_err()
+                    .to_string();
+                assert!(e.contains("Invalid slot in CastPetAction"), "{bad}: {e}");
+            }
+            s.run("CastPetAction(11)").unwrap();
+            assert!(
+                s.take_pet_actions().is_empty(),
+                "nothing queued by the raises"
+            );
+            // The inline cast keeps the low dword: 2^32 + 1 is slot 1, where `_ftol2` would give
+            // 0x80000000 and raise.
+            s.run("CastPetAction(2^32 + 1)").unwrap();
+            assert_eq!(s.take_pet_actions(), vec![1], "2^32 + 1 is slot 1");
 
             s.run("PetStopAttack() PetStopAttack()").unwrap();
             assert_eq!(

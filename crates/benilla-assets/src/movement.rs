@@ -93,6 +93,7 @@ pub fn wmo_group_of(file: WmoGroupFile<'_>, root_flags: u32) -> wmo::Group {
                 l.tile_flags.clone(),
             )
         }),
+        digests: wmo::Digests::default(),
     }
 }
 
@@ -120,6 +121,7 @@ pub fn portals(p: &WmoPortals) -> Portals {
             .map(|r| PortalRef {
                 portal: r.portal,
                 group: r.group,
+                side: r.side,
             })
             .collect(),
     }

@@ -445,6 +445,23 @@ fn melee_leave(mut seam: crate::creature_anim::AttackSeam) {
     );
 }
 
+/// The melee leave after the stop handler restarted the repeat (`0x807616`): the gate alone.
+fn melee_leave_restarted(mut seam: crate::creature_anim::AttackSeam) {
+    let gate = seam.melee_leave_gate();
+    crate::creature_anim::stop_attack_local(
+        gate,
+        seam.swing.as_deref_mut(),
+        &mut seam.ecs,
+        seam.queued_melee.as_mut(),
+        &seam.net,
+    );
+}
+
+/// `0x6d5f70` from a world caller (`0x807616`).
+pub(crate) fn melee_leave_now(world: &mut World) {
+    step(world, melee_leave_restarted, ());
+}
+
 /// The ranged bit's clear in melee reach (`0x6e2c91`).
 fn clear_ranged_bit(mut flags: ResMut<CombatModeFlags>) {
     flags.0 &= !MODE_RANGED;

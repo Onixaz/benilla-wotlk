@@ -254,6 +254,17 @@ fn the_selection_and_collapse_states_live_in_their_cvars() {
     assert!(six && one.is_none());
     assert!(header_closed && child_closed);
     assert!(s.cvar("lfdSelectedDungeons").is_some_and(|v| !v.is_empty()));
+    // `_ftol2` (`0x556b02`) gives -2147483648 past 32 bits and for NaN, which the 32-bit `neg`
+    // (`0x556b20`) keeps: no group, nothing changes. -1.9 truncates to the header -1.
+    let collapsed = s.cvar("lfdCollapsedHeaders");
+    for n in ["0/0", "1/0", "-1/0", "-2147483648", "-4294967297"] {
+        s.run(&format!("SetLFGHeaderCollapsed({n}, false)"))
+            .unwrap_or_else(|e| panic!("{n}: {e}"));
+        assert_eq!(s.cvar("lfdCollapsedHeaders"), collapsed, "{n}");
+    }
+    s.run("SetLFGHeaderCollapsed(-1.9, false)").unwrap();
+    let reopened: Option<bool> = s.eval("return GetLFDChoiceCollapseState()[-1]").unwrap();
+    assert_ne!(reopened, Some(true));
 }
 
 /// No dungeon or no role refuses with a line; a valid selection sends the join once.
@@ -895,4 +906,68 @@ fn the_server_ends_a_raid_browser_search() {
     s.lfr_update_search(false);
     assert_eq!(log(&mut s), ["UPDATE_LFG_LIST"]);
     assert_eq!(s.arity("SearchLFGGetJoinedID()").unwrap(), 0);
+}
+
+/// The search rows' comments are masked on a copy at the call (`0x556166`, `0x55645a`).
+#[test]
+fn the_profanity_filter_masks_the_search_comments() {
+    let mut s = script(MAGE);
+    s.set_lfg_names(
+        [
+            (0x10, lfr_name("Zed", "Warrior", "WARRIOR")),
+            (0x20, lfr_name("Lead", "Mage", "MAGE")),
+            (0x21, lfr_name("Mem", "Rogue", "ROGUE")),
+        ]
+        .into(),
+    );
+    s.run("SearchLFGJoin(2, 159)").unwrap();
+    const PARTY: u64 = 0x1F10_0000_0000_0005;
+    let member = |guid, leader| LfrPlayerView {
+        leader: Some(leader),
+        party: Some(PARTY),
+        comment: Some("zork heals".into()),
+        ..lfr_player(guid, 80, 0)
+    };
+    s.lfr_list(LfrListView {
+        lfg_type: 2,
+        dungeon: 159,
+        groups: vec![LfrGroupView {
+            guid: PARTY,
+            comment: Some("zork run".into()),
+            ..Default::default()
+        }],
+        players: vec![member(0x20, true), member(0x21, false)],
+        ..Default::default()
+    });
+    let read = "_, _, _, _, group = SearchLFGGetResults(1) \
+                _, _, _, _, _, member = SearchLFGGetPartyResults(1, 1)";
+    for (on, word) in [(true, "!@#$"), (false, "zork")] {
+        crate::script::calls::in_call::run_masking(&mut s, on, read);
+        let got: (String, String) = s.eval("return group, member").unwrap();
+        assert_eq!(got, (format!("{word} run"), format!("{word} heals")));
+    }
+}
+
+/// The vote-kick reason is masked where it is held (`0x554b9b`): off shows it as sent, and a read
+/// with the filter on leaves it masked until the next update.
+#[test]
+fn the_profanity_filter_masks_the_boot_reason_where_it_is_held() {
+    let mut s = script(MAGE);
+    let boot = LfgBootView {
+        in_progress: true,
+        target: 0x30,
+        reason: "zork".into(),
+        ..Default::default()
+    };
+    s.lfg_boot(boot.clone(), None);
+    let read = "_, _, _, _, _, _, _, reason = GetLFGBootProposal()";
+    let shown = |s: &mut UiScript, on| {
+        crate::script::calls::in_call::run_masking(s, on, read);
+        s.eval::<String>("return reason").unwrap()
+    };
+    assert_eq!(shown(&mut s, false), "zork");
+    assert_eq!(shown(&mut s, true), "!@#$");
+    assert_eq!(shown(&mut s, false), "!@#$");
+    s.lfg_boot(boot, None);
+    assert_eq!(shown(&mut s, false), "zork");
 }

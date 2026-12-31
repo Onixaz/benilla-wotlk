@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 
-use super::binding_abi::{flag, number_arg};
+use super::binding_abi::{chop_arg, flag, ftol_arg};
 
 use super::worldmap::QuestPoiPlace;
 use super::Model;
@@ -509,7 +509,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsQuestWatched",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: IsQuestWatched(index)")?;
+            let index = chop_arg(lua, v, "Usage: IsQuestWatched(index)")?;
             let model = model_ref(lua);
             let watched = quest_at(&model, i64::from(index)).is_some_and(|e| {
                 model
@@ -552,9 +552,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestIndexForWatch",
         lua.create_function(|lua, v: Value| {
-            let w = number_arg(lua, v, "Usage: GetQuestIndexForWatch(index)")?;
+            let w = chop_arg(lua, v, "Usage: GetQuestIndexForWatch(index)")?;
             let model = model_ref(lua);
-            let index = usize::try_from(w - 1)
+            let index = usize::try_from(w.wrapping_sub(1))
                 .ok()
                 .and_then(|i| model.quest_watch.watches.get(i))
                 .map_or(0, |w| quest_index(&model, w.quest_id));
@@ -569,7 +569,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestWatchIndex",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: GetQuestWatchIndex(index)")?;
+            let index = chop_arg(lua, v, "Usage: GetQuestWatchIndex(index)")?;
             let model = model_ref(lua);
             let at = quest_at(&model, i64::from(index)).and_then(|e| {
                 model
@@ -590,8 +590,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "ShiftQuestWatches",
         lua.create_function(|lua, (a, b): (Value, Value)| {
             const USAGE: &str = "Usage: ShiftQuestWatches(indexFrom, indexTo)";
-            let from = number_arg(lua, a, USAGE)? - 1;
-            let to = number_arg(lua, b, USAGE)? - 1;
+            let from = chop_arg(lua, a, USAGE)?.wrapping_sub(1);
+            let to = chop_arg(lua, b, USAGE)?.wrapping_sub(1);
             let mut model = super::model_mut_of(lua);
             let n = model.quest_watch.watches.len() as i32;
             let ok = (to > from && to < n) || (to < from && from < n);
@@ -622,10 +622,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestSortIndex",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: GetQuestSortIndex(questIndex)")?;
+            let index = ftol_arg(lua, v, "Usage: GetQuestSortIndex(questIndex)")?;
             let model = model_ref(lua);
             let entries = &model.quest_log;
-            let Some(row) = usize::try_from(index - 1)
+            let Some(row) = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .filter(|&i| i < entries.len())
             else {
@@ -654,7 +654,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestLink",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: GetQuestLink(questID)")?;
+            let index = ftol_arg(lua, v, "Usage: GetQuestLink(questID)")?;
             let model = model_ref(lua);
             let Some(e) =
                 quest_at(&model, i64::from(index)).map(|r| super::quest_log::resolve(lua, r))
@@ -673,7 +673,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestLogSpecialItemInfo",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: GetQuestLogSpecialItemInfo(index)")?;
+            let index = chop_arg(lua, v, "Usage: GetQuestLogSpecialItemInfo(index)")?;
             let model = model_ref(lua);
             let Some(item) = special_item(&model, index) else {
                 return Ok(MultiValue::new());
@@ -691,7 +691,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestLogSpecialItemCooldown",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: GetQuestLogSpecialItemCooldown(index)")?;
+            let index = chop_arg(lua, v, "Usage: GetQuestLogSpecialItemCooldown(index)")?;
             let at = special_item(&model_ref(lua), index).map(|i| (i.bag, i.slot));
             let Some((bag, slot)) = at else {
                 return Ok(MultiValue::new());
@@ -706,7 +706,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsQuestLogSpecialItemInRange",
         lua.create_function(|lua, (v, unit): (Value, Value)| {
-            let index = number_arg(
+            let index = chop_arg(
                 lua,
                 v,
                 "Usage: IsQuestLogSpecialItemInRange(index [,target])",
@@ -739,7 +739,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UseQuestLogSpecialItem",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(lua, v, "Usage: UseQuestLogSpecialItem(index)")?;
+            let index = chop_arg(lua, v, "Usage: UseQuestLogSpecialItem(index)")?;
             let item = special_item(&super::model_mut_of(lua), index).map(|i| (i.bag, i.slot));
             if let Some((bag, slot)) = item {
                 super::calls::make(lua, super::ScriptCall::UseItem { bag, slot });
@@ -764,13 +764,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "QuestPOIGetQuestIDByVisibleIndex",
         lua.create_function(|lua, v: Value| {
-            let index = number_arg(
+            let index = ftol_arg(
                 lua,
                 v,
                 "Usage: Script_QuestPOIGetQuestIDByVisibleIndex(index)",
             )?;
             let model = model_ref(lua);
-            let id = usize::try_from(index - 1)
+            let id = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .filter(|&i| i < POI_SLOTS)
                 .and_then(|i| poi_by_visible_index(&model, i));

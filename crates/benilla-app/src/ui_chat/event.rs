@@ -169,6 +169,9 @@ pub(crate) struct ChatEvent {
     /// arg3's language id, 0 for none: the log's header tests it against the player's default.
     pub language_id: u32,
     pub channel: String,
+    /// arg4 as the profanity filter left it, where it changed `channel` (`0x50a4ad`-`0x50a5d5`);
+    /// the record, the lookups and arg9 keep the name as it came.
+    pub channel_masked: Option<String>,
     pub target: String,
     pub flag: String,
     /// arg7, the ChannelID behind a zone channel (1 General, 2 Trade, 22 LocalDefense), else 0.
@@ -208,6 +211,11 @@ impl ChatEvent {
         self.notice.parse().ok()
     }
 
+    /// The channel string as the line shows it.
+    pub(crate) fn arg4(&self) -> &str {
+        self.channel_masked.as_deref().unwrap_or(&self.channel)
+    }
+
     /// This event's `arg1..arg10` in the reference's order and types; ten values, never nil.
     pub(crate) fn script_args(&self) -> Vec<ScriptValue> {
         // arg1 is the token for a channel notice, else the body: a notice with no byte (a mode
@@ -224,7 +232,7 @@ impl ChatEvent {
             ScriptValue::Str(arg1),
             ScriptValue::Str(self.sender.clone()),
             ScriptValue::Str(self.language.clone()),
-            ScriptValue::Str(self.channel.clone()),
+            ScriptValue::Str(self.arg4().to_string()),
             ScriptValue::Str(self.target.clone()),
             ScriptValue::Str(self.flag.clone()),
             ScriptValue::Int(i64::from(self.zone_channel_id)),

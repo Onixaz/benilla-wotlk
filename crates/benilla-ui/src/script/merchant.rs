@@ -8,9 +8,10 @@
 //! stock is `numAvailable` -1; `isUsable` is 1 or nil, the [`super::item_stats::item_usable`] gate
 //! behind the extended cost's arena-rating test, and a template still in flight reads usable.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{self, number_arg};
+use super::binding_abi::{self, chop_arg, ftol_arg, IntCast};
 use super::container::UiCursorMode;
 use super::cursor::CursorPayload;
 
@@ -464,6 +465,19 @@ fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
         .expect("model app_data")
 }
 
+/// A 1-based row argument: `is-number` or the binding's usage error, then its cast, and the 0-based
+/// row, none for 0 or a negative (each binding takes 1 off and tests it against its row count,
+/// signed or unsigned, which answer alike here).
+fn row_arg(
+    lua: &Lua,
+    v: impl crate::script::binding_abi::NumberArg,
+    usage: &'static str,
+    cast: IntCast,
+) -> mlua::Result<Option<usize>> {
+    let n = binding_abi::int_arg(lua, v, usage, cast)?;
+    Ok(usize::try_from(n).ok().and_then(|n| n.checked_sub(1)))
+}
+
 /// Register the merchant globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -479,12 +493,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `0x584e10`: the record read leaves the merchant's callback on a miss (`0x584680`).
     g.set(
         "GetMerchantItemInfo",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
+            let index = row_arg(
+                lua,
+                index,
+                "Usage: GetMerchantItemInfo(index)",
+                IntCast::Ftol,
+            )?; // `0x584e4d`
             let (item, usable) = {
                 let model = model_of(lua);
-                let item = index
-                    .checked_sub(1)
-                    .and_then(|n| merchant_row(&model, MerchantList::Items, n, true));
+                let item = index.and_then(|n| merchant_row(&model, MerchantList::Items, n, true));
                 // A failed arena-rating test reads unusable before the item gate (`0x584fa4`).
                 let usable = item.as_ref().is_none_or(|it| {
                     it.extended_cost.as_ref().is_none_or(|c| {
@@ -525,7 +543,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMerchantItemCostInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetMerchantItemCostInfo(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetMerchantItemCostInfo(index)")?;
             let (honor, arena, items) = vendor_row(&model_of(lua), index)
                 .and_then(|it| it.extended_cost)
                 .map_or((0, 0, 0), |c| (c.honor, c.arena, c.items.len()));
@@ -540,8 +558,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetMerchantItemCostItem",
         lua.create_function(|lua, (index, item_index): (Value, Value)| {
             let usage = "Usage: GetMerchantItemCostItem(index, itemIndex)";
-            let index = number_arg(lua, index, usage)?;
-            let item_index = number_arg(lua, item_index, usage)?;
+            let index = ftol_arg(lua, index, usage)?;
+            let item_index = ftol_arg(lua, item_index, usage)?;
             let cost = usize::try_from(item_index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))
@@ -571,9 +589,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // row-click arms accept a nil (`MerchantFrame.lua:303`, `:306`).
     g.set(
         "GetMerchantItemLink",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
+            let index = row_arg(
+                lua,
+                index,
+                "Usage: GetMerchantItemLink(index)",
+                IntCast::Ftol,
+            )?; // `0x58423a`
             let link = index
-                .checked_sub(1)
                 .and_then(|n| merchant_row(&model_of(lua), MerchantList::Items, n, false))
                 .and_then(|it| it.link);
             match link {
@@ -590,7 +613,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMerchantItemMaxStack",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetMerchantItemMaxStack(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetMerchantItemMaxStack(index)")?;
             // Signed, as the reference reads both.
             let max_stack = vendor_row(&model_of(lua), index)
                 .filter(|it| it.quantity as i32 <= 1)
@@ -604,11 +627,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // other is 1; the cursor clears and the buy sends inside the call.
     g.set(
         "BuyMerchantItem",
-        lua.create_function(|lua, (index, quantity): (u32, Option<f64>)| {
-            let count = quantity
-                .map(f64::trunc)
-                .filter(|q| *q > 0.0)
-                .map_or(1, |q| q.min(255.0) as u32);
+        lua.create_function(|lua, (index, quantity): (NumArg, NumArg)| {
+            // `0x5854c0`: the index `_ftol2` (`0x58551f`); the quantity only when `is-number`, its
+            // `_ftol2` (`0x585548`) at least 1, else 1, and at most 255. NaN or a quantity past the
+            // i32 range is `0x8000_0000`, below 1.
+            let index = ftol_arg(lua, index, "Usage: BuyMerchantItem(index)")?;
+            let count = binding_abi::number_of(lua, quantity)?
+                .map(binding_abi::ftol)
+                .filter(|q| *q >= 1)
+                .map_or(1, |q| q.min(255) as u32);
+            let index = u32::try_from(index).unwrap_or(0);
             let mut model = crate::script::model_mut_of(lua);
             crate::script::cursor::clear_cursor(&mut model);
             if let Some(row) = index.checked_sub(1) {
@@ -717,12 +745,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // over the sold item: one its seller cannot use reads red.
     g.set(
         "GetBuybackItemInfo",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
+            let index = row_arg(lua, index, "Usage: GetBuybackItemInfo(slot)", IntCast::Chop)?; // `0x5850dd`
             let (item, usable) = {
                 let model = model_of(lua);
-                let item = index
-                    .checked_sub(1)
-                    .and_then(|n| merchant_row(&model, MerchantList::Buyback, n, true));
+                let item = index.and_then(|n| merchant_row(&model, MerchantList::Buyback, n, true));
                 let usable = item
                     .as_ref()
                     .is_none_or(|it| super::item_stats::item_usable_by_id(&model, it.item_id));
@@ -755,7 +782,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBuybackItemLink",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBuybackItemLink(slot)")?;
+            let index = chop_arg(lua, index, "Usage: GetBuybackItemLink(slot)")?;
             let link = usize::try_from(index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))
@@ -770,8 +797,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // BuybackItem(slot) (`0x5855c0`): `CMSG_BUY_BACK_ITEM` inside the call.
     g.set(
         "BuybackItem",
-        lua.create_function(|lua, index: u32| {
-            if let Some(index) = index.checked_sub(1) {
+        lua.create_function(|lua, index: NumArg| {
+            // The inline cast (`0x585623`), 1 taken off, tested signed.
+            let index = chop_arg(lua, index, "Usage: BuybackItem(slot)")?;
+            if let Some(index) = u32::try_from(index).ok().and_then(|i| i.checked_sub(1)) {
                 merchant_act(
                     &mut crate::script::model_mut_of(lua),
                     MerchantAct::Buyback { index },
@@ -863,13 +892,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // ShowMerchantSellCursor(index) (`0x5856d0`) and ShowBuybackSellCursor(index) (`0x585890`):
     // despite the names, the buy cursor, re-armed each frame an item is hovered. Every fail path
-    // returns without setting the cursor mode; the base-mode Point gate lives app-side.
+    // returns without setting the cursor mode. The targeting test comes before the argument is
+    // read, so a bad one is silent while a spell is armed (`0x5856d6`, `0x585896`); the base-mode
+    // Point gate that follows it (`0x5856e3`, `0x5858a3`) lives app-side.
     g.set(
         "ShowMerchantSellCursor",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
             if super::spellbook::targeting().active {
                 return Ok(());
             }
+            // `0x585722`; its 32 bits as they are, so a negative index names no row.
+            let index =
+                ftol_arg(lua, index, "Usage: ShowMerchantSellCursor(index)")? as u32 as usize;
             let mut model = crate::script::model_mut_of(lua);
             let Some(mode) = merchant_cursor_mode(&model, index.wrapping_sub(1)) else {
                 return Ok(());
@@ -880,11 +914,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "ShowBuybackSellCursor",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
             // The family bails on the targeting check first: an armed spell keeps its cursor.
             if super::spellbook::targeting().active {
                 return Ok(());
             }
+            // `0x5858f6`; its 32 bits as they are, so a negative index names no row.
+            let index =
+                chop_arg(lua, index, "Usage: ShowBuybackSellCursor(index)")? as u32 as usize;
             let mut model = crate::script::model_mut_of(lua);
             let Some(price) =
                 merchant_row(&model, MerchantList::Buyback, index.wrapping_sub(1), false)
@@ -1183,6 +1220,30 @@ mod tests {
             s.take_merchant_buys(),
             vec![(1, 1), (1, 1), (1, 255), (1, 2)]
         );
+        // `_ftol2` (`0x585548`): NaN, 2^31 and 2^32 + 3 are 0x80000000, below 1, so 1; 0.5 and
+        // -0.5 truncate to 0, so 1; a numeric string passes `is-number`, a non-number is 1.
+        for q in [
+            "0/0", "2^31", "2^32 + 3", "0.5", "-0.5", "1.7", "'7'", "'x'",
+        ] {
+            s.run(&format!("BuyMerchantItem(1, {q})")).unwrap();
+        }
+        assert_eq!(
+            s.take_merchant_buys(),
+            vec![
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (1, 7),
+                (1, 1)
+            ]
+        );
+        // The index is `_ftol2` too (`0x58551f`): 2.9 is row 2, -0.5 is 0, no row.
+        s.run("BuyMerchantItem(2.9, 4) BuyMerchantItem(-0.5, 4) BuyMerchantItem(2^32 + 1, 4)")
+            .unwrap();
+        assert_eq!(s.take_merchant_buys(), vec![(2, 4)]);
     }
 
     /// A row sold for honor, arena points and two items: three tokens and a badge.
@@ -1445,6 +1506,51 @@ mod tests {
             !s.repair_mode(),
             "closing the merchant hides the repair cursor"
         );
+    }
+
+    /// The three sell-cursor verbs test targeting (and the container one repair mode) before they
+    /// read an argument, so a bad one is silent then and raises its usage text otherwise
+    /// (`0x5d8bd6`, `0x5856d6`, `0x585896`).
+    #[test]
+    fn the_sell_cursors_test_targeting_before_their_arguments() {
+        crate::script::live::lending(&mut crate::script::live::TestView::default(), || {
+            let mut s = UiScript::new().unwrap();
+            let calls = [
+                (
+                    "ShowContainerSellCursor('x', 1)",
+                    "Usage: ShowContainerSellCursor(index, slot)",
+                ),
+                (
+                    "ShowContainerSellCursor(0, nil)",
+                    "Usage: ShowContainerSellCursor(index, slot)",
+                ),
+                (
+                    "ShowMerchantSellCursor('x')",
+                    "Usage: ShowMerchantSellCursor(index)",
+                ),
+                (
+                    "ShowBuybackSellCursor({})",
+                    "Usage: ShowBuybackSellCursor(index)",
+                ),
+            ];
+            s.set_spell_targeting(true);
+            for (call, _) in calls {
+                s.run(call)
+                    .unwrap_or_else(|e| panic!("{call} is silent while targeting: {e}"));
+            }
+            s.set_spell_targeting(false);
+            for (call, usage) in calls {
+                let e = s.run(call).unwrap_err().to_string();
+                assert!(e.contains(usage), "{call}: {e}");
+            }
+            let mut vendor = stock();
+            vendor.can_repair = true;
+            s.set_merchant(Some(vendor));
+            s.run("ShowRepairCursor()").unwrap();
+            assert!(s.repair_mode());
+            s.run("ShowContainerSellCursor('x', 1)")
+                .expect("silent in repair mode, the base mode not Point (`0x5d8bdf`)");
+        });
     }
 
     #[test]

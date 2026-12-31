@@ -52,13 +52,9 @@ fn a_landing_kept_for_the_load_ends_in_stand() {
         .world_mut()
         .entity_mut(rig.unit)
         .insert(crate::creature_anim::ModelAsked::now())
-        .remove::<(AnimDriver, AnimationPlayer, AnimationTransitions)>();
+        .remove::<(AnimDriver, AnimPlayer)>();
     rig.insert(MovementState::default());
-    rig.insert((
-        AnimDriver::default(),
-        AnimationPlayer::default(),
-        AnimationTransitions::new(),
-    ));
+    rig.insert((AnimDriver::default(), AnimPlayer::default()));
     assert_eq!(rig.base(), Some(39));
     rig.run(200);
     assert_eq!(rig.base(), Some(39), "under way");
@@ -72,9 +68,9 @@ fn stays(rig: &mut Rig, id: u16, what: &str) {
     assert_eq!(rig.base(), Some(id), "{what}");
     rig.run(2300);
     assert_eq!(rig.base(), Some(id), "{what}, past its loops");
-    let node = main_node(&rig.app, rig.unit).unwrap();
-    let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
-    assert!(!player.animation(node).unwrap().is_finished(), "{what}");
+    let player = rig.app.world().get::<AnimPlayer>(rig.unit).unwrap();
+    let root = player.root().unwrap();
+    assert!(!root.current.is_finished(clock_now(&rig.app)), "{what}");
 }
 
 /// A state kit's effect re-picks the pose's loop as it arrives (`0x73b34b`), its anim taking the loop's
@@ -266,8 +262,7 @@ fn a_state_kit_takes_a_fall_a_re_pick_left() {
             if swapped {
                 rig.insert((
                     AnimDriver::default(),
-                    AnimationTransitions::new(),
-                    AnimationPlayer::default(),
+                    AnimPlayer::default(),
                     crate::creature_anim::SwapReplay {
                         restart: None,
                         torso: Some(FALL),
@@ -296,8 +291,7 @@ fn a_state_kit_takes_a_fall_a_re_pick_left() {
     assert_eq!(rig.base(), Some(FALL));
     rig.insert((
         AnimDriver::default(),
-        AnimationTransitions::new(),
-        AnimationPlayer::default(),
+        AnimPlayer::default(),
         crate::creature_anim::SwapReplay {
             restart: None,
             torso: Some(FALL),

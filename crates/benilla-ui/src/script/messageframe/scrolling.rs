@@ -3,6 +3,7 @@
 //! opaque, a fade that ticks only at the bottom, and every scroll call re-arming the displayed
 //! lines' fade, which is what brings a faded chat back.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
@@ -45,14 +46,7 @@ fn is_number(v: &Value) -> bool {
 /// a dword at the default round-to-nearest-even, the integer indefinite out of range.
 fn tointeger(lua: &Lua, v: Value) -> i32 {
     match lua.coerce_number(v) {
-        Ok(Some(n)) => {
-            let n = n.round_ties_even();
-            if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&n) {
-                n as i32
-            } else {
-                i32::MIN
-            }
-        }
+        Ok(Some(n)) => crate::script::binding_abi::tointeger(n),
         _ => 0,
     }
 }
@@ -339,8 +333,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // SetMaxLines wipes the ring.
     m.set(
         "SetMaxLines",
-        lua.create_function(|lua, (this, n): (Table, i64)| {
-            with_smf(lua, &this, |smf| smf.set_max_lines(n.max(1) as usize))?;
+        lua.create_function(|lua, (this, n): (Table, NumArg)| {
+            // `is-number` and `_ftol2` (`0x973835`) above 0, else the usage error (`0x97384c`).
+            let n = crate::script::editbox::positive_lines(lua, &this, n, "SetMaxLines(maxLines)")?;
+            with_smf(lua, &this, |smf| smf.set_max_lines(n as usize))?;
             super::free_line_strings(lua, frame_handle_of(lua, &this)?);
             Ok(())
         })?,
@@ -367,7 +363,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (this, index, access): (Table, Value, Value)| {
             let h = frame_handle_of(lua, &this)?;
             let index = match is_number(&index).then(|| lua.coerce_number(index)) {
-                Some(Ok(Some(n))) => crate::script::binding_abi::ftol(n),
+                Some(Ok(Some(n))) => crate::script::binding_abi::chop(n),
                 _ => {
                     return Err(mlua::Error::runtime(format!(
                         "Usage: {}:GetMessageInfo(index[, accessID])",
@@ -1304,6 +1300,9 @@ mod tests {
         ] {
             assert!(err(chunk).contains("does not exist"), "{chunk}");
         }
+        // The index is cast inline (`0x9731ba`): 2^32 + 1 keeps its low dword, line 1, where
+        // `_ftol2` would read -2147483648.
+        s.run("BenillaME:GetMessageInfo(4294967297)").unwrap();
         let usage = err("BenillaME:GetMessageInfo('x')");
         assert!(
             usage.contains("Usage: BenillaME:GetMessageInfo(index[, accessID])"),

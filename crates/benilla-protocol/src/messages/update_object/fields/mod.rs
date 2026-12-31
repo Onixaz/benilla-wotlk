@@ -526,6 +526,17 @@ impl ObjectFields {
         }
     }
 
+    /// The raw `UNIT_FIELD_MOUNTDISPLAYID` descriptor word (`[unit+0xd0]+0xfc`), without the
+    /// client's dropped-mount shadow (`0x741a40`), which leaves it until the field moves.
+    pub fn unit_mount_field(&self) -> u32 {
+        self.get_u32(FIELD_UNIT_MOUNTDISPLAYID).unwrap_or(0)
+    }
+
+    /// Whether a dismount held the mount for its passengers (`[unit+0xa30] & 0x10000000`).
+    pub fn unit_mount_held(&self) -> bool {
+        self.shadow.as_deref().is_some_and(|s| s.mount_kept != 0)
+    }
+
     /// Mounted (`0x51a230`): a mount copy and no held dismount.
     pub fn unit_is_mounted(&self) -> bool {
         self.shadow.as_deref().is_none_or(|s| s.mount_kept == 0) && self.unit_mount_display_id() > 0

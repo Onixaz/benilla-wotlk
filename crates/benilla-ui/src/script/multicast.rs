@@ -5,7 +5,7 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::action::ACTION_KIND_SPELL;
-use super::binding_abi::{bool_or_default, number_arg};
+use super::binding_abi::{bool_or_default, tointeger_arg};
 use super::Model;
 
 /// Action slot 133 in Lua (wire 132), the first of three pages of four element slots.
@@ -47,9 +47,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMultiCastTotemSpells",
         lua.create_function(|lua, v: Value| {
-            let n = number_arg(lua, v, "Usage: GetMultiCastTotemSpells(slot)")?;
-            let list = super::live::read_live(|l| l.multicast_list(((n - 1) & 3) as usize))
-                .unwrap_or_default();
+            let n = tointeger_arg(lua, v, "Usage: GetMultiCastTotemSpells(slot)")?;
+            let list =
+                super::live::read_live(|l| l.multicast_list((n.wrapping_sub(1) & 3) as usize))
+                    .unwrap_or_default();
             Ok(MultiValue::from_vec(
                 list.iter().map(|&s| Value::Integer(i64::from(s))).collect(),
             ))
@@ -115,7 +116,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsSpellKnown",
         lua.create_function(|lua, (v, is_pet): (Value, Value)| {
             let usage = "Usage: IsSpellKnown(spellID[, isPet])";
-            let id = number_arg(lua, v, usage)?;
+            let id = tointeger_arg(lua, v, usage)?;
             let Ok(id) =
                 u32::try_from(id)
                     .map_err(|_| ())

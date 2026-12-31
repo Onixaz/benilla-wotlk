@@ -7,6 +7,7 @@
 //! it: `0x100000` the player's own slots, `0x200000` the bags, `0x400000` the bank, the bag in bits
 //! 8..15 and the 1-based slot below.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::container::ContainerSlot;
@@ -523,7 +524,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             }
             let name = super::binding_abi::string_arg(lua, name, USAGE)?;
-            let icon = super::binding_abi::number_arg(lua, icon, USAGE)?;
+            let icon = super::binding_abi::ftol_arg(lua, icon, USAGE)?;
             let name = scrub_name(&name)
                 .ok_or_else(|| mlua::Error::runtime("Invalid string for setName"))?;
             let (index, icon) = {
@@ -805,8 +806,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "PickupEquipmentSet",
         lua.create_function(|lua, index: Value| {
             let i =
-                super::binding_abi::number_arg(lua, index, "Usage: PickupEquipmentSet(setIndex)")?;
-            let set = usize::try_from(i - 1)
+                super::binding_abi::ftol_arg(lua, index, "Usage: PickupEquipmentSet(setIndex)")?;
+            let set = usize::try_from(i.wrapping_sub(1))
                 .ok()
                 .and_then(|i| read(lua).equipment_manager.sets.get(i).cloned());
             if let Some(set) = set {
@@ -883,7 +884,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
         "GetInventoryItemGems",
         lua.create_function(|lua, slot: Value| {
             const USAGE: &str = "Usage: GetInventoryItemGems(slot)";
-            super::binding_abi::number_arg(lua, slot.clone(), USAGE)?;
+            super::binding_abi::ftol_arg(lua, slot.clone(), USAGE)?;
             let Some(slot0) = super::char_stats::inventory_slot_arg(lua, &slot)? else {
                 return Err(mlua::Error::runtime(USAGE));
             };
@@ -902,7 +903,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // GetContainerItemID(bag, slot) (`0x5d7d00`): the slot's item entry, nothing if empty.
     g.set(
         "GetContainerItemID",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = super::container::bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemID(index, slot)",
+            )?;
             Ok(container_slot(lua, bag, slot, |s| f64::from(s.item_id)).filter(|&id| id != 0.0))
         })?,
     )?;
@@ -911,7 +918,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // with no durability or a wrapped one (`ITEM_FIELD_FLAGS & 0x8`).
     g.set(
         "GetContainerItemDurability",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = super::container::bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemDurability(index, slot)",
+            )?;
             let durability = container_slot(lua, bag, slot, |s| {
                 s.durability.filter(|_| s.flags & 0x8 == 0)
             });
@@ -925,7 +938,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // GetContainerItemGems(bag, slot) (`0x5d9300`): as `GetInventoryItemGems`.
     g.set(
         "GetContainerItemGems",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = super::container::bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemGems(bag, slot)",
+            )?;
             match container_slot(lua, bag, slot, |s| s.gems) {
                 Some(g) => gems(g),
                 None => Ok(MultiValue::new()),
@@ -1388,6 +1407,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.eval::<String>("return worn").unwrap(), "C");
+        // `_ftol2` (`0x5af2f1`) gives -2147483648 past 32 bits and for NaN; the 32-bit
+        // `- 1` (`0x5af2f6`) wraps it to no set. 1.9 truncates to the first.
+        s.run("ClearCursor()").unwrap();
+        for n in ["0/0", "1/0", "-1/0", "-2147483648", "4294967297"] {
+            s.run(&format!("PickupEquipmentSet({n})"))
+                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(
+                s.eval::<bool>("return GetCursorInfo() == nil").unwrap(),
+                "{n} picks up no set"
+            );
+        }
+        s.run("PickupEquipmentSet(1.9)").unwrap();
+        assert_eq!(
+            s.eval::<String>("return select(2, GetCursorInfo())")
+                .unwrap(),
+            "C"
+        );
     }
 
     /// The flyout's list: every held item fitting the slot, by location; the ids and gems verbs

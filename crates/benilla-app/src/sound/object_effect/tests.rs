@@ -1,6 +1,5 @@
 use crate::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use bevy::ecs::system::RunSystemOnce;
 
@@ -478,11 +477,10 @@ fn the_walk_test_compares_twice_the_walk_speed_with_the_base_speed() {
     assert!(motion_of(unordered, true, None).1);
 }
 
-fn anim_clip(anim_id: u16, node: usize) -> benilla_assets::AnimClip {
+fn anim_clip(anim_id: u16, seq_index: usize) -> benilla_assets::AnimClip {
     benilla_assets::AnimClip {
         anim_id,
-        seq_index: 0,
-        node: AnimationNodeIndex::new(node),
+        seq_index,
         looping: true,
         duration: 1.0,
         move_speed: 0.0,
@@ -492,71 +490,85 @@ fn anim_clip(anim_id: u16, node: usize) -> benilla_assets::AnimClip {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 
-/// A model of `clips`, upper-body masked when `key_bone`: each clip's masked node is its node + 100.
-fn model(clips: &[(u16, usize)], key_bone: bool) -> ModelAnimations {
+/// A model of `clips`, with an upper key bone (bone 1) when `key_bone`.
+fn model(clips: &[u16], key_bone: bool) -> ModelAnimations {
     ModelAnimations {
-        graph: Handle::default(),
         clips: clips
             .iter()
-            .map(|&(id, node)| benilla_assets::AnimClip {
-                upper_node: key_bone.then(|| AnimationNodeIndex::new(node + 100)),
-                ..anim_clip(id, node)
-            })
+            .enumerate()
+            .map(|(i, &id)| anim_clip(id, i))
             .collect(),
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
-        pose: Default::default(),
+        pose: std::sync::Arc::new(benilla_assets::PoseSource {
+            upper_bone: key_bone.then_some(1),
+            ..Default::default()
+        }),
     }
 }
 
-/// A player and its transitions with `node` as the base.
-fn playing(node: usize) -> (AnimationPlayer, AnimationTransitions) {
-    let mut player = AnimationPlayer::default();
-    let mut transitions = AnimationTransitions::new();
-    transitions.play(&mut player, AnimationNodeIndex::new(node), Duration::ZERO);
-    (player, transitions)
+/// A player with `clip_idx` armed on bone 0 (and optionally `upper_idx` on bone 1).
+fn playing(anims: &ModelAnimations, clip_idx: u16, upper_idx: Option<u16>) -> AnimPlayer {
+    use benilla_world::rig_anim::ArmParams;
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::at(0);
+    player.arm_bone(
+        0,
+        clip_idx,
+        &anims.clips[usize::from(clip_idx)],
+        ArmParams::default(),
+        &clock,
+    );
+    if let Some(u) = upper_idx {
+        player.arm_bone(
+            1,
+            u,
+            &anims.clips[usize::from(u)],
+            ArmParams::default(),
+            &clock,
+        );
+    }
+    player
 }
 
 /// Stand twice (two variations), then Run, then SwimIdle twice.
-const CLIPS: [(u16, usize); 5] = [(0, 1), (0, 2), (5, 3), (41, 4), (41, 5)];
+const CLIPS: [u16; 5] = [0, 0, 5, 41, 41];
 
 #[test]
 fn a_played_sequence_names_its_variation_in_file_order() {
     let anims = model(&CLIPS, true);
-    assert_eq!(played(&anims, AnimationNodeIndex::new(1)), Some((0, 0)));
-    assert_eq!(played(&anims, AnimationNodeIndex::new(2)), Some((0, 1)));
-    assert_eq!(played(&anims, AnimationNodeIndex::new(5)), Some((41, 1)));
-    // The upper-body masked arm is its clip's sequence.
-    assert_eq!(played(&anims, AnimationNodeIndex::new(103)), Some((5, 0)));
-    assert_eq!(played(&anims, AnimationNodeIndex::new(9)), None);
+    assert_eq!(played(&anims, 0), Some((0, 0)));
+    assert_eq!(played(&anims, 1), Some((0, 1)));
+    assert_eq!(played(&anims, 4), Some((41, 1)));
+    assert_eq!(played(&anims, 2), Some((5, 0)));
+    assert_eq!(played(&anims, 9), None);
 }
 
 #[test]
 fn the_slots_read_what_plays_not_what_was_asked() {
     let anims = model(&CLIPS, true);
     // The driver asked for Walk; the model falls back to Run, which is what plays.
-    let (player, transitions) = playing(3);
-    let unit = Some((&anims, &player, Some(&transitions)));
+    let player = playing(&anims, 2, None);
+    let unit = Some((&anims, &player));
     assert_eq!(
-        played_slots(unit, None, None),
+        played_slots(unit, None, 0),
         Some([None, Some((5, 0)), Some((5, 0))]),
         "no mount; the key bone follows the base"
     );
-    // An overlay plays on the key bone over the base.
-    let overlay = Some(AnimationNodeIndex::new(101));
+    // An upper-body clip plays on the key bone over the base.
+    let player = playing(&anims, 2, Some(0));
+    let unit = Some((&anims, &player));
     assert_eq!(
-        played_slots(unit, None, overlay),
+        played_slots(unit, None, 0),
         Some([None, Some((5, 0)), Some((0, 0))])
     );
 }
@@ -564,10 +576,10 @@ fn the_slots_read_what_plays_not_what_was_asked() {
 #[test]
 fn a_model_without_the_key_bone_reads_stand_on_the_torso_slot() {
     let anims = model(&CLIPS, false);
-    let (player, transitions) = playing(3);
-    let unit = Some((&anims, &player, Some(&transitions)));
+    let player = playing(&anims, 2, None);
+    let unit = Some((&anims, &player));
     assert_eq!(
-        played_slots(unit, None, None),
+        played_slots(unit, None, 0),
         Some([None, Some((5, 0)), Some((0, 0))])
     );
 }
@@ -575,21 +587,17 @@ fn a_model_without_the_key_bone_reads_stand_on_the_torso_slot() {
 #[test]
 fn the_mount_slot_reads_the_mount_model_and_waits_for_it_to_load() {
     let rider = model(&CLIPS, true);
-    let (player, transitions) = playing(1);
-    let unit = Some((&rider, &player, Some(&transitions)));
-    let mount = model(&[(0, 1), (5, 2), (135, 3)], false);
-    let (mount_player, mount_transitions) = playing(3);
-    let mount_view = Some((&mount, &mount_player, Some(&mount_transitions)));
+    let player = playing(&rider, 0, None);
+    let unit = Some((&rider, &player));
+    let mount = model(&[0, 5, 135], false);
+    let mount_player = playing(&mount, 2, None);
+    let mount_view = Some((&mount, &mount_player));
     assert_eq!(
-        played_slots(unit, Some(mount_view), None),
+        played_slots(unit, Some(mount_view), 0),
         Some([Some((135, 0)), Some((0, 0)), Some((0, 0))])
     );
-    assert_eq!(
-        played_slots(unit, Some(None), None),
-        None,
-        "mount not loaded"
-    );
-    assert_eq!(played_slots(None, None, None), None, "unit not loaded");
+    assert_eq!(played_slots(unit, Some(None), 0), None, "mount not loaded");
+    assert_eq!(played_slots(None, None, 0), None, "unit not loaded");
 }
 
 #[test]

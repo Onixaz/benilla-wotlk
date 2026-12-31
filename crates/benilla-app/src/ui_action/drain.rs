@@ -10,7 +10,7 @@ use benilla_ui::script::UiScript;
 
 use crate::spell::{cast_target, CastLadder};
 
-use super::{attack_actor_refusal, ActionSlots, SPELL_ATTACK};
+use super::{attack_actor_refusal, ActionSlots};
 
 /// What clicking an item action does, and to which copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,20 +107,21 @@ impl AttackPress<'_, '_> {
         self.attack_at(None, sink);
     }
 
-    /// `0x72c2b0(target, 0)`: the attack icon at `target` (or the selection when `None`).
+    /// `0x72c2b0(target, 0)`: the attack icon at `target` (or the selection when `None`); true when
+    /// the validator passed, the icon's own return.
     pub(crate) fn attack_at(
         &mut self,
         target: Option<u64>,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
-    ) {
+    ) -> bool {
         // The locked target ahead of the pick (`0x72c2bb`), which the enter's flag compares.
         let before = self.selection.guid;
         let Some(guid) = self.validate(target, true, sink) else {
-            return;
+            return false;
         };
         let Self { pick, seam, .. } = self;
         let Ok(e) = seam.me.single() else {
-            return;
+            return true;
         };
         let engaged = pick.engaged();
         let read = seam.melee_read(engaged);
@@ -150,6 +151,23 @@ impl AttackPress<'_, '_> {
             &seam.net,
             sink,
         );
+        true
+    }
+
+    /// The attack icon from another system, as the cast attempt's effect-0x4e branch presses it:
+    /// `0x72c2b0` with its validator and toggle, returning its own `1` or `0`.
+    pub(crate) fn attack_icon_edge(world: &mut World, target: Option<u64>) -> bool {
+        crate::target::setter_step(world, |world| {
+            crate::script_calls::step_ran(world.run_system_cached_with(
+                |In(target): In<Option<u64>>,
+                 mut press: AttackPress,
+                 mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                    press.attack_at(target, &mut crate::script_calls::StepSink(&mut ui))
+                },
+                target,
+            ))
+        })
+        .unwrap_or(false)
     }
 
     /// The melee test (`0x5140e0`): the auto-ranged mode's bit, or attacking.
@@ -197,7 +215,7 @@ impl AttackPress<'_, '_> {
             seam,
             ..
         } = self;
-        let gated = pick.gated(selection.as_ref(), true, sink);
+        let gated = pick.gated(selection.as_ref(), true, true, sink);
         let Some(guid) = gated else {
             return;
         };
@@ -278,7 +296,7 @@ impl AttackPress<'_, '_> {
         if attack_actor_refusal(me, my_guid, mounted, sink) {
             return None;
         }
-        pick.target(passed, selection.as_mut(), seam, check_range, sink)
+        pick.target(passed, selection.as_mut(), seam, check_range, true, sink)
     }
 }
 
@@ -374,15 +392,6 @@ pub(crate) fn use_action(
         .as_deref()
         .and_then(|a| a.buttons.get(&slot).copied());
     match button.as_ref() {
-        Some(b) if b.kind == ACTION_KIND_SPELL && b.action == SPELL_ATTACK => {
-            // `UseAction` casts Attack through the cast attempt, so its dead rung comes first: "You
-            // are dead", where the binding, which skips the attempt, reads "Can't attack while
-            // dead." Then the attempt's effect-0x4e short-circuit runs the Attack toggle.
-            if ladder.dead_refusal(SPELL_ATTACK, targeting.self_store.iter().next()) {
-                return UseOutcome::Done;
-            }
-            return UseOutcome::Attack;
-        }
         Some(b) if b.kind == ACTION_KIND_SPELL => {
             // In `UseAction` only: re-pressing the spell whose targeting cursor is up cancels it
             // before the cast attempt. A spellbook re-press aborts and re-enters.

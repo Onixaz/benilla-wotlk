@@ -741,9 +741,7 @@ mod tests {
 
     fn bare_model() -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: Vec::new(),
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -859,7 +857,6 @@ mod tests {
         model.clips.push(benilla_assets::AnimClip {
             anim_id: 0,
             seq_index: 0,
-            node: Default::default(),
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -869,11 +866,10 @@ mod tests {
             bounds_min: Vec3::new(-0.5, 0.0, -0.5),
             bounds_max: Vec3::new(0.5, 2.0, 0.5),
             events: Default::default(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         });
         model
     }

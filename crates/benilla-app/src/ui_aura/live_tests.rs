@@ -355,49 +355,115 @@ fn a_stance_aura_signals_the_form_where_it_is_added_and_removed() {
     assert!(seen(&mut app).is_empty(), "off the stance bar");
 }
 
-/// An `ALL` packet that drops our tracking and stance auras runs the removal for each
-/// (`0x722090`): the tracking spell cleared (`0x722113`) and the form signalled (`0x722144`), as an
-/// update packet's removal does; one that keeps them re-sets the spell (`0x72f9b5`) and signals no
-/// form.
+/// An `ALL` packet that drops our tracking and stance auras runs the removal's core alone
+/// (`0x72f803`): no bar update, the tracking spell kept and no form signalled, where a single
+/// update's removal does all three (`0x7220ff`, `0x722113`, `0x722144`).
 #[test]
-fn an_all_packet_that_drops_a_tracking_or_stance_aura_runs_their_removal() {
+fn only_a_single_update_runs_a_tracking_or_stance_auras_removal() {
+    for all in [false, true] {
+        let mut app = app();
+        knows_find_minerals(&mut app);
+        devotion_on_the_stance_bar(&mut app);
+        let mut bar = crate::ui_action::ActionSlots::default();
+        bar.buttons.insert(
+            0,
+            benilla_protocol::messages::ActionButton {
+                slot: 0,
+                action: DEVOTION_AURA,
+                kind: benilla_protocol::messages::ACTION_KIND_SPELL,
+            },
+        );
+        app.insert_resource(bar);
+        app.world_mut()
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"local f = CreateFrame("Frame") f:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
+                    f:SetScript("OnEvent", function(self, event) table.insert(SEEN, event) end)"#,
+            )
+            .unwrap();
+        packets(
+            &mut app,
+            vec![auras(
+                ME,
+                vec![(3, aura(DEVOTION_AURA, 1)), (5, aura(FIND_MINERALS, 1))],
+            )],
+        );
+        flush(&mut app);
+        let _ = seen(&mut app);
+        let drop = if all {
+            SessionEvent::AuraUpdate(AuraUpdate {
+                unit: ME,
+                all,
+                slots: Vec::new(),
+            })
+        } else {
+            auras(ME, vec![(3, None), (5, None)])
+        };
+        packets(&mut app, vec![drop]);
+        let (kept, at_once, at_flush): (u32, &[&str], &[&str]) = if all {
+            (FIND_MINERALS, &[], &["player=0"])
+        } else {
+            (
+                0,
+                &["ACTIONBAR_SLOT_CHANGED", "UPDATE_SHAPESHIFT_FORM"],
+                &["MINIMAP_UPDATE_TRACKING", "player=0"],
+            )
+        };
+        assert_eq!(tracking(&mut app), kept, "ALL: {all}");
+        assert_eq!(seen(&mut app), at_once, "ALL: {all}");
+        flush(&mut app);
+        assert_eq!(seen(&mut app), at_flush, "ALL: {all}");
+    }
+}
+
+/// An `ALL` packet's live tracking aura sets the spell, over another one too (`0x72f9b5`), and
+/// signals no form.
+#[test]
+fn an_all_packets_live_tracking_aura_sets_the_tracking_spell() {
     let mut app = app();
     knows_find_minerals(&mut app);
     devotion_on_the_stance_bar(&mut app);
-    let all = |slots| {
-        SessionEvent::AuraUpdate(AuraUpdate {
-            unit: ME,
-            all: true,
-            slots,
-        })
-    };
+    app.world_mut()
+        .resource_mut::<crate::unit_auras::TrackingSpell>()
+        .0 = 1;
     packets(
         &mut app,
-        vec![all(vec![
-            (3, aura(DEVOTION_AURA, 1)),
-            (5, aura(FIND_MINERALS, 1)),
-        ])],
+        vec![SessionEvent::AuraUpdate(AuraUpdate {
+            unit: ME,
+            all: true,
+            slots: vec![(3, aura(DEVOTION_AURA, 1)), (5, aura(FIND_MINERALS, 1))],
+        })],
     );
-    assert_eq!(
-        tracking(&mut app),
-        FIND_MINERALS,
-        "a live tracking aura sets it"
-    );
+    assert_eq!(tracking(&mut app), FIND_MINERALS);
     assert!(
         seen(&mut app).is_empty(),
         "an ALL packet adds through no add site"
     );
     flush(&mut app);
-    let _ = seen(&mut app);
-    packets(&mut app, vec![all(vec![(7, aura(6673, 1))])]);
-    assert_eq!(tracking(&mut app), 0, "the dropped tracking aura clears it");
-    assert_eq!(
-        seen(&mut app),
-        ["UPDATE_SHAPESHIFT_FORM"],
-        "the dropped stance aura"
-    );
-    flush(&mut app);
     assert_eq!(seen(&mut app), ["MINIMAP_UPDATE_TRACKING", "player=0"]);
+}
+
+/// An `ALL` packet's record with no effect bit runs neither the bar update nor the tracking set
+/// (`0x72f8fc`).
+#[test]
+fn an_all_packets_record_with_no_effect_sets_nothing() {
+    let mut app = app();
+    knows_find_minerals(&mut app);
+    let record = aura(FIND_MINERALS, 1).map(|r| benilla_protocol::messages::AuraRecord {
+        flags: r.flags & !7,
+        ..r
+    });
+    packets(
+        &mut app,
+        vec![SessionEvent::AuraUpdate(AuraUpdate {
+            unit: ME,
+            all: true,
+            slots: vec![(5, record)],
+        })],
+    );
+    assert_eq!(tracking(&mut app), 0);
+    flush(&mut app);
+    assert_eq!(seen(&mut app), ["player=0"]);
 }
 
 /// The tracking spell is the engine's: an aura packet before any UI stands sets it, and a new UI,

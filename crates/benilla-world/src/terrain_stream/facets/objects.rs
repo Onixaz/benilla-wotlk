@@ -253,7 +253,7 @@ impl FacetMap {
                     let Some(def) = self
                         .def_slots
                         .get(&uid)
-                        .and_then(|&at| self.defs.get_mut(at))
+                        .and_then(|&at| self.defs.edit().get_mut(at))
                     else {
                         continue;
                     };
@@ -285,7 +285,7 @@ impl FacetMap {
             if let Some(def) = self
                 .def_slots
                 .get(&uid)
-                .and_then(|&at| self.defs.get_mut(at))
+                .and_then(|&at| self.defs.edit().get_mut(at))
             {
                 let groups = link::interior_groups(def, hit, &bounds);
                 let def = Arc::make_mut(def);
@@ -300,7 +300,7 @@ impl FacetMap {
             self.objects.list[i].links = links;
             return;
         }
-        for def in &mut self.defs {
+        for def in self.defs.edit().iter_mut() {
             let groups = link::outdoor_groups(def, &bounds);
             if groups.is_empty() {
                 continue;
@@ -366,7 +366,7 @@ impl FacetMap {
         #[cfg(test)]
         DECAL_LIFT_WALKS.set(DECAL_LIFT_WALKS.get() + 1);
         let mut out = Vec::new();
-        for def in &self.defs {
+        for def in self.defs.iter() {
             if def.flags & wmo::DEF_NOT_SOLID != 0 || !doodad::overlaps(query, &def.bounds) {
                 continue;
             }
@@ -410,7 +410,7 @@ impl FacetMap {
     /// a test of a GameObject's own M2, linked once read, can't reach otherwise.
     #[cfg(test)]
     pub(crate) fn unread_building_doodads(&mut self) {
-        for def in &mut self.defs {
+        for def in self.defs.edit().iter_mut() {
             for g in &mut Arc::make_mut(def).groups {
                 for d in &mut g.doodads {
                     let d = Arc::make_mut(d);

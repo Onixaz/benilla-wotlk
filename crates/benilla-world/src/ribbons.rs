@@ -663,10 +663,13 @@ pub(crate) fn simulate_ribbons(
                 cam: booth.map_or(cam, |(booth_cam, ..)| booth_cam),
                 texture: texture.id(),
                 blend: def.blend.into(),
-                // The M2 batch state's per-blend fog colour: additive trails fog toward black, the
-                // rest toward the scene colour. Deviation: 12340 gives a ribbon its material's flags
-                // (`0x833933`-`0x8339bd`), and most stock ones are unfogged (`0x980d11`).
-                fog: EffectFog::for_blend(0, def.blend),
+                // The M2 batch state's fog, by the ribbon's own material (`0x820f89`), off under its
+                // render flag 0x2 (`0x81fb61`, `0x980d11`) as most stock trails have it.
+                fog: if def.fogged {
+                    EffectFog::for_blend(0, def.blend)
+                } else {
+                    EffectFog::Off
+                },
                 // Deviation: always unlit. A stock ribbon whose material lacks flag `0x1` is lit in
                 // 12340 (`0x980cd5`-`0x980d03`).
                 lighting: crate::particles::buffer::EffectLighting::None,

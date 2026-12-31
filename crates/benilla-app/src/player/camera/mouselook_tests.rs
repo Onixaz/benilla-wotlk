@@ -374,6 +374,73 @@ fn a_relative_move_turns_the_body_only_off_the_far_sight_bit() {
     assert_eq!(seen, [(true, true), (true, false)]);
 }
 
+/// The free look sync hands the mover its pitch under `cameraDive`'s limit (`0x6024c6`-`0x6025a8`),
+/// which the CVar off, a follow or Click to Move walk and a drunk player skip; the camera keeps
+/// its own pitch.
+#[test]
+fn a_relative_move_pitches_the_mover_under_the_dive_limit() {
+    use super::super::camera_water::WaterBand;
+    use benilla_protocol::field::{FIELD_PLAYER_BYTES_3, FIELD_PLAYER_FAKE_INEBRIATION};
+    let down = -10_f32.to_radians();
+    let pitched = |band, dive, walking: (bool, bool), field: Option<(u16, u32)>| {
+        let mut w = world(false);
+        lua(&mut w, "MouselookStart()");
+        frame(&mut w, 0.0);
+        w.insert_resource(crate::player::Player {
+            active: true,
+            auto_forward: walking.0,
+            auto_turning: walking.1,
+            ..Default::default()
+        });
+        w.insert_resource(CameraOptions {
+            dive,
+            ..Default::default()
+        });
+        w.insert_resource(crate::player::ViewSubject::default());
+        let store = benilla_protocol::ObjectFields::from_pairs(field.as_slice());
+        w.spawn((crate::net::Embodied, crate::net::ObjectStore(store)));
+        w.resource_mut::<CameraControl>().water_band = band;
+        w.query::<&mut FlyCam>().single_mut(&mut w).unwrap().pitch = down;
+        crate::player::take_relative_move(
+            &mut w,
+            crate::async_clock::LookMove {
+                delta: Vec2::new(40.0, 0.0),
+                at: 0,
+            },
+        );
+        let camera = w.query::<&FlyCam>().single(&w).unwrap().pitch;
+        assert_eq!(camera, down, "the camera's pitch stands");
+        w.resource::<crate::player::Player>().mover_pitch
+    };
+    let still = (false, false);
+    assert_eq!(pitched(WaterBand::Surface, true, still, None), 0.0);
+    for (band, dive, walking, field) in [
+        (WaterBand::Clear, true, still, None),
+        (WaterBand::Submerged, true, still, None),
+        (WaterBand::Surface, false, still, None),
+        (WaterBand::Surface, true, (true, false), None),
+        (WaterBand::Surface, true, (false, true), None),
+        (
+            WaterBand::Surface,
+            true,
+            still,
+            Some((FIELD_PLAYER_BYTES_3, 1 << 8)),
+        ),
+        (
+            WaterBand::Surface,
+            true,
+            still,
+            Some((FIELD_PLAYER_FAKE_INEBRIATION, 60)),
+        ),
+    ] {
+        assert_eq!(
+            pitched(band, dive, walking, field),
+            down,
+            "{band:?}, dive {dive}, walking {walking:?}, drunk {field:?}"
+        );
+    }
+}
+
 /// A long right drag keeps the camera's yaw, and the facing it syncs, inside one turn: the mouse
 /// step lands wrapped (`0x6020b0` → `0x5fe5f0`), so neither loses resolution as turns pile up.
 #[test]
@@ -1014,4 +1081,115 @@ fn a_stop_of_a_bit_not_set_runs_no_default_action() {
     crate::player::mover_sync::stop(&mut w, BindingInput::Stop(HeldInput::TurnOrAction, false));
     let clicks = w.resource::<Messages<WorldRightClick>>().len();
     assert_eq!((armed, clicks), (true, 0));
+}
+
+/// Our character in view and drivable, with `flags` on its unit.
+fn with_body(world: &mut World, flags: u32) {
+    use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH};
+    const SELF: u64 = 1;
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    world.insert_resource(crate::net::NetCommands(tx));
+    world.init_resource::<crate::items::Items>();
+    world.init_resource::<Time>();
+    world.init_resource::<CameraOptions>();
+    world.init_resource::<crate::ui_loot::LootState>();
+    world.insert_resource(crate::net::SelfGuid(Some(SELF)));
+    world.insert_resource(crate::player::Player {
+        active: true,
+        ..default()
+    });
+    world.spawn((
+        crate::net::ActiveMover,
+        crate::net::Embodied,
+        crate::net::Guid(SELF),
+        crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_FLAGS, flags),
+        ])),
+    ));
+}
+
+fn open_loot(world: &mut World) {
+    world
+        .resource_mut::<crate::ui_loot::LootState>()
+        .open_for_test(2, 1, 0, Vec::new());
+}
+
+fn loot_is_open(world: &World) -> bool {
+    world
+        .resource::<crate::ui_loot::LootState>()
+        .source()
+        .is_some()
+}
+
+fn look_move(world: &mut World, dx: f32) {
+    crate::player::take_relative_move(
+        world,
+        crate::async_clock::LookMove {
+            delta: Vec2::new(dx, 0.0),
+            at: 0,
+        },
+    );
+}
+
+/// A move under the right button's look makes a pitch set, which closes the loot inside the move
+/// (`0x72eb53`), the pitch unchanged and the mouse still or not; the left button's orbit reaches
+/// no set.
+#[test]
+fn a_look_move_closes_the_loot_and_an_orbit_move_does_not() {
+    for (button, dx, closes) in [
+        (MouseButton::Right, 40.0, true),
+        (MouseButton::Right, 0.0, true),
+        (MouseButton::Left, 40.0, false),
+    ] {
+        let mut w = world(false);
+        with_body(&mut w, 0);
+        press(&mut w, button);
+        frame(&mut w, 0.0);
+        open_loot(&mut w);
+        look_move(&mut w, dx);
+        assert_eq!(!loot_is_open(&w), closes, "{button:?} {dx}");
+    }
+}
+
+/// The mover's extra flag that pitches it at full speed.
+const FULL_SPEED_PITCHING: u16 = 0x10;
+
+/// A body the look may not turn (`0x5fa110`: stunned) and a full-speed pitcher, whose set is
+/// another one (`0x5fb426`), leave the loot open.
+#[test]
+fn a_look_move_with_no_pitch_set_leaves_the_loot_open() {
+    let mut w = world(false);
+    with_body(&mut w, crate::player::UNIT_FLAG_STUNNED);
+    press(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    open_loot(&mut w);
+    look_move(&mut w, 40.0);
+    assert!(loot_is_open(&w), "stunned");
+
+    let mut w = world(false);
+    with_body(&mut w, 0);
+    w.resource_mut::<crate::player::Player>()
+        .set_move_flags2(FULL_SPEED_PITCHING);
+    press(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    open_loot(&mut w);
+    look_move(&mut w, 40.0);
+    assert!(loot_is_open(&w), "full-speed pitching");
+}
+
+/// The sync outside a move makes the same pitch set: the bit set that first holds both mouse
+/// channels, here `MouselookStart` under a left drag, closes the loot (`0x5fa2bc`). Rooted, so
+/// that the both-button run starts no walk, whose own start closes it.
+#[test]
+fn starting_the_both_button_run_closes_the_loot() {
+    let mut w = world(false);
+    with_body(&mut w, 0);
+    w.resource_mut::<crate::player::Player>().modes.rooted = true;
+    press(&mut w, MouseButton::Left);
+    frame(&mut w, 0.0);
+    open_loot(&mut w);
+    assert!(loot_is_open(&w));
+    lua(&mut w, "MouselookStart()");
+    assert!(!loot_is_open(&w));
 }

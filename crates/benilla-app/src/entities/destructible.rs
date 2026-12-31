@@ -200,13 +200,13 @@ impl SetRole {
     }
 }
 
-/// On a state-set prop's anim root: the requested sequence of its chain and when its first
-/// play-window ends.
+/// On a state-set prop's anim root: the requested sequence of its chain and when it ends.
 #[derive(Component, Debug)]
 pub(crate) struct BuildingDoodad {
     role: SetRole,
     requested: u16,
-    ends_at: Option<f32>,
+    /// The scene clock at the end of the sequence asked for, once it plays.
+    ends_at: Option<i64>,
     done: bool,
 }
 
@@ -499,22 +499,26 @@ pub(super) fn track_building_states(
 }
 
 /// Step each state-set prop through its sequence chain: request the sequence (resolved on the
-/// model through `AnimationData`'s fallbacks), and when its first play-window ends, move to the
-/// next one, the reference's finish callbacks.
+/// model through `AnimationData`'s fallbacks), and when it ends, move to the next
+/// one, the reference's finish callbacks.
 pub(super) fn drive_building_doodads(
     mut commands: Commands,
     time: Res<Time>,
+    clock: Option<Res<benilla_world::rig_anim::AnimClock>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut props: Query<(
         Entity,
         &mut BuildingDoodad,
         &benilla_assets::ModelAnimations,
-        &benilla_world::doodad_anim::DoodadAnimHost,
+        &benilla_world::rig_anim::AnimPlayer,
         Option<&mut benilla_world::doodad_anim::HostSequence>,
     )>,
 ) {
-    let now = time.elapsed_secs();
-    for (entity, mut doodad, anims, host, current) in &mut props {
+    let clock = clock.map_or_else(
+        || benilla_world::rig_anim::AnimClock::from_time(&time),
+        |c| *c,
+    );
+    for (entity, mut doodad, anims, player, current) in &mut props {
         if doodad.done {
             continue;
         }
@@ -534,13 +538,12 @@ pub(super) fn drive_building_doodads(
         }
         match doodad.ends_at {
             None => {
-                if let Some((id, window_end)) = host.armed() {
-                    if id == want && window_end.is_finite() {
-                        doodad.ends_at = Some(window_end);
-                    }
-                }
+                doodad.ends_at = player
+                    .bone(0)
+                    .filter(|b| b.requested_id == Some(want))
+                    .map(|b| b.current.end_ms);
             }
-            Some(end) if now >= end => match doodad.role.next(doodad.requested) {
+            Some(end) if clock.now_ms >= end => match doodad.role.next(doodad.requested) {
                 Some(next) => {
                     doodad.requested = next;
                     doodad.ends_at = None;

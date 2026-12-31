@@ -599,6 +599,31 @@ pub struct SpellTargetingLive {
     pub arms: u32,
 }
 
+/// What an item click does with the targeting cursor (`0x7fd620`, `0x7fd760`): a cursor that
+/// takes no item is stopped (`0x809a60`), a cursor that takes one takes the item (`0x5210d0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemCursorLeg {
+    /// No cursor is up: the click runs on.
+    None,
+    /// Stop the cursor that takes no item (`0x809a60`), then re-test the cursor.
+    Stop,
+    /// Hand the item to the cursor (`0x5210d0`) and end the click.
+    Take,
+}
+
+impl SpellTargetingLive {
+    /// The item-click cursor test (`0x7fd620`, `0x7fd760`) every item-click verb shares.
+    pub fn item_leg(self) -> ItemCursorLeg {
+        if !self.active {
+            ItemCursorLeg::None
+        } else if self.wants_item {
+            ItemCursorLeg::Take
+        } else {
+            ItemCursorLeg::Stop
+        }
+    }
+}
+
 /// The targeting cursor through the lent view; idle with none lent.
 pub(crate) fn targeting() -> SpellTargetingLive {
     super::live::read_live(|l| l.spell_targeting()).unwrap_or_default()
@@ -643,7 +668,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellTabInfo",
         lua.create_function(|lua, i: Value| {
-            let i = super::binding_abi::number_arg(lua, i, "Usage: GetSpellTabInfo(index)")?;
+            let i = super::binding_abi::chop_arg(lua, i, "Usage: GetSpellTabInfo(index)")?;
             let book = live_book();
             // Zero or a negative fails `usize::try_from`, as the unsigned compare fails it.
             let tab = usize::try_from(i64::from(i) - 1)
@@ -787,7 +812,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 && lua.coerce_number(args[0].clone())?.is_some();
             let spell_id = if lone_number {
                 let n = lua.coerce_number(args[0].clone())?.unwrap_or(0.0);
-                super::binding_abi::ftol(n) as u32
+                super::binding_abi::tointeger(n) as u32
             } else {
                 match super::spell_info::spell_of(lua, &args, "IsCurrentSpell")? {
                     Some((id, _)) => id,
@@ -1069,8 +1094,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CastSpellByID",
         lua.create_function(|lua, (id, rest): (Value, MultiValue)| {
-            let id =
-                super::binding_abi::number_arg(lua, id, "Usage: CastSpellByID(spellID[, target])")?;
+            let id = super::binding_abi::tointeger_arg(
+                lua,
+                id,
+                "Usage: CastSpellByID(spellID[, target])",
+            )?;
             let Some(at) = super::calls::cast_at_arg(lua, rest.front()) else {
                 return Ok(());
             };

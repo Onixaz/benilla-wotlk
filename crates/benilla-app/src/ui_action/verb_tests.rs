@@ -796,6 +796,185 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
     );
 }
 
+/// Who casts a pet spell on our bar (`0x5a8c30`): a pet-action slot's spell is the player's when
+/// its record's `AttributesExF` holds `0x40000` (`0x5a8cf5`), the pet's otherwise; a macro bound to
+/// a pet-book spell is always the pet's, by the macro's own flag with no record test (`0x5a8a3d`).
+/// The usable walk (`0x5aa123`), the power pass (`0x5a8da7`) and the verbs (`IsConsumableAction`,
+/// `0x5a941a`) all read that caster. `AttributesExB`'s bit `0x40000` decides nothing here.
+#[test]
+fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
+    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use benilla_protocol::messages::{ActionButton, PetActionEntry, ACTION_KIND_MACRO};
+    use benilla_protocol::ObjectFields;
+
+    // A cheap spell flagged for the player in `AttributesExF`, one flagged in `AttributesExB`;
+    // then the same two with a reagent, for the verb.
+    const OWNER: u32 = 9101;
+    const EX2: u32 = 9102;
+    const OWNER_REAGENT: u32 = 9103;
+    const EX2_REAGENT: u32 = 9104;
+    const PET: u64 = 0xF130_0000_0000_0001;
+    let spell_word = |id: u32| PetActionEntry::from(id | (1 << 24));
+    let flagged = |ex2: u32, ex6: u32, reagent: bool| {
+        let mut d = SpellDisplay {
+            mana_cost: 5,
+            attributes_ex2: ex2,
+            attributes_ex6: ex6,
+            ..Default::default()
+        };
+        if reagent {
+            d.reagents[0] = (4470, 1);
+        }
+        d
+    };
+
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut app = App::new();
+    let mut actions = crate::ui_action::ActionSlots::default();
+    // Slots 0, 1, 4, 5: pet-bar words 0-3; slots 2, 3, 6, 7: macros 1-4.
+    for (slot, kind, action) in [
+        (0u8, crate::ui_action::ACTION_KIND_PET, 0u32),
+        (1, crate::ui_action::ACTION_KIND_PET, 1),
+        (2, ACTION_KIND_MACRO, 1),
+        (3, ACTION_KIND_MACRO, 2),
+        (4, crate::ui_action::ACTION_KIND_PET, 2),
+        (5, crate::ui_action::ACTION_KIND_PET, 3),
+        (6, ACTION_KIND_MACRO, 3),
+        (7, ACTION_KIND_MACRO, 4),
+    ] {
+        actions
+            .buttons
+            .insert(slot, ActionButton { slot, action, kind });
+    }
+    let mut bar = crate::ui_pet::PetBar::default();
+    bar.spells.pet_guid = PET;
+    bar.spells.bar[0] = spell_word(OWNER);
+    bar.spells.bar[1] = spell_word(EX2);
+    bar.spells.bar[2] = spell_word(OWNER_REAGENT);
+    bar.spells.bar[3] = spell_word(EX2_REAGENT);
+    let mut bound = MacroBoundSpells::default();
+    bound.0.insert(1, BoundSpell::PetSpell(OWNER));
+    bound.0.insert(2, BoundSpell::PetSpell(EX2));
+    bound.0.insert(3, BoundSpell::PetSpell(OWNER_REAGENT));
+    bound.0.insert(4, BoundSpell::PetSpell(EX2_REAGENT));
+    app.insert_resource(actions)
+        .init_resource::<PlayerActions>()
+        .insert_resource(bar)
+        .insert_resource(bound)
+        .insert_resource(Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [
+                    (OWNER, flagged(0, 0x4_0000, false)),
+                    (EX2, flagged(0x4_0000, 0, false)),
+                    (OWNER_REAGENT, flagged(0, 0x4_0000, true)),
+                    (EX2_REAGENT, flagged(0x4_0000, 0, true)),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            forms: Default::default(),
+            ranges: Default::default(),
+            cast_times: Default::default(),
+            power_displays: Default::default(),
+            difficulties: Default::default(),
+            instance_difficulty: Default::default(),
+            durations: Default::default(),
+            radii: Default::default(),
+        })
+        .init_resource::<Cooldowns>()
+        .init_resource::<crate::spell::SpellModifiers>()
+        .init_resource::<crate::ui_script::UiClock>()
+        .init_resource::<AutoRepeatActive>()
+        .init_resource::<crate::spell::PendingCast>()
+        .init_resource::<crate::spell::QueuedMeleeSpell>()
+        .init_resource::<crate::spell::ActiveChannel>()
+        .init_resource::<crate::spell::SpellTargeting>()
+        .init_resource::<crate::spell::HeldForPick>()
+        .init_resource::<Selection>()
+        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<crate::net::Reputations>()
+        .init_resource::<Items>()
+        .insert_resource(NetCommands(tx));
+    let fields = |mana: u32| {
+        ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, mana),
+        ])
+    };
+    // First the player has no mana and the pet some: only the pet's pool pays.
+    let me = app
+        .world_mut()
+        .spawn((SelfPlayer, Transform::default(), ObjectStore(fields(0))))
+        .id();
+    let pet = app
+        .world_mut()
+        .spawn((Transform::default(), ObjectStore(fields(10))))
+        .id();
+    app.world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(PET, pet);
+    full_pass(&mut app);
+    let pairs = |app: &mut App| {
+        (1..=4)
+            .map(|a| {
+                live_eval::<(bool, bool)>(
+                    app,
+                    &format!(
+                        "local u, oom = IsUsableAction({a}) return u and true or false, oom and true or false"
+                    ),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    const LIT: (bool, bool) = (true, false);
+    const SHORT: (bool, bool) = (false, true);
+    assert_eq!(
+        pairs(&mut app),
+        [SHORT, LIT, LIT, LIT],
+        "the walk: the ExF pet-bar spell is the player's (short), the ExB one the pet's; both \
+         macros the pet's"
+    );
+
+    // Then the pools swap and only the power pass runs: each slot's power is its caster's.
+    app.world_mut()
+        .entity_mut(me)
+        .insert(ObjectStore(fields(10)));
+    app.world_mut()
+        .entity_mut(pet)
+        .insert(ObjectStore(fields(0)));
+    {
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut()
+            .run_system_once(
+                |mut run: super::usable_cache::UsableRun, mut script: NonSendMut<UiScript>| {
+                    run.fire(&mut script, super::usable_cache::Pass::Power);
+                },
+            )
+            .expect("the pass runs");
+    }
+    assert_eq!(
+        pairs(&mut app),
+        [LIT, SHORT, SHORT, SHORT],
+        "the power pass: the player pays for the ExF pet-bar spell, the pet for the rest"
+    );
+
+    // A verb's own resolve: a reagent spell is consumable only when the player casts it.
+    let consumable = (5..=8)
+        .map(|a| {
+            live_eval::<bool>(
+                &mut app,
+                &format!("return IsConsumableAction({a}) and true or false"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        consumable,
+        [true, false, false, false],
+        "the ExF pet-bar spell is the player's; the ExB one and both macros the pet's"
+    );
+}
+
 /// A spell that takes two muffins per cast, for the reagent legs.
 const MUFFIN_SPELL: u32 = 9001;
 
@@ -1148,5 +1327,262 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
     assert_eq!(
         live_eval::<String>(&mut app, "return table.concat(LOG, ' ')"),
         "EQUIPMENT_SWAP_FINISHED:0 ACTIONBAR_UPDATE_USABLE:1"
+    );
+}
+
+/// One template spell block of the arena rigs: spell, trigger, charges, cooldown, category
+/// cooldown.
+type Block = (u32, u32, i32, i32, i32);
+
+/// The muffins of [`food_app`], out of combat, with `blocks` as their template's spell blocks in
+/// block order (a spell of 0 is a block without one) and `flags` as its flags; on bar slot 1 and,
+/// through a macro bound to them, on bar slot 2; standing on a map of `instance_type`. Answers
+/// `IsUsableAction(1)`, `IsUsableAction(2)` after the full pass, and `IsUsableItem`, each as
+/// `usable,noMana`.
+fn arena_answers(blocks: &[Block], flags: u32, instance_type: u32) -> [String; 3] {
+    use benilla_protocol::messages::{ItemSpellEntry, ItemUseSpell};
+
+    let spells: Vec<ItemSpellEntry> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 != 0)
+        .map(
+            |(i, &(spell_id, trigger, charges, cooldown_ms, category_cooldown_ms))| {
+                ItemSpellEntry {
+                    index: i as u8,
+                    spell_id,
+                    trigger,
+                    charges,
+                    cooldown_ms,
+                    category: 0,
+                    category_cooldown_ms,
+                }
+            },
+        )
+        .collect();
+    let use_spell = spells
+        .iter()
+        .find(|s| s.trigger == 0)
+        .map(|s| ItemUseSpell {
+            spell_id: s.spell_id,
+            cooldown_ms: s.cooldown_ms,
+            category: s.category,
+            category_cooldown_ms: s.category_cooldown_ms,
+        });
+    let template = benilla_protocol::messages::ItemInfo {
+        flags,
+        spell_charges_0: blocks.first().map_or(0, |b| b.2),
+        spells,
+        use_spell,
+        ..crate::items::test_template("Conjured Muffin")
+    };
+    answers_on_map(Some(template), &[(ARENA_MAP, instance_type)])
+}
+
+/// The map [`arena_answers`] stands on.
+const ARENA_MAP: u32 = 559;
+
+/// [`arena_answers`]' three answers with the muffins' template `template` (`None`: answered
+/// unknown, so none is cached), on [`ARENA_MAP`] with `Map.dbc` holding `rows` as
+/// `(map, instance type)`.
+fn answers_on_map(
+    template: Option<benilla_protocol::messages::ItemInfo>,
+    rows: &[(u32, u32)],
+) -> [String; 3] {
+    use benilla_protocol::messages::{ActionButton, ACTION_KIND_MACRO};
+
+    const MACRO: u32 = 7;
+    let mut app = food_app(false);
+    app.world_mut()
+        .resource_mut::<Items>()
+        .insert_template(FOOD_ITEM, template);
+    app.world_mut()
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            1,
+            ActionButton {
+                slot: 1,
+                action: MACRO,
+                kind: ACTION_KIND_MACRO,
+            },
+        );
+    app.world_mut()
+        .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+        .0
+        .insert(MACRO, crate::ui_macro::BoundSpell::Item(FOOD_ITEM));
+    app.insert_resource(benilla_world::world_map::CurrentMap(ARENA_MAP))
+        .insert_resource(benilla_assets::MapCatalogRes(
+            benilla_formats::MapCatalog::from_instance_types(rows.iter().copied()),
+        ));
+    full_pass(&mut app);
+    let out = live_eval::<Vec<String>>(
+        &mut app,
+        "local out = {} \
+         local function pair(u, oom) out[#out + 1] = tostring(u) .. ',' .. tostring(oom) end \
+         pair(IsUsableAction(1)) pair(IsUsableAction(2)) pair(IsUsableItem(1487)) \
+         return out",
+    );
+    out.try_into().expect("three answers")
+}
+
+/// The arena leg (`0x5a9f03`-`0x5a9f8d` on the bar, `0x51c51f`-`0x51c5b1` in `IsUsableItem`): in
+/// a map of instance type 4, an item whose template lacks flag `0x200000` is grey when its first
+/// on-use block's charges are negative or either of its cooldowns passes 900 000 ms (signed), on
+/// the bar (an item slot and a macro bound to the item) as in `IsUsableItem`. Out of an arena the
+/// leg never runs.
+#[test]
+fn the_arena_leg_greys_used_up_and_long_cooldown_items_on_the_bar_and_by_id() {
+    const LIT: [&str; 3] = ["1,nil", "1,nil", "1,nil"];
+    const GREY: [&str; 3] = ["nil,nil", "nil,nil", "nil,nil"];
+    const ARENA: u32 = 4;
+    let food = |charges, cooldown, category| [(FOOD_SPELL, 0, charges, cooldown, category)];
+
+    assert_eq!(
+        arena_answers(&food(0, -1, -1), 0, ARENA),
+        LIT,
+        "nothing to refuse"
+    );
+    assert_eq!(
+        arena_answers(&food(-1, -1, -1), 0, ARENA),
+        GREY,
+        "used up by its charges"
+    );
+    assert_eq!(
+        arena_answers(&food(-1, -1, -1), 0, 3),
+        LIT,
+        "a battleground is no arena"
+    );
+    assert_eq!(
+        arena_answers(&food(-1, -1, -1), 0, 0),
+        LIT,
+        "the open world"
+    );
+    assert_eq!(
+        arena_answers(&food(-1, -1, -1), 0x20_0000, ARENA),
+        LIT,
+        "flag 0x200000 lets it through"
+    );
+    assert_eq!(
+        arena_answers(&food(1, -1, -1), 0, ARENA),
+        LIT,
+        "positive charges pass"
+    );
+    assert_eq!(
+        arena_answers(&food(0, 900_000, 0), 0, ARENA),
+        LIT,
+        "15 minutes passes"
+    );
+    assert_eq!(
+        arena_answers(&food(0, 900_001, 0), 0, ARENA),
+        GREY,
+        "past 15 minutes"
+    );
+    assert_eq!(
+        arena_answers(&food(0, 0, 900_000), 0, ARENA),
+        LIT,
+        "category: 15 minutes"
+    );
+    assert_eq!(
+        arena_answers(&food(0, 0, 900_001), 0, ARENA),
+        GREY,
+        "category: past it"
+    );
+}
+
+/// The arena leg's charges and cooldowns are the first on-use block's, a block with a spell and
+/// trigger 0 (`0x706bf0`, `0x706c50`), not block 0's: an equip block or a block without a spell
+/// ahead of it is never read, and an item with no on-use block reads 0 and passes.
+#[test]
+fn the_arena_leg_reads_the_first_on_use_blocks_charges() {
+    const LIT: [&str; 3] = ["1,nil", "1,nil", "1,nil"];
+    const GREY: [&str; 3] = ["nil,nil", "nil,nil", "nil,nil"];
+    const ARENA: u32 = 4;
+    const EQUIP_SPELL: u32 = 7597;
+
+    assert_eq!(
+        arena_answers(
+            &[(EQUIP_SPELL, 1, 0, 0, 0), (FOOD_SPELL, 0, -1, -1, -1)],
+            0,
+            ARENA
+        ),
+        GREY,
+        "the use block behind an equip block is used up"
+    );
+    assert_eq!(
+        arena_answers(
+            &[(EQUIP_SPELL, 1, -1, 0, 0), (FOOD_SPELL, 0, 0, -1, -1)],
+            0,
+            ARENA
+        ),
+        LIT,
+        "an equip block's charges are not the use block's"
+    );
+    assert_eq!(
+        arena_answers(&[(0, 0, -1, 0, 0), (FOOD_SPELL, 0, 0, -1, -1)], 0, ARENA),
+        LIT,
+        "a block 0 without a spell is skipped, its charges with it"
+    );
+    assert_eq!(
+        arena_answers(
+            &[(EQUIP_SPELL, 1, 0, 0, 0), (FOOD_SPELL, 0, 0, 900_001, 0)],
+            0,
+            ARENA
+        ),
+        GREY,
+        "the cooldowns come from the same block"
+    );
+    assert_eq!(
+        arena_answers(&[(EQUIP_SPELL, 1, -1, 0, 0)], 0, ARENA),
+        LIT,
+        "no on-use block: charges 0, and the slot with no spell reads our control"
+    );
+}
+
+/// The leg is skipped when the current map has no `Map.dbc` row (`0x5a9f16`, `0x51c532`), on the
+/// bar and in `IsUsableItem`: a used-up item reads usable there. `IsUsableItem` skips it too when
+/// the template isn't cached (the reference reads it with no callback, `0x51c519`).
+#[test]
+fn the_arena_leg_skips_a_missing_template_or_map_row() {
+    const LIT: [&str; 3] = ["1,nil", "1,nil", "1,nil"];
+    const GREY: [&str; 3] = ["nil,nil", "nil,nil", "nil,nil"];
+    let used_up = || {
+        let mut t = crate::items::test_template("Conjured Muffin");
+        t.spells = vec![benilla_protocol::messages::ItemSpellEntry {
+            index: 0,
+            spell_id: FOOD_SPELL,
+            trigger: 0,
+            charges: -1,
+            cooldown_ms: -1,
+            category: 0,
+            category_cooldown_ms: -1,
+        }];
+        t.spell_charges_0 = -1;
+        t.use_spell = Some(benilla_protocol::messages::ItemUseSpell {
+            spell_id: FOOD_SPELL,
+            cooldown_ms: -1,
+            category: 0,
+            category_cooldown_ms: -1,
+        });
+        t
+    };
+
+    assert_eq!(
+        answers_on_map(Some(used_up()), &[(ARENA_MAP, 4)]),
+        GREY,
+        "the rig's control: used up in the arena"
+    );
+    // The bar's two answers are left out here: with no template the bar skips the leg
+    // (`0x5a9efd`), then in ordinary play finds no spell and greys the slot (`0x5a8c30`,
+    // `0x5aa051`-`0x5aa069`), a rule of its own.
+    assert_eq!(
+        answers_on_map(None, &[(ARENA_MAP, 4)])[2],
+        "1,nil",
+        "no template cached: IsUsableItem skips the leg"
+    );
+    assert_eq!(
+        answers_on_map(Some(used_up()), &[(ARENA_MAP + 1, 4)]),
+        LIT,
+        "no Map.dbc row for the current map: no arena"
     );
 }

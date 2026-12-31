@@ -1,5 +1,5 @@
 //! The liquid a unit stands in as its map entity records it (`0x7a1bc0`), for the readers that
-//! ask more than its depth: the step's sound, spray and splash, the death thud and the foam, whose
+//! ask more than its depth: the step's sound, spray and splash, the death thud, the camera and the foam, whose
 //! emitter lives in the world crate and is handed it ([`state_foam_waters`]). The depths that
 //! start a swim and make its splash and ring are over the feet, past every rule here, so they read
 //! the world's liquid directly.
@@ -99,9 +99,20 @@ pub(crate) struct UnitLiquids<'w, 's> {
 impl UnitLiquids<'_, '_> {
     /// The liquid `unit` stands in, by its own room's claim.
     pub(crate) fn of(&self, world: &WorldPoint, unit: Entity) -> Option<UnitLiquid> {
+        let (_, at, ..) = self.units.get(unit).ok()?;
+        self.of_at(world, Subject::Unit(unit), unit, at.translation())
+    }
+
+    /// The liquid `unit` stands in with its feet at `feet`, by the claim of `who`.
+    pub(crate) fn of_at(
+        &self,
+        world: &WorldPoint,
+        who: Subject,
+        unit: Entity,
+        feet: Vec3,
+    ) -> Option<UnitLiquid> {
         let (net, at, store, no_flags) = self.units.get(unit).ok()?;
-        let who = Subject::Unit(unit);
-        let wow = bevy_to_wow(at.translation());
+        let wow = bevy_to_wow(feet);
         let liquid = world.liquid_at(who, wow)?;
         let stance = Stance {
             z: wow[2],

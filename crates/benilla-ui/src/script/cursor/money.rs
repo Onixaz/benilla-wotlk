@@ -4,7 +4,7 @@
 use mlua::{Lua, Value};
 
 use super::{CursorMoney, CursorPayload};
-use crate::script::binding_abi::{flag, number_arg};
+use crate::script::binding_abi::{chop_arg, flag, ftol_arg};
 use crate::script::Model;
 
 /// The coin icon for an amount of copper: `GetCoinIcon`'s table, thresholds signed. The loot
@@ -152,7 +152,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PickupPlayerMoney",
         lua.create_function(|lua, amount: Value| {
-            let n = number_arg(lua, amount, "Usage: PickupPlayerMoney(amount)")? as u32;
+            let n = chop_arg(lua, amount, "Usage: PickupPlayerMoney(amount)")? as u32;
             let mut model = crate::script::model_mut_of(lua);
             pickup_player_money(&mut model, n);
             Ok(())
@@ -177,7 +177,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PickupTradeMoney",
         lua.create_function(|lua, amount: Value| {
-            let n = number_arg(lua, amount, "Usage: PickupTradeMoney(amount)")?;
+            let n = ftol_arg(lua, amount, "Usage: PickupTradeMoney(amount)")?;
             let mut model = crate::script::model_mut_of(lua);
             pickup_trade_money(&mut model, n);
             Ok(())
@@ -189,7 +189,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCoinText",
         lua.create_function(|lua, (amount, separator): (Value, Option<mlua::String>)| {
-            let n = number_arg(lua, amount, "Usage: GetCoinText(amount [,separator])")?;
+            let n = chop_arg(lua, amount, "Usage: GetCoinText(amount [,separator])")?;
             let separator = separator.map_or_else(|| ", ".to_string(), |s| s.to_string_lossy());
             Ok(currency_text(lua, n, &separator))
         })?,
@@ -204,9 +204,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: mlua::MultiValue| {
             let mut args = args.into_iter();
             let amount = args.next().unwrap_or(Value::Nil);
-            let n = number_arg(lua, amount, "Usage: GetCoinText(amount, fontHeight)")?;
+            let n = chop_arg(lua, amount, "Usage: GetCoinText(amount, fontHeight)")?;
             let height = match args.next() {
-                Some(v) => lua.coerce_number(v)?.map_or(14, |h| h as i64 as i32),
+                // `_ftol2` (`0x510d4a`), where the amount is cast inline (`0x510d69`).
+                Some(v) => lua
+                    .coerce_number(v)?
+                    .map_or(14, crate::script::binding_abi::ftol),
                 None => 14,
             };
             let unit = |key: &str, v: i32| {
@@ -239,7 +242,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCoinIcon",
         lua.create_function(|lua, amount: Value| {
-            let n = number_arg(lua, amount, "Usage: GetCoinIcon(amount)")?;
+            let n = chop_arg(lua, amount, "Usage: GetCoinIcon(amount)")?;
             Ok(coin_icon(i64::from(n)))
         })?,
     )?;

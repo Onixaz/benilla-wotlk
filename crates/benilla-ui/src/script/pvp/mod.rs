@@ -17,7 +17,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{number_arg, string_arg};
+use super::binding_abi::{ftol_arg, string_arg};
 
 /// The local player's honor snapshot, decoded by the app from the private 3.3.5a honor fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -394,11 +394,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPVPRankInfo",
         lua.create_function(|lua, (rank, unit): (Value, Value)| {
-            let rank = i64::from(number_arg(
-                lua,
-                rank,
-                "Usage: GetPVPRankInfo(rank [, unit])",
-            )?);
+            let rank = i64::from(ftol_arg(lua, rank, "Usage: GetPVPRankInfo(rank [, unit])")?);
             let team = team_arg(lua, unit)?;
             // The range gate first: outside [1, 18] no key is even built.
             let name = if (1..=18).contains(&rank) {
@@ -494,11 +490,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetInspectArenaTeamData",
         lua.create_function(|lua, index: Value| {
-            let index = super::binding_abi::number_arg(
-                lua,
-                index,
-                "Usage: GetInspectArenaTeamData(index)",
-            )?;
+            let index =
+                super::binding_abi::chop_arg(lua, index, "Usage: GetInspectArenaTeamData(index)")?;
             // The 0-based slot below 3 with a team id, then the team cache's record, asked with
             // the inspect callback on a miss (`0x5e8030`).
             let Some((t, r)) = usize::try_from(index)

@@ -188,7 +188,7 @@ fn sample_jitter(
     riders: Query<&benilla_world::rig_rider::RigRider>,
     palettes: Res<benilla_world::rig_palette::RigPalettes>,
     ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
-    players: Query<&AnimationPlayer>,
+    players: Query<&benilla_world::rig_anim::AnimPlayer>,
     // The clock the pose advances on (`benilla_world::frame_pace`), logged beside the wall `dt`.
     vtime: Res<Time<bevy::time::Virtual>>,
 ) {
@@ -546,12 +546,21 @@ fn sample_jitter(
         (ancs[aworst] - meter.prev_anc[aworst]).abs()
     };
     // The animation clock per playing node; a changed node set (replay, `stop_all`) snaps the pose.
+    let now_ms = (vtime.elapsed_secs_f64() * 1000.0).round() as i64;
     let anim: Vec<(usize, f32, f32)> = players
         .get(entity)
         .map(|p| {
             let mut v: Vec<(usize, f32, f32)> = p
-                .playing_animations()
-                .map(|(n, a)| (n.index(), a.seek_time(), a.weight()))
+                .armed_bones()
+                .iter()
+                .filter_map(|(b, s)| {
+                    let c = s.current.clip?;
+                    Some((
+                        (usize::from(*b) << 16) | usize::from(c),
+                        s.current.sample_time_secs(now_ms),
+                        1.0 - s.raw_blend_weight(now_ms),
+                    ))
+                })
                 .collect();
             v.sort_by_key(|&(n, ..)| n);
             v

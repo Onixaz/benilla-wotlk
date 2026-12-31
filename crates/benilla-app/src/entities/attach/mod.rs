@@ -7,8 +7,6 @@ use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use bevy::animation::transition::AnimationTransitions;
-
 use crate::creature_anim::AnimDriver;
 use crate::net::ObjectStore;
 use crate::player::CameraPivot;
@@ -106,7 +104,7 @@ fn setup_skinned_instance(
     let ibp = d.inverse_bindposes.as_ref()?;
     let nbones = d.skeleton.joints.len();
     // `joints_root` is the rig's model-space frame: `entity`, a mounted rider's seat anchor or a
-    // conform node, while the `AnimationPlayer` and driver stay on `entity`.
+    // conform node, while the `AnimPlayer` and driver stay on `entity`.
     let pose = benilla_world::rig_anim::RigPose::new(joints_root, &d.skeleton);
     // The on-replace hook frees the palette slot with the visual.
     let slot = match skins
@@ -153,10 +151,11 @@ fn setup_skinned_instance(
     Some(RigBuild { pose, slot })
 }
 
-/// Arm this instance's sequence clock: the `AnimationPlayer`, graph and [`ModelAnimations`], and
-/// the driver that picks the sequence ([`crate::go_anim::GoAnim`] for a state GameObject,
-/// `AnimDriver` for a unit). Armed with or without a rig: emitters, material loops and the
-/// GameObject state arm read the playing sequence even on a model whose bones never move.
+/// Arm this instance's sequence clock: the [`benilla_world::rig_anim::AnimPlayer`] and
+/// [`ModelAnimations`], and the driver that picks the sequence ([`crate::go_anim::GoAnim`] for a
+/// state GameObject, `AnimDriver` for a unit). Armed with or without a rig: emitters, material
+/// loops and the GameObject state arm read the playing sequence even on a model whose bones never
+/// move.
 fn arm_sequence_clock(
     commands: &mut Commands,
     entity: Entity,
@@ -167,34 +166,32 @@ fn arm_sequence_clock(
 ) {
     // Every GameObject gets the loader-idle seed, which the reference arms the moment the M2 goes
     // live; a door's object-layer arm lands after it. Seeding first spares a state GO a bind-pose
-    // first frame, and playing the seed through the transitions lets the first arm fade out of it
-    // rather than leave two clips live.
-    let mut player = AnimationPlayer::default();
-    let mut transitions = AnimationTransitions::new();
+    // first frame.
+    let mut player = benilla_world::rig_anim::AnimPlayer::default();
     if kind == EntityKind::GameObject {
         // `idle_clip`, not `first_seq`: a GameObject whose sequences pose no bone has no
         // `first_seq`, but its emitters still read the clock.
-        if let Some(clip) = anims.idle_clip() {
-            // Loop iff `M2Sequence.flags` bit 0 is clear; a set bit plays the window once and holds
-            // at its end.
-            let active = transitions.play(&mut player, clip.node, std::time::Duration::ZERO);
-            if clip.looping {
-                active.repeat();
-            }
+        if let Some(clip_idx) = anims.idle_clip_index() {
+            let clip = &anims.clips[clip_idx as usize];
+            player.arm_bone(
+                0,
+                clip_idx,
+                clip,
+                benilla_world::rig_anim::ArmParams {
+                    blend: false,
+                    auto_vary: true,
+                    ..Default::default()
+                },
+                &benilla_world::rig_anim::AnimClock::default(),
+            );
         }
     }
-    commands.entity(entity).insert((
-        player,
-        AnimationGraphHandle(anims.graph.clone()),
-        anims.clone(),
-    ));
+    commands.entity(entity).insert((player, anims.clone()));
     match kind {
         EntityKind::GameObject if go_state_machine => {
-            commands.entity(entity).insert((
-                // Cross-fades each transition over the clip's blend-in time, from the seed.
-                transitions,
-                crate::go_anim::GoAnim::default(),
-            ));
+            commands
+                .entity(entity)
+                .insert(crate::go_anim::GoAnim::default());
         }
         // A loader-idle GameObject needs no driver: the idle is its whole animation.
         EntityKind::GameObject => {}
@@ -210,18 +207,12 @@ fn arm_sequence_clock(
         EntityKind::Corpse => {
             commands
                 .entity(entity)
-                .insert(AnimationTransitions::new())
                 .remove::<benilla_world::rig_anim::AnimParked>();
         }
         _ => {
             commands
                 .entity(entity)
-                .insert((
-                    // Cross-fades over each clip's blend-in time, so a gait change eases.
-                    AnimationTransitions::new(),
-                    AnimDriver::default(),
-                    benilla_world::rig_anim::SecondaryAnimNodes::default(),
-                ))
+                .insert(AnimDriver::default())
                 // A rebuilt rig is born live: a stale park marker would desync the LOD gate's
                 // edge-triggered bookkeeping.
                 .remove::<benilla_world::rig_anim::AnimParked>();
@@ -329,6 +320,8 @@ pub(super) fn attach_entity_visuals(
             Option<&super::mirror_image::MirrorLookOf>,
             Option<&super::model_scale::ModelScale>,
             Has<Collider>,
+            // A model frame's unit's clock.
+            Option<&super::frame_scene::FrameClock>,
         ),
         // A torn-down unit gets no model: the reference frees it at once.
         (
@@ -405,6 +398,7 @@ pub(super) fn attach_entity_visuals(
         mirror,
         model_scale,
         collides,
+        clock,
     ) in &pending
     {
         if dropped.contains(&entity) {
@@ -412,7 +406,7 @@ pub(super) fn attach_entity_visuals(
         }
         let (net, frame) = super::frame_scene::body(body);
         // The scene the model is built in: only the world's gets the world scene's marks.
-        let scene = super::frame_scene::SceneOf::of(frame);
+        let scene = super::frame_scene::SceneOf::of(frame, clock);
         let world = scene.is_world();
         // The appear ramp's origin: the unit's arrival, however long its visual waited to build.
         let arrived = arrival.map_or(now, |a| a.0);
@@ -998,8 +992,10 @@ pub(super) fn attach_entity_visuals(
                     EntityKind::Unit | EntityKind::Player | EntityKind::GameObject
                 ))
             .then_some(entity);
+            // A still's scene steps no particle ([`super::frame_scene::SceneOf::ticks_effects`]).
+            let effects = scene.ticks_effects();
             {
-                for em in emitters {
+                for em in emitters.iter().filter(|_| effects) {
                     let owner = skin
                         .as_mut()
                         .and_then(|rb| rb.pose.anchor_for(&mut commands, entity, em.def.bone))
@@ -1058,7 +1054,12 @@ pub(super) fn attach_entity_visuals(
             }
             // Ribbon trails, on the same host-bone ride; each despawns with its owner.
             {
-                for rb in dm.map(|d| d.ribbons.as_slice()).unwrap_or_default() {
+                for rb in dm
+                    .map(|d| d.ribbons.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|_| effects)
+                {
                     let (owner, use_pivot) = skin
                         .as_mut()
                         .and_then(|build| build.pose.anchor_for(&mut commands, entity, rb.def.bone))
@@ -1252,6 +1253,7 @@ pub(super) mod tests {
     use crate::net::NetEntity;
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use benilla_world::entity_shade::GroundShade;
+    use benilla_world::rig_anim::AnimPlayer;
     use bevy::ecs::world::CommandQueue;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
@@ -1285,15 +1287,13 @@ pub(super) mod tests {
         }
     }
 
-    /// A model frame's copy gets the world's sequence clock (its player, graph and animations) but
+    /// A model frame's copy gets the world's sequence clock (its player and animations) but
     /// no unit driver: the frame arms its copy (`0x59768f`), and the world unit's state is the
     /// world unit's alone. A world unit of the same model gets its driver.
     #[test]
     fn a_frames_unit_keeps_the_sequence_clock_and_takes_no_unit_driver() {
         let anims = ModelAnimations {
-            graph: Handle::default(),
             clips: Vec::new(),
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -1315,13 +1315,8 @@ pub(super) mod tests {
             );
             queue.apply(&mut world);
             let e = world.entity(entity);
-            assert!(e.contains::<AnimationPlayer>() && e.contains::<ModelAnimations>());
+            assert!(e.contains::<AnimPlayer>() && e.contains::<ModelAnimations>());
             assert_eq!(e.contains::<AnimDriver>(), driven, "world={in_world}");
-            assert_eq!(
-                e.contains::<AnimationTransitions>(),
-                driven,
-                "world={in_world}"
-            );
         }
     }
 
@@ -1475,6 +1470,92 @@ pub(super) mod tests {
             .single(world)
             .expect("one trail");
         assert_eq!(trail.sort_group(), top);
+    }
+
+    /// A round portrait's copy is a still: its scene is walked at the time it was made, never
+    /// advanced, so each model's particle step is by zero (`0x828ccc`-`0x828cfe`, the model's time
+    /// taken from the scene at `0x834828`; no `0x81c9c0` in the portrait) and its body model's own
+    /// emitters (`0x828eca` → `0x8309c0`) and ribbons (`0x828e8a`) give nothing. The still's body
+    /// spawns its batch and card but no cloud or trail; a pane's copy of the same display, whose
+    /// scene advances (`0x960313`), spawns both.
+    #[test]
+    fn a_stills_body_spawns_no_cloud_or_trail() {
+        use super::super::frame_scene::{FrameBody, FrameClock};
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let part = |billboard| super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            ..super::super::display_mirror_tests::part(billboard)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part(None), part(Some(0))]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(Update, attach_entity_visuals);
+        let framed = |app: &mut App, clock: FrameClock| {
+            app.world_mut()
+                .spawn((
+                    FrameBody {
+                        net: NetEntity {
+                            kind: EntityKind::Unit,
+                            display_id: Some(DISPLAY),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                    clock,
+                    Transform::default(),
+                    Visibility::default(),
+                ))
+                .id()
+        };
+        let pane = framed(&mut app, FrameClock::Live);
+        let still = framed(&mut app, FrameClock::Still);
+        app.update();
+
+        let world = app.world_mut();
+        let mut groups: Vec<_> = world
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .iter(world)
+            .map(|s| s.group)
+            .collect();
+        groups.sort_unstable();
+        let mut want = vec![
+            pane.to_bits(),
+            pane.to_bits(),
+            still.to_bits(),
+            still.to_bits(),
+        ];
+        want.sort_unstable();
+        assert_eq!(groups, want, "each copy draws the batch and the card");
+        let clouds: Vec<_> = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(world)
+            .map(|c| c.sort_group())
+            .collect();
+        assert_eq!(clouds, [Some(pane.to_bits())], "the pane's cloud alone");
+        let trails: Vec<_> = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(world)
+            .map(|t| t.sort_group())
+            .collect();
+        assert_eq!(trails, [Some(pane.to_bits())], "the pane's trail alone");
     }
 
     /// A model frame's unit is built by the world's dressing path (12340 builds a frame's model

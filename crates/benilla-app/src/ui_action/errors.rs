@@ -379,7 +379,7 @@ const ATTACK_FLAG_REFUSALS: [(u32, &str); 4] = [
 
 /// Phase A of the attack-start validator, the actor's own eligibility: the first failing gate
 /// raises its `ERR_ATTACK_*` line and returns `true`, and no packet is sent. The actor is the
-/// player for Attack and the pet for the pet bar.
+/// player: the pet's press asks [`attack_actor_blocked`], which shows nothing.
 pub(crate) fn attack_actor_refusal(
     actor: Option<&ObjectStore>,
     self_guid: Option<u64>,
@@ -394,8 +394,8 @@ pub(crate) fn attack_actor_refusal(
     true
 }
 
-/// The same ladder without the message, in the reference's gate order. The world right-click asks
-/// this: its path shows no error text and never reaches the attack-start validator, whose callers
+/// The same ladder without the message, in the reference's gate order. The pet's press asks this
+/// (`0x5d44f4`), and so does the world right-click: its path shows no error text and never reaches the attack-start validator, whose callers
 /// are the pet bar, Attack and the cast attempt. That path's own gate set overlaps this one but is
 /// not transcribed. Mounted refuses only through [`MountedGate`] (`0x729a70`).
 pub(crate) fn attack_actor_blocked(

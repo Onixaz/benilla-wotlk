@@ -13,6 +13,7 @@
 //! vmangos narrows the four buff-split arrays with `uint32(float)` (`Object.cpp:759-763`), so a
 //! negative delta arrives as 0 from an arm64 server and intact from x86.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{IntoLuaMulti, Lua, Value};
 
 use super::binding_abi::flag;
@@ -828,7 +829,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitStat",
         lua.create_function(|lua, (token, i): (Value, Value)| {
             let token = binding_abi::string_arg(lua, token, STAT_USAGE)?;
-            let idx = binding_abi::number_arg(lua, i, STAT_USAGE)? - 1;
+            let idx = binding_abi::ftol_arg(lua, i, STAT_USAGE)?.wrapping_sub(1);
             if !(0..5).contains(&idx) {
                 return Err(mlua::Error::RuntimeError(STAT_INDEX_ERROR.into()));
             }
@@ -852,7 +853,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitResistance",
         lua.create_function(|lua, (token, school): (Value, Value)| {
             let token = binding_abi::string_arg(lua, token, RESISTANCE_USAGE)?;
-            let school = binding_abi::number_arg(lua, school, RESISTANCE_USAGE)?;
+            let school = binding_abi::ftol_arg(lua, school, RESISTANCE_USAGE)?;
             if !(0..7).contains(&school) {
                 return Err(mlua::Error::RuntimeError(RESISTANCE_INDEX_ERROR.into()));
             }
@@ -1211,7 +1212,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetInventoryItemDurability",
         lua.create_function(|lua, slot: Value| {
             let slot0 =
-                binding_abi::number_arg(lua, slot, "Usage: GetInventoryItemDurability(slot)")?
+                binding_abi::ftol_arg(lua, slot, "Usage: GetInventoryItemDurability(slot)")?
                     .wrapping_sub(1);
             if slot0 == -1 || !inventory_slot_reader_accepts(slot0) {
                 return Ok(mlua::MultiValue::new());
@@ -1280,7 +1281,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // 4 broken.
     g.set(
         "GetInventoryAlertStatus",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // (`0x5e7feb`).
+            let index =
+                super::binding_abi::chop_arg(lua, index, "Usage: GetInventoryAlertStatus(index)")?
+                    as u32 as usize;
             let model = crate::script::model_mut_of(lua);
             Ok(if (1..=12).contains(&index) {
                 i64::from(model.inventory_alerts[index - 1])

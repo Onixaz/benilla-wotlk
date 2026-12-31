@@ -184,7 +184,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetLanguageByIndex",
         lua.create_function(|lua, index: Value| {
-            let index = crate::script::binding_abi::number_arg(
+            let index = crate::script::binding_abi::chop_arg(
                 lua,
                 index,
                 "Usage: GetLanguageByIndex(index)",

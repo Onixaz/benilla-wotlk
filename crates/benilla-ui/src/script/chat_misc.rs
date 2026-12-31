@@ -128,6 +128,12 @@ pub(super) fn install_console_exec(lua: &Lua) -> mlua::Result<()> {
                     value.to_string(),
                 );
             } else {
+                // The UI reload's command checks its caller (`0x51d960`).
+                if name.eq_ignore_ascii_case("reloadui")
+                    && !super::taint::hardware_event_allows(lua)
+                {
+                    return Ok(());
+                }
                 // The console runs the line inside the call (`0x6082a9`).
                 super::calls::make(lua, super::ScriptCall::Console(line));
             }
