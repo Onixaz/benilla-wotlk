@@ -493,19 +493,12 @@ impl Loader<'_> {
     /// (`0x96c5ca`-`0x96c6b8`).
     fn load_slider_range(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
         for node in el.range_nodes().iter() {
-            // Every node sets a step: its own, or 0.001 (`[0x9e1134]`) over what a template gave,
-            // at least `FLT_EPSILON` (`[0x9ea624]`), stored if it moves by two of them.
+            // Every node sets a step: its own, or 0.001 (`[0x9e1134]`) over what a template gave.
             let step = node
                 .value_step
                 .as_deref()
-                .map_or(0.001, |v| xml_number(v) as f32)
-                .max(f32::EPSILON);
-            let held = wrapper
-                .call_method::<f32>("GetValueStep", ())
-                .unwrap_or(0.0);
-            if (step - held).abs() >= 2.0 * f32::EPSILON {
-                self.call(wrapper, "SetValueStep", step, dbg);
-            }
+                .map_or(0.001, |v| xml_number(v) as f32);
+            self.call(wrapper, "SetValueStep", step, dbg);
             let (Some(min), Some(max)) = (&node.min_value, &node.max_value) else {
                 continue;
             };
