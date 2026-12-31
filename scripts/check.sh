@@ -10,6 +10,8 @@
 # path the whole workspace), the player tests to when `benilla-app` or `benilla-formats` is in
 # scope, and the engine boot to when `benilla-worldview` is. CHECK_FULL=1 checks the whole
 # workspace even with no changes.
+# The client tests that log in run up to six at once, fewer where free memory or cores are short;
+# CHECK_UI_JOBS=<n> sets the number, 1 for the least memory. A plain `cargo test` reads it too.
 # Where the install resolves (WOW_DATA, or the resolver's own ladder), BENILLA_REQUIRE_DATA=1 turns
 # an install-gated skip into a failure; where the addon corpus does (BENILLA_ADDON_CORPUS, or the
 # `wow-addons-wotlk` link), BENILLA_REQUIRE_CORPUS=1 does the same for a corpus-gated one. The

@@ -473,8 +473,68 @@ pub(super) fn pin(seen: &[Seen], events: &[&str], verbs: &[&str]) -> Vec<String>
 /// Set in the child process that runs one rig test; the parent only launches it.
 const CHILD: &str = "BENILLA_CHARZ_CHILD";
 
-/// One child at a time: each opens the install's tables.
-static CHILD_RUNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The most children at once, whatever the machine.
+const MOST_CHILDREN: u64 = 6;
+
+/// Free memory kept for each child: one takes about 0.5 GB, the rest is headroom.
+const CHILD_MEMORY: u64 = 2 << 30;
+
+/// The children running now, and the signal that one ended.
+static CHILD_RUNS: (std::sync::Mutex<u64>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// How many children `free` bytes of memory and `cores` hold at once; one at the least.
+fn children_at_once(free: u64, cores: u64) -> u64 {
+    (free / CHILD_MEMORY).min(cores / 2).clamp(1, MOST_CHILDREN)
+}
+
+/// [`children_at_once`] of this machine as the first child starts, or `CHECK_UI_JOBS`.
+fn child_limit() -> u64 {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        if let Ok(asked) = std::env::var("CHECK_UI_JOBS") {
+            let n = asked.parse::<u64>().ok().filter(|n| *n > 0);
+            return n.expect("CHECK_UI_JOBS is a whole number from 1");
+        }
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        children_at_once(system.available_memory(), cores)
+    })
+}
+
+/// A running child's place among [`child_limit`], given back as it drops.
+struct ChildPlace;
+
+impl ChildPlace {
+    fn wait() -> Self {
+        let (running, ended) = &CHILD_RUNS;
+        let running = running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = ended
+            .wait_while(running, |n| *n >= child_limit())
+            .unwrap_or_else(|e| e.into_inner());
+        *running += 1;
+        Self
+    }
+}
+
+impl Drop for ChildPlace {
+    fn drop(&mut self) {
+        let (running, ended) = &CHILD_RUNS;
+        *running.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        ended.notify_one();
+    }
+}
+
+#[test]
+fn a_machine_short_of_memory_or_cores_runs_one_child_at_a_time() {
+    const GB: u64 = 1 << 30;
+    assert_eq!(children_at_once(GB, 16), 1);
+    assert_eq!(children_at_once(5 * GB, 16), 2);
+    assert_eq!(children_at_once(64 * GB, 16), MOST_CHILDREN);
+    assert_eq!(children_at_once(64 * GB, 2), 1);
+    assert_eq!(children_at_once(64 * GB, 1), 1);
+}
 
 /// Runs the calling test alone in a child copy of this test binary, so the rig's process-wide
 /// state (environment, statics, parked materials) never reaches the tests running beside it.
@@ -483,7 +543,7 @@ fn run_in_child() {
         .name()
         .expect("a test runs on a thread named after it")
         .to_string();
-    let _one = CHILD_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let _place = ChildPlace::wait();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([&name, "--exact", "--include-ignored", "--nocapture"])
         .env(CHILD, "1")
