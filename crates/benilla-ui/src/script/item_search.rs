@@ -634,10 +634,12 @@ mod tests {
         ] {
             crate::script::live::lending(&mut crate::script::live::TestView::default(), || {
                 let mut s = carrying(id);
+                s.set_spell_targeting(true);
                 s.set_item_pick_armed(true);
                 s.run(&format!("SpellTargetItem({arg})")).unwrap();
                 assert_eq!(picks(&mut s), picked, "SpellTargetItem({arg}) holding {id}");
                 s.set_item_pick_armed(false);
+                s.set_spell_targeting(false);
             });
         }
         for (id, arg, equipped) in [

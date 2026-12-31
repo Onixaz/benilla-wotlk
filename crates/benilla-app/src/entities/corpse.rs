@@ -117,15 +117,20 @@ pub(super) fn pose_corpses(
             &NetEntity,
             &GlobalTransform,
             &ModelAnimations,
-            &mut AnimationPlayer,
-            &mut bevy::animation::transition::AnimationTransitions,
+            &mut benilla_world::rig_anim::AnimPlayer,
         ),
         Without<CorpsePosed>,
     >,
     anim_data: Option<Res<AnimData>>,
+    anim_clock: Option<Res<benilla_world::rig_anim::AnimClock>>,
+    time: Res<Time>,
     world: benilla_world::world_point::WorldPoint,
 ) {
-    for (entity, net, tf, anims, mut player, mut transitions) in &mut corpses {
+    let clock = anim_clock.map_or_else(
+        || benilla_world::rig_anim::AnimClock::from_time(&time),
+        |c| *c,
+    );
+    for (entity, net, tf, anims, mut player) in &mut corpses {
         if net.kind != EntityKind::Corpse {
             continue;
         }
@@ -147,13 +152,14 @@ pub(super) fn pose_corpses(
             |cat| anims.resolve(want, cat),
         );
         let resolved = dir.id;
-        let Some(clip) = anims.find(resolved) else {
+        let Some(clip_idx) = anims.find_index(resolved) else {
             // No clip (a static bone pile): posed anyway, so it is not retried every frame.
             debug!("corpse pose: {entity} has no clip for {want} -> {resolved}, left at rest");
             commands.entity(entity).insert(CorpsePosed);
             continue;
         };
-        arm_settled(&mut player, &mut transitions, clip, dir);
+        let clip = &anims.clips[clip_idx as usize];
+        arm_settled(&mut player, clip_idx, clip, dir, &clock);
         debug!(
             "corpse pose: {entity} arms {} ({want} -> {resolved}) held at {:.3}s",
             if submerged { "Drowned" } else { "Dead" },
@@ -166,18 +172,27 @@ pub(super) fn pose_corpses(
 /// Play `clip` held at its end pose: the settled corpse, never the collapse. A fallback's direction
 /// mode arms as `0x826b00` does: Dead's row holds Death on its last frame.
 fn arm_settled(
-    player: &mut AnimationPlayer,
-    transitions: &mut bevy::animation::transition::AnimationTransitions,
+    player: &mut benilla_world::rig_anim::AnimPlayer,
+    clip_idx: u16,
     clip: &AnimClip,
     dir: benilla_assets::ResolvedAnim,
+    clock: &benilla_world::rig_anim::AnimClock,
 ) {
-    let active = transitions.play(player, clip.node, std::time::Duration::ZERO);
-    if dir.dir_flags != 0 {
-        dir.apply(active, 1.0, clip.duration);
-    } else if clip.looping {
-        active.repeat();
+    if dir.dir_flags != 0 || clip.looping {
+        player.arm_bone(
+            0,
+            clip_idx,
+            clip,
+            benilla_world::rig_anim::ArmParams {
+                requested_id: Some(clip.anim_id),
+                dir_flags: dir.dir_flags,
+                blend: false,
+                ..Default::default()
+            },
+            clock,
+        );
     } else {
-        active.seek_to(clip.duration);
+        player.arm_held(0, clip_idx, clip, clip.duration_ms() as i32, clock);
     }
 }
 

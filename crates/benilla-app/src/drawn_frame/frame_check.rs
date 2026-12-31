@@ -92,7 +92,7 @@ pub(crate) fn check_frame(world: &mut World) {
     for &v in &views {
         check_view(world, v, &mut misses);
     }
-    let posed = changed::<AnimationPlayer>(world, late);
+    let posed = changed::<benilla_world::rig_anim::AnimPlayer>(world, late);
     check_rigs(world, &posed, &mut misses);
 
     if misses.is_empty() {
@@ -266,7 +266,7 @@ fn check_rigs(world: &mut World, players: &[Entity], misses: &mut Vec<Miss>) {
         };
         let mut again = e;
         // The animate samples a player written since the scene's.
-        if let Some(mut player) = world.get_mut::<AnimationPlayer>(again) {
+        if let Some(mut player) = world.get_mut::<benilla_world::rig_anim::AnimPlayer>(again) {
             player.set_changed();
         }
         while let Some(up) = world.get::<ChildOf>(again) {

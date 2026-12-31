@@ -76,6 +76,21 @@ pub(crate) fn halt_repicks(flags: u32) -> bool {
     flags & PENDING_ROOT == 0 && flags & (turns | strafes).bits() != 0
 }
 
+/// Whether a unit that travelled `was` and now travels `now` stopped in between, all in one frame:
+/// the opposite move starts only from a stop, and the shuffle of a body that `eases` onto its facing
+/// is asked for by the update's poll (`0x73e364`-`0x73e3d1`), behind the stop's own event.
+pub(crate) fn stops_between(was: MoveFlags, now: MoveFlags, eases: bool) -> bool {
+    let swapped = |a: MoveFlags, b: MoveFlags| {
+        (was.contains(a) && now.contains(b)) || (was.contains(b) && now.contains(a))
+    };
+    if was.is_empty() || now.is_empty() {
+        return !was.is_empty() && eases;
+    }
+    (was & now).is_empty()
+        && (swapped(move_flags::FORWARD, move_flags::BACKWARD)
+            || swapped(move_flags::STRAFE_LEFT, move_flags::STRAFE_RIGHT))
+}
+
 /// The flag of a root that waits for the fall's end (`0x9884b1`).
 const PENDING_ROOT: u32 = 0x10_0000;
 

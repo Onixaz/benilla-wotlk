@@ -17,7 +17,7 @@ pub(crate) mod probe;
 #[component(storage = "SparseSet")]
 pub struct MatAnim {
     anim: std::sync::Arc<benilla_formats::AlphaAnim>,
-    /// The entity whose `AnimationPlayer` names the sequence to read, re-resolved every frame (the
+    /// The entity whose `AnimPlayer` names the sequence to read, re-resolved every frame (the
     /// unit lane: a voidwalker's upper armour is weight 0 in Stand, 1 in Death). `None` pins the
     /// instance to [`Self::seq`] on its spawn clock: a spell effect or a placed doodad whose model
     /// arms no player.
@@ -97,7 +97,7 @@ impl MatAnim {
         self.factor = self.anim.instance_factor(current);
     }
 
-    /// Read the sequence and clock from `host`'s live `AnimationPlayer` each frame, for an effect
+    /// Read the sequence and clock from `host`'s live `AnimPlayer` each frame, for an effect
     /// that advances Stand, Hold, Decay, each leg with its own alpha loops. It keeps
     /// [`Self::drives_tag`]; `None` leaves it pinned.
     pub fn following_host(mut self, host: Option<Entity>) -> Self {
@@ -105,7 +105,7 @@ impl MatAnim {
         self
     }
 
-    /// The unit lane: sequence and clock come from `host`'s live `AnimationPlayer`, and the tag is
+    /// The unit lane: sequence and clock come from `host`'s live `AnimPlayer`, and the tag is
     /// composed by `entities::apply_unit_mat_alpha`, not driven here.
     pub fn following(anim: std::sync::Arc<benilla_formats::AlphaAnim>, host: Entity) -> Self {
         Self {
@@ -124,7 +124,7 @@ impl MatAnim {
     }
 
     /// The placed-doodad lane on an armed host: sequence and clock come from `host`'s player, the
-    /// variation each re-roll picks, as colours and transparency sample bone 0's armed sequence
+    /// variation each pass end rolls, as colours and transparency sample bone 0's armed sequence
     /// (`0x82f0f0`). `None` leaves it pinned to slot 0 on its spawn clock.
     pub(crate) fn on_doodad_host(mut self, host: Option<Entity>) -> Self {
         self.host = host;
@@ -139,26 +139,14 @@ impl MatAnim {
     }
 }
 
-/// The sequence slot and clip time a host plays: its base animation with the greatest weight, as
-/// masked overlays pose bones without reselecting the sequence. In a cross-fade the heavier clip
-/// wins, where the reference blends the two samples by λ. With nothing armed it is the loader-idle
-/// sequence at t = 0 ([`ModelAnimations::idle_seq`]): the reference arms that clip on every M2 at
-/// load, and slot 0 can be another sequence (a GameObject's Spawn).
-pub fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<(usize, f32)> {
-    let has_index = !anims.pose.node_seq.is_empty();
-    player
-        .playing_animations()
-        .filter_map(|(node, active)| {
-            let seq_index = if has_index {
-                anims.pose.seq_for_node(*node)?
-            } else {
-                anims.clips.iter().find(|c| c.node == *node)?.seq_index
-            };
-            Some((seq_index, active.seek_time(), active.weight()))
-        })
-        .max_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(seq, t, _)| (seq, t))
-        .or_else(|| anims.idle_seq().map(|seq| (seq, 0.0)))
+/// The sequence slot and clip time a host plays on bone 0 (`0x82f0f0`). With nothing armed it is
+/// the loader-idle sequence at t = 0 ([`ModelAnimations::idle_seq`]).
+pub fn playing_seq(
+    player: &crate::rig_anim::AnimPlayer,
+    anims: &ModelAnimations,
+    now_ms: i64,
+) -> Option<(usize, f32)> {
+    player.playing_seq(anims, now_ms)
 }
 
 /// Sample every instance: a hosted one on its host's sequence and clip clock, a pinned one on its
@@ -193,15 +181,13 @@ pub fn sample_mat_anim(
         });
 }
 
-/// What a hosted instance reads its sequence from: the host's player, its models, and for a placed
-/// doodad its arm.
+/// What a hosted instance reads its sequence from: the host's player and its clips.
 pub(crate) type HostClocks<'w, 's> = Query<
     'w,
     's,
     (
-        Option<&'static AnimationPlayer>,
+        &'static crate::rig_anim::AnimPlayer,
         &'static ModelAnimations,
-        Option<&'static super::DoodadAnimHost>,
     ),
 >;
 
@@ -211,32 +197,20 @@ const SAMPLE_CHUNK: usize = 512;
 /// The sequence slot and clip time an instance samples: its host's, else its last slot (`last`)
 /// on its spawn clock (`now - spawned_at`) when pinned.
 ///
-/// A placed doodad (`doodad_lane`) reads its arm, a function of the clock that the re-roll keeps
-/// for a parked host too, as bone 0's armed sequence is (`0x82f0f0`): a stopped player would read
-/// slot 0, and an all-culled placement would park, show slot 0's batches and un-park. A host with
-/// no player yet keeps its last slot at t = 0, a bind-posed model's pose.
+/// A host the culls left off the animate list keeps its sequence running, as bone 0's armed
+/// sequence is (`0x82f0f0`), so an all-culled placement samples what it plays, never slot 0. A host
+/// with no player keeps its last slot at t = 0, a bind-posed model's pose.
 pub(crate) fn instance_clock(
     hosts: &HostClocks,
     host: Option<Entity>,
-    doodad_lane: bool,
     last: Option<usize>,
     spawned_at: f32,
     now: f32,
 ) -> (Option<usize>, f32) {
+    let now_ms = (f64::from(now) * 1000.0).round() as i64;
     let played = host
         .and_then(|h| hosts.get(h).ok())
-        .and_then(|(p, a, arm)| {
-            let armed = arm
-                .filter(|_| doodad_lane)
-                .and_then(|arm| arm.arm_clock(now))
-                .and_then(|(node, t)| {
-                    a.pose
-                        .seq_for_node(node)
-                        .or_else(|| a.clips.iter().find(|c| c.node == node).map(|c| c.seq_index))
-                        .map(|seq| (seq, t))
-                });
-            armed.or_else(|| p.and_then(|p| playing_seq(p, a)))
-        });
+        .and_then(|(p, a)| playing_seq(p, a, now_ms));
     match played {
         Some((seq, t)) => (Some(seq), t),
         None if host.is_some() => (last, 0.0),
@@ -246,7 +220,7 @@ pub(crate) fn instance_clock(
 
 /// One unfrozen instance's sample, written only where it moved.
 fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
-    let (seq, elapsed) = instance_clock(hosts, m.host, m.doodad_lane, m.seq, m.spawned_at, now);
+    let (seq, elapsed) = instance_clock(hosts, m.host, m.seq, m.spawned_at, now);
     // The gseq cursor is sceneNow − attach, the anchor stamped on the first pass.
     let attach = m.gseq_attach.unwrap_or(shared);
     let current = m.anim.sample(seq, elapsed, shared - attach);
@@ -409,11 +383,19 @@ impl TintAnimEntry {
 }
 
 /// The anim hosts a per-placement entry reads its sequence from, for [`playing_seq`].
-pub type SeqHosts<'w, 's> = Query<'w, 's, (&'static AnimationPlayer, &'static ModelAnimations)>;
+pub type SeqHosts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static crate::rig_anim::AnimPlayer,
+        &'static ModelAnimations,
+    ),
+>;
 
-fn host_seq(hosts: &SeqHosts, host: Option<Entity>) -> Option<(usize, f32)> {
+fn host_seq(hosts: &SeqHosts, host: Option<Entity>, now: f32) -> Option<(usize, f32)> {
     let (player, anims) = hosts.get(host?).ok()?;
-    playing_seq(player, anims)
+    let now_ms = (f64::from(now) * 1000.0).round() as i64;
+    playing_seq(player, anims, now_ms)
 }
 
 #[derive(Resource, Default)]
@@ -834,7 +816,7 @@ pub(super) fn tick_anim_materials(
         // lives about a second, so an undrawn one costs little.
         let fx = entry.instance_lane();
         if (fx || drawn.contains(id)) && (!frozen || fx) {
-            let playing = host_seq(&hosts, entry.host());
+            let playing = host_seq(&hosts, entry.host(), now);
             for e in std::iter::once(&*entry).chain(entry.stage1.as_deref()) {
                 table.set(e.slot, e.delta(now, gseq_now, playing));
                 if let Some((slot, row)) = e.affine(now, gseq_now, playing) {
@@ -852,7 +834,7 @@ pub(super) fn tick_anim_materials(
         if drawn.contains(id) && !frozen {
             table.set(
                 entry.slot,
-                entry.delta(now, gseq_now, host_seq(&hosts, entry.host())),
+                entry.delta(now, gseq_now, host_seq(&hosts, entry.host(), now)),
             );
         }
         true
@@ -959,7 +941,7 @@ impl FxTint {
     }
 
     pub fn sample(&self, now: f32, hosts: &SeqHosts) -> [f32; 3] {
-        self.at(now, host_seq(hosts, Some(self.host)))
+        self.at(now, host_seq(hosts, Some(self.host), now))
     }
 
     fn at(&self, now: f32, playing: Option<(usize, f32)>) -> [f32; 3] {

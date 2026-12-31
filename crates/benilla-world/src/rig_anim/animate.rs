@@ -19,7 +19,8 @@ use bevy::utils::Parallel;
 use super::compose::{compose_worlds_from, shift, ComposedChunk};
 use super::cost::{Meter, RigCost, Work};
 use super::place::MovedModels;
-use super::pose::{pose_one, KeyBoneAnims};
+use super::player::{AnimClock, AnimPlayer};
+use super::pose::pose_one;
 use super::{AnimParked, RigAnchor, RigFrame, RigPose};
 use crate::rig_palette::{RigPalettes, RigSkin};
 use crate::rig_rider::RigRider;
@@ -215,12 +216,16 @@ impl Pass<'_, '_, '_> {
         if !held {
             rig.last_root = Some(frame.affine());
             if skin.is_some() || rig.has_special {
+                // A frame's rig faces its frame's camera, the world's the world's.
+                let cam = rig
+                    .view
+                    .map_or(self.cam, |view| view_facing(view, self.nodes));
                 worlds = Some(compose_worlds_from(
                     rig,
                     skin,
                     frame,
                     self.ibps,
-                    self.cam,
+                    cam,
                     &mut lane.composed,
                 ));
             }
@@ -276,7 +281,12 @@ impl Pass<'_, '_, '_> {
 
 /// The world camera's facing, set by its own step ahead of the scene (`0x821a90`).
 fn facing(cam: &Query<Entity, With<WorldCamera>>, nodes: &Nodes) -> Facing {
-    let (_, global, ..) = nodes.get(cam.single().ok()?).ok()?;
+    view_facing(cam.single().ok()?, nodes)
+}
+
+/// The facing of the camera `view`, as it stands this frame.
+fn view_facing(view: Entity, nodes: &Nodes) -> Facing {
+    let (_, global, ..) = nodes.get(view).ok()?;
     Some((*global.forward(), *global.right(), *global.up()))
 }
 
@@ -433,11 +443,7 @@ pub(super) fn animate_models(
 }
 
 /// What a rig's sampling reads.
-type Sampled = (
-    Ref<'static, AnimationPlayer>,
-    &'static ModelAnimations,
-    Option<&'static mut KeyBoneAnims>,
-);
+type Sampled = (Ref<'static, AnimPlayer>, &'static ModelAnimations);
 
 /// When the scene's animate last ran: a player written since holds a pose it has not sampled.
 #[derive(Resource, Default)]
@@ -451,6 +457,7 @@ pub(super) struct Animated(Tick);
 pub struct PaneAnimate<'w, 's> {
     scene: Animate<'w, 's>,
     animated: Res<'w, Animated>,
+    clock: Option<Res<'w, AnimClock>>,
     ticks: SystemChangeTick,
     players: Query<'w, 's, Sampled, Without<AnimParked>>,
     /// When each rig's skin was put on: one put on since the scene's animate has no rows yet.
@@ -458,16 +465,18 @@ pub struct PaneAnimate<'w, 's> {
 }
 
 impl PaneAnimate<'_, '_> {
-    /// Samples and poses the trees under `roots`, the key-bone clocks held.
+    /// Samples and poses the trees under `roots`.
     pub fn trees(&mut self, roots: &[Entity]) {
         let Self {
             scene,
             animated,
+            clock,
             ticks,
             players,
             skins,
         } = self;
-        let written = |player: &Ref<AnimationPlayer>| {
+        let now_ms = clock.as_ref().map_or(0, |c| c.now_ms);
+        let written = |player: &Ref<AnimPlayer>| {
             player
                 .last_changed()
                 .is_newer_than(animated.0, ticks.this_run())
@@ -513,10 +522,9 @@ impl PaneAnimate<'_, '_> {
                     lane.found.push(holder);
                     continue;
                 }
-                if let Some((player, anims, keys)) =
-                    players.get_mut(holder).ok().filter(|(p, ..)| written(p))
+                if let Some((player, anims)) = players.get(holder).ok().filter(|(p, ..)| written(p))
                 {
-                    pose_one(None, &player, anims, &mut rig, keys);
+                    pose_one(&player, anims, now_ms, &mut rig);
                 }
                 let held = parked || rig.unlinked;
                 // A rig whose bones and frame are those of the last animate that posed it holds
@@ -1086,6 +1094,45 @@ mod tests {
 
     fn camera(app: &mut App, place: Transform) -> Entity {
         app.world_mut().spawn((WorldCamera, place)).id()
+    }
+
+    /// A rig in a model frame's scene faces its billboard bones to that scene's camera, not the
+    /// world's: a frame walks its own scene with its own camera (`0x95ff39`).
+    #[test]
+    fn a_billboard_bone_faces_its_scenes_own_camera() {
+        let mut app = app();
+        camera(&mut app, at(0.0, 0.0, 10.0));
+        // The frame's camera, east of the rig and looking back at it; its own placement, so the
+        // step that places the scene keeps it there.
+        let place = Transform::from_xyz(10.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let view = app
+            .world_mut()
+            .spawn((place, GlobalTransform::from(place)))
+            .id();
+        let mut facing = joint(-1, Vec3::new(5.0, 1.0, 0.0));
+        facing.billboard = Some(BillboardKind::LockZ);
+        let sk = skeleton(vec![facing]);
+        let mut worn = |view: Option<Entity>| {
+            let host = app
+                .world_mut()
+                .spawn((SceneMover, Transform::default()))
+                .id();
+            let anchor = rig(&mut app, host, host, &sk, &[0])[0];
+            app.world_mut().get_mut::<RigPose>(host).unwrap().view = view;
+            anchor
+        };
+        let in_world = worn(None);
+        let in_frame = worn(Some(view));
+        app.update();
+        let face = |e| global(&app, e).rotation();
+        assert!(
+            (face(in_world) * -Vec3::Z).dot(Vec3::Z) > 0.999,
+            "the world's rig faces the world's camera"
+        );
+        assert!(
+            (face(in_frame) * -Vec3::Z).dot(Vec3::X) > 0.999,
+            "the frame's rig faces the frame's camera"
+        );
     }
 
     /// A billboard bone's anchor faces the camera, what hangs on it rides the turned frame, and

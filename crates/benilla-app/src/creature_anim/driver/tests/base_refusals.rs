@@ -8,6 +8,7 @@ use crate::vehicle::SeatPose;
 
 mod cast_and_stand;
 mod kit_loops;
+mod pass_ends;
 
 const STAND: u16 = 0;
 const DEATH: u16 = 1;
@@ -139,12 +140,54 @@ fn killed() -> crate::net::ObjectStore {
     )]))
 }
 
-/// A standing unit of [`CLIPS`], each with a torso variant, on a clock that plays them out.
+/// A standing unit of [`CLIPS`], each playable on the torso bone, on a clock that plays them out.
 struct Rig {
     app: App,
     unit: Entity,
-    nodes: std::collections::HashMap<u16, AnimationNodeIndex>,
+    nodes: std::collections::HashMap<u16, u16>,
     seq: u64,
+}
+
+/// View over the torso bone's current slot for tests that inspect or seek it.
+struct TorsoClipView<'a> {
+    player: &'a mut AnimPlayer,
+    bone: u16,
+    now_ms: i64,
+}
+
+impl TorsoClipView<'_> {
+    fn seek_to(&mut self, secs: f32) {
+        if let Some(s) = self.player.bone_mut(self.bone) {
+            s.current.offset_ms = (secs * 1000.0).round() as i32;
+            s.current.start_ms = self.now_ms;
+        }
+    }
+
+    fn seek_time(&self) -> f32 {
+        self.player.bone(self.bone).map_or(0.0, |s| {
+            s.current.sample_time_ms(self.now_ms) as f32 / 1000.0
+        })
+    }
+
+    fn speed(&self) -> f32 {
+        self.player.bone(self.bone).map_or(0.0, |s| s.current.rate)
+    }
+
+    fn set_speed(&mut self, rate: f32) {
+        self.player.set_bone_speed(self.bone, rate, self.now_ms);
+    }
+
+    fn weight(&self) -> f32 {
+        self.player
+            .bone(self.bone)
+            .map_or(0.0, |s| 1.0 - s.raw_blend_weight(self.now_ms))
+    }
+
+    fn completions(&self) -> u32 {
+        self.player
+            .bone(self.bone)
+            .map_or(0, |s| s.current.completions(self.now_ms))
+    }
 }
 
 impl Rig {
@@ -157,12 +200,7 @@ impl Rig {
         let mut app = app();
         let (unit, nodes) = spawn_timed(&mut app, &[&CLIPS[..], more].concat());
         let mut e = app.world_mut().entity_mut(unit);
-        for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
-            c.upper_node = Some(match c.anim_id {
-                EAT => nodes[&EAT_TORSO],
-                _ => AnimationNodeIndex::new(c.node.index() + 60),
-            });
-        }
+        e.get_mut::<ModelAnimations>().unwrap().pose = upper_pose();
         e.insert(MovementState::default());
         app.update();
         let rig = Self {
@@ -194,15 +232,18 @@ impl Rig {
 
     /// The rate of the base's anim.
     fn base_rate(&self) -> f32 {
-        let node = main_node(&self.app, self.unit).unwrap();
-        let player = self.app.world().get::<AnimationPlayer>(self.unit).unwrap();
-        player.animation(node).unwrap().speed()
+        let player = self.app.world().get::<AnimPlayer>(self.unit).unwrap();
+        player.root().unwrap().current.rate
     }
 
     /// The anim bone 0 holds.
     fn base(&self) -> Option<u16> {
-        let node = main_node(&self.app, self.unit)?;
-        self.nodes.iter().find(|n| *n.1 == node).map(|n| *n.0)
+        let idx = main_node(&self.app, self.unit)?;
+        self.app
+            .world()
+            .get::<ModelAnimations>(self.unit)?
+            .clip(idx)
+            .map(|c| c.anim_id)
     }
 
     fn torso(&self) -> Option<u16> {
@@ -270,11 +311,7 @@ impl Rig {
     }
 
     fn load(&mut self) {
-        self.insert((
-            AnimDriver::default(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-        ));
+        self.insert((AnimDriver::default(), AnimPlayer::default()));
     }
 
     /// A cast's start: the hold it offers, and its precast's own play (`0x73b389`).
@@ -303,9 +340,10 @@ impl Rig {
 
     /// The base's anim plays out by the next frame.
     fn stop_base(&mut self) {
-        let node = main_node(&self.app, self.unit).unwrap();
         let mut e = self.app.world_mut().entity_mut(self.unit);
-        e.get_mut::<AnimationPlayer>().unwrap().stop(node);
+        if let Some(root) = e.get_mut::<AnimPlayer>().unwrap().bone_mut(0) {
+            root.current.ended = true;
+        }
     }
 
     /// A packet, behind every kit queued so far, that writes `bundle` and re-picks by `by`.
@@ -329,21 +367,28 @@ impl Rig {
         self.app.update();
     }
 
-    /// Reads or writes the torso's clip, which stands still on this rig's clock.
-    fn torso_clip(&mut self, f: impl FnOnce(&mut bevy::animation::ActiveAnimation)) {
-        let node = self.drv().overlay.unwrap().node;
+    /// Reads or writes the torso's clip.
+    fn torso_clip(&mut self, f: impl FnOnce(&mut TorsoClipView<'_>)) {
+        let bone = self.drv().overlay.unwrap().bone;
+        let now_ms = clock_now(&self.app);
         let mut e = self.app.world_mut().entity_mut(self.unit);
-        f(e.get_mut::<AnimationPlayer>()
-            .unwrap()
-            .animation_mut(node)
-            .unwrap());
+        let mut player = e.get_mut::<AnimPlayer>().unwrap();
+        let mut view = TorsoClipView {
+            player: &mut player,
+            bone,
+            now_ms,
+        };
+        f(&mut view);
     }
 
     /// The torso's anim plays out.
     fn end_torso(&mut self) {
-        let node = self.drv().overlay.unwrap().node;
+        let bone = self.drv().overlay.unwrap().bone;
+        let clock = *self.app.world().resource::<AnimClock>();
         let mut e = self.app.world_mut().entity_mut(self.unit);
-        e.get_mut::<AnimationPlayer>().unwrap().stop(node);
+        e.get_mut::<AnimPlayer>()
+            .unwrap()
+            .clear_bone(bone, false, true, &clock);
         self.app.update();
     }
 
@@ -377,12 +422,8 @@ impl Rig {
     }
 }
 
-fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
-    app.world()
-        .entity(unit)
-        .get::<AnimationTransitions>()
-        .unwrap()
-        .get_main_animation()
+fn main_node(app: &App, unit: Entity) -> Option<u16> {
+    app.world().entity(unit).get::<AnimPlayer>()?.root_clip()
 }
 
 fn hold(anim_id: u16) -> CastHold {
@@ -505,9 +546,19 @@ fn a_second_swing_on_a_locked_model_is_dropped_not_parked() {
         let mut rig = Rig::with_flag(whole_body);
         rig.play(MELEE);
         rig.play(KICK);
-        let node = rig.nodes[&MELEE];
-        let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
-        let speed = player.unwrap().animation(node).unwrap().speed();
+        let idx = rig.nodes[&MELEE];
+        let player = rig
+            .app
+            .world()
+            .entity(rig.unit)
+            .get::<AnimPlayer>()
+            .unwrap();
+        let speed = player
+            .root()
+            .filter(|s| s.current.clip == Some(idx))
+            .unwrap()
+            .current
+            .rate;
         assert_eq!(speed, if whole_body { 1.0 } else { 2.0 });
         assert_eq!(rig.drv().deferred, (!whole_body).then_some(KICK));
     }
@@ -804,7 +855,15 @@ fn a_flinch_shows_over_a_knockdown() {
         let entity = rig.unit;
         rig.app.world_mut().write_message(flinch(entity));
         rig.app.update();
-        assert_eq!(rig.drv().wound.is_some(), creature);
+        let wounded = rig
+            .app
+            .world()
+            .get::<AnimPlayer>(rig.unit)
+            .unwrap()
+            .armed_bones()
+            .iter()
+            .any(|(_, s)| s.outgoing.clip.is_some() && s.amplitude < 1.0);
+        assert_eq!(wounded, creature);
         assert_eq!(rig.base(), Some(KNOCKDOWN));
     }
 }
@@ -860,9 +919,12 @@ fn a_torso_kits_latch_outlasts_the_bases_ends_and_keeps_a_cast_hold_off() {
     rig.app.update();
     assert_eq!(rig.base(), Some(STAND), "the run was cut, for no hold");
     assert_eq!(rig.drv().special_idle(), Some(CHEER));
-    let torso = rig.drv().overlay.unwrap().node;
+    let bone = rig.drv().overlay.unwrap().bone;
+    let clock = *rig.app.world().resource::<AnimClock>();
     let mut e = rig.app.world_mut().entity_mut(rig.unit);
-    e.get_mut::<AnimationPlayer>().unwrap().stop(torso);
+    e.get_mut::<AnimPlayer>()
+        .unwrap()
+        .clear_bone(bone, false, true, &clock);
     rig.app.update();
     rig.app.update();
     assert_eq!(rig.drv().special_idle(), None);
@@ -980,7 +1042,7 @@ fn a_stopped_model_takes_no_play_and_re_picks_when_it_runs() {
             rig.play(WAVE);
         }
         let held = rig.base();
-        rig.insert(AnimRateFreeze::default());
+        rig.insert(AnimRateFreeze);
         for id in [CHEER, BIRTH, MELEE] {
             rig.play(id);
             assert_eq!((rig.base(), rig.torso()), (held, None), "{id}");
@@ -1016,10 +1078,7 @@ fn a_stopped_mount_refuses_its_riders_play_and_a_stopped_rider_does_not() {
         let mount = rig.app.world_mut().spawn_empty().id();
         rig.insert(crate::entities::mount::MountChild(mount));
         let stops = if mount_stops { mount } else { rig.unit };
-        rig.app
-            .world_mut()
-            .entity_mut(stops)
-            .insert(AnimRateFreeze::default());
+        rig.app.world_mut().entity_mut(stops).insert(AnimRateFreeze);
         rig.play(WAVE);
         assert_eq!(rig.torso(), (!mount_stops).then_some(WAVE));
     }
@@ -1031,7 +1090,7 @@ fn a_death_starts_a_stopped_body() {
     use crate::aura_visual::AnimRateFreeze;
     let mut rig = Rig::new();
     rig.insert(mounted_on(0));
-    rig.insert(AnimRateFreeze::default());
+    rig.insert(AnimRateFreeze);
     rig.insert(killed());
     assert_eq!(rig.base(), Some(DEATH));
     let unit = rig.app.world().entity(rig.unit);
@@ -1040,12 +1099,11 @@ fn a_death_starts_a_stopped_body() {
 
 /// The time of the base's clip, which runs at its own speed.
 fn base_time(rig: &Rig) -> f32 {
-    let node = main_node(&rig.app, rig.unit).unwrap();
     let unit = rig.app.world().entity(rig.unit);
-    let player = unit.get::<AnimationPlayer>().unwrap();
-    let active = player.animation(node).unwrap();
-    assert_eq!(active.speed(), 1.0);
-    active.seek_time()
+    let player = unit.get::<AnimPlayer>().unwrap();
+    let root = player.root().unwrap();
+    assert_eq!(root.current.rate, 1.0);
+    root.current.sample_time_ms(clock_now(&rig.app)) as f32 / 1000.0
 }
 
 /// A unit killed while a lock refused its re-pick plays its death from the start (`0x73af80`):
@@ -1164,7 +1222,7 @@ fn a_corpse_without_a_dead_clip_lies_at_the_end_of_death() {
 #[test]
 fn a_unit_stopped_from_its_load_dies_with_its_death_play() {
     let mut rig = Rig::new();
-    rig.insert((mounted_on(0), crate::aura_visual::AnimRateFreeze::default()));
+    rig.insert((mounted_on(0), crate::aura_visual::AnimRateFreeze));
     rig.unload();
     rig.load();
     assert_eq!(rig.drv().gait, None, "refused (`0x738673`)");
@@ -1266,11 +1324,7 @@ fn an_anim_asked_for_while_the_model_loads_plays_once_when_it_is_in() {
         if moving {
             rig.moves(move_flags::FORWARD);
         }
-        rig.insert((
-            AnimDriver::default(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-        ));
+        rig.insert((AnimDriver::default(), AnimPlayer::default()));
         assert_eq!(rig.base(), Some(if moving { RUN } else { WAVE }));
         if !moving {
             for _ in 0..8 {
@@ -1532,15 +1586,15 @@ fn a_seated_passengers_idles_take_its_torso() {
         rig.app.update();
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOAD_BOW)));
         let once = |rig: &Rig| {
-            let node = rig.drv().overlay.unwrap().node;
+            let bone = rig.drv().overlay.unwrap().bone;
             let e = rig.app.world().entity(rig.unit);
-            let player = e.get::<AnimationPlayer>().unwrap();
-            player.animation(node).unwrap().repeat_mode()
+            let player = e.get::<AnimPlayer>().unwrap();
+            !player.bone(bone).unwrap().current.looping
         };
-        assert_eq!(once(&rig), bevy::animation::RepeatAnimation::Never);
+        assert!(once(&rig));
         rig.insert(fields(FIELD_UNIT_FLAGS, 0x400));
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOOT)));
-        assert_eq!(once(&rig), bevy::animation::RepeatAnimation::Never);
+        assert!(once(&rig));
         rig.insert(hold(HOLD));
         assert_eq!(rig.torso(), Some(LOOT), "ahead of a hold (`0x724280`)");
     }
@@ -1677,7 +1731,7 @@ fn a_seated_passengers_stand_state_takes_its_torso() {
         rig.end_torso();
         // Without an upper anim only an upper-body pick follows (`0x737d18`-`0x737d3b`).
         assert_eq!(rig.torso(), upper.map(|_| SIT), "sat down");
-        rig.run(3000);
+        rig.run(2100);
         // The base's own end picks too (`0x73ba72`), which seats the pose with no upper anim again.
         assert_eq!(rig.torso(), Some(SIT), "holds the pose");
         if upper.is_some() {
@@ -1870,10 +1924,11 @@ fn a_seated_passenger_submerges_on_its_torso() {
     const EMERGE: u16 = 224;
     let clips = [(READY, 1.0, true), (EMERGE, 1.0, false), (102, 1.0, true)];
     let long = |rig: &mut Rig| {
-        let node = rig.drv().overlay.unwrap().node;
+        let bone = rig.drv().overlay.unwrap().bone;
+        let now = clock_now(&rig.app);
         let mut e = rig.app.world_mut().entity_mut(rig.unit);
-        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
-        player.animation_mut(node).unwrap().set_speed(0.0);
+        let mut player = e.get_mut::<AnimPlayer>().unwrap();
+        player.set_bone_speed(bone, 0.0, now);
     };
     let mut rig = Rig::with_clips(&clips);
     rig.insert(seated(Some(SEAT_TORSO)));
@@ -2187,9 +2242,22 @@ fn our_melee_enter_keeps_a_running_swing() {
         assert_eq!(rig.base(), Some(want), "{by:?}");
         assert_eq!(rig.drv().deferred, keeps.then_some(MELEE), "{by:?}");
         if keeps {
-            let node = rig.nodes[&MELEE];
-            let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
-            assert_eq!(player.unwrap().animation(node).unwrap().speed(), 2.0);
+            let idx = rig.nodes[&MELEE];
+            let player = rig
+                .app
+                .world()
+                .entity(rig.unit)
+                .get::<AnimPlayer>()
+                .unwrap();
+            assert_eq!(
+                player
+                    .root()
+                    .filter(|s| s.current.clip == Some(idx))
+                    .unwrap()
+                    .current
+                    .rate,
+                2.0
+            );
         }
         let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
         rig.packet(by, Engaged(9));
@@ -2637,9 +2705,13 @@ fn a_precast_restarts_its_hold_only_behind_a_re_pick() {
         rig.queue_cast(hold(HOLD), None);
         rig.app.update();
         assert_eq!(rig.base(), Some(HOLD));
-        let node = main_node(&rig.app, rig.unit).unwrap();
-        let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
-        let at = player.animation(node).unwrap().seek_time();
+        let player = rig.app.world().get::<AnimPlayer>(rig.unit).unwrap();
+        let at = player
+            .root()
+            .unwrap()
+            .current
+            .sample_time_ms(clock_now(&rig.app)) as f32
+            / 1000.0;
         assert_eq!(at < 0.1, cut, "behind a re-pick: {cut}, at {at}");
     }
 }
@@ -2767,6 +2839,45 @@ fn a_stop_takes_a_torsos_cast_or_swing_down_to_the_base() {
     }
 }
 
+/// A swing that misses after its runner stopped plays on the torso and the base (`0x73901d`-
+/// `0x73909d`): the slow-down takes both, so the base never jumps back to a slower torso's time.
+#[test]
+fn a_missed_swing_slows_on_the_torso_and_the_base() {
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.play(MELEE);
+    rig.run(400);
+    rig.moves(MoveFlags::empty());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(MELEE), Some(MELEE)));
+    let unit = rig.unit;
+    rig.app
+        .world_mut()
+        .write_message(crate::creature_anim::SwingSlowdown(unit));
+    rig.app.update();
+    let torso = rig.drv().overlay.unwrap().bone;
+    let slot = |rig: &Rig, bone| {
+        let player = rig.app.world().get::<AnimPlayer>(unit).unwrap();
+        let slot = player.bone(bone)?.current;
+        slot.clip?;
+        Some((slot.rate, slot.sample_time_ms(clock_now(&rig.app))))
+    };
+    let mut last = 0;
+    while rig.base() == Some(MELEE) {
+        let (rate, at) = slot(&rig, 0).unwrap();
+        assert_eq!(rate, 0.5, "the base at {at}");
+        assert!(at >= last, "the base jumps back: {last} to {at}");
+        if let Some((rate, torso_at)) = slot(&rig, torso) {
+            assert_eq!(rate, 0.5, "the torso at {torso_at}");
+            assert!(torso_at.abs_diff(at) <= 1, "{torso_at} beside {at}");
+        }
+        last = at;
+        advance(&mut rig.app, 50);
+    }
+    assert!(last >= 900, "played to its end: {last}");
+    assert_eq!(rig.base(), Some(STAND));
+}
+
 /// A precast over a torso's cast takes that cast down (`0x739049`), and the hold follows its end; over
 /// a torso's swing it has the base itself (`0x738c92`).
 #[test]
@@ -2793,6 +2904,18 @@ fn a_precast_after_a_stop_waits_for_the_torsos_cast() {
 #[test]
 fn a_stop_under_a_parked_swing_leaves_the_run_to_its_end() {
     let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    // Keep MELEE longer than RUN even at 2x speed so it still occupies the torso when RUN ends.
+    for c in &mut rig
+        .app
+        .world_mut()
+        .get_mut::<ModelAnimations>(rig.unit)
+        .unwrap()
+        .clips
+    {
+        if c.anim_id == MELEE {
+            c.duration = 3.0;
+        }
+    }
     rig.moves(move_flags::FORWARD);
     rig.insert(Engaged(0));
     rig.play(MELEE);
@@ -3078,12 +3201,17 @@ fn a_swing_parks_behind_what_the_torso_plays_first() {
         rig.play(MELEE);
         assert_eq!(rig.drv().deferred, Some(MELEE), "moves {moves}");
         assert_eq!(rig.base(), Some(57));
-        let node = match rig.drv().overlay {
-            Some(ov) => ov.node,
-            None => rig.nodes[&57],
+        let bone = match rig.drv().overlay {
+            Some(ov) => ov.bone,
+            None => 0,
         };
-        let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
-        assert_eq!(player.unwrap().animation(node).unwrap().speed(), 2.0);
+        let player = rig
+            .app
+            .world()
+            .entity(rig.unit)
+            .get::<AnimPlayer>()
+            .unwrap();
+        assert_eq!(player.bone(bone).unwrap().current.rate, 2.0);
         rig.app.update();
         assert_eq!(rig.drv().deferred, Some(MELEE), "moves {moves}: it waits");
         if moves {
@@ -3118,9 +3246,15 @@ fn a_melee_kits_end_drops_the_parked_swing() {
     rig.run(1500);
     assert_eq!((rig.base(), rig.torso()), (Some(57), None));
     assert_eq!(rig.drv().deferred, None);
-    let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
-    let active = player.unwrap().animation(rig.nodes[&57]).unwrap();
-    assert_eq!(active.speed(), 1.0);
+    let player = rig
+        .app
+        .world()
+        .entity(rig.unit)
+        .get::<AnimPlayer>()
+        .unwrap();
+    let root = player.root().unwrap();
+    assert_eq!(root.current.clip, Some(rig.nodes[&57]));
+    assert_eq!(root.current.rate, 1.0);
 }
 
 /// A play for the torso arms the base's slot under a state kit (`0x738dc4`, `0x739555`): the kit's anim
@@ -3229,13 +3363,14 @@ fn a_re_pick_past_a_loops_first_pass_starts_it_again() {
         for (wait, again) in [(length / 2, false), (length / 2 + 300, true)] {
             if !again {
                 // The loop from its start.
-                rig.drv_mut().loop_window = None;
                 let node = main_node(&rig.app, rig.unit).unwrap();
+                let now = clock_now(&rig.app);
                 let mut e = rig.app.world_mut().entity_mut(rig.unit);
-                let mut player = e.get_mut::<AnimationPlayer>().unwrap();
-                player.animation_mut(node).unwrap().replay();
-                rig.drv_mut().loop_window = Some((node, 3));
-                rig.drv_mut().arm.rearm_loop(0);
+                let mut player = e.get_mut::<AnimPlayer>().unwrap();
+                let root = player.bone_mut(0).unwrap();
+                root.current.start_ms = now;
+                root.current.offset_ms = 0;
+                rig.drv_mut().loop_end = Some((node, 1));
             }
             advance(&mut rig.app, wait);
             let before = base_time(&rig);
@@ -3278,7 +3413,7 @@ fn a_torso_past_its_anims_first_pass_is_free() {
     rig.app.update();
     let mut weight = 0.0;
     rig.torso_clip(|a| weight = a.weight());
-    assert_eq!(weight, super::super::ONESHOT_OVERLAY_WEIGHT);
+    assert_eq!(weight, 1.0);
 }
 
 /// A swing of several passes parks the next in its first alone (`0x738795`-`0x7387d1`): past it the
@@ -3347,16 +3482,20 @@ fn a_state_kits_anim_takes_the_rate_it_finds() {
         let mut rig = Rig::with_clips(&KITS);
         rig.play(WAVE);
         advance(&mut rig.app, 100);
-        let node = main_node(&rig.app, rig.unit).unwrap();
+        let now = clock_now(&rig.app);
         let mut e = rig.app.world_mut().entity_mut(rig.unit);
-        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
-        player.animation_mut(node).unwrap().set_speed(rate);
+        let mut player = e.get_mut::<AnimPlayer>().unwrap();
+        player.set_bone_speed(0, rate, now);
         rig.packet(ALWAYS, state_kit(14, 0));
         rig.app.update();
         assert_eq!((rig.base(), rig.base_rate()), (Some(14), rate));
-        let node = main_node(&rig.app, rig.unit).unwrap();
-        let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
-        let at = player.animation(node).unwrap().seek_time();
+        let player = rig.app.world().get::<AnimPlayer>(rig.unit).unwrap();
+        let at = player
+            .root()
+            .unwrap()
+            .current
+            .sample_time_ms(clock_now(&rig.app)) as f32
+            / 1000.0;
         assert_eq!(at > 0.9, rate < 0.0, "{at}");
     }
 
@@ -3428,8 +3567,7 @@ fn a_torsos_hold_ends_at_its_passes() {
         if after.is_some() {
             let mut state = (0.0, 0);
             rig.torso_clip(|a| state = (a.weight(), a.completions()));
-            let full = super::super::ONESHOT_OVERLAY_WEIGHT;
-            assert_eq!(state, (full, 0), "each pass is a play of its own");
+            assert_eq!(state, (1.0, 0), "each pass is a play of its own");
         }
     }
 }
@@ -3575,13 +3713,10 @@ fn a_unit_that_stands_up_plays_the_way_up_once_then_stands() {
             assert_eq!(rig.base(), Some(held), "own {own}");
             pose(&mut rig, 0, own);
             assert_eq!(rig.base(), Some(up), "own {own}");
-            let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
-            let clip = player.animation(rig.nodes[&up]).unwrap();
-            assert_eq!(
-                clip.repeat_mode(),
-                bevy::animation::RepeatAnimation::Never,
-                "one pass"
-            );
+            let player = rig.app.world().get::<AnimPlayer>(rig.unit).unwrap();
+            let root = player.root().unwrap();
+            assert_eq!(root.current.clip, Some(rig.nodes[&up]));
+            assert!(!root.current.looping, "one pass");
             for _ in 0..8 {
                 advance(&mut rig.app, 100);
                 assert_eq!(rig.base(), Some(up), "own {own}, to its end");

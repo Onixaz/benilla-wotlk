@@ -27,7 +27,6 @@ anyhow = "1.0.102"
 # too. Every camera draws with `Tonemapping::None`, as `tonemapping_luts` is off.
 bevy = { version = "0.18.1", default-features = false, features = [
     "async_executor",
-    "bevy_animation",
     "bevy_asset",
     "bevy_camera",
     "bevy_color",
@@ -78,8 +77,6 @@ wgpu-hal = { path = "third_party/wgpu-hal" }
 # bevy_ecs 0.18.1, patched so a query walks only the archetypes that hold an entity
 # (`third_party/bevy_ecs/BENILLA.md`).
 bevy_ecs = { path = "third_party/bevy_ecs" }
-# Tick only active animations in `advance_animations` (`third_party/bevy_animation/BENILLA.md`).
-bevy_animation = { path = "third_party/bevy_animation" }
 # Avoid rebuilding a `QueryState<&mut ViewVisibility>` per frame (`third_party/bevy_light/BENILLA.md`).
 bevy_light = { path = "third_party/bevy_light" }
 # bevy_asset 0.18.1, with the asset flush public so benilla runs it again after the render

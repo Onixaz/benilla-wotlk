@@ -1806,3 +1806,66 @@ fn a_combat_line_names_a_creature_image_by_its_caster_and_a_player_by_its_own_na
         ]
     );
 }
+
+/// The add masks a line's channel string (`0x50a4ad`-`0x50a5d5`), arg4, on a spoken line and on a
+/// composed one; arg9 keeps the name the lookups and the channel verbs use.
+#[test]
+fn the_profanity_filter_masks_a_lines_channel_name() {
+    use benilla_protocol::messages::CHAT_MSG_CHANNEL;
+    let (mut world, _sent) = world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(
+            r#"
+            Names = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("CHAT_MSG_CHANNEL")
+            f:RegisterEvent("CHAT_MSG_CHANNEL_LIST")
+            f:SetScript("OnEvent", function(_, e, _, _, _, a4, _, _, _, a8, a9)
+                Names[#Names + 1] = a4 .. "/" .. a8 .. "/" .. a9
+            end)
+        "#,
+        )
+        .unwrap();
+    world.insert_resource(crate::text_filter::TextFilter::new(
+        &[benilla_formats::FilterPattern {
+            id: 1,
+            pattern: "zork".into(),
+        }],
+        &[],
+    ));
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(ANN, "Ann".into(), None);
+    world
+        .resource_mut::<super::edit::ChannelState>()
+        .claim_slot("zorkers");
+    enter_world(&mut world);
+    let say = |world: &mut World| {
+        let mut line = player_line(CHAT_MSG_CHANNEL, ANN, 0, "hi");
+        let ChatLine::Wire { msg } = &mut line else {
+            unreachable!()
+        };
+        msg.channel = Some("zorkers".into());
+        add(world, line);
+        let mut roster = ChatEvent::text_only(ChatEventKind::ChannelList, "Ann".into());
+        roster.channel = "zorkers".into();
+        add(world, roster.into());
+    };
+    let names = |world: &World| {
+        world
+            .non_send_resource::<UiScript>()
+            .eval::<Vec<String>>("local n = Names Names = {} return n")
+            .unwrap()
+    };
+    say(&mut world);
+    assert_eq!(
+        names(&world),
+        ["1. !@#$ers/1/zorkers", "1. %^&*ers/1/zorkers"]
+    );
+    world
+        .resource_mut::<crate::text_filter::TextFilterSwitches>()
+        .profanity = false;
+    say(&mut world);
+    assert_eq!(names(&world), ["1. zorkers/1/zorkers"; 2]);
+}

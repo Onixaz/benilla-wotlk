@@ -240,11 +240,39 @@ fn mail_list(
     }
     mail.rows = rows;
     mail.total = total;
+    ui.world(mask_arrived_rows);
     ui.write(|s| s.mail_command_done(false));
     if mail.rows.is_empty() && pending.has_new_mail() {
         super::query_next_mail_time(pending, commands);
     }
     ui.fire("MAIL_INBOX_UPDATE", Vec::new());
+}
+
+/// The list handler's masking, as its own step ahead of `MAIL_INBOX_UPDATE`: the subjects it
+/// composes read the VM's strings.
+fn mask_arrived_rows(world: &mut World) {
+    let script = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share);
+    if let Err(e) = world.run_system_cached_with(mask_rows, script) {
+        warn!("ui_mail: the inbox was not masked: {e}");
+    }
+}
+
+fn mask_rows(
+    In(script): In<Option<UiScript>>,
+    mut mail: ResMut<MailOpen>,
+    look: super::MailLookups,
+    mut filter: crate::text_filter::ChatTextFilter,
+) {
+    let get_text = |key: &str| {
+        script
+            .as_ref()
+            .and_then(|s| s.lua().globals().get::<String>(key).ok())
+    };
+    for row in &mut mail.rows {
+        look.mask_arrived(row, &get_text, &mut filter);
+    }
 }
 
 /// `SMSG_SEND_MAIL_RESULT` (`0x5717b0`), each step raised in turn: the message, then the action's
@@ -542,6 +570,82 @@ mod tests {
         assert_eq!(shown[3], ("s".into(), None));
     }
 
+    /// A subject is masked once, as the list arrives (`0x572189`), a calendar notice's title
+    /// before it (`0x572139`): a later CVar change leaves the held rows, and the next list takes it.
+    #[test]
+    fn the_profanity_filter_masks_subjects_as_the_list_arrives() {
+        use crate::names::NameCache;
+        use crate::text_filter::{TextFilter, TextFilterSwitches};
+        use crate::ui_mail::MailLive;
+        use benilla_ui::script::{MailRead, UiScript};
+        use bevy::ecs::system::RunSystemOnce;
+
+        let script = UiScript::new().unwrap();
+        script
+            .run("CALENDAR_EVENT_REMOVED_MAIL_SUBJECT = 'Removed: %s'")
+            .unwrap();
+        let mut world = World::new();
+        world.insert_non_send_resource(script);
+        world.insert_resource(commands().0);
+        world.init_resource::<MailOpen>();
+        world.init_resource::<MailPending>();
+        world.init_resource::<SocialState>();
+        world.init_resource::<UiEvents>();
+        world.init_resource::<Items>();
+        world.init_resource::<NameCache>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.insert_resource(crate::world_state::WorldStates::default());
+        world.init_resource::<TextFilterSwitches>();
+        world.insert_resource(TextFilter::new(
+            &[benilla_formats::FilterPattern {
+                id: 1,
+                pattern: "zork".into(),
+            }],
+            &[],
+        ));
+        let arrive = |world: &mut World| {
+            let mut letter = entry(1, 0, 0, "you zork", &[]);
+            letter.subject = "a zork".into();
+            let mut notice = entry(2, mail_message_type::CALENDAR, 0, "", &[]);
+            notice.subject = "77:zork night".into();
+            let list = SessionEvent::MailList(MailList {
+                total: 2,
+                mails: vec![letter, notice],
+            });
+            world.run_system_once_with(on_mail_list, list).unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+        };
+        let held = |world: &mut World| {
+            world
+                .run_system_once(|mut mail: MailLive| {
+                    (0..2)
+                        .map(|i| {
+                            let get = |_: &str| Some("Removed: %s".to_string());
+                            let row = mail
+                                .row(i, MailRead::Text, &get, false, None, None, None)
+                                .expect("a row");
+                            (row.subject, row.body_filtered)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        let row = |s: &str, body: bool| (s.to_string(), body);
+        let masked = [row("a !@#$", true), row("Removed: %^&* night", false)];
+        arrive(&mut world);
+        assert_eq!(held(&mut world), masked);
+        world.resource_mut::<TextFilterSwitches>().profanity = false;
+        assert_eq!(held(&mut world), masked);
+        arrive(&mut world);
+        assert_eq!(
+            held(&mut world),
+            [row("a zork", true), row("Removed: zork night", false)]
+        );
+        world.resource_mut::<TextFilterSwitches>().profanity = true;
+        assert_eq!(held(&mut world)[0].0, "a zork");
+    }
+
     fn open_with(rows: Vec<MailListEntry>) -> MailOpen {
         let mut mail = MailOpen::default();
         mail.mailbox = Some(0x42);
@@ -605,7 +709,7 @@ mod tests {
         );
         assert_eq!(mail.rows.len(), 1, "only the auction notice stays");
         assert_eq!(asked, [0], "the notice's subject reads its item's record");
-        assert_eq!(ui.names(), ["<write>", "MAIL_INBOX_UPDATE"]);
+        assert_eq!(ui.names(), ["<world>", "<write>", "MAIL_INBOX_UPDATE"]);
         assert_eq!(mail.total, 1);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
         assert!(matches!(

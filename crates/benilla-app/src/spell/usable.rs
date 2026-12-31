@@ -63,7 +63,7 @@ const ATTR_LEVEL_SCALED_COST: u32 = 0x0008_0000;
 const ATTR_EX4_WEAPON_SPEED_COST: u32 = 0x0000_0400;
 /// The weapon term's speed with no usable weapon on an armed hand (`0x801445`).
 const UNARMED_COST_SPEED: u32 = 2000;
-/// The item flag that keeps a broken item usable (`0x6d71ab`).
+/// `ITEM_FIELD_FLAGS` bit `0x8`: a broken item carrying it still passes the held-item test (`0x6d71ab`).
 const ITEM_FLAG_BREAK_IGNORED: u32 = 0x0000_0008;
 
 /// `Attributes` bits 14 and 15, the place legs' first pair: indoors only and outdoors only, tested
@@ -176,6 +176,10 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) carried: &'a std::collections::HashMap<u32, u32>,
     /// `TotemCategory.dbc`, for leg 3's tool categories (`0x80923a`); absent without the table.
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    /// `ItemSubClass.dbc`, the equipped-item ammo leg's subclass flags (`0x809540`).
+    pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    /// `Item.dbc` rows by entry, the ammo search's class and subclass (`0x707220`, `0x707250`).
+    pub(crate) item_dbc: Option<&'a std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     /// The carried items' `TotemCategory` ids (`0x80923a`), for leg 3's tool leg.
     pub(crate) carried_tools: &'a [u32],
     /// The rune table and costs leg 12 reads for a rune spell; `None` when the caster is not the
@@ -540,21 +544,23 @@ pub(crate) const EQUIPMENT_SLOTS: u8 = 23;
 const ATTR_EX3_MAIN_HAND_ONLY: u32 = 0x0000_0400;
 const ATTR_EX3_OFF_HAND_ONLY: u32 = 0x0100_0000;
 
-/// `ITEM_FLAG_DEPRECATED` (vmangos `ItemPrototype.h`): a worn item carrying it never satisfies
-/// the search.
+/// `ITEM_FIELD_FLAGS` bit `0x10`: a worn item carrying it never satisfies the search (`0x6de2db`).
 const ITEM_FLAG_DEPRECATED: u32 = 0x0000_0010;
 
 /// `TARGET_FLAG_ITEM` (`Targets`, column 13): the `EquippedItem*` columns describe the clicked
 /// item, not the caster's gear, so the search passes.
 const TARGET_FLAG_ITEM: u32 = 0x0000_0010;
 
-/// The search's slot mask from `AttributesEx3`: bit 10 index 15 alone, else bit 24 index 16 alone,
-/// else every slot.
-fn hand_mask(d: &SpellDisplay) -> u32 {
+/// The slot mask from `AttributesEx3` and `Attributes` (`0x809415`-`0x809445`): main-hand-only,
+/// else off-hand-only, else the ranged slot for `Attributes & 0x2` when `ranged_rule`, else every
+/// slot.
+fn hand_mask(d: &SpellDisplay, ranged_rule: bool) -> u32 {
     if d.attributes_ex3 & ATTR_EX3_MAIN_HAND_ONLY != 0 {
         1 << crate::items::EQUIPMENT_SLOT_MAINHAND
     } else if d.attributes_ex3 & ATTR_EX3_OFF_HAND_ONLY != 0 {
         1 << crate::items::EQUIPMENT_SLOT_OFFHAND
+    } else if ranged_rule && d.attributes & 0x2 != 0 {
+        1 << crate::items::EQUIPMENT_SLOT_RANGED
     } else {
         u32::MAX
     }
@@ -569,95 +575,125 @@ fn needs_equipped_item(d: &SpellDisplay) -> bool {
         && d.targets & TARGET_FLAG_ITEM == 0
 }
 
-/// [`equipped_item_fits`] for the cast ladder's rung 7: the same search, never querying a
-/// missing template; an uncached one counts as a match.
-pub(crate) fn equipped_item_fits_cached(
+/// A worn item's fit for the requirement: the reference's two rejects before the class match,
+/// deprecated and broken, then class and subclass bit.
+fn worn_fits(w: &WornItem, class: u32, subclass_mask: u32) -> bool {
+    let broken = w.max_durability.is_some_and(|m| m > 0) && w.durability == Some(0);
+    w.flags & ITEM_FLAG_DEPRECATED == 0
+        && (w.flags & ITEM_FLAG_BREAK_IGNORED != 0 || !broken)
+        && w.class == class
+        && w.subclass < 32
+        && subclass_mask & (1 << w.subclass) != 0
+}
+
+/// The search body over a caller-supplied resolver: the first matching slot in ascending order (`0x6de230`); a slot with no item object is skipped (`0x6de2b4`), `None` no match.
+fn equipped_slots_match(
+    store: &ObjectStore,
+    mask: u32,
+    class: u32,
+    subclass_mask: u32,
+    mut worn: impl FnMut(u64) -> Option<WornItem>,
+) -> Option<WornItem> {
+    (0..EQUIPMENT_SLOTS)
+        .filter(|slot| mask & (1u32 << slot) != 0)
+        .find_map(|slot| {
+            let guid = store.0.player_inv_slot(slot).unwrap_or(0);
+            if guid == 0 {
+                return None;
+            }
+            let w = worn(guid)?;
+            worn_fits(&w, class, subclass_mask).then_some(w)
+        })
+}
+
+/// `0x8093d0` checks the caster's worn items: the matched item, or the shared refusal reason
+/// (`0x19`-`0x1b`), including the off-hand half of a main-hand-and-off-hand requirement
+/// (`0x8094a3`). `Ok(None)` when the requirement does not apply.
+fn equipped_check(
+    d: &SpellDisplay,
+    store: &ObjectStore,
+    mut worn: impl FnMut(u64) -> Option<WornItem>,
+    disarmed: u32,
+    ranged_rule: bool,
+) -> Result<Option<WornItem>, u8> {
+    if !needs_equipped_item(d) {
+        return Ok(None);
+    }
+    let class = d.equipped_item_class as u32;
+    // The disarm strips each hidden hand from the mask (`0x6de230`).
+    let mask = hand_mask(d, ranged_rule) & !disarmed;
+    let Some(found) =
+        equipped_slots_match(store, mask, class, d.equipped_item_subclass_mask, &mut worn)
+    else {
+        return Err(equipped_item_reason(d));
+    };
+    if d.attributes_ex3 & 0x0100_0400 == 0x0100_0400 {
+        let off = (1u32 << crate::items::EQUIPMENT_SLOT_OFFHAND) & !disarmed;
+        if equipped_slots_match(store, off, class, d.equipped_item_subclass_mask, &mut worn)
+            .is_none()
+        {
+            return Err(0x1b);
+        }
+    }
+    Ok(Some(found))
+}
+
+/// [`equipped_check`] for the cast ladder's rung: worn class and subclass from `Item.dbc` (`0x707220`, `0x707250`), never a template; a slot with no item object is skipped (`0x6de2b4`).
+pub(crate) fn equipped_check_cached(
     d: &SpellDisplay,
     store: &ObjectStore,
     objects: &Objects,
     items: &Items,
-) -> bool {
-    if !needs_equipped_item(d) {
-        return true;
-    }
-    let mut mask = hand_mask(d);
-    mask &= !crate::items::disarmed_equipment_slots_cached(store, objects, items);
-    equipped_slots_match(
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
+    ranged_rule: bool,
+) -> Result<Option<WornItem>, u8> {
+    let disarmed = crate::items::disarmed_equipment_slots_cached(store, objects, items);
+    equipped_check(
+        d,
         store,
-        mask,
-        d.equipped_item_class as u32,
-        d.equipped_item_subclass_mask,
-        |guid| worn_item_cached(guid, objects, items),
+        |guid| worn_item(guid, objects, item_dbc),
+        disarmed,
+        ranged_rule,
     )
 }
 
-/// The worn item `guid` names from the cached records alone: `None` while its object or its
-/// template has not streamed.
-fn worn_item_cached(guid: u64, objects: &Objects, items: &Items) -> Option<WornItem> {
+/// [`equipped_check`] for the usable walk and the tooltip's requirement line.
+fn equipped_check_full(
+    d: &SpellDisplay,
+    store: &ObjectStore,
+    objects: &Objects,
+    items: &Items,
+    commands: &NetCommands,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
+    ranged_rule: bool,
+) -> Result<Option<WornItem>, u8> {
+    let disarmed = crate::items::disarmed_equipment_slots(store, objects, items, commands);
+    equipped_check(
+        d,
+        store,
+        |guid| worn_item(guid, objects, item_dbc),
+        disarmed,
+        ranged_rule,
+    )
+}
+
+/// The worn item `guid` names: `None` while its object has not streamed (`0x6de2b4`); class and subclass come from its `Item.dbc` row (`0x707220`, `0x707250`), the instance fields from it.
+fn worn_item(
+    guid: u64,
+    objects: &Objects,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
+) -> Option<WornItem> {
     let obj = objects.object(guid)?;
-    let t = items.template_cached(obj.object_entry()?)?;
+    let entry = obj.object_entry().unwrap_or(0);
+    let row = item_dbc.and_then(|rows| rows.get(&entry));
     Some(WornItem {
-        class: t.class,
-        subclass: t.subclass,
-        flags: t.flags,
+        class: row.map_or(0, |r| u32::from(r.class)),
+        subclass: row.map_or(0, |r| u32::from(r.subclass)),
+        flags: obj.item_flags().unwrap_or(0),
         durability: obj.item_durability(),
         max_durability: obj.item_max_durability(),
+        entry,
     })
-}
-
-/// What the equipped-item search learns of one equipment slot, and all it can: the feed compares
-/// these frame to frame, so a view built on the search is rebuilt when a slot's answer can move,
-/// and not on a durability tick that leaves an item unbroken.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum SlotItem {
-    /// No guid: the search passes over the slot.
-    Empty,
-    /// A guid whose item object or template has not streamed: the search gives the benefit of the
-    /// doubt.
-    Unresolved,
-    Item {
-        class: u32,
-        subclass: u32,
-        /// `ITEM_FLAG_DEPRECATED`.
-        deprecated: bool,
-        /// `MaxDurability > 0 && Durability == 0`.
-        broken: bool,
-    },
-}
-
-impl SlotItem {
-    fn of(guid: u64, worn: impl FnOnce(u64) -> Option<WornItem>) -> SlotItem {
-        if guid == 0 {
-            return SlotItem::Empty;
-        }
-        let Some(it) = worn(guid) else {
-            return SlotItem::Unresolved;
-        };
-        SlotItem::Item {
-            class: it.class,
-            subclass: it.subclass,
-            deprecated: it.flags & ITEM_FLAG_DEPRECATED != 0,
-            broken: it.max_durability.is_some_and(|m| m > 0) && it.durability == Some(0),
-        }
-    }
-
-    /// The search's verdict on the slot for a requirement.
-    fn fits(self, class: u32, subclass_mask: u32) -> bool {
-        match self {
-            SlotItem::Empty => false,
-            SlotItem::Unresolved => true, // unresolved template: benefit of the doubt
-            // The reference's two rejects before the class match: deprecated, and broken.
-            SlotItem::Item {
-                deprecated: true, ..
-            }
-            | SlotItem::Item { broken: true, .. } => false,
-            SlotItem::Item {
-                class: c,
-                subclass: sub,
-                ..
-            } => c == class && subclass_mask & (1 << sub) != 0,
-        }
-    }
 }
 
 /// The equipped-item refusal reason, keyed on `AttributesEx3` alone: main-hand-only `0x1a`,
@@ -673,69 +709,63 @@ pub(crate) fn equipped_item_reason(d: &SpellDisplay) -> u8 {
     }
 }
 
-/// Leg 4, shared with the tooltip's requirement line: does a worn item match `EquippedItemClass`
-/// and `EquippedItemSubClassMask`? An item whose template has not streamed counts as a match.
+/// Leg 4, shared with the tooltip's requirement line: does a worn item match `EquippedItemClass` and `EquippedItemSubClassMask`, its class and subclass from `Item.dbc` alone.
 pub(crate) fn equipped_item_fits(
     d: &SpellDisplay,
     store: &ObjectStore,
     objects: &Objects,
     items: &Items,
     commands: &NetCommands,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
 ) -> bool {
-    // The short-circuits to "fits": a caster that is not the active player (always ours here), and
-    // those of [`needs_equipped_item`].
-    if !needs_equipped_item(d) {
-        return true;
+    equipped_check_full(d, store, objects, items, commands, item_dbc, false).is_ok()
+}
+
+/// The ammo leg of the equipped-item check (`0x8094f5`-`0x8095ee`): a matched weapon whose
+/// `ItemSubClass` flags carry `0x10` (`0x809540`), a template with no ammo type, and an unknown
+/// row pass; otherwise the selected ammo id must be carried as a class 6 item of that subclass,
+/// else `SPELL_FAILED_NEED_AMMO` (shared `0x2f`).
+pub(crate) fn ammo_refusal(
+    matched: Option<&WornItem>,
+    store: &ObjectStore,
+    items: &Items,
+    carried: impl Fn(u32) -> bool,
+    sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
+) -> Option<u8> {
+    let w = matched?;
+    if sub_classes.is_some_and(|c| c.flags(w.class, w.subclass) & 0x10 != 0) {
+        return None;
     }
-    let class = d.equipped_item_class as u32;
-    let mut mask = hand_mask(d);
-    // The disarm strips each hidden hand from the mask (`0x6de230`).
-    mask &= !crate::items::disarmed_equipment_slots(store, objects, items, commands);
-    equipped_slots_match(store, mask, class, d.equipped_item_subclass_mask, |guid| {
-        let (entry, durability, max_durability) = objects.object(guid).and_then(|o| {
-            Some((
-                o.object_entry()?,
-                o.item_durability(),
-                o.item_max_durability(),
-            ))
-        })?;
-        let t = items.template(entry, guid, commands)?;
-        Some(WornItem {
-            class: t.class,
-            subclass: t.subclass,
-            flags: t.flags,
-            durability,
-            max_durability,
-        })
-    })
+    let ammo_type = items.template_cached(w.entry)?.ammo_type;
+    if ammo_type == 0 {
+        return None;
+    }
+    const ITEM_CLASS_PROJECTILE: u32 = 6;
+    let need_ammo = || benilla_protocol::messages::wotlk_cast_fail_shared(0x34);
+    let ammo_id = store.0.player_ammo_id().unwrap_or(0);
+    if ammo_id == 0 {
+        return Some(need_ammo());
+    }
+    // The search callback (`0x7ffd60`) reads class and subclass through `0x707220`/`0x707250`, `Item.dbc` rows by entry.
+    let row = item_dbc.and_then(|rows| rows.get(&ammo_id));
+    let matches = row.is_some_and(|r| {
+        u32::from(r.class) == ITEM_CLASS_PROJECTILE && u32::from(r.subclass) == ammo_type
+    });
+    (!matches || !carried(ammo_id)).then(need_ammo)
 }
 
 /// One worn item, as the equipped-item search reads it.
 pub(crate) struct WornItem {
     pub(crate) class: u32,
     pub(crate) subclass: u32,
-    /// The template flags.
+    /// The instance's `ITEM_FIELD_FLAGS` word (`[item+0xd4]+0x3c`, `0x6de2bc`).
     pub(crate) flags: u32,
     /// The instance durability pair (`[item+0x114]+0xa0`/`+0xa4`), not the template's.
     pub(crate) durability: Option<u32>,
     pub(crate) max_durability: Option<u32>,
-}
-
-/// The search body over a caller-supplied resolver; `None` from it (template not landed) counts
-/// as a match.
-fn equipped_slots_match(
-    store: &ObjectStore,
-    mask: u32,
-    class: u32,
-    subclass_mask: u32,
-    mut worn: impl FnMut(u64) -> Option<WornItem>,
-) -> bool {
-    (0..EQUIPMENT_SLOTS)
-        .filter(|slot| mask & (1u32 << slot) != 0)
-        .any(|slot| {
-            let guid = store.0.player_inv_slot(slot).unwrap_or(0);
-            SlotItem::of(guid, &mut worn).fits(class, subclass_mask)
-        })
+    /// The item's entry, whose template carries the ammo type (`0x809578` reads the record's `+0xf8` word).
+    pub(crate) entry: u32,
 }
 
 /// The arena leg both item usable tests run, `IsUsableItem`'s (`0x51c51f`-`0x51c5b1`) and the
@@ -883,9 +913,31 @@ pub(crate) fn spell_usable(
             }
         }
     }
-    // Leg 4: some worn item matches the class and subclass mask.
-    if !equipped_item_fits(d, ctx.store, objects, items, commands) {
-        return (false, false);
+    // Leg 4, the active player alone (`0x80b7db` -> `0x8093d0`): the equipped-item search
+    // (`0x809415`-`0x809445`), the off-hand half (`0x8094a3`-`0x8094c3`), then its ammo leg
+    // (`0x8094f5`-`0x8095ee`).
+    let active_player = ctx
+        .active_player
+        .store
+        .is_some_and(|p| std::ptr::eq(p, ctx.store));
+    if active_player {
+        let Ok(matched) =
+            equipped_check_full(d, ctx.store, objects, items, commands, ctx.item_dbc, true)
+        else {
+            return (false, false);
+        };
+        if ammo_refusal(
+            matched.as_ref(),
+            ctx.store,
+            items,
+            |id| ctx.carried.get(&id).copied().unwrap_or(0) > 0,
+            ctx.sub_classes,
+            ctx.item_dbc,
+        )
+        .is_some()
+        {
+            return (false, false);
+        }
     }
     // Leg 5 (`0x80b7eb`-`0x80b857`): a finishing move with no combo points fails, waived for the active player on aura 262 (`0x80b818`), not the pet (`0x80b857`).
     if d.needs_combo_points() && ctx.combo_points == 0 {
@@ -1104,7 +1156,7 @@ pub(crate) fn weapon_cost_speed(
 }
 
 /// The held-item test (`0x6d71a0`) on the item's own flags and durability.
-fn held_item_usable(item: &benilla_protocol::ObjectFields) -> bool {
+pub(crate) fn held_item_usable(item: &benilla_protocol::ObjectFields) -> bool {
     let flags = item.item_flags().unwrap_or(0);
     let broken =
         item.item_max_durability().unwrap_or(0) > 0 && item.item_durability().unwrap_or(0) == 0;
@@ -1236,6 +1288,7 @@ mod tests {
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
                 (1 << 3) | if disarmed { DISARMED } else { 0 },
             )];
+            let mut item_dbc = std::collections::HashMap::new();
             for (i, (field, guid)) in hands.iter().enumerate() {
                 pairs.push((*field, *guid as u32));
                 let entry = 500 + i as u32;
@@ -1254,10 +1307,25 @@ mod tests {
                         ..crate::items::test_template("Sword")
                     }),
                 );
+                item_dbc.insert(
+                    entry,
+                    benilla_formats::ItemDbcRow {
+                        class: 2,
+                        subclass: 7,
+                        ..Default::default()
+                    },
+                );
             }
             let store = ObjectStore(ObjectFields::from_pairs(&pairs));
             deps.with_objects(|objects, items, commands| {
-                equipped_item_fits(&needs_a_weapon, &store, objects, items, commands)
+                equipped_item_fits(
+                    &needs_a_weapon,
+                    &store,
+                    objects,
+                    items,
+                    commands,
+                    Some(&item_dbc),
+                )
             })
         };
 
@@ -1270,7 +1338,8 @@ mod tests {
         assert!(!fits(true, &[(INV_OFFHAND, 0x2b)]));
     }
 
-    /// The reference's slot mask and its two rejects, deprecated and broken.
+    /// The reference's slot mask and its two rejects, deprecated and broken; both flags read the
+    /// item instance's `ITEM_FIELD_FLAGS` (`0x6de2b6`), not the template's.
     #[test]
     fn the_equipped_item_search_masks_by_hand_and_rejects_broken_gear() {
         use crate::items::TestDeps;
@@ -1287,17 +1356,20 @@ mod tests {
             attributes_ex3: ex3,
             ..Default::default()
         };
-        // `hands`: (inv field, guid, template flags, max durability, durability).
-        let fits = |d: &SpellDisplay, hands: &[(u16, u64, u32, u32, u32)]| {
+        // `hands`: (inv field, guid, instance flags, template flags, max durability, durability).
+        let fits = |d: &SpellDisplay, hands: &[(u16, u64, u32, u32, u32, u32)]| {
             let mut deps = TestDeps::new();
             let mut pairs = vec![(benilla_protocol::field::FIELD_UNIT_FLAGS, 1u32 << 3)];
-            for (i, (field, guid, flags, max_dur, dur)) in hands.iter().enumerate() {
+            let mut item_dbc = std::collections::HashMap::new();
+            for (i, (field, guid, flags, template_flags, max_dur, dur)) in hands.iter().enumerate()
+            {
                 pairs.push((*field, *guid as u32));
                 let entry = 500 + i as u32;
                 deps.spawn_item(
                     *guid,
                     ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_ENTRY, entry),
+                        (benilla_protocol::field::FIELD_ITEM_FLAGS, *flags),
                         (ITEM_DURABILITY, *dur),
                         (ITEM_MAX_DURABILITY, *max_dur),
                     ]),
@@ -1307,18 +1379,26 @@ mod tests {
                     Some(benilla_protocol::messages::ItemInfo {
                         class: 2,
                         subclass: 7,
-                        flags: *flags,
+                        flags: *template_flags,
                         ..crate::items::test_template("Sword")
                     }),
+                );
+                item_dbc.insert(
+                    entry,
+                    benilla_formats::ItemDbcRow {
+                        class: 2,
+                        subclass: 7,
+                        ..Default::default()
+                    },
                 );
             }
             let store = ObjectStore(ObjectFields::from_pairs(&pairs));
             deps.with_objects(|objects, items, commands| {
-                equipped_item_fits(d, &store, objects, items, commands)
+                equipped_item_fits(d, &store, objects, items, commands, Some(&item_dbc))
             })
         };
 
-        let sound = |field| (field, 0x2au64, 0u32, 0u32, 0u32);
+        let sound = |field| (field, 0x2au64, 0u32, 0u32, 0u32, 0u32);
 
         // Hand-agnostic: either hand satisfies it.
         assert!(fits(&spell(0), &[sound(INV_MAINHAND)]));
@@ -1342,12 +1422,31 @@ mod tests {
         // Deprecated, and broken (`MaxDurability > 0 && Durability == 0`).
         assert!(!fits(
             &spell(0),
-            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_DEPRECATED, 0, 0)]
+            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_DEPRECATED, 0, 0, 0)]
         ));
-        assert!(!fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 45, 0)]));
+        assert!(!fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 45, 0)]));
+        // A template flag is not the instance flag the search reads: 0x8 on the template does
+        // not spare a broken item, 0x10 on the template does not bar a sound one.
+        assert!(!fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, 0, ITEM_FLAG_BREAK_IGNORED, 45, 0)]
+        ));
+        assert!(fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, 0, ITEM_FLAG_DEPRECATED, 45, 45)]
+        ));
+        // The instance's 0x8 spares a broken item and its 0x10 bars a sound one (`0x6de2c1`).
+        assert!(fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_BREAK_IGNORED, 0, 45, 0)]
+        ));
+        assert!(!fits(
+            &spell(0),
+            &[(INV_MAINHAND, 0x2a, ITEM_FLAG_DEPRECATED, 0, 45, 45)]
+        ));
         // Damaged still counts, as does no durability at all.
-        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 45, 12)]));
-        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 0)]));
+        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 45, 12)]));
+        assert!(fits(&spell(0), &[(INV_MAINHAND, 0x2a, 0, 0, 0, 0)]));
     }
 
     /// A main-hand-only ability has nothing left to match once the disarm hides the main hand.
@@ -1365,6 +1464,7 @@ mod tests {
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
                 (1 << 3) | if disarmed { DISARMED } else { 0 },
             )];
+            let mut item_dbc = std::collections::HashMap::new();
             for (i, field) in [INV_MAINHAND, INV_OFFHAND].iter().enumerate() {
                 let guid = 0x2a + i as u64;
                 pairs.push((*field, guid as u32));
@@ -1384,6 +1484,14 @@ mod tests {
                         ..crate::items::test_template("Sword")
                     }),
                 );
+                item_dbc.insert(
+                    entry,
+                    benilla_formats::ItemDbcRow {
+                        class: 2,
+                        subclass: 7,
+                        ..Default::default()
+                    },
+                );
             }
             let store = ObjectStore(ObjectFields::from_pairs(&pairs));
             deps.with_objects(|objects, items, commands| {
@@ -1398,6 +1506,7 @@ mod tests {
                     objects,
                     items,
                     commands,
+                    Some(&item_dbc),
                 )
             })
         };
@@ -1484,6 +1593,8 @@ mod tests {
             cooldowns,
             carried,
             tool_categories: None,
+            sub_classes: None,
+            item_dbc: None,
             carried_tools: &[],
             spell_mods,
             predicted: ON,
@@ -3175,6 +3286,8 @@ mod tests {
                 cooldowns: &cooldowns,
                 carried: &carried,
                 tool_categories: None,
+                sub_classes: None,
+                item_dbc: None,
                 carried_tools: &[],
                 spell_mods: &SpellModifiers::default(),
                 predicted: ON,
@@ -3555,5 +3668,387 @@ mod tests {
             (false, false),
             "without the flag the missing totem refuses"
         );
+    }
+
+    /// One ranged-slot spell's walk on a player: `weapon` is `(entry, class, subclass, ammo_type,
+    /// instance flags, template flags, durability)`, `arrow` `(entry, class, subclass)`.
+    #[allow(clippy::type_complexity)]
+    fn ranged_walk(
+        d: &SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+    ) -> (bool, bool) {
+        ranged_walk_inner(d, weapon, ammo_id, arrow, sub_classes, true)
+    }
+
+    /// [`ranged_walk`] with the weapon's template left uncached, the `Item.dbc` row alone present.
+    #[allow(clippy::type_complexity)]
+    fn ranged_walk_uncached(
+        d: &SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+    ) -> (bool, bool) {
+        ranged_walk_inner(d, weapon, ammo_id, arrow, sub_classes, false)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn ranged_walk_inner(
+        d: &SpellDisplay,
+        weapon: Option<(u32, u32, u32, u32, u32, u32, (u32, u32))>,
+        ammo_id: u32,
+        arrow: Option<(u32, u32, u32)>,
+        sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
+        cache_weapon_template: bool,
+    ) -> (bool, bool) {
+        use crate::items::TestDeps;
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD,
+            FIELD_PLAYER_PACK_SLOT_1, FIELD_UNIT_HEALTH, FIELD_UNIT_POWER1,
+        };
+        const BOW_GUID: u64 = 0x4000_0000_0000_00b0;
+        const ARROW_GUID: u64 = 0x4000_0000_0000_00a1;
+        const SLOT_RANGED: u16 = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let mut deps = TestDeps::new();
+        let mut pairs = vec![
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+        ];
+        let mut item_dbc = std::collections::HashMap::new();
+        if let Some((entry, class, subclass, ammo_type, flags, template_flags, (dur, max))) = weapon
+        {
+            pairs.push((SLOT_RANGED, BOW_GUID as u32));
+            pairs.push((SLOT_RANGED + 1, (BOW_GUID >> 32) as u32));
+            deps.spawn_item(
+                BOW_GUID,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x2),
+                    (FIELD_OBJECT_ENTRY, entry),
+                    (FIELD_ITEM_FLAGS, flags),
+                    (FIELD_ITEM_DURABILITY, dur),
+                    (FIELD_ITEM_MAXDURABILITY, max),
+                ]),
+            );
+            if cache_weapon_template {
+                // Another class and subclass than the row's: the check must not read them.
+                let mut t = crate::items::test_template("Bow");
+                t.class = class + 1;
+                t.subclass = subclass + 1;
+                t.ammo_type = ammo_type;
+                t.flags = template_flags;
+                deps.items.insert_template(entry, Some(t));
+            }
+            item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: class as u8,
+                    subclass: subclass as u8,
+                    ..Default::default()
+                },
+            );
+        }
+        if let Some((entry, class, subclass)) = arrow {
+            pairs.push((FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32));
+            pairs.push((FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32));
+            deps.spawn_item(
+                ARROW_GUID,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x2),
+                    (FIELD_OBJECT_ENTRY, entry),
+                ]),
+            );
+            item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: class as u8,
+                    subclass: subclass as u8,
+                    ..Default::default()
+                },
+            );
+        }
+        if ammo_id != 0 {
+            pairs.push((FIELD_PLAYER_AMMO_ID, ammo_id));
+        }
+        let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs));
+        let cooldowns = Cooldowns::default();
+        let reputations = Reputations(Vec::new(), Vec::new());
+        let spells = Spells::empty_for_tests();
+        let spell_mods = SpellModifiers::default();
+        deps.with_objects(|objects, items, commands| {
+            let carried = crate::ui_items::carried_counts(&store.0, objects);
+            let mut c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
+            c.sub_classes = sub_classes;
+            c.item_dbc = Some(&item_dbc);
+            spell_usable(1, d, &spells, &c, objects, items, commands, 0)
+        })
+    }
+
+    fn ranged_spell(subclass: u32) -> SpellDisplay {
+        SpellDisplay {
+            attributes: 0x2,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << subclass,
+            ..Default::default()
+        }
+    }
+
+    /// A ranged-slot spell needs a usable item in slot 17: absent, broken and deprecated fail;
+    /// usable and break-ignored pass; the flags read the item instance, not its template
+    /// (`0x809415`-`0x809445`).
+    #[test]
+    fn a_ranged_slot_spell_needs_a_usable_ranged_item() {
+        let d = ranged_spell(2);
+        let bow = |flags, (dur, max)| Some((3001, 2, 2, 0, flags, 0, (dur, max)));
+        let bowed = |flags, template_flags, (dur, max)| {
+            Some((3001, 2, 2, 0, flags, template_flags, (dur, max)))
+        };
+        assert_eq!(ranged_walk(&d, None, 0, None, None), (false, false));
+        assert_eq!(
+            ranged_walk(&d, bow(0, (0, 45)), 0, None, None),
+            (false, false),
+            "broken"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow(0x10, (45, 45)), 0, None, None),
+            (false, false),
+            "deprecated"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow(0x8, (0, 45)), 0, None, None),
+            (true, false),
+            "break ignored"
+        );
+        assert_eq!(
+            ranged_walk(&d, bowed(0, 0x8, (0, 45)), 0, None, None),
+            (false, false),
+            "a template 0x8 does not spare a broken item"
+        );
+        assert_eq!(
+            ranged_walk(&d, bowed(0, 0x10, (45, 45)), 0, None, None),
+            (true, false),
+            "a template 0x10 does not bar a sound item"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow(0, (45, 45)), 0, None, None),
+            (true, false)
+        );
+    }
+
+    /// The ammo leg: no ammo selected or none carried fails; a carried class 6 item of the
+    /// selected entry and the weapon's ammo subtype passes; wrong subtype or class fails.
+    #[test]
+    fn the_ammo_leg_needs_the_selected_ammo_carried_of_its_type() {
+        let d = ranged_spell(2);
+        let bow = Some((3001, 2, 2, 2, 0, 0, (45, 45)));
+        const AMMO: u32 = 2512;
+        assert_eq!(
+            ranged_walk(&d, bow, 0, Some((AMMO, 6, 2)), None),
+            (false, false),
+            "no ammo selected"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow, AMMO, None, None),
+            (false, false),
+            "selected but none carried"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow, AMMO, Some((AMMO, 6, 3)), None),
+            (false, false),
+            "another subtype"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow, AMMO, Some((AMMO, 2, 2)), None),
+            (false, false),
+            "another class"
+        );
+        assert_eq!(
+            ranged_walk(&d, bow, AMMO, Some((AMMO, 6, 2)), None),
+            (true, false)
+        );
+    }
+
+    /// The ammo search reads the carried item's class and subclass from `Item.dbc`
+    /// (`0x7ffd60` -> `0x707220`/`0x707250`): a carried selected ammo with its row and no template passes.
+    #[test]
+    fn a_carried_selected_ammo_with_a_dbc_row_and_no_template_passes() {
+        let d = ranged_spell(2);
+        let bow = Some((3001, 2, 2, 2, 0, 0, (45, 45)));
+        const AMMO: u32 = 2512;
+        assert_eq!(
+            ranged_walk(&d, bow, AMMO, Some((AMMO, 6, 2)), None),
+            (true, false),
+            "no query answer is needed for the carried ammo"
+        );
+    }
+
+    /// The equipped-item search reads the worn item's class and subclass from `Item.dbc`
+    /// (`0x6de2e5`, `0x6de2f7` -> `0x707220`, `0x707250`), whatever its template says.
+    #[test]
+    fn the_equipped_item_search_reads_class_and_subclass_from_item_dbc_without_a_template() {
+        let d = ranged_spell(2);
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 3, 2, 0, 0, (45, 45))), 0, None, None),
+            (false, false),
+            "the Item.dbc row's wrong subclass refuses without a template"
+        );
+        assert_eq!(
+            ranged_walk(&d, Some((3001, 2, 3, 2, 0, 0, (45, 45))), 0, None, None),
+            (false, false),
+            "the template's subclass does not stand in for the row"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 2, 2, 0, 0, (0, 45))), 0, None, None),
+            (false, false),
+            "a broken item refuses without a template"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 2, 2, 0x10, 0, (45, 45))), 0, None, None),
+            (false, false),
+            "a deprecated item refuses without a template"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, Some((3001, 2, 2, 2, 0, 0, (45, 45))), 0, None, None),
+            (true, false),
+            "the row alone satisfies the search"
+        );
+    }
+
+    /// A slot whose guid names no item object is skipped (`0x6de2b4` -> `0x6de310`), not a match.
+    #[test]
+    fn a_worn_slot_with_no_item_object_is_skipped() {
+        use crate::items::TestDeps;
+        const INV_MAINHAND: u16 = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD
+            + 2 * crate::items::EQUIPMENT_SLOT_MAINHAND as u16;
+        let mut deps = TestDeps::new();
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, 1 << 3),
+            (INV_MAINHAND, 0x2a),
+        ]));
+        let item_dbc = std::collections::HashMap::from([(
+            3001u32,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: 7,
+                ..Default::default()
+            },
+        )]);
+        let d = SpellDisplay {
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        deps.with_objects(|objects, items, commands| {
+            assert!(!equipped_item_fits(
+                &d,
+                &store,
+                objects,
+                items,
+                commands,
+                Some(&item_dbc)
+            ));
+        });
+    }
+
+    /// A weapon subclass whose `ItemSubClass` flags carry `0x10` skips the ammo leg (`0x809540`);
+    /// with the catalog absent the leg still refuses.
+    #[test]
+    fn a_thrown_or_wand_subclass_skips_the_ammo_leg() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let sub_classes = benilla_formats::load_item_sub_classes(&mut chain).expect("subclasses");
+        let subclass = (0..32)
+            .find(|&s| sub_classes.flags(2, s) & 0x10 != 0)
+            .expect("a weapon subclass flagged 0x10");
+        let d = ranged_spell(subclass);
+        let weapon = Some((3001, 2, subclass, 2, 0, 0, (45, 45)));
+        assert_eq!(
+            ranged_walk(&d, weapon, 0, None, Some(&sub_classes)),
+            (true, false),
+            "thrown or wand needs no ammo"
+        );
+        assert_eq!(
+            ranged_walk(&d, weapon, 0, None, None),
+            (false, false),
+            "the flag test is what skips the leg"
+        );
+        assert_eq!(
+            ranged_walk_uncached(&d, weapon, 0, None, Some(&sub_classes)),
+            (true, false),
+            "the row's subclass skips the leg with no template cached"
+        );
+    }
+
+    /// The off-hand half of `AttributesEx3 0x1000400` (`0x8094a3`): a main-hand weapon alone fails.
+    #[test]
+    fn a_both_hands_requirement_needs_the_off_hand_too() {
+        const MAIN: u64 = 0x4000_0000_0000_00b1;
+        const OFF: u64 = 0x4000_0000_0000_00b2;
+        use crate::items::TestDeps;
+        use benilla_protocol::field::{
+            FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_INV_SLOT_HEAD,
+        };
+        let d = SpellDisplay {
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            attributes_ex3: 0x0100_0400,
+            ..Default::default()
+        };
+        let walk = |off: Option<u64>| {
+            let mut deps = TestDeps::new();
+            let main_field = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
+            let off_field = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 16;
+            let mut pairs = vec![
+                (FIELD_OBJECT_TYPE, 0x19),
+                (main_field, MAIN as u32),
+                (main_field + 1, (MAIN >> 32) as u32),
+            ];
+            for (guid, field) in [(Some(MAIN), main_field), (off, off_field)] {
+                let Some(guid) = guid else { continue };
+                if field == off_field {
+                    pairs.push((field, guid as u32));
+                    pairs.push((field + 1, (guid >> 32) as u32));
+                }
+                deps.spawn_item(
+                    guid,
+                    benilla_protocol::ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, 3001)]),
+                );
+            }
+            deps.items.insert_template(
+                3001,
+                Some(benilla_protocol::ItemInfo {
+                    class: 2,
+                    subclass: 7,
+                    ..crate::items::test_template("Sword")
+                }),
+            );
+            let item_dbc = std::collections::HashMap::from([(
+                3001u32,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: 7,
+                    ..Default::default()
+                },
+            )]);
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs));
+            let cooldowns = Cooldowns::default();
+            let reputations = Reputations(Vec::new(), Vec::new());
+            let spells = Spells::empty_for_tests();
+            let spell_mods = SpellModifiers::default();
+            let _ = OFF;
+            deps.with_objects(|objects, items, commands| {
+                let carried = std::collections::HashMap::new();
+                let mut c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
+                c.sub_classes = None;
+                c.item_dbc = Some(&item_dbc);
+                spell_usable(1, &d, &spells, &c, objects, items, commands, 0)
+            })
+        };
+        assert_eq!(walk(None), (false, false), "main hand alone");
+        assert_eq!(walk(Some(OFF)), (true, false), "both hands");
     }
 }

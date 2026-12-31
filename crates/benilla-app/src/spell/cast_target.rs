@@ -581,6 +581,13 @@ impl AutoChecks<'_> {
             .map_or(echoed, |p| p.committed_stand_state(echoed))
     }
 
+    /// Our mover's movement flags (`+0x44`), empty without the player resource.
+    pub(crate) fn move_flags(&self) -> MoveFlags {
+        self.player
+            .as_deref()
+            .map_or(MoveFlags::empty(), |p| p.move_flags())
+    }
+
     /// The auto-dismount check (`0x71b0c0`) for our unit, carrying `unit_flags`.
     pub(crate) fn dismount(&self, unit_flags: u32) -> bool {
         let cvars = self.dismount.as_deref().copied().unwrap_or_default();

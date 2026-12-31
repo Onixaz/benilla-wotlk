@@ -750,9 +750,8 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Post/Present",
     ),
     ("benilla_app::game_loop::flush_at_present", "Post/Present"),
-    // Engine systems: visibility, animation, text (the dev overlay's) and
+    // Engine systems: visibility, text (the dev overlay's) and
     // the render's extraction prep, all of it Bevy's or another crate's.
-    ("bevy_animation::", "Engine"),
     ("bevy_asset::", "Engine"),
     ("bevy_camera::", "Engine"),
     ("bevy_core_pipeline::", "Engine"),
@@ -1797,7 +1796,7 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         ),
         (
             "::entity_shade::update_ground_shade",
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
         ),
         (
             "::aura_visual::apply_aura_alpha",
@@ -1905,11 +1904,11 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::creature_anim::lod::gate_rig_animation",
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
         ),
         (
             "::entities::conform::conform_units",
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
         ),
         (
             "::world_backdrop::retarget_world_camera",
@@ -1921,15 +1920,11 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::ext_shadow::aim_shadow_light",
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
         ),
         (
-            "bevy_animation::transition::expire_completed_transitions",
+            "::rig_anim::player::advance_anim_clock",
             "::rig_anim::pose::evaluate_rig_poses",
-        ),
-        (
-            "::rig_anim::pose::evaluate_rig_poses",
-            "::aura_visual::release_frozen_clocks",
         ),
         (
             "::rig_anim::global_seq::apply_global_sequences",
@@ -1941,7 +1936,7 @@ fn the_scene_runs_in_its_render_order() {
         ),
         // A wound off an effect's key, behind the clocks' step and ahead of the pose (`0x81c9cd`).
         (
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
             "::creature_anim::driver::wound::play_key_wounds",
         ),
         (
@@ -2036,7 +2031,7 @@ fn the_scene_runs_in_its_render_order() {
         // (`0x720db0` at `0x73dc1a`, `0x7b2a80` at `0x79a946`).
         (
             "::aura_visual::apply_aura_tint",
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
         ),
         (
             "::terrain_stream::rescatter_clutter",
@@ -2044,13 +2039,13 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::terrain_stream::rescatter_clutter",
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
         ),
         // The scene render's animate batch-alpha lane: the advance and the key handlers leave the
         // sequence and seek the sample reads; every consumer follows the sample, and the
         // visibility authority skips on the composed product (`0x821ea3`-`0x821efd`).
         (
-            "bevy_animation::advance_animations",
+            "::rig_anim::player::advance_anim_clock",
             "::doodad_anim::mat_anim::sample_mat_anim",
         ),
         (
@@ -2160,13 +2155,9 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
         ),
         (
             "::creature_anim::breath::classify_breath",
-            "bevy_animation::transition::advance_transitions",
+            "::rig_anim::player::advance_anim_clock",
         ),
-        ("bevy_animation::advance_animations", keys),
-        (
-            "bevy_animation::transition::expire_completed_transitions",
-            keys,
-        ),
+        ("::rig_anim::player::advance_anim_clock", keys),
         ("::camera_shake::fire_kit_shakes", keys),
         (keys, "::ranged_flex::flex_ranged_props"),
         (
@@ -2471,8 +2462,13 @@ const WALK_TO_FILL_SHOWS: [&str; 3] = [
     "benilla_world::particles::sim::simulate_particles",
 ];
 
-/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
-const LATE_SHOWS: &[&str] = &["benilla_app::portrait::booth::push_booth_mat_alpha"];
+/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects:
+/// a model frame's batches, which its frame's relight hides until their lit twin is ready, and the
+/// booths' alpha floor.
+const LATE_SHOWS: &[&str] = &[
+    "benilla_app::portrait::frame_units::frame_lights",
+    "benilla_app::portrait::booth::push_booth_mat_alpha",
+];
 
 /// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
 /// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
@@ -2637,10 +2633,9 @@ fn render_readers_of_the_world_update(app: &mut App) -> Vec<String> {
             (s.starts_with("Render/") && s != "Render/Ahead") || s == "Post/Present"
         })
     };
-    // The world update's engine half: its steps and Bevy's animation.
-    let writer = |name: &str, slot: &Option<&'static str>| {
+    // The world update's engine half: its steps.
+    let writer = |_name: &str, slot: &Option<&'static str>| {
         matches!(slot, Some("Post/WorldUpdate" | "Post/Scene"))
-            || name.starts_with("bevy_animation::")
     };
     // What the writers from each place in the run order onward write.
     let mut after: Vec<Option<BTreeSet<_>>> = vec![Some(BTreeSet::new()); post.len() + 1];
@@ -2693,7 +2688,7 @@ fn no_render_system_reads_the_world_update_a_frame_old() {
 /// `(system, input, pass)`: such a write reaches the draw a frame late. A writer that also sets
 /// every value the pass derives from it (the placed tree for a `Transform`, the camera's
 /// lens and frustum for a `Projection`, its target size for a `RenderTarget`, the rig's pose for an
-/// `AnimationPlayer`) lands this frame, and so does not count. What a view draws is no pass of
+/// `AnimPlayer`) lands this frame, and so does not count. What a view draws is no pass of
 /// Bevy's: a layer view's list is filled after every render step that writes one.
 fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)> {
     use bevy::ecs::component::ComponentId;
@@ -2718,7 +2713,7 @@ fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)
                 vec![world.register_component::<Camera>()],
             ),
             (
-                world.register_component::<AnimationPlayer>(),
+                world.register_component::<benilla_world::rig_anim::AnimPlayer>(),
                 vec![world.register_component::<benilla_world::rig_anim::RigPose>()],
             ),
         ];
@@ -3788,7 +3783,7 @@ fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
     let order = [
         ("::model_fade::publish_model_alpha", cull),
         (cull, gate),
-        (gate, "bevy_animation::advance_animations"),
+        (gate, "::rig_anim::player::advance_anim_clock"),
         (gate, "::scene_keys::fire_scene_anim_keys"),
     ];
     let mut missing: Vec<String> = order

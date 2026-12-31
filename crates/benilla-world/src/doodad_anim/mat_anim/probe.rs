@@ -71,7 +71,7 @@ fn matanim_probe(
     let gseq_now = f64::from(now);
     let mut rows: Vec<String> = Vec::new();
     let uv_row = |e: &UvAnimEntry| {
-        let playing = host_seq(&hosts, e.host());
+        let playing = host_seq(&hosts, e.host(), now);
         // A per-placement entry has a loop per slot, so it prints its play head, not a period.
         let (lane, period) = match &e.anim {
             UvLoop::Shared(a) => {
