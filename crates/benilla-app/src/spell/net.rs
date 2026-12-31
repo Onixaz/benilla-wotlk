@@ -3335,7 +3335,7 @@ mod tests {
         let other = world.spawn(ranged()).id();
         world.insert_resource(GuidIndex([(1, me), (2, other)].into_iter().collect()));
         world.insert_resource(SelfGuid(Some(1)));
-        world.insert_resource(AutoRepeatActive(Some(75), None));
+        world.insert_resource(AutoRepeatActive(Some(75), None, None));
         let cancel = |world: &mut World, guid: u64| {
             world
                 .run_system_once(
@@ -6343,7 +6343,7 @@ mod tests {
     fn auto_ranged_failure_filter_only_cancels_on_fatal_reasons() {
         const AUTO_SHOT: u32 = 75;
         const SHOOT: u32 = 5019;
-        let ranged = AutoRepeatActive(Some(AUTO_SHOT), Some(AUTO_SHOT));
+        let ranged = AutoRepeatActive(Some(AUTO_SHOT), Some(AUTO_SHOT), None);
         // Wire 0x1b (DONT_REPORT) and every reason outside the table keep it armed.
         for non_fatal in [0x0d, 0x1b, 0x28, 0x2e, 0x39, 0x57, 0x73, 0x85] {
             assert!(
@@ -6362,7 +6362,7 @@ mod tests {
             );
         }
         // A repeating spell that is not the auto-ranged one: every reason but DONT_REPORT.
-        let wand = AutoRepeatActive(Some(SHOOT), None);
+        let wand = AutoRepeatActive(Some(SHOOT), None, None);
         assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, 0x1b));
         assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x61));
         assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x57));

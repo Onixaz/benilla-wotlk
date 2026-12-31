@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use super::{Transport, TransportAnchor};
 use crate::entities::VisualAttached;
 use benilla_assets::ModelAnimations;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 /// The sequence a car's model last set (`[+0x58]`), 506 until the first set (`0x70b63b`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,18 +24,27 @@ pub(crate) const NO_SEQUENCE: u16 = 506;
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn drive_car_sequences(
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    anim_clock: Option<Res<AnimClock>>,
+    time: Option<Res<Time>>,
     mut cars: Query<
         (
             Entity,
             &Transport,
             &TransportAnchor,
             Option<&mut CarSequence>,
-            Option<(&ModelAnimations, &mut AnimationPlayer)>,
+            Option<(&ModelAnimations, &mut AnimPlayer)>,
         ),
         With<VisualAttached>,
     >,
     mut commands: Commands,
 ) {
+    let clock = anim_clock.map_or_else(
+        || {
+            time.as_deref()
+                .map_or_else(AnimClock::default, AnimClock::from_time)
+        },
+        |c| *c,
+    );
     for (car, transport, anchor, last, model) in &mut cars {
         let Some(sequence) = transport.car_sequence(anchor) else {
             continue;
@@ -51,17 +61,28 @@ pub(super) fn drive_car_sequences(
         let Some((anims, mut player)) = model else {
             continue;
         };
-        let id = match anim_data.as_deref() {
-            Some(data) => anims.resolve(sequence, &data.0).id,
-            None => sequence,
+        let dir = match anim_data.as_deref() {
+            Some(data) => anims.resolve(sequence, &data.0),
+            None => benilla_assets::ResolvedAnim {
+                id: sequence,
+                dir_flags: 0,
+            },
         };
-        let Some(clip) = anims.find(id) else {
+        let Some(clip_idx) = anims.find_index(dir.id) else {
             continue;
         };
-        player.stop_all();
-        let active = player.play(clip.node);
-        if clip.looping {
-            active.repeat();
-        }
+        let clip = &anims.clips[clip_idx as usize];
+        player.arm_bone(
+            0,
+            clip_idx,
+            clip,
+            ArmParams {
+                requested_id: Some(sequence),
+                dir_flags: dir.dir_flags,
+                blend: false,
+                ..ArmParams::default()
+            },
+            &clock,
+        );
     }
 }

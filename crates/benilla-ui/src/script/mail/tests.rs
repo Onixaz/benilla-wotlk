@@ -62,6 +62,7 @@ fn row(id: u32, slots: &[(usize, MailAttachmentView)]) -> MailInboxRow {
         is_invoice: false,
         invoice: None,
         can_complain: true,
+        body_filtered: false,
     }
 }
 
@@ -743,4 +744,21 @@ fn packages_and_stationery_answer_like_the_client() {
     assert!(s
         .eval::<bool>("return GetSelectedStationeryTexture() == nil")
         .unwrap());
+}
+
+/// `GetInboxText` masks a player mail's letter at the call (`0x570c97`), and no other body.
+#[test]
+fn the_profanity_filter_masks_a_players_letter_at_the_read() {
+    let letter = |filtered| MailInboxRow {
+        body: Some("you zork".into()),
+        body_filtered: filtered,
+        ..row(7, &[])
+    };
+    let mut s = opened(vec![letter(true), letter(false)]);
+    let read = "a = GetInboxText(1) b = GetInboxText(2)";
+    for (on, masked) in [(true, "you !@#$"), (false, "you zork"), (true, "you !@#$")] {
+        crate::script::calls::in_call::run_masking(&mut s, on, read);
+        assert_eq!(s.eval::<String>("return a").unwrap(), masked);
+        assert_eq!(s.eval::<String>("return b").unwrap(), "you zork");
+    }
 }

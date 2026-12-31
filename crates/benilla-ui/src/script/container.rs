@@ -1024,12 +1024,42 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 let mut model = crate::script::model_mut_of(lua);
                 // Every right-click clears the cursor before it reads the slot: a held payload goes
-                // back, never placed, and an armed gift wrap is cancelled.
+                // back, never placed, and an armed gift wrap is cancelled (`0x5d86eb`).
                 cursor::clear_cursor(&mut model);
+                // The item lookup and its lock test (`0x5d86fc`, `0x5d8713`): an empty or locked slot
+                // returns before every arm.
+                let Some(s) = index_slot(&model, bag, slot) else {
+                    return Ok(());
+                };
+                if bag_slot_locked(&model, bag, slot, &s) {
+                    return Ok(());
+                }
+                // The targeting cursor legs (`0x5d8728`-`0x5d875c`), ahead of every window arm: a cursor
+                // taking no item is stopped (`0x5d873a`), and one still up takes the bag item
+                // (`0x5d874c` -> `0x5210d0`) and ends the click.
+                match super::spellbook::targeting().item_leg() {
+                    super::ItemCursorLeg::Take => {
+                        model.call(super::ScriptCall::ItemPick(super::ItemPick::Slot {
+                            bag,
+                            slot,
+                        }));
+                        return Ok(());
+                    }
+                    super::ItemCursorLeg::Stop => {
+                        model.call(super::ScriptCall::SpellStopTargeting);
+                        if super::spellbook::targeting().active {
+                            model.call(super::ScriptCall::ItemPick(super::ItemPick::Slot {
+                                bag,
+                                slot,
+                            }));
+                            return Ok(());
+                        }
+                    }
+                    super::ItemCursorLeg::None => {}
+                }
                 if super::merchant::repair_mode(&model) {
                     // Then the item in the slot is repaired, sent inside the call (`0x5d87c0`).
-                    let occupied = index_slot(&model, bag, slot).is_some_and(|s| s.item_id != 0);
-                    if occupied {
+                    if s.item_id != 0 {
                         model.call(super::ScriptCall::Bag(super::BagRequest::Repair {
                             bag,
                             slot,
@@ -2462,5 +2492,221 @@ mod tests {
             !fired[stop..].contains(&"ITEM_UNLOCKED".to_string()),
             "{fired:?}"
         );
+    }
+
+    /// The fixture host's stop clears the fixture's targeting cursor and records the call.
+    fn stop_clears_targeting(_: &mlua::Lua, call: crate::script::ScriptCall) -> bool {
+        if matches!(call, crate::script::ScriptCall::SpellStopTargeting) {
+            crate::script::live::stop_test_targeting();
+        }
+        false
+    }
+
+    /// `UseContainerItem`'s cursor legs (`0x5d8728`-`0x5d875c`): an item-taking cursor takes the
+    /// bag item (`0x5d874c` -> `0x5210d0`) and the click ends there; nothing is used or equipped.
+    #[test]
+    fn use_container_item_hands_the_bag_item_to_an_item_cursor() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        let mut s = swap_rig();
+        s.set_spell_targeting(true);
+        s.set_item_pick_armed(true);
+        lending(&mut TestView::default(), || {
+            s.run("UseContainerItem(0, 1)").unwrap();
+        });
+        assert_eq!(
+            s.take_item_pick_calls(),
+            [crate::script::ItemPick::Slot { bag: 0, slot: 1 }]
+        );
+        assert!(s.take_container_uses().is_empty(), "no use or equip intent");
+        assert!(!s.take_stop_targeting(), "the cursor wants the item");
+        assert!(s.cursor_payload().is_none(), "the clear ran first");
+    }
+
+    /// A cursor that takes no item is stopped (`0x5d8731` -> `0x5d873a`) and the click goes on to
+    /// the use.
+    #[test]
+    fn use_container_item_stops_a_cursor_that_takes_no_item_and_goes_on() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        let mut s = swap_rig();
+        s.set_spell_targeting(true);
+        crate::script::set_apply(s.lua(), stop_clears_targeting);
+        lending(&mut TestView::default(), || {
+            s.run("UseContainerItem(0, 1)").unwrap();
+        });
+        assert!(s.take_stop_targeting(), "the cursor was stopped");
+        assert!(
+            s.take_item_pick_calls().is_empty(),
+            "no cursor stands after the stop"
+        );
+        assert_eq!(s.take_container_uses(), vec![(0, 1)], "the click went on");
+    }
+
+    /// With no targeting cursor up the cursor legs do nothing (`0x5d8728`): no stop, no pick, and
+    /// the click uses the item.
+    #[test]
+    fn use_container_item_with_no_cursor_leaves_the_cursor_alone() {
+        use crate::script::live::{lending, TestView};
+        let mut s = swap_rig();
+        lending(&mut TestView::default(), || {
+            s.run("UseContainerItem(0, 1)").unwrap();
+        });
+        assert!(!s.take_stop_targeting(), "no cursor to stop");
+        assert!(s.take_item_pick_calls().is_empty(), "no item picked");
+        assert_eq!(s.take_container_uses(), vec![(0, 1)]);
+    }
+
+    /// The item lookup's lock test (`0x5d870c`-`0x5d8713`) returns before the cursor legs: a locked
+    /// bag item is neither handed over nor used.
+    #[test]
+    fn use_container_item_returns_first_for_a_locked_item() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        let mut s = swap_rig();
+        s.model_mut().item_locks.push((0, 1));
+        s.set_spell_targeting(true);
+        s.set_item_pick_armed(true);
+        lending(&mut TestView::default(), || {
+            s.run("UseContainerItem(0, 1)").unwrap();
+        });
+        assert!(s.take_item_pick_calls().is_empty());
+        assert!(!s.take_stop_targeting());
+        assert!(s.take_container_uses().is_empty());
+    }
+
+    /// The cursor legs run ahead of the repair, mail, auction, trade and guild bank arms.
+    #[test]
+    fn use_container_items_item_cursor_comes_before_the_window_arms() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        type Arm = fn(&mut UiScript) -> &'static str;
+        let arms: [Arm; 5] = [
+            |s| {
+                s.set_merchant(Some(MerchantState {
+                    can_repair: true,
+                    ..Default::default()
+                }));
+                s.model_mut().repair_mode = true;
+                "repair"
+            },
+            |s| {
+                s.model_mut().mail_mailbox = true;
+                s.model_mut().mail_send_showing = true;
+                "mail"
+            },
+            |s| {
+                s.model_mut().auction = Some(crate::script::AuctionState::default());
+                s.model_mut().auction_tab_showing = true;
+                "auction"
+            },
+            |s| {
+                s.model_mut().trade_partner = Some(0xdead_beef);
+                "trade"
+            },
+            |_| "guild bank",
+        ];
+        for arm in arms {
+            let mut s = swap_rig();
+            let mut view = TestView::default();
+            let name = arm(&mut s);
+            if name == "guild bank" {
+                view.guild_bank.open = true;
+            }
+            s.set_spell_targeting(true);
+            s.set_item_pick_armed(true);
+            lending(&mut view, || {
+                s.run("UseContainerItem(0, 1)").unwrap();
+            });
+            assert_eq!(
+                s.take_item_pick_calls(),
+                [crate::script::ItemPick::Slot { bag: 0, slot: 1 }],
+                "{name}: the cursor took the item"
+            );
+            assert!(
+                s.take_container_uses().is_empty(),
+                "{name}: the click ended at the cursor"
+            );
+            assert!(s.waiting_repairs().is_empty(), "{name}: no repair");
+            assert!(
+                s.model_ref().mail_send_items.iter().all(Option::is_none),
+                "{name}: no attachment"
+            );
+            assert!(
+                s.model_ref().auction_sell_item.is_none(),
+                "{name}: no sell item"
+            );
+            assert!(
+                s.model_ref().trade_own_items.iter().all(Option::is_none),
+                "{name}: no trade offer"
+            );
+            assert!(
+                s.take_guild_bank_requests().is_empty(),
+                "{name}: no guild bank deposit"
+            );
+            s.set_spell_targeting(false);
+        }
+    }
+
+    /// The item cursor's leg runs ahead of the vendor and bank arms (`0x5d8746` before `0x5d875d`):
+    /// the click hands the item over, and nothing is sold or banked.
+    #[test]
+    fn an_item_cursor_takes_a_bag_click_at_the_vendor_and_the_bank() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        for at_bank in [false, true] {
+            let mut s = swap_rig();
+            let mut view = TestView::default();
+            if at_bank {
+                view.banker = Some(0xF130_0000_0000_0001);
+                view.bank_interacting = true;
+            } else {
+                s.set_merchant(Some(MerchantState::default()));
+            }
+            s.set_spell_targeting(true);
+            s.set_item_pick_armed(true);
+            lending(&mut view, || s.run("UseContainerItem(0, 1)").unwrap());
+            assert_eq!(
+                s.take_item_pick_calls(),
+                [crate::script::ItemPick::Slot { bag: 0, slot: 1 }],
+                "at the bank: {at_bank}"
+            );
+            assert!(
+                s.take_container_uses().is_empty(),
+                "at the bank: {at_bank}: the use never runs"
+            );
+        }
+    }
+
+    /// An empty bag slot returns ahead of the cursor legs (`0x5d8706`): neither kind of targeting
+    /// cursor is stopped or given an item.
+    #[test]
+    fn an_empty_bag_slots_click_leaves_the_targeting_cursor_up() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        for takes_items in [false, true] {
+            let mut s = swap_rig();
+            s.set_spell_targeting(true);
+            s.set_item_pick_armed(takes_items);
+            lending(&mut TestView::default(), || {
+                s.run("UseContainerItem(0, 9)").unwrap();
+            });
+            assert!(!s.take_stop_targeting(), "takes items: {takes_items}");
+            assert!(s.take_item_pick_calls().is_empty());
+            assert!(s.take_container_uses().is_empty());
+        }
+    }
+
+    /// The cursor is asked again after the stop (`0x5d873f`): one a listener raised meanwhile takes
+    /// the item and the click ends there (`0x5d874c`).
+    #[test]
+    fn a_cursor_raised_while_the_old_one_stops_takes_the_bag_item() {
+        use crate::script::live::{lending, TestTargeting, TestView};
+        let mut s = swap_rig();
+        // The fixture's stop leaves a cursor up, as a listener that casts again does.
+        s.set_spell_targeting(true);
+        lending(&mut TestView::default(), || {
+            s.run("UseContainerItem(0, 1)").unwrap();
+        });
+        assert!(s.take_stop_targeting(), "the first cursor was stopped");
+        assert_eq!(
+            s.take_item_pick_calls(),
+            [crate::script::ItemPick::Slot { bag: 0, slot: 1 }]
+        );
+        assert!(s.take_container_uses().is_empty(), "the click ended");
     }
 }

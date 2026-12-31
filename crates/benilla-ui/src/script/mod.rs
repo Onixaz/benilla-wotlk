@@ -526,7 +526,7 @@ pub use social::{
 pub use sound::{MusicRequest, SoundRequest};
 pub use spell_info::{SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects};
 pub use spellbook::{
-    resolve_spell_by_name, resolve_spell_by_name_with_pet, PetBookState, PlayerBook,
+    resolve_spell_by_name, resolve_spell_by_name_with_pet, ItemCursorLeg, PetBookState, PlayerBook,
     SpellBookState, SpellSlotView, SpellTabView, SpellTargetingLive,
 };
 pub use stable::{

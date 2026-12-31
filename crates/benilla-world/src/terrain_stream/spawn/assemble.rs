@@ -898,19 +898,12 @@ pub fn spawn_model_entities(
             meshes: std::mem::take(&mut judged),
             // The caller's gate itself, not a second construction of it.
             fade: fade.clone(),
-            clip: h.clip,
-            armed_at: now,
-            // Born expired, so frame one runs the holder's `variationIdx = -1` arm over the
-            // loader's var-0 seed, the reference's two-stage load.
-            window_hi: f32::NEG_INFINITY,
-            anim_id: h.anim_id,
             // Born unlinked and undrawn: this frame's culls and draw gate decide the state.
             linked: false,
             kept: true,
             active: false,
             drawn: false,
             parked_at: now,
-            fade_out: None,
         });
         // A prop its GameObject's groups list is visited by their culls, on a sphere placed through
         // the root. On any other mover `fade` is host-relative (`transform` is the prop's local
@@ -954,16 +947,11 @@ pub fn spawn_model_entities(
         commands.entity(root).insert(DoodadAnimHost {
             meshes: judged,
             fade: fade.clone(),
-            clip: None,
-            armed_at: 0.0,
-            window_hi: f32::NEG_INFINITY,
-            anim_id: None,
             linked: false,
             kept: true,
             active: false,
             drawn: false,
             parked_at: 0.0,
-            fade_out: None,
         });
         Some(PlacementHost {
             anchors: Vec::new(),

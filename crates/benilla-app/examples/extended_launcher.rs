@@ -38,7 +38,6 @@
 //! bevy_render = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! wgpu-hal = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_ecs = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! bevy_animation = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_light = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_asset = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! mlua-sys = { git = "https://github.com/Onixaz/benilla-wotlk" }

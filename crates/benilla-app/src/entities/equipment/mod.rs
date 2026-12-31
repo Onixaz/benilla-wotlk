@@ -253,6 +253,18 @@ impl HeldItems {
         Self { slots }
     }
 
+    /// What a model frame's copy of the unit holds: the source's items, less each one hanging at
+    /// an attach id `strip` takes off, as the copy's strip frees those models (`0x4eaf70`).
+    pub(in crate::entities) fn copied(&self, strip: impl Fn(u16) -> bool) -> Self {
+        let mut slots = self.slots;
+        for slot in &mut slots {
+            if slot.is_some_and(|s| strip(s.attach)) {
+                *slot = None;
+            }
+        }
+        Self { slots }
+    }
+
     /// The hands an item closes: one hanging at the right hand's point (1) closes the right, one
     /// at the left's (2) the left; a forearm shield closes none. A model frame's copy closes its
     /// hands by the same occupancy (`0x5976a0`-`0x5976e4` → `0x4e7700`).

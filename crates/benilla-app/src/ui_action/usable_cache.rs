@@ -218,6 +218,8 @@ pub(crate) struct UsableWorld<'w> {
     control: Option<Res<'w, crate::net::ControlFlag>>,
     /// The creature cache the target leg's assist check and party test read.
     names: Option<Res<'w, crate::names::NameCache>>,
+    /// `Item.dbc` rows, the ammo search's class and subclass read (`0x707220`, `0x707250`).
+    displays: Option<Res<'w, crate::entities::ItemDisplays>>,
 }
 
 /// The tables beside them, one parameter.
@@ -233,6 +235,8 @@ pub(crate) struct UsableTables<'w> {
     commands: Option<Res<'w, NetCommands>>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
+    /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
+    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -263,6 +267,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) commands: Option<&'a NetCommands>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
+    pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
 }
 
 /// One walk's reads, borrowed for its length.
@@ -288,6 +294,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     commands: &'a NetCommands,
     carried: HashMap<u32, u32>,
     tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    item_dbc: Option<&'a std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     carried_tools: Vec<u32>,
     rune_check: Option<usable::RuneCheck<'a>>,
     auto_unshift: bool,
@@ -394,6 +402,8 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             commands,
             carried,
             tool_categories: self.tool_categories,
+            sub_classes: self.sub_classes,
+            item_dbc: self.world.displays.as_deref().map(|d| &d.item_dbc),
             carried_tools,
             rune_check,
             auto_unshift,
@@ -443,6 +453,7 @@ impl UsableInputs<'_, '_> {
             items: t.items.as_deref(),
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
+            sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
         }
         .reads()?;
         Some(f(&reads))
@@ -491,6 +502,8 @@ impl Reads<'_, '_, '_> {
             cooldowns: self.cooldowns,
             carried: &self.carried,
             tool_categories: self.tool_categories,
+            sub_classes: self.sub_classes,
+            item_dbc: self.item_dbc,
             carried_tools: &self.carried_tools,
             spell_mods: self.mods,
             predicted: self.predicted,
@@ -717,6 +730,8 @@ impl Reads<'_, '_, '_> {
             cooldowns: &bar.cooldowns,
             carried: &HashMap::new(),
             tool_categories: None,
+            sub_classes: None,
+            item_dbc: None,
             carried_tools: &[],
             spell_mods: self.mods,
             predicted: self.predicted,
@@ -1709,6 +1724,210 @@ pub(crate) mod tests {
         assert_eq!(
             seen(&mut app),
             "ACTIONBAR_UPDATE_USABLE SPELL_UPDATE_USABLE SPELL_UPDATE_USABLE "
+        );
+    }
+
+    /// A thrown or wand subclass (`ItemSubClass` flags `0x10`) needs no ammo on the button
+    /// (`0x809540`): the bow lights it with the catalog resource and greys it without.
+    #[test]
+    fn the_thrown_or_wand_button_needs_no_ammo() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_INV_SLOT_HEAD,
+        };
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let sub_classes = benilla_formats::load_item_sub_classes(&mut chain).expect("subclasses");
+        let subclass = (0..32)
+            .find(|&s| sub_classes.flags(2, s) & 0x10 != 0)
+            .expect("a weapon subclass flagged 0x10");
+        const SPELL: u32 = 5002;
+        const BOW: u32 = 3002;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00c0;
+        let rows = vec![(
+            SPELL,
+            SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << subclass,
+                ..Default::default()
+            },
+        )];
+        let ranged_slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let fields = [
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+            (ranged_slot, BOW_GUID as u32),
+            (ranged_slot + 1, (BOW_GUID >> 32) as u32),
+        ];
+        let mut world = world(rows, &[SPELL], &fields);
+        world.insert_resource(crate::ui_items::ItemSubClasses(sub_classes));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: SPELL,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
+        );
+        {
+            let mut items = world.resource_mut::<Items>();
+            let mut bow = crate::items::test_template("Wand");
+            bow.class = 2;
+            bow.subclass = subclass;
+            bow.ammo_type = 2;
+            items.insert_template(BOW, Some(bow));
+        }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc.insert(
+            BOW,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: subclass as u8,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(displays);
+        let usable = |world: &mut World| {
+            step(Pass::Bar)(world);
+            let fired = fired(world);
+            (
+                world.resource::<UsableCaches>().slots[0].usable,
+                fired.contains(&"ACTIONBAR_UPDATE_USABLE"),
+            )
+        };
+        let (up, fired) = usable(&mut world);
+        assert!(up && fired, "a flagged subclass needs no ammo");
+        world.remove_resource::<crate::ui_items::ItemSubClasses>();
+        let (up, fired) = usable(&mut world);
+        assert!(!up && fired, "without the catalog the ammo leg greys it");
+    }
+
+    /// The ammo search reads class and subclass from `Item.dbc` (`0x707220`, `0x707250`): a carried
+    /// selected arrow with its row and no template lights the button; without the row it greys.
+    #[test]
+    fn the_ammo_button_reads_the_arrow_dbc_row_not_its_template() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
+        };
+        const SPELL: u32 = 5003;
+        const BOW: u32 = 3003;
+        const AMMO: u32 = 2512;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00c1;
+        const ARROW_GUID: u64 = 0x4000_0000_0000_00a2;
+        let rows = vec![(
+            SPELL,
+            SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << 2,
+                ..Default::default()
+            },
+        )];
+        let ranged_slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let fields = [
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+            (ranged_slot, BOW_GUID as u32),
+            (ranged_slot + 1, (BOW_GUID >> 32) as u32),
+            (FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32),
+            (FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32),
+            (FIELD_PLAYER_AMMO_ID, AMMO),
+        ];
+        let mut world = world(rows, &[SPELL], &fields);
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: SPELL,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
+        );
+        crate::items::test_spawn_item(
+            &mut world,
+            ARROW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, AMMO),
+            ]),
+            false,
+        );
+        {
+            let mut items = world.resource_mut::<Items>();
+            let mut bow = crate::items::test_template("Bow");
+            bow.class = 2;
+            bow.subclass = 2;
+            bow.ammo_type = 2;
+            items.insert_template(BOW, Some(bow));
+        }
+        let displays = |row: bool| {
+            let mut d = crate::entities::ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            );
+            d.item_dbc.insert(
+                BOW,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: 2,
+                    ..Default::default()
+                },
+            );
+            if row {
+                d.item_dbc.insert(
+                    AMMO,
+                    benilla_formats::ItemDbcRow {
+                        class: 6,
+                        subclass: 2,
+                        ..Default::default()
+                    },
+                );
+            }
+            d
+        };
+        world.insert_resource(displays(true));
+        step(Pass::Bar)(&mut world);
+        assert!(
+            world.resource::<UsableCaches>().slots[0].usable,
+            "the carried arrow's Item.dbc row passes without its template"
+        );
+        world.insert_resource(displays(false));
+        step(Pass::Bar)(&mut world);
+        assert!(
+            !world.resource::<UsableCaches>().slots[0].usable,
+            "without the Item.dbc row the ammo search fails"
         );
     }
 }

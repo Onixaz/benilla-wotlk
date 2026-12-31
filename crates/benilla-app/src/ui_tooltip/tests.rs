@@ -89,6 +89,7 @@ impl TestCtx {
             items: &self.items,
             commands: &self.commands,
             sub_classes,
+            item_dbc: None,
             skill_lines: self.skill_lines.as_ref(),
             spell_mods: &self.spell_mods,
             get: self.get.as_ref(),

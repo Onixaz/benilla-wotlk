@@ -3156,16 +3156,11 @@ mod tests {
         crate::doodad_anim::DoodadAnimHost {
             meshes: Vec::new(),
             fade,
-            clip: None,
-            armed_at: 0.0,
-            window_hi: f32::NEG_INFINITY,
-            anim_id: None,
             linked: false,
             kept: true,
             active: true,
             drawn: true,
             parked_at: 0.0,
-            fade_out: None,
         }
     }
 

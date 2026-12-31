@@ -127,7 +127,7 @@ pub(super) fn spawn_emitters_for(
                 link_root: host.map(|h| h.root),
                 ..default()
             },
-            // A placed doodad re-rolls its variation every play window, so its emitters read the
+            // A placed doodad rolls its variation at each pass end, so its emitters read the
             // slot and clip time off the host's live player, as the reference's animate kernel does
             // for every model.
             match arm {

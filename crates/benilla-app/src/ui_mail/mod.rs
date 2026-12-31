@@ -69,6 +69,9 @@ pub(crate) struct MailRow {
     pub(crate) slots: Vec<Option<MailAttachment>>,
     /// A return or delete is in flight (`+0x2940`).
     pub(crate) delete_pending: bool,
+    /// The subject as composed and masked when the list arrived; `None` for an auction notice
+    /// whose item was not cached then, whose later subject 12340 leaves unmasked (`0x56dad5`).
+    pub(crate) subject: Option<String>,
 }
 
 impl MailRow {
@@ -96,6 +99,7 @@ impl MailRow {
             entry,
             slots,
             delete_pending: false,
+            subject: None,
         }
     }
 
@@ -545,6 +549,76 @@ impl MailLookups<'_, '_> {
         }
     }
 
+    /// The row's `MailTemplate.dbc` record.
+    fn template(&self, e: &MailListEntry) -> Option<&benilla_formats::MailTemplate> {
+        self.templates
+            .as_deref()
+            .filter(|_| e.mail_template_id != 0)
+            .and_then(|t| t.0.get(&e.mail_template_id))
+    }
+
+    /// The subject by the row's type, a template's over any type's own (`0x572177`).
+    fn composed_subject(
+        &self,
+        e: &MailListEntry,
+        get_text: &dyn Fn(&str) -> Option<String>,
+    ) -> String {
+        if let Some(template) = self.template(e) {
+            return template.subject.clone();
+        }
+        match e.message_type {
+            mail_message_type::AUCTION => {
+                let a = invoice::parse_subject(&e.subject);
+                self.item_name(a.entry, a.random_property)
+                    .and_then(|name| {
+                        invoice::subject_key(a.result)
+                            .and_then(get_text)
+                            .map(|t| t.replacen("%s", &name, 1))
+                    })
+                    .unwrap_or_default()
+            }
+            mail_message_type::CALENDAR => {
+                let title = e.subject.split_once(':').map_or("", |(_, t)| t);
+                let key = if e.flags & mail_flags::CALENDAR_INVITE_REMOVED != 0 {
+                    "CALENDAR_INVITE_REMOVED_MAIL_SUBJECT"
+                } else {
+                    "CALENDAR_EVENT_REMOVED_MAIL_SUBJECT"
+                };
+                get_text(key)
+                    .map(|t| t.replacen("%s", title, 1))
+                    .unwrap_or_default()
+            }
+            _ => e.subject.clone(),
+        }
+    }
+
+    /// The list handler's masking, once for each row as it arrives: a calendar notice's title
+    /// (`0x572139`), which its subject and body then read, and the composed subject (`0x572189`).
+    pub(crate) fn mask_arrived(
+        &self,
+        row: &mut MailRow,
+        get_text: &dyn Fn(&str) -> Option<String>,
+        filter: &mut crate::text_filter::ChatTextFilter,
+    ) {
+        if row.entry.message_type == mail_message_type::CALENDAR {
+            if let Some((head, title)) = row.entry.subject.split_once(':') {
+                if let Some(masked) = filter.masked(title) {
+                    row.entry.subject = format!("{head}:{masked}");
+                }
+            }
+        }
+        // An auction notice waiting on its item has no subject yet.
+        let e = &row.entry;
+        if e.message_type == mail_message_type::AUCTION && self.template(e).is_none() {
+            let a = invoice::parse_subject(&e.subject);
+            if self.item_name(a.entry, a.random_property).is_none() {
+                return;
+            }
+        }
+        let subject = self.composed_subject(e, get_text);
+        row.subject = Some(filter.masked(&subject).unwrap_or(subject));
+    }
+
     /// One wire row as the Lua-facing row, by the header (`0x56e520`), text (`0x570bd0`) and
     /// invoice (`0x56e9b0`) readers' laws; anything still in flight stays `None` until it lands.
     fn resolve_row(
@@ -604,34 +678,11 @@ impl MailLookups<'_, '_> {
         let auction = (e.message_type == mail_message_type::AUCTION)
             .then(|| invoice::parse_subject(&e.subject));
         let auction_name = auction.and_then(|a| self.item_name(a.entry, a.random_property));
-        let mut subject = match (auction, &auction_name) {
-            (Some(a), Some(name)) => invoice::subject_key(a.result)
-                .and_then(get_text)
-                .map(|t| t.replacen("%s", name, 1))
-                .unwrap_or_default(),
-            (Some(_), None) => String::new(),
-            (None, _) if e.message_type == mail_message_type::CALENDAR => {
-                let title = e.subject.split_once(':').map_or("", |(_, t)| t);
-                let key = if e.flags & mail_flags::CALENDAR_INVITE_REMOVED != 0 {
-                    "CALENDAR_INVITE_REMOVED_MAIL_SUBJECT"
-                } else {
-                    "CALENDAR_EVENT_REMOVED_MAIL_SUBJECT"
-                };
-                get_text(key)
-                    .map(|t| t.replacen("%s", title, 1))
-                    .unwrap_or_default()
-            }
-            (None, _) => e.subject.clone(),
-        };
-        let template = self
-            .templates
-            .as_deref()
-            .filter(|_| e.mail_template_id != 0)
-            .and_then(|t| t.0.get(&e.mail_template_id));
-        // The list handler's last step on the subject, over any type's own (`0x572177`).
-        if let Some(template) = template {
-            subject.clone_from(&template.subject);
-        }
+        let template = self.template(e);
+        let mut subject = row
+            .subject
+            .clone()
+            .unwrap_or_else(|| self.composed_subject(e, get_text));
         if e.flags & mail_flags::COD_PAYMENT != 0 {
             if let Some(t) = get_text("COD_PAYMENT") {
                 subject = t.replacen("%s", &subject, 1);
@@ -642,12 +693,13 @@ impl MailLookups<'_, '_> {
             .map(|a| a.entry);
 
         let has_letter = !e.body.is_empty() || e.mail_template_id != 0;
+        let body_filtered = !e.body.is_empty() && e.message_type == mail_message_type::NORMAL;
         let body = if e.body.is_empty() {
             template.map(|t| crate::npc_text::substitute(&t.body, macros))
         } else {
             match e.message_type {
                 mail_message_type::AUCTION => None,
-                // The profanity filter is not modelled.
+                // `GetInboxText` masks it at the call.
                 mail_message_type::NORMAL => Some(e.body.clone()),
                 // The notice's sentence: who, which event and when (`0x570cd0`); a name still in
                 // flight prints as MSVC's `%s` of a null pointer.
@@ -734,6 +786,7 @@ impl MailLookups<'_, '_> {
             subject,
             attachments,
             body,
+            body_filtered,
             stationery_texture: stationery_row.map(|r| r.texture.clone()),
             takeable,
             is_invoice: invoice_item.is_some(),

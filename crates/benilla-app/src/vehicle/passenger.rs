@@ -968,8 +968,8 @@ pub(crate) fn hold_move(
         let mut commands = world.commands();
         match key_bone {
             None => super::ride::end_ride_loop(&mut commands, vehicle, slot),
-            Some(kb) => super::ride::key_bones(&mut commands, vehicle, move |k| {
-                k.forget_ride(unit, kb);
+            Some(kb) => super::ride::key_bones(&mut commands, vehicle, move |p, _| {
+                p.forget_vehicle_ride(unit, kb);
             }),
         }
         world.flush();
@@ -1119,8 +1119,8 @@ fn waits_over(
         .collect()
 }
 
-/// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, per-bone
-/// slots, grab events, and the one-shot that plays the seat anim on the vehicle.
+/// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, grab
+/// events, and the one-shot that plays the seat anim on the vehicle.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct VehicleWaits<'w, 's> {
     anims: Query<
@@ -1128,16 +1128,16 @@ pub(super) struct VehicleWaits<'w, 's> {
         's,
         (
             &'static crate::creature_anim::AnimDriver,
-            &'static AnimationPlayer,
-            &'static AnimationTransitions,
+            &'static benilla_world::rig_anim::AnimPlayer,
             &'static benilla_assets::ModelAnimations,
-            Option<&'static benilla_world::rig_anim::KeyBoneAnims>,
         ),
     >,
     /// The vehicles whose model queues the anim until it loads.
     loading: Query<'w, 's, (), With<crate::creature_anim::LoadSeat>>,
     anim_data: Option<Res<'w, crate::creature_anim::AnimData>>,
     anim_events: Option<MessageReader<'w, 's, crate::creature_anim::AnimSoundEvent>>,
+    clock: Option<Res<'w, benilla_world::rig_anim::AnimClock>>,
+    time: Option<Res<'w, Time>>,
     seq: Option<ResMut<'w, crate::creature_anim::PlaySeq>>,
     out: Option<MessageWriter<'w, crate::creature_anim::EmoteAnim>>,
 }
@@ -1148,14 +1148,14 @@ impl VehicleWaits<'_, '_> {
     fn play(&mut self, commands: &mut Commands, vehicle: Entity, anim: u16, key_bone: Option<u8>) {
         if let Some(kb) = key_bone {
             let catalog = self.anim_data.as_deref().map(|d| &d.0);
-            if let Ok((_, _, _, anims, _)) = self.anims.get(vehicle) {
-                if anims.pose.key_bone(kb).is_some() {
+            if let Ok((_, _, anims)) = self.anims.get(vehicle) {
+                if let Some(bone) = anims.pose.key_bone(kb) {
                     if let Some(clip) =
                         crate::creature_anim::resolved_clip_index(anims, anim, catalog)
                     {
-                        let duration = anims.clips[clip].duration;
-                        super::ride::key_bones(commands, vehicle, move |k| {
-                            k.play(kb, clip, duration, false);
+                        let clip_data = anims.clips[clip].clone();
+                        super::ride::key_bones(commands, vehicle, move |p, clock| {
+                            p.play_vehicle_key_bone(bone, clip as u16, &clip_data, clock);
                         });
                     }
                 }
@@ -1186,37 +1186,40 @@ impl VehicleWaits<'_, '_> {
         if let Some(until) = w.until_s {
             return now >= until;
         }
-        if let Some(kb) = w.key_bone {
-            let Ok((_, _, _, anims, kba)) = self.anims.get(w.vehicle) else {
-                return waited > 0.1;
-            };
-            let Some(slot) = kba.and_then(|k| k.get(kb)) else {
-                // Inserted via commands on the first frame; if still absent after a frame, done.
-                return waited > 0.1;
-            };
-            let fired = anims.clips.get(slot.clip).is_some_and(|clip| {
-                clip.events.iter().any(|ev| {
-                    is_wait_event(ev.ident, w.entering, w.seat)
-                        && ev.time > slot.prev_elapsed
-                        && ev.time <= slot.elapsed
-                })
-            });
-            // A ride loop on the bone cut the anim or followed its end (`0x748f91`, `0x757396`).
-            return fired || slot.finished || slot.looping;
-        }
         if events
             .iter()
             .any(|&(e, ident)| e == w.vehicle && is_wait_event(ident, w.entering, w.seat))
         {
             return true;
         }
+        let now_ms = self
+            .clock
+            .as_deref()
+            .map(|c| c.now_ms)
+            .or_else(|| self.time.as_deref().map(|t| t.elapsed().as_millis() as i64))
+            .unwrap_or((now * 1000.0) as i64);
+        if let Some(kb) = w.key_bone {
+            let Ok((_, player, anims)) = self.anims.get(w.vehicle) else {
+                return waited > 0.1;
+            };
+            let Some(bone) = anims.pose.key_bone(kb) else {
+                return waited > 0.1;
+            };
+            let Some(state) = player.bone(bone) else {
+                // Inserted via commands on the first frame; if still absent after a frame, done.
+                return waited > 0.1;
+            };
+            let slot = state.current;
+            let period = slot.period_ms();
+            let window_ended = slot.clip.is_none()
+                || slot.is_finished(now_ms)
+                || (slot.looping && period > 0 && now_ms >= slot.start_ms + period - 1);
+            return window_ended;
+        }
         let catalog = self.anim_data.as_deref().map(|d| &d.0);
-        let live = self
-            .anims
-            .get(w.vehicle)
-            .is_ok_and(|(drv, player, tr, anims, _)| {
-                crate::creature_anim::oneshot_is_live(drv, player, tr, anims, catalog)
-            });
+        let live = self.anims.get(w.vehicle).is_ok_and(|(drv, player, anims)| {
+            crate::creature_anim::oneshot_is_live(drv, player, anims, catalog, now_ms)
+        });
         // The play lands a frame after it is sent, or as the model loads.
         !live && !self.loading.contains(w.vehicle) && waited > 0.1
     }
@@ -2226,9 +2229,7 @@ mod tests {
             w.entity_mut(cart).insert((
                 VehicleSeatLoop(vec![(0, 111), (1, 112)]),
                 benilla_assets::ModelAnimations {
-                    graph: Handle::default(),
                     clips: Vec::new(),
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),

@@ -2599,7 +2599,7 @@ pub fn entityuvscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
          {alpha_live} of them with a live loop — and every one of them is sampled per instance: \
          `entities::attach::dress::spawn_part` inserts `MatAnim::following(anim, unit)` on each \
          part and card (and `equipment::spawn` on each held item), which \
-         `doodad_anim::sample_mat_anim` ticks every frame off the instance's own AnimationPlayer. \
+         `doodad_anim::sample_mat_anim` ticks every frame off the instance's own AnimPlayer. \
          Counted here so the report cannot be read as `the entity lane runs no material \
          animation`: it runs exactly one of the three channels, and that one is per-instance \
          already."

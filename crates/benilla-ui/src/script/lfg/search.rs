@@ -490,6 +490,18 @@ fn compare(
     Ordering::Equal
 }
 
+/// `row` with the string at `at` through the profanity masker, asked once the engine is put back.
+fn masked_at(lua: &Lua, mut row: MultiValue, at: usize) -> mlua::Result<MultiValue> {
+    let held = match row.get(at) {
+        Some(Value::String(s)) => Some(s.to_str()?.to_string()),
+        _ => None,
+    };
+    if let Some(held) = held {
+        row[at] = text(lua, &crate::script::calls::masked(lua, &held))?;
+    }
+    Ok(row)
+}
+
 /// The 28 values every result ends with (`0x5529e0`); with no player, eight nils, `false`, then
 /// nineteen nils.
 fn stats_values(p: Option<&Player>, out: &mut Vec<Value>) {
@@ -602,7 +614,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 IntCast::ToInteger,
             )?;
             let unknown = unknown(lua);
-            read(lua, |_m, lfg| {
+            let row = read(lua, |_m, lfg| -> mlua::Result<MultiValue> {
                 let s = &lfg.search;
                 let Some((map, difficulty)) = dungeon_scope(lfg) else {
                     return Ok(MultiValue::new());
@@ -650,7 +662,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ];
                 stats_values(Some(p), &mut out);
                 Ok(values(out))
-            })
+            })?;
+            // The fifth value, the comment, is masked on a copy (`0x556166`).
+            masked_at(lua, row, 4)
         })?,
     )?;
 
@@ -663,7 +677,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let index = index_arg(lua, index, usage, IntCast::Chop)?;
             let member = chop_arg(lua, member, usage)? as i64;
             let unknown = unknown(lua);
-            read(lua, |m, lfg| {
+            let mut found = false;
+            let row = read(lua, |m, lfg| -> mlua::Result<MultiValue> {
                 let s = &lfg.search;
                 let Some((party, _)) = index.and_then(|i| s.shown.row(s.solo_first, i)) else {
                     return Ok(MultiValue::new());
@@ -675,6 +690,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut out = Vec::with_capacity(34);
                 match hit {
                     Some((p, name)) => {
+                        found = true;
                         let friend = m.friend_of(p.guid).is_some();
                         let ignored = m.ignore_named(&name.name);
                         out.push(text(lua, &name.name)?);
@@ -703,7 +719,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     }
                 }
                 Ok(values(out))
-            })
+            })?;
+            // The sixth value, a member's comment, is masked on a copy (`0x55645a`).
+            if found {
+                masked_at(lua, row, 5)
+            } else {
+                Ok(row)
+            }
         })?,
     )?;
 

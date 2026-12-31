@@ -3,6 +3,7 @@
 //! it. Pure predicates answering the reference's reason codes, called by [`super::cast_send`]'s
 //! ladder in its order. Only the cast attempt reaches, never the greying walk.
 
+use super::dispel_leg::Stance;
 use super::SpellModifiers;
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::{RangeUnit, SpellDisplay, SpellRange};
@@ -181,7 +182,7 @@ pub(super) fn cast_aura_refusal(
     None
 }
 
-/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, and AttributesEx 0x100 (`0x80362a`) with 0x6e; its last leg from `0x80368d` is open as #2351.
+/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, AttributesEx 0x100 (`0x80362a`) with 0x6e, and nothing to dispel or steal (`0x80368d`, [`super::dispel_leg`]) with 0x56 or 0x57.
 pub(super) fn cast_target_refusal(
     spell: &SpellDisplay,
     spells: &crate::ui_action::Spells,
@@ -195,6 +196,7 @@ pub(super) fn cast_target_refusal(
         Option<&crate::unit_auras::UnitAuras>,
     )>,
     mut waived: impl FnMut() -> bool,
+    stance: impl FnMut(&crate::net::ObjectStore, bool) -> Stance,
 ) -> Option<u8> {
     // `0x80adc0`-`0x80ade9`: the caster joins the list when any implicit target is 1 (the unit itself).
     let cast_self = spell
@@ -268,7 +270,19 @@ pub(super) fn cast_target_refusal(
             return Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6e));
         }
     }
-    None
+    // A bound object with no unit here leaves the dispel leg to the server.
+    if target_bound && !target.is_some_and(|(store, _)| store.0.is_unit()) {
+        return None;
+    }
+    let units = [
+        target.filter(|_| target_bound).map(|unit| (unit, false)),
+        caster.filter(|_| cast_self).map(|unit| (unit, true)),
+    ];
+    if cast_self && units[1].is_none() {
+        return None;
+    }
+    super::dispel_leg::dispel_refusal(spell, &spells.catalog, &units, stance)
+        .map(benilla_protocol::messages::wotlk_cast_fail_shared)
 }
 
 /// `SPELL_FAILED_NOT_IN_ARENA` and `_ONLY_IN_ARENA` in 3.3.5a's numbering (`0x7396bb`, `0x7396e9`).
@@ -2024,7 +2038,15 @@ mod cc_refusal_tests {
             Option<&crate::unit_auras::UnitAuras>,
         )>,
                      waived: bool| {
-            cast_target_refusal(d, &spells, bound, target, caster, || waived)
+            cast_target_refusal(
+                d,
+                &spells,
+                bound,
+                target,
+                caster,
+                || waived,
+                |_, _| Stance::Unknown,
+            )
         };
         let need_state = SpellDisplay {
             target_aura_state: 1,
