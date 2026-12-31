@@ -686,6 +686,42 @@ fn ritual_refuses(
         .is_some_and(|c| group_test(me, c, true, names, party, Some(units), me.0.object_guid()))
 }
 
+/// What [`ritual_refuses`] reads beside the object, for the cursor and the click.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct RitualCheck<'w, 's> {
+    auras: Query<'w, 's, &'static UnitAuras>,
+    /// The server's attack start on us or our swing sent: the guid `[player+0xa20]`.
+    self_attack: Query<'w, 's, (), SelfAttacking>,
+}
+
+impl RitualCheck<'_, '_> {
+    /// Whether the object `go` is a ritual whose own use check refuses `me`.
+    pub(super) fn refuses(
+        &self,
+        go: &ObjectStore,
+        template: Option<&crate::go_templates::GoTemplate>,
+        me: &ObjectStore,
+        inputs: &super::lock::GoLockInputs,
+        names: Option<&crate::names::NameCache>,
+        party: &dyn super::GroupMembers,
+    ) -> bool {
+        go.0.gameobject_type_id() == GO_TYPE_RITUAL
+            && ritual_refuses(
+                template.map_or(0, |t| t.ritual_spell),
+                go,
+                me,
+                !self.self_attack.is_empty(),
+                inputs.spells.as_deref().map(|s| &s.catalog),
+                names,
+                party,
+                &CursorUnits {
+                    objects: &inputs.objects,
+                    auras: &self.auras,
+                },
+            )
+    }
+}
+
 /// The streamed units [`ritual_refuses`] looks up.
 struct CursorUnits<'a, 'w, 's> {
     objects: &'a crate::net::Objects<'w, 's>,
@@ -880,10 +916,7 @@ pub(super) struct CursorInputs<'w, 's> {
     // The attack-now check's auto-dismount CVars (`0x71b0c0`).
     auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
     auto: crate::spell::AutoChecks<'w>,
-    // The ritual use check's aura tables and our auto-attack.
-    auras: Query<'w, 's, &'static UnitAuras>,
-    /// The server's attack start on us or our swing sent: the guid `[player+0xa20]`.
-    self_attack: Query<'w, 's, (), SelfAttacking>,
+    ritual: RitualCheck<'w, 's>,
 }
 
 /// Our player with its attack guid set.
@@ -959,8 +992,7 @@ pub(super) fn classify(
         auto,
         go_range,
         self_guid,
-        auras,
-        self_attack,
+        ritual,
     } = inputs;
     let party = super::party_of(group.as_deref());
     let skin_max_range = |spell_id: u32, target: Option<benilla_formats::RangeUnit>| -> f32 {
@@ -1013,20 +1045,8 @@ pub(super) fn classify(
         );
         let kind = go_cursor_kind(store.0.gameobject_type_id(), lock_cursor);
         // The ritual's own check (`0x712080`), then the shared one.
-        let ritual_refused = store.0.gameobject_type_id() == GO_TYPE_RITUAL
-            && ritual_refuses(
-                tmpl.map_or(0, |t| t.ritual_spell),
-                store,
-                self_store,
-                !self_attack.is_empty(),
-                spells.as_deref().map(|s| &s.catalog),
-                names.as_deref(),
-                party,
-                &CursorUnits {
-                    objects: &go_inputs.objects,
-                    auras,
-                },
-            );
+        let ritual_refused =
+            ritual.refuses(store, tmpl, self_store, go_inputs, names.as_deref(), party);
         // `usable`'s lock arm then range arm; its player-state arm is not applied. The lock arm
         // needs `GO_FLAG_LOCKED`, so an herb the player cannot gather stays lit and refuses on the
         // click, while a padlocked door grays.

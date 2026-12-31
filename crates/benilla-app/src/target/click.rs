@@ -473,6 +473,7 @@ pub(crate) struct Dispatch<'w, 's> {
     // The auto-stand and auto-unshift checks (`0x71b090`, `0x71b130`), and the form's auras.
     checks: crate::spell::AutoChecks<'w>,
     self_auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras, With<SelfPlayer>>,
+    ritual: cursor_mode::RitualCheck<'w, 's>,
     // `SpellShapeshiftForm.dbc`'s flags, the barber chair's shapeshift test.
     sheet: Option<Res<'w, crate::ui_char::SheetTables>>,
     setter: scan::SetterInputs<'w, 's>,
@@ -924,6 +925,19 @@ impl Dispatch<'_, '_> {
                 .as_deref()
                 .is_some_and(|l| l.0.slots(lock_id).is_some());
         let go_type = go.map_or(-1, |(s, _)| s.0.gameobject_type_id());
+        // The ritual's own check comes ahead of the shared one and names no error (`0x71219b`), so
+        // the use ends there with nothing sent (`0x70f6aa`).
+        let party = super::party_of(self.skin.group.as_deref());
+        let names = self.skin.names.as_deref();
+        if let (Some((s, _)), Some(me)) = (go, self_store) {
+            if self
+                .ritual
+                .refuses(s, template, me, &self.go_inputs, names, party)
+            {
+                debug!("right-click gameobject {guid:#x}: refused by the ritual's own check");
+                return;
+            }
+        }
         let usable_mounted = go_usable_mounted(go_type, allow_mounted);
         let (form, form_flags) = self.form_state();
         let leaves_form = crate::spell::validator::form_blocks_interact(form, form_flags);
@@ -3587,6 +3601,30 @@ mod tests {
                 (cursor_mode::CursorKind::Interact, unable),
                 "type {go_type}, creator {creator:#x}, swung {swung}"
             );
+        }
+    }
+
+    /// The use runs the ritual's check as well (`0x70f69f`): an outsider's ritual sends nothing and
+    /// says nothing, near or far; one no player made is used.
+    #[test]
+    fn an_outsiders_ritual_is_not_used() {
+        const F_CREATED_BY: u16 = benilla_protocol::field::FIELD_GAMEOBJECT_CREATED_BY;
+        for (creator, distance, used) in [(0x77, 2.0, false), (0x77, 60.0, false), (0, 2.0, true)] {
+            let (mut world, _vendor, rx) = walking_world(Vec3::ZERO, true);
+            let object = spawn_object(&mut world, 18, Vec3::new(0.0, 0.0, -distance));
+            world
+                .entity_mut(object)
+                .insert(store(&[(GO_TYPE_FIELD, 18 << 8), (F_CREATED_BY, creator)]));
+            let errors = click_far_object(&mut world, object, distance);
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let what = format!("creator {creator:#x} at {distance}: {sent:?}");
+            let is_use = |c: &ClientCommand| matches!(c, ClientCommand::GameObjUse { guid: CHEST });
+            assert_eq!(sent.iter().any(is_use), used, "{what}");
+            assert!(
+                used || (sent.is_empty() && errors.is_empty()),
+                "{what}, {errors:?}"
+            );
+            assert!(!world.resource::<crate::player::Approach>().active());
         }
     }
 
