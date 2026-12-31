@@ -27,9 +27,10 @@ const MIN_HEADROOM: f32 = 1.0 / 9.0;
 
 /// The followed unit's place in a liquid, the two bits `0x6049c0` writes into `[cam+0x98]`. Both are
 /// cleared before any test, so every frame derives them anew: no hysteresis.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum WaterBand {
     /// Neither bit: no liquid.
+    #[default]
     Clear,
     /// `0x100000`: at the surface; the floor lifts the pivot to `surface + 2/9`.
     Surface,
@@ -53,6 +54,24 @@ pub(super) fn classify(surface_y: Option<f32>, feet_y: f32, body: f32) -> (Water
         WaterBand::Submerged
     };
     (band, d)
+}
+
+/// The free look sync's `cameraDive` limit on the pitch it hands the mover (`0x6024c6`-`0x6025a8`),
+/// radians up: at the surface a look down short of `cameraSubmergePitch` is level, and under water a
+/// look up short of a negative `cameraSurfacePitch` is. The camera's pitch is left as it is.
+pub(super) fn dive_limit(pitch: f32, band: WaterBand, options: &CameraOptions) -> f32 {
+    let down = -pitch;
+    let level = options.dive
+        && match band {
+            WaterBand::Surface => down > 0.0 && down < options.submerge_pitch.to_radians(),
+            WaterBand::Submerged => down < 0.0 && down > options.surface_pitch.to_radians(),
+            WaterBand::Clear => false,
+        };
+    if level {
+        0.0
+    } else {
+        pitch
+    }
 }
 
 /// The floor/cap pair the corridor block leaves in `[ebp-0x4]` / `[ebp-0xc]`.
@@ -345,6 +364,42 @@ mod tests {
             let open = ceiling.map(|y: f32| (y - c.floor) / r);
             let got = pivot_height(&c, r, open, body);
             assert!((got - want).abs() < 1e-5, "{live}, {ceiling:?}: {got}");
+        }
+    }
+
+    /// `cameraDive`'s two dead zones, degrees up: a look down short of `cameraSubmergePitch` at the
+    /// surface, and under water a look up short of a negative `cameraSurfacePitch`, are level.
+    #[test]
+    fn a_swimmers_look_short_of_a_dive_limit_is_level() {
+        use WaterBand::{Clear, Submerged, Surface};
+        let stock = CameraOptions::default();
+        let up = CameraOptions {
+            surface_pitch: -10.0,
+            ..default()
+        };
+        let off = CameraOptions { dive: false, ..up };
+        for (options, band, pitch, want) in [
+            (&stock, Surface, -1.0, 0.0),
+            (&stock, Surface, -17.9, 0.0),
+            (&stock, Surface, -18.1, -18.1),
+            (&stock, Surface, -89.0, -89.0),
+            (&stock, Surface, 40.0, 40.0),
+            (&stock, Submerged, -10.0, -10.0),
+            (&stock, Submerged, 10.0, 10.0),
+            (&up, Submerged, 9.9, 0.0),
+            (&up, Submerged, 10.1, 10.1),
+            (&up, Submerged, -5.0, -5.0),
+            (&up, Surface, 5.0, 5.0),
+            (&up, Clear, -10.0, -10.0),
+            (&up, Clear, 5.0, 5.0),
+            (&off, Surface, -10.0, -10.0),
+            (&off, Submerged, 5.0, 5.0),
+        ] {
+            let got = dive_limit(f32::to_radians(pitch), band, options).to_degrees();
+            assert!(
+                (got - want).abs() < 1e-4,
+                "{band:?} at {pitch}: {got}, not {want}"
+            );
         }
     }
 

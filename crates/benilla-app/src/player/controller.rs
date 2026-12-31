@@ -249,7 +249,15 @@ fn relative_move(
         (&subject, &options),
         hold_pitch,
     );
-    let sync = turned?;
+    let mut sync = turned?;
+    // Read here, ahead of the sets that end a tracking walk (`0x6024c6` before `0x6025c5`).
+    sync.aim_pitch = camera::limit_sync_pitch(
+        sync.aim_pitch,
+        player.auto_forward || player.auto_turning,
+        body.single().ok(),
+        &rig,
+        &options,
+    );
     // The body hand-off's gate, as the movement idle reads it ([`control_body`]).
     let (stunned, dead, stand_byte) = body
         .single()
