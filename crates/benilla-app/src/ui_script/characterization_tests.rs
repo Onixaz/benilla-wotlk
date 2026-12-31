@@ -2382,6 +2382,8 @@ fn quest_dialogs_and_the_escort_confirm() {
         })
     };
     let verbs = &["qtitle", "qdone"];
+    // The giver held, as the setter needs (`0x58c5bb`).
+    rig.packets(vec![npc_create(NPC, 0x2)], 1);
     let mut seen = Vec::new();
     for ev in [detail(), progress(), offer()] {
         seen.push(pin(&rig.packets(vec![ev], 2), DIALOG_EVENTS, verbs));
@@ -2420,19 +2422,27 @@ fn quest_dialogs_and_the_escort_confirm() {
         DIALOG_EVENTS,
         &[],
     ));
-    // No NPC is in view, so no panel takes the interact target (`0x58c5c7`) and nothing closes one: no `QUEST_FINISHED`.
+    // The giver is held, so each panel takes the interact target and closes the window open on it first (`0x58c6cc` -> `0x518d50`).
     let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
         seen,
         vec![
             lines(&["QUEST_DETAIL | qtitle=Charz qdone=nil"]),
-            lines(&["QUEST_PROGRESS | qtitle=Charz qdone=1"]),
-            lines(&["QUEST_COMPLETE | qtitle=Charz qdone=nil"]),
+            lines(&[
+                "QUEST_FINISHED | qtitle=Charz qdone=nil",
+                "QUEST_PROGRESS | qtitle=Charz qdone=1",
+            ]),
+            lines(&[
+                "QUEST_FINISHED | qtitle=Charz qdone=1",
+                "QUEST_COMPLETE | qtitle=Charz qdone=nil",
+            ]),
             // The template is not cached: the turn-in waits for its answer (`0x6d1192`).
             lines(&[]),
             // Each handler fires its panel's event in its turn (`0x58dfb5`, then `0x58bb4c`).
             lines(&[
+                "QUEST_FINISHED | qtitle=Charz qdone=nil",
                 "QUEST_DETAIL | qtitle=Charz qdone=nil",
+                "QUEST_FINISHED | qtitle=Charz qdone=nil",
                 "QUEST_PROGRESS | qtitle=Charz qdone=1",
             ]),
             lines(&["QUEST_ACCEPT_CONFIRM Escort Charz"]),
@@ -2456,7 +2466,11 @@ fn a_dialog_and_a_slot_update_in_one_frame_fire_the_log_update_last() {
         })
     };
     let events = &["QUEST_DETAIL", "QUEST_LOG_UPDATE"];
-    rig.packets(vec![quest_template(0)], 3);
+    // The giver held, as the setter needs (`0x58c5bb`).
+    rig.packets(
+        vec![quest_template(0), npc_create(0xF130_0000_0100_0001, 0x2)],
+        3,
+    );
     let dialog_first = rig.packets(
         vec![
             detail(),
@@ -11001,7 +11015,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
                 }),
             );
         if publish {
-            crate::ui_quest::publish_panel(world);
+            crate::ui_quest::publish_panel(world, None);
         } else {
             // Published with no `QUEST_GREETING`, so the stock `PLAYER_ENTERING_WORLD` hide (`0x5281a6`, ahead of the quest part) finds no frame shown to close.
             crate::ui_script::live::with_live_world(world, |s| {
