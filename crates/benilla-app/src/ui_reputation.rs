@@ -15,11 +15,14 @@
 use bevy::prelude::*;
 
 use benilla_formats::{FactionCatalog, FactionInfo};
+use benilla_protocol::messages::FACTION_LIST_LEN;
 use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
 use benilla_ui::script::{FactionEntry, FactionFlag, FactionList, FactionTable, ReputationSend};
 
 use crate::char_select::ClientState;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, Reputations};
+use crate::net::{
+    ClientCommand, FactionSlots, NetCommands, NetHandlerApp, ObjectStore, Reputations,
+};
 use crate::target::Factions;
 
 /// Rank `r` spans `RANK_BOUNDS[r]..RANK_BOUNDS[r + 1]`, the client's table at `0xa2d2fc`, the edges
@@ -36,33 +39,6 @@ const FACTION_FLAG_RANK_SHOWN: u8 = 0x80;
 #[derive(Resource, Default)]
 pub(crate) struct ReputationList(pub(crate) FactionList);
 
-/// The reputation store's two other columns per slot (`0xc22b70`, 16 bytes a slot): the faction
-/// id (`+0x0`) and the race/class base (`+0x8`). Only the list's world entry writes them
-/// (`0x5d2d1f`, `0x5d2d6e`) and the game shutdown zeroes them (`0x5d15ba`); every reader takes
-/// them from here, so before the first world entry a slot names faction 0 with base 0.
-#[derive(Resource)]
-pub(crate) struct FactionSlots(
-    pub(crate) [(u32, i32); benilla_protocol::messages::FACTION_LIST_LEN],
-);
-
-impl Default for FactionSlots {
-    fn default() -> Self {
-        Self([(0, 0); benilla_protocol::messages::FACTION_LIST_LEN])
-    }
-}
-
-impl FactionSlots {
-    /// The faction a slot names, 0 past the store (`0x5d2155`).
-    fn faction(&self, slot: usize) -> u32 {
-        self.0.get(slot).map_or(0, |s| s.0)
-    }
-
-    /// The base a slot carries, 0 past the store.
-    fn base(&self, slot: usize) -> i32 {
-        self.0.get(slot).map_or(0, |s| s.1)
-    }
-}
-
 /// The reputation handlers and the list's game-shutdown clear.
 pub(crate) struct UiReputationPlugin;
 
@@ -70,7 +46,6 @@ impl Plugin for UiReputationPlugin {
     fn build(&self, app: &mut App) {
         use SessionEventKind as K;
         app.init_resource::<ReputationList>()
-            .init_resource::<FactionSlots>()
             // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT`, which still read
             // the list (`0x529160`: `0x528f00`, then `0x5d14f0` at `0x5291b3`).
             .add_systems(
@@ -86,15 +61,11 @@ impl Plugin for UiReputationPlugin {
 
 /// The game shutdown's clear (`0x5d14f0`): no rows, no headers, no selection (`0x5d14f9`), then
 /// every slot's faction, flags, base and standing zeroed (`0x5d15ba`).
-fn shutdown(
-    mut list: ResMut<ReputationList>,
-    mut slots: ResMut<FactionSlots>,
-    store: Option<ResMut<Reputations>>,
-) {
+fn shutdown(mut list: ResMut<ReputationList>, store: Option<ResMut<Reputations>>) {
     *list = ReputationList::default();
-    *slots = FactionSlots::default();
     if let Some(mut store) = store {
         store.0.fill((0, 0));
+        store.2 = FactionSlots::default();
     }
 }
 
@@ -155,8 +126,6 @@ fn reputation_slot(list_id: u32, opcode: &str) -> Option<usize> {
 /// player's descriptor and the wire.
 pub(crate) struct AppFactions<'a> {
     pub(crate) store: &'a mut Reputations,
-    /// The store's faction and base columns.
-    pub(crate) slots: &'a FactionSlots,
     pub(crate) catalog: Option<&'a FactionCatalog>,
     /// The active player's descriptor, `None` before our create.
     pub(crate) player: Option<&'a ObjectFields>,
@@ -180,7 +149,7 @@ impl AppFactions<'_> {
             .and_then(|i| self.store.0.get(i))
             .copied()
             .unwrap_or((0, 0));
-        let base = slot.map_or(0, |i| self.slots.base(i));
+        let base = slot.map_or(0, |i| self.store.2.base(i));
         reputation_row(
             faction_id,
             info,
@@ -224,11 +193,11 @@ impl AppFactions<'_> {
     /// rank reads (`0x5d0600`: `0x5d063a`); `None` for faction 0 or one without a record.
     fn slot_base(&self, list_id: u32) -> Option<(String, i32)> {
         let catalog = self.catalog?;
-        let id = self.slots.faction(usize::try_from(list_id).ok()?);
+        let id = self.store.2.faction(usize::try_from(list_id).ok()?);
         let f = catalog.reputation_faction(id)?;
         Some((
             catalog.faction_name(id).unwrap_or_default().to_string(),
-            self.slots.base(usize::try_from(f.rep_index).ok()?),
+            self.store.2.base(usize::try_from(f.rep_index).ok()?),
         ))
     }
 }
@@ -251,7 +220,7 @@ impl FactionTable for AppFactions<'_> {
 
     /// The store's faction id at the slot (`0x5d0913`, `0x5d1285`), read as [`Self::faction`].
     fn slot_faction(&self, rep_list_id: u32) -> Option<FactionEntry> {
-        let id = self.slots.faction(usize::try_from(rep_list_id).ok()?);
+        let id = self.store.2.faction(usize::try_from(rep_list_id).ok()?);
         self.read_record(id, self.catalog?.reputation_faction(id)?)
     }
 
@@ -352,12 +321,11 @@ fn with_table<R>(
     world: &mut World,
     f: impl FnOnce(&mut FactionList, &mut AppFactions) -> R,
 ) -> Option<R> {
-    let (out, reacted) = with_parts(world, |list, store, slots, world| {
+    let (out, reacted) = with_parts(world, |list, store, world| {
         // The read verbs write nothing (`0x5cff20`, `0x5d0da0`, `0x5d1240`): only a written flag
         // marks the store changed for the reaction readers.
         let mut table = AppFactions {
             store: store.bypass_change_detection(),
-            slots,
             catalog: world.get_resource::<Factions>().map(|f| f.catalog()),
             player: active_player(world),
             net: world.get_resource::<NetCommands>(),
@@ -378,23 +346,19 @@ fn with_table<R>(
     Some(out)
 }
 
-/// `f` over the list, the store, the slot columns and the rest of the `World`, `None` without the
-/// store.
+/// `f` over the list, the store and the rest of the `World`, `None` without the store.
 fn with_parts<R>(
     world: &mut World,
-    f: impl FnOnce(&mut FactionList, &mut Mut<Reputations>, &mut FactionSlots, &World) -> R,
+    f: impl FnOnce(&mut FactionList, &mut Mut<Reputations>, &World) -> R,
 ) -> Option<R> {
     if !world.contains_resource::<Reputations>() {
         return None;
     }
     world.init_resource::<ReputationList>();
-    world.init_resource::<FactionSlots>();
     Some(
         world.resource_scope(|world, mut list: Mut<ReputationList>| {
             world.resource_scope(|world, mut store: Mut<Reputations>| {
-                world.resource_scope(|world, mut slots: Mut<FactionSlots>| {
-                    f(&mut list.0, &mut store, &mut slots, world)
-                })
+                f(&mut list.0, &mut store, world)
             })
         }),
     )
@@ -444,12 +408,7 @@ pub(crate) fn enter_world(world: &mut World) {
 /// (`0x5d2d1f`) and, when one of its four race/class slots fits the player, that slot's base
 /// (`0x5d2d6e`, the last fitting one standing) and the add of a met slot (`0x5d2d89`), which reads
 /// the id just written; then the "Inactive" header row, whose index is returned.
-fn walk(
-    list: &mut FactionList,
-    store: &mut Mut<Reputations>,
-    slots: &mut FactionSlots,
-    world: &World,
-) -> Option<usize> {
+fn walk(list: &mut FactionList, store: &mut Mut<Reputations>, world: &World) -> Option<usize> {
     use benilla_formats::faction_flags as flag;
     let player = active_player(world)?;
     let (race, class) = (
@@ -464,15 +423,19 @@ fn walk(
     for (id, info) in records {
         let Some(slot) = usize::try_from(info.rep_index)
             .ok()
-            .filter(|&i| i < slots.0.len())
+            .filter(|&i| i < FACTION_LIST_LEN)
         else {
             continue;
         };
-        slots.0[slot].0 = id;
+        store.bypass_change_detection().2 .0[slot].0 = id;
         if info.slot_for(race, class).is_none() {
             continue;
         }
-        slots.0[slot].1 = info.base_for(race, class);
+        // A moved base re-ranks the faction, so it marks the store for the reaction readers.
+        let base = info.base_for(race, class);
+        if store.2.base(slot) != base {
+            store.2 .0[slot].1 = base;
+        }
         let met = store
             .0
             .get(slot)
@@ -480,7 +443,6 @@ fn walk(
         if met {
             let table = AppFactions {
                 store: store.bypass_change_detection(),
-                slots,
                 catalog,
                 player: Some(player),
                 net: None,

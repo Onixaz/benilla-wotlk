@@ -921,7 +921,7 @@ mod tests {
             target_owner_store: None,
             self_store: Some(&me),
             factions: None,
-            reputations: &Reputations(Vec::new(), Vec::new()),
+            reputations: &Reputations::default(),
             types: Default::default(),
             group: Default::default(),
         };
@@ -997,7 +997,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 35),
             (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x1000),
         ]));
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let rel = |target| TargetRelations {
             target_store: Some(target),
             target_owner_store: None,
@@ -1213,7 +1213,8 @@ mod tests {
     }
 
     fn rel_none() -> TargetRelations<'static> {
-        static EMPTY: Reputations = Reputations(Vec::new(), Vec::new());
+        static EMPTY: Reputations =
+            Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
         TargetRelations {
             target_store: None,
             target_owner_store: None,
@@ -1234,7 +1235,7 @@ mod tests {
             let mut world = World::new();
             world.insert_resource(SelfGuid(Some(0x10)));
             world.insert_resource(AutoSelfCast(true));
-            world.insert_resource(Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(Reputations::default());
             world.insert_resource(GuidIndex::default());
             let mut player = crate::player::Player::with_move_flags(word);
             player.swim_status = status;
@@ -1261,7 +1262,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(SelfGuid(Some(OWNER)));
         world.insert_resource(AutoSelfCast(true));
-        world.insert_resource(Reputations(Vec::new(), Vec::new()));
+        world.insert_resource(Reputations::default());
         world.insert_resource(GuidIndex::default());
         let owner = world
             .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[

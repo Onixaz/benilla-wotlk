@@ -746,13 +746,7 @@ pub(crate) fn generic_reaction(
             }
             if own.unit_flags2() & UNIT_FLAG2_IGNORE_REPUTATION == 0 {
                 if let Some(info) = catalog.reputation_faction(tpl.faction) {
-                    let standing = reputations
-                        .0
-                        .get(info.rep_index as usize)
-                        .map_or(0, |&(_flags, s)| s);
-                    let race = own.unit_race().unwrap_or(0);
-                    let class = own.unit_class().unwrap_or(0);
-                    return Some(reputation_rank(info.base_for(race, class) + standing));
+                    return Some(reputation_rank(reputations.standing(info.rep_index)));
                 }
             }
         }
@@ -1822,7 +1816,11 @@ mod tests {
             ),
         ]));
         let faction = factions.0.template(31).expect("template 31").faction;
-        let forced = Reputations(Vec::new(), vec![(faction + 1, 4), (faction, 1)]);
+        let forced = Reputations(
+            Vec::new(),
+            vec![(faction + 1, 4), (faction, 1)],
+            Default::default(),
+        );
         let both = |reps: &Reputations, me: &ObjectStore| {
             (
                 ring_reaction(Some(&factions), reps, &NoGroup, Some(&chicken), Some(me)),
@@ -1908,16 +1906,19 @@ mod tests {
         assert!(category(&goblin, &quiet), "Booty Bay: friendly, not at war");
         let mut slots = vec![(0u8, 0i32); 64];
         slots[1] = (benilla_formats::faction_flags::AT_WAR, 0); // Booty Bay = slot 1
-        let at_war = Reputations(slots, Vec::new());
+        let at_war = Reputations(slots, Vec::new(), Default::default());
         assert!(!category(&goblin, &at_war), "at war → enemy category");
         assert!(
             category(&emissary, &at_war),
             "…and only that faction's own bit moves"
         );
 
-        // A Stormwind guard, template 12, faction 72, slot 19: friendly by both routes.
-        assert!(category(&unit(12), &quiet));
-        assert_eq!(rank(&unit(12), &quiet), 4);
+        // A Stormwind guard, template 12, faction 72, slot 19: friendly by both routes once the
+        // world entry has stored the slot's base.
+        let mut entered = Reputations::default();
+        entered.2 .0[19] = (72, 4000);
+        assert!(category(&unit(12), &entered));
+        assert_eq!(rank(&unit(12), &entered), 4);
     }
 
     /// The reputation leg walks the ladder up to Revered and stops: the reference caps the rank at
@@ -1990,7 +1991,7 @@ mod tests {
         let quiet = Reputations::default(); // nothing at war
         let mut slots = vec![(0u8, 0i32); 64];
         slots[36] = (benilla_formats::faction_flags::AT_WAR, 0); // Cenarion Circle = slot 36
-        let at_war = Reputations(slots, Vec::new());
+        let at_war = Reputations(slots, Vec::new(), Default::default());
 
         let attackable = |u: &ObjectStore, r: &Reputations| {
             can_attack_from_player(Some(&factions), r, &NoGroup, Some(u), Some(&me), false)

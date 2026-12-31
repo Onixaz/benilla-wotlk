@@ -3,7 +3,7 @@ use benilla_protocol::messages::ObjectType;
 
 use super::rep_view::RepView;
 use super::*;
-use crate::net::{GuidIndex, SelfGuid};
+use crate::net::{FactionSlots, GuidIndex, SelfGuid};
 use crate::ui_script::live::UniqueSignals;
 
 /// The pane's bar reads [`RANK_BOUNDS`], the nameplate the rank function: they must agree.
@@ -125,7 +125,12 @@ fn standing_world() -> Option<(World, FactionCatalog)> {
     world.insert_non_send_resource(UniqueSignals::default());
     enter_world(&mut world);
     assert!(
-        world.resource::<FactionSlots>().0.iter().any(|s| s.0 != 0),
+        world
+            .resource::<Reputations>()
+            .2
+             .0
+            .iter()
+            .any(|s| s.0 != 0),
         "the walk wrote the columns"
     );
     Some((world, cat))
@@ -366,7 +371,7 @@ fn the_slot_columns_are_zero_until_the_world_entry_writes_them() {
     let Some((mut world, cat)) = standing_world() else {
         return;
     };
-    world.insert_resource(FactionSlots::default());
+    world.resource_mut::<Reputations>().2 = FactionSlots::ZERO;
     let stormwind = slot(&cat, "Stormwind");
     world.resource_mut::<Reputations>().0[stormwind as usize] = (flag::VISIBLE, 5100);
     let read = |world: &mut World| {
@@ -400,7 +405,7 @@ fn the_slot_columns_are_zero_until_the_world_entry_writes_them() {
         "base 4000 and the named slot after the world entry"
     );
     assert_eq!(
-        world.resource::<FactionSlots>().0[stormwind as usize],
+        world.resource::<Reputations>().2 .0[stormwind as usize],
         (72, 4000)
     );
 
@@ -408,12 +413,81 @@ fn the_slot_columns_are_zero_until_the_world_entry_writes_them() {
     world.run_system_cached(shutdown).unwrap();
     assert!(
         world
-            .resource::<FactionSlots>()
-            .0
+            .resource::<Reputations>()
+            .2
+             .0
             .iter()
             .all(|&s| s == (0, 0)),
         "zeroed at the game shutdown"
     );
+}
+
+/// The unit reaction (`0x71f85e`), the item requirement rank and the quest reads (`0x5e0ff5`) add
+/// the stored base (`0x5d05ea`, `0x5d063a`), not `Faction.dbc`'s: the wire alone before the list's
+/// world entry, the base with it after, 0 after the game shutdown (`0x5d15ba`). The entry that
+/// moves a base marks the store for the readers that keep an answer.
+#[test]
+fn every_reader_takes_the_base_from_the_stores_column() {
+    let Some((mut world, cat)) = standing_world() else {
+        return;
+    };
+    let stormwind = slot(&cat, "Stormwind");
+    {
+        let mut store = world.resource_mut::<Reputations>();
+        store.2 = FactionSlots::ZERO;
+        store.0[stormwind as usize].1 = -1000;
+    }
+    let template = (1u32..4096)
+        .find(|&id| cat.template(id).is_some_and(|t| t.faction == 72))
+        .expect("a Stormwind template");
+    let me = ObjectStore(ObjectFields::from_pairs(
+        &crate::target::human_warrior_fields(),
+    ));
+    let vendor = ObjectStore(ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE,
+        template,
+    )]));
+    // The reaction, the item's rank, the quest's standing and the vendor's discount.
+    let read = |world: &mut World| {
+        let quest = world
+            .run_system_cached(|r: crate::ui_quest::rewards::RewardInputs| r.standing(72))
+            .unwrap();
+        let (store, factions) = (
+            world.resource::<Reputations>(),
+            world.resource::<Factions>(),
+        );
+        (
+            crate::target::ring::generic_reaction(Some(factions), store, template, Some(&me)),
+            crate::ui_items::player_rep_rank(Some(store), Some(factions), 72),
+            quest,
+            crate::target::vendor_price_discount(
+                Some(factions),
+                store,
+                &crate::target::NoGroup,
+                &vendor,
+                &me,
+            ),
+        )
+    };
+    assert_eq!(read(&mut world), (2, 2, -1000, 0.0), "the wire alone");
+
+    world.clear_trackers();
+    enter_world(&mut world);
+    assert!(
+        world.is_resource_changed::<Reputations>(),
+        "a moved base marks the store"
+    );
+    assert_eq!(
+        read(&mut world),
+        (4, 4, 3000, f64::from(0.05f32)),
+        "base 4000 after the world entry"
+    );
+    world.clear_trackers();
+    enter_world(&mut world);
+    assert!(!world.is_resource_changed::<Reputations>(), "no base moved");
+
+    world.run_system_cached(shutdown).unwrap();
+    assert_eq!(read(&mut world), (3, 3, 0, 0.0), "zeroed at the shutdown");
 }
 
 /// The sweeps sent since the last call.

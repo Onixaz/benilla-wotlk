@@ -1374,7 +1374,7 @@ mod tests {
     }
 
     static EMPTY_REPUTATIONS: crate::net::Reputations =
-        crate::net::Reputations(Vec::new(), Vec::new());
+        crate::net::Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
 
     /// A cast context with nothing selected and no body, as the bare cast ladder takes it.
     fn bare_cast_ctx() -> crate::spell::cast_target::CastContext<'static> {
