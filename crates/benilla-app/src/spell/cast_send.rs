@@ -26,7 +26,7 @@ use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
 use crate::unit_auras::UnitAuras;
 
 use super::dispel_leg::Stance;
-use super::{cast_target, rank_pick, validator, AutoRepeatActive};
+use super::{cast_target, item_level, rank_pick, validator, AutoRepeatActive};
 use crate::ui_action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
 
 /// What the commit sends: the cast send branches on whether the pending-cast guid (the item's when
@@ -543,8 +543,21 @@ impl CastLadder<'_, '_> {
             | TargetedBind::Corpse(guid, _) => Some(guid),
             _ => None,
         };
-        if let Some(reason) = self.target_refusal(spell_id, commit, target) {
-            debug!("spell: {spell_id} refused at the send — the send's target check ({reason:#x})");
+        // Then the levels of a bound item, the trade slot skipped (`0x80ae60`-`0x80ae84`).
+        let level_refusal = || match bound {
+            TargetedBind::Item(item) => {
+                let def = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
+                item_level::refusal(def, item, commit.is_item(), &self.objects, &self.items)
+            }
+            _ => None,
+        };
+        if let Some(reason) = self
+            .target_refusal(spell_id, commit, target)
+            .or_else(level_refusal)
+        {
+            debug!(
+                "spell: {spell_id} refused at the send — its target or item check ({reason:#x})"
+            );
             self.refuse_targeted_at(
                 spell_id,
                 commit,
@@ -2216,9 +2229,16 @@ fn send_spell_cast(
     let object_target = explicit_object.or(target);
     let send_def = spells.and_then(|s| s.catalog.get(spell_id));
     let send_attempt = attempt.with(send_def, spell_id);
-    if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
+    // Then the levels of a bound item (`0x80ae84`).
+    let level_refusal = || {
+        let item = item_target?;
+        item_level::refusal(send_def, item, commit.is_item(), objects, items)
+    };
+    if let Some(reason) =
+        send_target_refusal(send_def, spells, ctx, object_target).or_else(level_refusal)
+    {
         debug!(
-            "ui_action: cast {spell_id} refused locally — the send's target check ({reason:#x})"
+            "ui_action: cast {spell_id} refused locally — the send's target or item check ({reason:#x})"
         );
         send_attempt.refuse(
             &mut *press,
@@ -6780,6 +6800,217 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    const ENCHANTED_ITEM: u64 = 0x4000_0000_0000_0099;
+    const ENCHANTED_ENTRY: u32 = 2361;
+
+    /// A spell book or item cast of `def` clicked on an item of `(item level, required level)`,
+    /// `None` for an uncached record: the refusal's key, or `None` for a send.
+    fn click_on_item(
+        def: benilla_formats::SpellDisplay,
+        levels: Option<(u32, u32)>,
+        commit: CastCommit,
+        bound: TargetedBind,
+        has_object: bool,
+    ) -> Option<&'static str> {
+        const SPELL: u32 = 7418;
+        let (mut world, rx) = world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
+        world.insert_resource(spells);
+        world.insert_resource(crate::net::SelfGuid(ctx().self_guid));
+        // The finish ends the cursor for a caster the world holds.
+        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_OBJECT_TYPE,
+            0x19,
+        )]));
+        let body = world.spawn((SelfPlayer, store)).id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ctx().self_guid.expect("a self guid"), body);
+        if has_object {
+            crate::items::test_spawn_item(
+                &mut world,
+                ENCHANTED_ITEM,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x3),
+                    (benilla_protocol::field::FIELD_OBJECT_ENTRY, ENCHANTED_ENTRY),
+                ]),
+                false,
+            );
+        }
+        if let Some((item_level, required_level)) = levels {
+            let mut t = crate::items::test_template("Gear");
+            t.item_level = item_level;
+            t.required_level = required_level;
+            world
+                .resource_mut::<Items>()
+                .insert_template(ENCHANTED_ENTRY, Some(t));
+        }
+        world
+            .resource_mut::<crate::spell::SpellTargeting>()
+            .enter(SPELL, commit, 0x10);
+        world
+            .resource_mut::<crate::spell::SpellTargeting>()
+            .count_at_commit(1);
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                ladder.commit_targeted(SPELL, commit, bound);
+            })
+            .expect("one-shot");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        apply_refusals(&mut world);
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        let refused = crate::ui_action::take_refusals(&mut world);
+        assert_eq!(sent.len() + refused.len(), 1, "{sent:?} {refused:?}");
+        assert!(!world.resource::<crate::spell::SpellTargeting>().active());
+        refused
+            .first()
+            .map(|fail| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)])
+    }
+
+    /// An enchant of `effect` for items of level `base` to `max`.
+    fn enchant(effect: u32, base: u32, max: u32) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            effects: [0, effect, 0],
+            base_level: base,
+            max_level: max,
+            ..Default::default()
+        }
+    }
+
+    const LOW: Option<&str> = Some("SPELL_FAILED_LOWLEVEL");
+    const HIGH: Option<&str> = Some("SPELL_FAILED_HIGHLEVEL");
+
+    fn on_bag_item(
+        def: benilla_formats::SpellDisplay,
+        levels: (u32, u32),
+        commit: CastCommit,
+    ) -> Option<&'static str> {
+        let bound = TargetedBind::Item(ENCHANTED_ITEM);
+        click_on_item(def, Some(levels), commit, bound, true)
+    }
+
+    /// `0x7ffac0`: the required level, else the item level, against `BaseLevel`.
+    #[test]
+    fn an_item_under_the_enchants_base_level_is_refused_before_the_send() {
+        let spell = CastCommit::Spell;
+        for effect in [53, 54, 156] {
+            let def = || enchant(effect, 35, 0);
+            assert_eq!(on_bag_item(def(), (34, 0), spell), LOW, "{effect}");
+            assert_eq!(on_bag_item(def(), (35, 0), spell), None, "{effect}");
+        }
+        assert_eq!(on_bag_item(enchant(24, 35, 0), (1, 0), spell), None);
+        // The required level takes the item level's place, either way.
+        assert_eq!(on_bag_item(enchant(53, 35, 0), (60, 34), spell), LOW);
+        assert_eq!(on_bag_item(enchant(53, 35, 0), (1, 35), spell), None);
+    }
+
+    /// `0x7ffb45`: `MaxLevel` above 0, against the item level, for an item's cast alone.
+    #[test]
+    fn an_items_cast_on_an_item_over_the_max_level_is_refused() {
+        let def = |max| enchant(54, 1, max);
+        assert_eq!(on_bag_item(def(30), (31, 0), HEARTH_COMMIT), HIGH);
+        assert_eq!(on_bag_item(def(30), (30, 0), HEARTH_COMMIT), None);
+        assert_eq!(on_bag_item(def(30), (31, 1), HEARTH_COMMIT), HIGH);
+        assert_eq!(on_bag_item(def(30), (30, 40), HEARTH_COMMIT), None);
+        assert_eq!(on_bag_item(def(0), (80, 0), HEARTH_COMMIT), None);
+        assert_eq!(on_bag_item(def(30), (31, 0), CastCommit::Spell), None);
+    }
+
+    /// `0x7ffb32`: the attribute passes a low item and skips the `MaxLevel` test with it.
+    #[test]
+    fn attributes_ex_b_8_passes_a_low_item_and_skips_the_max_level() {
+        let def = || benilla_formats::SpellDisplay {
+            attributes_ex2: 0x8,
+            ..enchant(54, 35, 30)
+        };
+        assert_eq!(on_bag_item(def(), (34, 0), HEARTH_COMMIT), None);
+        // Past the base level the attribute says nothing about the max.
+        assert_eq!(on_bag_item(def(), (36, 0), HEARTH_COMMIT), HIGH);
+        // A required level under the base takes that exit even with the item level over the max.
+        assert_eq!(on_bag_item(def(), (50, 1), HEARTH_COMMIT), None);
+    }
+
+    /// `0x7ffb9f`, `0x7ffbcf`, `0x80ae71`: no object refuses whatever the effect; an uncached
+    /// record and the trade slot pass.
+    #[test]
+    fn a_bound_item_without_object_or_record_and_the_trade_slot() {
+        let spell = CastCommit::Spell;
+        let bound = TargetedBind::Item(ENCHANTED_ITEM);
+        for effect in [53, 24] {
+            assert_eq!(
+                click_on_item(enchant(effect, 35, 0), None, spell, bound, false),
+                Some("SPELL_FAILED_NO_VALID_TARGETS"),
+            );
+        }
+        assert_eq!(
+            click_on_item(enchant(53, 35, 0), None, spell, bound, true),
+            None
+        );
+        let traded = TargetedBind::TradeItem;
+        assert_eq!(
+            click_on_item(enchant(53, 35, 0), Some((1, 0)), spell, traded, false),
+            None
+        );
+    }
+
+    /// The press's own bind, the main-hand imbue, runs the same tests (`0x80ae84`).
+    #[test]
+    fn a_main_hand_imbue_is_refused_on_a_low_weapon() {
+        const IMBUE: u32 = 8017;
+        for (item_level, refusal) in [(1, LOW), (10, None)] {
+            let (mut world, rx) = world();
+            let def = benilla_formats::SpellDisplay {
+                targets: 0x10,
+                attributes: 0x0005_0200,
+                ..enchant(54, 10, 0)
+            };
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog =
+                benilla_formats::SpellCatalog::from_displays([(IMBUE, def)].into_iter().collect());
+            world.insert_resource(spells);
+            crate::items::test_spawn_item(
+                &mut world,
+                ENCHANTED_ITEM,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x3),
+                    (benilla_protocol::field::FIELD_OBJECT_ENTRY, ENCHANTED_ENTRY),
+                ]),
+                false,
+            );
+            let mut t = crate::items::test_template("Mace");
+            t.item_level = item_level;
+            world
+                .resource_mut::<Items>()
+                .insert_template(ENCHANTED_ENTRY, Some(t));
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let ctx = cast_target::CastContext {
+                        main_hand_item: Some(ENCHANTED_ITEM),
+                        ..ctx()
+                    };
+                    ladder.send(IMBUE, &ctx, CastCommit::Spell);
+                })
+                .expect("one-shot");
+            crate::ui_cast::PressEdges::run_tails(&mut world);
+            apply_refusals(&mut world);
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let refused = crate::ui_action::take_refusals(&mut world);
+            let keys: Vec<_> = refused
+                .iter()
+                .map(|f| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)])
+                .collect();
+            assert_eq!(
+                keys,
+                refusal.into_iter().collect::<Vec<_>>(),
+                "{item_level}"
+            );
+            assert_eq!(sent.len(), usize::from(refusal.is_none()), "{sent:?}");
+        }
     }
 
     /// Renew's ranks 2 and 3 (`Spell.dbc`): spell levels 14 and 20, aura 8, implicit target 21.
