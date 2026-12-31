@@ -438,6 +438,7 @@ pub use companion::{CompanionState, CompanionType, CompanionView};
 pub use currency::{
     CurrencyCatalogView, CurrencyCategoryView, CurrencyFolds, CurrencyHoldings, CurrencyTypeView,
 };
+pub(crate) use editbox::apply_history_lines_attr as apply_editbox_history_lines;
 pub use equipment_manager::{
     EquipmentSetRequest, EquipmentSetView, EQUIPMENT_SET_SLOTS, IGNORED_SLOT, MAX_EQUIPMENT_SETS,
 };

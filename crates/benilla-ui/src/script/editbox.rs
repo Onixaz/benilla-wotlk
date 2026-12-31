@@ -571,6 +571,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// A line count of `EditBox:SetHistoryLines` and `ScrollingMessageFrame:SetMaxLines`: `is-number`,
+/// then `_ftol2`, which must be above 0 (NaN and anything past the i32 range are `0x8000_0000`);
+/// else `Usage: <name>:<method>`.
+pub(in crate::script) fn positive_lines(
+    lua: &Lua,
+    this: &Table,
+    v: impl crate::script::binding_abi::NumberArg,
+    method: &str,
+) -> mlua::Result<i32> {
+    match super::binding_abi::number_of(lua, v)?.map(super::binding_abi::ftol) {
+        Some(n) if n > 0 => Ok(n),
+        _ => {
+            let h = frame_handle_of(lua, this)?;
+            Err(mlua::Error::runtime(format!(
+                "Usage: {}:{method}",
+                super::tooltip::display_name(lua, h)
+            )))
+        }
+    }
+}
+
+/// The XML `historyLines` of an `<EditBox>` (`0x96749c`): the loader's `atoi`, 0 for anything not
+/// above 0, stored through the same cap as `SetHistoryLines` (`0x966fd0`) but without the Lua
+/// method's usage check, so stock `historyLines="0"` loads and keeps no history.
+pub(crate) fn apply_history_lines_attr(lua: &Lua, wrapper: &Table, n: i64) -> mlua::Result<()> {
+    let h = frame_handle_of(lua, wrapper)?;
+    let n = usize::try_from(n).unwrap_or(0);
+    with_eb(lua, h, |eb| eb.set_history_lines(n))
+        .ok_or_else(|| mlua::Error::runtime("not an EditBox"))
+}
+
 // The EditBox Lua methods, consulted before the shared frame table for EditBox frames.
 mod methods;
 
