@@ -220,6 +220,8 @@ pub(crate) struct UsableWorld<'w> {
     names: Option<Res<'w, crate::names::NameCache>>,
     /// `Item.dbc` rows, the ammo search's class and subclass read (`0x707220`, `0x707250`).
     displays: Option<Res<'w, crate::entities::ItemDisplays>>,
+    /// Our own body's swim status ([`crate::player::Player::swim_status`]), the water legs' read.
+    player: Option<Res<'w, crate::player::Player>>,
 }
 
 /// The tables beside them, one parameter.
@@ -301,6 +303,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     auto_unshift: bool,
     /// Where the player and the pet stand, as their walks' place legs read it.
     place: (usable::UsablePlace, usable::UsablePlace),
+    /// Our own body's swim status, which the player's walk's water legs read (`0x80bbc6`).
+    swim_status: bool,
     /// The player's and the pet's combo points on the target.
     combo: (u8, u8),
     pending: Option<&'a crate::pending_item_ops::PendingItemOps>,
@@ -408,6 +412,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             rune_check,
             auto_unshift,
             place,
+            swim_status: self.world.player.as_deref().is_some_and(|p| p.swim_status),
             combo,
             pending: self.pending,
             control: self.world.control.as_deref().is_none_or(|c| c.0),
@@ -511,6 +516,7 @@ impl Reads<'_, '_, '_> {
             combo_points: self.combo.0,
             auto_unshift: self.auto_unshift,
             place: self.place.0,
+            swim_status: Some(self.swim_status),
         }
     }
 
@@ -737,6 +743,8 @@ impl Reads<'_, '_, '_> {
             predicted: self.predicted,
             runes: None,
             place: self.place.1,
+            // The pet's bit is not kept: its walk passes the water legs.
+            swim_status: None,
             combo_points: self.combo.1,
             auto_unshift: false,
         };
@@ -1267,6 +1275,58 @@ pub(crate) mod tests {
             ["COMBAT_TEXT_UPDATE", "SPELL_UPDATE_USABLE"],
             "lit again"
         );
+    }
+
+    /// The player's walks read our body's swim status bit for the water legs (`0x80bbc6`,
+    /// `0x80bbe4`), not the movement word: Aquatic Form lights and Travel Form greys while it is
+    /// set, and the other way round once it clears.
+    #[test]
+    fn the_bar_s_water_legs_read_our_swim_status() {
+        const AQUATIC: u32 = 1066;
+        const TRAVEL: u32 = 783;
+        let form = |flags| SpellDisplay {
+            aura_interrupt_flags: flags,
+            ..Default::default()
+        };
+        let mut world = world(
+            vec![(AQUATIC, form(0x100)), (TRAVEL, form(0x80))],
+            &[AQUATIC, TRAVEL],
+            &[(FIELD_UNIT_HEALTH, 100)],
+        );
+        {
+            let mut slots = world.resource_mut::<crate::ui_action::ActionSlots>();
+            for (slot, action) in [(0, AQUATIC), (1, TRAVEL)] {
+                slots.buttons.insert(
+                    slot,
+                    benilla_protocol::messages::ActionButton {
+                        slot,
+                        action,
+                        kind: ACTION_KIND_SPELL,
+                    },
+                );
+            }
+        }
+        let ready = |world: &mut World, status: bool, word| {
+            let mut player = crate::player::Player::with_move_flags(word);
+            player.swim_status = status;
+            world.insert_resource(player);
+            step(Pass::Full)(world);
+            let slots = &world.resource::<UsableCaches>().slots;
+            (slots[0].ready(), slots[1].ready())
+        };
+        let swimming = crate::creature_anim::move_flags::SWIMMING;
+        let none = crate::creature_anim::move_flags::MoveFlags::empty();
+        assert_eq!(
+            ready(&mut world, true, none),
+            (true, false),
+            "the bit without the word"
+        );
+        assert_eq!(
+            ready(&mut world, false, swimming),
+            (false, true),
+            "the word without the bit"
+        );
+        assert_eq!(ready(&mut world, true, swimming), (true, false));
     }
 
     /// The registrar's stance list (`0x542030`): admitted by a form or the force bit, never the
