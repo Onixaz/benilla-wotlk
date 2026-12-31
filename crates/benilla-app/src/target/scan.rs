@@ -666,8 +666,8 @@ pub(crate) struct SetterHead {
     pub(crate) pet: Option<u64>,
     /// The reload byte (`[0xbd0790]`, `0x524c62`): set, the setter returns.
     pub(crate) reloading: bool,
-    /// Our `UNIT_FIELD_CHARM` nonzero (`0x524cb5`-`0x524cbb`): set, the setter returns.
-    pub(crate) charming: bool,
+    /// Our `UNIT_FIELD_CHARMEDBY` nonzero (`0x524cb5`-`0x524cbb`): set, the setter returns.
+    pub(crate) charmed: bool,
     /// A targeting cursor up (`0x524cdd` -> `0x7fd620`): a held unit becomes its click.
     pub(crate) targeting: bool,
     /// The target memory slot stamped when the selection commits (`0x524de5`, `0x524e03`).
@@ -710,7 +710,7 @@ impl SetterInputs<'_, '_> {
             me,
             pet: self.pets.as_deref().and_then(crate::ui_pet::PetList::head),
             reloading: self.reload.as_deref().is_some_and(|r| r.0),
-            charming: me_store.is_some_and(|s| s.0.unit_charm().is_some()),
+            charmed: me_store.is_some_and(|s| s.0.unit_charmed_by().is_some()),
             targeting: self
                 .targeting
                 .as_deref()
@@ -821,9 +821,9 @@ pub(super) fn commit_at(
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> CommitOutcome {
     let self_guid = head.me;
-    // The reload byte's return (`0x524c62`-`0x524c69`) and the charm's (`0x524c8a`-`0x524cbb`): no
+    // The reload byte's return (`0x524c62`-`0x524c69`) and the charmed one's (`0x524c8a`-`0x524cbb`): no
     // select, no send, no event. The taint return between them is #1227's.
-    if head.reloading || head.charming {
+    if head.reloading || head.charmed {
         return CommitOutcome::default();
     }
     // A held unit under a targeting cursor becomes the cursor's click on it and the selection stays
@@ -1979,10 +1979,10 @@ mod tests {
     /// target survives. vmangos flags the pre-event Baron Rivendare this way
     /// (`instance_stratholme.cpp:224`).
     /// The setter's three returns ahead of the selectable test (`0x524bf0`): the reload byte
-    /// (`0x524c62`), our charm (`0x524cbb`) and, for a held unit, a targeting cursor up, which takes
+    /// (`0x524c62`), being charmed (`0x524cbb`) and, for a held unit, a targeting cursor up, which takes
     /// the unit as its click (`0x524ce9`); each sends nothing and keeps the target.
     #[test]
-    fn the_reload_the_charm_and_a_cursor_return_before_the_write() {
+    fn the_reload_being_charmed_and_a_cursor_return_before_the_write() {
         let (mut world, rx) = commit_world();
         world.init_resource::<SetterRestHold>();
         let sent = |rx: &crossbeam_channel::Receiver<ClientCommand>| rx.try_iter().count();
@@ -1997,9 +1997,9 @@ mod tests {
                 },
             ),
             (
-                "charming",
+                "charmed",
                 SetterHead {
-                    charming: true,
+                    charmed: true,
                     ..SetterHead::of(Some(1))
                 },
             ),
@@ -2028,6 +2028,37 @@ mod tests {
             world.resource::<SetterRestHold>().cursor_click,
             Some((Entity::PLACEHOLDER, 0xB))
         );
+    }
+
+    /// A commit of `guid` with the head [`SetterInputs`] reads off our own `fields`.
+    fn go_as(world: &mut World, fields: &[(u16, u32)], guid: u64) -> CommitOutcome {
+        use bevy::ecs::system::RunSystemOnce;
+        let me = world.spawn((SelfPlayer, store(fields))).id();
+        let head = world
+            .run_system_once(|setter: SetterInputs| setter.head(Some(1), None))
+            .expect("the head reads");
+        world.despawn(me);
+        go_head(world, guid, None, false, head, true)
+    }
+
+    #[test]
+    fn a_player_who_charms_a_unit_changes_target() {
+        const CHARM: u16 = benilla_protocol::field::FIELD_UNIT_CHARM;
+        let (mut world, rx) = commit_world();
+        assert!(go_as(&mut world, &[(CHARM, 0x99), (CHARM + 1, 0)], 0xA).changed);
+        assert_eq!(wire(&rx), ["select"]);
+        assert_eq!(world.resource::<Selection>().guid, Some(0xA));
+    }
+
+    #[test]
+    fn a_charmed_player_keeps_its_target_and_sends_nothing() {
+        const CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+        let (mut world, rx) = commit_world();
+        assert!(go_as(&mut world, &[], 0xA).changed);
+        assert_eq!(wire(&rx), ["select"]);
+        assert!(!go_as(&mut world, &[(CHARMEDBY, 0x99), (CHARMEDBY + 1, 0)], 0xB).changed);
+        assert!(wire(&rx).is_empty());
+        assert_eq!(world.resource::<Selection>().guid, Some(0xA));
     }
 
     #[test]
