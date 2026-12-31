@@ -617,7 +617,13 @@ struct FrameCopies<'w, 's> {
             With<crate::entities::VisualAttached>,
         ),
     >,
-    /// The copies' billboard cards, roots of their own that follow a copy or what hangs on it.
+    cards: CopyCards<'w, 's>,
+}
+
+/// The billboard cards of a frame's models: roots of their own, each following a model or what
+/// hangs on it, so neither a despawn nor a hide of the model reaches them through the hierarchy.
+#[derive(SystemParam)]
+struct CopyCards<'w, 's> {
     cards: Query<
         'w,
         's,
@@ -627,19 +633,31 @@ struct FrameCopies<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
 }
 
-impl FrameCopies<'_, '_> {
-    /// Takes `copy` off the stage with its billboard cards, batches of the one model in 12340: their
-    /// own placement pass would drop them only next frame, so this frame would draw them alone.
-    fn retire(&self, commands: &mut Commands, copy: Entity) {
-        for (card, info) in &self.cards {
-            let of_copy = info
-                .follows()
-                .is_some_and(|o| o == copy || self.parents.iter_ancestors(o).any(|a| a == copy));
-            if of_copy {
-                commands.entity(card).try_despawn();
-            }
+impl CopyCards<'_, '_> {
+    /// The cards that follow `model` or anything under it.
+    fn of(&self, model: Entity) -> impl Iterator<Item = Entity> + '_ {
+        self.cards.iter().filter_map(move |(card, info)| {
+            info.follows()
+                .is_some_and(|o| o == model || self.parents.iter_ancestors(o).any(|a| a == model))
+                .then_some(card)
+        })
+    }
+
+    /// Takes `model` off the stage with its billboard cards, batches of the one model in 12340:
+    /// their own placement pass would drop them only next frame, so this frame would draw them
+    /// alone.
+    fn retire(&self, commands: &mut Commands, model: Entity) {
+        for card in self.of(model) {
+            commands.entity(card).try_despawn();
         }
-        commands.entity(copy).try_despawn();
+        commands.entity(model).try_despawn();
+    }
+}
+
+impl FrameCopies<'_, '_> {
+    /// Takes `copy` off the stage with its billboard cards ([`CopyCards::retire`]).
+    fn retire(&self, commands: &mut Commands, copy: Entity) {
+        self.cards.retire(commands, copy);
     }
 
     /// Takes the booth's copies off its stage.

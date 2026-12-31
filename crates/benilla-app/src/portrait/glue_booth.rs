@@ -1425,17 +1425,29 @@ pub(crate) struct GlueGhostTint(u32);
 #[derive(Component, Clone, PartialEq, Debug)]
 pub(crate) struct GlueKitModels(Vec<GhostEffect>);
 
-/// Despawns a standing model: its character and its pet.
-fn release(commands: &mut Commands, s: GlueStanding) {
-    commands.entity(s.unit).try_despawn();
+/// The visibility of the frame's billboard cards ([`set_shown`]).
+type CardVis<'w, 's> =
+    Query<'w, 's, &'static Visibility, With<benilla_world::billboard::BillboardCard>>;
+
+/// Despawns a standing model: its character and its pet, with their billboard cards in the same
+/// frame, as a frame's copy goes ([`super::CopyCards::retire`]).
+fn release(commands: &mut Commands, s: GlueStanding, cards: &super::CopyCards) {
+    cards.retire(commands, s.unit);
     if let Some((seat, _)) = s.pet {
-        commands.entity(seat).try_despawn();
+        cards.retire(commands, seat);
     }
 }
 
 /// Hides or shows a standing model, parking its rigs (the unit's and each posed item's) while
-/// hidden.
-fn set_shown(commands: &mut Commands, s: &mut GlueStanding, shown: bool, rigs: &super::CopyRigs) {
+/// hidden. Its billboard cards are roots of their own, so they take the model's visibility here,
+/// each frame, as the cards of a model still building appear.
+fn set_shown(
+    commands: &mut Commands,
+    s: &mut GlueStanding,
+    shown: bool,
+    rigs: &super::CopyRigs,
+    (cards, card_vis): (&super::CopyCards, &CardVis),
+) {
     let vis = if shown {
         Visibility::Inherited
     } else {
@@ -1444,6 +1456,14 @@ fn set_shown(commands: &mut Commands, s: &mut GlueStanding, shown: bool, rigs: &
     commands.entity(s.unit).try_insert(vis);
     if let Some((seat, _)) = s.pet {
         commands.entity(seat).try_insert(vis);
+    }
+    let models = [Some(s.unit), s.pet.map(|(seat, _)| seat)];
+    for model in models.into_iter().flatten() {
+        for card in cards.of(model) {
+            if card_vis.get(card).is_ok_and(|v| *v != vis) {
+                commands.entity(card).try_insert(vis);
+            }
+        }
     }
     let park = !shown;
     if s.parked == park {
@@ -1486,7 +1506,11 @@ fn set_shown(commands: &mut Commands, s: &mut GlueStanding, shown: bool, rigs: &
 ///   ([`crate::entities::frame_scene::FrameKitModels`]); a pet takes its display's alpha.
 ///
 /// A new model is built at once but shown only once the stage it stands on is committed
-/// ([`PendingSwap`]), so the stage and its character swap as a pair.
+/// ([`PendingSwap`]), so the stage and its character swap as a pair. On a standing stage the old
+/// model goes as the new one is set and the new one draws once it is built, as the glue builds
+/// free or detach the old model before an asynchronous load (`0x4e13df`, `0x4e3d1c`, then
+/// `0x81f8f0`, flags 0): an uncached model leaves the frame without a character until it lands.
+/// A model's billboard cards hide, show and go with it ([`super::CopyCards`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn sync_glue_units(
     mut commands: Commands,
@@ -1498,6 +1522,7 @@ pub(super) fn sync_glue_units(
     creatures: Option<Res<Creatures>>,
     mut cams: BoothCams,
     rigs: super::CopyRigs,
+    (cards, card_vis): (super::CopyCards, CardVis),
     mut last: Local<Option<(f32, u64, bool)>>,
 ) {
     use crate::entities::frame_scene::{self, FrameClock};
@@ -1508,7 +1533,7 @@ pub(super) fn sync_glue_units(
     // Off the glue screens: every model goes.
     if preview.scene.is_none() {
         for s in host.standing.drain(..) {
-            release(&mut commands, s);
+            release(&mut commands, s, &cards);
         }
         host.shown = None;
         booth.copy = None;
@@ -1531,7 +1556,7 @@ pub(super) fn sync_glue_units(
             host.shown = None;
         }
         for s in gone {
-            release(&mut commands, s);
+            release(&mut commands, s, &cards);
         }
     }
     // The model the look asks for, built (hidden) as soon as its want is.
@@ -1550,7 +1575,7 @@ pub(super) fn sync_glue_units(
             if host.shown == Some(s.key) {
                 host.shown = None;
             }
-            release(&mut commands, s);
+            release(&mut commands, s, &cards);
         }
         match host.standing.iter_mut().find(|s| s.key == want.key) {
             Some(s) => {
@@ -1623,7 +1648,8 @@ pub(super) fn sync_glue_units(
                         let keep = !matches!(s.key, GlueModelKey::Create { .. })
                             || host.shown == Some(s.key);
                         if !keep {
-                            commands.entity(s.unit).try_despawn();
+                            // Replaced before it showed: it goes at once.
+                            cards.retire(&mut commands, s.unit);
                         }
                         keep
                     });
@@ -1659,7 +1685,7 @@ pub(super) fn sync_glue_units(
         if let Some(old @ GlueModelKey::Create { .. }) = host.shown {
             if let Some(i) = host.standing.iter().position(|s| s.key == old) {
                 let s = host.standing.remove(i);
-                release(&mut commands, s);
+                release(&mut commands, s, &cards);
             }
         }
         host.shown = next;
@@ -1672,12 +1698,12 @@ pub(super) fn sync_glue_units(
             .partition(|s| matches!(s.key, GlueModelKey::Create { .. }) && Some(s.key) != shown);
         host.standing = kept;
         for s in gone {
-            release(&mut commands, s);
+            release(&mut commands, s, &cards);
         }
     }
     for s in host.standing.iter_mut() {
         let shown = Some(s.key) == host.shown;
-        set_shown(&mut commands, s, shown, &rigs);
+        set_shown(&mut commands, s, shown, &rigs, (&cards, &card_vis));
     }
     let shown_unit = host.shown_unit();
     booth.copy = shown_unit;
@@ -2715,8 +2741,10 @@ mod tests {
     }
 
     /// A race, sex or class change builds a new model (`0x4e1540`, `0x4e1740`, `0x4e20b0` ->
-    /// `0x4e13a0`): the old one freed, the new one armed from Stand's start on its first
-    /// variation (`0x4e1460`).
+    /// `0x4e13a0`): the old one freed before the new one is set (`0x8274f0` at `0x4e13df`,
+    /// `0x4f16c0` at `0x4e13ea`), so it is gone in the change's own frame, and the new one, set
+    /// with no wait on its load (`0x81f8f0`, flags 0), shows as it is built; armed from Stand's
+    /// start on its first variation (`0x4e1460`).
     #[test]
     fn a_race_sex_or_class_change_stands_a_new_model_from_stand() {
         use crate::entities::frame_scene::{FrameArmed, FrameFirstVariation};
@@ -2728,23 +2756,47 @@ mod tests {
             None,
         );
         let old = standing(&app, root)[0];
+        assert!(shown(&app, old));
         app.world_mut().entity_mut(old).insert(FrameArmed);
+        // A class change, then another before the first one's model is built.
         ask(
             &mut app,
             Some(create_look(2, 0)),
             Some((frame_look(2, 0), None)),
             None,
         );
+        assert!(
+            app.world().get_entity(old).is_err(),
+            "the old model went in the change's frame"
+        );
+        let unbuilt = standing(&app, root);
+        assert_eq!(unbuilt.len(), 1);
+        assert_ne!(unbuilt[0], old, "a new model");
+        assert!(shown(&app, unbuilt[0]), "set at once, though not built");
+        ask(
+            &mut app,
+            Some(create_look(3, 0)),
+            Some((frame_look(3, 0), None)),
+            None,
+        );
+        assert!(app.world().get_entity(unbuilt[0]).is_err(), "freed unbuilt");
         let now = standing(&app, root);
-        assert_eq!(now.len(), 1, "the old model went");
-        assert_ne!(now[0], old, "a new model");
-        let e = app.world().entity(now[0]);
+        assert_eq!(now.len(), 1, "one model stands");
+        let new = now[0];
+        assert!(shown(&app, new));
+        let booth = &app.world().resource::<Booths>().0[GLUE_SLOT];
+        assert_eq!(booth.copy, Some(new));
+        let e = app.world().entity(new);
         assert!(!e.contains::<FrameArmed>(), "armed anew");
         assert!(
             e.contains::<FrameFirstVariation>(),
             "on Stand's first variation"
         );
-        assert!(app.world().get_entity(old).is_err());
+        // Built and armed: it stays the one shown.
+        app.world_mut().entity_mut(new).insert(FrameArmed);
+        app.update();
+        assert_eq!(standing(&app, root), [new]);
+        assert!(shown(&app, new));
     }
 
     /// The facing turns the character alone, on its seat at the scene's attachment 0 (`0x4e0160`,
@@ -3014,6 +3066,7 @@ mod tests {
         let both = standing(&app, root);
         assert_eq!(both.len(), 2, "the first record's model is kept");
         let b = *both.iter().find(|&&e| e != a).unwrap();
+        // Detached at the select (`0x827560` at `0x4e3d1c`), not held for the next one's build.
         assert!(!shown(&app, a) && shown(&app, b));
         assert!(parked(&app, a), "a hidden record's rig is parked");
         pick(&mut app, 1);
@@ -3025,6 +3078,85 @@ mod tests {
             standing(&app, root).is_empty(),
             "an empty list frees every record's"
         );
+    }
+
+    /// A model's billboard cards are batches of the one model in 12340 but roots of their own here:
+    /// they hide with a hidden record's model, a card built late too, show with it again, and go in
+    /// the frame its model goes, an item's card on a child of the unit and the pet's alike.
+    #[test]
+    fn a_glue_models_cards_hide_show_and_go_with_it() {
+        use crate::entities::frame_scene::FrameArmed;
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let pick = |app: &mut App, guid: u64| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), None)),
+                Some(pet),
+            );
+        };
+        let card_on = |app: &mut App, owner: Entity| {
+            app.world_mut()
+                .spawn((
+                    benilla_world::billboard::BillboardCard::frame_following(
+                        benilla_formats::BillboardKind::Spherical,
+                        Vec3::ZERO,
+                        owner,
+                    ),
+                    benilla_world::scene_list::FrameSceneMember,
+                ))
+                .id()
+        };
+        let vis = |app: &App, e: Entity| app.world().get::<Visibility>(e).copied();
+        pick(&mut app, 1);
+        let a = standing(&app, root)[0];
+        app.world_mut().entity_mut(a).insert(FrameArmed);
+        // An item under the unit with a card on it, and a card on the pet.
+        let item = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(a)))
+            .id();
+        let item_card = card_on(&mut app, item);
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let pet_unit = app.world().get::<Children>(seat).unwrap()[0];
+        let pet_card = card_on(&mut app, pet_unit);
+        pick(&mut app, 2);
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        assert_eq!(
+            vis(&app, item_card),
+            Some(Visibility::Hidden),
+            "hidden with a"
+        );
+        assert_eq!(
+            vis(&app, pet_card),
+            Some(Visibility::Hidden),
+            "its pet's too"
+        );
+        // The second record's model builds a card as it shows.
+        let early = card_on(&mut app, b);
+        app.update();
+        assert_eq!(vis(&app, early), Some(Visibility::Inherited));
+        pick(&mut app, 1);
+        assert_eq!(vis(&app, item_card), Some(Visibility::Inherited));
+        assert_eq!(vis(&app, pet_card), Some(Visibility::Inherited));
+        assert_eq!(vis(&app, early), Some(Visibility::Hidden));
+        // A card built while its model is hidden is hidden too.
+        let late = card_on(&mut app, b);
+        app.update();
+        assert_eq!(vis(&app, late), Some(Visibility::Hidden), "built hidden");
+        // A free of every record: each model goes with its cards, in the same frame.
+        ask(&mut app, None, None, None);
+        for card in [item_card, pet_card, early, late] {
+            assert!(
+                app.world().get_entity(card).is_err(),
+                "{card} went with its model"
+            );
+        }
     }
 
     /// Every free of the records frees each one's model (`0x4e37e0(0)` at `0x4e4622`, `0x4e47f7`:
