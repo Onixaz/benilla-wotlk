@@ -101,8 +101,7 @@ const POS_SCALE: f32 = 36.0;
 /// `Light.dbc` param slots: 0 clear, 1 clear underwater, 2 storm, 3 storm underwater, 4 death.
 /// 12340 carries eight; slots 5 to 7 are set on 18, 0 and 1 of its 715 rows and are not read.
 const SLOT_CLEAR: usize = 0;
-/// Denser fog and cooler light while the eye is under water; only the water kinds reach it,
-/// magma and slime take fixed rows ([`PARAM_MAGMA`]).
+/// The eye in a liquid whose row has no `LightID`.
 const SLOT_CLEAR_UNDERWATER: usize = 1;
 const SLOT_STORM: usize = 2;
 const SLOT_STORM_UNDERWATER: usize = 3;
@@ -110,35 +109,19 @@ const SLOT_STORM_UNDERWATER: usize = 3;
 /// colour-table rebuild takes it at once, with no blend, over all else.
 const SLOT_DEATH: usize = 4;
 
-/// The fixed global rows for submersion in slime (6) and magma (7): the reference branches before
-/// the slot selection, to row 7 and row 6, each guarded on `maxId`. No `Light.dbc` row names them,
-/// and the binary has no other magma or slime fog.
-const PARAM_SLIME: u32 = 6;
-const PARAM_MAGMA: u32 = 7;
-
-/// The ocean depth ramp's floor, −30.0; the factors hold flat below it.
-const OCEAN_RAMP_FLOOR: f32 = -30.0;
-/// The ramp's reciprocal as the binary stores it, the f32, written from its bits (`0xbd088889`)
-/// because the decimal trips clippy's `excessive_precision`.
-const OCEAN_RAMP_RECIP: f32 = f32::from_bits(0xbd08_8889);
-
-/// What the camera eye is submerged in. Water and ocean take the zone's underwater slot, magma and
-/// slime a fixed row. The reference's five states, ∈ {0xf dry, 0 water, 1 ocean, 2 magma, 3 slime}:
-/// only ocean runs the depth ramp, gated on the whole dword `== 1` (a nibble test would pass 0x11);
-/// everything else treats ocean as water.
+/// What the camera eye is in. A liquid row with a `LightID` lights the eye with that row alone; every
+/// other liquid takes the underwater slot (`0x7f32e0`, `0x7f33ad`). No depth darkening: 12340's
+/// (`0x7f3350`) takes `min(depth, 0)` of a depth positive under water.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Submersion {
     /// Dry: the ordinary clear or storm slot.
     #[default]
     Dry,
-    /// Under still water or rapids: the zone's underwater `LightParams`, area-blended as usual.
+    /// Under water or ocean.
     Water,
-    /// Under ocean: the water slot plus the depth ramp. Only the ADT MCLQ per-subtile flags
-    /// author it (`(b & 0x0f) & 3 == 1`); a WMO cannot.
-    Ocean,
-    /// Under magma: the fixed global row, verbatim.
+    /// Under magma.
     Magma,
-    /// Under slime: the fixed global row, verbatim.
+    /// Under slime.
     Slime,
 }
 
@@ -148,38 +131,15 @@ impl Submersion {
         self != Submersion::Dry
     }
 
-    /// A water kind (water, ocean, rapids), for the underwater ambience bed and the reverb;
-    /// whether the reference swaps those for magma and slime too is untraced.
+    /// Water or ocean, for the underwater ambience bed and the reverb; whether the reference swaps
+    /// those for magma and slime too is untraced.
     pub fn is_water(self) -> bool {
-        matches!(self, Submersion::Water | Submersion::Ocean)
-    }
-
-    /// The ocean depth ramp: `(fac1, fac2)` multiply the light record's colour triples at `+0x178`
-    /// and `+0x174`, running 1.0 → 0.5 and 1.0 → 0.75 over the first 30 yd of depth. Keep the
-    /// multiply by the stored reciprocal: `t / 30.0` rounds differently inside the range (at −29
-    /// yd, by 6e−8). The fog colour it also writes (`+0x70`) is overwritten from the bands: the
-    /// light update runs the band fill after the tint, and the fill rewrites that slot.
-    pub fn ocean_depth_factors(self, eye_z: f32) -> Option<(f32, f32)> {
-        if self != Submersion::Ocean {
-            return None;
-        }
-        let t = eye_z.clamp(OCEAN_RAMP_FLOOR, 0.0);
-        let k = 1.0 - t * OCEAN_RAMP_RECIP;
-        Some(((k + 1.0) * 0.5, k * 0.25 + 0.75))
-    }
-
-    /// The fixed global `LightParams` row that replaces the whole blend, for magma and slime.
-    fn fixed_param(self) -> Option<u32> {
-        match self {
-            Submersion::Magma => Some(PARAM_MAGMA),
-            Submersion::Slime => Some(PARAM_SLIME),
-            Submersion::Dry | Submersion::Water | Submersion::Ocean => None,
-        }
+        self == Submersion::Water
     }
 }
 
 /// The `LightParams` slot for the ghost, weather and submersion state: ghost wins outright, as
-/// the client keeps one active slot, and only a water kind reaches the underwater slots.
+/// the client keeps one active slot, and every liquid reaches the underwater slots (`0x7f33ad`).
 fn weather_slot(ghost: bool, stormy: bool, underwater: bool) -> usize {
     if ghost {
         return SLOT_DEATH;
@@ -568,24 +528,23 @@ impl LightCatalog {
 
     /// The zone skies this frame, at most three in draw order: the global light's sky seeded at 1.0
     /// (`0x7ebff0`), then the zone lights, the area spheres farthest first and the server overrides
-    /// folded in at their weights (`0x7f1360`, `0x7ed4c0`), compacted (`0x7f3230`). Magma and slime
-    /// take their fixed row alone; storm leaves the skies alone (`0x7ec220`); the ghost sky is the
-    /// override ([`Self::ghost_skybox`]).
+    /// folded in at their weights (`0x7f1360`, `0x7ed4c0`), compacted (`0x7f3230`). A liquid's
+    /// `LightID` row gives its sky alone (`0x7f3331`); storm leaves the skies alone (`0x7ec220`);
+    /// the ghost sky is the override ([`Self::ghost_skybox`]).
     pub fn skybox_blend(
         &self,
         map: u32,
         pos: [f32; 3],
         submersion: Submersion,
         overrides: &[LightOverride],
+        liquid_light: u32,
     ) -> Vec<SkyboxDraw> {
         let sky_of = |param: u32| self.light_params_skybox.get(&param).copied().unwrap_or(0);
         let record = |id: u32| self.skyboxes.get(&id).cloned();
-        if let Some(p) = submersion.fixed_param() {
-            if self.has_param(p) {
-                return compact_pairs(&seed_pairs(sky_of(p)), record);
-            }
+        if self.has_param(liquid_light) {
+            return compact_pairs(&seed_pairs(sky_of(liquid_light)), record);
         }
-        let slot = weather_slot(false, false, submersion.is_water());
+        let slot = weather_slot(false, false, submersion.any());
         // The row's params for the slot, the clear slot standing in for an unset one (`0x7eb180`).
         let param_of = |l: &Light| -> Option<u32> {
             let p = match l.params[slot] {
@@ -671,12 +630,13 @@ impl LightCatalog {
         ghost: bool,
         farclip: f32,
     ) -> Atmosphere {
-        self.sample_blended_with(map, pos, time, stormy, submersion, ghost, farclip, &[])
+        self.sample_blended_with(map, pos, time, stormy, submersion, ghost, farclip, &[], 0)
     }
 
     /// [`Self::sample_blended`], then each server override in order (`0x7f1360`): inside its
     /// base light's sphere it blends by the falloff weight capped at its fade (`0x7ee5d0`). An id
-    /// with no row adds nothing, as `0x7f10a0` makes no override for it.
+    /// with no row adds nothing, as `0x7f10a0` makes no override for it. `liquid_light`, the eye
+    /// liquid's `LightID`, replaces all of it (`0x7f3331`).
     #[allow(clippy::too_many_arguments)]
     pub fn sample_blended_with(
         &self,
@@ -688,6 +648,7 @@ impl LightCatalog {
         ghost: bool,
         farclip: f32,
         overrides: &[LightOverride],
+        liquid_light: u32,
     ) -> Atmosphere {
         let law = FogLaw::for_map(map, farclip);
         // Every light the blend reads takes the fog law first, as the colour pass computes it.
@@ -696,14 +657,12 @@ impl LightCatalog {
             law.apply(&mut a);
             a
         };
-        // Magma and slime replace the whole blend with one fixed row (before the slot selection);
-        // without the row the chain falls through, as the `maxId` guard does.
-        if let Some(p) = submersion.fixed_param() {
-            if self.has_param(p) {
-                return lit(p);
-            }
+        // The liquid's row alone, over the areas, the storm, the overrides and the ghost slot
+        // (`0x7f3336` jumps past them). An id with no row, on which 12340 reads null, blends as 0.
+        if self.has_param(liquid_light) {
+            return lit(liquid_light);
         }
-        let slot = weather_slot(ghost, stormy, submersion.is_water());
+        let slot = weather_slot(ghost, stormy, submersion.any());
         let atmo_of = |l: &Light| -> Option<Atmosphere> {
             // An unset slot falls back to clear.
             let param = match l.params[slot] {
@@ -963,9 +922,9 @@ impl LightCatalog {
         })
     }
 
-    /// Whether `LightParams` `p` has band rows in this chain, the client's `maxId` guard on the
-    /// fixed magma and slime rows; checks the fog-colour row, which every real record carries.
-    fn has_param(&self, p: u32) -> bool {
+    /// Whether `LightParams` `p` has band rows in this chain, 0 none; checks the fog-colour row,
+    /// which every real record carries.
+    pub fn has_param(&self, p: u32) -> bool {
         p >= 1
             && self
                 .int_bands
@@ -1033,75 +992,71 @@ impl LightCatalog {
 }
 
 #[cfg(test)]
-mod ocean_tests {
+mod liquid_tests {
     use super::*;
 
-    #[test]
-    fn the_ocean_ramp_runs_over_thirty_yards_and_then_holds() {
-        let f = |z: f32| Submersion::Ocean.ocean_depth_factors(z).unwrap();
-        let (a, b) = f(0.0);
-        assert_eq!(
-            (a, b),
-            (1.0, 1.0),
-            "at the surface the ramp is the identity"
+    /// One global light with params 1..=5 by slot, and `LightParams` 9 as a liquid's row; each
+    /// param's ambient is its own id.
+    fn catalog() -> LightCatalog {
+        let band = |p: u32, b: u32| ((p - 1) * 18 + b + 1, Band::flat(p));
+        LightCatalog {
+            lights: vec![Light {
+                id: 1,
+                map: 0,
+                pos: [0.0; 3],
+                falloff_start: 0.0,
+                falloff_end: 0.0,
+                global: true,
+                params: [1, 2, 3, 4, 5],
+            }],
+            int_bands: [1, 2, 3, 4, 5, 9]
+                .into_iter()
+                .flat_map(|p| [band(p, IB_AMBIENT), band(p, IB_FOG_COLOR)])
+                .collect(),
+            float_bands: HashMap::new(),
+            light_params_glow: HashMap::new(),
+            light_params_highlight: HashMap::new(),
+            light_params_water_alpha: HashMap::new(),
+            light_params_skybox: HashMap::new(),
+            skyboxes: HashMap::new(),
+        }
+    }
+
+    /// The `LightParams` id the eye is lit by.
+    fn param(s: Submersion, stormy: bool, ghost: bool, liquid_light: u32) -> u32 {
+        let a = catalog().sample_blended_with(
+            0,
+            [0.0; 3],
+            0,
+            stormy,
+            s,
+            ghost,
+            777.0,
+            &[],
+            liquid_light,
         );
-        // Above the surface it clamps to the identity: the ramp never brightens.
-        assert_eq!(f(12.0), (1.0, 1.0));
-        let (a30, b30) = f(-30.0);
-        assert!((a30 - 0.5).abs() < 1e-6 && (b30 - 0.75).abs() < 1e-6);
-        assert_eq!(f(-100.0), (a30, b30), "below 30 yd it holds flat");
-        let (a15, b15) = f(-15.0);
-        assert!((a15 - 0.75).abs() < 1e-6 && (b15 - 0.875).abs() < 1e-6);
-        assert!(((1.0 - a15) - 2.0 * (1.0 - b15)).abs() < 1e-6);
+        (a.ambient[2] * 255.0).round() as u32
     }
 
     #[test]
-    fn the_ramp_multiplies_by_the_binarys_own_reciprocal() {
-        assert_eq!(OCEAN_RAMP_RECIP.to_bits(), 0xbd088889);
-        assert_eq!(
-            OCEAN_RAMP_RECIP,
-            -1.0f32 / 30.0,
-            "the constant itself is just the nearest f32 to -1/30"
-        );
-        // −29 yd is a depth where the two forms differ.
-        let t = -29.0f32;
-        assert_ne!(
-            1.0 - t * OCEAN_RAMP_RECIP,
-            1.0 + t / 30.0,
-            "multiply and divide must be observably different, or the warning is empty"
-        );
-        assert_eq!(
-            Submersion::Ocean.ocean_depth_factors(-30.0).unwrap(),
-            (0.5, 0.75)
-        );
-    }
-
-    #[test]
-    fn only_ocean_ramps() {
-        for s in [
-            Submersion::Dry,
-            Submersion::Water,
-            Submersion::Magma,
-            Submersion::Slime,
-        ] {
-            assert!(
-                s.ocean_depth_factors(-30.0).is_none(),
-                "{s:?} must not ramp"
-            );
+    fn a_light_id_row_stands_alone() {
+        for s in [Submersion::Water, Submersion::Magma, Submersion::Slime] {
+            for (stormy, ghost) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(param(s, stormy, ghost, 9), 9, "{s:?} {stormy} {ghost}");
+            }
         }
     }
 
     #[test]
-    fn ocean_is_a_water_kind_everywhere_but_the_ramp() {
-        assert!(Submersion::Ocean.is_water() && Submersion::Water.is_water());
-        assert!(!Submersion::Magma.is_water() && !Submersion::Slime.is_water());
-        assert!(Submersion::Ocean.any());
-        assert_eq!(Submersion::Ocean.fixed_param(), None);
-        assert_eq!(
-            weather_slot(false, false, Submersion::Ocean.is_water()),
-            SLOT_CLEAR_UNDERWATER,
-            "ocean reaches the underwater slot exactly as water does"
-        );
+    fn every_liquid_without_one_takes_the_underwater_slot() {
+        for s in [Submersion::Water, Submersion::Magma, Submersion::Slime] {
+            assert_eq!(param(s, false, false, 0), 2, "{s:?}");
+            assert_eq!(param(s, true, false, 0), 4, "{s:?}");
+            // An id with no `LightParams` row blends as none.
+            assert_eq!(param(s, false, false, 77), 2, "{s:?}");
+        }
+        assert_eq!(param(Submersion::Dry, false, false, 0), 1);
+        assert_eq!(param(Submersion::Dry, true, false, 0), 3);
     }
 }
 

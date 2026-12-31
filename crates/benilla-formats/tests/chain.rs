@@ -984,8 +984,6 @@ fn decodes_azeroth_wdl_against_apitrace_ground_truth() {
     assert!((ymax - (-1066.7)).abs() < 0.5, "tile origin Y, got {ymax}");
 }
 
-/// Magma and slime submersion read the fixed global `LightParams` rows 7 and 6, which no
-/// `Light.dbc` row references; they decode to the dense orange and green views.
 /// Outland takes the rate law and the old world does not: at the Dark Portal in Hellfire Peninsula
 /// the fog end is the far clip and the curve's rate is the zone span's, in Elwynn both stand.
 #[test]
@@ -1011,131 +1009,41 @@ fn outland_fog_takes_the_rate_law_and_the_old_world_stays_linear() {
     assert!(elwynn.fog_end < 1277.0, "and the zone's own end");
 }
 
+/// Magma and slime rows name `LightParams` 7 and 6 by `LightID`, the green lava (15) the slime one,
+/// and that row lights the eye alone, at any place, weather and ghost state.
 #[test]
-fn magma_and_slime_submersion_read_the_fixed_global_light_params() {
+fn a_liquid_light_id_lights_the_eye_alone() {
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = open_chain(&data).expect("open vanilla patch chain");
+    let types = benilla_formats::load_liquid_types(&chain).expect("load LiquidType");
     let cat = benilla_formats::LightCatalog::load(&mut chain).expect("load Light DBCs");
-    let to255 = |c: [f32; 3]| {
-        [
-            (c[0] * 255.0).round() as i32,
-            (c[1] * 255.0).round() as i32,
-            (c[2] * 255.0).round() as i32,
-        ]
+    let light = |id| types.get(id).expect("a shipped liquid").light_id;
+    assert_eq!([3, 4, 15, 1, 2].map(light), [7, 6, 6, 0, 0]);
+
+    let sample = |map, pos, stormy, ghost, id| {
+        let kind = benilla_formats::Submersion::Magma;
+        cat.sample_blended_with(map, pos, 1440, stormy, kind, ghost, 777.0, &[], light(id))
     };
-
-    // Two continents with different clear atmospheres: a fixed row reads the same at both.
-    let pins = [
-        (0u32, [-7531.21f32, -1123.64, 172.58]), // Blackrock Mountain, in lava
-        (1u32, [-5075.53f32, -2063.09, -50.10]), // Thousand Needles, in water
-    ];
-    for kind in [
-        benilla_formats::Submersion::Magma,
-        benilla_formats::Submersion::Slime,
+    let elsewhere = [-5075.53, -2063.09, -50.10]; // Thousand Needles
+    let blackrock = [-7531.21, -1123.64, 172.58];
+    let to255 = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as i32);
+    for (id, fog, ambient, end) in [
+        (3, [200, 52, 0], [255, 55, 0], 27.0),
+        (15, [0, 255, 0], [0, 60, 0], 50.0),
     ] {
-        let sampled: Vec<_> = pins
-            .iter()
-            .map(|(map, pos)| cat.sample_blended(*map, *pos, 1440, false, kind, false, 777.0))
-            .collect();
-        assert_eq!(
-            to255(sampled[0].fog_color),
-            to255(sampled[1].fog_color),
-            "{kind:?} is zone-INDEPENDENT: the fixed row must not vary by position"
-        );
-        assert_eq!(
-            sampled[0].fog_end, sampled[1].fog_end,
-            "{kind:?} fog end must not vary by position"
-        );
+        let a = sample(0, blackrock, false, false, id);
+        assert_eq!(to255(a.fog_color), fog, "LiquidType {id}");
+        assert_eq!(to255(a.ambient), ambient, "LiquidType {id}");
+        assert!((a.fog_end - end).abs() < 0.01, "{}", a.fog_end);
+        for (map, pos) in [(0, blackrock), (1, elsewhere)] {
+            for (stormy, ghost) in [(false, false), (true, false), (false, true)] {
+                let b = sample(map, pos, stormy, ghost, id);
+                assert_eq!(a.ambient, b.ambient, "{id} {map} {stormy} {ghost}");
+                assert_eq!(a.fog_color, b.fog_color, "{id} {map} {stormy} {ghost}");
+                assert_eq!(a.fog_end, b.fog_end, "{id} {map} {stormy} {ghost}");
+            }
+        }
     }
-
-    // Row 7, the client's shortest fog: end 972/36 = 27 yd, start -2.0, so 67% at the eye.
-    let magma = cat.sample_blended(
-        0,
-        pins[0].1,
-        1440,
-        false,
-        benilla_formats::Submersion::Magma,
-        false,
-        777.0,
-    );
-    assert_eq!(
-        to255(magma.fog_color),
-        [200, 52, 0],
-        "magma fog (row 7 int 7)"
-    );
-    assert_eq!(to255(magma.ambient), [255, 55, 0], "magma ambient");
-    assert!(
-        (magma.fog_end - 27.0).abs() < 0.01,
-        "magma fog end 972/36 = 27 yd, got {}",
-        magma.fog_end
-    );
-    assert!(
-        (magma.fog_start_frac + 2.0).abs() < 1e-6,
-        "magma start fraction −2.0, got {}",
-        magma.fog_start_frac
-    );
-
-    // Row 6: end 1800/36 = 50 yd, start -1.0, so 50% at the eye.
-    let slime = cat.sample_blended(
-        0,
-        pins[0].1,
-        1440,
-        false,
-        benilla_formats::Submersion::Slime,
-        false,
-        777.0,
-    );
-    assert_eq!(
-        to255(slime.fog_color),
-        [0, 255, 0],
-        "slime fog (row 6 int 7)"
-    );
-    assert_eq!(to255(slime.ambient), [0, 60, 0], "slime ambient");
-    assert!(
-        (slime.fog_end - 50.0).abs() < 0.01,
-        "slime fog end 1800/36 = 50 yd, got {}",
-        slime.fog_end
-    );
-    assert!(
-        (slime.fog_start_frac + 1.0).abs() < 1e-6,
-        "slime start fraction −1.0, got {}",
-        slime.fog_start_frac
-    );
-
-    // Neither is the zone's water murk, LightParams 203 at the Thousand Needles pin.
-    let water = cat.sample_blended(
-        1,
-        pins[1].1,
-        1440,
-        false,
-        benilla_formats::Submersion::Water,
-        false,
-        777.0,
-    );
-    assert_ne!(
-        to255(water.fog_color),
-        to255(magma.fog_color),
-        "lava must not inherit the zone's water murk"
-    );
-    assert_ne!(
-        to255(water.fog_color),
-        to255(slime.fog_color),
-        "slime must not inherit the zone's water murk"
-    );
-    let dry = cat.sample_blended(
-        1,
-        pins[1].1,
-        1440,
-        false,
-        benilla_formats::Submersion::Dry,
-        false,
-        777.0,
-    );
-    assert_ne!(
-        to255(dry.fog_color),
-        to255(water.fog_color),
-        "the water pin's underwater slot must differ from its clear slot"
-    );
 }
 
 /// The far band's tile window contains the camera's own tile: below the default view distance that
