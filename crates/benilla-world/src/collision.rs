@@ -6,7 +6,6 @@
 //! faces plus a blended rest); terrain, doodads and GameObjects sit on the default layer, which the
 //! body and the camera see.
 
-use avian3d::character_controller::move_and_slide::MoveAndSlide;
 use avian3d::prelude::*;
 use bevy::ecs::component::Component;
 use bevy::ecs::lifecycle::RemovedComponents;
@@ -14,11 +13,17 @@ use bevy::ecs::resource::Resource;
 use bevy::ecs::system::ResMut;
 use bevy::math::{Dir3, Vec3};
 
-use benilla_assets::coords::bevy_to_wow;
-use benilla_movement::camera::{near_plane_trace, NearPlane};
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_movement::camera::{near_plane_trace, NearPlane, SOLID, WATER};
 use benilla_movement::map::MapData;
+use benilla_movement::ray;
 
-mod one_sided;
+use crate::terrain_stream::FacetMap;
+
+/// The kinds a unit, a missile or a particle has its ground traced by (`0x714b60`, `0x6fcd60`,
+/// `0x77f540`): the collision hulls, every face of a building but its details, the terrain and the
+/// game objects.
+pub const GROUND: u32 = 0x10_0111;
 
 /// The collision audiences. avian puts every collider without explicit `CollisionLayers` on bit 0,
 /// [`CollisionLayer::Default`]; only WMO faces and liquid carry a layer.
@@ -95,11 +100,14 @@ impl<'a> CameraLens<'a> {
     /// The arm from `pivot` to `eye`, `arm` long, as far as its near plane goes; `None` where that
     /// meets nothing.
     fn trace(&self, eye: Vec3, pivot: Vec3, arm: f32, water: bool) -> Option<f32> {
-        let point = |p: Vec3| {
-            let [x, y, z] = bevy_to_wow(p);
-            benilla_movement::math::Vec3::new(x, y, z)
-        };
-        near_plane_trace(self.map?, point(eye), point(pivot), arm, &self.plane, water)
+        near_plane_trace(
+            self.map?,
+            to_wow(eye),
+            to_wow(pivot),
+            arm,
+            &self.plane,
+            water,
+        )
     }
 }
 
@@ -180,89 +188,89 @@ pub struct PickOccluder;
 #[derive(Component)]
 pub struct WalkGround;
 
-/// A liquid's level surface at the origin, 10 yd wide, for the tests here and in the crates above.
-#[cfg(any(test, feature = "test-support"))]
-pub fn waterline_for_tests() -> impl bevy::prelude::Bundle {
-    let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
-    let corners = vec![
-        corner(-5.0, -5.0),
-        corner(5.0, -5.0),
-        corner(5.0, 5.0),
-        corner(-5.0, 5.0),
-    ];
-    (
-        RigidBody::Static,
-        Collider::trimesh(corners, vec![[0u32, 2, 1], [0, 3, 2]]),
-        liquid_layers(),
-        bevy::prelude::Transform::default(),
-    )
+/// What a ray met.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    /// Along the ray (yd).
+    pub distance: f32,
+    pub point: Vec3,
+    /// The guid of the transport whose building or hull it is, 0 for anything else.
+    pub id: u64,
 }
 
-/// Traces a body through the world one-sided: the reference drops a face approached from its back
-/// before any distance test, so the gate runs where candidates are enumerated ([`one_sided`]).
+fn to_wow(p: Vec3) -> benilla_movement::math::Vec3 {
+    let [x, y, z] = bevy_to_wow(p);
+    benilla_movement::math::Vec3::new(x, y, z)
+}
+
+/// The world's trace over the map's own data (`0x77f310`), for a task to hold a copy of. With no map
+/// it meets nothing.
+#[derive(Clone, Copy, Default)]
+pub struct WorldTrace<'a>(Option<&'a FacetMap>);
+
+impl<'a> WorldTrace<'a> {
+    pub fn new(map: &'a FacetMap) -> Self {
+        Self(Some(map))
+    }
+
+    /// The first thing of the `kinds` within `reach` along `dir`, from either of its sides.
+    pub fn ray(self, from: Vec3, dir: Dir3, reach: f32, kinds: u32) -> Option<RayHit> {
+        let to = from + dir * reach;
+        let met = ray::cast(self.0?, to_wow(from), to_wow(to), kinds)?;
+        Some(hit(met, reach))
+    }
+
+    /// What the weather falls on within `reach` under `from` (`0x7ade10`).
+    pub(crate) fn weather(self, from: Vec3, reach: f32) -> Option<RayHit> {
+        let to = from + Vec3::NEG_Y * reach;
+        let met = ray::cast_weather(self.0?, to_wow(from), to_wow(to))?;
+        Some(hit(met, reach))
+    }
+}
+
+fn hit(met: ray::Met, reach: f32) -> RayHit {
+    RayHit {
+        distance: met.share * reach,
+        point: wow_to_bevy([met.point.x, met.point.y, met.point.z]),
+        id: met.id,
+    }
+}
+
+/// The rays the world is asked by, each with the kinds of thing its caller stops at.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct WorldCollision<'w, 's> {
-    ms: MoveAndSlide<'w, 's>,
+pub struct WorldCollision<'w> {
+    map: Option<bevy::ecs::system::Res<'w, FacetMap>>,
 }
 
-impl WorldCollision<'_, '_> {
+impl WorldCollision<'_> {
     /// What a walking body collides with: the default layer and the WMO walking colliders. Public
-    /// for the lanes that hand a filter elsewhere (the mouse pick's GameObject ground leg, the
-    /// mount-tilt probe); the casts below apply it themselves.
+    /// for the mount-tilt probe.
     pub fn body_filter() -> SpatialQueryFilter {
         SpatialQueryFilter::from_mask(LayerMask(
             CollisionLayer::Default.to_bits() | CollisionLayer::Walk.to_bits(),
         ))
     }
 
-    /// What the mouse pick's world trace reaches: the default layer (terrain) and the WMO pick
-    /// colliders; [`PickOccluder`] picks the occluders within.
-    pub fn pick_filter() -> SpatialQueryFilter {
-        SpatialQueryFilter::from_mask(LayerMask(
-            CollisionLayer::Default.to_bits() | CollisionLayer::Pick.to_bits(),
-        ))
+    /// The trace itself.
+    pub fn trace(&self) -> WorldTrace<'_> {
+        WorldTrace(self.map.as_deref())
     }
 
-    /// What the camera collides with: the default layer and the WMO camera/LOS colliders, so it
-    /// hits DETAIL faces the body passes and passes NOCAMCOLLIDE faces the body stands on. The
-    /// solid world only: the waterline rides [`waterline_ray`](Self::waterline_ray).
-    pub(crate) fn camera_filter() -> SpatialQueryFilter {
-        SpatialQueryFilter::from_mask(LayerMask(
-            CollisionLayer::Default.to_bits() | CollisionLayer::Camera.to_bits(),
-        ))
+    /// [`WorldTrace::ray`].
+    pub fn ray(&self, from: Vec3, dir: Dir3, reach: f32, kinds: u32) -> Option<RayHit> {
+        self.trace().ray(from, dir, reach, kinds)
     }
 
-    /// The nearest liquid surface along `movement`, from either side.
-    fn waterline_ray(&self, from: Vec3, movement: Vec3) -> Option<f32> {
-        let Ok(dir) = Dir3::new(movement) else {
-            return None;
-        };
-        self.ms
-            .spatial_query
-            .cast_ray(
-                from,
-                dir,
-                movement.length(),
-                true,
-                &SpatialQueryFilter::from_mask(LayerMask(CollisionLayer::Liquid.to_bits())),
-            )
-            .map(|h| h.distance)
+    /// How far along `movement` the first thing of the `kinds` is.
+    fn along(&self, from: Vec3, movement: Vec3, kinds: u32) -> Option<f32> {
+        let (dir, reach) = Dir3::new_and_length(movement).ok()?;
+        self.ray(from, dir, reach, kinds).map(|h| h.distance)
     }
 
-    /// The nearest thing the camera's trace meets along `movement` (`0x77f310`), from either side: the
-    /// solid world, and with `water` (`cameraWaterCollision`) a liquid's surface.
+    /// The nearest thing the camera's trace meets along `movement` (`0x605d60`): the solid world, and
+    /// with `water` (`cameraWaterCollision`) a liquid's surface.
     pub fn camera_ray(&self, from: Vec3, movement: Vec3, water: bool) -> Option<f32> {
-        let dir = Dir3::new(movement).ok()?;
-        let solid = self
-            .ms
-            .spatial_query
-            .cast_ray(from, dir, movement.length(), true, &Self::camera_filter())
-            .map(|h| h.distance);
-        let wet = water.then(|| self.waterline_ray(from, movement)).flatten();
-        match (solid, wet) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        self.along(from, movement, SOLID | if water { WATER } else { 0 })
     }
 
     /// How long the camera's `arm` may be, `None` where nothing is in its way (`0x606036`-`0x606198`):
@@ -303,7 +311,7 @@ impl WorldCollision<'_, '_> {
     /// its arm from one left on it.
     pub fn hold_off_water(&self, from: Vec3, eye: Vec3, lens: &CameraLens) -> (Vec3, bool) {
         let over = eye + Vec3::Y * EYE_OFF_WATER;
-        let Some(down) = self.waterline_ray(over, Vec3::NEG_Y * (2.0 * EYE_OFF_WATER)) else {
+        let Some(down) = self.along(over, Vec3::NEG_Y * (2.0 * EYE_OFF_WATER), WATER) else {
             return (eye, false);
         };
         let surface = over.y - down;
@@ -318,11 +326,6 @@ impl WorldCollision<'_, '_> {
             Some(open) => (from + arm.normalize_or_zero() * open, false),
             None => (held, true),
         }
-    }
-
-    /// A one-sided ray against the body's world.
-    pub fn ray_body(&self, origin: Vec3, dir: Dir3, max_distance: f32) -> Option<RayHitData> {
-        one_sided::cast_ray(&self.ms, origin, dir, max_distance, &Self::body_filter())
     }
 }
 
@@ -883,20 +886,17 @@ mod liquid_trace_mask {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::prelude::*;
 
-    /// A headless world holding [`waterline_for_tests`].
+    /// A world holding one level sheet of water at y 0, 12.5 yd wide.
     fn world_with_waterline() -> App {
+        flooded(3)
+    }
+
+    /// A world under `tiles` liquid tiles each way, at y 0.
+    fn flooded(tiles: i32) -> App {
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::transform::TransformPlugin,
-            bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(bevy::app::PostUpdate),
-        ));
-        app.init_asset::<Mesh>();
-        app.world_mut().spawn(waterline_for_tests());
-        app.finish();
-        app.cleanup();
-        app.update();
+        let mut map = FacetMap::default();
+        map.add_water(Vec3::ZERO, tiles);
+        app.insert_resource(map);
         app
     }
 
@@ -926,48 +926,9 @@ mod liquid_trace_mask {
             .expect("system runs")
     }
 
-    /// A waterline at `y = 0` in real MCLQ cells (a chunk's 33.333 yd over 8, 4.167 yd).
+    /// A waterline at `y = 0` far past the zoom.
     fn flooded_world() -> App {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::transform::TransformPlugin,
-            bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(bevy::app::PostUpdate),
-        ));
-        app.init_asset::<Mesh>();
-        const CELL: f32 = 33.333_332 / 8.0;
-        const N: usize = 32;
-        let half = CELL * N as f32 * 0.5;
-        let mut verts = Vec::with_capacity((N + 1) * (N + 1));
-        for r in 0..=N {
-            for c in 0..=N {
-                verts.push(Vec3::new(
-                    c as f32 * CELL - half,
-                    0.0,
-                    r as f32 * CELL - half,
-                ));
-            }
-        }
-        let mut tris = Vec::with_capacity(N * N * 2);
-        for r in 0..N {
-            for c in 0..N {
-                let i = (r * (N + 1) + c) as u32;
-                let stride = (N + 1) as u32;
-                tris.push([i, i + stride, i + 1]);
-                tris.push([i + 1, i + stride, i + stride + 1]);
-            }
-        }
-        app.world_mut().spawn((
-            RigidBody::Static,
-            Collider::trimesh(verts, tris),
-            liquid_layers(),
-            Transform::default(),
-        ));
-        app.finish();
-        app.cleanup();
-        app.update();
-        app
+        flooded(32)
     }
 
     /// A surface-swimming human male: feet `0.75·h` under the plane, boom rooted at the capsule's
@@ -1063,19 +1024,9 @@ mod liquid_trace_mask {
 
     /// A level ceiling, 4 yd wide round `at`.
     fn add_ceiling(app: &mut App, at: Vec3) {
-        let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
-        let corners = vec![
-            corner(-2.0, -2.0),
-            corner(2.0, -2.0),
-            corner(2.0, 2.0),
-            corner(-2.0, 2.0),
-        ];
-        app.world_mut().spawn((
-            RigidBody::Static,
-            Collider::trimesh(corners, vec![[0u32, 1, 2], [0, 2, 3]]),
-            Transform::from_translation(at),
-        ));
-        app.update();
+        app.world_mut()
+            .resource_mut::<FacetMap>()
+            .add_floor(at, 2.0);
     }
 
     fn held(app: &mut App, from: Vec3, eye: Vec3, map: Option<&'static Level>) -> (Vec3, bool) {

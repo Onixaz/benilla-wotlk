@@ -220,8 +220,9 @@ pub(crate) struct PickOcclusion {
     pub(crate) point: Option<Vec3>,
     /// The cursor ray's direction, which a right-click on the sky walks along.
     pub(crate) ray: Option<Dir3>,
-    /// A GameObject hull nearer than `point`, traced only while a location is wanted: the ground
-    /// leg's trace takes GameObject meshes and the world leg's does not (`0x4f9b5c`, `0x7a2a5e`).
+    /// What the ground leg meets on the way to `point`, traced only while a location is wanted: it
+    /// takes the hulls and the faces that only collide, which the world leg does not (`0x4f9b5c`,
+    /// `0x7a2a5e`).
     pub(crate) object_ground: Option<ObjectGround>,
 }
 
@@ -237,7 +238,7 @@ impl Default for PickOcclusion {
 }
 
 impl PickOcclusion {
-    /// The location pick's point: a GameObject hull before the world.
+    /// The location pick's point: the ground leg's before the world's.
     pub(crate) fn ground_point(&self) -> Option<Vec3> {
         self.object_ground.map(|g| g.point).or(self.point)
     }
@@ -259,7 +260,7 @@ impl PickOcclusion {
     }
 }
 
-/// The ground leg's GameObject hit ([`PickOcclusion::object_ground`]).
+/// The ground leg's hit ([`PickOcclusion::object_ground`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ObjectGround {
     pub(crate) point: Vec3,

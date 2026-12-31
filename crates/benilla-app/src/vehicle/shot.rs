@@ -195,7 +195,7 @@ pub(super) fn to_wow(v: Vec3) -> Vec3 {
 /// The flight's world test in WoW coordinates: where a segment first meets a body, and its
 /// fraction.
 pub(super) fn world_hit<'a>(
-    world: &'a benilla_world::collision::WorldCollision<'_, '_>,
+    world: &'a benilla_world::collision::WorldCollision<'_>,
 ) -> impl FnMut(Vec3, Vec3) -> Option<(Vec3, f32)> + 'a {
     move |a, b| {
         let (a, b) = (
@@ -203,7 +203,9 @@ pub(super) fn world_hit<'a>(
             benilla_assets::coords::wow_to_bevy(b.to_array()),
         );
         let (dir, len) = Dir3::new_and_length(b - a).ok()?;
-        let d = world.ray_body(a, dir, len)?.distance;
+        let d = world
+            .ray(a, dir, len, benilla_world::collision::GROUND)?
+            .distance;
         Some((to_wow(a + dir * d), d / len))
     }
 }
@@ -1028,7 +1030,6 @@ mod tests {
         app.add_plugins((
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            avian3d::prelude::PhysicsPlugins::new(PostUpdate),
         ));
         app.init_asset::<Mesh>()
             .init_resource::<benilla_world::collision::ColliderEpoch>()

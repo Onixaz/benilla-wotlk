@@ -1524,14 +1524,12 @@ mod tests {
         depth: f32,
         pitch: f32,
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
-        use avian3d::prelude::PhysicsPlugins;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(PostUpdate),
         ))
         .init_asset::<Mesh>()
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(

@@ -1122,8 +1122,8 @@ fn place_deck_passengers(
 /// re-derives Z from a world trace at the composed position, whose class mask has the `0x100000`
 /// bit that admits GameObject meshes, the deck among them.
 ///
-/// It runs after the riders compose, because only after [`compose_riders`] and the deck's own collider refit are the rider's position and
-/// the deck's box this frame's. The height goes to the `Transform`, not `local_pos`, which
+/// It runs after the riders compose, because only after [`compose_riders`] is the rider's position
+/// this frame's; [`move_world_object_defs`] has moved the ships in the map before that. The height goes to the `Transform`, not `local_pos`, which
 /// [`compose_riders`] recomposes from every frame.
 ///
 /// Not modelled: the reference's anti-warp guard takes the wire Z verbatim, skipping the re-ground,
@@ -1151,7 +1151,12 @@ pub(crate) fn ground_deck_riders(
             continue;
         }
         let origin = transform.translation + Vec3::Y * UP;
-        let Some(hit) = world.ray_body(origin, Dir3::NEG_Y, UP + DOWN) else {
+        let Some(hit) = world.ray(
+            origin,
+            Dir3::NEG_Y,
+            UP + DOWN,
+            benilla_world::collision::GROUND,
+        ) else {
             continue; // nothing under the rider: keep the composed pose
         };
         let y = origin.y - hit.distance;

@@ -965,7 +965,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // `cameraWaterCollision` "1": one register, two consumers that must ship together. The
     // reference builds it; its `0xf0000` nibble joins the trace mask of all three queries, and the
     // reference tests it to lift the sweep origin to `surface + 2/9`. Ours:
-    // `benilla_world::collision::camera_filter` and `player::camera_water`.
+    // `WorldCollision::camera_ray` and `player::camera_water`.
     same("cameraWaterCollision", "1").per_account(),
     // `cameraTerrainTilt` "0", Follow Terrain: probe and staircase, arm; ours is
     // `player::camera_dynamics::TerrainTilt`.

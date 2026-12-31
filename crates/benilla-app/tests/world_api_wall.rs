@@ -234,7 +234,6 @@ const PUBLISHED: &[(&str, &str)] = &[
 const SORTED_LEAKS: &[(&str, &str)] = &[
     ("billboard::billboard_basis", "CLOSE/move-engine"),
     ("clutter::ClutterConfig", "CLOSE/absorb"),
-    ("collision::PickOccluder", "CLOSE/absorb"),
     ("decal::DecalFrame", "CLOSE/absorb"),
     ("doodad_anim::DoodadAnimTier", "CLOSE/absorb"),
     ("doodad_anim::TintAnimMaterials", "CLOSE/move-engine"),

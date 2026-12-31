@@ -21,6 +21,8 @@ use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
+#[cfg(any(test, feature = "test-support"))]
+mod for_tests;
 mod object_wmos;
 mod objects;
 #[cfg(test)]
