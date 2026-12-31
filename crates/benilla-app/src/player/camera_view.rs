@@ -30,9 +30,11 @@ use benilla_world::view::WorldCamera;
 
 use crate::creature_anim::wrap_pi;
 
+pub(crate) mod motion;
+
 use super::camera::{CameraControl, FlyCam, CAM_PITCH_LIMIT};
 use super::camera_saved::{pitch_from_file, pitch_to_file};
-use super::camera_zoom::{CAM_DIST_MAX, CAM_DIST_MIN};
+use super::camera_zoom::{CAM_DIST_MAX, CAM_DIST_MIN, CAM_MOVE_SPEED};
 use super::Player;
 
 /// The reference's eight views (`0xad1b54`), through the UI crate's constant so both sides agree.
@@ -262,6 +264,7 @@ fn drain_view_requests(mut targets: ViewTargets, mut barber: MessageReader<Barbe
                 let current = targets.views.current;
                 targets.views.barber_left.get_or_insert(current);
                 targets.rig.target_distance = distance.clamp(CAM_DIST_MIN, CAM_DIST_MAX);
+                targets.rig.zoom_glide = Some(CAM_MOVE_SPEED);
                 cam.pitch = 0.0;
                 cam.yaw = wrap_pi(face_yaw + std::f32::consts::PI);
             }
@@ -380,6 +383,8 @@ pub(crate) fn seat_view(
 ) -> bool {
     let (pose, moved) = views.set(view);
     rig.target_distance = pose.distance;
+    // An eased zoom, as the reference arms one for a view (`0x600e00` -> `0x5fe950`).
+    rig.zoom_glide = Some(CAM_MOVE_SPEED);
     cam.pitch = pose.pitch.clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
     cam.yaw = wrap_pi(face_yaw + pose.yaw);
     moved
@@ -399,6 +404,16 @@ pub(super) fn plugin(app: &mut App) {
                 .before(super::controller::seat)
                 // Capture parks the camera itself; the barber's view must not move it.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
+        )
+        // The `MoveView*` verbs' motion, after every `OnUpdate`'s calls and ahead of the seat.
+        .add_systems(
+            Update,
+            motion::move_view
+                .in_set(super::CameraSeatSet)
+                .after(drain_view_requests)
+                .before(super::controller::seat)
+                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
+                .in_set(crate::char_select::InWorldGated),
         );
 }
 

@@ -82,6 +82,222 @@ pub(crate) fn stripped_from_copy(attach: u16) -> bool {
     matches!(attach, 0xc | 0xf..=0x19 | 0x1d | 0x22 | 0x23 | 0x26)
 }
 
+/// The world units a model frame copies.
+#[allow(clippy::type_complexity)] // one query's full input set
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct FrameSources<'w, 's> {
+    units: Query<
+        'w,
+        's,
+        (
+            &'static NetEntity,
+            Option<&'static super::Equipment>,
+            Option<&'static super::equipment::HeldItems>,
+            Option<&'static super::spell_fx::FxAttached>,
+        ),
+    >,
+    /// The attachment id each of the source's effect models hangs from.
+    hung: Query<'w, 's, Option<&'static benilla_world::scene_list::AttachedSlot>>,
+}
+
+/// The effect models a frame's copy of a unit has still to hang ([`hang_frame_kit_models`]): each
+/// a model of the source's, by path, and the attachment id it hangs from on the copy (`0x831630`
+/// with the source child's `+0x50`, `0x834879`-`0x834884`), `None` on the model's root.
+#[derive(Component, Debug, Default, PartialEq)]
+pub(crate) struct FrameKitModels(pub(crate) Vec<(String, Option<u16>)>);
+
+impl FrameSources<'_, '_> {
+    /// A copy of `source` for the scene on `layer`, under `parent`, as `PlayerModel:SetUnit` makes
+    /// one (`0x5975e0`, `0x81f970` at `0x5975b0`) and the round portrait too (`0x6196d8`): the
+    /// unit's model, its worn look, what it holds and the effect models hung on it
+    /// ([`FrameKitModels`]), less the strip ([`stripped_from_copy`]); hands closed by what the
+    /// copy still holds at points 1 and 2 (`0x5976a0`-`0x5976e4`), which the portrait never closes
+    /// (`0x6196ae` arms no hand). It carries none of the unit's animation state: the frame arms
+    /// its Stand ([`arm_frame_units`]), a pane's rolled by frequency and rolled again at each loop's
+    /// end, so the variation it plays may be any of Stand's. Nor the
+    /// unit's placement: the true scale is the unit's world matrix (`0x71c0e0`), not its model's,
+    /// so the copy stands at scale 1 and the frame poses it. `None` for an entity that is no
+    /// world unit.
+    pub(crate) fn spawn_copy(
+        &self,
+        commands: &mut Commands,
+        source: Entity,
+        layer: RenderLayers,
+        clock: FrameClock,
+        parent: Entity,
+    ) -> Option<Entity> {
+        let (net, equipment, held, fx) = self.units.get(source).ok()?;
+        let mut copy = commands.spawn((
+            FrameBody {
+                net: NetEntity { scale: 1.0, ..*net },
+                layer,
+                source: Some(source),
+            },
+            clock,
+            Transform::IDENTITY,
+            Visibility::default(),
+            ChildOf(parent),
+        ));
+        if let Some(e) = equipment {
+            copy.insert(*e);
+        }
+        if let Some(held) = held.map(|h| h.copied(stripped_from_copy)) {
+            if clock == FrameClock::Live {
+                copy.insert(held.grip());
+            }
+            copy.insert(held);
+        }
+        // The source's other attached models: its effect models, copied with it and stripped
+        // with it.
+        let kits: Vec<(String, Option<u16>)> = fx
+            .into_iter()
+            .flat_map(|fx| fx.hung_models())
+            .filter_map(|(path, root)| {
+                let slot = self.hung.get(root).ok().flatten().map(|s| s.0);
+                (!slot.is_some_and(stripped_from_copy)).then(|| (path.to_string(), slot))
+            })
+            .collect();
+        if !kits.is_empty() {
+            copy.insert(FrameKitModels(kits));
+        }
+        Some(copy.id())
+    }
+}
+
+/// Hangs each effect model a frame's copy carries ([`FrameKitModels`]) once the copy is built: a
+/// fresh model of the same file, as `0x81f970` makes each child's copy, at the attachment it hung
+/// from on the source and at the copy's own scale, with none of the source instance's state
+/// (`0x834810` copies the file, the source and the children, no scale, offset or sequence), so it
+/// opens on its model's own Stand. In the frame's scene ([`SceneOf`]): a still's holds its first
+/// frame, as its body does ([`arm_frame_units`]), and steps no particle.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(crate) fn hang_frame_kit_models(
+    mut commands: Commands,
+    mut copies: Query<
+        (
+            Entity,
+            &FrameBody,
+            Option<&FrameClock>,
+            &mut FrameKitModels,
+            Option<&super::BoneAttach>,
+            Option<&mut benilla_world::rig_anim::RigPose>,
+        ),
+        With<super::VisualAttached>,
+    >,
+    fx: Option<Res<super::spell_fx::SpellFx>>,
+    (mut store, mut tint, mut uv, mut table): (
+        ResMut<Assets<benilla_assets::materials::WowModelMaterial>>,
+        ResMut<super::spell_fx::FxTintAnims>,
+        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+    ),
+    ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+    time: Res<Time>,
+) {
+    use benilla_world::vis_chain::VisChainOnly;
+    let now = time.elapsed_secs();
+    for (copy, body, clock, mut kits, bones, mut pose) in &mut copies {
+        let scene = SceneOf::of(Some(body), clock);
+        let still = clock == Some(&FrameClock::Still);
+        kits.0.retain(|(path, slot)| {
+            // A model the cache no longer holds (a map change) has nothing to copy.
+            let Some(dm) = fx.as_deref().and_then(|fx| fx.models.get(path)) else {
+                return false;
+            };
+            if dm.parts.is_none() {
+                return true;
+            }
+            let point =
+                slot.and_then(|s| bones?.points.get(&s).copied())
+                    .and_then(|(bone, offset)| {
+                        let joint = pose.as_mut()?.anchor_for(&mut commands, copy, bone)?;
+                        Some((joint, offset))
+                    });
+            let (parent, offset) = point.unwrap_or((copy, Vec3::ZERO));
+            let root = commands
+                .spawn((Transform::from_translation(offset), Visibility::default()))
+                .vis_chain_only()
+                .id();
+            commands.entity(parent).add_child(root);
+            super::spell_fx::attach_effect_visuals_in(
+                scene,
+                &mut commands,
+                root,
+                dm,
+                now,
+                false,
+                super::spell_fx::EffectHost {
+                    parent: Some(copy),
+                    slot: point.and(*slot),
+                    // A frame's scene casts no shadow.
+                    shadowless: true,
+                    ..Default::default()
+                },
+                None,
+                &mut super::spell_fx::FxMaterials {
+                    store: &mut store,
+                    tint: &mut tint,
+                    uv: &mut uv,
+                    table: &mut table,
+                },
+                &ibps,
+                &mut palettes,
+                None,
+            );
+            if still {
+                hold_still(&mut commands, root);
+            }
+            false
+        });
+        if kits.0.is_empty() {
+            commands.entity(copy).remove::<FrameKitModels>();
+        }
+    }
+}
+
+/// Holds a model hung on a still's copy, an item, its glow or an effect, at its first frame. The
+/// round portrait walks its scene at the time the copy was made and never advances it (no
+/// `0x81c9c0` in `0x619690`-`0x619d50`), and it arms the body alone (`0x61982c`), so the model stands
+/// at time zero of the Stand its own load arm took, rolled where the model has several (variation
+/// −1, `0x8342e9` → `0x832cdf`), its global sequences at zero too.
+pub(crate) fn hold_still(commands: &mut Commands, root: Entity) {
+    use benilla_world::rig_anim::{GlobalSeqDrive, RigPose};
+    commands.entity(root).queue(|mut e: EntityWorldMut| {
+        let roll = e.take::<crate::entities::ItemIdleRoll>();
+        e.remove::<GlobalSeqDrive>();
+        let id = e.id();
+        e.world_scope(|world| {
+            let mut models = world.query::<(
+                &benilla_assets::ModelAnimations,
+                Option<&mut AnimPlayer>,
+                Option<&mut RigPose>,
+            )>();
+            // The load arm's roll, which no later pass takes once the roll component is gone.
+            if let Some(mut roll) = roll {
+                world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                    if let Ok((anims, Some(mut player), _)) = models.get_mut(world, id) {
+                        roll.arm_due(&mut rng, anims, &mut player);
+                    }
+                });
+            }
+            let Ok((anims, player, pose)) = models.get_mut(world, id) else {
+                return;
+            };
+            if let Some(mut player) = player {
+                if let Some(clip) = player.root_clip() {
+                    if let Some(sequence) = anims.clips.get(usize::from(clip)) {
+                        player.arm_held(0, clip, sequence, 0, &AnimClock::default());
+                    }
+                }
+            }
+            if let Some(mut pose) = pose {
+                freeze_global_bones(&mut pose, anims);
+            }
+        });
+    });
+}
+
 /// The dressing pass, then the frame's arm, so a frame unit is armed on the frame its model is
 /// built: the frame's set-unit call sets the copy's model (`[vtable+0xe4]` at `0x597650`) and arms
 /// it (`0x59768f`) in one call, with no frame between.
@@ -311,16 +527,31 @@ pub(crate) fn body<'a>(
     }
 }
 
-/// The scene a unit's model is built in: the world's, or a model frame's on its layer.
+/// The scene a unit's model is built in: the world's, or a model frame's on its layer, with
+/// whether its clock runs (a pane's) or not (a still's, [`FrameClock::Still`]).
 #[derive(Clone, Copy)]
 pub(crate) enum SceneOf<'a> {
     World,
-    Frame(&'a RenderLayers),
+    Frame(&'a RenderLayers, bool),
 }
 
 impl<'a> SceneOf<'a> {
-    pub(crate) fn of(frame: Option<&'a FrameBody>) -> Self {
-        frame.map_or(Self::World, |f| Self::Frame(&f.layer))
+    /// The scene of a unit built with `frame`'s body, on `clock` (a pane's clock without one).
+    pub(crate) fn of(frame: Option<&'a FrameBody>, clock: Option<&FrameClock>) -> Self {
+        frame.map_or(Self::World, |f| {
+            Self::Frame(&f.layer, clock != Some(&FrameClock::Still))
+        })
+    }
+
+    /// Whether the model's particles and ribbons have a clock to run on. A still's do not: each
+    /// model's particle step takes the scene's time since the model's last step (`0x828ccc`-
+    /// `0x828cfe`, `× 0.001` ms at `0x828cea`), which the model takes from the scene when it is
+    /// made (`0x834822`-`0x834828`), and the round portrait walks its scene twice at the time it
+    /// was made, never advancing it (`0x61991e`, `0x619d2e`; no `0x81c9c0`). Its emitters
+    /// (`0x828eca` → `0x8309c0`) and ribbons (`0x828e8a`) step by zero: no particle is born and
+    /// no trail is laid, so the still spawns none of them.
+    pub(crate) fn ticks_effects(self) -> bool {
+        !matches!(self, Self::Frame(_, false))
     }
 
     /// Whether the model is built in the world's scene, which alone gets the world scene's marks.
@@ -330,16 +561,34 @@ impl<'a> SceneOf<'a> {
 
     /// Puts the frame's layer and scene mark on `entity`; a world model's entities keep neither.
     pub(crate) fn place(self, commands: &mut Commands, entity: Entity) {
-        if let Self::Frame(l) = self {
+        if let Self::Frame(l, _) = self {
             commands
                 .entity(entity)
                 .insert((l.clone(), FrameSceneMember));
         }
     }
 
-    /// Spawns a model entity of this scene in one command: `common`, plus the world scene's marks
-    /// (`world`, built only for the world) or the frame's layer and scene mark. A world entity
-    /// gets the same single spawn it had before frames shared the path.
+    /// Keeps a frame batch's moving texture and tint for its frame's relight, which joins its
+    /// relit material to the lane ([`crate::portrait::FrameLoops`]); a world batch's lane is its
+    /// material's own.
+    pub(crate) fn keep_loops(
+        self,
+        child: &mut bevy::ecs::system::EntityCommands<'_>,
+        loops: impl FnOnce() -> crate::portrait::PreviewLoops,
+    ) {
+        if self.is_world() {
+            return;
+        }
+        let loops = loops();
+        if loops.uv.is_some() || loops.rgb.is_some() {
+            child.insert(crate::portrait::FrameLoops(loops));
+        }
+    }
+
+    /// Spawns a model batch of this scene in one command: `common`, plus the world scene's marks
+    /// (`world`, built only for the world) or the frame's layer, scene mark and batch marks
+    /// ([`crate::portrait::batch_marks`]). A world entity gets the same single spawn it had before
+    /// frames shared the path.
     pub(crate) fn spawn<'c, B: Bundle, W: Bundle>(
         self,
         commands: &'c mut Commands,
@@ -348,7 +597,24 @@ impl<'a> SceneOf<'a> {
     ) -> bevy::ecs::system::EntityCommands<'c> {
         match self {
             Self::World => commands.spawn((common, world())),
-            Self::Frame(l) => commands.spawn((common, l.clone(), FrameSceneMember)),
+            Self::Frame(l, _) => match crate::portrait::batch_marks(l) {
+                Some(marks) => commands.spawn((common, l.clone(), FrameSceneMember, marks)),
+                None => commands.spawn((common, l.clone(), FrameSceneMember)),
+            },
+        }
+    }
+
+    /// Spawns an entity of this scene that draws nothing (a billboard card's anchor) in one
+    /// command: as [`Self::spawn`], without the batch marks, which only a drawn batch takes.
+    pub(crate) fn spawn_holder<'c, B: Bundle, W: Bundle>(
+        self,
+        commands: &'c mut Commands,
+        common: B,
+        world: impl FnOnce() -> W,
+    ) -> bevy::ecs::system::EntityCommands<'c> {
+        match self {
+            Self::World => commands.spawn((common, world())),
+            Self::Frame(l, _) => commands.spawn((common, l.clone(), FrameSceneMember)),
         }
     }
 }
@@ -384,6 +650,207 @@ mod tests {
             first_seq: None,
             pose: Default::default(),
         }
+    }
+
+    #[derive(Resource)]
+    struct Copies(Entity, Option<Entity>, Option<Entity>);
+
+    /// `PlayerModel:SetUnit` copies the unit's model into the frame's scene (`0x5975e0`): the copy
+    /// holds what the unit holds less the strip (`0x4eaf70`: the directed spell hand, 38, goes;
+    /// a sheathed weapon at 26 stays), and the pane closes a hand by what the copy holds at 1 or 2
+    /// (`0x5976a0`-`0x5976e4`), where the portrait closes none. The copy is no world object, reads
+    /// its look from its source, and stands at scale 1, the unit's true scale being its world
+    /// placement (`0x71c0e0`).
+    #[test]
+    fn a_frames_copy_holds_what_its_unit_holds_less_the_strip_and_closes_its_hands_by_it() {
+        use super::super::attach_id::{HAND_LEFT, HAND_RIGHT};
+        use super::super::equipment::HeldItems;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let unit = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Player,
+                    display_id: Some(49),
+                    scale: 2.0,
+                },
+                HeldItems::holding(&[(0, HAND_RIGHT, 1), (1, 0x26, 2), (2, 0x1a, 3)]),
+            ))
+            .id();
+        let stage = app.world_mut().spawn_empty().id();
+        app.insert_resource(Copies(unit, None, None));
+        app.add_systems(
+            Update,
+            move |mut commands: Commands, sources: FrameSources, mut out: ResMut<Copies>| {
+                let layer = RenderLayers::layer(9);
+                let live = FrameClock::Live;
+                out.1 = sources.spawn_copy(&mut commands, out.0, layer.clone(), live, stage);
+                let still = FrameClock::Still;
+                out.2 = sources.spawn_copy(&mut commands, out.0, layer, still, stage);
+            },
+        );
+        app.update();
+        let Copies(_, Some(live), Some(still)) = *app.world().resource::<Copies>() else {
+            panic!("a world unit is copied");
+        };
+        let kept = HeldItems::holding(&[(0, HAND_RIGHT, 1), (2, 0x1a, 3)]);
+        for copy in [live, still] {
+            let e = app.world().entity(copy);
+            assert!(!e.contains::<NetEntity>(), "a copy is no world object");
+            let body = e.get::<FrameBody>().expect("a frame's unit");
+            assert_eq!(body.source, Some(unit));
+            assert_eq!(body.net.display_id, Some(49));
+            assert_eq!(body.net.scale, 1.0, "the frame poses the copy");
+            assert_eq!(e.get::<ChildOf>().map(ChildOf::parent), Some(stage));
+            assert!(
+                e.get::<HeldItems>().is_some_and(|h| *h == kept),
+                "the spell hand's model is stripped, the sheath and the hand keep theirs"
+            );
+        }
+        let grip = app
+            .world()
+            .get::<crate::creature_anim::HandGrip>(live)
+            .copied()
+            .expect("the pane closes its hands");
+        assert!(grip.right && !grip.left, "the sword closes the right hand");
+        assert!(
+            !app.world()
+                .entity(still)
+                .contains::<crate::creature_anim::HandGrip>(),
+            "the portrait closes no hand"
+        );
+        // A left-hand item closes the left.
+        assert!(HeldItems::holding(&[(1, HAND_LEFT, 4)]).grip().left);
+    }
+
+    /// The copy carries the unit's other attached models too (`0x834810` copies every child of
+    /// the source, `0x834860`-`0x8348b8`, each at its attachment id, `0x834884`): an effect model
+    /// on the head is hung on the copy's head, one at a point the strip takes (`0xf`) is not, and
+    /// a world plant, which hangs on nothing, stays in the world. The hung copy is in the frame's
+    /// scene: a pane's runs its cloud, a still's holds its first frame and spawns none.
+    #[test]
+    fn a_frames_copy_hangs_its_units_effect_models_less_the_strip() {
+        use benilla_world::scene_list::AttachedSlot;
+        const HEAD: &str = "Spells\\Head.mdx";
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<super::super::spell_fx::FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>();
+        let world = app.world_mut();
+        let head = world.spawn(AttachedSlot(0xb)).id();
+        let sheath = world.spawn(AttachedSlot(0xf)).id();
+        let planted = world.spawn_empty().id();
+        let unit = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Player,
+                    display_id: Some(49),
+                    scale: 1.0,
+                },
+                super::super::spell_fx::FxAttached::hung_for_tests(&[
+                    (HEAD, 0xb, head),
+                    ("Spells\\Back.mdx", 0xf, sheath),
+                    (
+                        "Spells\\Ground.mdx",
+                        benilla_formats::WORLD_EFFECT_TAG,
+                        planted,
+                    ),
+                ]),
+            ))
+            .id();
+        let stage = world.spawn_empty().id();
+        app.insert_resource(Copies(unit, None, None));
+        app.add_systems(
+            Update,
+            move |mut commands: Commands, sources: FrameSources, mut out: ResMut<Copies>| {
+                if out.1.is_some() {
+                    return;
+                }
+                let layer = RenderLayers::layer(9);
+                let live = FrameClock::Live;
+                out.1 = sources.spawn_copy(&mut commands, out.0, layer.clone(), live, stage);
+                let still = FrameClock::Still;
+                out.2 = sources.spawn_copy(&mut commands, out.0, layer, still, stage);
+            },
+        );
+        app.update();
+        let Copies(_, Some(live), Some(still)) = *app.world().resource::<Copies>() else {
+            panic!("a world unit is copied");
+        };
+        for copy in [live, still] {
+            assert_eq!(
+                app.world().get::<FrameKitModels>(copy),
+                Some(&FrameKitModels(vec![(HEAD.to_string(), Some(0xb))])),
+                "the head's model alone"
+            );
+        }
+
+        // Built, with a head point on bone 1: each copy hangs a fresh model of the file there.
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        let mut fx = super::super::spell_fx::SpellFx::default();
+        fx.models.insert(
+            HEAD.to_string(),
+            super::super::DisplayModel {
+                parts: Some(vec![super::super::display_mirror_tests::part(None)]),
+                emitters: vec![emitter],
+                ribbons: vec![ribbon],
+                ..super::super::display::empty_shell()
+            },
+        );
+        app.insert_resource(fx);
+        for copy in [live, still] {
+            let pose = benilla_world::testing::test_rig_pose(copy, &[Vec3::ZERO; 2]);
+            app.world_mut().entity_mut(copy).insert((
+                super::super::VisualAttached,
+                super::super::BoneAttach {
+                    points: std::collections::HashMap::from([(0xb, (1u16, Vec3::Y))]),
+                    markers: std::collections::HashMap::new(),
+                },
+                pose,
+            ));
+        }
+        app.add_systems(Update, hang_frame_kit_models);
+        app.update();
+        let world = app.world_mut();
+        for copy in [live, still] {
+            assert!(world.get::<FrameKitModels>(copy).is_none(), "all hung");
+        }
+        let hung: Vec<(Entity, Entity)> = world
+            .query::<(Entity, &benilla_world::model_fade::ParentModel)>()
+            .iter(world)
+            .map(|(e, p)| (e, p.0))
+            .collect();
+        assert_eq!(hung.len(), 2, "one model on each copy");
+        for &(root, copy) in &hung {
+            let e = world.entity(root);
+            assert_eq!(e.get::<AttachedSlot>(), Some(&AttachedSlot(0xb)));
+            assert_eq!(e.get::<Transform>().map(|t| t.translation), Some(Vec3::Y));
+            assert!(e.contains::<FrameSceneMember>(), "in the frame's scene");
+            let joint = e.get::<ChildOf>().map(ChildOf::parent).expect("hung");
+            assert_ne!(joint, copy, "on the head's joint, not the root");
+        }
+        let parts: Vec<_> = world
+            .query_filtered::<(&RenderLayers, Has<benilla_world::interact::PickMesh>), With<benilla_world::model_render::ModelPart>>()
+            .iter(world)
+            .map(|(l, picked)| (l.clone(), picked))
+            .collect();
+        assert_eq!(parts, vec![(RenderLayers::layer(9), false); 2]);
+        let clouds: Vec<_> = world
+            .query_filtered::<&RenderLayers, With<benilla_world::particles::ParticleEmitter>>()
+            .iter(world)
+            .cloned()
+            .collect();
+        assert_eq!(clouds, [RenderLayers::layer(9)], "the pane's cloud alone");
+        let trails = world
+            .query_filtered::<(), With<benilla_world::ribbons::RibbonTrail>>()
+            .iter(world)
+            .count();
+        assert_eq!(trails, 1, "the pane's trail alone");
     }
 
     /// The frame arms its copy's first sequence, Stand from its start: a pane at rate 1 and looped

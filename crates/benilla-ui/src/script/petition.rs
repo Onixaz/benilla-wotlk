@@ -4,6 +4,7 @@
 //! independently. Predicates are `1` or nil and an unresolved name is nil. `PETITION_SHOW` waits
 //! for every signer name and the record, a deferral `crate::ui_petition` owns.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
@@ -313,7 +314,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // unsigned, so 0 or a negative index wraps and answers nil.
     g.set(
         "GetPetitionNameInfo",
-        lua.create_function(|lua, index: i64| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // (`0x5cee7b`).
+            let index = i64::from(super::binding_abi::chop_arg(
+                lua,
+                index,
+                "Usage: GetPetitionNameInfo(index)",
+            )?);
             let name = with_petition(lua, |p| {
                 usize::try_from(index)
                     .ok()

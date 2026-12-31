@@ -59,6 +59,8 @@ pub(crate) use glue_booth::{
     PaneLights, PetLook, PreviewBillboard, PreviewEffects, PreviewLoops, PreviewPart, PreviewRider,
     SceneFog, SelectLook, GLUE_SLOT,
 };
+mod frame_units;
+pub(crate) use frame_units::{batch_marks, FrameLoops};
 mod light;
 pub(crate) use light::{material_variant, VariantLane};
 use light::{model_pane_light, studio_light, BoothLight};
@@ -561,6 +563,14 @@ struct Booth {
     /// The scene is parked: its camera sleeps and [`benilla_world::rig_anim::AnimParked`] holds
     /// the pose; its emitters freeze, as the reference ticks only an emitter its frame draws.
     parked: bool,
+    /// The frame's copy of its unit, a child of [`Self::root`] ([`FrameCopies`]).
+    copy: Option<Entity>,
+    /// [`Self::copy`] has been seen built: its rigs exist for the park gate.
+    copy_built: bool,
+    /// The last built copy, which stands until [`Self::copy`] is built ([`FrameCopies::replace`]).
+    last_copy: Option<Entity>,
+    /// The camera [`Self::copy`] is framed by, taken up as it replaces the last one.
+    next_aim: Option<(Transform, Projection)>,
 }
 
 /// Where a booth's camera draws.
@@ -596,6 +606,10 @@ impl Booth {
             rigged: false,
             parked: false,
             turn: Turn::default(),
+            copy: None,
+            copy_built: false,
+            last_copy: None,
+            next_aim: None,
         }
     }
 
@@ -613,9 +627,153 @@ impl Booth {
     }
 }
 
+/// What a booth needs to stand a frame's copy of a world unit in its scene.
+#[derive(SystemParam)]
+struct FrameCopies<'w, 's> {
+    sources: crate::entities::frame_scene::FrameSources<'w, 's>,
+    built: Query<
+        'w,
+        's,
+        (),
+        (
+            With<crate::entities::frame_scene::FrameBody>,
+            With<crate::entities::VisualAttached>,
+        ),
+    >,
+    /// The copies' billboard cards, roots of their own that follow a copy or what hangs on it.
+    cards: Query<
+        'w,
+        's,
+        (Entity, &'static benilla_world::billboard::BillboardCard),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+impl FrameCopies<'_, '_> {
+    /// Takes `copy` off the stage with its billboard cards, batches of the one model in 12340: their
+    /// own placement pass would drop them only next frame, so this frame would draw them alone.
+    fn retire(&self, commands: &mut Commands, copy: Entity) {
+        for (card, info) in &self.cards {
+            let of_copy = info
+                .follows()
+                .is_some_and(|o| o == copy || self.parents.iter_ancestors(o).any(|a| a == copy));
+            if of_copy {
+                commands.entity(card).try_despawn();
+            }
+        }
+        commands.entity(copy).try_despawn();
+    }
+
+    /// Takes the booth's copies off its stage.
+    fn clear(&self, commands: &mut Commands, booth: &mut Booth) {
+        for copy in [booth.copy.take(), booth.last_copy.take()]
+            .into_iter()
+            .flatten()
+        {
+            self.retire(commands, copy);
+        }
+        booth.copy_built = false;
+        booth.next_aim = None;
+    }
+
+    /// Stands a fresh copy of `unit` in `booth`, framed by `aim`. The frame's set-unit call sets the
+    /// copy and releases its old model (`0x9600e0`: `0x9600fb`) with a loaded copy in hand: it leaves
+    /// the frame as it was for a unit that is not ready (`0x617a60` at `0x5975ee`) and waits out the
+    /// copy's own load (`0x597616`-`0x597620`), so no frame is drawn empty between two models. This
+    /// copy is built by the next frame's dressing pass, so the last one stands, under the camera it
+    /// was framed by, until [`Self::settle`] sees the new one built. `false` for a unit that is no
+    /// world unit.
+    fn replace(
+        &self,
+        commands: &mut Commands,
+        booth: &mut Booth,
+        unit: Entity,
+        clock: crate::entities::frame_scene::FrameClock,
+        aim: (Transform, Projection),
+    ) -> bool {
+        if booth.copy.is_none() {
+            commands.entity(booth.root).despawn_related::<Children>();
+            clear_booth_rig(commands, booth.root);
+        }
+        let Some(copy) =
+            self.sources
+                .spawn_copy(commands, unit, booth.layer.clone(), clock, booth.root)
+        else {
+            return false;
+        };
+        if let Some(old) = booth.copy.replace(copy) {
+            if booth.copy_built {
+                booth.last_copy = Some(old);
+            } else {
+                // Never drawn: whatever stood before it still stands.
+                self.retire(commands, old);
+            }
+        }
+        booth.next_aim = Some(aim);
+        // The copy's rig stands in the scene: the gate parks it with the camera.
+        booth.rigged = true;
+        booth.parked = false;
+        booth.copy_built = false;
+        true
+    }
+
+    /// Swaps the booth's copy in once it is built, the last one going in the same frame, and keeps
+    /// the camera awake until then, so a still never sleeps on a stage that has not built.
+    fn settle(
+        &self,
+        commands: &mut Commands,
+        booth: &mut Booth,
+        cams: &mut BoothCams,
+        token: &str,
+    ) {
+        let Some(copy) = booth.copy else {
+            return;
+        };
+        if !self.built.contains(copy) {
+            booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+        } else if !booth.copy_built {
+            booth.copy_built = true;
+            // Its rigs are up now: a parked scene parks them too ([`gate_booth_cameras`]).
+            booth.parked = false;
+            if let Some(last) = booth.last_copy.take() {
+                self.retire(commands, last);
+            }
+            if let Some(rig) = booth.next_aim.take() {
+                aim(cams, token, &rig);
+            }
+        }
+    }
+}
+
+/// The rigs of a frame's copy: the copy's own and each posed item's under it.
+#[derive(SystemParam)]
+struct CopyRigs<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    rigs: Query<'w, 's, (), With<benilla_world::rig_anim::RigPose>>,
+}
+
+impl CopyRigs<'_, '_> {
+    /// Every rig in `copy`'s tree, `copy` first.
+    fn of(&self, copy: Entity) -> Vec<Entity> {
+        let mut out = Vec::new();
+        let mut stack = vec![copy];
+        while let Some(e) = stack.pop() {
+            if self.rigs.contains(e) {
+                out.push(e);
+            }
+            if let Ok(c) = self.children.get(e) {
+                stack.extend(c.iter());
+            }
+        }
+        out
+    }
+}
+
 /// A body pane's turn animation. `PlayerModel:SetRotation` picks a turn-in-place shuffle by
 /// direction, queues it with a 100 ms expiry, then writes the facing. The cross-fade and `> 0.5`
-/// outgoing refusal live on the booth root's [`benilla_world::rig_anim::AnimPlayer`].
+/// outgoing refusal live on the [`benilla_world::rig_anim::AnimPlayer`] of the frame's copy, or the
+/// booth root's for a stand-in's mirror.
 #[derive(Default)]
 struct Turn {
     /// The facing the root is posed at (`[+0x39c]`); `None` until the first pose, so a fresh bake
@@ -809,7 +967,6 @@ pub(crate) struct BoothBridge<'w> {
 pub(crate) struct PartyBooths<'w, 's> {
     roster: Res<'w, crate::ui_party::GroupState>,
     index: Res<'w, crate::net::GuidIndex>,
-    palettes: ResMut<'w, benilla_world::rig_palette::RigPalettes>,
     names: Res<'w, crate::names::NameCache>,
     /// What the UI drew last frame, read by `"targettarget"` and the loot source.
     panes: Res<'w, BoothPanes>,
@@ -978,6 +1135,9 @@ impl Plugin for PortraitPlugin {
                     glue_booth::sync_glue_pet,
                     // After the shown pane's model and facing are read as its model frame renders.
                     dressup::sync_dressup_booth.after(crate::ui_dressup::sync_dressup_booth),
+                    // The frames' light and alpha on the copies the dressing path built, before the
+                    // gate reads the wakes they arm.
+                    frame_units::frame_lights,
                     // After the syncs, the only writers of the yaw it spends.
                     booth::drive_booth_turn,
                     // Last: it reads the wake/pending state every sync above may have armed.
@@ -1474,6 +1634,8 @@ struct DressedLook<'w, 's> {
     dress: Query<'w, 's, &'static crate::entities::DressKey>,
     revs: Query<'w, 's, &'static ModelRevision>,
     stand_in: Query<'w, 's, &'static PortraitStandIn>,
+    /// The frame copies the booths stand in place of the mirror.
+    copies: FrameCopies<'w, 's>,
 }
 
 impl DressedLook<'_, '_> {
@@ -1542,17 +1704,15 @@ fn sync_portraits(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
     mut portraits: ResMut<PortraitImages>,
-    mut booth_light: ResMut<BoothLight>,
     creatures: Option<Res<Creatures>>,
     selection: Res<Selection>,
     self_q: Query<(Entity, Option<&crate::vehicle::Passenger>), With<SelfPlayer>>,
     ent_q: Query<&NetEntity>,
     stores_q: Query<&crate::net::ObjectStore>,
     look: DressedLook,
-    mut wow_mats: ResMut<Assets<WowModelMaterial>>,
+    wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut cams: BoothCams,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
     (interact, index, quest_giver): (
         Res<crate::ui_session::InteractTarget>,
         Res<crate::net::GuidIndex>,
@@ -1738,6 +1898,7 @@ fn sync_portraits(
             booth.baked_guid = None;
             // No unit: empty the booth.
             if booth.baked.is_some() {
+                look.copies.clear(&mut commands, booth);
                 commands.entity(booth.root).despawn_related::<Children>();
                 booth.baked = None;
                 // Render the emptied stage, so the target holds the backdrop.
@@ -1789,98 +1950,33 @@ fn sync_portraits(
                 );
                 continue;
             };
-            let rig = creatures
-                .as_deref()
-                .zip(display_id)
-                .and_then(|(c, d)| c.display_rig(d));
-            let booth_parts: Vec<BoothPart> = parts
-                .iter()
-                .map(|p| BoothPart {
-                    sort: p.sort,
-                    skinned: p.skinned_mesh.clone(),
-                    static_mesh: p.static_mesh.clone(),
-                    material: booth_light.studio.variant(&p.material, &mut wow_mats),
-                    alpha_anim: p.loops.alpha.clone(),
-                    twins: booth_light.studio.relight(&p.twins, &mut wow_mats),
-                    mat_anim: false,
-                })
-                .collect();
-            let booth_riders: Vec<BoothRider> = riders
-                .iter()
-                .map(|r| BoothRider {
-                    mesh: r.static_mesh.clone(),
-                    material: booth_light.studio.variant(&r.material, &mut wow_mats),
-                    bone: r.bone,
-                    offset: r.offset,
-                    twins: booth_light.studio.relight(&r.twins, &mut wow_mats),
-                    alpha_anim: r.loops.alpha.clone(),
-                    sort: r.sort,
-                    mat_anim: false,
-                    pose: r.pose.clone(),
-                })
-                .collect();
-            let booth_billboards: Vec<BoothBillboardSpec> = billboards
-                .iter()
-                .map(|b| BoothBillboardSpec {
-                    sort: b.sort,
-                    attached: b.seat != PortraitSeat::Body,
-                    mesh: b.mesh.clone(),
-                    material: booth_light.studio.variant(&b.material, &mut wow_mats),
-                    bone: b.bone,
-                    offset: b.seat.offset(),
-                    kind: b.kind,
-                    twins: booth_light.studio.relight(&b.twins, &mut wow_mats),
-                    alpha_anim: b.loops.alpha.clone(),
-                    mat_anim: false,
-                })
-                .collect();
-            // A source material was not resident, so a twin is the world one; retry next frame.
-            if booth_light.studio.take_unready() {
-                booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+            // The bake's copy of the unit (`0x6196d8`), a still (`0x61982c`).
+            if !look.copies.replace(
+                &mut commands,
+                booth,
+                unit,
+                crate::entities::frame_scene::FrameClock::Still,
+                frame(&anchors),
+            ) {
                 continue;
             }
-            commands.entity(booth.root).despawn_related::<Children>();
-            let booth_rig = spawn_booth_model(
-                &mut commands,
-                &mut party.palettes,
-                booth.root,
-                booth.layer.clone(),
-                &booth_parts,
-                &booth_riders,
-                rig.as_ref().and_then(|r| {
-                    r.inverse_bindposes
-                        .as_ref()
-                        .map(|ibp| (r.skeleton, ibp, r.animations))
-                }),
-                anim_data.as_deref().map(|a| &a.0),
-                BoothMotion::Frozen,
-                // Open hands: the reference's portrait bake runs the attach reset but, unlike the
-                // pane's duplicate, never probes the hand points or closes a hand.
-                [false, false],
-                &booth_billboards,
-                BoothInstance::default(),
-            );
-            // A frozen still re-evaluates its pose each frame, so the park matters most here.
-            booth.rigged = booth_rig.rigged();
-            booth_rig.finish(&mut commands);
-            booth.parked = false;
             // No emitters: the round portrait is a one-shot bake, and a fresh particle pool
             // contributes nothing to one frame.
             log_frame(token, &anchors, &frame(&anchors).0);
-            aim(&mut cams, token, &frame(&anchors));
-            log_bake(token, "bake", &parts, &riders, &billboards, &effects);
+            log_bake(token, "copy", &parts, &riders, &billboards, &effects);
             wake_booth(
                 booth,
                 &wow_mats,
-                booth_parts
+                parts
                     .iter()
                     .map(|p| &p.material)
-                    .chain(booth_riders.iter().map(|r| &r.material))
-                    .chain(booth_billboards.iter().map(|b| &b.material)),
+                    .chain(riders.iter().map(|r| &r.material))
+                    .chain(billboards.iter().map(|b| &b.material)),
             );
             booth.baked = Some(key);
             booth.baked_guid = occupant;
         }
+        look.copies.settle(&mut commands, booth, &mut cams, token);
         let live = booth.live();
         if portraits.0.get(token) != Some(&live) {
             portraits.0.insert(token.to_string(), live);
@@ -2224,8 +2320,9 @@ fn sync_creature_booths(
     }
 }
 
-/// Bake `unit`'s full-body dressed look into the `slot` booth at `yaw`, for all five body panes;
-/// `None` empties it. `unit` may be a [`PortraitStandIn`].
+/// Stand `unit` full-body in the `slot` booth at `yaw`, for every body pane: a world unit as the
+/// frame's copy of it ([`FrameCopies`]), a [`PortraitStandIn`], which wears nothing, as the
+/// mirror of its display; `None` empties it.
 fn sync_body_booth(
     palettes: &mut benilla_world::rig_palette::RigPalettes,
     slot: &str,
@@ -2245,6 +2342,7 @@ fn sync_body_booth(
     anim_data: Option<&crate::creature_anim::AnimData>,
     panes: &BoothPanes,
 ) {
+    let copies = &look.copies;
     let Some(booth) = booths.0.get_mut(slot) else {
         return;
     };
@@ -2267,6 +2365,7 @@ fn sync_body_booth(
     if parts.is_empty() {
         // Empty the booth and forget the applied yaw.
         if booth.snap.is_some() {
+            copies.clear(commands, booth);
             commands.entity(booth.root).despawn_related::<Children>();
             booth.snap = None;
             *last_pose = None;
@@ -2306,7 +2405,41 @@ fn sync_body_booth(
         .map_or(1.0, |a| framing::pane_root_scale(a, display_aspect));
     // The reference's re-`SetUnit` set (`SnapKey`), which a weapon draw is not in.
     let parts_changed = booth.snap.as_ref() != Some(&key);
-    if parts_changed {
+    // A world unit is copied into the frame's scene (`0x5975e0`); a stand-in, which no world
+    // object backs, is still mirrored.
+    let world_unit = ent_q.contains(unit);
+    if parts_changed && world_unit {
+        booth.aspect = aspect;
+        let Some(anchors) = anchors_now else {
+            booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+            log_bake(slot, "wait-anchors", &parts, &riders, &billboards, &effects);
+            return;
+        };
+        if !copies.replace(
+            commands,
+            booth,
+            unit,
+            crate::entities::frame_scene::FrameClock::Live,
+            body_frame(&anchors, aspect),
+        ) {
+            return;
+        }
+        booth.turn.rebaked();
+        // Live: rendered every frame its pane is drawn.
+        booth.live = true;
+        log_frame(slot, &anchors, &body_frame(&anchors, aspect).0);
+        log_bake(slot, "copy", &parts, &riders, &billboards, &effects);
+        wake_booth(
+            booth,
+            &wow_mats.materials,
+            parts
+                .iter()
+                .map(|p| &p.material)
+                .chain(riders.iter().map(|r| &r.material))
+                .chain(billboards.iter().map(|b| &b.material)),
+        );
+        booth.snap = Some(key);
+    } else if parts_changed {
         booth.aspect = aspect;
         let Some(anchors) = anchors_now else {
             booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
@@ -2369,21 +2502,12 @@ fn sync_body_booth(
                 }
             })
             .collect();
-        // The worn items' effects, spawned after the model hands over the joints.
-        let booth_effects: Vec<BoothEffects> = effects
-            .iter()
-            .map(|fx| BoothEffects {
-                bone: fx.bone,
-                offset: fx.offset,
-                scale: 1.0,
-                emitters: fx.emitters.clone(),
-            })
-            .collect();
         // Never latch a world-lane material into the pane.
         if booth_light.pane.take_unready() {
             booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
             return;
         }
+        copies.clear(commands, booth);
         commands.entity(booth.root).despawn_related::<Children>();
         let mut booth_rig = spawn_booth_model(
             commands,
@@ -2402,15 +2526,6 @@ fn sync_body_booth(
             BoothMotion::Loop,
             hand_grip(&riders, &billboards, &effects),
             &booth_billboards,
-            BoothInstance::default(),
-        );
-        // Item effects: only the body panes, live widgets in the reference, carry them.
-        spawn_booth_effects(
-            commands,
-            &mut booth_rig,
-            &booth.layer,
-            booth_light.pane.buffer.as_ref(),
-            &booth_effects,
             BoothInstance::default(),
         );
         // The model's own particles and trails (a voidwalker's eyes, a phoenix's wings).
@@ -2446,6 +2561,12 @@ fn sync_body_booth(
         );
         booth.snap = Some(key);
     }
+    copies.settle(commands, booth, cams, slot);
+    // The last copy keeps its own scale while it stands in for one that is not built.
+    let model_scale = match *last_pose {
+        Some((_, stood)) if booth.last_copy.is_some() => stood,
+        _ => model_scale,
+    };
     // The model root: the widget's `T(pos)·R(facing)·S(s)` with `pos` at the origin. `s`
     // (`framing::pane_root_scale`) is latched with the yaw: both move on a resize.
     //
@@ -2522,6 +2643,8 @@ fn gate_booth_cameras(
     markers: Query<(), With<benilla_world::rig_anim::AnimParked>>,
     // The posed items' rigs, parked with their stage's.
     stage_items: Query<&booth::StageItems>,
+    // A frame copy's rigs, parked with its scene.
+    copy_rigs: CopyRigs,
     mut env_cache: Local<Option<bool>>,
 ) {
     let test = test_mode(&mut env_cache);
@@ -2646,11 +2769,17 @@ fn gate_booth_cameras(
         // Park the scene with its camera; a woken rig takes its pose for the wake window's first
         // render at the sync point that unparks it.
         if booth.parked == active && booth.rigged {
+            // A frame's copy is parked whole: its rig and each posed item's, as a frame's scene
+            // runs on the frame's update alone (`0x960280`), which a hidden frame does not get.
+            let copied = booth.copy.map(|copy| copy_rigs.of(copy));
             // A posed item is a rig of its own under the stage's anchors; the stage's pose wakes it
             // through its tree.
-            let items = stage_items
-                .get(booth.root)
-                .map_or(&[][..], |items| items.0.as_slice());
+            let items = match &copied {
+                Some(rigs) => rigs.as_slice(),
+                None => stage_items
+                    .get(booth.root)
+                    .map_or(&[][..], |items| items.0.as_slice()),
+            };
             if active {
                 for &item in items {
                     commands
@@ -2924,6 +3053,81 @@ mod tests {
         app.update();
         assert!(!parked(&app, root), "the woken booth unparks its stage");
         assert!(!parked(&app, item), "…and the posed item on it");
+    }
+
+    /// A frame's copy is parked whole with its scene, its rig and each posed item's under it: a
+    /// frame's scene runs on the frame's update alone (`0x960280`), which a frame that is not
+    /// drawn does not get. A drawn frame's copy wakes with its camera.
+    #[test]
+    fn a_frames_copy_parks_and_wakes_whole_with_its_scene() {
+        use benilla_world::rig_anim::AnimParked;
+        const TOKEN: &str = "copy-park";
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        benilla_world::rig_anim::place_plugin(&mut app);
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let copy = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(root)))
+            .id();
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(copy)))
+            .id();
+        let item = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(joint)))
+            .id();
+        for e in [copy, item] {
+            let pose = benilla_world::testing::test_rig_pose(e, &[Vec3::ZERO]);
+            app.world_mut().entity_mut(e).insert(pose);
+        }
+        let mut booth = Booth::new(
+            RenderLayers::layer(9),
+            root,
+            BoothTarget::Image(Handle::default()),
+        );
+        booth.rigged = true;
+        booth.copy = Some(copy);
+        let mut booths = Booths::default();
+        booths.0.insert(TOKEN.to_string(), booth);
+        let mut cover = crate::loading_screen::EntryCover::default();
+        cover.tick(true);
+        app.insert_resource(booths)
+            .insert_resource(cover)
+            .insert_resource(crate::pipe_warm::PipeWatch(std::sync::Arc::new(
+                crate::pipe_warm::PipeShared {
+                    created: 0.into(),
+                    settled: 0.into(),
+                    covered: false.into(),
+                },
+            )))
+            .init_resource::<GluePreview>()
+            .init_resource::<crate::model_frame::ModelFrameRects>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<crate::pipe_warm::WarmPass>()
+            .add_systems(Update, gate_booth_cameras);
+        app.world_mut().spawn((
+            BoothCam(TOKEN.to_string()),
+            Transform::IDENTITY,
+            Projection::default(),
+            GlobalTransform::IDENTITY,
+            Camera::default(),
+            bevy::camera::primitives::Frustum::default(),
+        ));
+        let parked = |app: &App, e: Entity| app.world().entity(e).contains::<AnimParked>();
+        app.update();
+        assert!(parked(&app, copy), "the idle scene parks its copy");
+        assert!(parked(&app, item), "…and the item the copy holds");
+        app.world_mut()
+            .resource_mut::<Booths>()
+            .0
+            .get_mut(TOKEN)
+            .expect("inserted above")
+            .wake = 2;
+        app.update();
+        assert!(!parked(&app, copy), "the woken scene unparks its copy");
+        assert!(!parked(&app, item), "…and its item");
     }
 
     /// The UV and tint lane [`PaneMats`] takes, and what a pane's animate does.
@@ -3915,30 +4119,90 @@ mod tests {
         );
     }
 
-    /// A body pane runs its model's own particles and trails on its own layer (12340 animates and
-    /// draws both for every model of a scene, `0x828a00`), and a new model or an emptied pane
-    /// leaves none behind. An emitter that throws whole models stays out.
+    /// The round portrait's bake copies its unit into its scene (`0x6196d8`) as a still, armed at
+    /// rate 0 (`0x61982c`), where the old booth mirrored the unit's parts. The camera takes the
+    /// copy's framing as the copy is built, so the still before it is never drawn through it.
     #[test]
-    fn a_pane_runs_its_models_own_particles_and_trails_and_leaves_none_behind() {
-        use benilla_world::{particles::ParticleEmitter, ribbons::RibbonTrail};
-        let emitter = |geometry: bool| benilla_assets::ModelEmitter {
-            def: benilla_world::testing::plain_particle_def(),
-            texture: Some(Handle::default()),
-            bone_pivot: [0.0; 3],
-            billboard: None,
-            recursion: None,
-            geometry: geometry.then(Handle::default),
-            owner_reach: 0.0,
-            water_bound: (Vec3::ZERO, 0.0),
-            idle_seq: 0,
-        };
-        let ribbon = benilla_assets::ModelRibbon {
-            def: benilla_world::testing::plain_ribbon_def(),
-            texture: Some(Handle::default()),
-            bone_pivot: [0.0; 3],
-            owner_reach: 0.0,
-            water_bound: (Vec3::ZERO, 0.0),
-        };
+    fn a_portrait_bakes_a_still_copy_of_its_unit() {
+        use crate::entities::frame_scene::{FrameBody, FrameClock};
+        let token = "player";
+        let i = SLOTS.iter().position(|s| *s == token).unwrap();
+        let layer = RenderLayers::layer(PORTRAIT_LAYER_BASE + i);
+        let mut app = App::new();
+        let root = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
+            .id();
+        let mut booths = Booths::default();
+        booths.0.insert(
+            token.to_string(),
+            Booth::new(layer, root, BoothTarget::Image(Handle::default())),
+        );
+        app.insert_resource(booths)
+            .init_resource::<PortraitImages>()
+            .init_resource::<PortraitBakes>()
+            .init_resource::<Selection>()
+            .init_resource::<crate::ui_party::GroupState>()
+            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::names::NameCache>()
+            .init_resource::<BoothPanes>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<Assets<WowModelMaterial>>();
+        let unit = app
+            .world_mut()
+            .spawn((
+                crate::net::SelfPlayer,
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Player,
+                    display_id: None,
+                    scale: 1.0,
+                },
+            ))
+            .id();
+        app.world_mut().spawn((body_part(), ChildOf(unit)));
+        let cam = app
+            .world_mut()
+            .spawn((
+                BoothCam(token.to_string()),
+                Transform::IDENTITY,
+                Projection::default(),
+                GlobalTransform::IDENTITY,
+                Camera::default(),
+                bevy::camera::primitives::Frustum::default(),
+            ))
+            .id();
+        let framed = |app: &App| *app.world().get::<Transform>(cam).unwrap() != Transform::IDENTITY;
+        app.add_systems(Update, sync_portraits);
+        app.update();
+        assert!(!framed(&app), "not built yet");
+        let world = app.world();
+        let kids: Vec<Entity> = world
+            .get::<Children>(root)
+            .expect("the bake's stage")
+            .iter()
+            .collect();
+        assert_eq!(kids.len(), 1, "one copy, no mirror");
+        let body = world.get::<FrameBody>(kids[0]).expect("a frame's copy");
+        assert_eq!(body.source, Some(unit));
+        assert_eq!(world.get::<FrameClock>(kids[0]), Some(&FrameClock::Still));
+        app.world_mut()
+            .entity_mut(kids[0])
+            .insert(crate::entities::VisualAttached);
+        app.update();
+        assert!(framed(&app), "framed as it is built");
+    }
+
+    /// A live pane copies its unit into its scene (`PlayerModel:SetUnit`, `0x5975e0`): one copy of
+    /// the unit under the stage, on the pane's clock (`0x59768f`), where the old booth mirrored
+    /// the unit's parts. A new model takes a fresh copy, and the old one stands until that is built,
+    /// then goes in the same frame with its cards: 12340 sets a loaded copy (`0x597616`-`0x597620`)
+    /// and frees the old one in one call (`0x9600fb`), so its pane is never drawn empty between two.
+    /// A copy replaced before it was built goes at once. A closed pane leaves no copy behind, and a
+    /// reopened one copies anew.
+    #[test]
+    fn a_pane_copies_its_unit_into_its_scene_and_leaves_no_copy_behind() {
+        use crate::entities::frame_scene::{FrameBody, FrameClock};
         let mut app = App::new();
         let layer = RenderLayers::layer(TABARD_LAYER);
         let root = app
@@ -3959,11 +4223,7 @@ mod tests {
         init_lane(&mut app);
         app.insert_resource(GxAspect::default());
         app.insert_resource(Creatures::with_effects([
-            (
-                1130,
-                vec![emitter(false), emitter(false), emitter(true)],
-                vec![ribbon],
-            ),
+            (1130, Vec::new(), Vec::new()),
             (49, Vec::new(), Vec::new()),
         ]));
         let mut panes = BoothPanes::default();
@@ -3990,44 +4250,85 @@ mod tests {
             ChildOf(unit),
         ));
         app.add_systems(Update, sync_tabard_pane);
-        let count = |app: &mut App| {
-            let world = app.world_mut();
-            let on_layer = |l: &RenderLayers| *l == layer;
-            let emitters: Vec<bool> = world
-                .query_filtered::<&RenderLayers, With<ParticleEmitter>>()
-                .iter(world)
-                .map(on_layer)
-                .collect();
-            let ribbons: Vec<bool> = world
-                .query_filtered::<&RenderLayers, With<RibbonTrail>>()
-                .iter(world)
-                .map(on_layer)
-                .collect();
-            assert!(emitters.iter().chain(&ribbons).all(|on| *on));
-            (emitters.len(), ribbons.len())
+        // The stage's children: each copy's display and clock.
+        let copies = |app: &App| -> Vec<(Entity, Option<u32>, FrameClock)> {
+            let world = app.world();
+            world
+                .get::<Children>(root)
+                .map(|c| c.iter().collect::<Vec<_>>())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| {
+                    let body = world.get::<FrameBody>(e).expect("only a copy stands there");
+                    assert_eq!(body.source, Some(unit), "a copy of the pane's unit");
+                    (e, body.net.display_id, *world.get::<FrameClock>(e).unwrap())
+                })
+                .collect()
+        };
+        let build = |app: &mut App, e: Entity| {
+            app.world_mut()
+                .entity_mut(e)
+                .insert(crate::entities::VisualAttached);
         };
         app.update();
-        assert_eq!(count(&mut app), (2, 1), "the model's own effects");
+        let first = copies(&app);
+        assert_eq!(first.len(), 1, "one copy");
+        assert_eq!((first[0].1, first[0].2), (Some(1130), FrameClock::Live));
+        build(&mut app, first[0].0);
+        app.update();
+        assert_eq!(copies(&app).len(), 1, "a settled pane copies nothing more");
 
-        // The pane is drawn again after a close: a fresh copy, not a second one.
+        // A card of the first copy's, a root that follows it.
+        let card = app
+            .world_mut()
+            .spawn((
+                benilla_world::billboard::BillboardCard::frame_following(
+                    benilla_formats::BillboardKind::Spherical,
+                    Vec3::ZERO,
+                    first[0].0,
+                ),
+                benilla_world::scene_list::FrameSceneMember,
+            ))
+            .id();
+        // Another model takes the unit, as a morph does, and another before that one is built.
+        let mut fresh = first[0].0;
+        for (display, rev) in [(1130, 1), (49, 2)] {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert((net(display), ModelRevision(rev)));
+            app.update();
+            let now = copies(&app);
+            assert_eq!(now.len(), 2, "the last built copy and the one to build");
+            assert_eq!(now[0].0, first[0].0, "the built one stands");
+            assert_eq!(now[1].1, Some(display), "a copy of the new model");
+            assert_ne!(now[1].0, fresh);
+            fresh = now[1].0;
+        }
+        assert!(app.world().get_entity(card).is_ok());
+        build(&mut app, fresh);
+        app.update();
+        let after: Vec<_> = copies(&app).into_iter().map(|c| c.0).collect();
+        assert_eq!(
+            after,
+            vec![fresh],
+            "the old copy goes as the new one is built"
+        );
+        assert!(
+            app.world().get_entity(card).is_err(),
+            "…and its card with it"
+        );
+
+        // A closed pane leaves no copy; a reopened one copies anew.
         app.world_mut().resource_mut::<BoothPanes>().0.clear();
         app.update();
+        assert!(copies(&app).is_empty(), "a closed pane holds no copy");
         app.world_mut()
             .resource_mut::<BoothPanes>()
             .0
             .insert(TABARD_SLOT.to_string(), 1.0);
         app.update();
-        assert_eq!(count(&mut app), (2, 1), "reopened");
-
-        // Another model takes the unit, as a morph does.
-        app.world_mut()
-            .entity_mut(unit)
-            .insert((net(49), ModelRevision(1)));
-        app.update();
-        assert_eq!(
-            count(&mut app),
-            (0, 0),
-            "the old model's effects went with it"
-        );
+        let reopened = copies(&app);
+        assert_eq!(reopened.len(), 1);
+        assert_ne!(reopened[0].0, fresh, "a fresh copy");
     }
 }

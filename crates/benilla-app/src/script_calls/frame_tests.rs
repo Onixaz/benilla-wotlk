@@ -2413,6 +2413,362 @@ fn an_item_pick_inside_a_stops_end_casts_the_held_record() {
     assert!(!up);
 }
 
+/// `UseContainerItem` on a bag item with an item-taking cursor casts at that item inside the call
+/// (`0x5d8728`-`0x5d875c` -> `0x5210d0`), equips and uses nothing, and the next Lua line reads the
+/// cursor down.
+#[test]
+fn a_bag_items_use_with_an_item_cursor_casts_at_it_and_clears_the_cursor() {
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.retemplate(|t| t.inventory_type = 5);
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            equip_slots: vec![5],
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+            targeting.count_at_commit(5);
+            rig.lua(
+                "TICK_DO = function() UseContainerItem(0, 1) \
+                 ORDER[#ORDER + 1] = 'next@' .. tostring(SpellIsTargeting()) TICK_DO = nil end",
+            );
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the cast went out at the bag item: {sent:?} {order:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::UseItem { .. } | ClientCommand::AutoEquipItem { .. }
+        )),
+        "nothing equipped or used: {sent:?}"
+    );
+    assert!(
+        order.iter().any(|e| e == "next@nil"),
+        "the next Lua line reads the cursor down: {order:?}"
+    );
+    assert!(!up);
+}
+
+/// A bag item with a cursor that takes no item stops it (`0x5d8731` -> `0x5d873a`) and the click
+/// goes on to the use.
+#[test]
+fn a_bag_items_use_stops_a_cursor_that_takes_no_item_and_goes_on() {
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            rig.lua(
+                "TICK_DO = function() UseContainerItem(0, 1) \
+                 ORDER[#ORDER + 1] = 'next@' .. tostring(SpellIsTargeting()) TICK_DO = nil end",
+            );
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(order[..4], STOPPED, "the cursor stopped: {order:?}");
+    assert!(
+        order.iter().any(|e| e == "next@nil"),
+        "the cursor is down on the next line: {order:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::UseItem { spell_id, .. } if *spell_id == DRINK)),
+        "the click went on to use the item: {sent:?} {order:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::CastSpellItem { .. })),
+        "nothing cast at the item: {sent:?}"
+    );
+    assert!(!up);
+}
+
+/// A locked bag item returns before the cursor legs (`0x5d870c`-`0x5d8713`): the cursor stays up
+/// and nothing is cast, equipped or used.
+#[test]
+fn a_locked_bag_item_returns_before_the_item_cursor() {
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            rig.app
+                .world_mut()
+                .resource_mut::<crate::pending_item_ops::PendingItemOps>()
+                .lock(WATER_GUID);
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+            targeting.count_at_commit(5);
+            rig.lua(
+                "TICK_DO = function() UseContainerItem(0, 1) \
+                 ORDER[#ORDER + 1] = 'next@' .. tostring(SpellIsTargeting()) TICK_DO = nil end",
+            );
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(
+        order.iter().any(|e| e == "next@1"),
+        "the cursor stays up: {order:?}"
+    );
+    assert!(
+        sent.iter().all(|c| !matches!(
+            c,
+            ClientCommand::CastSpellItem { .. }
+                | ClientCommand::UseItem { .. }
+                | ClientCommand::AutoEquipItem { .. }
+        )),
+        "nothing cast, equipped or used: {sent:?}"
+    );
+    assert!(up);
+}
+
+/// `/cast Attack` (effect 0x4e) presses the attack icon at the target inside the attempt
+/// (`0x80d1f4`-`0x80d263`): the swing starts, no cast packet goes out and `UNIT_SPELLCAST_SUCCEEDED`
+/// fires once (result 0xbb, `0x80d222` -> `0x8055c0`); `/cast Attack` and `CastSpellByID` share
+/// the attempt.
+#[test]
+fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
+    const ATTACK: u32 = 6603;
+    for call in [
+        r#"CastSpellByID(6603)"#,
+        r#"CastSpellByName("Attack")"#,
+        r#"CastSpell(1, BOOKTYPE_SPELL)"#,
+        "UseAction(1)",
+    ] {
+        let mut rig = rig_or_skip!(&[Step::Tick]);
+        {
+            let world = rig.app.world_mut();
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = SpellCatalog::from_displays(HashMap::from([(
+                ATTACK,
+                SpellDisplay {
+                    name: "Attack".into(),
+                    effects: [78, 0, 0],
+                    attributes: 0x10,
+                    ..Default::default()
+                },
+            )]));
+            world
+                .resource_mut::<crate::ui_action::PlayerActions>()
+                .spells = [ATTACK].into();
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    ActionButton {
+                        slot: 0,
+                        action: ATTACK,
+                        kind: benilla_protocol::messages::ACTION_KIND_SPELL,
+                    },
+                );
+            world.insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
+                tabs: vec![SpellTabView {
+                    name: "General".into(),
+                    texture: None,
+                    offset: 0,
+                    num_spells: 1,
+                }],
+                slots: vec![SpellSlotView {
+                    spell_id: ATTACK,
+                    name: "Attack".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+        }
+        rig.lua(TICK_DO);
+        rig.lua(&format!(
+            r#"SUCC = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+        f:SetScript("OnEvent", function() SUCC = SUCC + 1 end)
+        TICK_DO = function() {call} TICK_DO = nil end"#
+        ));
+        rig.sent();
+        rig.frame();
+        let sent = rig.sent();
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
+            "{call}: the attack started: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::CastSpell { .. }
+                    | ClientCommand::CastSpellItem { .. }
+                    | ClientCommand::CastSpellGameObject { .. }
+                    | ClientCommand::CastSpellCorpse { .. }
+            )),
+            "{call}: no cast packet: {sent:?}"
+        );
+        assert_eq!(rig.vm().eval::<i64>("return SUCC").unwrap(), 1, "{call}");
+    }
+}
+
+/// An Attack-effect spell with no valid target: the icon's validator fails, nothing is sent and
+/// `UNIT_SPELLCAST_SUCCEEDED` does not fire (`0x80d241`, `0x80d24b`).
+#[test]
+fn cast_attack_with_no_valid_target_sends_nothing_and_fires_no_event() {
+    const ATTACK: u32 = 6603;
+    for call in [
+        r#"CastSpellByID(6603)"#,
+        r#"CastSpellByName("Attack")"#,
+        r#"CastSpell(1, BOOKTYPE_SPELL)"#,
+        "UseAction(1)",
+    ] {
+        let mut rig = rig_or_skip!(&[Step::Tick]);
+        {
+            let world = rig.app.world_mut();
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = SpellCatalog::from_displays(HashMap::from([(
+                ATTACK,
+                SpellDisplay {
+                    name: "Attack".into(),
+                    effects: [78, 0, 0],
+                    attributes: 0x10,
+                    ..Default::default()
+                },
+            )]));
+            world
+                .resource_mut::<crate::ui_action::PlayerActions>()
+                .spells = [ATTACK].into();
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    0,
+                    ActionButton {
+                        slot: 0,
+                        action: ATTACK,
+                        kind: benilla_protocol::messages::ACTION_KIND_SPELL,
+                    },
+                );
+            world.insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
+                tabs: vec![SpellTabView {
+                    name: "General".into(),
+                    texture: None,
+                    offset: 0,
+                    num_spells: 1,
+                }],
+                slots: vec![SpellSlotView {
+                    spell_id: ATTACK,
+                    name: "Attack".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+        }
+        {
+            let world = rig.app.world_mut();
+            let gone: Vec<Entity> = [OLD, NEW, PET]
+                .into_iter()
+                .filter_map(|guid| world.resource_mut::<GuidIndex>().0.remove(&guid))
+                .collect();
+            for entity in gone {
+                world.despawn(entity);
+            }
+            *world.resource_mut::<Selection>() = Selection::default();
+        }
+        rig.lua(TICK_DO);
+        rig.lua(&format!(
+            r#"SUCC = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+        f:SetScript("OnEvent", function() SUCC = SUCC + 1 end)
+        TICK_DO = function() {call} TICK_DO = nil end"#
+        ));
+        rig.sent();
+        rig.frame();
+        let sent = rig.sent();
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                ClientCommand::AttackSwing { .. }
+                    | ClientCommand::CastSpell { .. }
+                    | ClientCommand::CastSpellItem { .. }
+            )),
+            "{call}: nothing sent: {sent:?}"
+        );
+        assert_eq!(rig.vm().eval::<i64>("return SUCC").unwrap(), 0, "{call}");
+    }
+}
+
 /// `UseInventoryItem` on a worn item inside a stopped cursor's end, the cursor taking an item,
 /// binds the worn item to the record still set (`0x5e8ac9` -> `0x5e8ade` -> `0x5210d0`).
 #[test]

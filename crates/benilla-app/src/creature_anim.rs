@@ -193,8 +193,8 @@ pub(crate) fn drive_nock_latch(
     }
 }
 
-/// The one local auto-repeat cancel, as in the reference: clears the key, both idle bits and the
-/// nock and sends `CMSG_CANCEL_AUTO_REPEAT_SPELL`; the sheath stays drawn.
+/// The one local auto-repeat cancel (`0x807560`): the send, the ranged mode's end, the repeating
+/// spell's pending records (`0x806440`), then the repeat's clear and stop; the sheath stays drawn.
 pub(crate) fn cancel_auto_repeat_local(
     entity: Option<Entity>,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
@@ -202,9 +202,14 @@ pub(crate) fn cancel_auto_repeat_local(
     net: &crate::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
-    if clear_auto_repeat(entity, auto_repeat, commands, sink) {
-        let _ = net.0.send(crate::net::ClientCommand::CancelAutoRepeat);
-    }
+    let _ = crate::spell::press_cancel_auto_repeat(
+        true,
+        entity,
+        auto_repeat,
+        commands,
+        Some(net),
+        sink,
+    );
 }
 
 /// The cancel without its send, the server-ordered form (`0x807560` with argument 0): `false`, and
@@ -215,16 +220,7 @@ pub(crate) fn clear_auto_repeat(
     commands: &mut Commands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> bool {
-    // The reference's early-out: nothing running, nothing sent.
-    if !auto_repeat.clear(sink) {
-        return false;
-    }
-    if let Some(e) = entity {
-        commands
-            .entity(e)
-            .remove::<(AutoRepeatArmed, RangedHold, NockedAmmo, NockLatch)>();
-    }
-    true
+    crate::spell::press_cancel_auto_repeat(false, entity, auto_repeat, commands, None, sink)
 }
 
 /// A unit's ranged mode ends (`0x72afe0`), with its auto-repeat bit (`0x72d187`): the nock latch
@@ -395,7 +391,10 @@ pub(crate) fn start_attack_local(
     // Pending ranged casts are cancelled ahead of the stand (`0x6e2759`), and the rest of the enter reads the list after that.
     if read.ranged_cast {
         commands.queue(move |world: &mut World| {
-            crate::spell::cancel_ranged_casts(world);
+            // The cancel's handlers run before the enter continues, as `0x806200` fires them inside `0x806550`.
+            crate::script_calls::in_call_step(world, |world| {
+                crate::spell::cancel_ranged_casts(world);
+            });
             crate::auto_combat::enter_melee(world, entity, target);
         });
         return;
@@ -566,6 +565,12 @@ impl AttackSeam<'_, '_> {
             &self.net,
             sink,
         );
+    }
+
+    /// The melee leave's gate (`0x6d5f8c`-`0x6d5f9c`): the attack-target test or the swing-sent flag.
+    pub(crate) fn melee_leave_gate(&self) -> bool {
+        let (engaged, sent) = self.attack.single().unwrap_or((false, false));
+        engaged || sent || self.swing.as_deref().is_some_and(|s| s.sent)
     }
 
     /// The setter's targeting-cursor leg (`0x524ce9`): the cursor's click on the held unit, run as the held step returns ([`crate::target::hold_setter_rest`]); with no step held there is no cursor to click.
@@ -2291,7 +2296,7 @@ mod attack_stand_tests {
         // A dead-letter net channel: no packet is under test.
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(crate::net::NetCommands(tx));
-        app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
 
         let me = app.world_mut().spawn_empty().id();
         app.add_systems(
@@ -2383,7 +2388,7 @@ mod attack_stand_tests {
         pending.file(crate::spell::PendingRecord::player(spell_id, 3, ME));
         world.insert_resource(pending);
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
-        world.insert_resource(crate::spell::AutoRepeatActive(None, None));
+        world.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
         world.init_resource::<Messages<SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Messages<CastEvent>>();
@@ -2506,7 +2511,7 @@ mod attack_stand_tests {
                 .add_message::<crate::player::StandStateRequest>();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(crate::net::NetCommands(tx));
-            app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+            app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
             let me = app.world_mut().spawn_empty().id();
             app.add_systems(
                 Update,

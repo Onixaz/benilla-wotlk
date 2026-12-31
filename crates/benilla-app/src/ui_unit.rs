@@ -3094,7 +3094,7 @@ mod tests {
             .non_send_resource::<UiScript>()
             .run("local g = CreateFrame('Frame') g:RegisterEvent('STOP_AUTOREPEAT_SPELL') g:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)")
             .unwrap();
-        world.insert_resource(crate::spell::AutoRepeatActive(None, Some(75)));
+        world.insert_resource(crate::spell::AutoRepeatActive(None, Some(75), None));
         world.insert_resource(CombatModeFlags(MODE_AUTO | MODE_RANGED | 0x1));
         let mut list = IdleList::default();
         list.register(IdleHandler::Client);

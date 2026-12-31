@@ -1,5 +1,6 @@
 //! Creature voice from CreatureSoundData: the barks (aggro, pet, death), the alert flare, the
-//! anim-tag vocals, the body loop, the pet-dismiss sound and the hard-landing grunt. The swing
+//! anim-tag vocals, the body loop, the taxi mount's call, the pet-dismiss sound and the
+//! hard-landing grunt. The swing
 //! vocals and the `$AH0..3` custom attacks are in [`super::combat`].
 //!
 //! The reference never plays the stun (class 4, column 7) or jump-start (class 11, column 25)
@@ -19,15 +20,16 @@ use crate::entities::{AttachPoints, DisplaySwapped};
 use crate::net::{
     ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer, UNIT_FLAG2_FEIGN_DEATH,
 };
+use crate::player::UNIT_FLAG_TAXI_FLIGHT;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 
 use super::emote::VOICE_ATTACH;
 use super::kit::{
-    bark_chance_pass, let_go, object_sound_playing, play_kit, play_kit_ext, stop_unit_voice,
-    too_close, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
-    BODY_LOOP_FADE_SECS, NEAR_SQ, STAND_CHANCE, STAND_COOLDOWN,
+    any_sound, bark_chance_pass, let_go, object_sound_playing, play_kit, play_kit_ext,
+    stop_unit_voice, too_close, unit_voice_state, Follow, KitRef, Latch, PlayExtras, SoundCategory,
+    SoundKits, BODY_LOOP_FADE_SECS, NEAR_SQ, STAND_CHANCE, STAND_COOLDOWN,
 };
 use super::math;
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -771,6 +773,97 @@ fn creature_body_loops(
     }
 }
 
+/// The wait for the taxi mount's next call and the time counted towards it (`0xb4ae58`,
+/// `0xb4ae54`), kept from one flight to the next.
+#[derive(Default)]
+struct TaxiCall {
+    /// Seconds; 0 while none is picked.
+    delay: f32,
+    counted: f32,
+}
+
+/// The delay over a row's range (`0x4d0238`-`0x4d0291`): 2 s where the longest is not above the
+/// shortest, else a draw from the shortest up to short of the longest in steps of 0.01 s.
+fn taxi_delay([min, max]: [f32; 2], roll: u32) -> f32 {
+    let range = max - min;
+    if range <= 0.0 {
+        return 2.0;
+    }
+    let steps = (f64::from(range) * 100.0) as u32;
+    // `0x4c1600`: the high half of the draw times the count, so never the count itself.
+    let step = (u64::from(steps) * u64::from(roll)) >> 32;
+    min + step as f32 * 0.01
+}
+
+/// A taxi mount's call (`0x4d0110`): while our character is on a flight, its voice row's fifth
+/// fidget kit every so often, counting only while the last call is not sounding.
+fn taxi_calls(
+    time: Res<Time>,
+    me: Query<(Entity, &ObjectStore, &Transform), With<SelfPlayer>>,
+    mut call: Local<TaxiCall>,
+    voices: Voices,
+    kits: Option<ResMut<SoundKits>>,
+    assets: Option<Res<WorldAssets>>,
+    mut out: NonSendMut<SoundOutput>,
+    config: Res<SoundConfig>,
+    listener: Res<AudioListener>,
+) {
+    let elapsed = time.delta_secs();
+    let (Some(mut kits), Some(assets), Ok((me, store, transform))) = (kits, assets, me.single())
+    else {
+        return;
+    };
+    if elapsed <= 0.0 || store.0.unit_flags() & UNIT_FLAG_TAXI_FLIGHT == 0 {
+        return;
+    }
+    // The mount's row while mounted (`0x71a3f0`).
+    let row = voices.of(me);
+    let kit = row.map_or(0, |v| v.fidget[4]);
+    if call.delay <= 0.0 {
+        // A row with no call is asked again in 5 s (`0x4d020b`).
+        if kit == 0 {
+            *call = TaxiCall {
+                delay: 5.0,
+                counted: 0.0,
+            };
+            return;
+        }
+        let range = row.map_or([0.0; 2], |v| v.taxi_call_delay);
+        call.delay = taxi_delay(range, kits.roll());
+        // An empty range counts from the next frame (`0x4d0248`).
+        if range[1] <= range[0] {
+            return;
+        }
+    }
+    if !any_sound(&out, |t| t.latch == Latch::TaxiCall) {
+        call.counted += elapsed;
+    }
+    if call.counted < call.delay {
+        return;
+    }
+    *call = TaxiCall::default();
+    if kit == 0 {
+        return;
+    }
+    if let Err(e) = play_kit_ext(
+        &mut kits,
+        &assets,
+        &mut out,
+        &config,
+        listener.pos,
+        KitRef::Id(kit),
+        Some(transform.translation),
+        SoundCategory::Sfx,
+        PlayExtras {
+            latch: Latch::TaxiCall,
+            follow: Follow::Object(me),
+            ..default()
+        },
+    ) {
+        warn!("taxi call (kit {kit}): {e:#}");
+    }
+}
+
 /// What a unit's vocal reads of it besides its voice: its place `T` and whose it is ([`own_vocal`]).
 type VocalUnit<T> = (
     &'static NetEntity,
@@ -987,6 +1080,14 @@ pub(super) fn plugin(app: &mut App) {
     app.add_message::<DeathSound>()
         .add_message::<UnitVoicesEnd>()
         .add_systems(Startup, load_creature_voices.after(AssetSet::Open))
+        // The world update's call, behind the world at the camera (`0x4fab78`) and ahead of the
+        // trajectory's (`0x4fabb2`).
+        .add_systems(
+            Update,
+            taxi_calls
+                .in_set(crate::game_loop::WorldStep::Tail)
+                .before(crate::vehicle::shot::send_trajectory_casts),
+        )
         .add_systems(
             PostUpdate,
             (
@@ -1330,6 +1431,7 @@ mod tests {
             pet_attack: 9097,
             pet_order: 9098,
             pet_dismiss: 9096,
+            taxi_call_delay: [0.0; 2],
             birth: 0,
             directed_cast: 0,
             submerge: 0,
@@ -2097,5 +2199,118 @@ mod tests {
             }
             assert!(!after_run(&mut world, &mut schedule, kit).0, "{feigns}");
         }
+    }
+
+    const TAXI_KIT: u32 = 900;
+
+    /// A rig whose own character, on display 1, has a voice row with `kit` for its call.
+    fn taxi_rig(kit: u32, delay: [f32; 2]) -> (super::super::test_rig::Rig, Entity) {
+        use super::super::test_rig::{kit as row, Rig};
+        let mut rig = Rig::in_client([row(TAXI_KIT, 50.0)], []);
+        let voice = benilla_formats::CreatureVoice {
+            fidget: [0, 0, 0, 0, kit],
+            taxi_call_delay: delay,
+            ..default()
+        };
+        let cat = CreatureVoiceCatalog::from_rows([(1, 1)].into(), [(1, voice)].into());
+        rig.world.insert_resource(CreatureVoices(cat));
+        rig.world.init_resource::<Time>();
+        let unit = rig.object(9, EntityKind::Player, Some(1));
+        rig.world.entity_mut(unit).insert(SelfPlayer);
+        flying(&mut rig, unit, true);
+        (rig, unit)
+    }
+
+    fn flying(rig: &mut super::super::test_rig::Rig, unit: Entity, taxi: bool) {
+        let flags = if taxi { UNIT_FLAG_TAXI_FLIGHT } else { 0 };
+        let pair = (benilla_protocol::field::FIELD_UNIT_FLAGS, flags);
+        let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[pair]));
+        rig.world.entity_mut(unit).insert(store);
+    }
+
+    /// One world update `secs` long; the calls sounding after it.
+    fn taxi_frame(world: &mut World, secs: f32) -> usize {
+        let step = std::time::Duration::from_secs_f32(secs);
+        world.resource_mut::<Time>().advance_by(step);
+        world.run_system_cached(taxi_calls).expect("the taxi call");
+        let out = world.non_send_resource::<SoundOutput>();
+        out.channels.len()
+    }
+
+    /// A range draws from its shortest to one step short of its longest, and an empty one waits
+    /// 2 s (`0x4d0238`-`0x4d0291`).
+    #[test]
+    fn a_taxi_delay_spans_its_range_short_of_the_longest() {
+        assert_eq!(taxi_delay([30.0, 60.0], 0), 30.0);
+        assert!((taxi_delay([30.0, 60.0], u32::MAX) - 59.99).abs() < 1e-4);
+        assert!((taxi_delay([30.0, 60.0], 1 << 31) - 45.0).abs() < 1e-4);
+        assert_eq!(taxi_delay([30.0, 30.0], u32::MAX), 2.0);
+        assert_eq!(taxi_delay([30.0, 10.0], u32::MAX), 2.0);
+    }
+
+    /// The call sounds once its delay has been counted, follows us, and no time counts towards
+    /// the next while it sounds (`0x4d029c`).
+    #[test]
+    fn a_taxi_call_counts_only_while_the_last_is_silent() {
+        let (mut rig, unit) = taxi_rig(TAXI_KIT, [0.5, 0.5]);
+        // The empty range's 2 s, counted from the frame after it is picked.
+        for _ in 0..4 {
+            assert_eq!(taxi_frame(&mut rig.world, 0.5), 0);
+        }
+        assert_eq!(taxi_frame(&mut rig.world, 0.5), 1);
+        let call = &rig.out().channels[0];
+        assert_eq!(call.tag().latch, Latch::TaxiCall);
+        assert_eq!(call.attached(), Some(unit));
+        // The next is picked, and waits out the sounding one however long it lasts.
+        for _ in 0..20 {
+            assert_eq!(taxi_frame(&mut rig.world, 0.5), 1);
+        }
+        rig.out().channels.clear();
+        for _ in 0..3 {
+            assert_eq!(taxi_frame(&mut rig.world, 0.5), 0);
+        }
+        assert_eq!(taxi_frame(&mut rig.world, 0.5), 1);
+    }
+
+    /// Mounted off a taxi nothing calls, and a flight's end keeps the delay and the time counted
+    /// for the next (`0x4d019a`).
+    #[test]
+    fn only_a_taxi_flight_calls_and_the_next_carries_on() {
+        let (mut rig, unit) = taxi_rig(TAXI_KIT, [0.5, 0.5]);
+        let mount = rig.object(10, EntityKind::Unit, Some(1));
+        rig.world.entity_mut(unit).insert(MountChild(mount));
+        flying(&mut rig, unit, false);
+        for _ in 0..20 {
+            assert_eq!(taxi_frame(&mut rig.world, 0.5), 0);
+        }
+        flying(&mut rig, unit, true);
+        for _ in 0..3 {
+            assert_eq!(taxi_frame(&mut rig.world, 0.5), 0);
+        }
+        flying(&mut rig, unit, false);
+        for _ in 0..20 {
+            assert_eq!(taxi_frame(&mut rig.world, 0.5), 0);
+        }
+        flying(&mut rig, unit, true);
+        assert_eq!(taxi_frame(&mut rig.world, 0.5), 0);
+        assert_eq!(taxi_frame(&mut rig.world, 0.5), 1);
+    }
+
+    /// A row with no fifth kit is asked again 5 s later (`0x4d020b`).
+    #[test]
+    fn a_row_with_no_call_is_asked_again_in_5_seconds() {
+        let (mut rig, _) = taxi_rig(0, [0.5, 0.5]);
+        assert_eq!(taxi_frame(&mut rig.world, 1.0), 0);
+        // The mount's model arrives with a call: the 5 s picked without one still run first.
+        let voice = benilla_formats::CreatureVoice {
+            fidget: [0, 0, 0, 0, TAXI_KIT],
+            ..default()
+        };
+        let cat = CreatureVoiceCatalog::from_rows([(1, 1)].into(), [(1, voice)].into());
+        rig.world.insert_resource(CreatureVoices(cat));
+        for _ in 0..4 {
+            assert_eq!(taxi_frame(&mut rig.world, 1.0), 0);
+        }
+        assert_eq!(taxi_frame(&mut rig.world, 1.0), 1);
     }
 }

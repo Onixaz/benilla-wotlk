@@ -187,6 +187,10 @@ pub(crate) struct CastContext<'a> {
     /// The caster's movement flags (the client's `[unit+0x7cc]`), read by the requirement
     /// validator's moving gate.
     pub(crate) self_move_flags: MoveFlags,
+    /// The caster's swim status, which the water refusal reads (`[unit+0xa30] & 0x200000`,
+    /// `0x739f7d`): ours [`crate::player::Player::swim_status`]; a pet's, whose bit we do not
+    /// keep, its movement word's SWIMMING.
+    pub(crate) self_swimming: bool,
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of
     /// refusing.
     pub(crate) auto_dismount: bool,
@@ -341,6 +345,7 @@ impl CastTargeting<'_, '_> {
                 .player
                 .as_deref()
                 .map_or(MoveFlags::empty(), |p| p.move_flags()),
+            self_swimming: self.player.as_deref().is_some_and(|p| p.swim_status),
             auto_dismount: self
                 .auto
                 .dismount(self_store.map_or(0, |s| s.0.unit_flags())),
@@ -448,6 +453,9 @@ impl CastTargeting<'_, '_> {
         ctx.self_move_flags = entity
             .and_then(|e| self.range_units.move_flags(e))
             .unwrap_or(MoveFlags::empty());
+        ctx.self_swimming = ctx
+            .self_move_flags
+            .intersects(crate::creature_anim::move_flags::SWIMMING);
         // The auto checks answer for the active player alone (`0x71b090`, `0x71b0c0`, `0x71b130`).
         ctx.stand_state = store.map_or(0, |s| s.0.unit_stand_state());
         ctx.auto_dismount = false;
@@ -571,6 +579,13 @@ impl AutoChecks<'_> {
         self.player
             .as_deref()
             .map_or(echoed, |p| p.committed_stand_state(echoed))
+    }
+
+    /// Our mover's movement flags (`+0x44`), empty without the player resource.
+    pub(crate) fn move_flags(&self) -> MoveFlags {
+        self.player
+            .as_deref()
+            .map_or(MoveFlags::empty(), |p| p.move_flags())
     }
 
     /// The auto-dismount check (`0x71b0c0`) for our unit, carrying `unit_flags`.
@@ -1208,6 +1223,32 @@ mod tests {
             types: Default::default(),
             group: Default::default(),
         }
+    }
+
+    /// Our cast's context carries our body's swim status for the water refusal (`0x739f7d`), not
+    /// the movement word's SWIMMING.
+    #[test]
+    fn our_cast_s_context_carries_the_swim_status() {
+        use bevy::ecs::system::RunSystemOnce;
+        let swimming = |status: bool, word: MoveFlags| {
+            let mut world = World::new();
+            world.insert_resource(SelfGuid(Some(0x10)));
+            world.insert_resource(AutoSelfCast(true));
+            world.insert_resource(Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(GuidIndex::default());
+            let mut player = crate::player::Player::with_move_flags(word);
+            player.swim_status = status;
+            world.insert_resource(player);
+            world
+                .run_system_once(|targeting: CastTargeting| targeting.context().self_swimming)
+                .expect("the targeting system runs")
+        };
+        let swim = crate::creature_anim::move_flags::SWIMMING;
+        assert!(
+            swimming(true, MoveFlags::empty()),
+            "the bit without the word"
+        );
+        assert!(!swimming(false, swim), "the word without the bit");
     }
 
     /// A pet cast's context carries the aura table of the last known unit up `UNIT_FIELD_CREATEDBY` (`0x72aaf0`).

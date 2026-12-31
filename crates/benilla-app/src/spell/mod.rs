@@ -40,9 +40,10 @@ pub(crate) mod validator;
 // The one cast path: every caster takes [`CastLadder`] and commits through [`CastCommit`];
 // `send_spell_cast` is private to `cast_send`, so no second send path can exist.
 pub(crate) use cast_send::{
-    attack_pick_step, cast_speed, finishes_for, owner_casts, run_ladder_rest, run_send_commit,
-    run_send_tail, selects_unit, start_pet_gcd, stop_for_cast, CastCommit, CastLadder, HeldCast,
-    HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail, TargetedBind,
+    attack_pick_step, cast_speed, corpse_range, finishes_for, owner_casts, run_ladder_rest,
+    run_send_commit, run_send_tail, selects_unit, start_pet_gcd, stop_for_cast, CastCommit,
+    CastLadder, HeldCast, HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail,
+    TargetedBind,
 };
 pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,
@@ -50,8 +51,10 @@ pub(crate) use cast_target::{
 pub(crate) use combo::ComboPoints;
 pub(crate) use cooldowns::Cooldowns;
 pub(crate) use inflight::{
-    cancel_casts_at, cancel_ranged_casts, cancel_records, cast_interrupted_by_combat, inflight,
-    pet_setter_cancel, ranged_cast_pending, ActiveChannel, AutoRepeatActive, PendingCast,
+    auto_repeat_finish, auto_repeat_melee_leave, cancel_auto_repeat_records_and_tail,
+    cancel_auto_repeat_records_started, cancel_auto_repeat_world, cancel_casts_at,
+    cancel_ranged_casts, cast_interrupted_by_combat, end_ranged_mode, inflight, pet_setter_cancel,
+    press_cancel_auto_repeat, ranged_cast_pending, ActiveChannel, AutoRepeatActive, PendingCast,
     PendingRecord, QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_DURATION, OP_GCD, OP_RADIUS};

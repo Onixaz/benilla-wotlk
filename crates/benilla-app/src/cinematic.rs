@@ -10,6 +10,8 @@
 //!   band's end ([`CinematicPath::duration_ms`]); shipped fly-bys clamp and play once.
 //! - Every shot, the first included, is announced with `CMSG_NEXT_CINEMATIC_CAMERA` from the shot
 //!   arm. A camera id of 0 ends the cinematic.
+//! - Every trigger starts, whatever its id: one with no shot to begin raises both edges at its
+//!   fade's end and ends there (`0x528b48`, `0x527ff4`).
 //! - ESC is no engine binding: `StopCinematic` has no native caller, and the only skip is
 //!   `CinematicFrame.xml`'s `OnKeyDown`, whose Lua calls the verb, run inside its call
 //!   ([`stop_in`]).
@@ -58,6 +60,8 @@ pub(crate) struct Cinematic {
     started: bool,
     /// An end that ran with no shot begun still owes its `CINEMATIC_STOP` (`0x51d7d8`).
     stop_owed: bool,
+    /// The begin found no shot to start (`0x527ff4`): [`feed_ui`] owes both edges and the end.
+    unshot: bool,
 }
 
 /// One cinematic in flight.
@@ -90,7 +94,7 @@ impl Cinematic {
     /// The start's input-control bit `0x40` stands (`0x528be5`), which hides the hardware cursor
     /// (`0x5fa89d`) from the start, ahead of the fade and the first shot; a look goes on.
     pub(crate) fn hides_cursor(&self) -> bool {
-        (self.started && self.pending.is_some()) || self.playing.is_some()
+        (self.started && self.pending.is_some()) || self.playing.is_some() || self.unshot
     }
 
     /// The cinematic-in-progress flag `0xbd07fc`: set in the trigger's start (`0x528bd6`), which
@@ -102,6 +106,7 @@ impl Cinematic {
         (self.started && self.pending.is_some())
             || self.playing.is_some()
             || self.settling.is_some()
+            || self.unshot
     }
 
     /// A started cinematic whose fade has not ended keeps the loading screen up: the init skips
@@ -157,6 +162,7 @@ impl Cinematic {
             skip: false,
             started: false,
             stop_owed: false,
+            unshot: false,
         }
     }
 }
@@ -260,19 +266,17 @@ fn load_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
             );
             commands.insert_resource(Cinematics(cat));
         }
-        // With no catalog every trigger falls through to the immediate ack.
+        // With no catalog every cinematic starts and ends with no shot.
         Err(e) => warn!("cinematic: tables failed to load: {e:#}"),
     }
 }
 
 /// `SMSG_TRIGGER_CINEMATIC` in the packet's turn (`0x6e2f3e`): in the game the start runs in the
 /// handler (`0x6e2f5a`), so the flag stands when it returns; before our player's init the id waits
-/// (`0x6e2f73`) for [`start_waiting`]. An id naming nothing we can play is acked at once.
+/// (`0x6e2f73`) for [`start_waiting`]. Every id starts, one with no row too (`0x528b48`).
 fn on_trigger(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut cine: ResMut<Cinematic>,
-    catalog: Option<Res<Cinematics>>,
-    net: Option<Res<NetCommands>>,
     session: Option<Res<crate::ui_logout::LogoutState>>,
     screen: Option<Res<LoadingScreen>>,
     mut fade: Option<ResMut<crate::screen_fade::ScreenFade>>,
@@ -281,19 +285,10 @@ fn on_trigger(
         return;
     };
     info!("net: cinematic {id} triggered");
-    let playable = catalog
-        .as_deref()
-        .is_some_and(|c| !c.0.shots(id).is_empty());
-    if !playable {
-        // Nothing to play: ack at once; 12340 still runs the start and the end for it (`0x528b48`, #1754).
-        warn!("cinematic: {id} names no shot we can play — acking it");
-        ack(net.as_deref());
-        return;
-    }
-    // Last write wins, but the displaced id is still owed its ack.
+    // Last write wins, with no completion for the id it drops: the new fade drops the old one's
+    // begin (`0x5ed4ab`), and only the end sends one (`0x51d89d`).
     if let Some(dropped) = cine.pending.replace(id) {
-        warn!("cinematic: {dropped} displaced by {id} before it started — acking it");
-        ack(net.as_deref());
+        info!("cinematic: {dropped} displaced by {id} before it started");
     }
     // The connection's in-game flag picks the start or the wait (`0x6e2f4e`).
     cine.started = session.is_some_and(|s| s.is_in_game());
@@ -360,6 +355,7 @@ fn end_stopped(cine: &mut Cinematic, net: Option<&NetCommands>) {
         }
         cine.started = false;
     }
+    cine.unshot = false;
     ack(net);
 }
 
@@ -374,17 +370,18 @@ fn start_pending(
     state: Res<State<ClientState>>,
     mut fade: ResMut<crate::screen_fade::ScreenFade>,
 ) {
-    let (Some(catalog), Some(assets)) = (catalog, assets) else {
-        return;
-    };
     if *state.get() != ClientState::InWorld {
         return;
     }
-    let mut chain = assets.chain.lock_recover();
+    // A missing table or install still begins and ends: a started cinematic must not hold black.
+    let none = Cinematics::default();
     begin(
         &mut cine,
-        &catalog,
-        &mut |row| CinematicPath::load(&mut chain, row),
+        catalog.as_deref().unwrap_or(&none),
+        &mut |row| match &assets {
+            Some(assets) => CinematicPath::load(&mut assets.chain.lock_recover(), row),
+            None => anyhow::bail!("no install"),
+        },
         screen.as_deref(),
         net.as_deref(),
         &mut fade,
@@ -429,10 +426,12 @@ fn begin(
         }
     }
     if shots.is_empty() {
-        warn!("cinematic: {id} had no loadable shot — acking it");
-        ack(net);
-        // Nothing will show under this black, so give the world back.
-        fade.fade_in(crate::screen_fade::CINEMATIC);
+        warn!("cinematic: {id} has no shot to play — ending it");
+        // A shot it replaces took the camera off the body: the end waits on the world (`0x51d831`).
+        if cine.playing.take().is_some() {
+            cine.settling = Some(SETTLE_BUDGET);
+        }
+        cine.unshot = true;
         return;
     }
     info!(
@@ -440,15 +439,15 @@ fn begin(
         shots.len(),
         shots.iter().map(|s| s.duration_ms).sum::<u32>()
     );
-    // A trigger on top of a running cinematic replaces it and acks the old one; a GM
-    // `.debug play cinematic` during an intro does this.
+    // A trigger on top of a running cinematic replaces it, with no end and so no completion for the
+    // old one (`0x527ff4`); a GM `.debug play cinematic` during an intro does this.
     if let Some(old) = cine.playing.take() {
-        warn!(
-            "cinematic: {} replaced by {id} while playing — acking it",
+        info!(
+            "cinematic: {} replaced by {id} while playing",
             old.sequence_id
         );
-        ack(net);
     }
+    cine.unshot = false;
     static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     cine.playing = Some(Playing {
         run: RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -648,6 +647,7 @@ fn abandon_on_leaving_world(
     cine.skip = false;
     cine.settling = None;
     cine.stop_owed = false;
+    cine.unshot = false;
     // Clear any fade: the glue comes up next and must not sit behind our black.
     fade.clear();
 }
@@ -664,6 +664,7 @@ fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Opti
     // Keyed on the run: a begin over a shot still up raises its own `CINEMATIC_START` (`0x527fec`).
     let run = cine.begun_run();
     let playing = run.is_some();
+    let unshot = cine.unshot;
     // An end with no shot begun raises its stop all the same (`0x51d7d8`).
     let owed = !playing && cine.stop_owed;
     if owed {
@@ -672,6 +673,13 @@ fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Opti
     let edge = crate::ui_script::safe_world::lend(world, |script| {
         // VM-scoped: a plain `Local` would leave ESC dead after a mid-cinematic `/reload`.
         let published = published.get(script);
+        // Both edges in one call, the camera's start failing between them (`0x527fec`, `0x527ffe`).
+        if unshot {
+            *published = Some(None);
+            script.fire_event("CINEMATIC_START", vec![]);
+            script.fire_event("CINEMATIC_STOP", vec![]);
+            return true;
+        }
         if owed {
             *published = Some(None);
             script.fire_event("CINEMATIC_STOP", vec![]);
@@ -697,12 +705,32 @@ fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Opti
         );
         true
     });
+    if unshot {
+        end_unshot(world);
+    }
     // The end's chat zone update follows its event (`0x51d7d8`, `0x51d915`), then the input
     // control's cursor bit and world enter (`0x51d91f`-`0x51d932`).
     if edge == Some(true) && !playing {
         crate::ui_chat::zone_update_after_cinematic(world);
         crate::ui_script::live::fire_handler_events(world);
         crate::player::camera::cursor_bit_returned_in_call(world);
+    }
+}
+
+/// The rest of the end of a cinematic with no shot, behind its `CINEMATIC_STOP`: one completion
+/// (`0x51d8c3`), the flag down (`0x51d8d7`) and the fade back in (`0x51d8dd`). The camera never left
+/// the body, so there is no world wait (`0x51d831`) unless a shot it replaced left one.
+fn end_unshot(world: &mut World) {
+    let mut cine = world.resource_mut::<Cinematic>();
+    cine.unshot = false;
+    // A stop from an edge's handler armed a fade this end's fade-in replaces (`0x5ed080`).
+    cine.skip = false;
+    let settling = cine.settling.is_some();
+    ack(world.get_resource::<NetCommands>());
+    if !settling {
+        if let Some(mut fade) = world.get_resource_mut::<crate::screen_fade::ScreenFade>() {
+            fade.fade_in(crate::screen_fade::CINEMATIC);
+        }
     }
 }
 
@@ -838,22 +866,6 @@ mod ack_ledger {
                 .is_black(),
             "fades straight back in (`0x51d8dd`)"
         );
-    }
-
-    /// A displaced latch is acked: the server still started the cinematic it dropped.
-    #[test]
-    fn a_displaced_latch_is_acked() {
-        let (net, rx) = wire();
-        let mut cine = Cinematic {
-            pending: Some(41),
-            ..Default::default()
-        };
-        // What `on_trigger` does on the second packet.
-        if let Some(_dropped) = cine.pending.replace(81) {
-            ack(Some(&net));
-        }
-        assert_eq!(acks(&rx), 1);
-        assert_eq!(cine.pending, Some(81));
     }
 
     /// Leaving the world pays nothing, as the reference's teardown.
@@ -1026,6 +1038,21 @@ mod trigger_turn {
         let cine = world.resource::<Cinematic>();
         assert!(cine.in_progress());
         assert!(!cine.is_playing());
+    }
+
+    /// A trigger over one that waits, fades or plays takes its place with no completion for it
+    /// (`0x5ed4ab`, `0x527ff4`): only an end sends one (`0x51d89d`).
+    #[test]
+    fn a_replaced_cinematic_sends_no_completion() {
+        for in_game in [false, true] {
+            let mut world = world(in_game);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            trigger(&mut world, 41);
+            trigger(&mut world, 81);
+            assert_eq!(world.resource::<Cinematic>().pending, Some(81));
+            assert_eq!(rx.try_iter().count(), 0, "in the game {in_game}");
+        }
     }
 
     /// Ahead of our player's init the id waits (`0x6e2f73`) with the flag down; the init starts it
@@ -1314,8 +1341,38 @@ mod trigger_turn {
         app.update();
         let cine = app.world().resource::<Cinematic>();
         assert!(!cine.is_waiting(), "the begin took the latch");
-        assert!(!cine.stop_owed, "and no end ran");
-        assert_eq!(rx.try_iter().count(), 1, "its fileless shot list is acked");
+        assert!(!cine.stop_owed, "and no stop's end ran");
+        assert!(
+            cine.unshot && cine.in_progress(),
+            "its fileless shot list owes the end"
+        );
+        assert_eq!(rx.try_iter().count(), 0, "paid behind the edges");
+    }
+
+    /// A trigger with no shot over one that is up ends the flight: the camera is off the body, so
+    /// the flag and the black hold for the world (`0x51d831`), and the shot it takes over sends no
+    /// completion (`0x527ff4`).
+    #[test]
+    fn a_shotless_begin_over_a_shot_ends_it_into_the_world_wait() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut cine = Cinematic::playing_for_test();
+        cine.pending = Some(99);
+        cine.started = true;
+        let mut fade = crate::screen_fade::ScreenFade::default();
+        fade.fade_out(0.0);
+        begin(
+            &mut cine,
+            &Cinematics::default(),
+            &mut |_| anyhow::bail!("no install"),
+            None,
+            Some(&net),
+            &mut fade,
+        );
+        assert_eq!(rx.try_iter().count(), 0);
+        assert!(!cine.is_playing() && cine.unshot);
+        assert!(cine.settling.is_some(), "into the world wait");
+        assert!(fade.is_black(), "under black");
     }
 
     /// A stop's fade replaced the start's, so at black the begin does not run (`0x5ed489`-
@@ -1343,14 +1400,69 @@ mod trigger_turn {
         assert!(matches!(sent[0], ClientCommand::CompleteCinematic));
     }
 
-    /// With nothing waiting the init starts nothing, and an id naming no shot never sets the flag.
     #[test]
     fn nothing_waiting_starts_nothing() {
         let mut world = world(true);
         start_waiting(&mut world);
         assert!(!world.resource::<Cinematic>().in_progress());
-        trigger(&mut world, 99);
-        assert!(!world.resource::<Cinematic>().in_progress());
+    }
+
+    /// Id 99 names no row, and row 41's camera cannot load with no install: each starts as any
+    /// trigger (`0x528b48`), raises both edges at its fade's end with the flag standing, and ends
+    /// there with one completion (`0x527ff4` -> `0x51d7c0`).
+    #[test]
+    fn a_cinematic_with_no_shot_starts_and_ends_with_both_edges() {
+        for id in [99, 41] {
+            let mut world = world(true);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let script = UiScript::new().unwrap();
+            script
+                .run(
+                    r#"SEEN = {}
+                       local f = CreateFrame("Frame")
+                       f:RegisterEvent("CINEMATIC_START")
+                       f:RegisterEvent("CINEMATIC_STOP")
+                       f:SetScript("OnEvent", function(_, e)
+                           SEEN[#SEEN + 1] = e .. " " .. tostring(InCinematic())
+                       end)"#,
+                )
+                .unwrap();
+            world.insert_non_send_resource(script);
+            world.insert_resource(NetCommands(tx));
+            world.init_resource::<crate::screen_fade::ScreenFade>();
+            world.insert_resource(State::new(ClientState::InWorld));
+            let mut frame = Schedule::default();
+            frame.add_systems((start_pending, feed_ui).chain());
+
+            trigger(&mut world, id);
+            assert!(world.resource::<Cinematic>().in_progress(), "{id}");
+            frame.run(&mut world);
+            assert!(
+                rx.try_iter().next().is_none(),
+                "{id}: no ack before the fade"
+            );
+
+            // The fade's end.
+            world
+                .resource_mut::<crate::screen_fade::ScreenFade>()
+                .fade_out(0.0);
+            frame.run(&mut world);
+            frame.run(&mut world);
+            let seen = world
+                .non_send_resource::<UiScript>()
+                .eval::<Vec<String>>("return SEEN")
+                .unwrap();
+            assert_eq!(seen, ["CINEMATIC_START 1", "CINEMATIC_STOP 1"], "{id}");
+            let sent: Vec<_> = rx.try_iter().collect();
+            assert!(
+                matches!(sent[..], [crate::net::ClientCommand::CompleteCinematic]),
+                "{id}: one completion"
+            );
+            let cine = world.resource::<Cinematic>();
+            assert!(!cine.in_progress() && !cine.is_waiting(), "{id}");
+            let fade = world.resource::<crate::screen_fade::ScreenFade>();
+            assert!(!fade.is_black(), "{id}: the world comes back");
+        }
     }
 }
 

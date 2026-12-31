@@ -760,6 +760,7 @@ fn camera_sync(
     mover: Query<&ObjectStore, With<Embodied>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     live: crate::vehicle::LiveAim,
+    options: Res<super::camera_dynamics::CameraOptions>,
 ) -> Option<super::controller::Turned> {
     let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
         return None;
@@ -789,7 +790,13 @@ fn camera_sync(
     let facing = super::camera::body_facing_from_camera(&mut rig, &mut cam);
     let sync = super::camera::LookSync {
         facing,
-        aim_pitch: cam.pitch + rig.smart_pivot.bias(),
+        aim_pitch: super::camera::limit_sync_pitch(
+            cam.pitch + rig.smart_pivot.bias(),
+            player.auto_forward || player.auto_turning,
+            Some(store),
+            &rig,
+            &options,
+        ),
         at: clock.now(),
         held_pitch_delta: 0.0,
     };

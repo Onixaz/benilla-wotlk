@@ -481,23 +481,11 @@ fn ride_frame(
 /// read, the fall and the speed.
 fn mirror(p: &mut Player, decks: &[Deck]) {
     let b = p.driven.block;
-    let bf = b.flags;
     p.pos = p.driven.world_pos(decks);
     p.face_yaw = p.driven.world_facing(decks);
     p.model_yaw = p.face_yaw;
     p.driven.wrote = Some((p.pos, p.face_yaw));
-    p.mover_pitch = b.pitch;
-    p.swimming = bf & benilla_movement::flags::SWIMMING != 0;
-    p.flying = bf & benilla_movement::flags::FLYING != 0;
-    let falling = bf & benilla_movement::flags::FALLING != 0;
-    p.airborne_since = None;
-    // A fall under way as the path took us goes on to its landing (`0x6eb22a`-`0x6eb24e`).
-    p.fall = FallStart::of(p.fall, &b);
-    p.vel_y = if falling {
-        -(benilla_movement::fall::fall_speed(&b) as f32)
-    } else {
-        0.0
-    };
+    mirror_word(p);
     p.horiz_vel = Vec3::ZERO;
     p.ride = decks
         .iter()
@@ -512,6 +500,27 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
             ]),
             boat_yaw: d.yaw,
         });
+}
+
+/// The block's word back into [`Player`]: the pitch, swimming, flight, the fall and its speed,
+/// and while a path holds the block, the word the stream sends. [`mirror`] runs it each path
+/// frame, and the swim decision after it applies a verb at once on a live path
+/// ([`super::swim::decide_on_path`]).
+pub(super) fn mirror_word(p: &mut Player) {
+    let b = p.driven.block;
+    let bf = b.flags;
+    p.mover_pitch = b.pitch;
+    p.swimming = bf & benilla_movement::flags::SWIMMING != 0;
+    p.flying = bf & benilla_movement::flags::FLYING != 0;
+    let falling = bf & benilla_movement::flags::FALLING != 0;
+    p.airborne_since = None;
+    // A fall under way as the path took us goes on to its landing (`0x6eb22a`-`0x6eb24e`).
+    p.fall = FallStart::of(p.fall, &b);
+    p.vel_y = if falling {
+        -(benilla_movement::fall::fall_speed(&b) as f32)
+    } else {
+        0.0
+    };
     // The word the stream last sent stays the path's until `control` streams the stop the done
     // leaves (`0x6eb2ae`).
     if p.driven.path.is_some() {
@@ -519,18 +528,17 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
     }
 }
 
-/// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`);
-/// returns the sync it owes.
-pub(super) fn send_done(
-    net: &NetCommands,
-    p: &mut Player,
-    id: u32,
+/// The status block `b` carries on the wire (`0x71f0c0`): its outbound word, its place and facing
+/// in the world, the pitch it reports, the fall's clock and tail, and its deck's pose; at `time` on
+/// the packet clock, `None` for the time of the write.
+fn block_status(
+    p: &Player,
     b: &benilla_movement::block::MoveBlock,
     decks: &[Deck],
-) -> u8 {
+    time: Option<u32>,
+) -> movement_net::WireStatus {
     use benilla_movement::flags as bf;
     let flags = movement_net::outbound_flags(b.flags, b.transport != 0);
-    p.told_falling = flags.intersects(move_flags::FALLING);
     let deck = decks.iter().find(|d| d.guid == b.transport);
     let facing = b.facing + deck.map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
     let transport = deck.map(|d| benilla_protocol::TransportPose {
@@ -543,12 +551,10 @@ pub(super) fn send_done(
         orientation: b.facing.rem_euclid(std::f32::consts::TAU),
         seat: -1,
     });
-    super::move_trace::ride_done(id, b);
-    let _ = net.0.send(ClientCommand::MoveSplineDone {
+    movement_net::WireStatus {
         flags,
-        flags2: p.move_flags2(),
         pos: bevy_to_wow(driven::world_of(b, decks)),
-        orientation: facing.rem_euclid(std::f32::consts::TAU),
+        facing: facing.rem_euclid(std::f32::consts::TAU),
         pitch: if movement_net::pitches(flags, p.move_flags2()) {
             b.pitch
         } else {
@@ -562,10 +568,121 @@ pub(super) fn send_done(
             xy_speed: b.current_speed,
         }),
         transport,
+        time,
+    }
+}
+
+/// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`);
+/// returns the sync it owes.
+pub(super) fn send_done(
+    net: &NetCommands,
+    p: &mut Player,
+    id: u32,
+    b: &benilla_movement::block::MoveBlock,
+    decks: &[Deck],
+) -> u8 {
+    let st = block_status(p, b, decks, None);
+    p.told_falling = st.flags.intersects(move_flags::FALLING);
+    super::move_trace::ride_done(id, b);
+    let _ = net.0.send(ClientCommand::MoveSplineDone {
+        flags: st.flags,
+        flags2: p.move_flags2(),
+        pos: st.pos,
+        orientation: st.facing,
+        pitch: st.pitch,
+        fall_time: st.fall_time,
+        jump: st.jump,
+        transport: st.transport,
         spline_id: id,
     });
     // The done syncs the mover after it goes (`0x71f28a`).
     1
+}
+
+/// What the swim decision on a live path needs to send its verb at once ([`send_swim_verb`]).
+pub(super) struct PathSend<'a> {
+    pub(super) net: &'a NetCommands,
+    pub(super) decks: &'a [Deck],
+    /// The update's time on the movement clock, ms, and the clock in seconds.
+    pub(super) now_ms: u32,
+    pub(super) now: f32,
+}
+
+/// The swim start's `MSG_MOVE_START_SWIM` (`0x6ee9d7`) or the stop's `MSG_MOVE_STOP_SWIM`
+/// (`0x6eeb09`) at once, as the verb applies on a live path (`0x7413f0` -> `0x71f0c0`): the send's
+/// gate refuses a message under a live path but these, which `0x9904e0` lets through (`0x71ef20`
+/// at `0x71ef4b`). It carries the block's status after the verb at the update's time, drops any
+/// deferred start behind it unsent as that gate refuses it (`0x741557` -> `0x721c20`), and sets
+/// the heartbeat's deadline from it (`0x6e9b70` at `0x71f1d7`). The word it sent is the stream's
+/// last, so the path's end sends it no more: [`mirror_word`], which the decision runs next, writes
+/// it into `move_flags`.
+pub(super) fn send_swim_verb(p: &mut Player, start: bool, send: &PathSend) {
+    // The update's time on the packet clock: `now_ms` plus the packet clock less the movement
+    // clock, taken now as the drive's own sends take it, which is the packet clock now.
+    let time = benilla_protocol::client_uptime_ms();
+    let st = block_status(p, &p.driven.block, send.decks, Some(time));
+    send_swim_status(p, start, send, st);
+}
+
+/// [`send_swim_verb`] on a vehicle seat's path on our body, which the legacy walk moves and no
+/// block path holds: the status is the seat's ([`seat_status`]), its word as the stop left the
+/// block (`0x98bff0`, [`movement_net::swim_stopped_word`]) with a fall's tail from it, since 12340
+/// builds the message from the block (`0x71f0c0`).
+pub(super) fn send_swim_verb_on_seat(p: &mut Player, start: bool, send: &PathSend) {
+    let mut st = seat_status(p, Some(benilla_protocol::client_uptime_ms()));
+    if !start {
+        let b = &p.driven.block;
+        st.flags = movement_net::swim_stopped_word(st.flags, b, p.move_flags2());
+        (st.fall_time, st.jump) = movement_net::fall_tail_of(b);
+    }
+    send_swim_status(p, start, send, st);
+}
+
+/// Our status on a vehicle seat's path on the legacy walk, at `time` on the packet clock: the
+/// walk's word with the modes and the seat's tail, its place and facing in the world, at rest
+/// (as the seat's done takes them, [`seat_done`]).
+fn seat_status(p: &Player, time: Option<u32>) -> movement_net::WireStatus {
+    let transport = p.seat.map(|s| s.tail(p.face_yaw));
+    let mut flags = p.move_flags | p.modes.wire_flags();
+    flags.set(move_flags::ON_TRANSPORT, transport.is_some());
+    movement_net::WireStatus {
+        flags,
+        pos: bevy_to_wow(p.pos),
+        facing: p.face_yaw.rem_euclid(std::f32::consts::TAU),
+        pitch: p.wire_pitch(),
+        fall_time: 0,
+        jump: None,
+        transport,
+        time,
+    }
+}
+
+/// The swim message with status `st` through the path gate, and the heartbeat's deadline from it.
+fn send_swim_status(p: &mut Player, start: bool, send: &PathSend, st: movement_net::WireStatus) {
+    let kind = if start {
+        crate::net::MoveKind::StartSwim
+    } else {
+        crate::net::MoveKind::StopSwim
+    };
+    let flags2 = p.move_flags2();
+    movement_net::send_on_live_path(&send.net.0, p, flags2, kind, st);
+    p.last_heartbeat = send.now;
+    p.driven.deadline = send.now_ms.wrapping_add(driven::HEARTBEAT_MS);
+}
+
+/// The per-frame tick behind the update on a live path (`0x6f14fd` -> `0x721b90`): a deferred
+/// turn or pitch start past its 100 ms wait is dropped unsent, the send's path gate refusing it
+/// (`0x71ef4b`), with only the facing and pitch stamped from the block (`0x71f0ee`, `0x71f115`).
+pub(super) fn expire_deferred_on_path(p: &mut Player, send: &PathSend) {
+    movement_net::expire_on_live_path(p, send.now_ms, |p| {
+        block_status(p, &p.driven.block, send.decks, None)
+    });
+}
+
+/// [`expire_deferred_on_path`] on a vehicle seat's path on the legacy walk, which 12340 holds on
+/// the block as any path (`0x6f14fd` -> `0x721b90`): the angles stamped from the seat's status.
+pub(super) fn expire_deferred_on_seat_path(p: &mut Player, send: &PathSend) {
+    movement_net::expire_on_live_path(p, send.now_ms, |p| seat_status(p, None));
 }
 
 /// A vehicle seat's path on the unit we drive, which the vehicle's rider walk still moves: its

@@ -1,7 +1,9 @@
 //! The stable-master verbs, reading the list handler's globals (`0x5a11a0`) at the call: index 0 the current pet, `1..=GetNumStablePets()` the stabled ones in wire order; a pet's family comes from its creature record (`0x5a13c1`), and `PickupStablePet` is cursor payload mode 10.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
+use super::binding_abi::{chop_arg, ftol_arg};
 use super::live::{read_live, write_live};
 
 /// The stable slots a hunter can buy, `BuyStableSlot`'s cap (`0x5a1bd0`).
@@ -33,11 +35,13 @@ pub struct StableList {
 }
 
 impl StableList {
-    /// The record `GetStablePetInfo` and `PickupStablePet` pick (`0x5a1330`): below 1 the current pet, `1..=n` a stabled pet, past that none.
-    fn pick(&self, i: i64) -> Option<&StableRow> {
-        match i.saturating_sub(1) {
+    /// The record `GetStablePetInfo` and `PickupStablePet` pick (`0x5a1330`): 1 taken off in 32
+    /// bits, then negative the current pet (`0x5a1388`, `0x5a101c`), `0..n` a stabled pet, past
+    /// that none; `0x80000000` wraps to `0x7fffffff`, no pet.
+    fn pick(&self, i: i32) -> Option<&StableRow> {
+        match i.wrapping_sub(1) {
             ..0 => Some(&self.current),
-            k => self.stabled(k),
+            k => self.stabled(i64::from(k)),
         }
     }
 
@@ -191,7 +195,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // family has one; no pet, or no creature record yet, answers nil, nil, 0.
     g.set(
         "GetStablePetInfo",
-        lua.create_function(|lua, i: i64| {
+        lua.create_function(|lua, i: NumArg| {
+            // `is-number` or the usage error, then the inline cast (`0x5a137c`).
+            let i = chop_arg(lua, i, "Usage: GetStablePetInfo(index)")?;
             let list = live_stable();
             let Some((pet, family)) = list
                 .pick(i)
@@ -219,7 +225,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetStablePetFoodTypes(i) (`0x5a16a0`) → one localized diet name per value: 0 the current pet, `1..=n` a stabled pet, anything else none.
     g.set(
         "GetStablePetFoodTypes",
-        lua.create_function(|lua, i: i64| {
+        lua.create_function(|lua, i: NumArg| {
+            // `is-number` or the usage error (its usage text names `GetStablePetInfo`), then the inline cast (`0x5a16f3`).
+            let i = i64::from(chop_arg(lua, i, "Usage: GetStablePetInfo(index)")?);
             let list = live_stable();
             let pet = match i {
                 0 => Some(&list.current),
@@ -275,7 +283,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // plain click selects and answers 1; a drop answers nil, packet or not, and clears the cursor.
     g.set(
         "ClickStablePet",
-        lua.create_function(|lua, i: i64| {
+        lua.create_function(|lua, i: NumArg| {
+            // `is-number` or the usage error, then the inline cast (`0x5a1cec`).
+            let i = i64::from(chop_arg(lua, i, "Usage: ClickStablePet(index)")?);
             let list = live_stable();
             let mut model = crate::script::model_mut_of(lua);
             let Some(super::cursor::CursorPayload::StablePet(held)) = model.cursor.clone() else {
@@ -303,7 +313,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // PickupStablePet(i) (`0x5a0fe0`): a listed pet with a pet number goes to the cursor grab (`0x520c60`), which clears the cursor, then takes the pet only with its creature record cached, asking nothing on a miss (`0x520cc1`), and a family icon (`0x520cf2`); no return.
     g.set(
         "PickupStablePet",
-        lua.create_function(|lua, i: i64| {
+        lua.create_function(|lua, i: NumArg| {
+            // `is-number` or the usage error, then the `_ftol2` (`0x5a1014`).
+            let i = ftol_arg(lua, i, "Usage: PickupStablePet(index)")?;
             let list = live_stable();
             let Some(pet) = list.pick(i).filter(|p| p.pet_number != 0) else {
                 return Ok(());
@@ -348,7 +360,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // UnstablePet(i) (`0x5a1ac0`): silently refused while our charm or summon is set; its unsigned bound takes stabled pets only, master held or not.
     g.set(
         "UnstablePet",
-        lua.create_function(|_, i: i64| {
+        lua.create_function(|lua, i: NumArg| {
+            // `is-number` or the usage error, then the inline cast (`0x5a1b49`).
+            let i = i64::from(chop_arg(lua, i, "Usage: UnstablePet(index)")?);
             let barred = read_live(|l| l.charm_or_summon()).unwrap_or(true);
             let list = live_stable();
             if let Some(pet) = list.stabled(i - 1).filter(|_| !barred) {
@@ -511,6 +525,27 @@ mod tests {
                 "Rex",
                 "below 0 picks the current record too"
             );
+            // 1 is taken off the low dword in 32 bits (`0x5a1382`): 2^31 and -2^31 wrap to
+            // 0x7fffffff, no pet; 2^32 is 0, the current pet; 2^32 + 1 is the first row.
+            for (arg, name) in [
+                ("2^31", None),
+                ("-2^31", None),
+                ("0/0", Some("Rex")),
+                ("2^32", Some("Rex")),
+                ("2^32 + 1", Some("Bruiser")),
+                ("1.7", Some("Bruiser")),
+                ("-0.5", Some("Rex")),
+            ] {
+                assert_eq!(
+                    s.eval::<Option<String>>(&format!(
+                        "local _, n = GetStablePetInfo({arg}) return n"
+                    ))
+                    .unwrap()
+                    .as_deref(),
+                    name,
+                    "GetStablePetInfo({arg})"
+                );
+            }
             assert_eq!(
                 s.eval::<(String, String)>("return GetStablePetFoodTypes(1)")
                     .unwrap(),
@@ -731,6 +766,13 @@ mod tests {
         crate::script::live::lending(&mut loan_v, || {
             s.eval::<()>("PickupStablePet(1)").unwrap();
             assert!(s.model_mut().cursor.is_some(), "Bruiser's record is cached");
+            // Past the 32-bit range and NaN the `_ftol2` gives 0x80000000, less 1 in 32 bits
+            // 0x7fffffff: no pet, so the cursor keeps Bruiser (`0x5a1019`).
+            let held = s.model_mut().cursor.clone();
+            for bad in ["2^31", "0/0", "1/0", "2^40", "-2^31"] {
+                s.eval::<()>(&format!("PickupStablePet({bad})")).unwrap();
+                assert_eq!(s.model_mut().cursor, held, "PickupStablePet({bad})");
+            }
             s.eval::<()>("PickupStablePet(2)").unwrap();
             assert!(
                 s.model_mut().cursor.is_none(),
