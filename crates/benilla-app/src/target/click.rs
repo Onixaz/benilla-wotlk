@@ -4,6 +4,7 @@
 use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
+use crate::vehicle::UnitGate;
 
 /// A clean right click, whole inside the Stop that settles it (`0x5fa68d` -> `0x4f7880`), so its
 /// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
@@ -476,6 +477,8 @@ pub(crate) struct Dispatch<'w, 's> {
     // `SpellShapeshiftForm.dbc`'s flags, the barber chair's shapeshift test.
     sheet: Option<Res<'w, crate::ui_char::SheetTables>>,
     setter: scan::SetterInputs<'w, 's>,
+    /// What our seat and view leave of a unit's click (`0x731260`).
+    interaction: crate::vehicle::UnitInteraction<'w, 's>,
 }
 
 /// What the skin legs read: the learned slots, the assist check's inputs and the range lookup.
@@ -1615,7 +1618,28 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         debug!("right-click unit {guid:#x}: dead, nothing sent");
         return;
     }
-    match unit_branch(attack, dead_fork, leg) {
+    let branch = match dispatch.interaction.gate() {
+        UnitGate::Open => unit_branch(attack, dead_fork, leg),
+        // The attack leg alone, its own test deciding (`0x7314f0`), and a refused test says
+        // nothing (`0x7315e3`).
+        UnitGate::Seat
+            if !dead_fork
+                && crate::target::can_attack(
+                    target,
+                    dispatch.skin.factions.as_deref(),
+                    &dispatch.skin.reputations,
+                    super::party_of(dispatch.skin.group.as_deref()),
+                    dispatch.self_store(),
+                ) =>
+        {
+            UnitBranch::Attack
+        }
+        gate => {
+            debug!("right-click unit {guid:#x}: refused ({gate:?})");
+            return;
+        }
+    };
+    match branch {
         UnitBranch::Attack => {
             // The gates ahead of the combat enter (`0x73151c`): a refusal neither walks nor swings.
             let refused = dispatch.attack_blocked();
@@ -3181,6 +3205,299 @@ mod tests {
         );
     }
 
+    const VEHICLE: u64 = 0xF150_0000_6E00_0001;
+    /// A ship's guid, no vehicle transport (`0x74b8b0`).
+    const SHIP: u64 = 0x1FC0_0000_0000_0001;
+    const SEAT_OPEN: u32 = crate::vehicle::SEAT_FLAG_CAN_INTERACT;
+
+    /// What the unit under test offers.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Target {
+        Vendor,
+        Corpse,
+        Hostile,
+    }
+
+    /// What we stand or sit on.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Ride {
+        Foot,
+        Ship,
+        /// Seat 0 of a held vehicle whose seat row has these flags.
+        Seat(u32),
+        /// A vehicle transport the object manager does not hold.
+        Unheld,
+        /// A held transport unit with no vehicle.
+        NoVehicle,
+        /// A seat the vehicle has no record for.
+        NoRecord,
+    }
+
+    /// The vendor's world, the vendor turned into `target`, our body riding as `ride`.
+    fn seat_world(
+        target: Target,
+        ride: Ride,
+    ) -> (World, Entity, crossbeam_channel::Receiver<ClientCommand>) {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
+        };
+        let (mut world, unit, rx) = walking_world(Vec3::new(2.5, 0.0, 0.0), false);
+        let me = me_of(&mut world);
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        match target {
+            Target::Vendor => {}
+            Target::Corpse => {
+                world.entity_mut(unit).insert(store(&[
+                    (F_HEALTH, 0),
+                    (F_MAXHEALTH, 100),
+                    (FIELD_UNIT_DYNAMIC_FLAGS, 0x1),
+                ]));
+            }
+            Target::Hostile => {
+                world.entity_mut(me).insert(store(&[
+                    (F_HEALTH, 100),
+                    (F_MAXHEALTH, 100),
+                    (FIELD_UNIT_FLAGS, 0x8),
+                ]));
+                world
+                    .entity_mut(unit)
+                    .insert(store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]));
+            }
+        }
+        let (transport_guid, seat) = match ride {
+            Ride::Foot => return (world, unit, rx),
+            Ride::Ship => (SHIP, -1),
+            Ride::NoRecord => (VEHICLE, 1),
+            _ => (VEHICLE, 0),
+        };
+        world
+            .entity_mut(me)
+            .insert(crate::transport::TransportRider {
+                transport_guid,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat,
+            });
+        let flags = match ride {
+            Ride::Seat(flags) => flags,
+            _ => 0,
+        };
+        let mut catalog = benilla_formats::VehicleCatalog::default();
+        catalog.vehicles.insert(
+            7,
+            benilla_formats::VehicleRec {
+                seat_ids: [11, 0, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+        catalog.seats.insert(
+            11,
+            benilla_formats::VehicleSeatRec {
+                id: 11,
+                flags,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(crate::vehicle::VehicleTables::of_catalog(catalog));
+        if ride != Ride::Unheld && ride != Ride::Ship {
+            let vehicle = world
+                .spawn((Guid(VEHICLE), store(&[(FIELD_OBJECT_TYPE, 0x9)])))
+                .id();
+            if ride != Ride::NoVehicle {
+                world.entity_mut(vehicle).insert(crate::vehicle::Vehicle {
+                    id: 7,
+                    raw_facing: 0.0,
+                });
+            }
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(VEHICLE, vehicle);
+        }
+        (world, unit, rx)
+    }
+
+    fn me_of(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// The press pick over `unit`, classified as the hover would be.
+    fn press_over(world: &mut World, unit: Entity) -> PressPick {
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        let guid = world.get::<Guid>(unit).unwrap().0;
+        world
+            .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                plate_pick(&inputs, unit, guid)
+            })
+            .unwrap()
+    }
+
+    /// Right-click `unit` and return the legs that ran, and whether the press was an attack's.
+    fn right_click_over(
+        world: &mut World,
+        unit: Entity,
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+    ) -> (PressPick, Vec<&'static str>) {
+        let pick = press_over(world, unit);
+        *world.resource_mut::<PressPick>() = pick;
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let legs = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ListInventory { .. } => Some("vendor"),
+                ClientCommand::Loot { .. } => Some("loot"),
+                ClientCommand::AttackSwing { .. } => Some("attack"),
+                _ => None,
+            })
+            .collect();
+        (pick, legs)
+    }
+
+    /// `0x6d7aa0` in the unit cursor (`0x4f7a50`) and right click (`0x731260`): a seat without
+    /// `0x80000000` keeps the pointer plain and runs the attack leg alone; every other answer of
+    /// the test, off a vehicle transport or not, leaves both as on foot.
+    #[test]
+    fn only_a_flagged_seat_interacts_with_units() {
+        use cursor_mode::CursorKind::{Attack, Pickup, Point};
+        for (ride, open) in [
+            (Ride::Foot, true),
+            (Ride::Ship, true),
+            (Ride::Unheld, true),
+            (Ride::Seat(SEAT_OPEN), true),
+            (Ride::Seat(!SEAT_OPEN), false),
+            (Ride::NoVehicle, false),
+            (Ride::NoRecord, false),
+        ] {
+            for (target, cursor, leg) in [
+                (Target::Vendor, Pickup, "vendor"),
+                (Target::Corpse, Pickup, "loot"),
+                (Target::Hostile, Attack, "attack"),
+            ] {
+                let (mut world, unit, rx) = seat_world(target, ride);
+                let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                assert_eq!(
+                    pick.cursor.kind,
+                    if open { cursor } else { Point },
+                    "{ride:?} {target:?}"
+                );
+                let ran = open || target == Target::Hostile;
+                assert_eq!(
+                    legs,
+                    if ran { vec![leg] } else { vec![] },
+                    "{ride:?} {target:?}"
+                );
+                // The setter's attack check is the player's, whatever the cursor shows.
+                assert_eq!(
+                    pick.attack(),
+                    target == Target::Hostile,
+                    "{ride:?} {target:?}"
+                );
+            }
+        }
+    }
+
+    /// Far sight's bit with `PLAYER_FARSIGHT` on `viewed`, `VEHICLE` carrying `flags` and ours by
+    /// `UNIT_FIELD_CHARMEDBY`; `pvp` is `UNIT_FLAG_PVP_ATTACKABLE` on us and on it, which the wolf
+    /// needs to be attackable.
+    fn engage_view(world: &mut World, viewed: u64, flags: u32, pvp: bool) {
+        let pvp = if pvp { 0x8 } else { 0 };
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FLAGS,
+        };
+        let me = me_of(world);
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, pvp),
+            (FIELD_PLAYER_FARSIGHT, viewed as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, (viewed >> 32) as u32),
+        ]));
+        let unit = store(&[
+            (FIELD_OBJECT_TYPE, 0x9),
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, flags | pvp),
+            (FIELD_UNIT_CHARMEDBY, ME as u32),
+        ]);
+        let existing = world
+            .resource::<crate::net::GuidIndex>()
+            .0
+            .get(&viewed)
+            .copied();
+        match existing {
+            Some(e) => {
+                world.entity_mut(e).insert(unit);
+            }
+            None => {
+                let e = world.spawn((Guid(viewed), unit)).id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(viewed, e);
+            }
+        }
+        world.insert_resource(crate::auto_combat::CombatModeFlags(
+            crate::auto_combat::MODE_FAR_SIGHT,
+        ));
+    }
+
+    /// The driver views its own transport, so its seat decides; a possessed vehicle that can
+    /// attack lends a refused cursor its sword, never grayed (`0x4f7ab1`-`0x4f7aeb`).
+    #[test]
+    fn a_refused_cursor_takes_the_possessed_units_sword() {
+        for (flags, sword) in [(crate::target::UNIT_FLAG_POSSESSED, true), (0, false)] {
+            for target in [Target::Vendor, Target::Corpse, Target::Hostile] {
+                let (mut world, unit, rx) = seat_world(target, Ride::Seat(0));
+                engage_view(&mut world, VEHICLE, flags, target == Target::Hostile);
+                let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                let attacks = target == Target::Hostile;
+                assert_eq!(
+                    pick.cursor,
+                    WorldCursor {
+                        kind: if sword && attacks {
+                            cursor_mode::CursorKind::Attack
+                        } else {
+                            cursor_mode::CursorKind::Point
+                        },
+                        unable: false,
+                    },
+                    "{flags:#x} {target:?}"
+                );
+                assert_eq!(legs.contains(&"attack"), attacks, "{target:?}: {legs:?}");
+                assert_eq!(legs.len(), usize::from(attacks), "{target:?}: {legs:?}");
+            }
+        }
+    }
+
+    /// With the bit set and `PLAYER_FARSIGHT` off our transport, even on foot, the click runs no
+    /// leg of our own (`0x7312d7` -> `0x73159d`).
+    #[test]
+    fn a_view_elsewhere_runs_no_leg_of_our_own() {
+        const EYE: u64 = 0xF130_0000_0000_0E7E;
+        for ride in [Ride::Foot, Ride::Seat(SEAT_OPEN)] {
+            for target in [Target::Vendor, Target::Corpse, Target::Hostile] {
+                let (mut world, unit, rx) = seat_world(target, ride);
+                engage_view(&mut world, EYE, 0, target == Target::Hostile);
+                let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                assert_eq!(
+                    pick.cursor.kind,
+                    cursor_mode::CursorKind::Point,
+                    "{ride:?} {target:?}"
+                );
+                assert!(legs.is_empty(), "{ride:?} {target:?}: {legs:?}");
+            }
+        }
+    }
+
     /// The dispatcher's attack arm is taken on the fork, not the sword: a ghost over a hostile NPC
     /// sees the pointer, and its right-click is refused silently inside the arm, with no swing and
     /// no service packet; a live player on the same fork swings.
@@ -3218,7 +3535,7 @@ mod tests {
                     distance: 3.0,
                     ..Hovered::default()
                 },
-                attack_fork: cursor_mode::AttackFork(true),
+                attack_fork: cursor_mode::AttackFork(true, None),
                 ..PressPick::default()
             };
             world
@@ -4035,7 +4352,7 @@ mod tests {
                 kind: cursor_mode::CursorKind::Attack,
                 unable: false,
             },
-            attack_fork: cursor_mode::AttackFork(true),
+            attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
         world
@@ -4151,7 +4468,7 @@ mod tests {
                 distance: 12.0,
                 ..Hovered::default()
             },
-            attack_fork: cursor_mode::AttackFork(true),
+            attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
         world
@@ -4202,7 +4519,7 @@ mod tests {
                 distance: z,
                 ..Hovered::default()
             },
-            attack_fork: cursor_mode::AttackFork(true),
+            attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
         world
