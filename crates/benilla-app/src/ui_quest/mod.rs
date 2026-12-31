@@ -579,7 +579,10 @@ fn panel_state(
     let (Some(view), Some((store, _))) = (published, self_q.iter().next()) else {
         return Some(st);
     };
-    let name = player.as_ref().map_or("", |p| p.name.as_str());
+    let name = player
+        .as_ref()
+        .and_then(crate::npc_text::Subject::name)
+        .unwrap_or("");
     let (extra, flags, suggested) = match view {
         QuestView::Detail(d) => (Some(&d.extra), d.flags, d.suggested_players),
         QuestView::Reward(o) => (Some(&o.extra), o.quest_flags, o.suggested_players),
@@ -1080,12 +1083,7 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let player = crate::npc_text::Subject {
-            name: "Tri".into(),
-            race: 1,
-            class: 1,
-            gender: 0,
-        };
+        let player = crate::npc_text::Subject::player("Tri".into(), (1, 1, 0));
         let snap = snapshot(
             &giver,
             &items,

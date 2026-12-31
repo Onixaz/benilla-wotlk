@@ -459,7 +459,10 @@ impl QuestRowLive<'_, '_> {
             extras: self.rewards.for_template(
                 t,
                 &store.0,
-                player.as_ref().map_or("", |p| p.name.as_str()),
+                player
+                    .as_ref()
+                    .and_then(crate::npc_text::Subject::name)
+                    .unwrap_or(""),
                 self.spells.as_deref(),
             ),
             ..build_detail(
