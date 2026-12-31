@@ -476,7 +476,7 @@ const CHILD: &str = "BENILLA_CHARZ_CHILD";
 /// The most children at once, whatever the machine.
 const MOST_CHILDREN: u64 = 6;
 
-/// Free memory kept for each child: one takes about 0.5 GB, the rest is headroom.
+/// Free memory kept for each child: one takes under 1 GB, the rest is headroom.
 const CHILD_MEMORY: u64 = 2 << 30;
 
 /// The children running now, and the signal that one ended.

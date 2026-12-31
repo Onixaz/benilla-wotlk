@@ -4,7 +4,8 @@
 # the install and again without it. Every gate of scripts/gates.sh runs here; gates.sh is the lean
 # chain without the data, for a pull request from an external contributor.
 #
-# The change set is the fork point against main plus staged, unstaged and untracked files: none
+# The change set is the fork point against main (the local one, or `origin`'s or `upstream`'s as last
+# fetched, whichever is latest) plus staged, unstaged and untracked files: none
 # verifies nothing, and docs/ and *.md alone run fmt only. CHECK_SCOPED=1 narrows a round to the
 # changed crates and their dependents (a path under crates/<dir>/ scopes that package, any other
 # path the whole workspace), the player tests to when `benilla-app` or `benilla-formats` is in
@@ -36,7 +37,14 @@ for p in python3 "py -3" python; do
 done
 
 # ── The round's change set ───────────────────────────────────────────────────────────────────────
-base="$(git merge-base HEAD main 2>/dev/null || git rev-parse HEAD)"
+# The latest fork point against main, local or fetched: a local main left behind would count what
+# others merged since as this round's changes.
+base=""
+for ref in main origin/main upstream/main; do
+    fork="$(git merge-base HEAD "$ref" 2>/dev/null)" || continue
+    if [ -z "$base" ] || git merge-base --is-ancestor "$base" "$fork"; then base="$fork"; fi
+done
+[ -n "$base" ] || base="$(git rev-parse HEAD)"
 changed="$( { git diff --name-only "$base" HEAD 2>/dev/null
               git diff --name-only HEAD 2>/dev/null
               git ls-files --others --exclude-standard 2>/dev/null; } | sort -u )"
@@ -118,15 +126,16 @@ echo "check: scope = $pkgs"
 log="$(mktemp "${TMPDIR:-/tmp}/benilla-check.XXXXXX")"
 skips="$(mktemp "${TMPDIR:-/tmp}/benilla-check-skips.XXXXXX")"
 trap 'rm -f "$log" "$skips"' EXIT
+chain_t0=$SECONDS
 # Each gate logs to a file tailed afterwards: piping through `tail` would mask its exit code.
 run() {
-    local name="$1"; shift
+    local name="$1" t0=$SECONDS; shift
     if ! "$@" >"$log" 2>&1; then
-        echo "CHECK FAILED: $name"
+        echo "CHECK FAILED: $name ($((SECONDS - t0)) s)"
         tail -30 "$log"
         exit 1
     fi
-    echo "check ok: $name"
+    echo "check ok: $name ($((SECONDS - t0)) s)"
 }
 # libtest hides a passing test's output, so `install.rs`'s `skipped` also appends each data-gated
 # skip to `$BENILLA_SKIP_LOG`; this prints them, grouped, after a test rung and empties the file.
@@ -243,5 +252,5 @@ if in_scope benilla-worldview; then
         "${CARGO_TARGET_DIR:-target}/debug/benilla-worldview"
 fi
 
-echo "CHECK GREEN (scope: $pkgs)"
+echo "CHECK GREEN (scope: $pkgs; $((SECONDS - chain_t0)) s)"
 echo "  (it covers every gate of scripts/gates.sh, the chain an external contributor's pull request runs)"
