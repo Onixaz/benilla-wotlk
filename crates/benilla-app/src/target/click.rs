@@ -1932,10 +1932,10 @@ pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
     crate::script_calls::step_ran(world.run_system_cached_with(right_click_entity_step, entity));
 }
 
-/// A targeting cursor up, past the setter's reload and charm returns (`0x524c62`, `0x524cbb`).
+/// A targeting cursor up, past the setter's reload and charmed returns (`0x524c62`, `0x524cbb`).
 fn setter_takes_step(setter: scan::SetterInputs) -> bool {
     let head = setter.head(None, None);
-    head.targeting && !head.reloading && !head.charming
+    head.targeting && !head.reloading && !head.charmed
 }
 
 fn right_click_entity_step(
