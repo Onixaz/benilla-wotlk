@@ -92,7 +92,8 @@ pub(super) fn key_input(lua: &Lua, key: &str) -> bool {
             if multi_line && !event::has_widget_handler(lua, id, "OnEnterPressed") {
                 insert(lua, h, "\n");
             } else {
-                fire_script(lua, id, "OnEnterPressed");
+                // The one editing key whose handler is a hardware event (`0x967a26`).
+                super::taint::with_hardware_event(lua, || fire_script(lua, id, "OnEnterPressed"));
             }
         }
         // Escape does not release focus: FrameXML calls ClearFocus itself.

@@ -983,6 +983,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UninviteUnit",
         lua.create_function(|lua, (unit, reason): (Value, Value)| {
+            // Ahead of the arguments (`0x51a7cf`).
+            if !super::taint::hardware_event_allows(lua) {
+                return Ok(());
+            }
             let unit = optional_string(lua, &unit).unwrap_or_default();
             let reason: String = optional_string(lua, &reason)
                 .unwrap_or_default()
