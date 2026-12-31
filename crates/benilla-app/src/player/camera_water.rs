@@ -56,17 +56,6 @@ pub(super) fn classify(surface_y: Option<f32>, feet_y: f32, body: f32) -> (Water
     (band, d)
 }
 
-/// The band as a free look sync finds it. 12340 gives an object no liquid once it is 0.01 yd over
-/// the surface (`0x7a0938`-`0x7a094b`), so that a flyer or a walker over water has neither bit;
-/// ours answers by the column, whatever the height.
-pub(super) fn wetted(band: WaterBand, d: f32) -> WaterBand {
-    if d > -0.01 {
-        band
-    } else {
-        WaterBand::Clear
-    }
-}
-
 /// The free look sync's `cameraDive` limit on the pitch it hands the mover (`0x6024c6`-`0x6025a8`),
 /// radians up: at the surface a look down short of `cameraSubmergePitch` is level, and under water a
 /// look up short of a negative `cameraSurfacePitch` is. The camera's pitch is left as it is.
@@ -406,21 +395,6 @@ mod tests {
                 (got - want).abs() < 1e-4,
                 "{band:?} at {pitch}: {got}, not {want}"
             );
-        }
-    }
-
-    /// A unit over the water has neither band for a sync; one at it or in it keeps its own.
-    #[test]
-    fn a_flyer_or_walker_over_water_has_no_band_for_a_sync() {
-        for (surface, want) in [
-            (-20.0, WaterBand::Clear),
-            (-0.02, WaterBand::Clear),
-            (0.0, WaterBand::Surface),
-            (1.5, WaterBand::Surface),
-            (5.0, WaterBand::Submerged),
-        ] {
-            let (band, d) = classify(Some(surface), 0.0, HUMAN);
-            assert_eq!(wetted(band, d), want, "surface {surface} over the feet");
         }
     }
 

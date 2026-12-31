@@ -740,7 +740,7 @@ pub(crate) struct CameraControl {
     /// `cameraTerrainTilt`'s ground-pitch channel and its 100 ms probe throttle ([`TerrainTilt`]).
     pub(super) terrain_tilt: TerrainTilt,
     /// The followed unit's liquid band as the last seat found it, bits `0x100000` and `0x200000`
-    /// of `[cam+0x98]` ([`super::camera_water::wetted`]), which a free look sync reads.
+    /// of `[cam+0x98]` ([`super::camera_water::classify`]), which a free look sync reads.
     pub(super) water_band: super::camera_water::WaterBand,
     /// The turn as the followed unit dives or comes up ([`super::camera_water::DiveTilt`]).
     pub(super) dive_tilt: super::camera_water::DiveTilt,
@@ -1756,7 +1756,7 @@ pub(super) fn seat_on_subject(
     let (surface, height) = dynamics.water.unzip();
     let (band, depth) =
         super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
-    rig.water_band = super::camera_water::wetted(band, depth);
+    rig.water_band = band;
     cam.pitch = rig.turned_pitch(band, &dynamics.options, cam.pitch, dt);
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)
