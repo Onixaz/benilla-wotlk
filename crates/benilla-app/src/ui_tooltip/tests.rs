@@ -2182,6 +2182,7 @@ fn quest_app(
             String::new(),
             String::new(),
             &[0; 24],
+            1.0,
             [600, 0, 0, 0, 0, 0],
         );
     let mut log = crate::ui_quest_log::QuestLog::default();

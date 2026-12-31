@@ -112,6 +112,10 @@ use wmo_props::{resolve_wmo_gameobject_props, spawn_wmo_gameobject_props};
 pub(crate) mod spell_fx;
 use spell_fx::{attach_spell_fx, resolve_spell_fx};
 
+/// The object a ground-targeted spell would place, drawn at the cursor.
+mod placement_preview;
+pub(crate) use placement_preview::PlacementPreview;
+
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
 pub(crate) mod effect_size;
@@ -566,6 +570,8 @@ pub(crate) struct DisplayRig<'a> {
 pub(crate) struct GameObjects {
     catalog: GameObjectCatalog,
     models: HashMap<u32, DisplayModel>,
+    /// A display wanted with no object in the world: the placement preview's.
+    wanted: Option<u32>,
 }
 
 impl GameObjects {
@@ -575,6 +581,7 @@ impl GameObjects {
         Self {
             catalog,
             models: HashMap::new(),
+            wanted: None,
         }
     }
 
@@ -1033,6 +1040,12 @@ pub(crate) fn dev_systems(app: &mut App) {
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
+            .init_resource::<PlacementPreview>()
+            // Leaving the world frees the preview (`0x8074ef`).
+            .add_systems(
+                OnExit(crate::char_select::ClientState::InWorld),
+                placement_preview::clear_placement_preview,
+            )
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
@@ -1183,6 +1196,12 @@ impl Plugin for EntitiesPlugin {
                     (attach_missile_models, attach_ground_fx_models).chain(),
                     spell_fx::tend_world_plants,
                 ),
+                // The placement preview, off the terrain track of the world frame's last walk.
+                (
+                    placement_preview::drive_placement_preview,
+                    placement_preview::attach_placement_preview,
+                )
+                    .chain(),
                 // Event keyframes and completion callbacks, after attach so a just-spawned
                 // instance's first window `[0, cur]` fires this frame.
                 // The scene's time advance runs a model's keys (`0x830fb0` at `0x8323bf`), then its
@@ -1371,6 +1390,7 @@ pub(crate) fn setup_entities(
             commands.insert_resource(GameObjects {
                 catalog,
                 models: HashMap::new(),
+                wanted: None,
             });
         }
         Err(e) => warn!("gameobject catalog unavailable, GameObjects stay cubes: {e:#}"),
@@ -1679,6 +1699,10 @@ fn update_display_models(
         // The stable window's selected pet, a plain creature display too; a repeat is free.
         if let Some(display) = stable_booth.as_deref().and_then(|b| b.display_id) {
             actives.push((EntityKind::Unit, display));
+        }
+        // The placement preview's model, on no wire entity.
+        if let Some(display) = gameobjects.as_deref().and_then(|g| g.wanted) {
+            actives.push((EntityKind::GameObject, display));
         }
         // The companion page's preview, likewise.
         if let Some(display) = companion_booth.as_deref().and_then(|b| b.display_id) {

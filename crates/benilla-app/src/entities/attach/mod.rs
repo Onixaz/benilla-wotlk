@@ -1513,6 +1513,7 @@ pub(super) mod tests {
             models: std::collections::HashMap::from([(DISPLAY, model(None))]),
         });
         app.world_mut().insert_resource(GameObjects {
+            wanted: None,
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([(
                 DISPLAY,
@@ -1828,6 +1829,7 @@ pub(super) mod tests {
             models: std::collections::HashMap::from([(NODE_DISPLAY, shell())]),
         })
         .insert_resource(GameObjects {
+            wanted: None,
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([(NODE_DISPLAY, shell())]),
         })
@@ -1932,6 +1934,7 @@ pub(super) mod tests {
         };
         let mut app = build_app();
         app.insert_resource(GameObjects {
+            wanted: None,
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([
                 (HULL, shell(Some(Collider::cuboid(1.0, 2.0, 3.0)))),

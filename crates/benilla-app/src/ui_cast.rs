@@ -2801,6 +2801,7 @@ mod tests {
                 open_text.into(),
                 close_text.into(),
                 &data,
+                1.0,
                 [0; 6],
             );
             app.insert_resource(templates);

@@ -310,6 +310,7 @@ mod tests {
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
             .insert_resource(kits())
             .insert_resource(GameObjects {
+                wanted: None,
                 catalog: benilla_formats::GameObjectCatalog::default(),
                 models: HashMap::from([(
                     7,

@@ -630,6 +630,8 @@ pub enum SessionEvent {
         /// Close-lock cast bar text (`+0x10`, `0x70ba90`).
         close_text: String,
         data: [i32; 24],
+        /// The template's size, its model's scale.
+        size: f32,
         /// The quest items the object can drop, up to the first 0.
         quest_items: [u32; 6],
     },
