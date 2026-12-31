@@ -109,6 +109,12 @@ pub trait LiveState {
         None
     }
 
+    /// The realm of a player from another realm, from its name record (`0x72a12d`); `None` for
+    /// our own realm, a unit that is no player, or no answer yet.
+    fn player_realm(&self, _guid: u64) -> Option<String> {
+        None
+    }
+
     /// The guild `GetGuildInfo` reads of the held player `guid` (`0x5eaaf0`), asking the cache on a
     /// miss (`0x5eab7a`): `Some(None)` for none or a query in flight, `None` where the view holds
     /// no units.
@@ -3027,6 +3033,8 @@ pub(crate) struct TestView {
     pub carry_asks: std::cell::RefCell<Vec<(u32, u32)>>,
     /// Each held unit's `(flags, health)`.
     pub units: std::collections::HashMap<u64, (u32, u32)>,
+    /// Each player from another realm's realm.
+    pub player_realms: std::collections::HashMap<u64, String>,
     /// The control flag cleared; the default view has control, as a game start sets it (`0x52b8a0`).
     pub control_lost: bool,
     /// The sound engine's cached output devices; `None` with no engine.
@@ -3383,6 +3391,10 @@ pub(crate) struct InstanceTestView {
 
 #[cfg(test)]
 impl LiveState for TestView {
+    fn player_realm(&self, guid: u64) -> Option<String> {
+        self.player_realms.get(&guid).cloned()
+    }
+
     fn sound_output_drivers(&self) -> Option<Vec<String>> {
         self.sound_drivers.clone()
     }

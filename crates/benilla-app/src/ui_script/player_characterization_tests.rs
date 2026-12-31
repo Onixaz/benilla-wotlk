@@ -638,3 +638,51 @@ fn another_players_block_runs_its_watches_in_field_order() {
         ]
     );
 }
+
+/// A titled stranger from another realm with a medal byte: the unit tooltip's title is the chosen
+/// title, the `PVP_MEDAL<n>` line and " - realm" (`0x62138e`-`0x6213c9`); `UnitPVPName` passes no
+/// realm (`0x60ea15`).
+#[test]
+fn a_titled_medal_strangers_tooltip_names_the_medal_and_the_realm() {
+    use benilla_protocol::field::{FIELD_PLAYER_BYTES_3, FIELD_PLAYER_CHOSEN_TITLE};
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(
+        vec![create(
+            STRANGER,
+            EntityKind::Player,
+            ObjectType::Player,
+            &[
+                OBJECT_TYPE_PLAYER,
+                HUMAN_ROGUE,
+                (FIELD_PLAYER_CHOSEN_TITLE, 1),
+                (FIELD_PLAYER_BYTES_3, 1 << 16),
+            ],
+        )],
+        2,
+    );
+    select(&mut rig, STRANGER);
+    rig.packets(
+        vec![SessionEvent::PlayerName {
+            guid: STRANGER,
+            name: "Bob".into(),
+            realm: "Icecrown".into(),
+            race: 1,
+            gender: 0,
+            class: 4,
+            declensions: None,
+        }],
+        2,
+    );
+    let got = call(
+        &mut rig,
+        "GameTooltip:SetOwner(UIParent, 'ANCHOR_NONE') GameTooltip:SetUnit('target') \
+         return GameTooltipTextLeft1:GetText() .. '|' .. UnitPVPName('target') .. '|' .. PVP_MEDAL1",
+    );
+    let parts: Vec<&str> = got.split('|').collect();
+    let (tooltip, pvp_name, medal) = (parts[0], parts[1], parts[2]);
+    assert!(!medal.is_empty());
+    assert_eq!(pvp_name, format!("Private Bob\n{medal}"));
+    assert_eq!(tooltip, format!("{pvp_name} - Icecrown"));
+}

@@ -613,6 +613,13 @@ impl LiveState for LiveView<'_, '_> {
         self.unit_live.name(guid)
     }
 
+    fn player_realm(&self, guid: u64) -> Option<String> {
+        self.names
+            .as_deref()?
+            .player_realm(guid)
+            .map(str::to_string)
+    }
+
     fn unit_guild(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitGuild>> {
         self.unit_live.guild(guid)
     }

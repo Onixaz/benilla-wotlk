@@ -602,8 +602,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitIsCivilian(unit): killing the unit would be dishonorable, the predicate. It shares
-    // `is_civilian_kill` with the tooltip's civilian line and `UnitPVPName`, so all agree.
+    // UnitIsCivilian(unit): killing the unit would be dishonorable, the predicate.
     g.set(
         "UnitIsCivilian",
         lua.create_function(|lua, unit: Value| {

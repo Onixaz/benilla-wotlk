@@ -310,8 +310,7 @@ pub fn unit_is_grey(player_level: u32, unit_level: u32) -> bool {
 }
 
 /// The civilian gate, a dishonorable kill: PvP-flagged, a civilian creature, hostile
-/// (`UnitReaction` <= 2) and grey. The tooltip's CIVILIAN line and `UnitPVPName`'s civilian prefix
-/// both read it. The terms are the tooltip line's; the reference gate's body is not traced.
+/// (`UnitReaction` <= 2) and grey. `UnitIsCivilian`'s predicate, a 1.12 verb 3.3.5a does not have.
 pub fn is_civilian_kill(u: &UnitState, player_level: u32) -> bool {
     u.civilian && u.pvp && u.reaction != 0 && u.reaction <= 2 && unit_is_grey(player_level, u.level)
 }
