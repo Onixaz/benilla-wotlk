@@ -608,6 +608,18 @@ impl GameObjects {
             _ => None,
         }
     }
+
+    /// An M2 display's model, once loaded; `None` for a WMO or model-less display.
+    pub(crate) fn m2<'a>(
+        &self,
+        display_id: u32,
+        m2s: &'a Assets<benilla_assets::M2Model>,
+    ) -> Option<&'a benilla_assets::M2Model> {
+        match &self.models.get(&display_id)?.handle {
+            ModelHandle::M2(h) => m2s.get(h),
+            _ => None,
+        }
+    }
 }
 
 /// The customization → visible-geoset tables; without them players render every geoset.

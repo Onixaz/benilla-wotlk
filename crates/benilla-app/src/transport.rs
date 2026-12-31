@@ -25,6 +25,7 @@ use benilla_formats::{
     ElevatorPaths, LiftStops, RotationKey, RotationPaths, TaxiPathNodes, TransportPhysics,
     TransportPhysicsTable, TransportSample, TransportTimetable,
 };
+use benilla_movement::math::Bounds;
 // The collider AABB and collider-tree refresh, run a second time each frame in the chain below.
 use benilla_world::collision::refit_changed_collider_aabbs;
 use bevy::prelude::*;
@@ -131,35 +132,38 @@ pub(crate) struct Transport {
     was_moving: bool,
 }
 
-/// A transport's hull volume, the root WMO's `MCVP` planes in WoW model axes, stamped once its
-/// visual lands: while a passenger's deck-local position is inside it, leaving the deck (a fall, a
-/// take-off, a swim) keeps them aboard (`0x6ec7b0` refuses the clear through `0x74b5e0`).
-/// `planes: None` is a transport whose hull is not read (an M2 car), which keeps the old rule.
+/// A transport's hull, stamped once its visual lands: while a passenger's deck-local position is
+/// inside it, leaving the deck (a fall, a take-off, a swim) keeps them aboard (`0x6ec7b0` refuses
+/// the clear through `0x74b5e0`).
 #[derive(Component, Clone, Debug)]
 #[component(storage = "SparseSet")]
-pub(crate) struct TransportHull {
-    planes: Option<Arc<[[f32; 4]]>>,
+pub(crate) enum TransportHull {
+    /// The root WMO's `MCVP` planes in WoW model axes. One with no planes holds everything
+    /// (`0x7aea10`), as a transport that shows no model does (`0x70b360`).
+    Planes(Arc<[[f32; 4]]>),
+    /// An M2 car's collision box (`header+0xbc`).
+    Car(Bounds),
 }
 
-impl TransportHull {
-    /// A hull of these planes, or an unread one (`None`), for the ride tests.
-    #[cfg(test)]
-    pub(crate) fn of(planes: Option<Vec<[f32; 4]>>) -> Self {
-        Self {
-            planes: planes.map(Arc::from),
-        }
-    }
+/// How far over its collision box an M2 car still holds a passenger (yd, `0xa3e6f0` and `0xa3e6ec`
+/// at `0x78009b`).
+const CAR_HEADROOM: f32 = 1.640_412_3 + 0.013_888_889;
 
-    /// Whether a deck-local point (WoW model axes) is inside the hull: outside when any plane
-    /// gives `n·p + d > 0`, and a WMO with no planes holds everything, as `0x7aea10` reads.
-    /// `None` when the hull is unknown.
-    pub(crate) fn contains(&self, p: [f32; 3]) -> Option<bool> {
-        let planes = self.planes.as_ref()?;
-        Some(
-            planes
+impl TransportHull {
+    /// Whether a deck-local point (WoW model axes) is inside the hull (`0x77ffb0`): outside once it
+    /// is over any plane.
+    pub(crate) fn contains(&self, p: [f32; 3]) -> bool {
+        match self {
+            Self::Planes(planes) => planes
                 .iter()
                 .all(|n| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3] <= 0.0),
-        )
+            Self::Car(b) => {
+                let [x, y, z] = p;
+                (b.min.x..=b.max.x).contains(&x)
+                    && (b.min.y..=b.max.y).contains(&y)
+                    && (b.min.z..=b.max.z + CAR_HEADROOM).contains(&z)
+            }
+        }
     }
 }
 
@@ -169,6 +173,7 @@ fn stamp_transport_hulls(
     mut commands: Commands,
     gameobjects: Option<Res<crate::entities::GameObjects>>,
     wmos: Res<Assets<benilla_assets::WmoModel>>,
+    m2s: Res<Assets<benilla_assets::M2Model>>,
     pending: Query<
         (Entity, &crate::net::NetEntity),
         (
@@ -182,11 +187,13 @@ fn stamp_transport_hulls(
         return;
     };
     for (entity, net) in &pending {
-        let planes = net
-            .display_id
-            .and_then(|d| gameobjects.wmo(d, &wmos))
-            .map(|w| Arc::from(w.convex_volume.as_slice()));
-        commands.entity(entity).insert(TransportHull { planes });
+        let wmo = net.display_id.and_then(|d| gameobjects.wmo(d, &wmos));
+        let car = net.display_id.and_then(|d| gameobjects.m2(d, &m2s));
+        commands.entity(entity).insert(match (wmo, car) {
+            (Some(w), _) => TransportHull::Planes(Arc::from(w.convex_volume.as_slice())),
+            (None, Some(m)) => TransportHull::Car(m.hull.collision_box),
+            (None, None) => TransportHull::Planes(Arc::from([])),
+        });
     }
 }
 
@@ -1525,6 +1532,7 @@ mod tests {
         .insert_resource(crate::entities::GameObjects::of(displays))
         .insert_resource(Footsteps(steps))
         .init_resource::<Time>()
+        .init_resource::<Assets<benilla_assets::M2Model>>()
         .init_resource::<GameObjectTemplates>()
         .init_resource::<crate::player::Player>()
         .init_resource::<crate::net::GuidIndex>()

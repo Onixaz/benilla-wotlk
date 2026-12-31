@@ -212,16 +212,13 @@ pub(super) type BodyQuery<'w, 's> = Query<
 >;
 
 /// The streamed objects a ride, the board and the deck carry ([`ride`]) resolve by guid or
-/// entity; [`is_transport`] picks the ones the board and the deck list take. `ColliderAabb` is for
-/// the ride trace: avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the
-/// deck in `Update`, so the broad-phase box lags its deck by a frame.
+/// entity; [`is_transport`] picks the ones the board and the deck list take.
 pub(super) type TransportQuery<'w, 's> = Query<
     'w,
     's,
     (
         &'static Transform,
         &'static crate::net::Guid,
-        Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
         Entity,
         &'static crate::net::ObjectStore,
