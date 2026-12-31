@@ -446,3 +446,22 @@ fn a_talents_cast_time_modifier_applies_before_the_haste_whoever_casts() {
     assert_eq!(both(&mut world, "spell"), (800.0, "0.8 sec".to_string()));
     assert_eq!(both(&mut world, "pet"), (500.0, "0.5 sec".to_string()));
 }
+
+/// `0x623984`-`0x6239a1`, `0x7ff09a`: the pet plate's caster is the pet info's pet, the same unit
+/// `GetSpellInfo` reads, while its haste still takes the player's charm (`0x7ff22c`).
+#[test]
+fn a_pets_plate_reads_the_level_of_the_pet_the_bar_names() {
+    let mut own = vec![speed(1.0)];
+    own.extend(guid(f::FIELD_UNIT_CHARM, CHARM));
+    let def = SpellDisplay {
+        base_level: 10,
+        ..Default::default()
+    };
+    let mut world = live_world(def, row(1000, 10, 0), &own);
+    stream_unit(&mut world, CHARM, 20, 0.5);
+    stream_unit(&mut world, SUMMON, 50, 0.5);
+    pet_bar(&mut world, SUMMON);
+    // The pet's level 50: (1000 + 10 * 40) * the charm's 0.5 speed = 700 ms; the charm's own
+    // level 20 would give 550 ms and "0.55 sec".
+    assert_eq!(both(&mut world, "pet"), (700.0, "0.7 sec".to_string()));
+}

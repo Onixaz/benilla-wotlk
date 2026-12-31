@@ -518,6 +518,10 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
         let speed = crate::spell::haste_cast_speed(Some(&player.0), &lookup, is_pet);
         (speed, attack, delay)
     }
+
+    fn items(&self) -> Option<&crate::items::Items> {
+        self.items.as_deref()
+    }
 }
 
 impl LiveState for LiveView<'_, '_> {
@@ -2367,10 +2371,13 @@ impl LiveState for LiveView<'_, '_> {
             operands: &operands,
         };
         if alt_caster {
-            // The builder's unit selector: the player's charm, else its summon, read as it is now.
-            let pet = store
-                .and_then(|s| s.0.unit_pet_guid())
-                .and_then(|g| self.index.as_ref()?.0.get(&g).copied());
+            // The builder's pet selector: the pet info's pet, the pet bar's (`0x5d3390(0)`,
+            // `0x623984`-`0x6239a1`); the haste multiply still reads the player's charm
+            // else summon unit (`0x7ff22c`-`0x7ff24f`).
+            let pet_guid = self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid);
+            let pet = (pet_guid != 0)
+                .then(|| self.index.as_ref()?.0.get(&pet_guid).copied())
+                .flatten();
             let pet_fields = pet.and_then(|e| self.stores.get(e).ok()).map(|s| &s.0);
             vctx.caster = ViewCaster::Pet(pet_fields);
             vctx.caster_auras = pet.and_then(|e| self.auras.get(e).ok());

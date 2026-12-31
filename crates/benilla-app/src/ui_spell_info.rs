@@ -119,6 +119,10 @@ pub(crate) trait CallReads {
     fn cast_time_state(&self, _is_pet: bool) -> (f32, u32, u32) {
         (1.0, 0, 0)
     }
+    /// The item cache the `0x6dc330` weapon-skill swap (`0x6d4920`) reads, `None` without one.
+    fn items(&self) -> Option<&crate::items::Items> {
+        None
+    }
 }
 
 /// The spell tables an answer reads.
@@ -304,14 +308,18 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         let cost = caster.as_ref().map_or(d.mana_cost, |c| {
             usable::power_cost_at(d, &c.store.0, c.level, mods)
         });
-        let skill = match (pet, caster.as_ref()) {
-            (false, Some(c)) => {
-                crate::spell::spell_skill_value(Some(c.store), self.tables.skill_lines, spell_id)
-            }
-            (true, Some(c)) => c.level.saturating_mul(5),
+        let skill_level = match (pet, caster.as_ref()) {
+            (false, Some(c)) => crate::spell::player_spell_level(
+                d,
+                spell_id,
+                Some(c.store),
+                self.tables.skill_lines,
+                Some(&self.tables.spells.catalog),
+                self.reads.items(),
+            ),
+            (true, Some(c)) => crate::spell::pet_spell_level(d, Some(c.level)),
             _ => 0,
         };
-        let skill_level = d.skill_level(skill);
         let level = skill_level as i32;
         let per_second = (d.mana_per_second as i32).wrapping_add(
             (d.mana_per_second_per_level as i32)

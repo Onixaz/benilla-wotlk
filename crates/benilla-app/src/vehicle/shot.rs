@@ -604,6 +604,7 @@ fn send_trajectory_casts_body(
                 own.iter().next(),
                 pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
                 skill_lines.as_deref().map(|s| &*s.catalog),
+                Some(&s.catalog),
                 &lookup,
                 items.as_deref(),
             );

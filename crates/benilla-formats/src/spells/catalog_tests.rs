@@ -1818,3 +1818,39 @@ fn real_spell_catalog_reads_spell_priority() {
     assert_eq!(cat.get(52987).expect("Penance").priority, 50);
     assert_eq!(cat.get(61451).expect("Flying Carpet").priority, 0);
 }
+
+/// `0x6e0340`: each weapon subclass maps to its passive `EquippedItemClass` 2 proficiency spell
+/// with a single-bit subclass mask, the subclasses with no such spell reading 0.
+#[test]
+fn real_weapon_proficiency_spells_fill_the_weapon_skill_table() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    for (sub, id) in [
+        (0u32, 196u32),
+        (2, 264),
+        (7, 201),
+        (15, 1180),
+        (18, 5011),
+        (19, 5009),
+    ] {
+        assert_eq!(cat.weapon_skill_spell(sub), id, "subclass {sub}");
+    }
+    for sub in [9u32, 11, 12, 17] {
+        assert_eq!(cat.weapon_skill_spell(sub), 0, "subclass {sub}");
+    }
+    for sub in 0..32u32 {
+        let id = cat.weapon_skill_spell(sub);
+        if id == 0 {
+            continue;
+        }
+        let d = cat.get(id).expect("the proficiency spell's row");
+        assert!(d.passive, "{id} is passive");
+        assert_eq!(d.equipped_item_class, 2, "{id} is a weapon spell");
+        assert_eq!(
+            d.equipped_item_subclass_mask,
+            1 << sub,
+            "{id} names subclass {sub} alone"
+        );
+    }
+}

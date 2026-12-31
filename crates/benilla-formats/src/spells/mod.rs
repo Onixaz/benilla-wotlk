@@ -354,6 +354,20 @@ pub struct CatalogTables {
     icons: HashMap<u32, String>,
     /// `Resistances.dbc`'s `FizzleSoundID` by school index, `None` where the file has no row.
     fizzle_sounds: [Option<u32>; 7],
+    /// The weapon proficiency spell per weapon subclass (`0x6e0340`): a passive spell with
+    /// `EquippedItemClass` 2 and a single-bit subclass mask, the first row in file order winning
+    /// as the reference's descending scan leaves it.
+    weapon_skills: [u32; 32],
+}
+
+/// The weapon subclass a `0x6e0340` proficiency row names: passive (`Attributes & 0x40`),
+/// `EquippedItemClass` 2 and a single-bit subclass mask.
+fn weapon_skill_subclass(d: &SpellDisplay) -> Option<u32> {
+    if d.attributes & ATTR_PASSIVE == 0 || d.equipped_item_class != 2 {
+        return None;
+    }
+    let mask = d.equipped_item_subclass_mask;
+    (mask != 0 && mask & (mask - 1) == 0).then(|| mask.trailing_zeros())
 }
 
 impl std::ops::Deref for SpellCatalog {
@@ -385,6 +399,17 @@ impl SpellCatalog {
                 })
             })
             .collect();
+        // The test map has no file order: the lowest id stands in for the first row.
+        let mut ids: Vec<u32> = spells.keys().copied().collect();
+        ids.sort_unstable();
+        let mut weapon_skills = [0u32; 32];
+        for id in ids {
+            if let Some(sub) = weapon_skill_subclass(&spells[&id]) {
+                if weapon_skills[sub as usize] == 0 {
+                    weapon_skills[sub as usize] = id;
+                }
+            }
+        }
         Self(std::sync::Arc::new(CatalogTables {
             spells,
             learned_spell,
@@ -394,7 +419,16 @@ impl SpellCatalog {
             description_variables: SpellDescriptionVariablesCatalog::default(),
             icons: HashMap::new(),
             fizzle_sounds: [None; 7],
+            weapon_skills,
         }))
+    }
+
+    /// The weapon subclass's proficiency spell (`0x6e0340`), 0 for none.
+    pub fn weapon_skill_spell(&self, subclass: u32) -> u32 {
+        self.weapon_skills
+            .get(subclass as usize)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// A `SpellIcon.dbc` row's texture path, `None` for a row the file lacks.
@@ -612,6 +646,7 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
     let mut learned_spell: HashMap<u32, u32> = HashMap::new();
     let mut learn_effects: HashMap<u32, [LearnEffect; 3]> = HashMap::new();
     let mut declared_language: HashMap<u32, u32> = HashMap::new();
+    let mut weapon_skills = [0u32; 32];
     for r in spells_set.records() {
         let Some(id) = u32_at(r, 0) else { continue };
         // The learn-spell hop: the first LEARN_SPELL effect's trigger is the taught ability.
@@ -850,6 +885,11 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 }),
             },
         );
+        if let Some(sub) = weapon_skill_subclass(&spells[&id]) {
+            if weapon_skills[sub as usize] == 0 {
+                weapon_skills[sub as usize] = id;
+            }
+        }
     }
     // A missing `SpellMissile.dbc` leaves every aim unflown, as no row resolves.
     if let Ok(bytes) = chain.read_file(crate::spell_visual::missiles::SPELL_MISSILE) {
@@ -877,6 +917,7 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
         description_variables,
         icons,
         fizzle_sounds,
+        weapon_skills,
     })))
 }
 

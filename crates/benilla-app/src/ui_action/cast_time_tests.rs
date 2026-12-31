@@ -143,21 +143,22 @@ fn the_cast_speed_multiplies_and_its_attribute_gates_skip_it() {
         1500,
         "AttributesEx3 bit 29 skips the cast-speed multiply"
     );
-    // Speed 1.0, or within 0x482900's 2^-22 tolerance of it, is no speed at all.
-    let wide = spells_with(row(4_000_000, 0, 0));
+    // Speed 1.0, or within 0x482900's 2^-22 tolerance of it, is no speed at all: at 8,000,000 ms the
+    // multiply itself would give 8,000,001 and 8,000,004.
+    let wide = spells_with(row(8_000_000, 0, 0));
     assert_eq!(
         wide.cast_time(&spell(0, 0), &mods, &facts(80, 1.0), false),
-        4_000_000
+        8_000_000
     );
     let inside = 1.0 + f32::EPSILON;
     assert_eq!(
         wide.cast_time(&spell(0, 0), &mods, &facts(80, inside), false),
-        4_000_000
+        8_000_000
     );
     let outside = 1.0 + f32::EPSILON * 4.0;
     assert_eq!(
         wide.cast_time(&spell(0, 0), &mods, &facts(80, outside), false),
-        4_000_002
+        8_000_004
     );
 }
 
@@ -392,16 +393,33 @@ fn the_spell_level_is_the_skill_rank_or_the_pet_level_over_five() {
         |skill: u32| crate::net::ObjectStore(ObjectFields::from_pairs(&player_skill_fields(skill)));
     // The rank value is 5 per level, capped at maxLevel * 5 (`0x6dc330`, `0x71aa70`).
     assert_eq!(
-        player_spell_level(&capped, SPELL, Some(&store(400)), Some(&catalog)),
+        player_spell_level(
+            &capped,
+            SPELL,
+            Some(&store(400)),
+            Some(&catalog),
+            None,
+            None
+        ),
         70
     );
     assert_eq!(
-        player_spell_level(&capped, SPELL, Some(&store(345)), Some(&catalog)),
+        player_spell_level(
+            &capped,
+            SPELL,
+            Some(&store(345)),
+            Some(&catalog),
+            None,
+            None
+        ),
         69
     );
-    assert_eq!(player_spell_level(&capped, SPELL, None, Some(&catalog)), 0);
     assert_eq!(
-        player_spell_level(&capped, SPELL, Some(&store(400)), None),
+        player_spell_level(&capped, SPELL, None, Some(&catalog), None, None),
+        0
+    );
+    assert_eq!(
+        player_spell_level(&capped, SPELL, Some(&store(400)), None, None, None),
         0
     );
     assert_eq!(pet_spell_level(&capped, Some(80)), 70);
@@ -467,6 +485,7 @@ fn unit_cast_facts_take_the_pet_number_and_the_active_players_slot() {
         Some(&player),
         CHARM,
         Some(&catalog),
+        None,
         &lookup,
         Some(&items),
     );
@@ -487,6 +506,7 @@ fn unit_cast_facts_take_the_pet_number_and_the_active_players_slot() {
         Some(&player),
         SUMMON,
         Some(&catalog),
+        None,
         &lookup,
         Some(&items),
     );
@@ -500,4 +520,170 @@ fn unit_cast_facts_take_the_pet_number_and_the_active_players_slot() {
     // The same time on the player takes the weapon scale: 1000 * 0.7 = 700, + 500 = 1200,
     // * 2500 / 1800 = 1666.66.
     assert_eq!(spells.cast_time(&def, &mods, &melee, false), 1666);
+}
+
+/// `0x6dc34f`-`0x6dc386` (`0x6d4920`, `0x6e0340`): a player spell requiring a weapon class 2
+/// swaps its rank row to the proficiency spell of the first worn matching weapon, and with it its
+/// skill line and `maxLevel` cap.
+#[test]
+fn the_player_rank_swaps_to_the_worn_weapons_skill_spell() {
+    use benilla_formats::SpellCatalog;
+    const WEAPON_SKILL: u32 = 900_050;
+    const WEAPON_LINE: u16 = 43;
+    const SWORD_ENTRY: u32 = 3001;
+    let skill_lines =
+        SkillLineCatalog::from_spell_lines([(WEAPON_SKILL, u32::from(WEAPON_LINE)), (SPELL, LINE)]);
+    let strike =
+        |targets: u32, ex2: u32, effects: [u32; 3], class: i32, mask: u32, max_level: u32| {
+            SpellDisplay {
+                casting_time_index: ROW,
+                targets,
+                attributes_ex2: ex2,
+                effects,
+                equipped_item_class: class,
+                equipped_item_subclass_mask: mask,
+                max_level,
+                ..Default::default()
+            }
+        };
+    let catalog = |weapon_max_level: u32| {
+        SpellCatalog::from_displays(
+            [
+                (
+                    WEAPON_SKILL,
+                    SpellDisplay {
+                        name: "Swords".into(),
+                        attributes: 0x40,
+                        equipped_item_class: 2,
+                        equipped_item_subclass_mask: 1 << 7,
+                        max_level: weapon_max_level,
+                        ..Default::default()
+                    },
+                ),
+                (SPELL, strike(0, 0, [0; 3], 2, 1 << 7, 60)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let mut items = Items::default();
+    let mut sword = test_template("Sword");
+    sword.class = 2;
+    sword.subclass = 7;
+    items.insert_template(SWORD_ENTRY, Some(sword));
+    let skill_slot = |slot: u16, line: u16, value: u16| {
+        [
+            (FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot, u32::from(line)),
+            (
+                FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot + 1,
+                u32::from(value) | 375 << 16,
+            ),
+        ]
+    };
+    let own_line = skill_slot(1, LINE as u16, 200);
+    let weapon_line = skill_slot(0, WEAPON_LINE, 350);
+    let hand = |slot: u8, entry: u32| {
+        (
+            benilla_protocol::field::player_visible_item_entry_field(slot),
+            entry,
+        )
+    };
+    let with_sword = |slot: u8| {
+        let mut pairs = weapon_line.to_vec();
+        pairs.extend(own_line);
+        pairs.push(hand(slot, SWORD_ENTRY));
+        pairs
+    };
+    let level = |pairs: &[(u16, u32)], def: &SpellDisplay, cat: &SpellCatalog, items: &Items| {
+        let store = crate::net::ObjectStore(ObjectFields::from_pairs(pairs));
+        player_spell_level(
+            def,
+            SPELL,
+            Some(&store),
+            Some(&skill_lines),
+            Some(cat),
+            Some(items),
+        )
+    };
+    let wanted = strike(0, 0, [0; 3], 2, 1 << 7, 60);
+    let bare = catalog(0);
+    // Swords 350 over five is 70, not the spell's own line's 200 over five (40).
+    assert_eq!(level(&with_sword(15), &wanted, &bare, &items), 70);
+    // Without the catalog there is no swap: the spell's own line.
+    let store = crate::net::ObjectStore(ObjectFields::from_pairs(&with_sword(15)));
+    assert_eq!(
+        player_spell_level(
+            &wanted,
+            SPELL,
+            Some(&store),
+            Some(&skill_lines),
+            None,
+            Some(&items)
+        ),
+        40
+    );
+    // The cap is the weapon spell row's `maxLevel`: 15 caps 350 at 15, not the spell's 60.
+    assert_eq!(level(&with_sword(15), &wanted, &catalog(15), &items), 15);
+    // The off hand holds the sword when the main hand is empty (`0x6d4960`-`0x6d49a3`).
+    assert_eq!(level(&with_sword(16), &wanted, &bare, &items), 70);
+    // Each gate keeps the spell on its own line (`0x6d4928`-`0x6d4954`).
+    for (name, d) in [
+        ("Targets bit 0x10", strike(0x10, 0, [0; 3], 2, 1 << 7, 60)),
+        (
+            "AttributesEx2 bit 0x8000000",
+            strike(0, 0x0800_0000, [0; 3], 2, 1 << 7, 60),
+        ),
+        ("Effect[0] 0x19", strike(0, 0, [0x19, 0, 0], 2, 1 << 7, 60)),
+        ("class not 2", strike(0, 0, [0; 3], 4, 1 << 7, 60)),
+        ("subclass mask zero", strike(0, 0, [0; 3], 2, 0, 60)),
+        ("another subclass", strike(0, 0, [0; 3], 2, 1 << 2, 60)),
+    ] {
+        assert_eq!(level(&with_sword(15), &d, &bare, &items), 40, "{name}");
+    }
+    // A missing fact of the hand leaves the spell's own line: no visible item, no template, a
+    // disarm on the main hand, and a disarm that hides both hands (`0x718fc0`).
+    let mut no_item = weapon_line.to_vec();
+    no_item.extend(own_line);
+    assert_eq!(level(&no_item, &wanted, &bare, &items), 40);
+    assert_eq!(
+        level(&with_sword(15), &wanted, &bare, &Items::default()),
+        40
+    );
+    let mut disarmed = with_sword(15);
+    disarmed.push((f::FIELD_UNIT_FLAGS, 0x0020_0000));
+    assert_eq!(level(&disarmed, &wanted, &bare, &items), 40);
+    let mut off_disarmed = with_sword(16);
+    off_disarmed.push((f::FIELD_UNIT_FLAGS, 0x0020_0000));
+    assert_eq!(level(&off_disarmed, &wanted, &bare, &items), 40);
+    // The ranged disarm hides the ranged slot (`UNIT_FIELD_FLAGS2 & 0x400`).
+    let mut bow = test_template("Bow");
+    bow.class = 2;
+    bow.subclass = 2;
+    let mut bow_items = items;
+    bow_items.insert_template(SWORD_ENTRY, Some(bow));
+    let bow_skill = |attributes: u32, mask: u32| SpellDisplay {
+        attributes,
+        equipped_item_class: 2,
+        equipped_item_subclass_mask: mask,
+        ..Default::default()
+    };
+    let bow_catalog = SpellCatalog::from_displays(
+        [
+            (WEAPON_SKILL, bow_skill(0x40, 1 << 2)),
+            (SPELL, strike(0, 0, [0; 3], 2, 1 << 2, 60)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let bow_def = strike(0, 0, [0; 3], 2, 1 << 2, 60);
+    assert_eq!(
+        level(&with_sword(17), &bow_def, &bow_catalog, &bow_items),
+        70
+    );
+    let mut ranged_disarmed = with_sword(17);
+    ranged_disarmed.push((f::FIELD_UNIT_FLAGS_2, 0x400));
+    assert_eq!(
+        level(&ranged_disarmed, &bow_def, &bow_catalog, &bow_items),
+        40
+    );
 }

@@ -46,7 +46,8 @@ impl TooltipTables<'_> {
 pub(crate) enum ViewCaster<'a> {
     /// The active player ([`ViewCtx::store`]), selector 0.
     Player,
-    /// Selector 1: the player's charm, else its summon, `None` when neither is streamed.
+    /// Selector 1: the pet the pet bar names (`0x5d3390(0)`, `0x623984`-`0x6239a1`), `None` when it
+    /// is not streamed.
     Pet(Option<&'a benilla_protocol::ObjectFields>),
 }
 
@@ -280,9 +281,14 @@ pub(crate) fn build_view(
         // ranged weapon scale (`0x7ff2ab`).
         let is_pet = matches!(caster, ViewCaster::Pet(_));
         let level = match caster {
-            ViewCaster::Player => {
-                crate::spell::player_spell_level(d, spell_id, vctx.store, vctx.skill_lines)
-            }
+            ViewCaster::Player => crate::spell::player_spell_level(
+                d,
+                spell_id,
+                vctx.store,
+                vctx.skill_lines,
+                Some(&spells.catalog),
+                Some(vctx.items),
+            ),
             ViewCaster::Pet(pet) => pet_level(pet),
         };
         let facts = crate::spell::CastTimeCaster::gather(

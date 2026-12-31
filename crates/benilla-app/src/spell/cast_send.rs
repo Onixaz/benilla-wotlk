@@ -610,6 +610,7 @@ impl CastLadder<'_, '_> {
                     self.objects.player_store(),
                     self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
                     self.skill_lines.as_deref().map(|s| &*s.catalog),
+                    self.spells.as_deref().map(|s| &s.catalog),
                     &|g| self.objects.object(g),
                     Some(&self.items),
                 );
@@ -674,6 +675,7 @@ impl CastLadder<'_, '_> {
                         self.objects.player_store(),
                         self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
                         self.skill_lines.as_deref().map(|s| &*s.catalog),
+                        self.spells.as_deref().map(|s| &s.catalog),
                         &|g| self.objects.object(g),
                         Some(&self.items),
                     );
@@ -1069,6 +1071,7 @@ impl CastLadder<'_, '_> {
             self.objects.player_store(),
             self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
             self.skill_lines.as_deref().map(|s| &*s.catalog),
+            self.spells.as_deref().map(|s| &s.catalog),
             &|g| self.objects.object(g),
             Some(&self.items),
         );
@@ -1187,6 +1190,7 @@ impl CastLadder<'_, '_> {
                 self.objects.player_store(),
                 self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
                 self.skill_lines.as_deref().map(|s| &*s.catalog),
+                self.spells.as_deref().map(|s| &s.catalog),
                 &|g| self.objects.object(g),
                 Some(&self.items),
             );
@@ -2163,6 +2167,7 @@ fn send_spell_cast(
             objects.player_store(),
             pet_guid,
             skill_lines,
+            spells.map(|s| &s.catalog),
             &|g| objects.object(g),
             Some(items),
         )
@@ -2335,6 +2340,7 @@ fn send_spell_cast(
             objects.player_store(),
             pet_guid,
             skill_lines,
+            spells.map(|s| &s.catalog),
             &|g| objects.object(g),
             Some(items),
         );
@@ -3576,6 +3582,7 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         world
             .get_resource::<crate::ui_spellbook::SkillLines>()
             .map(|s| &*s.catalog),
+        Some(&spells.catalog),
         &lookup,
         world.get_resource::<Items>(),
     );

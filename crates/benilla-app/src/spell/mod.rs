@@ -314,15 +314,96 @@ pub(crate) fn ranged_cast_facts<'a>(
     (attack, delay)
 }
 
+/// `0x6d4920`: the spell whose `Spell.dbc` row and skill line a player spell's rank reads. When
+/// `Targets` bit 0x10 is clear (`0x6d4928`), `AttributesEx2` bit 0x8000000 is clear (`0x6d4938`),
+/// the first effect is not 0x19 (`0x6d4942`), `EquippedItemClass` is 2 (`0x6d494b`) and its
+/// subclass mask is nonzero (`0x6d4954`), the first worn weapon slot a disarm does not hide whose
+/// item class and subclass mask match (`0x6d4960`-`0x6d49a3`) returns that subclass's proficiency
+/// spell (`0x6e0340`); the spell itself otherwise. `None` when the swapped spell has no row
+/// (`0x6dc36e`).
+pub(crate) fn rank_spell<'a>(
+    def: &'a benilla_formats::SpellDisplay,
+    spell_id: u32,
+    player: &crate::net::ObjectStore,
+    catalog: &'a benilla_formats::SpellCatalog,
+    items: Option<&crate::items::Items>,
+) -> Option<(u32, &'a benilla_formats::SpellDisplay)> {
+    let swaps = def.targets & 0x10 == 0
+        && def.attributes_ex2 & 0x0800_0000 == 0
+        && def.effects[0] != 0x19
+        && def.equipped_item_class == 2
+        && def.equipped_item_subclass_mask != 0;
+    let Some(items) = items.filter(|_| swaps) else {
+        return Some((spell_id, def));
+    };
+    // `0x6e0516`-`0x6e054c`: the main hand (15), off hand (16) and ranged (17) visible items, and
+    // the disarm hiding each (`0x718fc0`; ranged by `UNIT_FIELD_FLAGS2 & 0x400`).
+    let slot_item = |slot: u8| {
+        player
+            .0
+            .player_visible_item_entry(slot)
+            .filter(|&e| e != 0 && (e as i32) > 0)
+            .and_then(|e| items.template_cached(e))
+    };
+    let main = slot_item(15);
+    let off = slot_item(16);
+    let disarmed = player.0.unit_flags() & crate::creature_anim::UNIT_FLAG_DISARMED != 0;
+    let disarm_offhand =
+        player.0.unit_flags2() & crate::creature_anim::UNIT_FLAG2_DISARM_OFFHAND != 0;
+    let hand = |h, disarmed| {
+        crate::creature_anim::hand_disarmed(
+            h,
+            disarmed,
+            disarm_offhand,
+            main.map(|t| t.class as u8),
+            off.map(|t| t.class as u8),
+        )
+    };
+    let ranged_disarmed =
+        player.0.unit_flags2() & crate::creature_anim::UNIT_FLAG2_DISARM_RANGED != 0;
+    for (hidden, template) in [
+        (hand(0, disarmed), main),
+        (hand(1, disarmed), off),
+        (ranged_disarmed, slot_item(17)),
+    ] {
+        if hidden {
+            continue;
+        }
+        let Some(t) = template else { continue };
+        let subclass = t.subclass;
+        if t.class as i32 != def.equipped_item_class
+            || subclass >= 32
+            || def.equipped_item_subclass_mask & (1u32 << subclass) == 0
+        {
+            continue;
+        }
+        let weapon = catalog.weapon_skill_spell(subclass);
+        if weapon != 0 {
+            return catalog.get(weapon).map(|d| (weapon, d));
+        }
+    }
+    Some((spell_id, def))
+}
+
 /// `0x7ff070`'s player arm: the active player's spell rank in `spell_id`'s skill line over five,
-/// capped at the spell's `maxLevel` (`0x6dc330`).
+/// capped at the spell's `maxLevel`, after the `0x6d4920` weapon-skill swap (`0x6dc330`).
 pub(crate) fn player_spell_level(
     def: &benilla_formats::SpellDisplay,
     spell_id: u32,
     player: Option<&crate::net::ObjectStore>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    items: Option<&crate::items::Items>,
 ) -> u32 {
-    def.skill_level(spell_skill_value(player, skill_lines, spell_id))
+    let Some(player) = player else { return 0 };
+    let (rank_id, rank_def) = match catalog {
+        Some(catalog) => match rank_spell(def, spell_id, player, catalog, items) {
+            Some(pair) => pair,
+            None => return 0,
+        },
+        None => (spell_id, def),
+    };
+    rank_def.skill_level(spell_skill_value(Some(player), skill_lines, rank_id))
 }
 
 /// `0x7ff070`'s pet arm: the pet's level times five, capped at `maxLevel` and divided by five
@@ -341,6 +422,7 @@ pub(crate) fn unit_cast_facts<'a>(
     player: Option<&crate::net::ObjectStore>,
     pet_guid: u64,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
     lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
     items: Option<&crate::items::Items>,
 ) -> CastTimeCaster {
@@ -351,7 +433,7 @@ pub(crate) fn unit_cast_facts<'a>(
             .and_then(|unit| unit.unit_level());
         pet_spell_level(def, pet_level)
     } else {
-        player_spell_level(def, spell_id, player, skill_lines)
+        player_spell_level(def, spell_id, player, skill_lines, catalog, items)
     };
     CastTimeCaster::gather(level, is_pet, player, lookup, items)
 }
