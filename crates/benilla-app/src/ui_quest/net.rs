@@ -1,4 +1,4 @@
-//! The questgiver packet handlers: each writes the [`QuestGiver`] the quest verbs read at their call, and each panel packet replaces the open view.
+//! The questgiver packet handlers: each writes the [`QuestGiver`] the quest verbs read at their call; a panel packet replaces the open view when its giver is held.
 
 use benilla_protocol::messages::{
     QuestComplete, QuestDetails, QuestGiverList, QuestOfferReward, QuestRequestItems, QuestShareMsg,
@@ -66,37 +66,30 @@ fn queue_panel_emotes(ev: &SessionEvent, out: &mut EmoteOut) {
 
 /// A panel packet's write and publish in the handler's turn ([`super::publish_panel`]), after the set-current's interact target (`0x58c6cc`), whose interaction close takes the window bound to the old one, so its `QUEST_FINISHED` and the `CloseQuest` its hide calls find the old giver or none.
 fn open_panel(
-    quest: &mut QuestGiver,
     ui: &mut UiEvents,
     npc: u64,
-    write: impl FnOnce(&mut QuestGiver) -> bool + Send + Sync + 'static,
+    write: impl FnOnce(&mut QuestGiver, bool) -> Option<&'static str> + Send + Sync + 'static,
 ) {
-    let _ = quest;
     ui.world(move |world| {
         super::take_interact_target(world, npc);
         crate::ui_script::live::in_turn(world, move |world| {
-            let wrote = world
+            let held = super::holds_giver(world, npc);
+            let event = world
                 .get_non_send_resource_mut::<QuestGiver>()
-                .is_some_and(|mut q| write(&mut q));
-            if wrote {
-                super::publish_panel(world);
+                .and_then(|mut q| write(&mut q, held));
+            if event.is_some() {
+                super::publish_panel(world, event);
             }
         });
     });
 }
 
-fn on_greeting(
-    In(ev): In<SessionEvent>,
-    mut quest: NonSendMut<QuestGiver>,
-    mut emotes: EmoteOut,
-    mut ui: ResMut<UiEvents>,
-) {
+fn on_greeting(In(ev): In<SessionEvent>, mut emotes: EmoteOut, mut ui: ResMut<UiEvents>) {
     queue_panel_emotes(&ev, &mut emotes);
     if let SessionEvent::QuestGreeting(list) = ev {
         let npc = list.npc;
-        open_panel(&mut quest, &mut ui, npc, move |q| {
-            quest_greeting(list, q);
-            true
+        open_panel(&mut ui, npc, move |q, held| {
+            Some(quest_greeting(list, q, held))
         });
     }
 }
@@ -105,52 +98,44 @@ fn on_detail(
     In(ev): In<SessionEvent>,
     mut quest: NonSendMut<QuestGiver>,
     commands: Res<NetCommands>,
+    (index, stores): (Res<crate::net::GuidIndex>, Query<&crate::net::ObjectStore>),
     mut emotes: EmoteOut,
     mut ui: ResMut<UiEvents>,
 ) {
     queue_panel_emotes(&ev, &mut emotes);
     if let SessionEvent::QuestDetail(d) = ev {
         // A share onto an open window is refused before any close (`BUSY`).
-        if benilla_protocol::guid::is_player(d.npc) && quest.is_open() {
-            quest_detail(d, &mut quest, &commands);
+        let held = index
+            .0
+            .get(&d.npc)
+            .and_then(|&e| stores.get(e).ok())
+            .is_some_and(super::is_giver);
+        if held && benilla_protocol::guid::is_player(d.npc) && quest.is_open() {
+            quest_detail(d, &mut quest, &commands, held);
             return;
         }
         let (npc, commands) = (d.npc, NetCommands(commands.0.clone()));
-        open_panel(&mut quest, &mut ui, npc, move |q| {
-            quest_detail(d, q, &commands)
+        open_panel(&mut ui, npc, move |q, held| {
+            quest_detail(d, q, &commands, held)
         });
     }
 }
 
-fn on_progress(
-    In(ev): In<SessionEvent>,
-    mut quest: NonSendMut<QuestGiver>,
-    mut emotes: EmoteOut,
-    mut ui: ResMut<UiEvents>,
-) {
+fn on_progress(In(ev): In<SessionEvent>, mut emotes: EmoteOut, mut ui: ResMut<UiEvents>) {
     queue_panel_emotes(&ev, &mut emotes);
     if let SessionEvent::QuestProgress(p) = ev {
         let npc = p.npc;
-        open_panel(&mut quest, &mut ui, npc, move |q| {
-            quest_progress(p, q);
-            true
+        open_panel(&mut ui, npc, move |q, held| {
+            Some(quest_progress(p, q, held))
         });
     }
 }
 
-fn on_offer(
-    In(ev): In<SessionEvent>,
-    mut quest: NonSendMut<QuestGiver>,
-    mut emotes: EmoteOut,
-    mut ui: ResMut<UiEvents>,
-) {
+fn on_offer(In(ev): In<SessionEvent>, mut emotes: EmoteOut, mut ui: ResMut<UiEvents>) {
     queue_panel_emotes(&ev, &mut emotes);
     if let SessionEvent::QuestOffer(o) = ev {
         let npc = o.npc;
-        open_panel(&mut quest, &mut ui, npc, move |q| {
-            quest_offer(o, q);
-            true
-        });
+        open_panel(&mut ui, npc, move |q, held| Some(quest_offer(o, q, held)));
     }
 }
 
@@ -279,21 +264,27 @@ fn quest_giver_status(npc: u64, status: u32, quest: &mut QuestStatuses) {
 }
 
 /// `SMSG_QUESTGIVER_QUEST_LIST`: the greeting panel's quest rows.
-fn quest_greeting(list: QuestGiverList, quest: &mut QuestGiver) {
+fn quest_greeting(list: QuestGiverList, quest: &mut QuestGiver, held: bool) -> &'static str {
     debug!(
         "net: quest greeting on {:#x} — {} quests",
         list.npc,
         list.quests.len()
     );
-    quest.open(list.npc, crate::ui_quest::QuestView::Greeting(list));
+    quest.publish(held, list.npc, crate::ui_quest::QuestView::Greeting(list))
 }
 
-/// `SMSG_QUESTGIVER_QUEST_DETAILS`: the accept panel; whether it opened.
-fn quest_detail(d: QuestDetails, quest: &mut QuestGiver, commands: &NetCommands) -> bool {
+/// `SMSG_QUESTGIVER_QUEST_DETAILS`: the accept panel; the event to publish it with, none if refused.
+fn quest_detail(
+    d: QuestDetails,
+    quest: &mut QuestGiver,
+    commands: &NetCommands,
+    held: bool,
+) -> Option<&'static str> {
     debug!("net: quest detail — quest {} on {:#x}", d.quest_id, d.npc);
     // A share landing on an open window is refused by the client with `BUSY`, and the open panel
-    // stays; the server's own busy test only knows about other shares.
-    if benilla_protocol::guid::is_player(d.npc) && quest.is_open() {
+    // stays; the server's own busy test only knows about other shares. The giver it names must be
+    // held as a player (`0x6d0721`-`0x6d076a`).
+    if held && benilla_protocol::guid::is_player(d.npc) && quest.is_open() {
         debug!(
             "net: busy — refusing {:#x}'s shared quest {}",
             d.npc, d.quest_id
@@ -304,34 +295,33 @@ fn quest_detail(d: QuestDetails, quest: &mut QuestGiver, commands: &NetCommands)
             quest: d.quest_id,
             msg: QuestShareMsg::BUSY,
         });
-        return false;
+        return None;
     }
     // The auto-launched byte is the decline latch, not part of the view (`0x58de4f`).
     quest.close_on_cancel = u32::from(d.auto_launched);
-    quest.open(d.npc, crate::ui_quest::QuestView::Detail(d));
-    true
+    Some(quest.publish(held, d.npc, crate::ui_quest::QuestView::Detail(d)))
 }
 
 /// `SMSG_QUESTGIVER_REQUEST_ITEMS`: the progress panel.
-fn quest_progress(p: QuestRequestItems, quest: &mut QuestGiver) {
+fn quest_progress(p: QuestRequestItems, quest: &mut QuestGiver, held: bool) -> &'static str {
     debug!(
         "net: quest progress — quest {} on {:#x} (complete: {})",
         p.quest_id, p.npc, p.is_complete
     );
     // The progress publisher writes `closeOnCancel` into the same latch.
     quest.close_on_cancel = p.close_on_cancel;
-    quest.open(p.npc, crate::ui_quest::QuestView::Progress(p));
+    quest.publish(held, p.npc, crate::ui_quest::QuestView::Progress(p))
 }
 
 /// `SMSG_QUESTGIVER_OFFER_REWARD`: the reward panel.
-fn quest_offer(o: QuestOfferReward, quest: &mut QuestGiver) {
+fn quest_offer(o: QuestOfferReward, quest: &mut QuestGiver, held: bool) -> &'static str {
     debug!(
         "net: quest reward offer — quest {} on {:#x}",
         o.quest_id, o.npc
     );
     // The byte after the reward text lands in the latch through DETAILS' publisher `0x58dd50`.
     quest.close_on_cancel = u32::from(o.auto_finish);
-    quest.open(o.npc, crate::ui_quest::QuestView::Reward(o));
+    quest.publish(held, o.npc, crate::ui_quest::QuestView::Reward(o))
 }
 
 /// `SMSG_QUESTGIVER_QUEST_COMPLETE` (`0x6d1110`): the XP, money and items arrive by `UPDATE_OBJECT` and `ITEM_PUSH_RESULT`; the turn-in's lines and close are [`super::lines::turn_in`]. The givers are asked again by the quest slot's watch (`0x6df3b4`), never from here.
@@ -684,11 +674,11 @@ mod tests {
         let commands = NetCommands(tx);
         let mut quest = QuestGiver::default();
 
-        quest_detail(detail(NPC, 100), &mut quest, &commands);
+        quest_detail(detail(NPC, 100), &mut quest, &commands, true);
         assert_eq!(quest.npc, Some(NPC));
         assert!(rx.try_iter().next().is_none(), "opening sends nothing");
 
-        quest_detail(detail(SHARER, 200), &mut quest, &commands);
+        quest_detail(detail(SHARER, 200), &mut quest, &commands, true);
         assert_eq!(quest.npc, Some(NPC), "the open window survives the refusal");
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
@@ -711,7 +701,7 @@ mod tests {
         let commands = NetCommands(tx);
         let mut quest = QuestGiver::default();
 
-        quest_detail(detail(SHARER, 200), &mut quest, &commands);
+        quest_detail(detail(SHARER, 200), &mut quest, &commands, true);
         assert_eq!(quest.npc, Some(SHARER));
         assert!(rx.try_iter().next().is_none(), "no verdict, no refusal");
     }
@@ -725,18 +715,18 @@ mod tests {
 
         let mut d = detail(NPC, 100);
         d.auto_launched = true;
-        quest_detail(d, &mut quest, &commands);
+        quest_detail(d, &mut quest, &commands, true);
         assert_eq!(quest.close_on_cancel, 1, "DETAILS writes it");
 
-        quest_progress(progress(NPC, 100, 1), &mut quest);
+        quest_progress(progress(NPC, 100, 1), &mut quest, true);
         assert_eq!(
             quest.close_on_cancel, 1,
             "REQUEST_ITEMS' closeOnCancel writes it"
         );
-        quest_progress(progress(NPC, 100, 0), &mut quest);
+        quest_progress(progress(NPC, 100, 0), &mut quest, true);
         assert_eq!(quest.close_on_cancel, 0, "…including a zero");
 
-        quest_offer(offer(NPC, 100, 1), &mut quest);
+        quest_offer(offer(NPC, 100, 1), &mut quest, true);
         assert_eq!(quest.close_on_cancel, 1, "OFFER_REWARD writes it");
 
         quest.enter_world();
@@ -752,7 +742,12 @@ mod tests {
             acted: true,
             ..Default::default()
         };
-        quest_detail(detail(0xF130_0000_0000_0007, 100), &mut quest, &commands);
+        quest_detail(
+            detail(0xF130_0000_0000_0007, 100),
+            &mut quest,
+            &commands,
+            true,
+        );
         assert!(!quest.acted);
     }
 

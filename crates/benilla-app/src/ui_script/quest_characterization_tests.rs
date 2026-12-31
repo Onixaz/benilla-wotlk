@@ -5,11 +5,12 @@
 
 use benilla_protocol::field::{FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_QUEST_LOG_1_1};
 use benilla_protocol::messages::{
-    quest_flags, ItemPushResult, ObjectType, QuestComplete, QuestConfirmAccept, QuestTemplate,
+    quest_flags, ItemPushResult, ObjectType, QuestComplete, QuestConfirmAccept, QuestDetails,
+    QuestGiverList, QuestListEntry, QuestOfferReward, QuestTemplate,
 };
-use benilla_protocol::{ObjectFields, SessionEvent};
+use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 
-use super::characterization_tests::{self_values, Rig, ME, OBJECT_TYPE_PLAYER};
+use super::characterization_tests::{npc_create, self_values, Rig, ME, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
 
 const QUEST: u32 = 7;
@@ -335,7 +336,6 @@ fn a_turn_in_line_listener_sends_ahead_of_the_reward_items_query() {
 /// write at `0x58d005`) has its item printed by this turn-in and the latch cleared.
 #[test]
 fn a_reward_picked_at_an_earlier_turn_in_line_prints_and_clears_the_latch() {
-    const NPC: u64 = 0xF130_0000_0100_0001;
     const CHOICE: u32 = 6002;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
@@ -347,13 +347,14 @@ fn a_reward_picked_at_an_earlier_turn_in_line_prints_and_clears_the_latch() {
     };
     rig.packets(
         vec![
+            npc_create(NPC, 0x2),
             answer(template(0)),
             accept(),
             SessionEvent::ItemTemplate {
                 entry: CHOICE,
                 info: Some(Box::new(crate::items::test_template("Charz Prize"))),
             },
-            SessionEvent::QuestOffer(benilla_protocol::messages::QuestOfferReward {
+            SessionEvent::QuestOffer(QuestOfferReward {
                 npc: NPC,
                 quest_id: QUEST,
                 title: "Charz".into(),
@@ -508,4 +509,214 @@ fn set_tracking_reaches_the_markers_in_the_call() {
     assert!(tracking(&rig));
     call(&mut rig, "SetTracking()");
     assert!(!tracking(&rig));
+}
+
+// ── The setter's lookup: a panel from a giver we do not hold (#1330) ─────────
+
+const NPC: u64 = 0xF130_0000_0100_0001;
+/// A giver with no object.
+const FAR_NPC: u64 = 0xF130_0000_0100_0002;
+/// A player we do not hold, named as a share's giver.
+const FAR_SHARER: u64 = 0x99;
+
+/// A details packet from `npc`, its texts named after `tag`.
+fn detail(npc: u64, quest_id: u32, tag: &str) -> SessionEvent {
+    SessionEvent::QuestDetail(QuestDetails {
+        npc,
+        quest_id,
+        title: format!("{tag} title"),
+        details: format!("{tag} text"),
+        objectives: format!("{tag} goal"),
+        ..Default::default()
+    })
+}
+
+fn greeting(npc: u64, tag: &str) -> SessionEvent {
+    SessionEvent::QuestGreeting(QuestGiverList {
+        npc,
+        greeting: format!("{tag} hello"),
+        quests: vec![QuestListEntry {
+            quest_id: 1,
+            icon: 2,
+            level: 1,
+            flags: 0,
+            repeatable: false,
+            title: format!("{tag} row"),
+        }],
+        ..Default::default()
+    })
+}
+
+/// A log of each questgiver event with what the getters answer at it.
+fn watch_panels(rig: &mut Rig) {
+    call(
+        rig,
+        "PANELS = {} local f = CreateFrame('Frame')
+         for _, e in ipairs({ 'QUEST_GREETING', 'QUEST_DETAIL', 'QUEST_PROGRESS', 'QUEST_COMPLETE' }) do
+             f:RegisterEvent(e)
+         end
+         f:SetScript('OnEvent', function(_, event)
+             table.insert(PANELS, strjoin('|', event, GetTitleText(), GetQuestText(),
+                 GetObjectiveText(), GetGreetingText(), GetNumAvailableQuests()))
+         end)",
+    );
+}
+
+/// What [`watch_panels`] logged over `events`.
+fn panels(rig: &mut Rig, events: Vec<SessionEvent>) -> String {
+    call(rig, "wipe(PANELS)");
+    rig.packets(events, 2);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("return table.concat(PANELS, '\\n')")
+    })
+    .expect("a VM")
+    .expect("the chunk runs")
+}
+
+fn giver(rig: &Rig) -> Option<u64> {
+    rig.app
+        .world()
+        .non_send_resource::<crate::ui_quest::QuestGiver>()
+        .npc
+}
+
+/// The setter stores nothing for a giver not held (`0x58c70a`); the handlers run on, so the
+/// publisher's title and objectives change and the event fires over the kept panel and text.
+#[test]
+fn an_unheld_givers_panel_keeps_the_stored_one_under_the_new_title() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![npc_create(NPC, 0x2)], 1);
+    watch_panels(&mut rig);
+    assert_eq!(
+        panels(&mut rig, vec![detail(NPC, QUEST, "Near")]),
+        "QUEST_DETAIL|Near title|Near text|Near goal||0"
+    );
+    let rx = tap(&mut rig);
+    assert_eq!(
+        panels(&mut rig, vec![detail(FAR_NPC, 8, "Far")]),
+        "QUEST_DETAIL|Far title|Near text|Far goal||0"
+    );
+    assert_eq!(giver(&rig), Some(NPC));
+    // Its greeting fires too, its rows joining the stored list.
+    assert_eq!(
+        panels(&mut rig, vec![greeting(FAR_NPC, "Far")]),
+        "QUEST_GREETING|Far title|Near text|Far goal||1"
+    );
+    assert_eq!(giver(&rig), Some(NPC));
+    // An offer picks its event by the stored panel, a detail one (`0x58df94`).
+    let offer = SessionEvent::QuestOffer(QuestOfferReward {
+        npc: FAR_NPC,
+        quest_id: 8,
+        title: "Offer title".into(),
+        offer_text: "Offer text".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        panels(&mut rig, vec![offer]),
+        "QUEST_DETAIL|Offer title|Near text|Far goal||1"
+    );
+    // The buttons still act on the stored quest and giver.
+    call(&mut rig, "AcceptQuest()");
+    assert_eq!(
+        sent(&rx, &["QuestgiverAccept"]),
+        [format!(
+            "QuestgiverAccept {{ npc: {NPC}, quest: {QUEST}, start_cheat: 0 }}"
+        )]
+    );
+}
+
+/// Over a greeting, an unheld giver's details keep the greeting stored, so the publisher picks
+/// `QUEST_COMPLETE` (`0x58dfc4`).
+#[test]
+fn unheld_details_over_a_greeting_fire_quest_complete() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![npc_create(NPC, 0x2)], 1);
+    watch_panels(&mut rig);
+    // With nothing stored yet the panel global is zero, a greeting.
+    assert_eq!(
+        panels(&mut rig, vec![detail(FAR_NPC, 8, "Early")]),
+        "QUEST_COMPLETE|Early title||Early goal||0"
+    );
+    assert_eq!(giver(&rig), None);
+    assert_eq!(
+        panels(&mut rig, vec![greeting(NPC, "Near")]),
+        "QUEST_GREETING||||Near hello|1"
+    );
+    let far = panels(&mut rig, vec![detail(FAR_NPC, 8, "Far")]);
+    assert_eq!(far, "QUEST_COMPLETE|Far title||Far goal|Near hello|1");
+    assert_eq!(giver(&rig), Some(NPC));
+}
+
+/// The busy answer needs the giver a share names held as a player (`0x6d0721`-`0x6d076a`).
+#[test]
+fn only_a_held_sharer_is_answered_busy() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![npc_create(NPC, 0x2)], 1);
+    watch_panels(&mut rig);
+    panels(&mut rig, vec![detail(NPC, QUEST, "Near")]);
+    let rx = tap(&mut rig);
+    assert_eq!(
+        panels(&mut rig, vec![detail(FAR_SHARER, 8, "Far")]),
+        "QUEST_DETAIL|Far title|Near text|Far goal||0"
+    );
+    assert_eq!(giver(&rig), Some(NPC));
+    assert!(sent(&rx, &["QuestPushResult"]).is_empty());
+    // Our own guid stands for a held player: the busy answer, and no event.
+    assert_eq!(panels(&mut rig, vec![detail(ME, 9, "Own")]), "");
+    assert_eq!(sent(&rx, &["QuestPushResult"]).len(), 1);
+    assert_eq!(giver(&rig), Some(NPC));
+}
+
+/// Each ordinary giver is held and opens: a creature, a GameObject, a quest-starter item and our
+/// own player (an auto-accepted or spell-given quest).
+#[test]
+fn every_held_giver_opens_its_panel() {
+    const BOARD: u64 = 0xF110_0000_0300_0021;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let board = SessionEvent::ObjectCreate {
+        guid: BOARD,
+        kind: EntityKind::GameObject,
+        display_id: None,
+        position: [-8949.0, -130.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[(2, 0x21)]).into_created(ObjectType::GameObject),
+    };
+    let item = SessionEvent::ItemCreate {
+        guid: ITEM_GUID,
+        container: false,
+        fields: ObjectFields::from_pairs(&[(2, 0x3)]).into_created(ObjectType::Item),
+    };
+    rig.packets(vec![npc_create(NPC, 0x2), board, item], 2);
+    watch_panels(&mut rig);
+    for (npc, tag) in [
+        (ME, "Own"),
+        (NPC, "Unit"),
+        (BOARD, "Board"),
+        (ITEM_GUID, "Item"),
+    ] {
+        // A player giver onto an open window is a share, answered busy.
+        call(&mut rig, "CloseQuest()");
+        assert_eq!(
+            panels(&mut rig, vec![detail(npc, QUEST, tag)]),
+            format!("QUEST_DETAIL|{tag} title|{tag} text|{tag} goal||0")
+        );
+        assert_eq!(giver(&rig), Some(npc), "{tag}");
+    }
 }
