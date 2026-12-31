@@ -330,8 +330,7 @@ impl Spline {
                     catmull_rom(pts, ends, i, t)
                 };
                 let (dx, dy, dz) = (dir[0], dir[1], dir[2]);
-                // A falling path keeps the facing, as a fixed one does (`0x98ca00`). On a backward
-                // one 12340 then turns the kept facing each frame (`0x98cc29`), not done here.
+                // A falling path keeps the facing, as a fixed one does (`0x98cbd8`).
                 let facing =
                     (!self.facing_fixed && self.fall_from.is_none() && dx * dx + dy * dy > 1e-6)
                         .then(|| {
@@ -355,6 +354,12 @@ impl Spline {
             want -= len;
         }
         (*pts.last().unwrap(), None, 0.0)
+    }
+
+    /// The facing a backward path that sets none leaves: the kept one less π, on every step
+    /// (`0x98cc29`-`0x98cc53`).
+    fn turned_kept(&self, kept: f32) -> Option<f32> {
+        self.backward.then(|| (kept - PI).rem_euclid(TAU))
     }
 
     /// The flying `(pitch, bank)` in radians: pitch is the tangent's climb; bank is
@@ -652,7 +657,7 @@ pub(in crate::net) fn sample_splines(
             let done = spline.finished(now);
             if let Some(mut rider) = rider.filter(|r| r.transport_guid == deck) {
                 rider.local_pos = wow_pos;
-                if let Some(f) = facing {
+                if let Some(f) = facing.or_else(|| spline.turned_kept(rider.local_orientation)) {
                     rider.local_orientation = f;
                 }
                 // A deck path's end angle is deck-local, like its points.
@@ -687,6 +692,8 @@ pub(in crate::net) fn sample_splines(
             } else {
                 Quat::from_rotation_y(f)
             };
+        } else if let Some(f) = spline.turned_kept(super::yaw_of(t.rotation)) {
+            t.rotation = Quat::from_rotation_y(f);
         }
         if let Some(was) = was {
             trace_ride(guid.map_or(0, |g| g.0), &spline, wow_pos, was, now);
@@ -1147,6 +1154,9 @@ mod tests {
         s.facing_fixed = false;
         s.fall_from = Some(0.0);
         assert_eq!(s.sample(now).1, None);
+        assert_eq!(s.turned_kept(1.0), Some(1.0 + PI));
+        s.backward = false;
+        assert_eq!(s.turned_kept(1.0), None);
 
         let turn = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
         let (mut s, now) = spline_at(turn, false, 0.48);
@@ -1311,6 +1321,46 @@ mod tests {
         .expect("a live walk");
         assert!(s.catmull_rom && s.grounded);
         assert!(matches!(s.end_facing, MonsterMoveFacing::Angle(a) if a == 2.0));
+    }
+
+    /// A backward path with a fixed facing turns the kept one half way round on every step, as the
+    /// mover's does (`0x98cc29`), in the world and on a deck.
+    #[test]
+    fn a_fixed_backward_path_turns_the_kept_facing_each_step() {
+        const SHIP: u64 = 5;
+        for deck in [None, Some(SHIP)] {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_systems(Update, sample_splines);
+            let (mut s, _) = spline_at(vec![[0.0; 3], [10.0, 0.0, 0.0]], true, 0.1);
+            s.duration = Duration::from_secs(1000);
+            (s.backward, s.facing_fixed, s.deck) = (true, true, deck);
+            let unit = app
+                .world_mut()
+                .spawn((s, Transform::from_rotation(Quat::from_rotation_y(1.0))))
+                .id();
+            if deck.is_some() {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::transport::TransportRider {
+                        transport_guid: SHIP,
+                        local_pos: [0.0; 3],
+                        local_orientation: 1.0,
+                        seat: -1,
+                    });
+            }
+            for turned in [1.0 + PI, 1.0] {
+                app.update();
+                let yaw = match app.world().get::<crate::transport::TransportRider>(unit) {
+                    Some(rider) => rider.local_orientation,
+                    None => {
+                        super::super::yaw_of(app.world().get::<Transform>(unit).unwrap().rotation)
+                    }
+                };
+                let off = (yaw - turned + PI).rem_euclid(TAU) - PI;
+                assert!(off.abs() < 1e-4, "{deck:?}: {yaw} {turned}");
+            }
+        }
     }
 
     /// A create's walk runs backward on its flags' backward bit (`0x6f1240`).
