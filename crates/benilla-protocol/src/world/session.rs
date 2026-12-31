@@ -2,7 +2,7 @@ use crate::messages::move_flags as mf;
 use std::net::{TcpStream, ToSocketAddrs};
 
 use anyhow::{anyhow, bail, Context, Result};
-use benilla_srp::vanilla_header::ProofSeed;
+use benilla_srp::session_proof::ProofSeed;
 use benilla_srp::wotlk_header::WotlkHeaderCrypto;
 use benilla_srp::{NormalizedString, SESSION_KEY_LENGTH};
 
@@ -172,9 +172,7 @@ impl WorldSession {
             NormalizedString::new(username).map_err(|e| anyhow!("invalid username: {e}"))?;
         let seed = ProofSeed::new();
         let client_seed = seed.seed();
-        // The proof is the 1.x one; the header cipher after it is 3.3.5a's own.
-        let (client_proof, _) =
-            seed.into_client_header_crypto(&username_n, session_key, server_seed);
+        let client_proof = seed.into_client_proof(&username_n, session_key, server_seed);
         let build = u32::from(crate::CLIENT_BUILD);
         let account = username.to_uppercase();
 
