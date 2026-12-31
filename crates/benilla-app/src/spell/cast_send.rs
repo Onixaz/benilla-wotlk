@@ -3526,7 +3526,8 @@ mod tests {
     };
     const HEARTH_GUID: u64 = 0x4000_0000_0000_0042;
 
-    static EMPTY_REPUTATIONS: Reputations = Reputations(Vec::new(), Vec::new());
+    static EMPTY_REPUTATIONS: Reputations =
+        Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
 
     /// A context with nothing selected: every rung that needs world state is inert.
     fn ctx() -> cast_target::CastContext<'static> {

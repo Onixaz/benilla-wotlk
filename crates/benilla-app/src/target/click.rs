@@ -1303,14 +1303,14 @@ impl Dispatch<'_, '_> {
         }
     }
 
-    /// `0x6ddbb0`: the NPC-service ladder. Out of the unit's interact reach it walks there when
-    /// `walk`, returning before the ladder and the gesture, and otherwise sends nothing.
-    fn talk(&mut self, entity: Entity, guid: u64, in_reach: bool, walk: bool) {
+    /// `0x6ddbb0`: the NPC-service ladder. Out of the unit's interact reach it returns before the
+    /// ladder and the gesture: walking there when `walk`, else with `ERR_TOO_FAR_TO_INTERACT`.
+    fn talk(&mut self, entity: Entity, guid: u64, walk: bool) {
         let Some(cancels) = self.unshift_to_talk() else {
             return;
         };
         if cancels.is_empty() {
-            self.talk_past_the_form(entity, guid, in_reach, walk);
+            self.talk_past_the_form(entity, guid, walk);
             return;
         }
         debug!("leaves the form first ({cancels:?})");
@@ -1320,17 +1320,25 @@ impl Dispatch<'_, '_> {
                 crate::ui_shapeshift::cancel_aura_step(w, spell_id);
             }
             crate::ui_script::live::in_turn(w, move |w: &mut World| {
-                let ran = w.run_system_cached_with(talk_step, (entity, guid, in_reach, walk));
+                let ran = w.run_system_cached_with(talk_step, (entity, guid, walk));
                 crate::ui_cast::step_ran(ran, "an NPC talk past its form leave");
             });
             crate::ui_script::live::fire_handler_events(w);
         });
     }
 
-    /// The NPC-service ladder past its form leg (`0x6ddc06`): the walk, the service and the gesture.
-    fn talk_past_the_form(&mut self, entity: Entity, guid: u64, in_reach: bool, walk: bool) {
-        if !in_reach {
+    /// The NPC-service ladder past its form leg (`0x6ddc06`): the range test, the service and the
+    /// gesture.
+    fn talk_past_the_form(&mut self, entity: Entity, guid: u64, walk: bool) {
+        // Measured here (`0x6ddc94`-`0x6ddcaf`), not read off the cursor, which grays only a unit
+        // it has a service cursor for.
+        let out_of_reach = self.stores.get(entity).is_ok_and(|(s, _)| {
+            let reach_sq = cursor_mode::unit_interact_reach_sq(s);
+            self.dist_sq(entity).is_some_and(|d2| d2 > reach_sq)
+        });
+        if out_of_reach {
             if walk {
+                // A walk that does not start shows no range line either (`0x6ddcb1`).
                 let reach = self
                     .stores
                     .get(entity)
@@ -1342,6 +1350,9 @@ impl Dispatch<'_, '_> {
                     crate::player::Subject::Unit { dead: false },
                     crate::player::talk_stop(reach),
                 );
+            } else {
+                self.feedback
+                    .line(crate::ui_action::UiError::key("ERR_TOO_FAR_TO_INTERACT"));
             }
             return;
         }
@@ -1479,11 +1490,8 @@ impl Dispatch<'_, '_> {
 }
 
 /// The NPC talk past its form leave, at its step after the drop's listeners.
-fn talk_step(
-    In((entity, guid, in_reach, walk)): In<(Entity, u64, bool, bool)>,
-    mut dispatch: Dispatch,
-) {
-    dispatch.talk_past_the_form(entity, guid, in_reach, walk);
+fn talk_step(In((entity, guid, walk)): In<(Entity, u64, bool)>, mut dispatch: Dispatch) {
+    dispatch.talk_past_the_form(entity, guid, walk);
 }
 
 /// [`act_on_right_click`]'s object leg, on the press pick: select it, then [`interact`]
@@ -1535,7 +1543,8 @@ enum Select<'a, 'w> {
 /// skin, or the `UNIT_NPC_FLAGS` ladder ([`service_arm`]); only the click selects first, and the
 /// attack leg of an [`Interact`] selects through StartAttack. The range gray (`unable`) suppresses
 /// every send but attack, which the server holds until in reach, and skin, whose cast attempt refuses it itself (`0x6d6fb4`); with Click to Move on, each
-/// dispatcher walks there instead (the auto-interact test is their approach flag).
+/// dispatcher walks there instead (the auto-interact test is their approach flag). The NPC talk
+/// measures its own range.
 fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
     let (hovered, hovered_object, cursor) = (&press.hovered, &press.object, &press.cursor);
     let walk = dispatch.auto.can_auto_interact();
@@ -1842,7 +1851,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         UnitBranch::Dead(DeadUnitLeg::Nothing) => {
             debug!("right-click unit {guid:#x}: dead fork took no leg — nothing sent");
         }
-        UnitBranch::Service if interacts => dispatch.talk(entity, guid, !cursor.unable, walk),
+        UnitBranch::Service if interacts => dispatch.talk(entity, guid, walk),
         // Neither talked to nor attacked: its greeting (`0x7315e3` -> `0x72a680`).
         UnitBranch::Service => {
             dispatch
@@ -2000,15 +2009,7 @@ fn act_on_arrival_body(
         d2.sqrt()
     );
     match verb {
-        ApproachVerb::Talk if unit => {
-            let reach_sq = dispatch
-                .stores
-                .get(entity)
-                .map_or(SERVICE_RANGE_SQ, |(s, _)| {
-                    cursor_mode::unit_interact_reach_sq(s)
-                });
-            dispatch.talk(entity, guid, d2 <= reach_sq, false)
-        }
+        ApproachVerb::Talk if unit => dispatch.talk(entity, guid, false),
         // The reference's own lootable test, which the click's dead fork made earlier.
         ApproachVerb::Loot if unit => {
             if dispatch
@@ -3304,7 +3305,7 @@ mod tests {
                     .set_status(FM, benilla_protocol::messages::dialog_status::AVAILABLE);
             }
             world
-                .run_system_once_with(talk_step, (fm, FM, true, false))
+                .run_system_once_with(talk_step, (fm, FM, false))
                 .unwrap();
             let sent: Vec<String> = rx
                 .try_iter()
@@ -4018,10 +4019,17 @@ mod tests {
         world.run_system_once(act_on_right_click).unwrap();
     }
 
-    /// Out of reach, the auto-interact test starts the walk and nothing goes out; with the option
-    /// off the click stays refused.
+    fn lines() -> Vec<&'static str> {
+        crate::ui_action::take_lines_in_turn()
+            .iter()
+            .map(|e| e.key)
+            .collect()
+    }
+
+    /// Out of reach, the auto-interact test walks with no line; with the option off the click
+    /// shows the range line. Neither asks for the list.
     #[test]
-    fn a_far_vendor_click_walks_only_with_click_to_move_on() {
+    fn a_far_vendor_click_walks_or_says_it_is_too_far() {
         for walk in [true, false] {
             let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
             click_vendor(&mut world, vendor);
@@ -4030,6 +4038,12 @@ mod tests {
                 walk,
                 "AutoInteract {walk}"
             );
+            let expected: &[&str] = if walk {
+                &[]
+            } else {
+                &["ERR_TOO_FAR_TO_INTERACT"]
+            };
+            assert_eq!(lines(), expected, "AutoInteract {walk}");
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
             assert!(
                 !sent
@@ -4038,6 +4052,50 @@ mod tests {
                 "no list before the walk ends: {sent:?}"
             );
         }
+    }
+
+    /// The range test reads the distance, not the cursor: a quest giver with nothing for us has
+    /// no service cursor to gray, and is walked to or refused all the same.
+    #[test]
+    fn a_far_quest_giver_with_no_cursor_is_still_out_of_reach() {
+        for walk in [true, false] {
+            let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
+            world.entity_mut(vendor).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, 0x2),
+            ]));
+            interact_with(&mut world, vendor);
+            assert_eq!(
+                world.resource::<crate::player::Approach>().active(),
+                walk,
+                "AutoInteract {walk}"
+            );
+            assert_eq!(lines().len(), usize::from(!walk), "AutoInteract {walk}");
+            assert_eq!(rx.try_iter().count(), 0);
+        }
+    }
+
+    /// A walk the leash refuses says its own line, with no range line beside it (`0x6ddcb1`).
+    #[test]
+    fn a_refused_walk_to_a_vendor_shows_no_range_line() {
+        let (mut world, vendor, _rx) = walking_world(Vec3::new(5000.0, 0.0, 0.0), true);
+        interact_with(&mut world, vendor);
+        assert!(!world.resource::<crate::player::Approach>().active());
+        assert_eq!(lines(), ["ERR_AUTOFOLLOW_TOO_FAR"]);
+    }
+
+    /// The walk's end runs the dispatcher with no walk (`0x71b387`): still out of reach, it shows
+    /// the line and sends nothing.
+    #[test]
+    fn an_arrival_still_out_of_reach_says_it_is_too_far() {
+        let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
+        world.resource_mut::<crate::player::Approach>().arrived =
+            Some((crate::player::ApproachVerb::Talk, VENDOR));
+        world.run_system_once(act_on_arrival).unwrap();
+        assert_eq!(lines(), ["ERR_TOO_FAR_TO_INTERACT"]);
+        assert_eq!(rx.try_iter().count(), 0);
+        assert!(!world.resource::<crate::player::Approach>().active());
     }
 
     /// The reference on arrival: the ladder alone, with no select and no walk of its own.
@@ -4055,6 +4113,7 @@ mod tests {
             ),
             "{sent:?}"
         );
+        assert!(lines().is_empty());
         assert!(world
             .resource::<crate::player::Approach>()
             .arrived
@@ -4227,10 +4286,11 @@ mod tests {
         );
         assert_eq!(world.resource::<Selection>().guid, None);
         assert!(!world.is_resource_changed::<Selection>());
+        assert!(lines().is_empty());
     }
 
     #[test]
-    fn a_far_vendor_interaction_walks_only_with_click_to_move_on() {
+    fn a_far_vendor_interaction_walks_or_says_it_is_too_far() {
         for walk in [true, false] {
             let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
             interact_with(&mut world, vendor);
@@ -4239,6 +4299,7 @@ mod tests {
                 walk,
                 "AutoInteract {walk}"
             );
+            assert_eq!(lines().len(), usize::from(!walk), "AutoInteract {walk}");
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
             assert!(sent.is_empty(), "{sent:?}");
         }
@@ -7005,7 +7066,7 @@ mod tests {
             world.insert_resource(NetCommands(tx));
             world.insert_resource(fx::factions());
             world.insert_resource(fx::spells());
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<crate::spell::PendingCast>();
             world.init_resource::<crate::spell::Cooldowns>();
             world.init_resource::<crate::spell::SpellModifiers>();

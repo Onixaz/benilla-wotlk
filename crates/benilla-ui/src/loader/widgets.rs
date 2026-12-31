@@ -12,25 +12,6 @@ impl Loader<'_> {
         if !el.tag.eq_ignore_ascii_case("StatusBar") {
             return;
         }
-        let parse = |attr: &str| el.attr(attr).and_then(|v| v.trim().parse::<f32>().ok());
-        // `defaultValue` is read only past a present, non-empty `minValue` and `maxValue`
-        // (`0x961f13`-`0x961f42` jump over it to `0x96203a`), a rejected range included.
-        let ranged = ["minValue", "maxValue"]
-            .iter()
-            .all(|a| el.attr(a).is_some_and(|v| !v.is_empty()));
-        if let (Some(min), Some(max)) = (parse("minValue"), parse("maxValue")) {
-            match crate::script::statusbar::range_error(f64::from(min), f64::from(max)) {
-                Some(message) => self.warn_once(dbg, format!("Frame {dbg}: {message}")),
-                None => {
-                    let set = crate::script::statusbar::set_min_max(self.lua(), wrapper, min, max);
-                    if let Err(e) = set {
-                        self.report
-                            .errors
-                            .push(format!("{dbg}: SetMinMaxValues: {e}"));
-                    }
-                }
-            }
-        }
         if let Some(o) = el.attr("orientation") {
             self.call(wrapper, "SetOrientation", o.to_string(), dbg);
         }
@@ -61,9 +42,36 @@ impl Loader<'_> {
             let c = color_of(bc);
             self.call(wrapper, "SetStatusBarColor", (c[0], c[1], c[2], c[3]), dbg);
         }
-        // An empty `defaultValue` is skipped too (`0x962018`, `0x96201d`).
-        if let Some(v) = parse("defaultValue").filter(|_| ranged) {
-            self.call(wrapper, "SetValue", v, dbg);
+        self.load_statusbar_range(el, wrapper, dbg);
+    }
+
+    /// The range and `defaultValue`, node by node of the template chain (`0x961f05`-`0x962035`).
+    fn load_statusbar_range(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
+        for node in el.range_nodes().iter() {
+            // Without both bounds the node's `defaultValue` is unread too (`0x961f13`-`0x961f42`
+            // jump to `0x96203a`).
+            let (Some(min), Some(max)) = (&node.min_value, &node.max_value) else {
+                continue;
+            };
+            // The minimum is spilled to f32 before the bounds test, the maximum is not.
+            let (min, max) = (xml_number(min) as f32, xml_number(max));
+            match crate::script::statusbar::range_error(f64::from(min), max) {
+                // A rejected range leaves the last one, and `defaultValue` still loads against it
+                // (`0x961fb9`, `0x961fdc` reach `0x96200a`).
+                Some(message) => self.warn_once(dbg, format!("Frame {dbg}: {message}")),
+                None => {
+                    let set =
+                        crate::script::statusbar::set_min_max(self.lua(), wrapper, min, max as f32);
+                    if let Err(e) = set {
+                        self.report
+                            .errors
+                            .push(format!("{dbg}: SetMinMaxValues: {e}"));
+                    }
+                }
+            }
+            if let Some(v) = &node.default_value {
+                self.call(wrapper, "SetValue", xml_number(v) as f32, dbg);
+            }
         }
     }
 
@@ -431,9 +439,9 @@ impl Loader<'_> {
         }
     }
 
-    /// `<Slider>`, VERTICAL from the ctor: the range, `valueStep` and `defaultValue` apply only
-    /// when both bounds are present, and a reversed pair is not swapped; `drawLayer` is the thumb's
-    /// layer, OVERLAY by default.
+    /// `<Slider>`, VERTICAL from the ctor: `valueStep` applies on every node, the range and
+    /// `defaultValue` only when both bounds are present, and a reversed pair is not swapped;
+    /// `drawLayer` is the thumb's layer, OVERLAY by default.
     pub(super) fn apply_slider(
         &mut self,
         el: &Element,
@@ -447,21 +455,7 @@ impl Loader<'_> {
         if let Some(o) = el.attr("orientation") {
             self.call(wrapper, "SetOrientation", o.to_string(), dbg);
         }
-        let parse = |attr: &str| el.attr(attr).and_then(|v| v.trim().parse::<f32>().ok());
-        if let (Some(min), Some(max)) = (parse("minValue"), parse("maxValue")) {
-            // The setter, not the binding: a reversed XML pair stores, as it never raises.
-            if let Err(e) = crate::script::slider::set_min_max(self.lua(), wrapper, min, max) {
-                self.report
-                    .errors
-                    .push(format!("{dbg}: SetMinMaxValues: {e}"));
-            }
-            if let Some(step) = parse("valueStep") {
-                self.call(wrapper, "SetValueStep", step, dbg);
-            }
-            if let Some(v) = parse("defaultValue") {
-                self.call(wrapper, "SetValue", v, dbg);
-            }
-        }
+        self.load_slider_range(el, wrapper, dbg);
         let layer = el.attr("drawLayer").map(str::to_string);
         for raw in children_named(el, "ThumbTexture") {
             // As for a Button's state textures: `inherits=` expands, and a named thumb is
@@ -491,6 +485,32 @@ impl Loader<'_> {
                             .push(format!("{dbg}: thumb-texture global '{rname}': {e}"));
                     }
                 }
+            }
+        }
+    }
+
+    /// `valueStep`, the range and `defaultValue`, node by node of the template chain
+    /// (`0x96c5ca`-`0x96c6b8`).
+    fn load_slider_range(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
+        for node in el.range_nodes().iter() {
+            // Every node sets a step: its own, or 0.001 (`[0x9e1134]`) over what a template gave.
+            let step = node
+                .value_step
+                .as_deref()
+                .map_or(0.001, |v| xml_number(v) as f32);
+            self.call(wrapper, "SetValueStep", step, dbg);
+            let (Some(min), Some(max)) = (&node.min_value, &node.max_value) else {
+                continue;
+            };
+            // The setter, not the binding: a reversed XML pair stores, as it never raises.
+            let (min, max) = (xml_number(min) as f32, xml_number(max) as f32);
+            if let Err(e) = crate::script::slider::set_min_max(self.lua(), wrapper, min, max) {
+                self.report
+                    .errors
+                    .push(format!("{dbg}: SetMinMaxValues: {e}"));
+            }
+            if let Some(v) = &node.default_value {
+                self.call(wrapper, "SetValue", xml_number(v) as f32, dbg);
             }
         }
     }
@@ -665,6 +685,66 @@ impl Loader<'_> {
             .and_then(|v| v.trim().parse::<f32>().ok())
         {
             self.call(wrapper, "SetSpacing", (name, sp), dbg);
+        }
+    }
+}
+
+/// The XML load's string-to-number (`0x76fb80`): an optional `-`, digits, `.` and digits, then `e`
+/// or `E`, an optional `+`, an optional `-` and digits, up to the first other byte. It skips no
+/// space and takes no leading `+`; text that starts with no number is 0.
+fn xml_number(text: &str) -> f64 {
+    let b = text.as_bytes();
+    let digits = |from: usize| from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut end = digits(usize::from(b.first() == Some(&b'-')));
+    if b.get(end) == Some(&b'.') {
+        end = digits(end + 1);
+    }
+    let Ok(mantissa) = text[..end].parse::<f64>() else {
+        return 0.0;
+    };
+    if !matches!(b.get(end), Some(b'e' | b'E')) {
+        return mantissa;
+    }
+    let mut from = end + 1;
+    from += usize::from(b.get(from) == Some(&b'+'));
+    let to = digits(from + usize::from(b.get(from) == Some(&b'-')));
+    format!("{}e{}", &text[..end], &text[from..to])
+        .parse()
+        .unwrap_or(mantissa)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::xml_number;
+
+    #[test]
+    fn xml_number_reads_as_0x76fb80_does() {
+        for (text, want) in [
+            ("100", 100.0),
+            ("-2.5", -2.5),
+            (".5", 0.5),
+            ("-.5", -0.5),
+            ("5.", 5.0),
+            ("5abc", 5.0),
+            ("1,5", 1.0),
+            ("0x10", 0.0),
+            ("abc", 0.0),
+            ("", 0.0),
+            ("-", 0.0),
+            (".", 0.0),
+            (" 5", 0.0),
+            ("+5", 0.0),
+            ("inf", 0.0),
+            ("nan", 0.0),
+            ("1e3", 1000.0),
+            ("1E+2", 100.0),
+            ("5.e3", 5000.0),
+            ("25e-2", 0.25),
+            ("1e+-1", 0.1),
+            ("2e", 2.0),
+            ("2ex", 2.0),
+        ] {
+            assert_eq!(xml_number(text), want, "{text:?}");
         }
     }
 }

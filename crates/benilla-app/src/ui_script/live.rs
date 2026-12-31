@@ -3106,9 +3106,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn player_rep_rank(&self, faction: u32) -> Option<u8> {
-        let me = self.unit(self.active_player()?)?;
+        self.unit(self.active_player()?)?;
         Some(crate::ui_items::player_rep_rank(
-            me,
             self.reputations.as_deref(),
             self.factions.as_deref(),
             faction,

@@ -877,6 +877,7 @@ fn rig_over(
     advanced: benilla_formats::SoundAdvancedCatalog,
 ) {
     glue::test_rig(world);
+    world.init_resource::<Time>();
     world.init_resource::<AudioListener>();
     world.insert_resource(SoundKits::new(catalog).with_advanced(advanced));
     let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());

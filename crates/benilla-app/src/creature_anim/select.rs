@@ -597,7 +597,7 @@ pub(super) fn base_candidates(
 /// The idle fallback, the chain's last resolver (`0x71e340`): the swim idle on `SWIMMING` or
 /// `FLYING`, else the prowl idle, else Hover (193) for a body held off the ground
 /// ([`MovementState::hovers`]), else Stand.
-pub(super) fn idle_fallback(state: &MovementState) -> &'static [u16] {
+pub(crate) fn idle_fallback(state: &MovementState) -> &'static [u16] {
     if state
         .flags
         .intersects(move_flags::SWIMMING | move_flags::FLYING)
@@ -760,6 +760,9 @@ pub(super) fn stand_pick(
 pub(super) fn is_stand_change(id: u16) -> bool {
     matches!(id, 6 | 96 | 98 | 99 | 101 | 114 | 116 | 132 | 472)
 }
+
+/// HoldBow, the drawn bow's hold, whose end has its own arm (`0x73b7be`).
+pub(super) const HOLD_BOW: u16 = 109;
 
 /// The local auto-repeat standing idle by the ranged item's subclass (`0x714f90`).
 pub(super) fn ranged_load_anim(ranged: Option<(u8, u8)>) -> u16 {

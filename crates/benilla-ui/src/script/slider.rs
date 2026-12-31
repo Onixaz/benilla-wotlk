@@ -178,8 +178,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "SetValueStep",
-        // Stores the step, then re-pushes the range as `SetMinMaxValues` does, so a held value
-        // moved onto the new step fires `OnValueChanged`.
+        // A held value moved onto the new step fires `OnValueChanged` (`0x96c1fb`).
         lua.create_function(|lua, (this, step): (Table, f32)| {
             let changed = with_slider(lua, &this, |s| s.set_value_step(step))?;
             fire_value_changed(lua, &this, changed)

@@ -3778,6 +3778,8 @@ fn archer_model() -> ModelAnimations {
     }
 }
 
+mod hold_bow_end;
+
 /// `$BWP` sets the nock latch and `$BWR` clears it, and only standing clips carry either tag, so
 /// moving drops the latch; the ammo display cache survives.
 #[test]

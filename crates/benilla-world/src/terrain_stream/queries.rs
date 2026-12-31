@@ -537,6 +537,40 @@ mod tests {
         w
     }
 
+    /// An outdoor body under the ground is in no terrain liquid (`0x7a0953`); the bare point's
+    /// query asks no ground (`0x77f360`).
+    #[test]
+    fn a_body_under_the_ground_has_no_terrain_liquid() {
+        use crate::world_point::{
+            init_world_point_resources, lay_liquid_for_tests, Subject, WorldPoint,
+        };
+        for (ground, z, wet) in [(8.0, 2.0, false), (1.0, 2.0, true), (8.0, 7.995, true)] {
+            let mut w = World::new();
+            init_world_point_resources(&mut w);
+            lay_liquid_for_tests(&mut w, benilla_formats::LiquidKind::Still, 10.0);
+            w.resource_scope(|w, mut tiles: Mut<Assets<AdtTile>>| {
+                let mut streamer = w.resource_mut::<TerrainStreamer>();
+                seed_test_area(&mut streamer, &mut tiles, [0.0, 0.0, ground], 12);
+                let tile = streamer.tiles.values().next().expect("seeded");
+                let adt = tiles.get_mut(&tile.handle).expect("added");
+                let nw = adt.chunks[0].positions[0];
+                let reach = benilla_formats::CHUNK_SIZE * 2.0;
+                adt.chunks[0].positions.extend([
+                    [nw[0] - reach, nw[1], ground],
+                    [nw[0], nw[1] - reach, ground],
+                ]);
+                adt.chunks[0].indices = vec![0, 1, 2];
+            });
+            w.run_system_once(move |point: WorldPoint| {
+                let at = [0.0, 0.0, z];
+                let body = point.liquid_at(Subject::Player, at);
+                assert_eq!(body.is_some(), wet, "ground {ground}, feet {z}");
+                assert!(point.liquid_at_point(at).is_some());
+            })
+            .unwrap();
+        }
+    }
+
     #[test]
     fn no_avatar_means_no_area() {
         let mut w = bare_world();

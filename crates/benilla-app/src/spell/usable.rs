@@ -1671,7 +1671,7 @@ mod tests {
         swim_status: Option<bool>,
     ) -> (bool, bool) {
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let spells = Spells::empty_for_tests();
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
@@ -2700,7 +2700,7 @@ mod tests {
         let holder = player(&[(FIELD_PLAYER_NO_REAGENT_COST_1, 1 << 5)]);
         let usable = |d: &SpellDisplay, store: &ObjectStore, mods: &SpellModifiers| {
             let cooldowns = Cooldowns::default();
-            let reputations = Reputations(Vec::new(), Vec::new());
+            let reputations = Reputations::default();
             let spells = Spells::empty_for_tests();
             let items = Items::default();
             let (tx, _rx) = crossbeam_channel::unbounded();
@@ -2740,7 +2740,7 @@ mod tests {
         store: &ObjectStore,
     ) -> (bool, bool) {
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
@@ -2856,7 +2856,7 @@ mod tests {
         active_player: Option<&'a ObjectStore>,
     ) -> (bool, bool) {
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
@@ -3268,7 +3268,7 @@ mod tests {
     fn target_aura_state_reads_the_current_target() {
         let me = player(&[]);
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let spells = Spells::empty_for_tests();
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
@@ -3385,7 +3385,7 @@ mod tests {
         let enemy = player_of(0x30, 2);
         let factions = crate::spell::targeting::corpse_fixture::factions();
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let spells = Spells::empty_for_tests();
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
@@ -3566,7 +3566,7 @@ mod tests {
         let mut carried = std::collections::HashMap::new();
         carried.insert(17056u32, 2u32);
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let spells = Spells::empty_for_tests();
         let spell_mods = SpellModifiers::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
@@ -3645,7 +3645,7 @@ mod tests {
         );
         let carried = std::collections::HashMap::new();
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let spell_mods = SpellModifiers::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
@@ -3794,7 +3794,7 @@ mod tests {
         }
         let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs));
         let cooldowns = Cooldowns::default();
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let spells = Spells::empty_for_tests();
         let spell_mods = SpellModifiers::default();
         deps.with_objects(|objects, items, commands| {
@@ -4054,7 +4054,7 @@ mod tests {
             )]);
             let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs));
             let cooldowns = Cooldowns::default();
-            let reputations = Reputations(Vec::new(), Vec::new());
+            let reputations = Reputations::default();
             let spells = Spells::empty_for_tests();
             let spell_mods = SpellModifiers::default();
             let _ = OFF;

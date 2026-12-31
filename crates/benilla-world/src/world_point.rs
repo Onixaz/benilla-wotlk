@@ -7,14 +7,15 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::liquid::{
-    camera_claim, describe_at, liquid_at, player_claim, unit_claim, LiquidClaim, LiquidHit,
-    LiquidSoundSource, RoomPlacements, Underwater, WaterChunkInfo,
+    camera_claim, describe_at, liquid_at, liquid_from, player_claim, unit_claim, LiquidClaim,
+    LiquidHit, LiquidSoundSource, RoomPlacements, Underwater, WaterChunkInfo,
 };
 use crate::surface::SurfaceUnderfoot;
 use crate::terrain_stream::CurrentArea;
 use crate::wmo_portal::{
     CameraInteriorClaim, CurrentAreaInterior, CurrentWmoGroup, PlayerWmoRoom, UnitWmoRoom, WmoRoom,
 };
+use benilla_assets::coords::wow_to_bevy;
 
 /// Whose question it is: inside a building only that placement's MLIQ answers, outdoors only the
 /// ADT's.
@@ -121,8 +122,8 @@ impl WorldPoint<'_, '_> {
             .filter_map(|&e| self.liquids.get(e).ok())
     }
 
-    /// The liquid at `wow` for this subject, lava and slime included; [`liquid_at`] says which one
-    /// answers where surfaces stack.
+    /// The liquid `wow` is in for this subject, lava and slime included, as a body's map entity
+    /// records it (`0x7a1bc0`); [`liquid_at`] says which one answers where surfaces stack.
     pub fn liquid_at(&self, who: Subject, wow: [f32; 3]) -> Option<LiquidHit> {
         self.liquid_at_claimed(self.claim(who), wow)
     }
@@ -130,7 +131,27 @@ impl WorldPoint<'_, '_> {
     /// [`Self::liquid_at`] for a claim the caller already holds from [`Self::claim`], so a caller
     /// that also tests the claim looks the room up once.
     pub fn liquid_at_claimed(&self, claim: LiquidClaim, wow: [f32; 3]) -> Option<LiquidHit> {
-        liquid_at(self.over(wow), wow, claim)
+        self.liquid_from_claimed(claim, wow, wow[2])
+    }
+
+    /// [`Self::liquid_at_claimed`] counting surfaces from the height `from`, for a unit in a room,
+    /// whose pool counts from the bottom of its box (`0x7a1a75`).
+    pub fn liquid_from_claimed(
+        &self,
+        claim: LiquidClaim,
+        wow: [f32; 3],
+        from: f32,
+    ) -> Option<LiquidHit> {
+        let hit = liquid_from(self.over(wow), wow, from, claim)?;
+        // An outdoor body under the ground has no terrain liquid (`0x7a0953`-`0x7a0983`); over an
+        // MCNK hole there is no ground to be under (`0x7ad3ef`).
+        let buried = claim == LiquidClaim::Outdoors
+            && !hit.pool
+            && self
+                .surface
+                .terrain_height_under(wow_to_bevy(wow))
+                .is_some_and(|ground| f64::from(wow[2]) + f64::from(0.01_f32) <= f64::from(ground));
+        (!buried).then_some(hit)
     }
 
     /// Whether a liquid surface came, went or moved since the asking system last ran.
@@ -145,7 +166,7 @@ impl WorldPoint<'_, '_> {
     }
 
     /// The liquid at a bare point, no subject's room: the world's own query (`0x77f360` ->
-    /// `0x7a0b00`).
+    /// `0x7a0b00`), which asks no ground check.
     pub fn liquid_at_point(&self, wow: [f32; 3]) -> Option<LiquidHit> {
         liquid_at(self.over(wow), wow, LiquidClaim::Outdoors)
     }

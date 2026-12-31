@@ -1514,9 +1514,9 @@ pub(crate) use gesture::{select_gesture, Gesture, GestureQueue};
 mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
-pub(crate) use driver::oneshot_is_live;
 pub(crate) use driver::wound::KeyWound;
 use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
+pub(crate) use driver::{oneshot_is_live, refuses_wound_anim};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };

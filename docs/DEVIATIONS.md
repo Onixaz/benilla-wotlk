@@ -987,3 +987,15 @@ means and records the difference here.
   nothing when the scale it works out is 1 (`0x744580`), which is meant for a mark just hung. So for a
   unit that grew or shrank and comes back to scale 1, the mark keeps the step before the last.
 - **benilla:** writes that last step too.
+
+### Slider: a value set again
+
+- **12340:** `Slider:SetValue` stores a value and runs `OnValueChanged` only where it moves from the
+  held one by two `FLT_EPSILON` (`0x96c13c`–`0x96c151`). It rounds the value onto the slider's step
+  first (`0x96bc10`) and compares that result as it is, before it is stored as a 32-bit float. On the
+  step of 0.001 that nearly every slider has, the two differ by more than that at many values: 48
+  rounds to 48.0000023 and is held as 48.0000038. So the same `SetValue(48)` runs `OnValueChanged`
+  every time, and a handler that sets its own slider to a fixed value never ends.
+- **benilla:** compares the value as it is stored, so a value set again runs nothing.
+- **The Mac build:** does as benilla does: its copy of the setter (`0x81e140`, i386) works in SSE
+  single precision, so the value it compares (`0x81e205`–`0x81e220`) is the one it stores.
