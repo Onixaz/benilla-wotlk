@@ -52,7 +52,6 @@ pub enum InventoryItemCooldown {
     History(Option<(i64, u32, bool)>),
 }
 
-/// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
 /// A held unit with a world model, as a model pane's copy reads it (`0x5975e0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitModel {
@@ -65,6 +64,7 @@ pub struct UnitModel {
     pub native_model: bool,
 }
 
+/// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
 pub trait LiveState {
     /// A held unit's flags word (`UNIT_FIELD_FLAGS`); `None` for a guid that is no held unit.
     fn unit_flags(&self, guid: u64) -> Option<u32>;
